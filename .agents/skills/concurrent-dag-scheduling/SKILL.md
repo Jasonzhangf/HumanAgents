@@ -21,6 +21,14 @@ description: HumanAgent 最小必要性主线编排、分级门禁（小任务�
    - 子任务嵌套深度上限 2 层；同一任务审查打回上限 2 轮，满 2 轮仍未收敛必须立即停止自旋并**分级上行**：`Implicit 满 2 轮 -> 上报项目 Explicit -> 仍不行上报 CEO -> CEO 满 2 轮仍不行则交由人类裁决（ask.user）`。
    - **并行资源用完即刻释放**：并行执行瞬时占用更多资源（worktree、磁盘/target 构建产物、子进程、端口、浏览器与会话等），每个并行分支或子任务完成后必须立即回收释放，不得拖延占用，做到高并发峰值、零残留占用。
 
+## DAG 前提：同层模块化唯一收口 + 上下分层唯一入口
+
+同层按职责模块化，同层模块间交互只走唯一收口；上下不同语义分层与组合之间只留唯一入口，禁止越层穿透、旁路直连或同义重复实现。只有层内与层间交互均唯一收口，才能建立正确的 DAG 与执行路径。
+
+- Planner 在制定计划与 DAG 前，必须核实受影响职责的唯一 owner、同层交互收口、跨层组合入口和入口到验收终点的路径，未确认的边界须记为缺口。
+- Worker 沿已确认入口实现并复用唯一 owner；Reviewer 对越层旁路、多入口泄漏或同义重复实现必须以 `verdict="rejected"` 打回。
+- Explicit / CEO 验收必须核对边界、DAG 与独立架构审查证据；存在上述违规时不得批准或关闭交付。
+
 ## 一、原生内部 Subagent 优先（忽略外界编排 Skill）
 1. 当 HumanAgent 内部原生 subagent 工具（`task.create` + `subagentRole`）可用时，一律使用内部原生 subagent 编排，忽略外界全局目录中的宿主编排 Skill（如 `codex-orchestrator`、`dsh-create`、`collab`、`agy`、`swarm`）。
 2. 严禁通过 shell 调用外部编排器（如 `codex exec`、`dsh`、`collab`）代跑子任务；所有子任务在 HumanAgent 内部以一等 `task.create(subagentRole=...)` 节点执行并可观测。

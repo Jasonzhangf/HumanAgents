@@ -1,0 +1,404 @@
+use super::*;
+
+impl KernelRuntime {
+    pub(super) fn assemble_turn_context(
+        &self,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        holder: &String,
+        role: ConsoleAgentRole,
+    ) -> (Vec<ModelMessage>, usize) {
+        let journal_entries = self.store.replay(&self.store.journal_path(task_id));
+        let journal_len_at_start = journal_entries.len();
+        let saved_ctx = self.take_live_turn_context(task_id);
+        let can_resume_live = saved_ctx
+            .as_ref()
+            .map(|ctx| {
+                let est_tokens: usize = ctx
+                    .messages
+                    .iter()
+                    .map(|m| m.content.chars().count() / 3 + 16)
+                    .sum();
+                let last_is_unpaired_call = ctx
+                    .messages
+                    .last()
+                    .map(|m| m.role == MessageRole::Assistant && !m.tool_calls.is_empty())
+                    .unwrap_or(false);
+                !ctx.messages.is_empty()
+                    && !last_is_unpaired_call
+                    && ctx.holder == *holder
+                    && ctx.role == role
+                    && ctx.workspace_cwd == snap.workspace_cwd
+                    && snap.stage != Some(ha_types::TaskStage::Closed)
+                    && !matches!(
+                        snap.status,
+                        ha_types::TaskStatus::Succeeded | ha_types::TaskStatus::Failed
+                    )
+                    && est_tokens <= (self.config.context_window_tokens * 3) / 4
+            })
+            .unwrap_or(false);
+
+        let (mut messages, journal_scan_start, resumed_live) = if can_resume_live {
+            let ctx = saved_ctx.unwrap();
+            let start_idx = ctx.seen_journal_len.min(journal_len_at_start);
+            (ctx.messages, start_idx, true)
+        } else {
+            let mem_ctx = self.build_scoped_core_memory_prompt(role, snap.project_id.as_deref());
+            let persona_user_ref = self.build_explicit_persona_and_user_prompt(role);
+            let static_sys = ha_operators::context_op::assemble_static_system_prompt(
+                &role_system_prompt(role),
+                snap.workspace_cwd.as_deref(),
+            );
+            // Strictly order messages from most-static to most-dynamic (aligned with Codex/DSH/pi
+            // KV-cache prefix discipline):
+            //   0. Frozen static system prompt (global -> role -> project)
+            //   1. Scoped curated core memory (CEO: global memory.md; Project: project memory.md)
+            //   2. Persona & user profile (SOUL.md -> USER.md; ONLY for Ceo/Explicit, omitted if absent)
+            //   3. Stable task directive (never prefixed with dynamic wall-clock timestamps)
+            //   4. Append-only historical checkpoints (chronological, never rewrites earlier lines)
+            //   5+. Dynamic tail: followup inputs, active provider notices, unread inbox, scope diagnosis
+            let mut fresh = vec![ModelMessage {
+                role: MessageRole::System,
+                content: static_sys,
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            }];
+            if let Some(mem_ref) =
+                ha_operators::context_op::build_memory_reference_message(&mem_ctx)
+            {
+                fresh.push(ModelMessage {
+                    role: MessageRole::User,
+                    content: mem_ref,
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                });
+            }
+            if let Some(pu_ref) = persona_user_ref {
+                fresh.push(ModelMessage {
+                    role: MessageRole::User,
+                    content: pu_ref,
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                });
+            }
+            fresh.push(ModelMessage {
+                role: MessageRole::User,
+                content: snap.directive.clone(),
+                images: snap.images.clone(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            });
+            if let Some(ckpt_ref) =
+                ha_operators::context_op::build_checkpoints_reference_message(&snap.checkpoints)
+            {
+                fresh.push(ModelMessage {
+                    role: MessageRole::User,
+                    content: ckpt_ref,
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                });
+            }
+            (fresh, 0, false)
+        };
+        // Inject subsequent `task.input` entries (e.g. human answers to `ask.user`,
+        // approval resolutions, or coalesced Explicit/CEO messages) so resumed turns
+        // ALWAYS see the user's latest decision and never re-ask an already-answered question.
+        // When resuming an active (non-ended) turn, only append entries newly added since
+        // `journal_scan_start` so the entire prior KV-cache prefix stays byte-identical.
+        let mut followup_inputs: Vec<String> = Vec::new();
+        let mut followup_images: Vec<ha_types::ImageAttachment> = Vec::new();
+        let mut active_provider_notices: Vec<String> = Vec::new();
+        for entry in &journal_entries[journal_scan_start..] {
+            if entry.kind == "task.input" {
+                if let Some(txt) = entry.data.get("text").and_then(|v| v.as_str()) {
+                    let t = txt.trim();
+                    if !t.is_empty()
+                        && t != snap.directive.trim()
+                        && !t.starts_with("[Provider 失败闭合上报")
+                    {
+                        followup_inputs.push(format!("[最新回复/输入 @ {}]\n{}", entry.ts, t));
+                    }
+                }
+                if let Some(imgs_val) = entry.data.get("images") {
+                    if let Ok(imgs) =
+                        serde_json::from_value::<Vec<ha_types::ImageAttachment>>(imgs_val.clone())
+                    {
+                        followup_images.extend(imgs);
+                    }
+                }
+            } else if entry.kind == "provider.escalation" {
+                let child_tid = entry
+                    .data
+                    .get("childTaskId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let still_failed = if child_tid.is_empty() {
+                    false
+                } else {
+                    self.get_task(child_tid)
+                        .map(|p| {
+                            !p.snapshot.archived
+                                && p.snapshot.status == ha_types::TaskStatus::Failed
+                                && p.snapshot.stage != Some(ha_types::TaskStage::Closed)
+                        })
+                        .unwrap_or(false)
+                };
+                if still_failed {
+                    if let Some(txt) = entry.data.get("text").and_then(|v| v.as_str()) {
+                        active_provider_notices.push(txt.trim().to_string());
+                    }
+                }
+            }
+        }
+        if !followup_inputs.is_empty() {
+            let tail_start = followup_inputs.len().saturating_sub(8);
+            let recent_inputs = followup_inputs[tail_start..].join("\n\n");
+            messages.push(ModelMessage {
+                role: MessageRole::User,
+                content: format!(
+                    "<latest-user-decisions count=\"{}\">\n以下是用户或派发方对你上一轮提问/审批的最新明确回复与补充指令。你必须严格按最新回复立即推进执行或派发，严禁重复提出用户已经拍板的问题：\n\n{}\n</latest-user-decisions>",
+                    followup_inputs.len() - tail_start,
+                    recent_inputs
+                ),
+                images: followup_images,
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            });
+        }
+        if !active_provider_notices.is_empty() {
+            messages.push(ModelMessage {
+                role: MessageRole::User,
+                content: format!(
+                    "<runtime-provider-notice count=\"{}\">\n以下为尚未收口的子任务 Provider 故障控制信号（不属于会话上下文；关闭或重派子任务后将自动清除）：\n\n{}\n</runtime-provider-notice>",
+                    active_provider_notices.len(),
+                    active_provider_notices.join("\n\n")
+                ),
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            });
+        }
+        let unread_inbox = self.read_agent_inbox_unread(&holder, false);
+        if !unread_inbox.is_empty() {
+            let inbox_lines: Vec<String> = unread_inbox
+                .iter()
+                .take(12)
+                .map(|e| {
+                    let d = e.get("data").unwrap_or(e);
+                    let from = d.get("from").and_then(|v| v.as_str()).unwrap_or("unknown");
+                    let subj = d.get("subject").and_then(|v| v.as_str()).unwrap_or("");
+                    let body = d.get("body").and_then(|v| v.as_str()).unwrap_or("");
+                    format!(
+                        "- [来自 {from} · {subj}] {}",
+                        body.chars().take(300).collect::<String>()
+                    )
+                })
+                .collect();
+            messages.push(ModelMessage {
+                role: MessageRole::User,
+                content: format!(
+                    "<unread-inbox count=\"{}\">\n{}\n</unread-inbox>",
+                    unread_inbox.len(),
+                    inbox_lines.join("\n")
+                ),
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            });
+        }
+        if !resumed_live && matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit) {
+            let diag = self.diagnose_project_scope(snap.project_id.as_deref());
+            if !diag.anomalies.is_empty()
+                || (snap.turn_count > 0 && !diag.prioritized_runnable.is_empty())
+            {
+                let anom_lines: Vec<String> = diag
+                    .anomalies
+                    .iter()
+                    .take(10)
+                    .map(|a| {
+                        format!(
+                            "- [{}] {} ({:?}): {} -> {}",
+                            a.kind, a.task_id, a.status, a.reason, a.recommended_action
+                        )
+                    })
+                    .collect();
+                let run_lines: Vec<String> = diag
+                    .prioritized_runnable
+                    .iter()
+                    .take(8)
+                    .enumerate()
+                    .map(|(i, r)| {
+                        format!(
+                            "{}. {} ({:?}, bottleneck={}): {}",
+                            i + 1,
+                            r.task_id,
+                            r.status,
+                            r.bottleneck_score,
+                            r.title
+                        )
+                    })
+                    .collect();
+                messages.push(ModelMessage {
+                    role: MessageRole::User,
+                    content: format!(
+                        "<manager-scope-diagnosis anomalies=\"{}\" runnable=\"{}\" availableSlots=\"{}\">\n\
+                        启动/恢复推理四步自检快照（请先定位状态、修复异常、再按优先级并发推进）：\n\
+                        [状态统计] total={} running={} queued={} ready_for_review={} waiting={} blocked={} stopped={} failed={}\n\
+                        [异常任务]\n{}\n\
+                        [待执行任务排序]\n{}\n\
+                        [建议并发批次] {}\n\
+                        </manager-scope-diagnosis>",
+                        diag.anomalies.len(),
+                        diag.prioritized_runnable.len(),
+                        diag.available_slots,
+                        diag.state_counts.total,
+                        diag.state_counts.running,
+                        diag.state_counts.queued,
+                        diag.state_counts.ready_for_review,
+                        diag.state_counts.waiting,
+                        diag.state_counts.blocked,
+                        diag.state_counts.stopped,
+                        diag.state_counts.failed,
+                        if anom_lines.is_empty() { "无".to_string() } else { anom_lines.join("\n") },
+                        if run_lines.is_empty() { "无".to_string() } else { run_lines.join("\n") },
+                        if diag.concurrent_batch_ids.is_empty() {
+                            "无".to_string()
+                        } else {
+                            diag.concurrent_batch_ids.join(", ")
+                        },
+                    ),
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                });
+            }
+        }
+
+        (messages, journal_len_at_start)
+    }
+
+    pub(super) async fn compact_turn_context(
+        &self,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        endpoint: &ha_types::ModelEndpointConfig,
+        tools: &Vec<ToolDefinition>,
+        cache_key: &Option<String>,
+        session_id: &Option<String>,
+        mut messages: Vec<ModelMessage>,
+        mut live_compactions: u8,
+    ) -> (Vec<ModelMessage>, u8) {
+        // Live-Turn Mid-Execution Compaction (>75% window): preserve frozen system prefix,
+        // latest user directive, completed task summaries, and last 2 recent messages.
+        let est_tokens: usize = messages
+            .iter()
+            .map(|m| m.content.chars().count() / 3 + 16)
+            .sum();
+        if est_tokens > (self.config.context_window_tokens * 3) / 4
+            && messages.len() > 6
+            && live_compactions < 3
+        {
+            let compact_instr = ha_operators::context_op::build_live_turn_compaction_instruction(
+                &snap.directive,
+                &snap.checkpoints,
+            );
+            let mut compact_msgs = messages.clone();
+            compact_msgs.push(ModelMessage {
+                role: MessageRole::User,
+                content: compact_instr,
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            });
+            let compact_req = ModelRequest {
+                endpoint: endpoint.clone(),
+                messages: compact_msgs,
+                tools: tools.clone(),
+                stream: false,
+                cache_key: cache_key.clone(),
+                session_id: session_id.clone(),
+            };
+            let c_client = self.client.clone();
+            let compacted_text = run_with_retry(
+                2,
+                2_000,
+                |_| {
+                    let c = c_client.clone();
+                    let r = compact_req.clone();
+                    async move {
+                        let mut txt = String::new();
+                        let mut err_opt: Option<RetryError> = None;
+                        invoke_model_codec(&c, &r, |evt| match evt {
+                            ModelEvent::Completed { text: t, .. } => txt = t,
+                            ModelEvent::Error {
+                                code,
+                                message,
+                                retryable,
+                            } => {
+                                err_opt = Some(RetryError {
+                                    code,
+                                    message,
+                                    retryable,
+                                });
+                            }
+                            _ => {}
+                        })
+                        .await;
+                        if let Some(e) = err_opt {
+                            Err(e)
+                        } else {
+                            Ok(txt)
+                        }
+                    }
+                },
+                |_, _, _| {},
+            )
+            .await
+            .unwrap_or_default();
+            if !compacted_text.trim().is_empty() {
+                live_compactions += 1;
+                let sys_msg = messages[0].clone();
+                let tail_keep: Vec<ModelMessage> = messages
+                    .iter()
+                    .rev()
+                    .take(2)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+                messages = vec![
+                    sys_msg,
+                    ModelMessage {
+                        role: MessageRole::User,
+                        content: format!(
+                            "<live-turn-compaction>\n{}\n</live-turn-compaction>\n\n请直接基于以上轮内压缩交接与用户最新指令继续执行，不要重复已完成步骤。",
+                            compacted_text.trim()
+                        ),
+                        images: Vec::new(),
+                        tool_calls: Vec::new(),
+                        tool_call_id: None,
+                    },
+                ];
+                messages.extend(tail_keep);
+                let mut cm = BTreeMap::new();
+                cm.insert(
+                    "estimatedTokensBefore".into(),
+                    Value::from(est_tokens as u64),
+                );
+                cm.insert(
+                    "compactionCount".into(),
+                    Value::from(live_compactions as u64),
+                );
+                let _ = self
+                    .store
+                    .append(&self.store.journal_path(task_id), "turn.compacted", cm);
+            }
+        }
+        (messages, live_compactions)
+    }
+}

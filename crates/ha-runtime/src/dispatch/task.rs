@@ -82,11 +82,12 @@ impl KernelRuntime {
                         )));
                     }
                 }
-                let target_proj_id = if !target_pid_str.is_empty() && !ha_types::is_global_project(target_pid_str) {
-                    Some(target_pid_str.to_string())
-                } else {
-                    snap.project_id.clone()
-                };
+                let target_proj_id =
+                    if !target_pid_str.is_empty() && !ha_types::is_global_project(target_pid_str) {
+                        Some(target_pid_str.to_string())
+                    } else {
+                        snap.project_id.clone()
+                    };
                 let target_cwd = if is_cross_project {
                     self.find_project_cwd(target_pid_str)
                 } else {
@@ -112,8 +113,14 @@ impl KernelRuntime {
                     );
                     (holder.to_string(), Some(target_explicit))
                 } else {
-                    let eff_agent = if matches!(raw_role, ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit) {
-                        ha_types::sibling_agent_key(&raw_target, ha_types::ConsoleAgentRole::Implicit)
+                    let eff_agent = if matches!(
+                        raw_role,
+                        ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
+                    ) {
+                        ha_types::sibling_agent_key(
+                            &raw_target,
+                            ha_types::ConsoleAgentRole::Implicit,
+                        )
                     } else {
                         raw_target
                     };
@@ -134,24 +141,7 @@ impl KernelRuntime {
                     ));
                 }
                 // Subtask nesting depth circuit breaker (prevents unbounded .1.2.3.4.5 trees):
-                let ancestor_depth = {
-                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                    let mut depth = 0usize;
-                    let mut cur = snap.parent_task_id.as_deref();
-                    let mut guard = 0usize;
-                    while let Some(pid) = cur {
-                        depth += 1;
-                        guard += 1;
-                        if guard > 16 {
-                            break;
-                        }
-                        cur = st
-                            .tasks
-                            .get(pid)
-                            .and_then(|t| t.parent_task_id.as_deref());
-                    }
-                    depth
-                };
+                let ancestor_depth = self.task_ancestor_depth(snap);
                 if ancestor_depth >= ha_types::MAX_SUBTASK_DEPTH {
                     return Some(err(format!(
                         "子任务嵌套深度熔断（当前深度 {ancestor_depth} 已达上限 {}）：禁止继续向下递归拆分子任务。请遵循最小必要性直接在本层完成主线目标，或上报父级裁决。",
@@ -185,11 +175,17 @@ impl KernelRuntime {
                             .collect()
                     })
                     .unwrap_or_default();
-                if matches!(caller_role, ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo)
-                    && !is_cross_project
+                if matches!(
+                    caller_role,
+                    ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+                ) && !is_cross_project
                 {
-                    let implicit_key = ha_types::sibling_agent_key(holder, ha_types::ConsoleAgentRole::Implicit);
-                    if raw_subagent_role.is_some() || !depends_on.is_empty() || !write_scope.is_empty() {
+                    let implicit_key =
+                        ha_types::sibling_agent_key(holder, ha_types::ConsoleAgentRole::Implicit);
+                    if raw_subagent_role.is_some()
+                        || !depends_on.is_empty()
+                        || !write_scope.is_empty()
+                    {
                         return Some(err(format!(
                             "角色边界红线：显式 Agent / CEO 禁止直接派发 subagent（subagentRole）或自行拆解并发子任务（dependsOn/writeScope）。请将完整目标直接派发给本项目的隐式编排 Agent（{implicit_key}），由隐式 Agent 统一负责多并发拆派与子任务编排。"
                         )));
@@ -199,7 +195,9 @@ impl KernelRuntime {
                     // tasks are still running (duplicate titles remain guarded below).
                 }
                 let parsed_subagent_role: Option<ha_types::SubagentRole> = raw_subagent_role
-                    .and_then(|s| serde_json::from_value(serde_json::Value::String(s.to_lowercase())).ok());
+                    .and_then(|s| {
+                        serde_json::from_value(serde_json::Value::String(s.to_lowercase())).ok()
+                    });
                 if caller_role == ha_types::ConsoleAgentRole::Implicit
                     && !is_cross_project
                     && parsed_subagent_role.is_none()
@@ -212,26 +210,7 @@ impl KernelRuntime {
                 // of the same logical task (same normalized title in the same project scope).
                 let norm_title = title.trim().to_lowercase();
                 if !norm_title.is_empty() {
-                    let dup_existing = {
-                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                        st.tasks
-                            .values()
-                            .find(|t| {
-                                !t.archived
-                                    && t.stage != Some(TaskStage::Closed)
-                                    && matches!(
-                                        t.status,
-                                        ha_types::TaskStatus::Created
-                                            | ha_types::TaskStatus::Queued
-                                            | ha_types::TaskStatus::Running
-                                            | ha_types::TaskStatus::Waiting
-                                            | ha_types::TaskStatus::Blocked
-                                    )
-                                    && t.project_id == target_proj_id
-                                    && t.title.trim().to_lowercase() == norm_title
-                            })
-                            .map(|t| (t.task_id.clone(), t.title.clone()))
-                    };
+                    let dup_existing = self.find_live_task_by_title(&target_proj_id, &norm_title);
                     if let Some((dup_id, dup_title)) = dup_existing {
                         return Some(err(format!(
                             "防重复派发拦截：相同目标的在途任务已存在（{dup_id}：「{dup_title}」）。一个任务严禁派发两次；即使原派发路径属于历史遗留，只要方向正确就让现有任务继续往前执行完毕，下一次再按新路径派发。"
@@ -272,7 +251,8 @@ impl KernelRuntime {
                 if caller_role == ha_types::ConsoleAgentRole::Implicit
                     && matches!(
                         parsed_subagent_role,
-                        Some(ha_types::SubagentRole::Planner) | Some(ha_types::SubagentRole::Worker)
+                        Some(ha_types::SubagentRole::Planner)
+                            | Some(ha_types::SubagentRole::Worker)
                     )
                 {
                     let rejected_rounds = snap
@@ -291,21 +271,8 @@ impl KernelRuntime {
                 // Physically prevents a single task tree from spiraling into dozens of recursive
                 // Planner/Worker/Reviewer sub-tasks (especially on low-power routers/edge nodes).
                 if let Some(sub_role) = parsed_subagent_role {
-                    let (low_power, total_children, same_role_children) = {
-                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                        let lp = st.power_mode.enabled;
-                        let mut total = 0usize;
-                        let mut same = 0usize;
-                        for t in st.tasks.values() {
-                            if !t.archived && t.parent_task_id.as_deref() == Some(task_id) && t.subagent_role.is_some() {
-                                total += 1;
-                                if t.subagent_role == Some(sub_role) {
-                                    same += 1;
-                                }
-                            }
-                        }
-                        (lp, total, same)
-                    };
+                    let (low_power, total_children, same_role_children) =
+                        self.subagent_child_counts(task_id, sub_role);
                     let max_total = if low_power { 6 } else { 16 };
                     let max_same_role = if low_power { 2 } else { 4 };
                     if total_children >= max_total {
@@ -313,8 +280,10 @@ impl KernelRuntime {
                             "范围膨胀熔断：当前任务树已派生 {total_children} 个子任务（上限 {max_total}，低功耗模式={low_power}），禁止继续拆分或重派新子任务。请立即基于已有产物与证据收口交付，或向上游回报真实边界。"
                         )));
                     }
-                    if matches!(sub_role, ha_types::SubagentRole::Planner | ha_types::SubagentRole::Reviewer)
-                        && same_role_children >= max_same_role
+                    if matches!(
+                        sub_role,
+                        ha_types::SubagentRole::Planner | ha_types::SubagentRole::Reviewer
+                    ) && same_role_children >= max_same_role
                     {
                         return Some(err(format!(
                             "范围膨胀熔断：当前任务树已派发 {same_role_children} 次 {:?}（上限 {max_same_role}），禁止无限循环重派。请直接汇总现有结论并收口，或上报显式 Agent/CEO 裁决。",
@@ -330,14 +299,15 @@ impl KernelRuntime {
                 ) && !effective_directive.contains("[原始需求锚点 · Origin Anchor")
                 {
                     if let Some(anchor) = self.resolve_origin_anchor_for_task(task_id) {
-                        let gate_note = if parsed_subagent_role == Some(ha_types::SubagentRole::Planner) {
+                        let gate_note = if parsed_subagent_role
+                            == Some(ha_types::SubagentRole::Planner)
+                        {
                             "【Planner 原始需求对齐硬门禁】规划前必须逐条核对本子任务是否与上方「原始需求锚点」一致；若派发指令包含原始需求未要求的额外框架/看门狗/回退演练/删除算子等膨胀范围，必须主动裁剪回最小必要边界并在计划中标注 scopeDrift。"
                         } else {
                             "【Reviewer 原始需求对齐硬门禁】审查时必须以「原始需求锚点」为唯一验收基准：一方面拦截补丁式绕过，另一方面禁止借审查扩大原始需求范围、禁止为测试残留要求新建子项目或额外演练框架。"
                         };
-                        effective_directive = format!(
-                            "{anchor}\n{gate_note}\n\n---\n{effective_directive}"
-                        );
+                        effective_directive =
+                            format!("{anchor}\n{gate_note}\n\n---\n{effective_directive}");
                     }
                 }
                 // Planner -> Worker Contract Gate & Injection:
@@ -353,38 +323,8 @@ impl KernelRuntime {
                             .map(|k| k.requires_plan_and_review())
                             .unwrap_or(false)
                             || !write_scope.is_empty());
-                    let (planner_contract, planner_provider_exhausted) = {
-                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                        let contract = st
-                            .tasks
-                            .values()
-                            .filter(|t| {
-                                !t.archived
-                                    && t.parent_task_id.as_deref() == Some(task_id)
-                                    && t.subagent_role == Some(ha_types::SubagentRole::Planner)
-                                    && matches!(
-                                        t.status,
-                                        ha_types::TaskStatus::Succeeded
-                                            | ha_types::TaskStatus::ReadyForReview
-                                    )
-                            })
-                            .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
-                            .and_then(|t| {
-                                t.checkpoint
-                                    .as_ref()
-                                    .map(|c| c.summary.trim().to_string())
-                                    .filter(|s| !s.is_empty())
-                                    .map(|s| (t.task_id.clone(), t.title.clone(), s))
-                            });
-                        let exhausted = st.tasks.values().any(|t| {
-                            !t.archived
-                                && t.parent_task_id.as_deref() == Some(task_id)
-                                && t.subagent_role == Some(ha_types::SubagentRole::Planner)
-                                && t.status == ha_types::TaskStatus::Failed
-                                && t.error.is_some()
-                        });
-                        (contract, exhausted)
-                    };
+                    let (planner_contract, planner_provider_exhausted) =
+                        self.planner_dispatch_evidence(task_id);
                     if requires_planner
                         && planner_contract.is_none()
                         && !planner_provider_exhausted
@@ -407,20 +347,16 @@ impl KernelRuntime {
                 // Framework-Forced Provider Binding: when a subagent role has a configured provider
                 // in `subagent_defaults`, ignore ad-hoc model-supplied `providerId` so routing is
                 // 100% governed by framework config.
-                let role_has_configured_provider = parsed_subagent_role.map(|r| {
-                    let rk = match r {
-                        ha_types::SubagentRole::Planner => "planner",
-                        ha_types::SubagentRole::Reviewer => "reviewer",
-                        ha_types::SubagentRole::Worker => "worker",
-                    };
-                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                    st.subagent_defaults
-                        .get(rk)
-                        .and_then(|c| c.provider.as_deref())
-                        .map(str::trim)
-                        .map(|s| !s.is_empty())
-                        .unwrap_or(false)
-                }).unwrap_or(false);
+                let role_has_configured_provider = parsed_subagent_role
+                    .map(|r| {
+                        let rk = match r {
+                            ha_types::SubagentRole::Planner => "planner",
+                            ha_types::SubagentRole::Reviewer => "reviewer",
+                            ha_types::SubagentRole::Worker => "worker",
+                        };
+                        self.subagent_role_has_provider(rk)
+                    })
+                    .unwrap_or(false);
                 let effective_provider_id = if role_has_configured_provider {
                     None
                 } else {
@@ -481,12 +417,21 @@ impl KernelRuntime {
                         to_agent.as_deref().and_then(|ak| {
                             self.list_tasks_for_agent(Some(ak))
                                 .into_iter()
-                                .find(|t| matches!(t.snapshot.status, ha_types::TaskStatus::Running | ha_types::TaskStatus::Waiting))
+                                .find(|t| {
+                                    matches!(
+                                        t.snapshot.status,
+                                        ha_types::TaskStatus::Running
+                                            | ha_types::TaskStatus::Waiting
+                                    )
+                                })
                                 .map(|t| t.snapshot.task_id)
                         })
                     });
                     if let Some(target_tid) = resolved_target {
-                        return match self.steer_task(&target_tid, &effective_directive, Vec::new()).await {
+                        return match self
+                            .steer_task(&target_tid, &effective_directive, Vec::new())
+                            .await
+                        {
                             Ok(steered) => Some(ok(json!({
                                 "steered": true,
                                 "deliveryMode": "steer",
@@ -508,7 +453,9 @@ impl KernelRuntime {
                                     t.snapshot.task_id != task_id
                                         && matches!(
                                             t.snapshot.status,
-                                            ha_types::TaskStatus::Running | ha_types::TaskStatus::Queued | ha_types::TaskStatus::Created
+                                            ha_types::TaskStatus::Running
+                                                | ha_types::TaskStatus::Queued
+                                                | ha_types::TaskStatus::Created
                                         )
                                 })
                                 .map(|t| t.snapshot.task_id)
@@ -614,14 +561,13 @@ impl KernelRuntime {
                     .unwrap_or(TaskStage::ReadyForReview);
                 let reason = call.arguments.get("reason").and_then(|v| v.as_str());
                 let manager_advisory = self.detect_unproductive_handoff_advisory(tid, holder, to);
-                let epoch = self.get_task(tid).map(|t| t.snapshot.owner_epoch).unwrap_or(1);
+                let epoch = self
+                    .get_task(tid)
+                    .map(|t| t.snapshot.owner_epoch)
+                    .unwrap_or(1);
                 match task_handoff_op(&self.store, tid, holder, to, epoch, stage, reason, None) {
                     Ok(s) => {
-                        self.state
-                            .write()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .tasks
-                            .insert(tid.to_string(), s.clone());
+                        self.cache_task_snapshot(tid, s.clone());
                         self.broadcast_update(
                             "task.updated",
                             json!({ "taskId": tid, "handedTo": to, "stage": stage }),
@@ -636,15 +582,7 @@ impl KernelRuntime {
                             );
                         }
                         if matches!(stage, TaskStage::Executing | TaskStage::Dispatching) {
-                            let is_currently_active = {
-                                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-                                if st.active.contains(tid) {
-                                    st.pending_requeue.insert(tid.to_string());
-                                    true
-                                } else {
-                                    false
-                                }
-                            };
+                            let is_currently_active = self.defer_requeue_if_active(tid);
                             if !is_currently_active {
                                 let _ = self.enqueue(tid);
                             }
@@ -678,16 +616,12 @@ impl KernelRuntime {
                 if let Some(d) = new_dir {
                     let mut upd = std::collections::BTreeMap::new();
                     upd.insert("directive".into(), serde_json::Value::String(d.to_string()));
-                    upd.insert("stage".into(), serde_json::Value::String("executing".into()));
-                    if let Err(e) = self.store.append(&self.store.journal_path(tid), "task.updated", upd) {
+                    upd.insert(
+                        "stage".into(),
+                        serde_json::Value::String("executing".into()),
+                    );
+                    if let Err(e) = self.persist_task_update(tid, upd) {
                         return Some(err(format!("task.resume 更新指令失败：{e}")));
-                    }
-                    if let Some(r) = self.store.rebuild_task_snapshot(tid) {
-                        self.state
-                            .write()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .tasks
-                            .insert(tid.to_string(), r);
                     }
                 }
                 match self.enqueue(tid) {
@@ -745,7 +679,12 @@ impl KernelRuntime {
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
                                 .map(ToString::to_string)
-                                .unwrap_or_else(|| format!("后续排队：{}", dir_text.chars().take(48).collect::<String>()));
+                                .unwrap_or_else(|| {
+                                    format!(
+                                        "后续排队：{}",
+                                        dir_text.chars().take(48).collect::<String>()
+                                    )
+                                });
                             match self.create_task(
                                 TaskCreateInput {
                                     title: follow_title,
@@ -797,11 +736,20 @@ impl KernelRuntime {
                     ha_types::TaskStatus::Queued | ha_types::TaskStatus::Created
                 );
                 let mut upd = std::collections::BTreeMap::new();
-                if let Some(t) = call.arguments.get("title").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(t) = call
+                    .arguments
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     upd.insert("title".into(), serde_json::Value::String(t.to_string()));
                 }
                 if let Some(n) = call.arguments.get("progressNote").and_then(|v| v.as_str()) {
-                    upd.insert("progressNote".into(), serde_json::Value::String(n.to_string()));
+                    upd.insert(
+                        "progressNote".into(),
+                        serde_json::Value::String(n.to_string()),
+                    );
                 }
                 if let Some(d) = new_directive {
                     upd.insert("directive".into(), serde_json::Value::String(d.to_string()));
@@ -811,16 +759,10 @@ impl KernelRuntime {
                         upd.insert("stage".into(), serde_json::Value::String(s.to_string()));
                     }
                 }
-                if let Err(e) = self.store.append(&self.store.journal_path(tid), "task.updated", upd) {
+                if let Err(e) = self.persist_task_update(tid, upd) {
                     return Some(err(e.to_string()));
                 }
-                if let Some(r) = self.store.rebuild_task_snapshot(tid) {
-                    self.state
-                        .write()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .tasks
-                        .insert(tid.to_string(), r);
-                }
+
                 self.broadcast_update("task.updated", json!({ "taskId": tid }));
                 Some(ok(json!({
                     "updated": true,
@@ -904,7 +846,11 @@ impl KernelRuntime {
                 // Live-Turn Checkpoint + Summary Law: ALWAYS commit a 3-layer final checkpoint on
                 // `tid` (whether closing self or closing a delegated task) and advance the
                 // Explicit/CEO session conversation with the non-empty summary.
-                let fc = if tid == task_id { turn_file_changes } else { &[] };
+                let fc = if tid == task_id {
+                    turn_file_changes
+                } else {
+                    &[]
+                };
                 self.ensure_terminal_checkpoint_and_summary(
                     tid,
                     outcome,
@@ -941,20 +887,7 @@ impl KernelRuntime {
                 self.reconcile_plan_steps_on_terminal(tid, outcome);
                 match task_close_op(&self.store, tid, holder, close_roles, outcome, summary) {
                     Ok(s) => {
-                        let abort_tx = {
-                            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-                            st.tasks.insert(tid.to_string(), s.clone());
-                            st.queue.retain(|id| id != tid);
-                            if tid != task_id {
-                                st.active.remove(tid);
-                                st.abort_txs.remove(tid)
-                            } else {
-                                None
-                            }
-                        };
-                        if let Some(tx) = abort_tx {
-                            let _ = tx.send(true);
-                        }
+                        self.apply_closed_task(tid, s.clone(), tid != task_id);
                         // If the closed top-level task was bound to a Ticket, resolve/reject the
                         // Ticket cleanly so linked Bugs and originator callbacks never stall.
                         if s.subagent_role.is_none() {
@@ -1020,7 +953,9 @@ impl KernelRuntime {
                     })
                     .unwrap_or_default();
                 match self.update_task_plan_steps(target_tid, parsed) {
-                    Ok(t) => Some(ok(json!({ "ok": true, "planSteps": t.snapshot.plan_steps }).to_string())),
+                    Ok(t) => Some(ok(
+                        json!({ "ok": true, "planSteps": t.snapshot.plan_steps }).to_string(),
+                    )),
                     Err(e) => Some(err(e.to_string())),
                 }
             }
@@ -1062,7 +997,11 @@ impl KernelRuntime {
                     .or(Some(summary.as_str()));
                 if let (Some(pid), Some(auto_name)) = (
                     snap.project_id.as_deref(),
-                    ha_operators::intake_op::derive_auto_project_name(ckpt_title, None, &snap.title),
+                    ha_operators::intake_op::derive_auto_project_name(
+                        ckpt_title,
+                        None,
+                        &snap.title,
+                    ),
                 ) {
                     self.auto_rename_project_if_unlocked(pid, &auto_name);
                 }
@@ -1148,10 +1087,11 @@ impl KernelRuntime {
                         rb.insert("purpose".into(), serde_json::Value::String(p.to_string()));
                     }
                     rb.insert("summary".into(), serde_json::Value::String(summary.clone()));
-                    if let Err(e) = self
-                        .store
-                        .append(&self.store.journal_path(task_id), "checkpoint.rollback", rb)
-                    {
+                    if let Err(e) = self.store.append(
+                        &self.store.journal_path(task_id),
+                        "checkpoint.rollback",
+                        rb,
+                    ) {
                         return Some(err(format!("checkpoint.rollback 落盘失败：{e}")));
                     }
                 } else {
@@ -1194,7 +1134,9 @@ impl KernelRuntime {
                         self.config.context_window_tokens,
                     );
                     let has_inflight_children = self.has_inflight_delegations(task_id);
-                    if ha_types::ConsoleAgentRole::from_agent_key(holder) == ha_types::ConsoleAgentRole::Memory {
+                    if ha_types::ConsoleAgentRole::from_agent_key(holder)
+                        == ha_types::ConsoleAgentRole::Memory
+                    {
                         // Independent Memory Agent audit tasks self-close cleanly upon turn.end
                         // without waking Explicit/CEO or leaving orphan ReadyForReview items.
                         self.reconcile_plan_steps_on_terminal(task_id, &outcome);
@@ -1206,9 +1148,7 @@ impl KernelRuntime {
                             &outcome,
                             Some(&user_summary),
                         ) {
-                            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-                            st.tasks.insert(task_id.to_string(), closed_mem);
-                            st.queue.retain(|id| id != task_id);
+                            self.cache_task_snapshot_and_dequeue(task_id, closed_mem);
                         }
                         self.broadcast_update(
                             "task.updated",
@@ -1227,10 +1167,7 @@ impl KernelRuntime {
                     } else {
                         // Ensure finished task is immediately removed from pending queue so parent
                         // `has_inflight_delegations` accurately reflects that this child has completed.
-                        {
-                            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-                            st.queue.retain(|id| id != task_id);
-                        }
+                        self.dequeue_task(task_id);
                         // Reconcile any remaining open plan steps before returning ownership
                         self.reconcile_plan_steps_on_terminal(task_id, &outcome);
                         // Return ownership back to creator FIRST so Reviewer ReviewReceipt is minted
@@ -1257,16 +1194,29 @@ impl KernelRuntime {
                                 );
                             } else {
                                 let mut tdata = std::collections::BTreeMap::new();
-                                tdata.insert("ticketId".into(), serde_json::Value::String(bound_tkt.clone()));
-                                tdata.insert("actor".into(), serde_json::Value::String(holder.to_string()));
-                                tdata.insert("summary".into(), serde_json::Value::String(user_summary.clone()));
+                                tdata.insert(
+                                    "ticketId".into(),
+                                    serde_json::Value::String(bound_tkt.clone()),
+                                );
+                                tdata.insert(
+                                    "actor".into(),
+                                    serde_json::Value::String(holder.to_string()),
+                                );
+                                tdata.insert(
+                                    "summary".into(),
+                                    serde_json::Value::String(user_summary.clone()),
+                                );
                                 tdata.insert(
                                     if is_rej { "reason" } else { "resolution" }.into(),
                                     serde_json::Value::String(user_summary.clone()),
                                 );
                                 let _ = self.store.append(
                                     &self.tickets_journal_path(),
-                                    if is_rej { "ticket.rejected" } else { "ticket.resolved" },
+                                    if is_rej {
+                                        "ticket.rejected"
+                                    } else {
+                                        "ticket.resolved"
+                                    },
                                     tdata,
                                 );
                             }
@@ -1285,21 +1235,20 @@ impl KernelRuntime {
                 {
                     self.append_chat("assistant", &user_summary, Some(holder), Some(task_id), &[]);
                 }
-                let standby_waiting_children = !should_rollback && self.has_inflight_delegations(task_id);
+                let standby_waiting_children =
+                    !should_rollback && self.has_inflight_delegations(task_id);
                 let returned_to = if !should_rollback && !standby_waiting_children {
                     snap.creator_id.as_deref().filter(|c| *c != holder)
                 } else {
                     None
                 };
-                Some(ok(
-                    json!({
-                        "committed": true,
-                        "outcome": outcome,
-                        "standbyWaitingChildren": standby_waiting_children,
-                        "returnedToCreator": returned_to,
-                    })
-                    .to_string(),
-                ))
+                Some(ok(json!({
+                    "committed": true,
+                    "outcome": outcome,
+                    "standbyWaitingChildren": standby_waiting_children,
+                    "returnedToCreator": returned_to,
+                })
+                .to_string()))
             }
             _ => None,
         }

@@ -1,0 +1,360 @@
+use crate::JsonlStore;
+use chrono::Utc;
+use ha_types::{JournalEntry, KernelError, TaskSnapshot};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use uuid::Uuid;
+
+impl JsonlStore {
+    fn lock_for_path(&self, path: &Path) -> Arc<Mutex<()>> {
+        let mut map = self
+            .path_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        Arc::clone(
+            map.entry(path.to_path_buf())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    }
+
+    pub fn journal_path(&self, task_id: &str) -> PathBuf {
+        self.task_dir(task_id).join("journal.jsonl")
+    }
+
+    pub fn trace_path(&self, task_id: &str) -> PathBuf {
+        self.task_dir(task_id).join("trace.jsonl")
+    }
+
+    pub fn list_task_ids(&self) -> Vec<String> {
+        let tasks_root = self.root_dir.join("tasks");
+        let Ok(rd) = fs::read_dir(&tasks_root) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for entry in rd.flatten() {
+            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if self.journal_path(&name).exists() {
+                    out.push(name);
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Crash-tolerant replay: skips any truncated trailing line from an unclean shutdown,
+    /// while logging mid-file corruption rather than silently swallowing it.
+    pub fn replay(&self, file_path: &Path) -> Vec<JournalEntry> {
+        let raw = match fs::read_to_string(file_path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+            Err(e) => {
+                eprintln!("[ha-store] replay I/O error reading {}: {e}", file_path.display());
+                return Vec::new();
+            }
+        };
+        let mut entries = Vec::new();
+        let lines: Vec<&str> = raw.lines().collect();
+        let last_idx = lines.len().saturating_sub(1);
+        for (idx, line) in lines.iter().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            match serde_json::from_str::<JournalEntry>(trimmed) {
+                Ok(entry) => entries.push(entry),
+                Err(e) if idx < last_idx => {
+                    eprintln!(
+                        "[ha-store] corrupt mid-file JSONL line {}:{} skipped: {e}",
+                        file_path.display(),
+                        idx + 1
+                    );
+                }
+                Err(_) => {}
+            }
+        }
+        entries
+    }
+
+    /// O(1)-memory tail reader: seeks to the last `max_tail_bytes` of large JSONL files
+    /// so reading a 500MB+ trace file never loads the entire file into RAM.
+    pub fn replay_tail(
+        &self,
+        file_path: &Path,
+        max_entries: usize,
+        max_tail_bytes: u64,
+    ) -> Vec<JournalEntry> {
+        use std::io::{Read, Seek, SeekFrom};
+        let Ok(mut file) = fs::File::open(file_path) else {
+            return Vec::new();
+        };
+        let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let skip_first_partial = file_len > max_tail_bytes;
+        if skip_first_partial {
+            let _ = file.seek(SeekFrom::Start(file_len - max_tail_bytes));
+        }
+        let mut buf = Vec::with_capacity(file_len.min(max_tail_bytes) as usize);
+        if file.read_to_end(&mut buf).is_err() {
+            return Vec::new();
+        }
+        let raw = String::from_utf8_lossy(&buf);
+        let mut lines = raw.lines();
+        if skip_first_partial {
+            let _ = lines.next();
+        }
+        let mut ring = std::collections::VecDeque::with_capacity(max_entries.min(256));
+        for line in lines {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(entry) = serde_json::from_str::<JournalEntry>(trimmed) {
+                if ring.len() >= max_entries {
+                    ring.pop_front();
+                }
+                ring.push_back(entry);
+            }
+        }
+        ring.into_iter().collect()
+    }
+
+    fn resolve_last_seq_cold(&self, file_path: &Path) -> u64 {
+        for window in [64 * 1024u64, 512 * 1024, 4 * 1024 * 1024] {
+            let tail = self.replay_tail(file_path, 1, window);
+            if let Some(last) = tail.last() {
+                return last.seq;
+            }
+            let file_len = fs::metadata(file_path).map(|m| m.len()).unwrap_or(0);
+            if file_len <= window {
+                return 0;
+            }
+        }
+        self.replay(file_path).last().map(|e| e.seq).unwrap_or(0)
+    }
+
+    fn ensure_trailing_newline_if_needed(file_path: &Path) -> Result<(), KernelError> {
+        use std::io::{Read, Seek, SeekFrom};
+        let Ok(mut f) = OpenOptions::new().read(true).write(true).open(file_path) else {
+            return Ok(());
+        };
+        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        if len == 0 {
+            return Ok(());
+        }
+        if f.seek(SeekFrom::End(-1)).is_ok() {
+            let mut last_byte = [0u8; 1];
+            if f.read_exact(&mut last_byte).is_ok() && last_byte[0] != b'\n' {
+                f.seek(SeekFrom::End(0))?;
+                f.write_all(b"\n")?;
+            }
+        }
+        Ok(())
+    }
+
+    fn append_unlocked(
+        &self,
+        file_path: &Path,
+        kind: impl Into<String>,
+        data: BTreeMap<String, Value>,
+    ) -> Result<JournalEntry, KernelError> {
+        if let Some(parent) = file_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let kind_str = kind.into();
+        let cached_seq = self
+            .seq_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(file_path)
+            .copied();
+        let last_seq = match cached_seq {
+            Some(s) => s,
+            None => {
+                // On cold open, repair any crash-truncated trailing line so the new entry
+                // never concatenates onto a corrupt line and gets lost on replay.
+                Self::ensure_trailing_newline_if_needed(file_path)?;
+                self.resolve_last_seq_cold(file_path)
+            }
+        };
+        let next_seq = last_seq + 1;
+        let entry = JournalEntry {
+            seq: next_seq,
+            ts: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            kind: kind_str.clone(),
+            data,
+        };
+        let line = serde_json::to_string(&entry)?;
+        let mut file = OpenOptions::new().create(true).append(true).open(file_path)?;
+        writeln!(file, "{line}")?;
+        if matches!(
+            kind_str.as_str(),
+            "checkpoint" | "task.closed" | "task.handoff" | "task.created" | "task.approval_resolved"
+        ) {
+            file.sync_data()?;
+        }
+        self.seq_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(file_path.to_path_buf(), next_seq);
+        Ok(entry)
+    }
+
+    pub fn with_path_lock<T, F: FnOnce() -> T>(&self, file_path: &Path, f: F) -> T {
+        let lock = self.lock_for_path(file_path);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        f()
+    }
+
+    /// Return the next monotonic sequence number for `file_path` using the store's per-path
+    /// `seq_cache` (bounded cold-tail scan, zero full-file read, zero global static leaks).
+    pub fn next_seq_for_path(&self, file_path: &Path) -> u64 {
+        let lock = self.lock_for_path(file_path);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let cached = self
+            .seq_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(file_path)
+            .copied();
+        let last = match cached {
+            Some(s) => s,
+            None => self.resolve_last_seq_cold(file_path),
+        };
+        let next = last + 1;
+        self.seq_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(file_path.to_path_buf(), next);
+        next
+    }
+
+    /// Atomically read, transform, and rewrite a JSONL file while holding its per-path lock
+    /// across the entire read-modify-write cycle (eliminating TOCTOU lost-append races).
+    pub fn update_atomic<F>(
+        &self,
+        file_path: &Path,
+        transform: F,
+    ) -> Result<Vec<JournalEntry>, KernelError>
+    where
+        F: FnOnce(Vec<JournalEntry>) -> Vec<JournalEntry>,
+    {
+        let lock = self.lock_for_path(file_path);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let kept = transform(self.replay(file_path));
+        if let Some(parent) = file_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut buf = String::new();
+        for e in &kept {
+            buf.push_str(&serde_json::to_string(e)?);
+            buf.push('\n');
+        }
+        let tmp = file_path.with_extension(format!("tmp-{}", Uuid::new_v4().simple()));
+        let mut f = fs::File::create(&tmp)?;
+        if let Err(e) = f.write_all(buf.as_bytes()).and_then(|_| f.sync_data()) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        drop(f);
+        if let Err(e) = fs::rename(&tmp, file_path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        let max_seq = kept.iter().map(|e| e.seq).max().unwrap_or(0);
+        self.seq_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(file_path.to_path_buf(), max_seq);
+        Ok(kept)
+    }
+
+    /// Atomically rewrite a JSONL file while holding its per-path lock so concurrent appends
+    /// cannot be silently lost during read-filter-rename operations.
+    pub fn rewrite_atomic(
+        &self,
+        file_path: &Path,
+        entries: &[JournalEntry],
+    ) -> Result<(), KernelError> {
+        self.update_atomic(file_path, |_| entries.to_vec())?;
+        Ok(())
+    }
+
+    pub fn append(
+        &self,
+        file_path: &Path,
+        kind: impl Into<String>,
+        data: BTreeMap<String, Value>,
+    ) -> Result<JournalEntry, KernelError> {
+        let lock = self.lock_for_path(file_path);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.append_unlocked(file_path, kind, data)
+    }
+
+    /// Persistent CAS transition guarded by `ownerEpoch` and serialized per task journal.
+    pub fn cas_task_transition<F>(
+        &self,
+        task_id: &str,
+        expected_epoch: u64,
+        kind: &str,
+        build_data: F,
+    ) -> Result<(JournalEntry, TaskSnapshot), KernelError>
+    where
+        F: FnOnce(Option<&TaskSnapshot>, u64) -> BTreeMap<String, Value>,
+    {
+        let jpath = self.journal_path(task_id);
+        let lock = self.lock_for_path(&jpath);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let current = self.rebuild_task_snapshot(task_id);
+        let actual_epoch = current.as_ref().map(|s| s.owner_epoch).unwrap_or(0);
+        if actual_epoch != expected_epoch {
+            return Err(KernelError::CasConflict {
+                task_id: task_id.to_string(),
+                expected: expected_epoch,
+                actual: actual_epoch,
+            });
+        }
+        let next_epoch = actual_epoch + 1;
+        let mut data = build_data(current.as_ref(), next_epoch);
+        data.insert("ownerEpoch".to_string(), Value::from(next_epoch));
+        let entry = self.append_unlocked(&jpath, kind, data)?;
+        let snap = self
+            .rebuild_task_snapshot(task_id)
+            .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
+        Ok((entry, snap))
+    }
+
+}
+
+impl ha_types::JournalSink for JsonlStore {
+    fn journal_path(&self, task_id: &str) -> std::path::PathBuf {
+        JsonlStore::journal_path(self, task_id)
+    }
+
+    fn append(
+        &self,
+        path: &std::path::Path,
+        kind: &str,
+        data: BTreeMap<String, Value>,
+    ) -> Result<JournalEntry, KernelError> {
+        JsonlStore::append(self, path, kind, data)
+    }
+
+    fn rebuild_task_snapshot(&self, task_id: &str) -> Option<TaskSnapshot> {
+        JsonlStore::rebuild_task_snapshot(self, task_id)
+    }
+
+    fn cas_task_transition_box(
+        &self,
+        task_id: &str,
+        expected_epoch: u64,
+        kind: &str,
+        build_data: Box<dyn FnOnce(Option<&TaskSnapshot>, u64) -> BTreeMap<String, Value> + '_>,
+    ) -> Result<(JournalEntry, TaskSnapshot), KernelError> {
+        JsonlStore::cas_task_transition(self, task_id, expected_epoch, kind, build_data)
+    }
+}

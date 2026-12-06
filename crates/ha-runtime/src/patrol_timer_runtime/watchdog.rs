@@ -1,36 +1,5 @@
 use super::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PatrolTickOutcome {
-    Sent,
-    DeferredBusy,
-    Inactive,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TimerScheduleRecord {
-    pub timer_id: String,
-    pub holder_agent: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub task_id: Option<String>,
-    pub delay_secs: u64,
-    pub reason: String,
-    pub fire_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PatrolSubscription {
-    pub subscription_id: String,
-    pub subscriber_agent: String,
-    pub interval_secs: u64,
-    pub task_ids: Vec<String>,
-    pub reason: String,
-    pub active: bool,
-    pub created_at: String,
-}
-
 impl KernelRuntime {
     /// Computes the 4-step Manager Scope Diagnosis for a project (or global scope when `project_id` is None).
     pub fn diagnose_project_scope(
@@ -82,7 +51,11 @@ impl KernelRuntime {
                     gp.id.clone(),
                     gp.name.clone(),
                     key,
-                    if gp.cwd.trim().is_empty() { None } else { Some(gp.cwd.clone()) },
+                    if gp.cwd.trim().is_empty() {
+                        None
+                    } else {
+                        Some(gp.cwd.clone())
+                    },
                 ));
             }
             for ws in &st.workspaces.workspaces {
@@ -92,7 +65,11 @@ impl KernelRuntime {
                         p.id.clone(),
                         p.name.clone(),
                         key,
-                        if p.cwd.trim().is_empty() { None } else { Some(p.cwd.clone()) },
+                        if p.cwd.trim().is_empty() {
+                            None
+                        } else {
+                            Some(p.cwd.clone())
+                        },
                     ));
                 }
             }
@@ -203,294 +180,6 @@ impl KernelRuntime {
         woken_tasks
     }
 
-    fn save_patrol_subscriptions(&self) {
-        let active_subs: Vec<PatrolSubscription> = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .patrol_subscriptions
-            .values()
-            .filter(|s| s.active)
-            .cloned()
-            .collect();
-        if let Ok(json) = serde_json::to_string_pretty(&active_subs) {
-            let _ = write_file_atomic(&self.config.data_root.join("patrol-subscriptions.json"), &json);
-        }
-    }
-
-    /// Returns `true` when `agent_key` is actively executing or queued for inference
-    /// (request / response / tool execution). Waiting on a built-in timer is NOT busy.
-    pub fn is_agent_busy(&self, agent_key: &str) -> bool {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        st.tasks.values().any(|t| {
-            if t.archived || t.stage == Some(TaskStage::Closed) {
-                return false;
-            }
-            let owned = t.agent_key.as_deref() == Some(agent_key)
-                || t.current_owner.as_deref() == Some(agent_key);
-            if !owned {
-                return false;
-            }
-            if st.active.contains(&t.task_id) || st.queue.iter().any(|q| q == &t.task_id) {
-                return true;
-            }
-            let waiting_on_timer = st
-                .pending_timers
-                .values()
-                .any(|tmr| tmr.task_id.as_deref() == Some(t.task_id.as_str()));
-            if waiting_on_timer {
-                return false;
-            }
-            matches!(t.status, TaskStatus::Running | TaskStatus::Queued)
-        })
-    }
-
-    /// Attempts to deliver a single patrol tick for `sid`.
-    /// Strictly defers without sending (`DeferredBusy`) while the subscriber agent is busy.
-    pub fn try_dispatch_patrol_tick(self: &Arc<Self>, sid: &str) -> PatrolTickOutcome {
-        let sub_opt = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .patrol_subscriptions
-            .get(sid)
-            .filter(|s| s.active)
-            .cloned();
-        let Some(active_sub) = sub_opt else {
-            return PatrolTickOutcome::Inactive;
-        };
-        if self.is_agent_busy(&active_sub.subscriber_agent) {
-            return PatrolTickOutcome::DeferredBusy;
-        }
-        let report = self.inspect_task_anomalies();
-        let summary = format!(
-            "[主动巡航订阅 {} 报告] 监控原因：{}；当前状态检查结果：{}",
-            active_sub.subscription_id, active_sub.reason, report
-        );
-        let _ = self.send_agent_comm(
-            "patrol-subscription",
-            &active_sub.subscriber_agent,
-            "巡航订阅状态报告",
-            &summary,
-        );
-        PatrolTickOutcome::Sent
-    }
-
-    fn spawn_patrol_loop(self: &Arc<Self>, sid: String, clamped_secs: u64) {
-        if tokio::runtime::Handle::try_current().is_ok() {
-            let rt = Arc::clone(self);
-            let defer_secs = (clamped_secs / 4).clamp(5, 30);
-            tokio::spawn(async move {
-                loop {
-                    tokio::time::sleep(std::time::Duration::from_secs(clamped_secs)).await;
-                    loop {
-                        match rt.try_dispatch_patrol_tick(&sid) {
-                            PatrolTickOutcome::Inactive => return,
-                            PatrolTickOutcome::Sent => break,
-                            PatrolTickOutcome::DeferredBusy => {
-                                tokio::time::sleep(std::time::Duration::from_secs(defer_secs)).await;
-                            }
-                        }
-                    }
-                }
-            });
-        }
-    }
-
-    /// Returns `true` if `task_id` currently has an active built-in timer scheduled.
-    pub fn has_pending_timer(&self, task_id: &str) -> bool {
-        self.state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .pending_timers
-            .values()
-            .any(|tmr| tmr.task_id.as_deref() == Some(task_id))
-    }
-
-    fn save_pending_timers(&self) {
-        let items: Vec<TimerScheduleRecord> = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .pending_timers
-            .values()
-            .cloned()
-            .collect();
-        if let Ok(json) = serde_json::to_string_pretty(&items) {
-            let _ = write_file_atomic(&self.config.data_root.join("pending-timers.json"), &json);
-        }
-    }
-
-    pub(crate) fn restore_pending_timers(self: &Arc<Self>) {
-        let path = self.config.data_root.join("pending-timers.json");
-        let Ok(raw) = std::fs::read_to_string(&path) else {
-            return;
-        };
-        let Ok(items) = serde_json::from_str::<Vec<TimerScheduleRecord>>(&raw) else {
-            return;
-        };
-        let now = chrono::Utc::now();
-        for rec in items {
-            let remaining_secs = chrono::DateTime::parse_from_rfc3339(&rec.fire_at)
-                .ok()
-                .map(|dt| {
-                    dt.with_timezone(&chrono::Utc)
-                        .signed_duration_since(now)
-                        .num_seconds()
-                        .max(1) as u64
-                })
-                .unwrap_or(1);
-            self.state
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .pending_timers
-                .insert(rec.timer_id.clone(), rec.clone());
-            self.spawn_timer_task(rec, remaining_secs);
-        }
-    }
-
-    fn spawn_timer_task(self: &Arc<Self>, rec: TimerScheduleRecord, wait_secs: u64) {
-        if tokio::runtime::Handle::try_current().is_err() {
-            return;
-        }
-        let rt = Arc::clone(self);
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(wait_secs)).await;
-            // If this timer was replaced/cancelled by a newer schedule_timer call, exit cleanly.
-            let still_registered = rt
-                .state
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .pending_timers
-                .contains_key(&rec.timer_id);
-            if !still_registered {
-                return;
-            }
-            // If the bound task is already closed/archived, retire the timer without spurious wakeup.
-            if let Some(ref tid) = rec.task_id {
-                let already_done = {
-                    let st = rt.state.read().unwrap_or_else(|e| e.into_inner());
-                    st.tasks
-                        .get(tid)
-                        .map(|t| t.archived || t.stage == Some(TaskStage::Closed))
-                        .unwrap_or(true)
-                };
-                if already_done {
-                    {
-                        let mut st = rt.state.write().unwrap_or_else(|e| e.into_inner());
-                        st.pending_timers.remove(&rec.timer_id);
-                    }
-                    rt.save_pending_timers();
-                    return;
-                }
-            }
-            while rt.is_agent_busy(&rec.holder_agent) {
-                tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-                let still_alive = rt
-                    .state
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .pending_timers
-                    .contains_key(&rec.timer_id);
-                if !still_alive {
-                    return;
-                }
-            }
-            let notice = format!(
-                "[内置定时器唤醒 {}] 定时等待（{} 秒）已到期。等待原因：{}。请立即继续推进任务。",
-                rec.timer_id, rec.delay_secs, rec.reason
-            );
-            let _ = rt.send_agent_comm(
-                "timer-wakeup",
-                &rec.holder_agent,
-                "内置定时器到期唤醒",
-                &notice,
-            );
-            if let Some(ref tid) = rec.task_id {
-                let should_wake = {
-                    let st = rt.state.read().unwrap_or_else(|e| e.into_inner());
-                    st.tasks.get(tid).map(|t| {
-                        !t.archived
-                            && t.stage != Some(TaskStage::Closed)
-                            && !st.active.contains(tid)
-                            && !st.queue.iter().any(|q| q == tid)
-                    })
-                }
-                .unwrap_or(false);
-                if should_wake {
-                    // Append wake notice as `task.input` — NEVER overwrite the task's original `directive`.
-                    let mut inp = BTreeMap::new();
-                    inp.insert("text".into(), Value::String(notice.clone()));
-                    let _ = rt.store.append(&rt.store.journal_path(tid), "task.input", inp);
-                    let mut upd = BTreeMap::new();
-                    upd.insert(
-                        "progressNote".into(),
-                        Value::String(format!("内置定时器 {} 到期唤醒", rec.timer_id)),
-                    );
-                    let _ = rt.store.append(&rt.store.journal_path(tid), "task.updated", upd);
-                    if let Some(rebuilt) = rt.store.rebuild_task_snapshot(tid) {
-                        rt.state
-                            .write()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .tasks
-                            .insert(tid.clone(), rebuilt);
-                    }
-                    let _ = rt.enqueue(tid);
-                }
-            }
-            // Remove timer from persistent store only AFTER wakeup delivery succeeds
-            // so a crash during busy-deferral never loses the timer.
-            {
-                let mut st = rt.state.write().unwrap_or_else(|e| e.into_inner());
-                st.pending_timers.remove(&rec.timer_id);
-            }
-            rt.save_pending_timers();
-            rt.broadcast_update(
-                "timer.fired",
-                json!({
-                    "timerId": rec.timer_id,
-                    "holderAgent": rec.holder_agent,
-                    "taskId": rec.task_id,
-                }),
-            );
-        });
-    }
-
-    /// Built-in one-shot timer wakeup (replaces shell `sleep` for waits > 2 minutes).
-    /// Persists across restarts and respects busy-deferral (busy -> defer until idle).
-    pub fn schedule_timer(
-        self: &Arc<Self>,
-        holder_agent: &str,
-        task_id: Option<String>,
-        delay_secs: u64,
-        reason: &str,
-    ) -> TimerScheduleRecord {
-        let clamped_secs = delay_secs.clamp(5, 86_400);
-        let timer_id = format!("tmr-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-        let fire_at = (chrono::Utc::now() + chrono::Duration::seconds(clamped_secs as i64))
-            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        let rec = TimerScheduleRecord {
-            timer_id: timer_id.clone(),
-            holder_agent: holder_agent.to_string(),
-            task_id: task_id.clone(),
-            delay_secs: clamped_secs,
-            reason: reason.to_string(),
-            fire_at,
-        };
-        {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            // Deduplicate: replace any older pending timer for the same (holder_agent, task_id)
-            // so timers never stack up and fight with task dispatch.
-            st.pending_timers.retain(|_, existing| {
-                !(existing.holder_agent == holder_agent && existing.task_id == task_id)
-            });
-            st.pending_timers.insert(timer_id, rec.clone());
-        }
-        self.save_pending_timers();
-        self.spawn_timer_task(rec.clone(), clamped_secs);
-        rec
-    }
-
     /// Returns the timestamp of the latest REAL progress entry in `tid`'s journal
     /// (excluding framework `task.stall_self_wake` nudges so self-wakes never fake progress).
     fn last_real_progress_timestamp(
@@ -511,15 +200,17 @@ impl KernelRuntime {
         }
         chrono::DateTime::parse_from_rfc3339(fallback_updated_at)
             .ok()
-            .map(|dt| (dt.with_timezone(&chrono::Utc), fallback_updated_at.to_string()))
+            .map(|dt| {
+                (
+                    dt.with_timezone(&chrono::Utc),
+                    fallback_updated_at.to_string(),
+                )
+            })
     }
 
     /// Framework-level active subagent stall detector (zero LLM tokens, no patrol required).
     /// Max tolerated Running period without real progress is 5 minutes (300s).
-    pub fn detect_stalled_active_tasks(
-        self: &Arc<Self>,
-        stall_threshold_secs: u64,
-    ) -> Vec<String> {
+    pub fn detect_stalled_active_tasks(self: &Arc<Self>, stall_threshold_secs: u64) -> Vec<String> {
         self.detect_stalled_active_tasks_at(stall_threshold_secs, chrono::Utc::now())
     }
 
@@ -532,7 +223,14 @@ impl KernelRuntime {
         stall_threshold_secs: u64,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Vec<String> {
-        let candidates: Vec<(String, String, Option<String>, Option<String>, String, String)> = {
+        let candidates: Vec<(
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            String,
+            String,
+        )> = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             st.tasks
                 .values()
@@ -572,7 +270,9 @@ impl KernelRuntime {
 
         let mut stalled = Vec::new();
         for (tid, holder, creator_opt, parent_tid_opt, title, fallback_updated_at) in candidates {
-            let Some((last_dt, last_ts)) = self.last_real_progress_timestamp(&tid, &fallback_updated_at) else {
+            let Some((last_dt, last_ts)) =
+                self.last_real_progress_timestamp(&tid, &fallback_updated_at)
+            else {
                 continue;
             };
             let idle_secs = now.signed_duration_since(last_dt).num_seconds();
@@ -582,7 +282,8 @@ impl KernelRuntime {
                 let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
                 let prev_ts = st.patrol_woken_parents.get(&progress_key).cloned();
                 if prev_ts.as_deref() != Some(last_ts.as_str()) {
-                    st.patrol_woken_parents.insert(progress_key, last_ts.clone());
+                    st.patrol_woken_parents
+                        .insert(progress_key, last_ts.clone());
                     if prev_ts.is_some() {
                         // Real progress advanced -> reset consecutive stall strike count!
                         st.patrol_woken_parents.remove(&count_key);
@@ -590,7 +291,15 @@ impl KernelRuntime {
                 }
             }
             if idle_secs >= stall_threshold_secs as i64 {
-                stalled.push((tid, holder, creator_opt, parent_tid_opt, title, idle_secs, last_ts));
+                stalled.push((
+                    tid,
+                    holder,
+                    creator_opt,
+                    parent_tid_opt,
+                    title,
+                    idle_secs,
+                    last_ts,
+                ));
             }
         }
 
@@ -629,11 +338,13 @@ impl KernelRuntime {
                 upd.insert("attempt".into(), Value::from(attempt as u64));
                 upd.insert(
                     "progressNote".into(),
-                    Value::String(format!("停滞 {idle_secs} 秒无真实进展，框架已发起第 {attempt} 次自愈唤醒")),
+                    Value::String(format!(
+                        "停滞 {idle_secs} 秒无真实进展，框架已发起第 {attempt} 次自愈唤醒"
+                    )),
                 );
-                let _ = self
-                    .store
-                    .append(&self.store.journal_path(&tid), "task.stall_self_wake", upd);
+                let _ =
+                    self.store
+                        .append(&self.store.journal_path(&tid), "task.stall_self_wake", upd);
                 let _ = self.enqueue(&tid);
                 self.broadcast_update(
                     "task.stall_self_wake",
@@ -703,9 +414,13 @@ impl KernelRuntime {
                     upd.insert("stage".into(), Value::String("executing".into()));
                     upd.insert(
                         "progressNote".into(),
-                        Value::String(format!("子任务 {tid} 连续自唤醒失败，框架已升级唤醒父级处理")),
+                        Value::String(format!(
+                            "子任务 {tid} 连续自唤醒失败，框架已升级唤醒父级处理"
+                        )),
                     );
-                    let _ = self.store.append(&self.store.journal_path(pid), "task.updated", upd);
+                    let _ = self
+                        .store
+                        .append(&self.store.journal_path(pid), "task.updated", upd);
                     if let Some(rebuilt) = self.store.rebuild_task_snapshot(pid) {
                         self.state
                             .write()
@@ -735,7 +450,11 @@ impl KernelRuntime {
                             "卡死任务兜底责任人唤醒",
                             &notice,
                         );
-                        self.wake_explicit_hub_for_lifecycle(&hub, snap_for_hub.project_id.as_deref(), &notice);
+                        self.wake_explicit_hub_for_lifecycle(
+                            &hub,
+                            snap_for_hub.project_id.as_deref(),
+                            &notice,
+                        );
                     }
                 }
             }
@@ -771,8 +490,13 @@ impl KernelRuntime {
             if let Some(ref tid) = found {
                 if st.active.contains(tid) {
                     let mut inp = BTreeMap::new();
-                    inp.insert("text".into(), Value::String(format!("[生命周期守护唤醒]\n{notice}")));
-                    let _ = self.store.append(&self.store.journal_path(tid), "task.input", inp);
+                    inp.insert(
+                        "text".into(),
+                        Value::String(format!("[生命周期守护唤醒]\n{notice}")),
+                    );
+                    let _ = self
+                        .store
+                        .append(&self.store.journal_path(tid), "task.input", inp);
                     st.pending_requeue.insert(tid.clone());
                     return;
                 }
@@ -781,12 +505,22 @@ impl KernelRuntime {
         };
         if let Some(tid) = existing_main {
             let mut inp = BTreeMap::new();
-            inp.insert("text".into(), Value::String(format!("[生命周期守护唤醒]\n{notice}")));
-            let _ = self.store.append(&self.store.journal_path(&tid), "task.input", inp);
+            inp.insert(
+                "text".into(),
+                Value::String(format!("[生命周期守护唤醒]\n{notice}")),
+            );
+            let _ = self
+                .store
+                .append(&self.store.journal_path(&tid), "task.input", inp);
             let mut upd = BTreeMap::new();
             upd.insert("stage".into(), Value::String("executing".into()));
-            upd.insert("progressNote".into(), Value::String("框架生命周期守护唤醒责任人".into()));
-            let _ = self.store.append(&self.store.journal_path(&tid), "task.updated", upd);
+            upd.insert(
+                "progressNote".into(),
+                Value::String("框架生命周期守护唤醒责任人".into()),
+            );
+            let _ = self
+                .store
+                .append(&self.store.journal_path(&tid), "task.updated", upd);
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(&tid) {
                 self.state
                     .write()
@@ -863,7 +597,12 @@ impl KernelRuntime {
             match snap.status {
                 TaskStatus::Blocked => {
                     // Only auto-wake Manager for internal Blocked tasks (not human-only WaitingUser).
-                    if snap.pending_approval.as_ref().map(|a| a.requires_human).unwrap_or(false) {
+                    if snap
+                        .pending_approval
+                        .as_ref()
+                        .map(|a| a.requires_human)
+                        .unwrap_or(false)
+                    {
                         continue;
                     }
                     let dedup_key = format!("zombie-blocked:{tid}:{}", snap.updated_at);
@@ -880,7 +619,8 @@ impl KernelRuntime {
                         .filter(|o| {
                             matches!(
                                 ha_types::ConsoleAgentRole::from_agent_key(o),
-                                ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+                                ha_types::ConsoleAgentRole::Explicit
+                                    | ha_types::ConsoleAgentRole::Ceo
                             )
                         })
                         .map(ToString::to_string)
@@ -889,8 +629,17 @@ impl KernelRuntime {
                         "[生命周期守护 · 待裁决唤醒] 任务「{}」（{tid}）已在 Blocked 状态滞留 {idle_secs} 秒等待裁决。请按正规工程与架构规范立即审核并通过 approval.approve / approval.reject / task.close 推进。",
                         snap.title
                     );
-                    let _ = self.send_agent_comm("framework-monitor", &owner, "待裁决任务超时提醒", &notice);
-                    self.wake_explicit_hub_for_lifecycle(&owner, snap.project_id.as_deref(), &notice);
+                    let _ = self.send_agent_comm(
+                        "framework-monitor",
+                        &owner,
+                        "待裁决任务超时提醒",
+                        &notice,
+                    );
+                    self.wake_explicit_hub_for_lifecycle(
+                        &owner,
+                        snap.project_id.as_deref(),
+                        &notice,
+                    );
                     recovered.push(tid);
                 }
                 TaskStatus::ReadyForReview => {
@@ -920,7 +669,9 @@ impl KernelRuntime {
                         let mut upd = BTreeMap::new();
                         upd.insert("directive".into(), Value::String(notice));
                         upd.insert("stage".into(), Value::String("executing".into()));
-                        let _ = self.store.append(&self.store.journal_path(&pid), "task.updated", upd);
+                        let _ =
+                            self.store
+                                .append(&self.store.journal_path(&pid), "task.updated", upd);
                         if let Some(rebuilt) = self.store.rebuild_task_snapshot(&pid) {
                             self.state
                                 .write()
@@ -931,8 +682,17 @@ impl KernelRuntime {
                         let _ = self.enqueue(&pid);
                     } else {
                         let hub = self.resolve_registered_explicit_hub(&snap);
-                        let _ = self.send_agent_comm("framework-monitor", &hub, "孤儿待验收子任务收口提醒", &notice);
-                        self.wake_explicit_hub_for_lifecycle(&hub, snap.project_id.as_deref(), &notice);
+                        let _ = self.send_agent_comm(
+                            "framework-monitor",
+                            &hub,
+                            "孤儿待验收子任务收口提醒",
+                            &notice,
+                        );
+                        self.wake_explicit_hub_for_lifecycle(
+                            &hub,
+                            snap.project_id.as_deref(),
+                            &notice,
+                        );
                     }
                     recovered.push(tid);
                 }
@@ -944,7 +704,9 @@ impl KernelRuntime {
                             .filter(|dep| {
                                 st.tasks
                                     .get(*dep)
-                                    .map(|d| matches!(d.status, TaskStatus::Failed | TaskStatus::Stopped))
+                                    .map(|d| {
+                                        matches!(d.status, TaskStatus::Failed | TaskStatus::Stopped)
+                                    })
                                     .unwrap_or(false)
                             })
                             .cloned()
@@ -964,8 +726,17 @@ impl KernelRuntime {
                             "[生命周期守护 · 依赖失败阻塞] 排队任务「{}」（{tid}）前置依赖 {:?} 已失败/取消，滞留 {idle_secs} 秒。请裁决重试上游、改派或关闭。",
                             snap.title, failed_deps
                         );
-                        let _ = self.send_agent_comm("framework-monitor", &hub, "排队任务依赖失败提醒", &notice);
-                        self.wake_explicit_hub_for_lifecycle(&hub, snap.project_id.as_deref(), &notice);
+                        let _ = self.send_agent_comm(
+                            "framework-monitor",
+                            &hub,
+                            "排队任务依赖失败提醒",
+                            &notice,
+                        );
+                        self.wake_explicit_hub_for_lifecycle(
+                            &hub,
+                            snap.project_id.as_deref(),
+                            &notice,
+                        );
                         recovered.push(tid);
                     } else if !in_queue {
                         let _ = self.enqueue(&tid);
@@ -1000,88 +771,6 @@ impl KernelRuntime {
         });
     }
 
-    pub(crate) fn restore_patrol_subscriptions(self: &Arc<Self>) {
-        let path = self.config.data_root.join("patrol-subscriptions.json");
-        let Ok(raw) = std::fs::read_to_string(&path) else {
-            return;
-        };
-        let Ok(subs) = serde_json::from_str::<Vec<PatrolSubscription>>(&raw) else {
-            return;
-        };
-        for sub in subs {
-            if !sub.active {
-                continue;
-            }
-            let sid = sub.subscription_id.clone();
-            let secs = sub.interval_secs.clamp(15, 3600);
-            self.state
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .patrol_subscriptions
-                .insert(sid.clone(), sub);
-            self.spawn_patrol_loop(sid, secs);
-        }
-    }
-
-    /// Agent-initiated periodic patrol subscription (active subscribe / active unsubscribe).
-    pub fn subscribe_patrol(
-        self: &Arc<Self>,
-        subscriber_agent: &str,
-        interval_secs: u64,
-        task_ids: Vec<String>,
-        reason: &str,
-    ) -> PatrolSubscription {
-        let clamped_secs = interval_secs.clamp(15, 3600);
-        let sub_id = format!("patrol-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-        let sub = PatrolSubscription {
-            subscription_id: sub_id.clone(),
-            subscriber_agent: subscriber_agent.to_string(),
-            interval_secs: clamped_secs,
-            task_ids,
-            reason: reason.to_string(),
-            active: true,
-            created_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-        };
-        self.state
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .patrol_subscriptions
-            .insert(sub_id.clone(), sub.clone());
-        self.save_patrol_subscriptions();
-        self.spawn_patrol_loop(sub_id, clamped_secs);
-        sub
-    }
-
-    pub fn unsubscribe_patrol(&self, subscription_id: &str) -> bool {
-        let changed = if let Some(sub) = self
-            .state
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .patrol_subscriptions
-            .get_mut(subscription_id)
-        {
-            sub.active = false;
-            true
-        } else {
-            false
-        };
-        if changed {
-            self.save_patrol_subscriptions();
-        }
-        changed
-    }
-
-    pub fn list_patrol_subscriptions(&self) -> Vec<PatrolSubscription> {
-        self.state
-            .read()
-            .unwrap()
-            .patrol_subscriptions
-            .values()
-            .filter(|s| s.active)
-            .cloned()
-            .collect()
-    }
-
     /// Framework state-anomaly & completion inspector:
     /// 1) Detects tasks whose persisted status is Running/Queued but not in live active/queue
     ///    and notifies their owner & dispatcher (does NOT blindly auto-mutate without agent awareness).
@@ -1110,7 +799,12 @@ impl KernelRuntime {
                         .filter(|o| o != "user")
                         .or_else(|| t.agent_key.clone())
                         .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
-                    (t.task_id.clone(), holder, t.creator_id.clone(), t.title.clone())
+                    (
+                        t.task_id.clone(),
+                        holder,
+                        t.creator_id.clone(),
+                        t.title.clone(),
+                    )
                 })
                 .collect()
         };
@@ -1137,10 +831,18 @@ impl KernelRuntime {
             let _ = self.send_agent_comm("framework-monitor", &holder, "任务状态异常通知", &notice);
             if let Some(creator) = creator_opt {
                 if creator != holder {
-                    let _ = self.send_agent_comm("framework-monitor", &creator, "派发任务状态异常通知", &notice);
+                    let _ = self.send_agent_comm(
+                        "framework-monitor",
+                        &creator,
+                        "派发任务状态异常通知",
+                        &notice,
+                    );
                 }
             }
-            self.broadcast_update("task.state_anomaly", json!({ "taskId": tid, "reason": "missing_from_live_pool" }));
+            self.broadcast_update(
+                "task.state_anomaly",
+                json!({ "taskId": tid, "reason": "missing_from_live_pool" }),
+            );
             anomaly_ids.push(tid);
         }
 
@@ -1151,7 +853,9 @@ impl KernelRuntime {
             st.tasks
                 .values()
                 .filter_map(|child| {
-                    if child.archived || !matches!(child.status, TaskStatus::Stopped | TaskStatus::Failed) {
+                    if child.archived
+                        || !matches!(child.status, TaskStatus::Stopped | TaskStatus::Failed)
+                    {
                         return None;
                     }
                     let pid = child.parent_task_id.as_ref()?;
@@ -1184,11 +888,20 @@ impl KernelRuntime {
                 }
                 st.patrol_woken_parents.insert(sig, "notified".into());
             }
-            let st_label = if status == TaskStatus::Stopped { "已停止" } else { "已失败" };
+            let st_label = if status == TaskStatus::Stopped {
+                "已停止"
+            } else {
+                "已失败"
+            };
             let notice = format!(
                 "[子任务异常通知 · 无需巡航] 子任务「{title}」（{cid}）已变为「{st_label}」。请父任务（{pid}）立即检查并决定调用 task.resume 恢复、重派替代子任务，或将其收口。"
             );
-            let _ = self.send_agent_comm("framework-monitor", &target_agent, "子任务异常停止/失败通知", &notice);
+            let _ = self.send_agent_comm(
+                "framework-monitor",
+                &target_agent,
+                "子任务异常停止/失败通知",
+                &notice,
+            );
             self.broadcast_update(
                 "task.child_abnormal",
                 json!({ "childTaskId": cid, "parentTaskId": pid, "status": status, "targetAgent": target_agent }),
@@ -1253,7 +966,8 @@ impl KernelRuntime {
                     .unwrap_or("");
                 // Only auto-wake recent waves (within 24h) so ancient historical tasks never re-trigger.
                 if let Ok(parsed_ts) = chrono::DateTime::parse_from_rfc3339(newest_child_ts) {
-                    let age_secs = (chrono::Utc::now() - parsed_ts.with_timezone(&chrono::Utc)).num_seconds();
+                    let age_secs =
+                        (chrono::Utc::now() - parsed_ts.with_timezone(&chrono::Utc)).num_seconds();
                     if age_secs > 86_400 {
                         continue;
                     }
@@ -1282,7 +996,8 @@ impl KernelRuntime {
         for (parent, kids, sig) in parent_candidates {
             {
                 let mut st = self.write_state();
-                st.patrol_woken_parents.insert(parent.task_id.clone(), sig.clone());
+                st.patrol_woken_parents
+                    .insert(parent.task_id.clone(), sig.clone());
             }
             let ok_cnt = kids
                 .iter()
@@ -1324,16 +1039,18 @@ impl KernelRuntime {
             let mut inp = BTreeMap::new();
             inp.insert("text".into(), Value::String(continuation_directive.clone()));
             inp.insert("source".into(), Value::String("framework-monitor".into()));
-            let _ = self.store.append(
-                &self.store.journal_path(&parent.task_id),
-                "task.input",
-                inp,
-            );
+            let _ = self
+                .store
+                .append(&self.store.journal_path(&parent.task_id), "task.input", inp);
             let mut upd = BTreeMap::new();
             upd.insert("stage".into(), Value::String("executing".into()));
             upd.insert(
                 "progressNote".into(),
-                Value::String(format!("已回收 {}/{} 个子任务回执，正在唤醒继续推进", ok_cnt, kids.len())),
+                Value::String(format!(
+                    "已回收 {}/{} 个子任务回执，正在唤醒继续推进",
+                    ok_cnt,
+                    kids.len()
+                )),
             );
             let _ = self.store.append(
                 &self.store.journal_path(&parent.task_id),
@@ -1352,7 +1069,12 @@ impl KernelRuntime {
                 .clone()
                 .or_else(|| parent.agent_key.clone())
                 .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
-            let _ = self.send_agent_comm("framework-monitor", &target_agent, "子任务已全部结束·自动唤醒", &continuation_directive);
+            let _ = self.send_agent_comm(
+                "framework-monitor",
+                &target_agent,
+                "子任务已全部结束·自动唤醒",
+                &continuation_directive,
+            );
             // Only emit a clean, structured human event card into the Explicit/CEO session —
             // NEVER leak internal agent directives (`checkpoint.read`, `plan.update`, `turn.end`).
             let human_items: Vec<Value> = kids
@@ -1476,7 +1198,10 @@ impl KernelRuntime {
                         return None;
                     }
                     if let Ok(parsed_ts) = chrono::DateTime::parse_from_rfc3339(&t.updated_at) {
-                        if (chrono::Utc::now() - parsed_ts.with_timezone(&chrono::Utc)).num_seconds() > 86_400 {
+                        if (chrono::Utc::now() - parsed_ts.with_timezone(&chrono::Utc))
+                            .num_seconds()
+                            > 86_400
+                        {
                             return None;
                         }
                     }
@@ -1500,7 +1225,11 @@ impl KernelRuntime {
                 if let Ok(handed) = task_handoff_op(
                     &self.store,
                     &task.task_id,
-                    if raw_owner.is_empty() { "framework-monitor" } else { &raw_owner },
+                    if raw_owner.is_empty() {
+                        "framework-monitor"
+                    } else {
+                        &raw_owner
+                    },
                     &fallback_hub,
                     task.owner_epoch,
                     TaskStage::ReadyForReview,
@@ -1536,12 +1265,17 @@ impl KernelRuntime {
             let mut wm = BTreeMap::new();
             wm.insert("signature".into(), Value::String(sig));
             wm.insert("owner".into(), Value::String(owner.clone()));
-            let _ = self
-                .store
-                .append(&self.store.journal_path(&task.task_id), "task.review_wakeup", wm);
+            let _ = self.store.append(
+                &self.store.journal_path(&task.task_id),
+                "task.review_wakeup",
+                wm,
+            );
             let mut upd = BTreeMap::new();
             upd.insert("directive".into(), Value::String(review_directive.clone()));
-            upd.insert("progressNote".into(), Value::String("已唤醒发起人向用户汇报并验收收口".into()));
+            upd.insert(
+                "progressNote".into(),
+                Value::String("已唤醒发起人向用户汇报并验收收口".into()),
+            );
             let _ = self
                 .store
                 .append(&self.store.journal_path(&task.task_id), "task.updated", upd);
@@ -1570,7 +1304,9 @@ impl KernelRuntime {
             .collect();
         for tkt in open_tickets {
             if let Ok(parsed_ts) = chrono::DateTime::parse_from_rfc3339(&tkt.created_at) {
-                if (chrono::Utc::now() - parsed_ts.with_timezone(&chrono::Utc)).num_seconds() > 86_400 {
+                if (chrono::Utc::now() - parsed_ts.with_timezone(&chrono::Utc)).num_seconds()
+                    > 86_400
+                {
                     continue;
                 }
             }
@@ -1636,5 +1372,4 @@ impl KernelRuntime {
             "wokenOrphanTickets": woken_orphan_tickets,
         })
     }
-
 }

@@ -1,0 +1,457 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderProtocol {
+    Responses,
+    Anthropic,
+    #[serde(rename = "codex-responses")]
+    CodexResponses,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SandboxMode {
+    Turbo,
+    WorkspaceWrite,
+    ReadOnly,
+    Unrestricted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockedFlagRule {
+    pub command: String,
+    #[serde(default)]
+    pub flags: Vec<String>,
+    /// `"any"` blocks whenever command + any flag matches; `"protected_or_wildcard"` blocks when targeting a protected dir or wildcard (`*`, `.`, `..`).
+    #[serde(default = "default_flag_scope")]
+    pub scope: String,
+    pub label: String,
+    #[serde(default = "default_true_bool")]
+    pub enabled: bool,
+}
+
+fn default_flag_scope() -> String {
+    "any".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockedCommandPattern {
+    pub pattern: String,
+    pub label: String,
+    #[serde(default = "default_true_bool")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SafetyGuardConfig {
+    #[serde(default = "default_true_bool")]
+    pub enabled: bool,
+    /// Directories protected against bulk/recursive destructive shell commands (`rm -rf`, `mv`, `rmdir`).
+    #[serde(default = "default_protected_dirs")]
+    pub protected_dirs: Vec<String>,
+    /// System and credential directories locked against direct file writes/edits (`write_file`/`edit_file`) and descendant deletions.
+    #[serde(default = "default_write_locked_dirs")]
+    pub write_locked_dirs: Vec<String>,
+    /// Command + dangerous flag/subcommand combinations blocked by default.
+    #[serde(default = "default_blocked_flag_rules")]
+    pub blocked_flag_rules: Vec<BlockedFlagRule>,
+    /// Regex command-combination patterns blocked by default.
+    #[serde(default = "default_blocked_command_patterns")]
+    pub blocked_command_patterns: Vec<BlockedCommandPattern>,
+    /// Optional regex allowlist overrides explicitly permitted by the user.
+    #[serde(default)]
+    pub allowed_command_patterns: Vec<String>,
+}
+
+pub fn default_protected_dirs() -> Vec<String> {
+    vec![
+        "/".into(),
+        "~".into(),
+        "$HOME".into(),
+        "/System".into(),
+        "/usr".into(),
+        "/bin".into(),
+        "/sbin".into(),
+        "/etc".into(),
+        "/var".into(),
+        "/Library".into(),
+        "~/Desktop".into(),
+        "~/Documents".into(),
+        "~/Downloads".into(),
+        "~/.ssh".into(),
+        "~/.gnupg".into(),
+        "~/.aws".into(),
+    ]
+}
+
+pub fn default_write_locked_dirs() -> Vec<String> {
+    vec![
+        "/System".into(),
+        "/usr".into(),
+        "/bin".into(),
+        "/sbin".into(),
+        "/etc".into(),
+        "/var".into(),
+        "/Library".into(),
+        "~/.ssh".into(),
+        "~/.gnupg".into(),
+        "~/.aws".into(),
+    ]
+}
+
+pub fn default_blocked_flag_rules() -> Vec<BlockedFlagRule> {
+    vec![
+        BlockedFlagRule {
+            command: "rm".into(),
+            flags: vec!["-rf".into(), "-fr".into(), "-r".into(), "-R".into(), "--recursive".into()],
+            scope: "protected_or_wildcard".into(),
+            label: "递归删除保护目录或通配符 (rm -rf)".into(),
+            enabled: true,
+        },
+        BlockedFlagRule {
+            command: "git".into(),
+            flags: vec!["push --force".into(), "push -f".into(), "reset --hard".into(), "clean -fd".into(), "clean -fdx".into()],
+            scope: "any".into(),
+            label: "破坏性 Git 历史/工作区改写".into(),
+            enabled: true,
+        },
+        BlockedFlagRule {
+            command: "tmux".into(),
+            flags: vec!["kill-server".into(), "kill-session -a".into()],
+            scope: "any".into(),
+            label: "终止全部 tmux 会话 (tmux kill-server / kill-session -a)".into(),
+            enabled: true,
+        },
+        BlockedFlagRule {
+            command: "diskutil".into(),
+            flags: vec![
+                "eraseDisk".into(),
+                "eraseVolume".into(),
+                "partitionDisk".into(),
+                "zeroDisk".into(),
+                "randomDisk".into(),
+                "apfs deleteContainer".into(),
+            ],
+            scope: "any".into(),
+            label: "macOS 磁盘格式化/擦除命令 (diskutil erase)".into(),
+            enabled: true,
+        },
+        BlockedFlagRule {
+            command: "chmod".into(),
+            flags: vec!["-R 777".into(), "-R 000".into()],
+            scope: "any".into(),
+            label: "递归危险权限修改 (chmod -R)".into(),
+            enabled: true,
+        },
+        BlockedFlagRule {
+            command: "tccutil".into(),
+            flags: vec!["reset".into()],
+            scope: "any".into(),
+            label: "系统隐私权限重置 (tccutil reset)".into(),
+            enabled: true,
+        },
+    ]
+}
+
+pub fn default_blocked_command_patterns() -> Vec<BlockedCommandPattern> {
+    vec![
+        BlockedCommandPattern {
+            pattern: r"\bsudo\s+rm\b".into(),
+            label: "特权删除命令 (sudo rm)".into(),
+            enabled: true,
+        },
+        BlockedCommandPattern {
+            pattern: r"\bfind\b[^\n;|&]*(?:-delete\b|-exec\s+rm\b)".into(),
+            label: "批量查找删除 (find -delete / -exec rm)".into(),
+            enabled: true,
+        },
+        BlockedCommandPattern {
+            pattern: r"\bxargs\b[^\n;|&]*\brm\b".into(),
+            label: "管道批量删除 (xargs rm)".into(),
+            enabled: true,
+        },
+        BlockedCommandPattern {
+            pattern: r"\b(?:killall|pkill)\b".into(),
+            label: "批量终止进程 (killall / pkill)".into(),
+            enabled: true,
+        },
+        BlockedCommandPattern {
+            pattern: r"\b(?:mkfs(?:\.[a-z0-9]+)?|wipefs|fdisk|parted|shred|shutdown|reboot|halt|poweroff)\b".into(),
+            label: "高危系统/磁盘格式化命令".into(),
+            enabled: true,
+        },
+        BlockedCommandPattern {
+            pattern: r"\bdd\b[^\n;|&]*\bof=/dev/".into(),
+            label: "直接写设备文件 (dd of=/dev/...)".into(),
+            enabled: true,
+        },
+        BlockedCommandPattern {
+            pattern: r"\bchown\s+-R\s+[^\n;|&]+\s+/(?:\s|$)".into(),
+            label: "破坏性根目录属主修改 (chown -R /)".into(),
+            enabled: true,
+        },
+        BlockedCommandPattern {
+            pattern: r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:".into(),
+            label: "系统 Fork 炸弹".into(),
+            enabled: true,
+        },
+    ]
+}
+
+impl Default for SafetyGuardConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            protected_dirs: default_protected_dirs(),
+            write_locked_dirs: default_write_locked_dirs(),
+            blocked_flag_rules: default_blocked_flag_rules(),
+            blocked_command_patterns: default_blocked_command_patterns(),
+            allowed_command_patterns: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxConfig {
+    pub mode: SandboxMode,
+    pub network: bool,
+    #[serde(default)]
+    pub allow_env_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_allowed_paths: Vec<String>,
+    #[serde(default)]
+    pub safety_guard: SafetyGuardConfig,
+}
+
+impl Default for SandboxConfig {
+    fn default() -> Self {
+        Self {
+            mode: SandboxMode::Turbo,
+            network: true,
+            allow_env_keys: Vec::new(),
+            extra_allowed_paths: Vec::new(),
+            safety_guard: SafetyGuardConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageAttachment {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub mime_type: String,
+    pub data_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolCall {
+    pub call_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub arguments: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileChangeRecord {
+    pub path: String,
+    pub added: usize,
+    pub removed: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedShellTool {
+    pub tool: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcommand: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args_preview: Option<String>,
+    pub display_command: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chain: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolSemantic {
+    pub category: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_change: Option<FileChangeRecord>,
+    #[serde(default)]
+    pub permission_blocked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_tool: Option<ParsedShellTool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolResult {
+    pub call_id: String,
+    pub name: String,
+    pub ok: bool,
+    pub output: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic: Option<ToolSemantic>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolDefinition {
+    pub name: String,
+    pub description: String,
+    pub parameters: Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageRole {
+    System,
+    User,
+    Assistant,
+    Tool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelMessage {
+    pub role: MessageRole,
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageAttachment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCall>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelEndpointConfig {
+    pub protocol: ProviderProtocol,
+    pub base_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra_headers: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelRequest {
+    pub endpoint: ModelEndpointConfig,
+    pub messages: Vec<ModelMessage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<ToolDefinition>,
+    #[serde(default = "default_true")]
+    pub stream: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelUsage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_tokens: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ModelEvent {
+    /// Emitted once on the very first streamed output, reasoning, or tool-argument delta (for accurate TTFT).
+    FirstToken,
+    TextDelta {
+        delta: String,
+    },
+    ToolCall {
+        call: ToolCall,
+    },
+    Completed {
+        text: String,
+        #[serde(default, rename = "toolCalls")]
+        tool_calls: Vec<ToolCall>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<ModelUsage>,
+    },
+    Error {
+        code: String,
+        message: String,
+        retryable: bool,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum KernelError {
+    #[error("CAS epoch conflict for task {task_id}: expected {expected}, actual {actual}")]
+    CasConflict {
+        task_id: String,
+        expected: u64,
+        actual: u64,
+    },
+    #[error("TASK_CLOSE_FORBIDDEN: actor {caller_id} is not authorized to close task {task_id}")]
+    TaskCloseForbidden {
+        task_id: String,
+        caller_id: String,
+    },
+    #[error("unknown task: {0}")]
+    UnknownTask(String),
+    #[error("unknown project: {0}")]
+    UnknownProject(String),
+    #[error("unknown agent: {0}")]
+    UnknownAgent(String),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("serialization error: {0}")]
+    Serde(#[from] serde_json::Error),
+    #[error("{0}")]
+    Invalid(String),
+}
+
+pub(crate) fn default_true_bool() -> bool {
+    true
+}
+

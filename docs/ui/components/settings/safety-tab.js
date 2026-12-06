@@ -1,0 +1,163 @@
+import { apiClient } from '../../api/client.js';
+import { state } from '../../state/store.js';
+import { esc } from '../../operators/task-tree.js';
+
+function permsSignature(data) {
+  if (!data || !Array.isArray(data.items)) return '';
+  return JSON.stringify(data.items.map((it) => `${it.id}:${it.status}:${Boolean(it.needsRestart)}`)) + `|${data.setupCompleted}|${data.binaryPath}`;
+}
+
+export function createSafetyTab(shared, { modal, renderModal, onChanged, closeSettingsModal }) {
+  let lastPermSig = '';
+  let restarting = false;
+  const renderPermissionsBody = async (cachedData = null) => {
+    const data = cachedData || await apiClient.getDaemonPermissions().catch(() => null);
+    lastPermSig = permsSignature(data);
+    const items = Array.isArray(data?.items) ? data.items : [];
+    const sysItems = items.filter((it) => it.category === 'system_permission');
+    const svcItems = items.filter((it) => it.category !== 'system_permission');
+    const pendingSys = sysItems.filter((it) => it.status !== 'granted').length;
+    const binPath = data?.binaryPath || '~/Applications/HumanAgent.app';
+    const isMac = data?.os === 'macos';
+
+    const renderRow = (it) => {
+      const isOk = it.status === 'granted';
+      const dotCls = isOk ? 'ok' : (it.required ? 'warn' : 'off');
+      const statusText = isOk
+        ? (it.needsRestart ? '已授权（需重启生效）' : '已授权')
+        : (it.status === 'unavailable' ? '未就绪' : '未授权');
+      const actionBtn = it.canActivate
+        ? `<button type="button" class="${isOk ? 'subtle-btn' : 'send-btn'}" data-activate-perm="${esc(it.id)}" style="padding:3px 10px;font-size:11.5px;white-space:nowrap;">${isOk ? '已开启' : '去激活'}</button>`
+        : `<span class="muted" style="font-size:11px;white-space:nowrap;">${esc(statusText)}</span>`;
+      return `<div class="acct-machine-row" style="align-items:flex-start;gap:10px;padding:8px 10px;">
+        <div style="flex:1;min-width:0;">
+          <div class="acct-machine-main" style="gap:6px;">
+            <span class="acct-dot ${dotCls}"></span>
+            <strong>${esc(it.name)}</strong>
+            ${it.required ? '<span class="subtle-btn" style="font-size:10px;padding:0 5px;">建议必开</span>' : '<span class="muted" style="font-size:10px;">按需</span>'}
+            <span class="muted" style="font-size:11px;${isOk ? 'color:#4ade80;' : ''}">· ${esc(statusText)}</span>
+          </div>
+          <div class="muted" style="font-size:11.5px;margin-top:3px;line-height:1.45;">${esc(it.reason)}</div>
+          ${!isOk && it.actionHint ? `<div class="muted" style="font-size:11px;margin-top:2px;opacity:0.85;">${esc(it.actionHint)}</div>` : ''}
+        </div>
+        ${actionBtn}
+      </div>`;
+    };
+
+    const bodyHtml = `
+      <div class="muted" style="font-size:12px;line-height:1.5;">
+        ${pendingSys > 0 ? `${pendingSys} 项系统权限未授权` : '系统权限已全部授权'}
+      </div>
+      ${isMac ? `
+      <div class="acct-signed-card" style="padding:8px 10px;">
+        <div style="min-width:0;">
+          <div style="font-size:11.5px;font-weight:600;">守护进程应用位置</div>
+          <div class="muted" style="font-size:11px;word-break:break-all;margin-top:2px;">${esc(binPath)}</div>
+        </div>
+        <button type="button" class="subtle-btn" data-activate-perm="reveal_binary" style="white-space:nowrap;">在访达中定位</button>
+      </div>` : ''}
+      ${shared.feedbackText ? `<div class="msg system" style="margin:0;padding:7px 10px;font-size:12px;">${esc(shared.feedbackText)}</div>` : ''}
+      <div class="acct-section-head">
+        <span>一、系统权限实时状态（${sysItems.length}）</span>
+        <span style="display:inline-flex;gap:6px;">
+          <button type="button" class="${data?.anyNeedsRestart ? 'send-btn' : 'subtle-btn'}" id="perm-restart-btn" ${restarting ? 'disabled' : ''}>${restarting ? '正在重启…' : '重启守护进程生效'}</button>
+          <button type="button" class="subtle-btn" id="perm-refresh-btn">立即检测</button>
+        </span>
+      </div>
+      <div class="acct-machines-list" style="max-height:240px;overflow-y:auto;">${sysItems.map(renderRow).join('')}</div>
+      ${svcItems.length > 0 ? `
+      <div class="acct-section-head" style="margin-top:4px;"><span>二、本地运行依赖（${svcItems.length}）</span></div>
+      <div class="acct-machines-list">${svcItems.map(renderRow).join('')}</div>` : ''}
+      <div class="ws-modal-footer" style="margin-top:6px;">
+        <button type="button" class="send-btn" id="perm-complete-btn">已完成激活，不再自动弹出</button>
+      </div>
+    `;
+    return { bodyHtml, data };
+  };
+
+  const renderRuntimeBody = async () => {
+    const [rtStatus, provCfg] = await Promise.all([
+      apiClient.getRuntimeStatus().catch(() => null),
+      apiClient.getProviders().catch(() => null),
+    ]);
+    const currentMode = state.runtimeMode || 'turbo';
+    const bodyHtml = `
+      <div class="muted" style="font-size:12px;">配置文件路径：${esc(provCfg?.configPath || '~/.humanagent/config.toml')}</div>
+      <div class="acct-machines-list">
+        <div class="acct-machine-row"><span>全局最大并发任务数</span><strong>${esc(rtStatus?.maxConcurrentTasks ?? 32)}</strong></div>
+        <div class="acct-machine-row"><span>上下文窗口上限</span><strong>${esc(Math.round((rtStatus?.contextWindowTokens || 262144) / 1024))}K Tokens</strong></div>
+        <div class="acct-machine-row"><span>沙箱策略</span><strong>${esc(rtStatus?.sandboxMode || 'turbo')}</strong></div>
+        <div class="acct-machine-row">
+          <span>默认执行确认模式</span>
+          <span style="display:inline-flex;gap:6px;">
+            <button type="button" class="subtle-btn ${currentMode === 'turbo' ? 'active-approve' : ''}" data-set-rt-mode="turbo">Turbo 自动执行</button>
+            <button type="button" class="subtle-btn ${currentMode !== 'turbo' ? 'active-approve' : ''}" data-set-rt-mode="manual">手动确认</button>
+          </span>
+        </div>
+      </div>
+    `;
+    return { bodyHtml };
+  };
+
+
+  const bindPermissions = (result) => {
+      document.getElementById('perm-refresh-btn')?.addEventListener('click', () => {
+        shared.feedbackText = '已立即向系统重新查询真实权限状态。';
+        void renderModal(null);
+      });
+      document.getElementById('perm-restart-btn')?.addEventListener('click', async () => {
+        restarting = true;
+        shared.feedbackText = '正在重启守护进程以应用最新 macOS 系统权限，约 3 秒后自动恢复检测…';
+        await renderModal(result.data);
+        try { await apiClient.restartDaemon(); } catch { /* expected */ }
+        setTimeout(() => {
+          restarting = false;
+          shared.feedbackText = '守护进程已重启，正在重新核对系统真实权限状态。';
+          void renderModal(null);
+        }, 3500);
+      });
+      modal.querySelectorAll('[data-activate-perm]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const id = btn.getAttribute('data-activate-perm');
+          if (!id) return;
+          btn.disabled = true;
+          try {
+            const res = await apiClient.activateDaemonPermission(id);
+            shared.feedbackText = res?.message || '已触发系统授权并打开对应设置。';
+            await renderModal(res?.permissions || null);
+          } catch (err) {
+            shared.feedbackText = `激活操作失败：${err?.message || err}`;
+            await renderModal(null);
+          }
+        });
+      });
+      document.getElementById('perm-complete-btn')?.addEventListener('click', async () => {
+        try {
+          await apiClient.completeDaemonPermissionsSetup();
+          if (onChanged) await onChanged();
+        } finally {
+          closeSettingsModal();
+        }
+      });
+      shared.permPollTimer = setInterval(async () => {
+        if (restarting || shared.activeTab !== 'permissions') return;
+        const fresh = await apiClient.getDaemonPermissions().catch(() => null);
+        if (fresh && permsSignature(fresh) !== lastPermSig) {
+          await renderModal(fresh);
+        }
+      }, 2000);
+  };
+  const bindRuntime = (result) => {
+      modal.querySelectorAll('[data-set-rt-mode]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const mode = btn.getAttribute('data-set-rt-mode');
+          if (!mode) return;
+          await apiClient.setRuntimeMode(mode);
+          state.runtimeMode = mode;
+          if (onChanged) await onChanged();
+          await renderModal(null);
+        });
+      });
+  };
+  return { renderPermissionsBody, renderRuntimeBody, bindPermissions, bindRuntime };
+}

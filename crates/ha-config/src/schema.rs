@@ -1,0 +1,157 @@
+use ha_types::{ModelEndpointConfig, ProjectConcurrencyConfig, SandboxConfig};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+pub const DEFAULT_CONTEXT_WINDOW_TOKENS: usize = 262_144;
+pub const DEFAULT_GLOBAL_MAX_CONCURRENCY: usize = 32;
+pub const DEFAULT_PROJECT_HIGH_CONCURRENCY: bool = true;
+pub const DEFAULT_PROJECT_MAX_CONCURRENCY: usize = 8;
+pub const DEFAULT_MAX_SESSIONS_MB: u64 = 1024;
+pub const DEFAULT_AUTO_ARCHIVE_AFTER_DAYS: u64 = 7;
+
+fn default_max_sessions_mb() -> u64 {
+    DEFAULT_MAX_SESSIONS_MB
+}
+
+fn default_auto_archive_after_days() -> u64 {
+    DEFAULT_AUTO_ARCHIVE_AFTER_DAYS
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderPoolEntry {
+    pub id: String,
+    /// "http" | "codex-oauth" | "agy"
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// For `kind = "agy"`: "humanagent" (inject HumanAgent role prompt & compressed context)
+    /// or "native" (use AGY default prompt + expose HumanAgent kernel tools via HTTP bridge).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_mode: Option<String>,
+    /// Optional deep custom system prompt appended into AGY / provider prompts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_system_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentDefaultConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_model: Option<String>,
+    /// Ordered multi-level backup provider chain (each entry is `"providerId"` or `"providerId/model"`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback_providers: Vec<String>,
+    /// Failover strategy: "on_failure" (default when fallback_provider is set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failover_strategy: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KernelRuntimeConfig {
+    pub data_root: PathBuf,
+    pub agent_cwd: PathBuf,
+    pub session_root: PathBuf,
+    pub logs_root: PathBuf,
+    pub plugin_manifest: PathBuf,
+    pub port: u16,
+    pub host: String,
+    #[serde(default)]
+    pub headless: bool,
+    #[serde(default)]
+    pub low_power: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_power_max_concurrency: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_power_memory_soft_limit_mb: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_power_cpu_soft_limit_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_power_gpu_soft_limit_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_low_power_override: Option<bool>,
+    #[serde(default = "default_true")]
+    pub provider_probe_enabled: bool,
+    #[serde(default = "default_provider_probe_interval_secs")]
+    pub provider_probe_interval_secs: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub global_fallback_providers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ceo_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advertise_url: Option<String>,
+    #[serde(default = "default_max_sessions_mb")]
+    pub max_sessions_mb: u64,
+    #[serde(default = "default_auto_archive_after_days")]
+    pub auto_archive_after_days: u64,
+    pub max_concurrent_tasks: usize,
+    pub context_window_tokens: usize,
+    pub default_project_high_concurrency: bool,
+    pub default_project_max_concurrency: usize,
+    pub project_concurrency: BTreeMap<String, ProjectConcurrencyConfig>,
+    pub sandbox: SandboxConfig,
+    pub provider_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_provider_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model_id: Option<String>,
+    pub default_endpoint: ModelEndpointConfig,
+    pub endpoints: BTreeMap<String, ModelEndpointConfig>,
+    pub providers: BTreeMap<String, ModelEndpointConfig>,
+    pub provider_pool: BTreeMap<String, ProviderPoolEntry>,
+    pub subagent_defaults: BTreeMap<String, SubagentDefaultConfig>,
+}
+
+fn default_provider_probe_interval_secs() -> u64 {
+    120
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct ConfigOverrides {
+    pub data_root: Option<PathBuf>,
+    pub rcc_base_url: Option<String>,
+    pub model: Option<String>,
+    pub provider: Option<String>,
+    pub port: Option<u16>,
+    pub host: Option<String>,
+    pub headless: Option<bool>,
+    pub low_power: Option<bool>,
+    pub low_power_max_concurrency: Option<usize>,
+    pub low_power_memory_soft_limit_mb: Option<u64>,
+    pub ceo_url: Option<String>,
+    pub advertise_url: Option<String>,
+    pub max_sessions_mb: Option<u64>,
+    pub auto_archive_after_days: Option<u64>,
+}

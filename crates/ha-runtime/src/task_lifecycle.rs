@@ -32,10 +32,7 @@ impl Drop for ActiveTaskGuard {
                     ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
                 );
                 let still_active = st.active.iter().any(|aid| {
-                    st.tasks
-                        .get(aid)
-                        .and_then(|t| t.agent_key.as_deref())
-                        == Some(ak.as_str())
+                    st.tasks.get(aid).and_then(|t| t.agent_key.as_deref()) == Some(ak.as_str())
                 });
                 let has_queued = st.queued_prompts.iter().any(|q| q.agent_key == ak);
                 if is_user_facing && !still_active && has_queued && !requeued {
@@ -99,14 +96,7 @@ impl KernelRuntime {
         project_id: Option<&str>,
         include_archived: bool,
     ) -> Vec<ProjectedTask> {
-        let snaps: Vec<TaskSnapshot> = self
-            .state
-            .read()
-            .unwrap()
-            .tasks
-            .values()
-            .cloned()
-            .collect();
+        let snaps: Vec<TaskSnapshot> = self.state.read().unwrap().tasks.values().cloned().collect();
         let mut out: Vec<ProjectedTask> = snaps
             .iter()
             .filter(|t| include_archived || !t.archived)
@@ -139,7 +129,10 @@ impl KernelRuntime {
         };
         let role = ha_types::ConsoleAgentRole::from_agent_key(key);
         if matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit) {
-            return self.list_tasks_raw(Some(ha_types::project_id_from_agent_key(key)), include_archived);
+            return self.list_tasks_raw(
+                Some(ha_types::project_id_from_agent_key(key)),
+                include_archived,
+            );
         }
         if let Some((proj_id, _role)) = key.split_once(':') {
             return self
@@ -220,9 +213,9 @@ impl KernelRuntime {
             if !already_has_tkt {
                 let mut upd = BTreeMap::new();
                 upd.insert("ticketId".into(), Value::String(incoming_tkt.to_string()));
-                let _ = self
-                    .store
-                    .append(&self.store.journal_path(existing_tid), "task.updated", upd);
+                let _ =
+                    self.store
+                        .append(&self.store.journal_path(existing_tid), "task.updated", upd);
             }
         }
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(existing_tid) {
@@ -286,7 +279,10 @@ impl KernelRuntime {
             };
             let target_key = canonical_target_owned.as_str();
             let target_role = ConsoleAgentRole::from_agent_key(target_key);
-            if matches!(target_role, ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo) {
+            if matches!(
+                target_role,
+                ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
+            ) {
                 let existing_main = {
                     let st = self.state.read().unwrap_or_else(|e| e.into_inner());
                     let is_for_target = |t: &&TaskSnapshot| {
@@ -314,7 +310,13 @@ impl KernelRuntime {
                                 .filter(|t| is_for_target(t))
                                 .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
                         })
-                        .map(|t| (t.task_id.clone(), t.status, t.stage == Some(TaskStage::Closed)))
+                        .map(|t| {
+                            (
+                                t.task_id.clone(),
+                                t.status,
+                                t.stage == Some(TaskStage::Closed),
+                            )
+                        })
                 };
                 if let Some((existing_tid, existing_status, existing_closed)) = existing_main {
                     return self.reuse_or_reopen_session(
@@ -331,13 +333,14 @@ impl KernelRuntime {
             } else if target_role == ConsoleAgentRole::Implicit && input.subagent_role.is_none() {
                 let today_prefix = chrono::Utc::now().format("%Y-%m-%d").to_string();
                 let norm_title = input.title.trim().to_lowercase();
-                let target_proj = input
-                    .project_id
-                    .as_deref()
-                    .or_else(|| {
-                        let p = ha_types::project_id_from_agent_key(target_key);
-                        if p.is_empty() { None } else { Some(p) }
-                    });
+                let target_proj = input.project_id.as_deref().or_else(|| {
+                    let p = ha_types::project_id_from_agent_key(target_key);
+                    if p.is_empty() {
+                        None
+                    } else {
+                        Some(p)
+                    }
+                });
                 let reusable = {
                     let st = self.state.read().unwrap_or_else(|e| e.into_inner());
                     let same_implicit = |t: &&TaskSnapshot| {
@@ -370,9 +373,13 @@ impl KernelRuntime {
                     } else {
                         None
                     };
-                    by_ticket
-                        .or(by_today)
-                        .map(|t| (t.task_id.clone(), t.status, t.stage == Some(TaskStage::Closed)))
+                    by_ticket.or(by_today).map(|t| {
+                        (
+                            t.task_id.clone(),
+                            t.status,
+                            t.stage == Some(TaskStage::Closed),
+                        )
+                    })
                 };
                 if let Some((existing_tid, existing_status, existing_closed)) = reusable {
                     return self.reuse_or_reopen_session(
@@ -391,8 +398,12 @@ impl KernelRuntime {
         {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             if !input.depends_on.is_empty() {
-                ha_operators::dag_sched_op::validate_dag_dependencies(None, &input.depends_on, &st.tasks)
-                    .map_err(KernelError::Invalid)?;
+                ha_operators::dag_sched_op::validate_dag_dependencies(
+                    None,
+                    &input.depends_on,
+                    &st.tasks,
+                )
+                .map_err(KernelError::Invalid)?;
             }
             if let Some(ref pid) = input.parent_task_id {
                 // Depth guard (<= 5) and per-parent fan-out guard (<= 32)
@@ -461,9 +472,11 @@ impl KernelRuntime {
             if st.active.contains(task_id) || st.queue.iter().any(|id| id == task_id) {
                 return Ok(());
             }
-            let _ = self
-                .store
-                .append(&self.store.journal_path(task_id), "task.queued", BTreeMap::new());
+            let _ = self.store.append(
+                &self.store.journal_path(task_id),
+                "task.queued",
+                BTreeMap::new(),
+            );
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
                 st.tasks.insert(task_id.to_string(), rebuilt);
             }
@@ -483,7 +496,9 @@ impl KernelRuntime {
                 if t.archived || t.stage == Some(TaskStage::Closed) {
                     continue;
                 }
-                if t.parent_task_id.as_deref() == Some(pid.as_str()) && seen.insert(t.task_id.clone()) {
+                if t.parent_task_id.as_deref() == Some(pid.as_str())
+                    && seen.insert(t.task_id.clone())
+                {
                     let is_live = st.active.contains(&t.task_id)
                         || st.queue.iter().any(|q| q == &t.task_id)
                         || matches!(
@@ -607,7 +622,11 @@ impl KernelRuntime {
         stopped
     }
 
-    pub async fn stop_task(self: &Arc<Self>, task_id: &str, reason: &str) -> Result<ProjectedTask, KernelError> {
+    pub async fn stop_task(
+        self: &Arc<Self>,
+        task_id: &str,
+        reason: &str,
+    ) -> Result<ProjectedTask, KernelError> {
         {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             if !st.tasks.contains_key(task_id) {
@@ -618,7 +637,9 @@ impl KernelRuntime {
         if reason != "steered" {
             to_stop.extend(self.collect_live_descendants(&[task_id.to_string()]));
         }
-        let _ = self.stop_task_set_internal(&to_stop, reason, reason != "steered").await;
+        let _ = self
+            .stop_task_set_internal(&to_stop, reason, reason != "steered")
+            .await;
         if reason != "steered" {
             self.notify_dag_reevaluation(task_id, "task_stopped");
             self.drain_queue();
@@ -675,14 +696,19 @@ impl KernelRuntime {
             for t in st.tasks.values() {
                 if !t.archived
                     && t.stage != Some(TaskStage::Closed)
-                    && matches!(t.status, TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created)
+                    && matches!(
+                        t.status,
+                        TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created
+                    )
                 {
                     ids.insert(t.task_id.clone());
                 }
             }
             ids.into_iter().collect()
         };
-        let stopped = self.stop_task_set_internal(&all_live_ids, reason, true).await;
+        let stopped = self
+            .stop_task_set_internal(&all_live_ids, reason, true)
+            .await;
         if !stopped.is_empty() {
             let p = self.paused_tasks_path();
             if let Ok(raw) = serde_json::to_string_pretty(&stopped) {
@@ -777,7 +803,10 @@ impl KernelRuntime {
                 if let Some(t) = st.tasks.get(&tid) {
                     if !t.archived
                         && t.stage != Some(TaskStage::Closed)
-                        && matches!(t.status, TaskStatus::Stopped | TaskStatus::Waiting | TaskStatus::Queued)
+                        && matches!(
+                            t.status,
+                            TaskStatus::Stopped | TaskStatus::Waiting | TaskStatus::Queued
+                        )
                         && seen.insert(tid.clone())
                     {
                         target_ids.push(tid);
@@ -801,10 +830,7 @@ impl KernelRuntime {
                 resumed.push(tid);
             }
         }
-        self.broadcast_update(
-            "runtime.resumed_all",
-            json!({ "resumedTaskIds": resumed }),
-        );
+        self.broadcast_update("runtime.resumed_all", json!({ "resumedTaskIds": resumed }));
         json!({
             "ok": true,
             "resumedTaskIds": resumed,
@@ -821,7 +847,10 @@ impl KernelRuntime {
     ) -> Result<ProjectedTask, KernelError> {
         let _ = self.stop_task(task_id, "steered").await?;
         let mut upd = BTreeMap::new();
-        upd.insert("directive".into(), Value::String(corrected_directive.to_string()));
+        upd.insert(
+            "directive".into(),
+            Value::String(corrected_directive.to_string()),
+        );
         upd.insert(
             "progressNote".into(),
             Value::String(format!(
@@ -838,7 +867,10 @@ impl KernelRuntime {
         );
         let mut inp = BTreeMap::new();
         inp.insert("text".into(), Value::String(steer_directive));
-        inp.insert("rawUserText".into(), Value::String(corrected_directive.to_string()));
+        inp.insert(
+            "rawUserText".into(),
+            Value::String(corrected_directive.to_string()),
+        );
         inp.insert("isSteer".into(), Value::Bool(true));
         if !images.is_empty() {
             if let Ok(v) = serde_json::to_value(&images) {
@@ -912,7 +944,9 @@ impl KernelRuntime {
                             .filter(|dep_id| {
                                 st.tasks
                                     .get(*dep_id)
-                                    .map(|d| matches!(d.status, TaskStatus::Failed | TaskStatus::Stopped))
+                                    .map(|d| {
+                                        matches!(d.status, TaskStatus::Failed | TaskStatus::Stopped)
+                                    })
                                     .unwrap_or(true)
                             })
                             .cloned()
@@ -929,7 +963,12 @@ impl KernelRuntime {
                         let deps_ok = snap.depends_on.iter().all(|dep_id| {
                             st.tasks
                                 .get(dep_id)
-                                .map(|d| matches!(d.status, TaskStatus::Succeeded | TaskStatus::ReadyForReview))
+                                .map(|d| {
+                                    matches!(
+                                        d.status,
+                                        TaskStatus::Succeeded | TaskStatus::ReadyForReview
+                                    )
+                                })
                                 .unwrap_or(false)
                         });
                         if !deps_ok {
@@ -956,10 +995,15 @@ impl KernelRuntime {
                             && snap
                                 .agent_key
                                 .as_deref()
-                                .map(|ak| ha_types::ConsoleAgentRole::from_agent_key(ak) == ha_types::ConsoleAgentRole::Implicit)
+                                .map(|ak| {
+                                    ha_types::ConsoleAgentRole::from_agent_key(ak)
+                                        == ha_types::ConsoleAgentRole::Implicit
+                                })
                                 .unwrap_or(false);
                         let eff_holder = if is_resumed_implicit_exec {
-                            snap.agent_key.as_deref().unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY)
+                            snap.agent_key
+                                .as_deref()
+                                .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY)
                         } else {
                             snap.current_owner
                                 .as_deref()
@@ -1004,15 +1048,18 @@ impl KernelRuntime {
                                             .map(|t| {
                                                 t.project_id.as_deref() == Some(pid)
                                                     && t.subagent_role.is_none()
-                                                    && t.agent_key
-                                                        .as_deref()
-                                                        .map(ha_types::ConsoleAgentRole::from_agent_key)
-                                                        == Some(ha_types::ConsoleAgentRole::Implicit)
+                                                    && t.agent_key.as_deref().map(
+                                                        ha_types::ConsoleAgentRole::from_agent_key,
+                                                    ) == Some(
+                                                        ha_types::ConsoleAgentRole::Implicit,
+                                                    )
                                             })
                                             .unwrap_or(false)
                                     })
                                     .count();
-                                if implicit_main_busy >= Self::MAX_LIVE_IMPLICIT_SESSIONS_PER_PROJECT {
+                                if implicit_main_busy
+                                    >= Self::MAX_LIVE_IMPLICIT_SESSIONS_PER_PROJECT
+                                {
                                     continue;
                                 }
                             } else if snap.subagent_role.is_some() {
@@ -1076,7 +1123,8 @@ impl KernelRuntime {
             let done_notify = Arc::new(Notify::new());
             {
                 let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-                st.done_notifies.insert(tid.clone(), Arc::clone(&done_notify));
+                st.done_notifies
+                    .insert(tid.clone(), Arc::clone(&done_notify));
             }
             let rt = Arc::clone(self);
             tokio::spawn(async move {
@@ -1161,5 +1209,181 @@ impl KernelRuntime {
             body_clipped,
         ))
     }
+}
 
+impl KernelRuntime {
+    pub(crate) fn task_ancestor_depth(&self, snap: &TaskSnapshot) -> usize {
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let mut depth = 0usize;
+        let mut cur = snap.parent_task_id.as_deref();
+        let mut guard = 0usize;
+        while let Some(pid) = cur {
+            depth += 1;
+            guard += 1;
+            if guard > 16 {
+                break;
+            }
+            cur = st.tasks.get(pid).and_then(|t| t.parent_task_id.as_deref());
+        }
+        depth
+    }
+
+    pub(crate) fn find_live_task_by_title(
+        &self,
+        target_proj_id: &Option<String>,
+        norm_title: &str,
+    ) -> Option<(String, String)> {
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        st.tasks
+            .values()
+            .find(|t| {
+                !t.archived
+                    && t.stage != Some(TaskStage::Closed)
+                    && matches!(
+                        t.status,
+                        ha_types::TaskStatus::Created
+                            | ha_types::TaskStatus::Queued
+                            | ha_types::TaskStatus::Running
+                            | ha_types::TaskStatus::Waiting
+                            | ha_types::TaskStatus::Blocked
+                    )
+                    && &t.project_id == target_proj_id
+                    && t.title.trim().to_lowercase() == norm_title
+            })
+            .map(|t| (t.task_id.clone(), t.title.clone()))
+    }
+
+    pub(crate) fn subagent_child_counts(
+        &self,
+        task_id: &str,
+        sub_role: ha_types::SubagentRole,
+    ) -> (bool, usize, usize) {
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let lp = st.power_mode.enabled;
+        let mut total = 0usize;
+        let mut same = 0usize;
+        for t in st.tasks.values() {
+            if !t.archived
+                && t.parent_task_id.as_deref() == Some(task_id)
+                && t.subagent_role.is_some()
+            {
+                total += 1;
+                if t.subagent_role == Some(sub_role) {
+                    same += 1;
+                }
+            }
+        }
+        (lp, total, same)
+    }
+
+    pub(crate) fn planner_dispatch_evidence(
+        &self,
+        task_id: &str,
+    ) -> (Option<(String, String, String)>, bool) {
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let contract = st
+            .tasks
+            .values()
+            .filter(|t| {
+                !t.archived
+                    && t.parent_task_id.as_deref() == Some(task_id)
+                    && t.subagent_role == Some(ha_types::SubagentRole::Planner)
+                    && matches!(
+                        t.status,
+                        ha_types::TaskStatus::Succeeded | ha_types::TaskStatus::ReadyForReview
+                    )
+            })
+            .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+            .and_then(|t| {
+                t.checkpoint
+                    .as_ref()
+                    .map(|c| c.summary.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| (t.task_id.clone(), t.title.clone(), s))
+            });
+        let exhausted = st.tasks.values().any(|t| {
+            !t.archived
+                && t.parent_task_id.as_deref() == Some(task_id)
+                && t.subagent_role == Some(ha_types::SubagentRole::Planner)
+                && t.status == ha_types::TaskStatus::Failed
+                && t.error.is_some()
+        });
+        (contract, exhausted)
+    }
+
+    pub(crate) fn subagent_role_has_provider(&self, rk: &str) -> bool {
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        st.subagent_defaults
+            .get(rk)
+            .and_then(|c| c.provider.as_deref())
+            .map(str::trim)
+            .map(|s| !s.is_empty())
+            .unwrap_or(false)
+    }
+}
+
+impl KernelRuntime {
+    pub(crate) fn cache_task_snapshot(&self, task_id: &str, snapshot: TaskSnapshot) {
+        self.state
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .tasks
+            .insert(task_id.to_string(), snapshot);
+    }
+
+    pub(crate) fn persist_task_update(
+        &self,
+        task_id: &str,
+        update: BTreeMap<String, Value>,
+    ) -> Result<(), KernelError> {
+        self.store
+            .append(&self.store.journal_path(task_id), "task.updated", update)?;
+        if let Some(snapshot) = self.store.rebuild_task_snapshot(task_id) {
+            self.cache_task_snapshot(task_id, snapshot);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn defer_requeue_if_active(&self, task_id: &str) -> bool {
+        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+        if st.active.contains(task_id) {
+            st.pending_requeue.insert(task_id.to_string());
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn apply_closed_task(
+        &self,
+        task_id: &str,
+        snapshot: TaskSnapshot,
+        abort_active: bool,
+    ) {
+        let abort_tx = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            st.tasks.insert(task_id.to_string(), snapshot);
+            st.queue.retain(|id| id != task_id);
+            if abort_active {
+                st.active.remove(task_id);
+                st.abort_txs.remove(task_id)
+            } else {
+                None
+            }
+        };
+        if let Some(tx) = abort_tx {
+            let _ = tx.send(true);
+        }
+    }
+
+    pub(crate) fn cache_task_snapshot_and_dequeue(&self, task_id: &str, snapshot: TaskSnapshot) {
+        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+        st.tasks.insert(task_id.to_string(), snapshot);
+        st.queue.retain(|id| id != task_id);
+    }
+
+    pub(crate) fn dequeue_task(&self, task_id: &str) {
+        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+        st.queue.retain(|id| id != task_id);
+    }
 }

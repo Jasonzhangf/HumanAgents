@@ -1,0 +1,429 @@
+use super::*;
+use ha_operators::tool_ops::{is_permission_block_error, is_pure_readonly_tool};
+
+impl KernelRuntime {
+    pub(super) async fn execute_turn_tools(
+        self: &Arc<Self>,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        holder: &String,
+        role: ConsoleAgentRole,
+        ws_root: &PathBuf,
+        allowed: &[&str],
+        is_reviewer_subagent: bool,
+        tool_calls: Vec<ToolCall>,
+        round_model_timing: &Value,
+        abort_rx: &mut watch::Receiver<bool>,
+        mut messages: Vec<ModelMessage>,
+        mut turn_file_changes: Vec<FileChangeRecord>,
+        mut turn_tool_trace: Vec<String>,
+        mut last_failed_tool: Option<String>,
+        mut consecutive_tool_failures: u8,
+    ) -> (
+        bool,
+        Vec<ModelMessage>,
+        Vec<FileChangeRecord>,
+        Vec<String>,
+        Option<String>,
+        u8,
+    ) {
+        let save_success_logs = self.save_success_logs_enabled();
+        let mut effective_sandbox = self.config.sandbox.clone();
+        effective_sandbox.safety_guard = self.get_safety_guard();
+        if matches!(
+            snap.subagent_role,
+            Some(ha_types::SubagentRole::Planner | ha_types::SubagentRole::Reviewer)
+        ) {
+            effective_sandbox.mode = ha_types::SandboxMode::ReadOnly;
+        }
+        let tctx = ToolContext {
+            task_id,
+            agent_key: snap.agent_key.as_deref(),
+            workspace_root: &ws_root,
+            logs_root: if save_success_logs {
+                Some(&self.config.logs_root)
+            } else {
+                None
+            },
+            sandbox: &effective_sandbox,
+        };
+        let mut turn_ended = false;
+        let can_run_parallel_readonly =
+            tool_calls.len() > 1 && tool_calls.iter().all(|c| is_pure_readonly_tool(&c.name));
+
+        let executed_batch: Vec<(ToolCall, ha_types::ToolResult, u128)> =
+            if can_run_parallel_readonly {
+                for call in &tool_calls {
+                    let mut cm = BTreeMap::new();
+                    cm.insert("callId".into(), Value::String(call.call_id.clone()));
+                    cm.insert("name".into(), Value::String(call.name.clone()));
+                    cm.insert("arguments".into(), json!(call.arguments));
+                    if let Some(sh) = parse_shell_tool_call(call) {
+                        cm.insert("shellTool".into(), json!(sh));
+                    }
+                    let _ = self
+                        .store
+                        .append(&self.store.journal_path(task_id), "tool.call", cm);
+                }
+                let mut set = tokio::task::JoinSet::new();
+                for (idx, call) in tool_calls.iter().cloned().enumerate() {
+                    let tid_owned = task_id.to_string();
+                    let akey_owned = snap.agent_key.clone();
+                    let ws_owned = ws_root.clone();
+                    let logs_owned = if save_success_logs {
+                        Some(self.config.logs_root.clone())
+                    } else {
+                        None
+                    };
+                    let sb_owned = effective_sandbox.clone();
+                    set.spawn(async move {
+                        let t0 = std::time::Instant::now();
+                        let ctx = ToolContext {
+                            task_id: &tid_owned,
+                            agent_key: akey_owned.as_deref(),
+                            workspace_root: &ws_owned,
+                            logs_root: logs_owned.as_deref(),
+                            sandbox: &sb_owned,
+                        };
+                        let res = run_tool_operator(&ctx, &call).await;
+                        (idx, call, res, t0.elapsed().as_millis())
+                    });
+                }
+                let mut collected = Vec::with_capacity(tool_calls.len());
+                while let Some(joined) = set.join_next().await {
+                    if let Ok(item) = joined {
+                        collected.push(item);
+                    }
+                }
+                // Guarantee 1:1 ToolResult for every tool_call_id even if a spawned task panicked
+                let mut by_idx: std::collections::HashMap<
+                    usize,
+                    (ToolCall, ha_types::ToolResult, u128),
+                > = collected
+                    .into_iter()
+                    .map(|(i, c, r, ms)| (i, (c, r, ms)))
+                    .collect();
+                let mut ordered = Vec::with_capacity(tool_calls.len());
+                for (idx, call) in tool_calls.iter().cloned().enumerate() {
+                    if let Some(item) = by_idx.remove(&idx) {
+                        ordered.push(item);
+                    } else {
+                        let fallback = ha_types::ToolResult {
+                            call_id: call.call_id.clone(),
+                            name: call.name.clone(),
+                            ok: false,
+                            output: format!(
+                                "readonly tool {} aborted or panicked before returning",
+                                call.name
+                            ),
+                            semantic: None,
+                        };
+                        ordered.push((call, fallback, 0));
+                    }
+                }
+                ordered
+            } else {
+                let mut seq_out = Vec::with_capacity(tool_calls.len());
+                for call in &tool_calls {
+                    if *abort_rx.borrow() {
+                        break;
+                    }
+                    let mut cm = BTreeMap::new();
+                    cm.insert("callId".into(), Value::String(call.call_id.clone()));
+                    cm.insert("name".into(), Value::String(call.name.clone()));
+                    cm.insert("arguments".into(), json!(call.arguments));
+                    let parsed_shell_call = parse_shell_tool_call(call);
+                    if let Some(ref sh) = parsed_shell_call {
+                        cm.insert("shellTool".into(), json!(sh));
+                    }
+                    let _ = self
+                        .store
+                        .append(&self.store.journal_path(task_id), "tool.call", cm);
+                    let t0 = std::time::Instant::now();
+                    let tr = if !allowed.contains(&call.name.as_str())
+                        || (is_reviewer_subagent
+                            && matches!(
+                                call.name.as_str(),
+                                "ask.agent" | "ask.user" | "permission.request"
+                            )) {
+                        ha_types::ToolResult {
+                            call_id: call.call_id.clone(),
+                            name: call.name.clone(),
+                            ok: false,
+                            output: format!("工具白名单拒绝：当前角色不允许调用 `{}`。", call.name),
+                            semantic: None,
+                        }
+                    } else if let Some(kernel_tr) = self
+                        .handle_kernel_tool(task_id, &snap, &holder, call, &turn_file_changes)
+                        .await
+                    {
+                        if kernel_tr.ok
+                            && (matches!(
+                                call.name.as_str(),
+                                "turn.end" | "ask.user" | "ask.agent" | "permission.request"
+                            ) || (matches!(call.name.as_str(), "task.close" | "task.handoff")
+                                && call
+                                    .arguments
+                                    .get("taskId")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or(task_id)
+                                    == task_id))
+                        {
+                            turn_ended = true;
+                        }
+                        kernel_tr
+                    } else {
+                        let mut res = tokio::select! {
+                            _ = abort_rx.changed() => {
+                                if *abort_rx.borrow() {
+                                    turn_ended = true;
+                                    break;
+                                }
+                                run_tool_operator(&tctx, call).await
+                            }
+                            r = run_tool_operator(&tctx, call) => r,
+                        };
+                        if let Some(fc) = res.semantic.as_ref().and_then(|s| s.file_change.clone())
+                        {
+                            turn_file_changes.push(fc);
+                        }
+                        let is_role_readonly_refusal = matches!(
+                            snap.subagent_role,
+                            Some(
+                                ha_types::SubagentRole::Planner | ha_types::SubagentRole::Reviewer
+                            )
+                        ) && res
+                            .output
+                            .starts_with("sandbox: read-only mode forbids");
+                        if !res.ok && is_role_readonly_refusal {
+                            // Planner/Reviewer ReadOnly sandbox refusals are self-correctable tool errors,
+                            // NEVER escalate them to human Approval Inbox.
+                            res.output.push_str(
+                            "\n（Planner/Reviewer 处于只读沙箱，请直接改用 read_file / code.search / code.symbols 或纯只读白名单命令继续，不要等待人工审批）",
+                        );
+                        } else if !res.ok && is_permission_block_error(&res) {
+                            let blocked_label = parsed_shell_call
+                                .as_ref()
+                                .map(|sh| sh.display_name.as_str())
+                                .unwrap_or(call.name.as_str());
+                            let _ = self.escalate_task_blocked(
+                                task_id,
+                                ha_types::ApprovalKind::Permission,
+                                &format!(
+                                    "工具 {} 权限受阻：{}",
+                                    blocked_label,
+                                    res.output.chars().take(240).collect::<String>()
+                                ),
+                                &holder,
+                            );
+                            turn_ended = true;
+                        }
+                        res
+                    };
+                    seq_out.push((call.clone(), tr, t0.elapsed().as_millis()));
+                    if turn_ended {
+                        break;
+                    }
+                }
+                seq_out
+            };
+
+        for (call, tr, duration_ms) in executed_batch {
+            let parsed_shell = tr
+                .semantic
+                .as_ref()
+                .and_then(|s| s.shell_tool.clone())
+                .or_else(|| parse_shell_tool_call(&call));
+            let display_tool_name = parsed_shell
+                .as_ref()
+                .map(|sh| sh.display_name.as_str())
+                .unwrap_or(tr.name.as_str());
+            let purpose_hint = call
+                .arguments
+                .get("purpose")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| format!(":{}", s.chars().take(28).collect::<String>()))
+                .unwrap_or_default();
+            turn_tool_trace.push(format!(
+                "{}{}({})",
+                display_tool_name,
+                purpose_hint,
+                if tr.ok { "ok" } else { "失败" }
+            ));
+
+            let read_info = if tr.ok && matches!(tr.name.as_str(), "read_file" | "file.read") {
+                call.arguments
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .map(|p| {
+                        json!({
+                            "path": p,
+                            "lines": tr.output.lines().count(),
+                            "bytes": tr.output.len(),
+                        })
+                    })
+            } else {
+                None
+            };
+
+            let mut trace_rm = BTreeMap::new();
+            trace_rm.insert("callId".into(), Value::String(tr.call_id.clone()));
+            trace_rm.insert("name".into(), Value::String(tr.name.clone()));
+            trace_rm.insert("ok".into(), Value::Bool(tr.ok));
+            trace_rm.insert("durationMs".into(), Value::from(duration_ms as u64));
+            trace_rm.insert("output".into(), Value::String(tr.output.clone()));
+            if let Some(ref sem) = tr.semantic {
+                trace_rm.insert("semantic".into(), json!(sem));
+            }
+            if let Some(ref sh) = parsed_shell {
+                trace_rm.insert("shellTool".into(), json!(sh));
+            }
+            if let Some(fc) = tr.semantic.as_ref().and_then(|s| s.file_change.as_ref()) {
+                trace_rm.insert("fileChange".into(), json!(fc));
+            }
+            if let Some(ref ri) = read_info {
+                trace_rm.insert("readInfo".into(), ri.clone());
+            }
+            trace_rm.insert("modelTiming".into(), round_model_timing.clone());
+            let _ = self
+                .store
+                .append(&self.store.trace_path(task_id), "tool.completed", trace_rm);
+            // Keep journal.jsonl compact: store bounded preview in journal, full output lives in trace.jsonl
+            const MAX_JOURNAL_TOOL_CHARS: usize = 2048;
+            const MAX_JOURNAL_DIFF_CHARS: usize = 6000;
+            let mut journal_rm = BTreeMap::new();
+            journal_rm.insert("callId".into(), Value::String(tr.call_id.clone()));
+            journal_rm.insert("name".into(), Value::String(tr.name.clone()));
+            journal_rm.insert("ok".into(), Value::Bool(tr.ok));
+            journal_rm.insert("durationMs".into(), Value::from(duration_ms as u64));
+            if let Some(ref sem) = tr.semantic {
+                journal_rm.insert("semantic".into(), json!(sem));
+            }
+            if let Some(ref sh) = parsed_shell {
+                journal_rm.insert("shellTool".into(), json!(sh));
+            }
+            if let Some(fc) = tr.semantic.as_ref().and_then(|s| s.file_change.as_ref()) {
+                let bounded_diff = fc.diff.as_ref().map(|d| {
+                    if d.chars().count() > MAX_JOURNAL_DIFF_CHARS {
+                        let cut: String = d.chars().take(MAX_JOURNAL_DIFF_CHARS).collect();
+                        format!("{cut}\n... (diff truncated)")
+                    } else {
+                        d.clone()
+                    }
+                });
+                journal_rm.insert(
+                    "fileChange".into(),
+                    json!({
+                        "path": fc.path,
+                        "added": fc.added,
+                        "removed": fc.removed,
+                        "diff": bounded_diff,
+                    }),
+                );
+            }
+            if let Some(ref ri) = read_info {
+                journal_rm.insert("readInfo".into(), ri.clone());
+            }
+            journal_rm.insert("modelTiming".into(), round_model_timing.clone());
+            if tr.output.chars().count() > MAX_JOURNAL_TOOL_CHARS {
+                let preview: String = tr.output.chars().take(MAX_JOURNAL_TOOL_CHARS).collect();
+                journal_rm.insert("output".into(), Value::String(preview));
+                journal_rm.insert("truncated".into(), Value::Bool(true));
+                journal_rm.insert(
+                    "tracePath".into(),
+                    Value::String(self.store.trace_path(task_id).display().to_string()),
+                );
+            } else {
+                journal_rm.insert("output".into(), Value::String(tr.output.clone()));
+            }
+            let _ = self
+                .store
+                .append(&self.store.journal_path(task_id), "tool.result", journal_rm);
+            if !tr.ok {
+                if last_failed_tool.as_deref() == Some(display_tool_name) {
+                    consecutive_tool_failures = consecutive_tool_failures.saturating_add(1);
+                } else {
+                    last_failed_tool = Some(display_tool_name.to_string());
+                    consecutive_tool_failures = 1;
+                }
+            } else {
+                last_failed_tool = None;
+                consecutive_tool_failures = 0;
+            }
+            self.broadcast_update(
+                "tool.completed",
+                json!({ "taskId": task_id, "name": display_tool_name }),
+            );
+
+            const MAX_TOOL_MODEL_CHARS: usize = 24_000;
+            let spill_path = if tr.output.chars().count() > MAX_TOOL_MODEL_CHARS {
+                let spill_dir = self.config.data_root.join("artifacts").join("spills");
+                let _ = std::fs::create_dir_all(&spill_dir);
+                let safe_call: String = call
+                    .call_id
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                    .collect();
+                let p = spill_dir.join(format!("{task_id}-{safe_call}.txt"));
+                if std::fs::write(&p, &tr.output).is_ok() {
+                    Some(p.display().to_string())
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let model_tool_content = ha_operators::context_op::prune_tool_result_head_tail(
+                &tr.name,
+                tr.ok,
+                duration_ms,
+                &tr.output,
+                MAX_TOOL_MODEL_CHARS,
+                spill_path.as_deref(),
+            );
+            messages.push(ModelMessage {
+                role: MessageRole::Tool,
+                content: model_tool_content,
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: Some(call.call_id.clone()),
+            });
+        }
+        if !turn_ended && consecutive_tool_failures >= 3 {
+            consecutive_tool_failures = 0;
+            let fail_nudge = format!(
+                "工具 {} 已连续失败 3 次。请停止重复相同调用，立即更换排查思路，或调用 turn.end(outcome=\"failed\", ...) 报告阻塞原因交回责任人。",
+                last_failed_tool.as_deref().unwrap_or("tool")
+            );
+            messages.push(ModelMessage {
+                role: MessageRole::User,
+                content: fail_nudge,
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            });
+        }
+        // Persist live turn messages after every completed tool round so sudden
+        // daemon restarts or emergency stops can resume in-place with KV cache intact.
+        self.save_live_turn_context(
+            task_id,
+            crate::LiveTurnContext {
+                holder: holder.clone(),
+                role,
+                workspace_cwd: snap.workspace_cwd.clone(),
+                checkpoint_count: snap.checkpoints.len(),
+                seen_journal_len: self.store.replay(&self.store.journal_path(task_id)).len(),
+                messages: messages.clone(),
+            },
+        );
+        (
+            turn_ended,
+            messages,
+            turn_file_changes,
+            turn_tool_trace,
+            last_failed_tool,
+            consecutive_tool_failures,
+        )
+    }
+}

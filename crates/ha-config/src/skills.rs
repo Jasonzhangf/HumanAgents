@@ -1,0 +1,88 @@
+use ha_types::ConsoleAgentRole;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub(super) fn user_home() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Installs/refreshes built-in HumanAgent skills into `<data_root>/skills/` and
+/// `~/.agents/skills/` (when running against the user's real HOME) so both HumanAgent
+/// agents and external host agents on the installed machine can immediately discover them.
+pub fn builtin_skill_entries() -> &'static [(&'static str, &'static str)] {
+    &[
+        ("ceo-explicit-routing", BUILTIN_SKILL_CEO_EXPLICIT_ROUTING),
+        (
+            "concurrent-dag-scheduling",
+            BUILTIN_SKILL_CONCURRENT_DAG_SCHEDULING,
+        ),
+        ("humanagent-cli", BUILTIN_SKILL_HUMANAGENT_CLI),
+        (
+            "internal-collaboration-ticket",
+            BUILTIN_SKILL_INTERNAL_COLLABORATION_TICKET,
+        ),
+        ("internal-tools", BUILTIN_SKILL_INTERNAL_TOOLS),
+        ("memory-curation", BUILTIN_SKILL_MEMORY_CURATION),
+        ("multi-machine-ota", BUILTIN_SKILL_MULTI_MACHINE_OTA),
+        ("qqbot-channel", BUILTIN_SKILL_QQBOT_CHANNEL),
+        ("skill-creator", BUILTIN_SKILL_SKILL_CREATOR),
+        ("web-search", BUILTIN_SKILL_WEB_SEARCH),
+    ]
+}
+
+pub fn install_builtin_skills(data_root: &Path) {
+    let builtin_skills = builtin_skill_entries();
+    let home = user_home();
+    let default_data_root = home.join(".humanagent");
+    for (name, content) in builtin_skills {
+        let mut targets = vec![data_root.join("skills").join(name)];
+        if data_root == default_data_root {
+            targets.push(home.join(".agents").join("skills").join(name));
+        }
+        for dir in targets {
+            if fs::create_dir_all(&dir).is_ok() {
+                let skill_path = dir.join("SKILL.md");
+                let needs_write = fs::read_to_string(&skill_path)
+                    .map(|cur| cur != *content)
+                    .unwrap_or(true);
+                if needs_write {
+                    let _ = fs::write(skill_path, content);
+                }
+            }
+        }
+    }
+}
+
+const PROMPT_BASE: &str = include_str!("../prompts/base.md");
+const PROMPT_CEO: &str = include_str!("../prompts/ceo.md");
+const PROMPT_EXPLICIT: &str = include_str!("../prompts/explicit.md");
+const PROMPT_IMPLICIT: &str = include_str!("../prompts/implicit.md");
+const PROMPT_MEMORY: &str = include_str!("../prompts/memory.md");
+const BUILTIN_SKILL_CEO_EXPLICIT_ROUTING: &str =
+    include_str!("../skills/ceo-explicit-routing/SKILL.md");
+const BUILTIN_SKILL_CONCURRENT_DAG_SCHEDULING: &str =
+    include_str!("../skills/concurrent-dag-scheduling/SKILL.md");
+const BUILTIN_SKILL_HUMANAGENT_CLI: &str = include_str!("../skills/humanagent-cli/SKILL.md");
+const BUILTIN_SKILL_INTERNAL_COLLABORATION_TICKET: &str =
+    include_str!("../skills/internal-collaboration-ticket/SKILL.md");
+const BUILTIN_SKILL_INTERNAL_TOOLS: &str = include_str!("../skills/internal-tools/SKILL.md");
+const BUILTIN_SKILL_MEMORY_CURATION: &str = include_str!("../skills/memory-curation/SKILL.md");
+const BUILTIN_SKILL_MULTI_MACHINE_OTA: &str = include_str!("../skills/multi-machine-ota/SKILL.md");
+const BUILTIN_SKILL_QQBOT_CHANNEL: &str = include_str!("../skills/qqbot-channel/SKILL.md");
+const BUILTIN_SKILL_SKILL_CREATOR: &str = include_str!("../skills/skill-creator/SKILL.md");
+const BUILTIN_SKILL_WEB_SEARCH: &str = include_str!("../skills/web-search/SKILL.md");
+
+pub fn role_system_prompt(role: ConsoleAgentRole) -> String {
+    let base = PROMPT_BASE.trim();
+    let role_part = match role {
+        ConsoleAgentRole::Ceo => PROMPT_CEO.trim(),
+        ConsoleAgentRole::Explicit => PROMPT_EXPLICIT.trim(),
+        ConsoleAgentRole::Implicit => PROMPT_IMPLICIT.trim(),
+        ConsoleAgentRole::Memory => PROMPT_MEMORY.trim(),
+    };
+    format!("{base}\n\n{role_part}")
+}
+
+pub const QQBOT_BRIDGE_SCRIPT: &str = include_str!("../scripts/qqbot-bridge.mjs");

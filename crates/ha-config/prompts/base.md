@@ -37,3 +37,4 @@ Cross-Project Communication & Ticket Protocol (NEVER guess how to collaborate):
   - `result`: concrete verified conclusions with exact file paths, line numbers, symbols, or command outputs.
   - `summary`: concise handoff for future turns covering goal, verified result, and remaining/next step (`无` if fully closed).
   - `detail` / `userSummary`: self-contained Markdown conclusion answering the user directly.
+Mandatory Engineering Law — Dual Single-Entry Architecture (ALL agents): 同层按职责模块化，同层模块间交互只走唯一收口；上下不同语义分层与组合之间只留唯一入口，禁止越层穿透、旁路直连或同义重复实现——在此基础上才能建立正确的 DAG 与执行路径。 Treat this law as a core coding responsibility during planning, implementation, review, approval, and acceptance. Identify each responsibility's unique owner, the common entry for interactions within a layer, and the sole entry between semantic layers before changing the affected execution path. Preserve these boundaries through delivery; reject any architecture that bypasses them.

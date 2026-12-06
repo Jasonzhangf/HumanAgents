@@ -1,0 +1,416 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use crate::{FileChangeRecord, ImageAttachment, KernelError};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentRole {
+    Planner,
+    Reviewer,
+    Worker,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    Created,
+    Queued,
+    Running,
+    Waiting,
+    Blocked,
+    ReadyForReview,
+    Succeeded,
+    Stopped,
+    Failed,
+}
+
+impl TaskStatus {
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Succeeded | Self::Stopped | Self::Failed)
+    }
+
+    pub fn is_inflight_child(self) -> bool {
+        matches!(
+            self,
+            Self::Created | Self::Queued | Self::Running | Self::Waiting | Self::Blocked
+        )
+    }
+
+    pub fn is_live(self) -> bool {
+        matches!(
+            self,
+            Self::Created
+                | Self::Queued
+                | Self::Running
+                | Self::Waiting
+                | Self::Blocked
+                | Self::ReadyForReview
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStage {
+    Dispatching,
+    Executing,
+    WaitingUser,
+    BlockedEscalated,
+    ReadyForReview,
+    Closed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskAuthorityRole {
+    Creator,
+    ProjectCreator,
+    Manager,
+    Executor,
+    Reviewer,
+    Admin,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskParticipant {
+    pub actor_id: String,
+    pub role: TaskAuthorityRole,
+    pub joined_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskLease {
+    pub run_id: String,
+    pub holder: String,
+    pub pid: u32,
+    pub acquired_at: String,
+    pub turn_count_at_start: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompressedCheckpoint {
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    #[serde(default)]
+    pub key_facts: Vec<String>,
+    #[serde(default)]
+    pub artifacts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_changes: Vec<FileChangeRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckpointData {
+    pub checkpoint_id: String,
+    pub outcome: String,
+    /// Concise <= 50-char semantic title summarizing the goal and what was done.
+    #[serde(default)]
+    pub title: String,
+    /// Condensed summary (goal / process / result).
+    pub summary: String,
+    /// Full expandable detail (evidence, full output, diff context).
+    #[serde(default)]
+    pub detail: String,
+    /// ISO-8601 timestamp for timeline sorting and date-based pruning.
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub turn_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compressed: Option<CompressedCheckpoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_state: Option<Value>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IndexCompressionTrigger {
+    Checkpoint100,
+    Context80pct,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeRange {
+    pub start: String,
+    pub end: String,
+}
+
+/// Hierarchical session/task compression index layer (created every 100 checkpoints or >=80% context).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckpointIndexLayer {
+    pub index_id: String,
+    pub created_at: String,
+    pub trigger: IndexCompressionTrigger,
+    pub count: usize,
+    pub from_checkpoint_id: String,
+    pub to_checkpoint_id: String,
+    pub checkpoint_ids: Vec<String>,
+    pub time_range: TimeRange,
+    pub summary: String,
+    pub source_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JournalEntry {
+    pub seq: u64,
+    pub ts: String,
+    pub kind: String,
+    pub data: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskErrorInfo {
+    pub code: String,
+    pub message: String,
+    pub retryable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanStepStatus {
+    Pending,
+    InProgress,
+    Done,
+    Edited,
+    Removed,
+    Failed,
+    Skipped,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanStep {
+    pub id: String,
+    pub title: String,
+    pub status: PlanStepStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskOption {
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingAsk {
+    pub question: String,
+    #[serde(default)]
+    pub options: Vec<AskOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_by: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalKind {
+    Permission,
+    Feedback,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingApproval {
+    pub approval_id: String,
+    pub kind: ApprovalKind,
+    pub reason: String,
+    pub requested_by: String,
+    pub origin_initiator: String,
+    pub current_approver: String,
+    #[serde(default)]
+    pub escalation_chain: Vec<String>,
+    #[serde(default)]
+    pub requires_human: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FailedAttempt {
+    #[serde(rename = "checkpointId")]
+    pub checkpoint_id: String,
+    #[serde(default, rename = "parentCheckpointId", skip_serializing_if = "Option::is_none")]
+    pub parent_checkpoint_id: Option<String>,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(rename = "createdAt")]
+    pub created_at: String,
+}
+
+pub const MAX_SUBTASK_DEPTH: usize = 2;
+pub const MAX_REVIEW_REJECT_ROUNDS: usize = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskKind {
+    Simple,
+    #[serde(alias = "small", alias = "minor", alias = "quick")]
+    Fast,
+    #[serde(alias = "research")]
+    Search,
+    Coding,
+    Debug,
+}
+
+impl TaskKind {
+    pub fn parse_loose(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "simple" => Some(Self::Simple),
+            "fast" | "small" | "minor" | "quick" => Some(Self::Fast),
+            "search" | "research" | "readonly" | "audit" => Some(Self::Search),
+            "coding" | "code" | "implement" | "refactor" | "feature" => Some(Self::Coding),
+            "debug" | "fix" | "bugfix" => Some(Self::Debug),
+            _ => None,
+        }
+    }
+
+    pub fn requires_plan_and_review(self) -> bool {
+        matches!(self, Self::Coding | Self::Debug)
+    }
+
+    pub fn skips_plan_and_review_gate(self) -> bool {
+        matches!(self, Self::Simple | Self::Fast)
+    }
+}
+
+/// Runtime-minted, unforgeable receipt issued ONLY when an independent `reviewer`
+/// subagent finishes its turn. Required before closing/returning coding/debug tickets.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewReceipt {
+    pub receipt_id: String,
+    pub reviewer_task_id: String,
+    pub reviewer_agent_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_model: Option<String>,
+    pub verdict: String,
+    pub summary: String,
+    pub issued_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskSnapshot {
+    pub task_id: String,
+    pub title: String,
+    pub directive: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manager_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_agent: Option<String>,
+    pub owner_epoch: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<TaskStage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_checkpoint_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_lease: Option<TaskLease>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub participants: Vec<TaskParticipant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_at: Option<String>,
+    #[serde(default)]
+    pub requires_creator_close: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_role: Option<SubagentRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_kind: Option<TaskKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub write_scope: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageAttachment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_cwd: Option<String>,
+    pub status: TaskStatus,
+    #[serde(default)]
+    pub output: String,
+    #[serde(default)]
+    pub turn_count: u64,
+    #[serde(default)]
+    pub retry_count: u64,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<CheckpointData>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checkpoints: Vec<CheckpointData>,
+    #[serde(default, rename = "failedAttempts", skip_serializing_if = "Vec::is_empty")]
+    pub failed_attempts: Vec<FailedAttempt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<TaskErrorInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_question: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_ask: Option<PendingAsk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_approval: Option<PendingApproval>,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plan_steps: Vec<PlanStep>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review_receipts: Vec<ReviewReceipt>,
+}
+
+
+/// Abstract journal sink so `ha-operators` remains decoupled from `ha-store`'s concrete implementation.
+pub trait JournalSink: Send + Sync {
+    fn journal_path(&self, task_id: &str) -> std::path::PathBuf;
+    fn append(
+        &self,
+        path: &std::path::Path,
+        kind: &str,
+        data: BTreeMap<String, Value>,
+    ) -> Result<JournalEntry, KernelError>;
+    fn rebuild_task_snapshot(&self, task_id: &str) -> Option<TaskSnapshot>;
+    fn cas_task_transition_box(
+        &self,
+        task_id: &str,
+        expected_epoch: u64,
+        kind: &str,
+        build_data: Box<dyn FnOnce(Option<&TaskSnapshot>, u64) -> BTreeMap<String, Value> + '_>,
+    ) -> Result<(JournalEntry, TaskSnapshot), KernelError>;
+}
