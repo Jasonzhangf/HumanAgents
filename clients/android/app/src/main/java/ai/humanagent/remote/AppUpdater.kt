@@ -24,9 +24,9 @@ data class UpdateManifest(
 )
 
 /**
- * zterm-style in-app OTA updater for HumanAgent Android Remote UI.
- * Checks `<activeEndpoint>/updates/latest.json`, downloads `<apkUrl>` to `cacheDir/updates/`,
- * and invokes Android PackageInstaller via FileProvider.
+ * In-app OTA updater for HumanAgent Android Remote UI.
+ * Checks `<activeEndpoint>/updates/latest.json`, atomically downloads `<apkUrl>` to `cacheDir/updates/`,
+ * verifies minimum size, and invokes Android PackageInstaller via FileProvider.
  */
 object AppUpdater {
     fun currentVersionCode(activity: Activity): Long {
@@ -48,7 +48,9 @@ object AppUpdater {
             return
         }
         thread(name = "ha-ota-check") {
-            val manifest = runCatching { fetchManifest("$cleanBase/updates/latest.json") }.getOrNull()
+            val manifest = runCatching {
+                fetchManifest("$cleanBase/updates/latest.json?t=${System.currentTimeMillis()}")
+            }.getOrNull()
             val curCode = currentVersionCode(activity)
             val curName = currentVersionName(activity)
             activity.runOnUiThread {
@@ -125,20 +127,31 @@ object AppUpdater {
             val outFile = runCatching {
                 val dir = File(activity.cacheDir, "updates").apply { mkdirs() }
                 val target = File(dir, "humanagent-$versionName.apk")
-                val conn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
+                val tmp = File(dir, "humanagent-$versionName.apk.tmp")
+                if (target.exists()) target.delete()
+                if (tmp.exists()) tmp.delete()
+                val sep = if (apkUrl.contains("?")) "&" else "?"
+                val conn = (URL("${apkUrl}${sep}t=${System.currentTimeMillis()}").openConnection() as HttpURLConnection).apply {
                     connectTimeout = 8000
                     readTimeout = 30000
                     requestMethod = "GET"
+                    useCaches = false
+                    instanceFollowRedirects = true
                 }
                 try {
                     if (conn.responseCode != 200) error("HTTP ${conn.responseCode}")
                     conn.inputStream.use { input ->
-                        FileOutputStream(target).use { output ->
+                        FileOutputStream(tmp).use { output ->
                             input.copyTo(output)
                         }
                     }
                 } finally {
                     conn.disconnect()
+                }
+                if (tmp.length() < 100_000L) error("Downloaded APK too small: ${tmp.length()} bytes")
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
                 }
                 target
             }.getOrNull()

@@ -11,13 +11,26 @@ android {
         applicationId = "ai.humanagent.remote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 7
+        versionName = "0.2.4"
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            // Mandatory v1 + v2 + v3 signing for HarmonyOS / Huawei PackageInstaller compatibility.
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+        }
     }
 
     buildTypes {
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 

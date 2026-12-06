@@ -105,3 +105,9 @@ HumanAgent 是独立的长程器官式 Harness。它拥有器官、任务、指�
 7. 新增测试前记录失败可能性的依据（允许为 `未知`）、失败影响、执行和维护成本；没有这些理由不新增测试。测试/review 必须直接服务于本次改动的验收。
 8. MVP 首版优先功能完整。保留内存、资源与业务正确性所需约束，以及产品身份和 task-scoped 授权；不为传输安全增加或保留 TLS、Origin/CSRF、cookie 安全标志、远端访问拒绝或 supervisor loopback-only 限制及其专属测试。
 9. 全局交付门禁：任务集成或完成前必须由测试员在真实前端按用户视角测试通过；单元测试、构建、CI、独立审查、候选分支不替代此门禁，缺真实前端验收回执记 `INCOMPLETE`/`UNVERIFIED`。门禁通过 [`tests/e2e/mia-mvp-5-gates.mjs`](tests/e2e/mia-mvp-5-gates.mjs) 的 5 条测试执行并产出可复现验收证据（Mia，测试员）。
+
+## Android 客户端与权限审批标准约束（防回归）
+
+- **Android 状态栏与全面屏安全区硬约束**：`clients/android` 必须通过 `WindowCompat.setDecorFitsSystemWindows(window, false)` 与 `ViewCompat.setOnApplyWindowInsetsListener` 显式应用 `systemBars() | displayCutout()` 顶部/左右安全区以及 `navigationBars() | ime()` 底部安全区，严禁内容与系统状态栏或挖孔重叠；低频入口（切换节点、检查更新、刷新）收敛在侧栏抽屉底部通过 `HumanAgentAndroid` 触发，严禁在顶部新增常驻原生栏占用垂直空间。
+- **Android APK 签名与 OTA 发布唯一入口**：所有 Android OTA 包必须通过 `scripts/build-android-ota.sh` 构建并经 `apksigner sign --min-sdk-version 21 --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true` 校验通过（必须同时满足 v1+v2+v3 且包含 `META-INF/*.RSA`），确保 HarmonyOS / 华为系统安装器不报「该安装包未包含任何证书」；每次发布必须递增 `versionCode` 并同步 `AppUpdater.kt` 去缓存下载。
+- **记忆 Agent 权限与审批分离硬约束**：记忆 Agent 为只读非破坏性角色，运行时解除工作区路径沙箱拦截（保留 `safety_guard` 破坏性命令防护），不得对记忆 Agent 弹出路径审批；审批收件箱严格区分「权限申请（路径/工具授权）」与「任务确认/方案裁决」，卡片按钮必须清晰标明授权对象并点击即刻传导后端生效。

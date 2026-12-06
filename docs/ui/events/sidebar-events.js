@@ -154,6 +154,24 @@ export function registerSidebarEvents(ctx) {
     const next = DENSITY_ORDER[(DENSITY_ORDER.indexOf(cur) + 1) % DENSITY_ORDER.length];
     applyUiDensity(next, true);
   });
+
+  // Expose low-frequency Android client actions inside the slide-over drawer (zero permanent vertical bar)
+  const androidFooter = document.getElementById('android-drawer-footer');
+  if (androidFooter && typeof window !== 'undefined' && window.HumanAgentAndroid) {
+    androidFooter.classList.remove('hidden');
+    document.getElementById('android-switch-node-btn')?.addEventListener('click', () => {
+      setSidebarOpen(false);
+      window.HumanAgentAndroid?.openEndpointPicker?.();
+    });
+    document.getElementById('android-check-update-btn')?.addEventListener('click', () => {
+      setSidebarOpen(false);
+      window.HumanAgentAndroid?.checkUpdate?.();
+    });
+    document.getElementById('android-reload-btn')?.addEventListener('click', () => {
+      setSidebarOpen(false);
+      window.location.reload();
+    });
+  }
   sidebarBackdrop?.addEventListener('click', () => setSidebarOpen(false));
   window.addEventListener('resize', () => {
     if (isPhoneViewport()) {

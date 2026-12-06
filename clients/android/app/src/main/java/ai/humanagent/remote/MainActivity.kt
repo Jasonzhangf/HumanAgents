@@ -9,7 +9,6 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.view.Gravity
 import android.view.ViewGroup
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -17,18 +16,19 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Button
 import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.TextView
+import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.NotificationCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 
 class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
-    private lateinit var endpointLabel: TextView
     private var activeEndpoint: String = ""
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
 
@@ -55,64 +55,47 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         ensureNotificationChannel()
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0D1017"))
+        // Standard edge-to-edge system bar protection: dark status/nav bars with light icons,
+        // and explicit WindowInsets padding on root so content NEVER collides with status bar,
+        // display cutout, navigation gesture bar, or soft keyboard.
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        @Suppress("DEPRECATION")
+        window.statusBarColor = Color.parseColor("#111113")
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = Color.parseColor("#111113")
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#111113"))
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
         }
 
-        val topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor("#131722"))
-            setPadding(24, 14, 16, 14)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, windowInsets ->
+            val sysBars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val cutout = windowInsets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
+            val top = maxOf(sysBars.top, cutout.top)
+            val bottom = maxOf(sysBars.bottom, ime.bottom)
+            val left = maxOf(sysBars.left, cutout.left)
+            val right = maxOf(sysBars.right, cutout.right)
+            v.setPadding(left, top, right, bottom)
+            WindowInsetsCompat.CONSUMED
         }
 
-        endpointLabel = TextView(this).apply {
-            text = "未连接远端节点"
-            setTextColor(Color.parseColor("#CBD5E1"))
-            textSize = 13f
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener { showEndpointDialog() }
-        }
-
-        val switchBtn = Button(this).apply {
-            text = "节点"
-            textSize = 12f
-            setOnClickListener { showEndpointDialog() }
-        }
-
-        val reloadBtn = Button(this).apply {
-            text = "刷新"
-            textSize = 12f
-            setOnClickListener {
-                if (activeEndpoint.isNotEmpty()) webView.reload() else showEndpointDialog()
-            }
-        }
-
-        val updateBtn = Button(this).apply {
-            text = "更新"
-            textSize = 12f
-            setOnClickListener {
-                AppUpdater.checkForUpdate(this@MainActivity, activeEndpoint, silent = false)
-            }
-        }
-
-        topBar.addView(endpointLabel)
-        topBar.addView(switchBtn)
-        topBar.addView(updateBtn)
-        topBar.addView(reloadBtn)
-
+        // Full-height WebView (no permanent native top bar wasting vertical space;
+        // endpoint switching, OTA update check, and reload live inside the top-left drawer via NativeBridge).
         webView = WebView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
+            layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                0,
-                1f,
+                ViewGroup.LayoutParams.MATCH_PARENT,
             )
-            setBackgroundColor(Color.parseColor("#0D1017"))
+            setBackgroundColor(Color.parseColor("#111113"))
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.allowFileAccess = true
@@ -161,10 +144,14 @@ class MainActivity : AppCompatActivity() {
                 if (request?.isForMainFrame == true) {
                     val desc = error?.description?.toString() ?: "无法连接节点"
                     val html = """
-                        <html><body style="background:#0d1017;color:#e2e8f0;font-family:sans-serif;padding:28px;">
+                        <html><body style="background:#111113;color:#e2e8f0;font-family:sans-serif;padding:28px;">
                         <h3 style="margin:0 0 10px;">无法连接远端节点</h3>
-                        <p style="color:#94a3b8;font-size:14px;">${activeEndpoint}<br/>$desc</p>
-                        <p style="color:#94a3b8;font-size:13px;">点击右上角「节点」修改地址，或确认宿主机 humanagent-rs 已启动且局域网 / Tailscale 可达。</p>
+                        <p style="color:#94a3b8;font-size:14px;word-break:break-all;">${activeEndpoint}<br/>$desc</p>
+                        <p style="color:#94a3b8;font-size:13px;">请确认宿主机 humanagent-rs 已启动且局域网 / Tailscale 可达。</p>
+                        <div style="display:flex;gap:10px;margin-top:16px;">
+                          <button onclick="HumanAgentAndroid.openEndpointPicker()" style="padding:8px 14px;border-radius:8px;border:1px solid #334155;background:#1e293b;color:#f8fafc;font-size:13px;">切换节点</button>
+                          <button onclick="location.reload()" style="padding:8px 14px;border-radius:8px;border:1px solid #334155;background:#1e293b;color:#f8fafc;font-size:13px;">重新连接</button>
+                        </div>
                         </body></html>
                     """.trimIndent()
                     view?.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
@@ -194,9 +181,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        root.addView(topBar)
         root.addView(webView)
         setContentView(root)
+        ViewCompat.requestApplyInsets(root)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -215,7 +202,6 @@ class MainActivity : AppCompatActivity() {
     private fun connectEndpoint(normalizedUrl: String) {
         activeEndpoint = normalizedUrl
         EndpointStore.saveActive(this, normalizedUrl)
-        endpointLabel.text = normalizedUrl.removePrefix("http://").removePrefix("https://")
         webView.loadUrl(normalizedUrl)
         AppUpdater.checkForUpdate(this, normalizedUrl, silent = true)
     }
@@ -250,13 +236,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun postNotification(title: String, body: String) {
-        val mgr = getSystemService(NotificationManager::class.java) ?: return
         val notif = NotificationCompat.Builder(this, "humanagent_events")
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle(title)
+            .setContentTitle(title.ifBlank { "HumanAgent" })
             .setContentText(body)
             .setAutoCancel(true)
             .build()
-        mgr.notify((System.currentTimeMillis() % Int.MAX_VALUE).toInt(), notif)
+        val mgr = getSystemService(NotificationManager::class.java)
+        mgr?.notify((System.currentTimeMillis() and 0x7fffffff).toInt(), notif)
     }
 }
