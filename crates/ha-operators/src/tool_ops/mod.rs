@@ -1,14 +1,16 @@
 mod fs_sandbox;
+mod readonly_plan;
 mod registry;
 mod safety_guard;
 mod shell_semantic;
+use fs_sandbox::resolve_target_path;
+use ha_types::{FileChangeRecord, SandboxConfig, SandboxMode, ToolCall, ToolResult, ToolSemantic};
 pub use fs_sandbox::build_line_diff;
+pub use readonly_plan::{is_readonly_safe_shell_command, plan_readonly_exec, ReadonlyExecPlan};
 pub use registry::{core_tool_definitions, core_tool_definitions_for_role, is_permission_block_error, is_pure_readonly_tool};
 pub use safety_guard::{detect_dangerous_file_write, detect_dangerous_shell_command, detect_dangerous_shell_command_with_config, validate_safety_guard_config};
 pub use shell_semantic::{classify_shell_tool_category, is_shell_wrapper_tool, parse_shell_command, parse_shell_tool_call};
-use fs_sandbox::resolve_target_path;
 use shell_semantic::{classify_tool_category, fail_result};
-use ha_types::{FileChangeRecord, SandboxConfig, SandboxMode, ToolCall, ToolResult, ToolSemantic};
 use std::{fs, path::Path, time::Duration};
 use tokio::{process::Command, sync::watch};
 pub struct ToolContext<'a> {
@@ -124,12 +126,17 @@ pub async fn run_tool_operator_with_cancel(
             }
         }
         "exec_command" | "shell" => {
-            if ctx.sandbox.mode == SandboxMode::ReadOnly {
-                return fail_result(call, "sandbox: read-only mode forbids exec_command");
-            }
             let Some(cmd) = arg_str(call, "command").or_else(|| arg_str(call, "cmd")) else {
                 return fail_result(call, "command is required for exec_command");
             };
+            // ReadOnly admission is a property of the *command class*, not of the sandbox alone: a
+            // command whose every segment is proven read-only runs, everything else is refused with
+            // the unchanged wording. Admission and execution share one plan (see `readonly_plan`).
+            if ctx.sandbox.mode == SandboxMode::ReadOnly
+                && plan_readonly_exec(cmd, ctx.workspace_root).is_none()
+            {
+                return readonly_plan::readonly_refusal(call);
+            }
             if let Some(reason) = detect_dangerous_shell_command_with_config(cmd, &ctx.sandbox.safety_guard) {
                 return fail_result(
                     call,
@@ -147,6 +154,21 @@ pub async fn run_tool_operator_with_cancel(
                         .map(|s| s.saturating_mul(1000))
                 })
                 .or(shell_timeout_ms);
+            // ReadOnly executes exactly the admitted plan (never the raw text through bash), so the
+            // argv that passed the whitelist is the argv that runs.
+            if ctx.sandbox.mode == SandboxMode::ReadOnly {
+                match readonly_plan::exec_readonly_shell(
+                    cmd,
+                    ctx.workspace_root,
+                    explicit_timeout_ms,
+                    abort_rx.as_mut(),
+                )
+                .await
+                {
+                    Ok(out) => Ok(out),
+                    Err(e) => Err(e),
+                }
+            } else {
             let mut cmd_builder = Command::new("/bin/bash");
             cmd_builder
                 .arg("-lc")
@@ -207,6 +229,7 @@ pub async fn run_tool_operator_with_cancel(
                     }
                 }
                 Err(e) => Err(format!("shell spawn failed: {e}")),
+            }
             }
         }
         "code.search" | "code.symbols" | "code.calls" | "code.value_flow" | "code.query" => {

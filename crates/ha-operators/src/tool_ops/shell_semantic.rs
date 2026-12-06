@@ -20,14 +20,66 @@ fn is_env_assignment(tok: &str) -> bool {
             .all(|(i, c)| c == '_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit()))
 }
 
-fn split_shell_segments(cmd: &str) -> Vec<String> {
-    let mut segments = Vec::new();
+pub(super) fn split_shell_segments(cmd: &str) -> Vec<String> {
+    // Delegates to the link-carrying segmenter so the display path and the ReadOnly admission path
+    // cannot drift apart; the operator is simply dropped for display.
+    split_shell_segments_with_links(cmd)
+        .map(|segs| segs.into_iter().map(|seg| seg.text).collect())
+        .unwrap_or_default()
+}
+
+/// One shell segment plus the operator that joins it to the previous one. `;` / `&&` / `||` / `|`
+/// are not interchangeable, so a consumer that executes the command list (ReadOnly admission) must
+/// receive the operator instead of only the text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ShellLink {
+    Start,
+    Seq,
+    And,
+    Or,
+    Pipe,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ParsedSegment {
+    pub text: String,
+    pub link: ShellLink,
+}
+
+/// Splits a command list into `(link, text)` pairs, mirroring `split_shell_segments` exactly and
+/// additionally reporting the joining operator. Returns `None` when the list cannot be reproduced
+/// faithfully (unterminated quote, missing operand next to an operator, background `&`).
+pub(crate) fn split_shell_segments_with_links(cmd: &str) -> Option<Vec<ParsedSegment>> {
+    let mut segments: Vec<ParsedSegment> = Vec::new();
     let mut cur = String::new();
     let mut chars = cmd.chars().peekable();
     let mut in_single = false;
     let mut in_double = false;
+    // `&` directly after `>` / `<` is descriptor duplication (`2>&1`), not a background job.
+    let mut after_redirection = false;
+    let mut pending: Option<ShellLink> = None;
+    let boundary = |segments: &mut Vec<ParsedSegment>,
+                    cur: &mut String,
+                    pending: &mut Option<ShellLink>|
+     -> Option<()> {
+        let text = cur.trim().to_string();
+        cur.clear();
+        if text.is_empty() {
+            // No operand on this side of an operator; the caller rejects if that leaves a dangling
+            // operator (handled by the trailing check below and by the operator arms).
+            return Some(());
+        }
+        segments.push(ParsedSegment {
+            text,
+            link: pending.take().unwrap_or(ShellLink::Seq),
+        });
+        Some(())
+    };
     while let Some(ch) = chars.next() {
         if in_single {
+            if ch == '\n' {
+                return None;
+            }
             if ch == '\'' {
                 in_single = false;
             }
@@ -37,13 +89,17 @@ fn split_shell_segments(cmd: &str) -> Vec<String> {
         if in_double {
             if ch == '\\' {
                 cur.push(ch);
-                if let Some(next) = chars.next() {
-                    cur.push(next);
+                let next = chars.next()?;
+                if next == '\n' {
+                    return None;
                 }
+                cur.push(next);
                 continue;
             }
             if ch == '"' {
                 in_double = false;
+            } else if ch == '\n' || ch == '`' {
+                return None;
             }
             cur.push(ch);
             continue;
@@ -51,58 +107,94 @@ fn split_shell_segments(cmd: &str) -> Vec<String> {
         match ch {
             '\\' => {
                 cur.push(ch);
-                if let Some(next) = chars.next() {
-                    cur.push(next);
+                let next = chars.next()?;
+                if next == '\n' {
+                    return None;
                 }
+                cur.push(next);
+                after_redirection = false;
             }
             '\'' => {
                 in_single = true;
                 cur.push(ch);
+                after_redirection = false;
             }
             '"' => {
                 in_double = true;
                 cur.push(ch);
+                after_redirection = false;
             }
             ';' | '\n' => {
-                let s = cur.trim();
-                if !s.is_empty() {
-                    segments.push(s.to_string());
+                let had_operand = !cur.trim().is_empty();
+                boundary(&mut segments, &mut cur, &mut pending)?;
+                if !had_operand && pending.is_some() {
+                    // `; ;`
+                    return None;
                 }
-                cur.clear();
+                pending = Some(ShellLink::Seq);
+                after_redirection = false;
             }
             '&' => {
                 if chars.peek() == Some(&'&') {
                     chars.next();
-                    let s = cur.trim();
-                    if !s.is_empty() {
-                        segments.push(s.to_string());
+                    if pending.is_some() && cur.trim().is_empty() {
+                        // `; &&`
+                        return None;
                     }
-                    cur.clear();
-                } else {
+                    boundary(&mut segments, &mut cur, &mut pending)?;
+                    pending = Some(ShellLink::And);
+                    after_redirection = false;
+                } else if after_redirection {
+                    // `2>&1`: descriptor duplication, part of this segment.
                     cur.push(ch);
+                } else {
+                    // A background `&` has no admitted shape.
+                    return None;
                 }
             }
             '|' => {
-                if chars.peek() == Some(&'|') {
+                let link = if chars.peek() == Some(&'|') {
                     chars.next();
+                    ShellLink::Or
+                } else {
+                    ShellLink::Pipe
+                };
+                if pending.is_some() && cur.trim().is_empty() {
+                    // `; |` / `|| |`
+                    return None;
                 }
-                let s = cur.trim();
-                if !s.is_empty() {
-                    segments.push(s.to_string());
-                }
-                cur.clear();
+                boundary(&mut segments, &mut cur, &mut pending)?;
+                pending = Some(link);
+                after_redirection = false;
             }
-            _ => cur.push(ch),
+            '>' | '<' => {
+                cur.push(ch);
+                after_redirection = true;
+            }
+            _ => {
+                cur.push(ch);
+                after_redirection = false;
+            }
         }
     }
-    let s = cur.trim();
-    if !s.is_empty() {
-        segments.push(s.to_string());
+    if in_single || in_double {
+        return None;
     }
-    segments
+    if !cur.trim().is_empty() {
+        let text = cur.trim().to_string();
+        segments.push(ParsedSegment {
+            text,
+            link: pending.take().unwrap_or(ShellLink::Seq),
+        });
+    }
+    if pending.is_some() {
+        // Trailing operator (`git status &&`): missing operand.
+        return None;
+    }
+    Some(segments)
 }
 
-fn tokenize_shell_segment(seg: &str) -> Vec<String> {
+pub(super) fn tokenize_shell_segment(seg: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut cur = String::new();
     let mut has_token = false;
@@ -191,7 +283,7 @@ fn tokenize_shell_segment(seg: &str) -> Vec<String> {
     cleaned
 }
 
-fn tool_basename(raw: &str) -> String {
+pub(super) fn tool_basename(raw: &str) -> String {
     let trimmed = raw.trim_end_matches('/');
     Path::new(trimmed)
         .file_name()
@@ -320,7 +412,7 @@ fn unwrap_shell_tokens(mut tokens: Vec<String>, depth: usize) -> Vec<String> {
     }
 }
 
-fn is_setup_builtin(tool: &str) -> bool {
+pub(super) fn is_setup_builtin(tool: &str) -> bool {
     matches!(
         tool,
         "cd" | "pushd" | "popd" | "export" | "unset" | "set" | "source" | "." | "true" | ":" | "umask"
@@ -385,7 +477,7 @@ fn pre_subcommand_flag_takes_value(tool: &str, flag: &str) -> bool {
     }
 }
 
-fn parse_segment_into_shell_tool(tokens: &[String]) -> Option<ParsedShellTool> {
+pub(super) fn parse_segment_into_shell_tool(tokens: &[String]) -> Option<ParsedShellTool> {
     let first = tokens.first()?;
     let tool = tool_basename(first);
     if tool.is_empty() {
