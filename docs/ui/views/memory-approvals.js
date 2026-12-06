@@ -13,8 +13,35 @@ function isMemoryAutoRejectEnabled() {
   }
 }
 
-function computeMemoryRenderSignature(scopeKey, groups, autoReject) {
+function computeMemoryRenderSignature(scopeKey, groups, autoReject, reconcileData) {
   const parts = [scopeKey, autoReject ? 'auto:1' : 'auto:0'];
+  const run = reconcileData?.latestRun || null;
+  if (run) {
+    parts.push([
+      'R',
+      run.runId || '',
+      run.status || '',
+      run.summary || '',
+      String(run.checkedCount ?? 0),
+      String(run.conflictCount ?? 0),
+      run.finishedAt || '',
+    ].join('\u001f'));
+  }
+  for (const c of (reconcileData?.conflicts || [])) {
+    parts.push([
+      'C',
+      c.id || '',
+      c.status || '',
+      c.severity || '',
+      c.suggestion || '',
+      c.ruleSource || '',
+      c.ruleSummary || '',
+      c.realitySummary || '',
+      c.linkedBugId || '',
+      c.linkedTaskId || '',
+      c.resolvedAt || '',
+    ].join('\u001f'));
+  }
   for (const g of groups) {
     parts.push(`G:${g.group || ''}`);
     for (const item of (g.items || [])) {
@@ -158,6 +185,102 @@ export function renderPendingMemoryGroupsHtml(groups) {
   }).join('');
 }
 
+function renderMemoryReconcileSectionHtml(reconcileData) {
+  const run = reconcileData?.latestRun || null;
+  const conflicts = Array.isArray(reconcileData?.conflicts) ? reconcileData.conflicts : [];
+  const openConflicts = conflicts.filter((c) => c.status === 'open');
+  const resolvedConflicts = conflicts.filter((c) => c.status !== 'open');
+  if (!run && conflicts.length === 0) {
+    return '';
+  }
+  const isRunning = run?.status === 'running';
+  const runStatusBadge = isRunning
+    ? '<span class="mem-reconcile-pill is-running"><span class="mem-review-dot"></span>核对中...</span>'
+    : (openConflicts.length > 0
+      ? `<span class="mem-reconcile-pill is-conflict">${openConflicts.length} 处冲突待裁决</span>`
+      : '<span class="mem-reconcile-pill is-clean">已对齐 · 0 冲突</span>');
+  const runMeta = run
+    ? [
+        run.checkedCount ? `已核对 ${run.checkedCount} 项` : '',
+        run.finishedAt ? formatRelativeTime(run.finishedAt) : (run.startedAt ? formatRelativeTime(run.startedAt) : ''),
+      ].filter(Boolean).join(' · ')
+    : '';
+
+  const renderConflictCard = (c) => {
+    const sevClass = c.severity === 'high' ? 'is-high' : (c.severity === 'low' ? 'is-low' : 'is-medium');
+    const sevText = c.severity === 'high' ? '高冲突' : (c.severity === 'low' ? '低冲突' : '中冲突');
+    const sugText = c.suggestion === 'fix_code'
+      ? '核对建议：修代码 · 报 Bug'
+      : (c.suggestion === 'update_memory' ? '核对建议：修记忆规则' : '待人工裁决');
+    const isOpen = c.status === 'open';
+    const resolvedBadge = c.status === 'resolved_bug'
+      ? `已裁决：修代码报 Bug${c.linkedBugId ? ` (${c.linkedBugId})` : ''}`
+      : (c.status === 'resolved_memory'
+        ? `已裁决：修记忆规则${c.linkedTaskId ? ` (${c.linkedTaskId})` : ''}`
+        : '已忽略');
+    return `
+      <article class="mem-reconcile-card ${isOpen ? '' : 'is-resolved'}" data-reconcile-id="${esc(c.id)}">
+        <header class="mem-reconcile-card-head">
+          <div class="mem-reconcile-title-wrap">
+            <span class="mem-sev-badge ${sevClass}">${sevText}</span>
+            <h5 class="mem-cand-title">${esc(c.ruleSource || '已入库规则')}</h5>
+          </div>
+          <span class="mem-reconcile-sug">${esc(isOpen ? sugText : resolvedBadge)}</span>
+        </header>
+        <div class="mem-reconcile-compare">
+          <div class="mem-reconcile-col is-rule">
+            <div class="mem-reconcile-col-label">记忆 / Ontology 规则</div>
+            <div class="md-body">${renderMarkdown(String(c.ruleSummary || ''))}</div>
+          </div>
+          <div class="mem-reconcile-col is-reality">
+            <div class="mem-reconcile-col-label">当前代码 / 现状事实</div>
+            <div class="md-body">${renderMarkdown(String(c.realitySummary || ''))}</div>
+          </div>
+        </div>
+        ${isOpen ? `
+          <footer class="mem-actions">
+            <div class="mem-comment-row">
+              <input type="text" class="mem-comment-input mem-reconcile-note" placeholder="裁决备注（可选，将附带到 Bug 或记忆修订任务）..." />
+            </div>
+            <div class="mem-decision-row">
+              <button type="button" class="send-btn mem-btn" data-reconcile-resolve="${esc(c.id)}" data-reconcile-action="fix_code" title="以 Ontology 规则为准，自动在目标项目提 Bug 修复代码">修代码 · 报 Bug</button>
+              <button type="button" class="subtle-btn mem-btn" data-reconcile-resolve="${esc(c.id)}" data-reconcile-action="update_memory" title="以当前代码现状为准，派发记忆 Agent 修订规则">修记忆规则</button>
+              <button type="button" class="subtle-btn mem-btn" data-reconcile-resolve="${esc(c.id)}" data-reconcile-action="dismiss" title="忽略此条冲突">忽略</button>
+            </div>
+          </footer>
+        ` : (c.resolutionNote ? `<div class="mem-reconcile-note-view">裁决备注：${esc(c.resolutionNote)}</div>` : '')}
+      </article>
+    `;
+  };
+
+  const openHtml = openConflicts.length > 0
+    ? `<div class="mem-reconcile-list">${openConflicts.map(renderConflictCard).join('')}</div>`
+    : '';
+  const resolvedHtml = resolvedConflicts.length > 0
+    ? `
+      <details class="mem-detail-fold mem-reconcile-resolved-fold">
+        <summary>已裁决冲突（${resolvedConflicts.length}）</summary>
+        <div class="mem-reconcile-list" style="margin-top:8px;">${resolvedConflicts.map(renderConflictCard).join('')}</div>
+      </details>
+    `
+    : '';
+
+  return `
+    <section class="mem-proj-group mem-reconcile-section">
+      <div class="mem-group-head">
+        <h4>记忆核对 · Ontology 与现状比对</h4>
+        <div style="display:flex;align-items:center;gap:8px;">
+          ${runMeta ? `<span class="mem-cand-meta">${esc(runMeta)}</span>` : ''}
+          ${runStatusBadge}
+        </div>
+      </div>
+      ${run?.summary ? `<div class="mem-reconcile-summary">${esc(run.summary)}</div>` : ''}
+      ${openHtml}
+      ${resolvedHtml}
+    </section>
+  `;
+}
+
 export async function renderMemoryApprovalsView(containerEl, projectId) {
   const seq = ++memoryRenderSeq;
   const scopeKey = projectId ? `proj:${projectId}` : 'global';
@@ -170,14 +293,17 @@ export async function renderMemoryApprovalsView(containerEl, projectId) {
     delete containerEl.dataset.memRenderSig;
   }
 
-  const data = await apiClient.getMemoryPending(projectId);
+  const [data, reconcileData] = await Promise.all([
+    apiClient.getMemoryPending(projectId),
+    apiClient.getMemoryReconcile(projectId),
+  ]);
   if (seq !== memoryRenderSeq || state.viewMode !== 'memory-approvals') {
     return;
   }
 
   const groups = normalizePendingMemoryGroups(data, projectId);
   const autoReject = isMemoryAutoRejectEnabled();
-  const nextSig = computeMemoryRenderSignature(scopeKey, groups, autoReject);
+  const nextSig = computeMemoryRenderSignature(scopeKey, groups, autoReject, reconcileData);
   const stillSameScope = Boolean(containerEl.querySelector('.mem-approvals-root'))
     && containerEl.dataset.memViewScope === scopeKey;
 
@@ -195,24 +321,28 @@ export async function renderMemoryApprovalsView(containerEl, projectId) {
   );
 
   const total = groups.reduce((acc, g) => acc + g.items.length, 0);
+  const openConflictCount = Number(reconcileData?.openCount || 0);
+  const isReconciling = reconcileData?.latestRun?.status === 'running';
   const label = projectId ? ` · ${resolveProjectName(projectId)}` : '（全局）';
   const headerHtml = `
     <div class="history-head">
       <div>
         <h3 style="margin:0;font-size:16px;">记忆审批${esc(label)}</h3>
-        <div class="task-meta">共 ${total} 条待审批 · 独立审计：拒绝可自动，通过需人工确认</div>
+        <div class="task-meta">共 ${total} 条待审批 · ${openConflictCount} 处核对冲突 · 独立审计：拒绝可自动，通过需人工确认</div>
       </div>
       <div class="mem-head-actions">
+        <button type="button" class="subtle-btn" data-run-memory-reconcile="true" ${isReconciling ? 'disabled' : ''} title="将已入库的 Ontology 与记忆规则和当前代码现状逐条比对，列出冲突交由人工裁决">${isReconciling ? '记忆核对中...' : '记忆核对'}</button>
         <button type="button" class="subtle-btn mem-auto-toggle ${autoReject ? 'is-on' : ''}" data-toggle-mem-auto-review="true" title="开启后：独立审计判定拒绝将自动拒绝；判定通过仍保留待人工确认入库">Auto 拒绝：${autoReject ? '开' : '关'}</button>
         ${total > 0 ? '<button type="button" class="subtle-btn" data-review-all-mem="true" title="对当前列表全部待审记忆发起独立 Reviewer 审计">全部独立审计</button>' : ''}
         <button type="button" class="subtle-btn" data-back-to-session="true">返回会话</button>
       </div>
     </div>
   `;
-  const bodyHtml = total === 0
-    ? '<div class="msg system">当前范围暂无待审批记忆提案</div>'
+  const reconcileHtml = renderMemoryReconcileSectionHtml(reconcileData);
+  const pendingHtml = total === 0
+    ? (reconcileHtml ? '' : '<div class="msg system">当前范围暂无待审批记忆提案，点击右上角「记忆核对」可核查已入库 Ontology 与现状是否冲突</div>')
     : `<div class="history-list">${renderPendingMemoryGroupsHtml(groups)}</div>`;
-  containerEl.innerHTML = `<div class="mem-approvals-root">${headerHtml}${bodyHtml}</div>`;
+  containerEl.innerHTML = `<div class="mem-approvals-root">${headerHtml}${reconcileHtml}${pendingHtml}</div>`;
   containerEl.dataset.memViewScope = scopeKey;
   containerEl.dataset.memRenderSig = nextSig;
 

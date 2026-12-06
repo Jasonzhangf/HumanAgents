@@ -53,6 +53,68 @@ pub struct MemoryEntry {
     pub is_meta_reflection: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryReconcileConflict {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_id: Option<String>,
+    pub rule_source: String,
+    pub rule_summary: String,
+    pub reality_summary: String,
+    #[serde(default = "default_reconcile_severity")]
+    pub severity: String,
+    #[serde(default = "default_reconcile_suggestion")]
+    pub suggestion: String,
+    #[serde(default = "default_reconcile_status")]
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_bug_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_task_id: Option<String>,
+    pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_at: Option<String>,
+}
+
+fn default_reconcile_severity() -> String {
+    "medium".to_string()
+}
+
+fn default_reconcile_suggestion() -> String {
+    "uncertain".to_string()
+}
+
+fn default_reconcile_status() -> String {
+    "open".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryReconcileRun {
+    pub run_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_task_id: Option<String>,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub checked_count: usize,
+    #[serde(default)]
+    pub conflict_count: usize,
+    pub started_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteTicketOrigin {

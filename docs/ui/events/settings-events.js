@@ -49,6 +49,37 @@ export function registerSettingsEvents(ctx) {
       }
       return;
     }
+    const runReconcileBtn = e.target.closest('button[data-run-memory-reconcile]');
+    if (runReconcileBtn) {
+      runReconcileBtn.disabled = true;
+      runReconcileBtn.textContent = '启动核对中...';
+      await apiClient.runMemoryReconcile(state.memoryApprovalProjId || null).catch(() => {});
+      if (state.viewMode === 'memory-approvals') {
+        await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId);
+      }
+      await refreshAll();
+      return;
+    }
+    const resolveReconcileBtn = e.target.closest('button[data-reconcile-resolve]');
+    if (resolveReconcileBtn) {
+      const cid = resolveReconcileBtn.getAttribute('data-reconcile-resolve');
+      const action = resolveReconcileBtn.getAttribute('data-reconcile-action');
+      if (cid && action) {
+        const card = resolveReconcileBtn.closest('.mem-reconcile-card');
+        const noteInput = card?.querySelector('.mem-reconcile-note');
+        const note = noteInput ? noteInput.value.trim() : '';
+        resolveReconcileBtn.disabled = true;
+        resolveReconcileBtn.textContent = action === 'fix_code'
+          ? '正在报 Bug...'
+          : (action === 'update_memory' ? '派发修订中...' : '处理中...');
+        await apiClient.resolveMemoryReconcileConflict(cid, action, note).catch(() => {});
+        if (state.viewMode === 'memory-approvals') {
+          await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId);
+        }
+        await refreshAll();
+      }
+      return;
+    }
     const toggleMemAutoBtn = e.target.closest('button[data-toggle-mem-auto-review]');
     if (toggleMemAutoBtn) {
       let next = true;

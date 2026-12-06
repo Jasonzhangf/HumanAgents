@@ -323,6 +323,19 @@ export const apiClient = {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ autoReject: Boolean(autoReject) }),
   }),
+  getMemoryReconcile: (projectId) => requestJson(
+    projectId ? `/api/memory/reconcile?projectId=${encodeURIComponent(projectId)}` : '/api/memory/reconcile',
+  ).catch(() => ({ ok: false, latestRun: null, openCount: 0, conflicts: [] })),
+  runMemoryReconcile: (projectId) => requestJson('/api/memory/reconcile/run', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(projectId ? { projectId } : {}),
+  }),
+  resolveMemoryReconcileConflict: (id, action, note = '') => requestJson(`/api/memory/reconcile/${encodeURIComponent(id)}/resolve`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action, note }),
+  }),
   listBugs: ({ projectId = '', q = '', kind = '', includeClosed = true } = {}) => {
     const qs = new URLSearchParams();
     if (projectId) qs.set('projectId', projectId);

@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 mod approval;
 mod curation;
+mod reconcile;
 mod scan;
 ///   1-based line numbers so agents can progressively expand sections via `read_file`.
 pub(crate) fn format_two_tier_memory_doc(
@@ -72,6 +73,104 @@ pub(crate) fn format_two_tier_memory_doc(
 mod tests {
     use super::*;
     use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    #[tokio::test]
+    async fn memory_reconcile_discovers_conflicts_and_adjudicates_bug_or_memory() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-mem-reconcile-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = std::sync::Arc::new(KernelRuntime::new(cfg, false));
+        let mem = rt.propose_memory_for_approval(
+            MemoryTargetScope::GlobalMemory,
+            None,
+            None,
+            "单入口规则",
+            "所有编排请求必须走唯一入口",
+        );
+        assert!(rt.resolve_pending_memory(&mem.id, true));
+
+        let started = rt.start_memory_reconcile(None).expect("start reconcile");
+        let run_id = started["run"]["runId"].as_str().expect("runId").to_string();
+        let reviewer_tid = started["run"]["reviewerTaskId"]
+            .as_str()
+            .expect("reviewerTaskId")
+            .to_string();
+        let snap = rt.get_task(&reviewer_tid).expect("reviewer snap");
+        let summary = format!(
+            "核对完成：\n```json\n{}\n```",
+            json!({
+                "checkedCount": 1,
+                "summary": "发现 2 处冲突",
+                "conflicts": [
+                    {
+                        "memoryId": mem.id,
+                        "ruleSource": "单入口规则",
+                        "ruleSummary": "所有编排请求必须走唯一入口",
+                        "realitySummary": "foo.rs:42 存在旁路直连",
+                        "severity": "high",
+                        "suggestion": "fix_code"
+                    },
+                    {
+                        "memoryId": "",
+                        "ruleSource": "AGENTS.md",
+                        "ruleSummary": "旧路径 docs/old.md",
+                        "realitySummary": "已迁移至 docs/new.md",
+                        "severity": "low",
+                        "suggestion": "update_memory"
+                    }
+                ]
+            })
+        );
+        assert!(rt.complete_memory_reconcile(&snap.snapshot, "succeeded", &summary));
+
+        let state = rt.list_memory_reconcile_state(None);
+        assert_eq!(state["latestRun"]["runId"], run_id);
+        assert_eq!(state["latestRun"]["status"], "completed");
+        assert_eq!(state["openCount"], 2);
+        let conflicts = state["conflicts"].as_array().expect("conflicts array");
+        let c1 = conflicts
+            .iter()
+            .find(|c| c["ruleSource"] == "单入口规则")
+            .expect("c1");
+        let c2 = conflicts
+            .iter()
+            .find(|c| c["ruleSource"] == "AGENTS.md")
+            .expect("c2");
+
+        // Adjudicate 1: fix_code -> creates real Bug
+        let r1 = rt
+            .resolve_memory_reconcile_conflict(
+                c1["id"].as_str().unwrap(),
+                "fix_code",
+                Some("按规则修掉旁路"),
+            )
+            .expect("resolve fix_code")
+            .expect("some");
+        assert_eq!(r1["status"], "resolved_bug");
+        assert!(r1["linkedBugId"].as_str().is_some());
+
+        // Adjudicate 2: update_memory -> dispatches Memory Agent revision task
+        let r2 = rt
+            .resolve_memory_reconcile_conflict(
+                c2["id"].as_str().unwrap(),
+                "update_memory",
+                Some("更新文档路径"),
+            )
+            .expect("resolve update_memory")
+            .expect("some");
+        assert_eq!(r2["status"], "resolved_memory");
+        assert!(r2["linkedTaskId"].as_str().is_some());
+
+        let state_after = rt.list_memory_reconcile_state(None);
+        assert_eq!(state_after["openCount"], 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn gate_memory_two_layer_approval() {

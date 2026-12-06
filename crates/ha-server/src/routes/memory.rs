@@ -83,6 +83,58 @@ pub async fn post_memory_rejection_reflection_flush(State(st): State<AppState>) 
     }))
 }
 
+pub async fn get_memory_reconcile(
+    State(st): State<AppState>,
+    Query(q): Query<MemoryPendingQuery>,
+) -> Json<Value> {
+    Json(st.runtime.list_memory_reconcile_state(q.project_id.as_deref()))
+}
+
+pub async fn post_memory_reconcile_run(
+    State(st): State<AppState>,
+    Json(body): Json<Value>,
+) -> Response {
+    let project_id = body
+        .get("projectId")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match st.runtime.start_memory_reconcile(project_id) {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn post_memory_reconcile_resolve(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let action = body
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let note = body.get("note").and_then(|v| v.as_str());
+    match st.runtime.resolve_memory_reconcile_conflict(&id, action, note) {
+        Ok(Some(res)) => (StatusCode::OK, Json(res)).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": format!("reconcile conflict not found: {id}") })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 pub async fn get_daily_backups(State(st): State<AppState>) -> Json<Value> {
     let backups = st.runtime.list_daily_backups();
     Json(json!({ "ok": true, "backups": backups }))

@@ -158,6 +158,12 @@ pub fn build_router_with_options(
         .route("/api/memory/{id}/remove", post(routes::api::post_memory_remove))
         .route("/api/memory/{id}/revise", post(routes::api::post_memory_revise))
         .route("/api/memory/{id}/review", post(routes::api::post_memory_review))
+        .route("/api/memory/reconcile", get(routes::api::get_memory_reconcile))
+        .route("/api/memory/reconcile/run", post(routes::api::post_memory_reconcile_run))
+        .route(
+            "/api/memory/reconcile/{id}/resolve",
+            post(routes::api::post_memory_reconcile_resolve),
+        )
         .route("/api/bugs", get(routes::api::get_bugs).post(routes::api::post_bug))
         .route("/api/bugs/{id}/reopen", post(routes::api::post_bug_reopen))
         .route("/api/bugs/{id}/update", post(routes::api::post_bug_update))
