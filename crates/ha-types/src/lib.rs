@@ -168,9 +168,12 @@ pub struct BlockedCommandPattern {
 pub struct SafetyGuardConfig {
     #[serde(default = "default_true_bool")]
     pub enabled: bool,
-    /// Directories protected against destructive shell commands and direct file writes/edits.
+    /// Directories protected against bulk/recursive destructive shell commands (`rm -rf`, `mv`, `rmdir`).
     #[serde(default = "default_protected_dirs")]
     pub protected_dirs: Vec<String>,
+    /// System and credential directories locked against direct file writes/edits (`write_file`/`edit_file`) and descendant deletions.
+    #[serde(default = "default_write_locked_dirs")]
+    pub write_locked_dirs: Vec<String>,
     /// Command + dangerous flag/subcommand combinations blocked by default.
     #[serde(default = "default_blocked_flag_rules")]
     pub blocked_flag_rules: Vec<BlockedFlagRule>,
@@ -197,6 +200,21 @@ pub fn default_protected_dirs() -> Vec<String> {
         "~/Desktop".into(),
         "~/Documents".into(),
         "~/Downloads".into(),
+        "~/.ssh".into(),
+        "~/.gnupg".into(),
+        "~/.aws".into(),
+    ]
+}
+
+pub fn default_write_locked_dirs() -> Vec<String> {
+    vec![
+        "/System".into(),
+        "/usr".into(),
+        "/bin".into(),
+        "/sbin".into(),
+        "/etc".into(),
+        "/var".into(),
+        "/Library".into(),
         "~/.ssh".into(),
         "~/.gnupg".into(),
         "~/.aws".into(),
@@ -307,6 +325,7 @@ impl Default for SafetyGuardConfig {
         Self {
             enabled: true,
             protected_dirs: default_protected_dirs(),
+            write_locked_dirs: default_write_locked_dirs(),
             blocked_flag_rules: default_blocked_flag_rules(),
             blocked_command_patterns: default_blocked_command_patterns(),
             allowed_command_patterns: Vec::new(),
@@ -859,6 +878,14 @@ pub struct BugRecord {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteTicketOrigin {
+    pub node_id: String,
+    pub from_agent_key: String,
+    pub origin_ticket_id: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TicketRecord {
@@ -878,6 +905,8 @@ pub struct TicketRecord {
     pub from_task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linked_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_origin: Option<RemoteTicketOrigin>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bug_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

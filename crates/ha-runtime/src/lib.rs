@@ -702,7 +702,7 @@ impl KernelRuntime {
                 })
                 .collect();
             let directive = format!(
-                "[启动诊断 · Manager 四步自检与异常修复]\n你是项目「{pname}」（{pid}）的显式 Manager（{manager_key}），拥有本作用域全部任务状态的管理与修复权限。\n\n系统启动扫描发现：状态异常 {} 项、待执行/可恢复任务 {} 项、当前可用并发槽位 {}。\n\n【异常清单】\n{}\n\n【待执行任务优先级排序】\n{}\n\n【建议首波并发批次】\n{}\n\n请严格按以下四步顺序执行：\n1. 定位当前状态：调用 scope.status 核对本作用域全部实时任务状态与依赖关系；\n2. 修复异常：对孤儿/已吸收待验收任务调用 task.close 收口，对已解决 Ticket 分诊任务收口，对中断/卡死任务按需 task.resume 或 task.close，需人类决策的调用 ask.user(question, options)；\n3. 确认待执行任务排序：按瓶颈度与依赖关系排序；\n4. 并发推进：在可用槽位与 writeScope 无冲突约束下并发恢复或派发任务，全部处理完毕后调用 task.close 输出本轮诊断修复摘要。",
+                "[启动诊断 · Manager 四步自检与异常修复]\n你是项目「{pname}」（{pid}）的显式 Manager（{manager_key}），拥有本作用域全部任务状态的管理与修复权限。\n\n系统启动扫描发现：状态异常 {} 项、待执行/可恢复任务 {} 项、当前可用并发槽位 {}。\n\n【异常清单】\n{}\n\n【待执行任务优先级排序】\n{}\n\n【建议首波并发批次】\n{}\n\n请严格按以下四步顺序执行：\n1. 定位当前状态：调用 scope.status 核对本作用域实时活跃任务与依赖（跳过已完成、已审批、已过时的历史项，严禁反复审计或重复验收）；\n2. 自主修复与拍板：对孤儿/已吸收待验收任务调用 task.close 收口，对已解决 Ticket 分诊任务收口，对中断/卡死任务按需 task.resume 或 task.close；所有常规工程、审查、合并与收口决策一律按最正规、合架构、安全的方式由你自主拍板推进，严禁调用 ask.user 询问常规工程策略（仅当确实无法在正常正规安全条件下执行时，项目显式 Agent 上报 CEO，由 CEO 统一决定是否寻求人类裁决）；\n3. 确认待执行任务排序：按瓶颈度与依赖关系排序；\n4. 并发推进：在可用槽位与 writeScope 无冲突约束下并发恢复或派发任务，全部处理完毕后调用 task.close 输出本轮诊断修复摘要。",
                 diag.anomalies.len(),
                 diag.prioritized_runnable.len(),
                 diag.available_slots,
@@ -1017,11 +1017,24 @@ impl KernelRuntime {
             .store
             .append(&self.store.journal_path(existing_tid), "task.input", inp);
         if let Some(incoming_tkt) = ticket_id.filter(|s| !s.trim().is_empty()) {
-            let mut upd = BTreeMap::new();
-            upd.insert("ticketId".into(), Value::String(incoming_tkt.to_string()));
-            let _ = self
-                .store
-                .append(&self.store.journal_path(existing_tid), "task.updated", upd);
+            // Preserve any existing active ticket_id on the reused Main Session so concurrent
+            // tickets do not clobber earlier ticket lineage.
+            let already_has_tkt = self
+                .state
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .tasks
+                .get(existing_tid)
+                .and_then(|t| t.ticket_id.as_deref())
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+            if !already_has_tkt {
+                let mut upd = BTreeMap::new();
+                upd.insert("ticketId".into(), Value::String(incoming_tkt.to_string()));
+                let _ = self
+                    .store
+                    .append(&self.store.journal_path(existing_tid), "task.updated", upd);
+            }
         }
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(existing_tid) {
             self.state
@@ -3558,6 +3571,7 @@ impl KernelRuntime {
         reviewer_snap: &TaskSnapshot,
         reviewer_holder: &str,
         outcome: &str,
+        explicit_verdict: Option<&str>,
         summary_note: &str,
     ) -> Option<ha_types::ReviewReceipt> {
         let parent_tid = reviewer_snap.parent_task_id.as_deref()?;
@@ -3565,7 +3579,7 @@ impl KernelRuntime {
             reviewer_snap,
             reviewer_holder,
             outcome,
-            None,
+            explicit_verdict,
             summary_note,
         );
         if let Ok(Value::Object(map)) = serde_json::to_value(&receipt) {
@@ -3676,13 +3690,29 @@ impl KernelRuntime {
         if let Some(ok_rec) = task.review_receipts.last().filter(|r| r.verdict == "ok") {
             return Ok(Some(ok_rec.clone()));
         }
-        // Check if any direct child Implicit task's LATEST ReviewReceipt is `"ok"` (for Explicit/CEO closing parent).
-        for child in st.tasks.values() {
-            if child.archived || child.parent_task_id.as_deref() != Some(tid) {
-                continue;
-            }
-            if let Some(ok_rec) = child.review_receipts.last().filter(|r| r.verdict == "ok") {
-                return Ok(Some(ok_rec.clone()));
+        // For Explicit/CEO closing a parent task: verify ALL direct coding/debug child Implicit tasks
+        // have their LATEST ReviewReceipt == `"ok"` (never pass if any sibling is unreviewed or rejected).
+        let coding_children: Vec<&TaskSnapshot> = st
+            .tasks
+            .values()
+            .filter(|c| {
+                !c.archived
+                    && c.parent_task_id.as_deref() == Some(tid)
+                    && c.subagent_role.is_none()
+                    && c.task_kind.map(|k| k.requires_plan_and_review()).unwrap_or(false)
+            })
+            .collect();
+        if !coding_children.is_empty()
+            && coding_children
+                .iter()
+                .all(|c| c.review_receipts.last().map(|r| r.verdict == "ok").unwrap_or(false))
+        {
+            if let Some(ok_rec) = coding_children
+                .iter()
+                .rev()
+                .find_map(|c| c.review_receipts.last().cloned())
+            {
+                return Ok(Some(ok_rec));
             }
         }
         // Allow 3-tier provider-failure fallback ONLY if a reviewer subagent actually ran and failed due to provider exhaustion.
@@ -3708,6 +3738,7 @@ impl KernelRuntime {
         snap: &TaskSnapshot,
         holder: &str,
         outcome: &str,
+        explicit_verdict: Option<&str>,
         summary_note: &str,
     ) -> Option<String> {
         // Memory Approval independent Reviewer callback: record advice, auto-reject only on
@@ -3733,7 +3764,13 @@ impl KernelRuntime {
         // completes its turn does the runtime mint an unforgeable `review.receipt` event on
         // the parent task's journal — even when both reviewer and parent share `proj:implicit`.
         if snap.subagent_role == Some(ha_types::SubagentRole::Reviewer) {
-            let _ = self.mint_review_receipt_for_parent(snap, holder, outcome, summary_note);
+            let _ = self.mint_review_receipt_for_parent(
+                snap,
+                holder,
+                outcome,
+                explicit_verdict,
+                summary_note,
+            );
         }
         let is_same_agent_subagent = target == holder
             && (snap
@@ -5192,6 +5229,7 @@ mod tests {
             &child.snapshot,
             "gp-mvp:worker-1",
             "succeeded",
+            None,
             "done",
         );
         assert_eq!(handed.as_deref(), Some("gp-mvp:implicit"));

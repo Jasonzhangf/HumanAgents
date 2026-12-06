@@ -286,9 +286,9 @@ registerDomEvents({
 });
 
 const sse = new EventSource(buildDaemonUrl('/api/events'));
-sse.addEventListener('snapshot', () => { scheduleBackgroundRefresh(300); });
+sse.addEventListener('snapshot', () => { if (!document.hidden) scheduleBackgroundRefresh(300); });
 sse.addEventListener('update', (ev) => {
-  scheduleBackgroundRefresh(500);
+  if (!document.hidden) scheduleBackgroundRefresh(500);
   if (!ev?.data) return;
   try {
     const parsed = JSON.parse(ev.data);

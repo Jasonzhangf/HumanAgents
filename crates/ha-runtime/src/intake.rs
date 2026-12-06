@@ -148,8 +148,9 @@ impl KernelRuntime {
         F: Fn(&ha_types::JournalEntry) -> bool,
     {
         let path = self.chat_path(Some(agent_key));
-        let kept: Vec<_> = self.store.replay(&path).into_iter().filter(keep).collect();
-        self.store.rewrite_atomic(&path, &kept).is_ok()
+        self.store
+            .update_atomic(&path, |entries| entries.into_iter().filter(keep).collect())
+            .is_ok()
     }
 
     pub fn remove_chat_seq(&self, agent_key: &str, seq: u64) -> bool {

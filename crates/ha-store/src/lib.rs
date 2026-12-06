@@ -239,20 +239,53 @@ impl JsonlStore {
         Ok(entry)
     }
 
-    /// Atomically rewrite a JSONL file while holding its per-path lock so concurrent appends
-    /// cannot be silently lost during read-filter-rename operations.
-    pub fn rewrite_atomic(
-        &self,
-        file_path: &Path,
-        entries: &[JournalEntry],
-    ) -> Result<(), KernelError> {
+    pub fn with_path_lock<T, F: FnOnce() -> T>(&self, file_path: &Path, f: F) -> T {
         let lock = self.lock_for_path(file_path);
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        f()
+    }
+
+    /// Return the next monotonic sequence number for `file_path` using the store's per-path
+    /// `seq_cache` (bounded cold-tail scan, zero full-file read, zero global static leaks).
+    pub fn next_seq_for_path(&self, file_path: &Path) -> u64 {
+        let lock = self.lock_for_path(file_path);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let cached = self
+            .seq_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(file_path)
+            .copied();
+        let last = match cached {
+            Some(s) => s,
+            None => self.resolve_last_seq_cold(file_path),
+        };
+        let next = last + 1;
+        self.seq_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(file_path.to_path_buf(), next);
+        next
+    }
+
+    /// Atomically read, transform, and rewrite a JSONL file while holding its per-path lock
+    /// across the entire read-modify-write cycle (eliminating TOCTOU lost-append races).
+    pub fn update_atomic<F>(
+        &self,
+        file_path: &Path,
+        transform: F,
+    ) -> Result<Vec<JournalEntry>, KernelError>
+    where
+        F: FnOnce(Vec<JournalEntry>) -> Vec<JournalEntry>,
+    {
+        let lock = self.lock_for_path(file_path);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let kept = transform(self.replay(file_path));
         if let Some(parent) = file_path.parent() {
             fs::create_dir_all(parent)?;
         }
         let mut buf = String::new();
-        for e in entries {
+        for e in &kept {
             buf.push_str(&serde_json::to_string(e)?);
             buf.push('\n');
         }
@@ -263,12 +296,26 @@ impl JsonlStore {
             return Err(e.into());
         }
         drop(f);
-        fs::rename(&tmp, file_path)?;
-        let max_seq = entries.iter().map(|e| e.seq).max().unwrap_or(0);
+        if let Err(e) = fs::rename(&tmp, file_path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        let max_seq = kept.iter().map(|e| e.seq).max().unwrap_or(0);
         self.seq_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(file_path.to_path_buf(), max_seq);
+        Ok(kept)
+    }
+
+    /// Atomically rewrite a JSONL file while holding its per-path lock so concurrent appends
+    /// cannot be silently lost during read-filter-rename operations.
+    pub fn rewrite_atomic(
+        &self,
+        file_path: &Path,
+        entries: &[JournalEntry],
+    ) -> Result<(), KernelError> {
+        self.update_atomic(file_path, |_| entries.to_vec())?;
         Ok(())
     }
 

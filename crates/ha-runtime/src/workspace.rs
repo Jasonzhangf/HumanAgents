@@ -448,14 +448,12 @@ impl KernelRuntime {
     }
 
     pub fn set_sandbox_mode(&self, mode: SandboxMode) -> SandboxMode {
-        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-        st.sandbox_mode = mode;
-        save_runtime_settings(
-            &self.config.data_root,
-            mode,
-            &st.project_overrides,
-            st.save_success_logs,
-        );
+        let (overrides, save_logs) = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            st.sandbox_mode = mode;
+            (st.project_overrides.clone(), st.save_success_logs)
+        };
+        save_runtime_settings(&self.config.data_root, mode, &overrides, save_logs);
         mode
     }
 
@@ -469,14 +467,12 @@ impl KernelRuntime {
     }
 
     pub fn set_save_success_logs(&self, enabled: bool) -> bool {
-        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-        st.save_success_logs = enabled;
-        save_runtime_settings(
-            &self.config.data_root,
-            st.sandbox_mode,
-            &st.project_overrides,
-            enabled,
-        );
+        let (mode, overrides) = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            st.save_success_logs = enabled;
+            (st.sandbox_mode, st.project_overrides.clone())
+        };
+        save_runtime_settings(&self.config.data_root, mode, &overrides, enabled);
         enabled
     }
 
@@ -569,17 +565,17 @@ impl KernelRuntime {
         if let Some(m) = max_concurrency {
             cur.max_concurrency = m.clamp(1, self.config.max_concurrent_tasks.max(1));
         }
-        {
+        let (mode, overrides, save_logs) = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             st.project_overrides
                 .insert(project_id.to_string(), cur.clone());
-            save_runtime_settings(
-                &self.config.data_root,
+            (
                 st.sandbox_mode,
-                &st.project_overrides,
+                st.project_overrides.clone(),
                 st.save_success_logs,
-            );
-        }
+            )
+        };
+        save_runtime_settings(&self.config.data_root, mode, &overrides, save_logs);
         cur
     }
 }
@@ -713,6 +709,19 @@ pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceReg
 
 pub(crate) fn write_file_atomic(path: &std::path::Path, content: &str) -> std::io::Result<()> {
     use std::io::Write;
+    static PERSIST_LOCKS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, std::sync::Arc<std::sync::Mutex<()>>>>,
+    > = std::sync::OnceLock::new();
+    let path_lock = {
+        let map = PERSIST_LOCKS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+        let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+        std::sync::Arc::clone(
+            guard
+                .entry(path.to_path_buf())
+                .or_insert_with(|| std::sync::Arc::new(std::sync::Mutex::new(()))),
+        )
+    };
+    let _write_guard = path_lock.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -723,7 +732,10 @@ pub(crate) fn write_file_atomic(path: &std::path::Path, content: &str) -> std::i
         return Err(e);
     }
     drop(f);
-    std::fs::rename(&tmp, path)?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
     Ok(())
 }
 

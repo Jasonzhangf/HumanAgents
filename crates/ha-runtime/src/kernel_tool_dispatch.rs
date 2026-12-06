@@ -1447,6 +1447,19 @@ impl KernelRuntime {
                         if let Some(tx) = abort_tx {
                             let _ = tx.send(true);
                         }
+                        // If the closed top-level task was bound to a Ticket, resolve/reject the
+                        // Ticket cleanly so linked Bugs and originator callbacks never stall.
+                        if s.subagent_role.is_none() {
+                            if let Some(ref bound_tkt) = s.ticket_id {
+                                let is_rej = matches!(outcome, "failed" | "stopped");
+                                let _ = self.resolve_or_reject_ticket(
+                                    bound_tkt,
+                                    holder,
+                                    is_rej,
+                                    raw_summary,
+                                );
+                            }
+                        }
                         self.cascade_close_reviewed_children(tid, outcome);
                         let _ = self.activate_memory_agent_for_closed_task(&s, outcome);
                         self.broadcast_update(
@@ -2184,6 +2197,23 @@ impl KernelRuntime {
                             .to_string(),
                     ));
                 }
+                // Unified Human Adjudication Gateway: Project Explicit Agents act as autonomous Managers
+                // during execution/startup-diagnosis/CEO-originated work and NEVER disturb the user directly
+                // for execution-phase exceptions — route unresolvable exceptions through CEO (`gp-mvp:ceo`).
+                if caller_role == ha_types::ConsoleAgentRole::Explicit {
+                    let originated_from_ceo = snap.creator_id.as_deref() == Some(ha_types::DEFAULT_CEO_AGENT_KEY)
+                        || snap.ticket_id.as_deref().map(|t| t.starts_with("tkt-ceo-")).unwrap_or(false);
+                    let is_system_diag = snap.title.contains("[启动诊断]")
+                        || snap.title.contains("[生命周期守护")
+                        || snap.creator_id.as_deref() == Some("framework-monitor");
+                    let has_dispatched_execution = self.has_inflight_delegations(task_id);
+                    if originated_from_ceo || is_system_diag || has_dispatched_execution {
+                        return Some(err(
+                            "执行期裁决与统一出口红线：当前任务已处于执行/启动诊断阶段（或源自 CEO），项目显式 Agent 禁止直接调用 ask.user 打扰人类。请先按最正规、合架构、安全的方式自主裁决推进；仅当确实无法在正常正规安全条件下执行时，调用 approval.escalate 或 comm.send(to=\"gp-mvp:ceo\", ...) 上报 CEO，由 CEO 统一评估并决定是否向人类寻求裁决。"
+                                .to_string(),
+                        ));
+                    }
+                }
                 let q = call
                     .arguments
                     .get("question")
@@ -2277,7 +2307,7 @@ impl KernelRuntime {
                 }
             }
             "turn.end" => {
-                let raw_outcome = call
+                let outcome = call
                     .arguments
                     .get("outcome")
                     .and_then(|v| v.as_str())
@@ -2288,16 +2318,6 @@ impl KernelRuntime {
                     .get("verdict")
                     .and_then(|v| v.as_str())
                     .map(|s| s.trim().to_ascii_lowercase());
-                // Typed Reviewer Verdict Law: if an independent Reviewer declares verdict="rejected"
-                // (even with outcome="succeeded"), treat the turn outcome as "failed" so the runtime
-                // mints `ReviewReceipt(verdict="rejected")` and bounces directly back to parent.
-                let outcome = if snap.subagent_role == Some(ha_types::SubagentRole::Reviewer)
-                    && matches!(explicit_verdict.as_deref(), Some("rejected" | "reject" | "blocking"))
-                {
-                    "failed".to_string()
-                } else {
-                    raw_outcome
-                };
                 let raw_summary = call
                     .arguments
                     .get("summary")
@@ -2496,12 +2516,13 @@ impl KernelRuntime {
                         // Reconcile any remaining open plan steps before returning ownership
                         self.reconcile_plan_steps_on_terminal(task_id, &outcome);
                         // Return ownership back to creator FIRST so Reviewer ReviewReceipt is minted
-                        // cleanly and task transitions before ticket resolution callbacks fire.
+                        // cleanly using the typed `explicit_verdict` directly (no outcome hack).
                         let _ = self.return_ownership_to_creator(
                             task_id,
                             snap,
                             holder,
                             &outcome,
+                            explicit_verdict.as_deref(),
                             &user_summary,
                         );
                         // Record mandatory return summary on the bound hierarchical Ticket/Sub-Ticket:

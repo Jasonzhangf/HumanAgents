@@ -447,10 +447,26 @@ function isLiveSessionTaskStatus(status) {
   return LIVE_SESSION_STATUSES.includes(status);
 }
 
+function isMemoryAgentTask(t) {
+  if (!t) return false;
+  if (t.creatorId === 'framework-memory-auditor' || t.agentRole === 'memory') return true;
+  const key = t.agentKey;
+  if (!key) return false;
+  for (const p of (state.globalProjects || [])) {
+    if ((p.agents || []).some((a) => a.key === key && a.role === 'memory')) return true;
+  }
+  for (const w of (state.workspaces || [])) {
+    for (const p of (w.projects || [])) {
+      if ((p.agents || []).some((a) => a.key === key && a.role === 'memory')) return true;
+    }
+  }
+  return false;
+}
+
 function isHumanAttentionTask(t) {
   if (!t || !isAttentionTaskStatus(t.status)) return false;
   if (t.error && !t.pendingApproval && !t.waitingQuestion && !t.pendingAsk) return false;
-  if (String(t.agentKey || '').endsWith(':memory') || t.creatorId === 'framework-memory-auditor') return false;
+  if (isMemoryAgentTask(t)) return false;
   return t?.pendingApproval?.requiresHuman !== false;
 }
 

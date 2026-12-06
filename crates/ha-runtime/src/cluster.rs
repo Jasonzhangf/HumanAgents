@@ -542,14 +542,20 @@ impl KernelRuntime {
                 &format!("remote:{}", dispatch.issuer_node_id),
                 ha_types::ConsoleAgentRole::Ceo,
             );
-            self.create_structured_ticket(
+            self.create_structured_ticket_full(
                 &dispatch.project_id,
                 "task",
                 &dispatch.title,
                 &dispatch.directive,
                 None,
                 &remote_from,
-                dispatch.parent_ticket_id.as_deref(),
+                None,
+                &[],
+                Some(ha_types::RemoteTicketOrigin {
+                    node_id: dispatch.issuer_node_id.clone(),
+                    from_agent_key: remote_from.clone(),
+                    origin_ticket_id: dispatch.ticket_id.clone(),
+                }),
             )
             .ok()
             .map(|t| t.ticket_id)
@@ -697,19 +703,26 @@ impl KernelRuntime {
             .filter(|s| !s.trim().is_empty())
             .map(|r| format!("\n阻塞原因：{r}"))
             .unwrap_or_default();
+        let report_msg = format!(
+            "[跨机器回报 · 节点 {} · {}] {}\n{}{}",
+            report.executor_node_id,
+            status_label,
+            report.ticket_id,
+            report.summary,
+            reason_line
+        );
         self.append_chat(
             "system",
-            &format!(
-                "[跨机器回报 · 节点 {} · {}] {}\n{}{}",
-                report.executor_node_id,
-                status_label,
-                report.ticket_id,
-                report.summary,
-                reason_line
-            ),
+            &report_msg,
             Some(ha_types::DEFAULT_CEO_AGENT_KEY),
             None,
             &[],
+        );
+        let _ = self.send_agent_comm(
+            &format!("remote:{}", report.executor_node_id),
+            ha_types::DEFAULT_CEO_AGENT_KEY,
+            &format!("跨机器 Ticket {} {}", report.ticket_id, status_label),
+            &report_msg,
         );
         self.broadcast_update("cluster.updated", json!({ "cluster": self.cluster_status() }));
         Ok(json!({

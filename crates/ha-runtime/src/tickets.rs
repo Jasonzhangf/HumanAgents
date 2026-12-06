@@ -189,47 +189,53 @@ impl KernelRuntime {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
-        let ticket_id = match parent_ticket_id.filter(|s| !s.trim().is_empty()) {
-            Some(pt) => self.next_sub_ticket_id(pt),
-            None => self.next_root_ticket_id(from_agent_key),
-        };
-        let caller_proj = project_id_from_agent_key(from_agent_key);
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let rec = TicketRecord {
-            ticket_id: ticket_id.clone(),
-            parent_ticket_id: parent_ticket_id.map(ToString::to_string),
-            project_id: project_id.to_string(),
-            kind: if parent_ticket_id.is_some() {
-                "subticket".into()
-            } else {
-                "task".into()
-            },
-            title: title.to_string(),
-            description: description.to_string(),
-            status: TicketStatus::InProgress,
-            assignee_agent_key: assignee_agent_key.to_string(),
-            from_agent_key: from_agent_key.to_string(),
-            from_project_id: if caller_proj.is_empty() {
-                None
-            } else {
-                Some(caller_proj.to_string())
-            },
-            from_task_id: from_task_id.map(ToString::to_string),
-            linked_task_id: linked_task_id.map(ToString::to_string),
-            bug_ids: normalized_bug_ids.clone(),
-            summary: None,
-            resolution: None,
-            created_at: now.clone(),
-            updated_at: now,
-        };
-        let obj = serde_json::to_value(&rec)?;
-        let data: BTreeMap<String, Value> = obj
-            .as_object()
-            .cloned()
-            .map(|m| m.into_iter().collect())
-            .unwrap_or_default();
-        self.store
-            .append(&self.tickets_journal_path(), "ticket.created", data)?;
+        let alloc_lock = self.tickets_journal_path().with_extension("alloc.lock");
+        let rec = self.store.with_path_lock(&alloc_lock, || -> Result<TicketRecord, KernelError> {
+            let ticket_id = match parent_ticket_id.filter(|s| !s.trim().is_empty()) {
+                Some(pt) => self.next_sub_ticket_id(pt),
+                None => self.next_root_ticket_id(from_agent_key),
+            };
+            let caller_proj = project_id_from_agent_key(from_agent_key);
+            let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            let rec = TicketRecord {
+                ticket_id: ticket_id.clone(),
+                parent_ticket_id: parent_ticket_id.map(ToString::to_string),
+                project_id: project_id.to_string(),
+                kind: if parent_ticket_id.is_some() {
+                    "subticket".into()
+                } else {
+                    "task".into()
+                },
+                title: title.to_string(),
+                description: description.to_string(),
+                status: TicketStatus::InProgress,
+                assignee_agent_key: assignee_agent_key.to_string(),
+                from_agent_key: from_agent_key.to_string(),
+                from_project_id: if caller_proj.is_empty() {
+                    None
+                } else {
+                    Some(caller_proj.to_string())
+                },
+                from_task_id: from_task_id.map(ToString::to_string),
+                linked_task_id: linked_task_id.map(ToString::to_string),
+                remote_origin: None,
+                bug_ids: normalized_bug_ids.clone(),
+                summary: None,
+                resolution: None,
+                created_at: now.clone(),
+                updated_at: now,
+            };
+            let obj = serde_json::to_value(&rec)?;
+            let data: BTreeMap<String, Value> = obj
+                .as_object()
+                .cloned()
+                .map(|m| m.into_iter().collect())
+                .unwrap_or_default();
+            self.store
+                .append(&self.tickets_journal_path(), "ticket.created", data)?;
+            Ok(rec)
+        })?;
+        let ticket_id = rec.ticket_id.clone();
         for bid in &normalized_bug_ids {
             if let Some(existing_bug) = self.get_bug(bid) {
                 let next_status = match existing_bug.status {
@@ -286,6 +292,32 @@ impl KernelRuntime {
         from_agent_key: &str,
         from_task_id: Option<&str>,
         bug_ids: &[String],
+    ) -> Result<TicketRecord, KernelError> {
+        self.create_structured_ticket_full(
+            target_proj,
+            kind,
+            title,
+            description,
+            requested_assignee,
+            from_agent_key,
+            from_task_id,
+            bug_ids,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_structured_ticket_full(
+        self: &Arc<Self>,
+        target_proj: &str,
+        kind: &str,
+        title: &str,
+        description: &str,
+        requested_assignee: Option<&str>,
+        from_agent_key: &str,
+        from_task_id: Option<&str>,
+        bug_ids: &[String],
+        remote_origin: Option<ha_types::RemoteTicketOrigin>,
     ) -> Result<TicketRecord, KernelError> {
         let normalized_bug_ids: Vec<String> = bug_ids
             .iter()
@@ -376,6 +408,7 @@ impl KernelRuntime {
             },
             from_task_id: from_task_id.map(ToString::to_string),
             linked_task_id: None,
+            remote_origin,
             bug_ids: normalized_bug_ids.clone(),
             summary: None,
             resolution: None,
@@ -615,29 +648,30 @@ impl KernelRuntime {
             }
         }
 
-        // Cross-machine return callback: when this Ticket originated from a remote ZTerm node
-        // (`remote:<sender_dev>:<from_agent>:<origin_ticket_id>`), send the resolution back!
-        if let Some(rest) = updated.from_agent_key.strip_prefix("remote:") {
-            let parts: Vec<&str> = rest.splitn(3, ':').collect();
-            if let Some(remote_dev) = parts.first().copied().filter(|s| !s.is_empty()) {
-                let origin_ticket_id = parts.get(2).copied().unwrap_or("");
-                if !origin_ticket_id.is_empty() && tokio::runtime::Handle::try_current().is_ok() {
-                    let rt_clone = Arc::clone(self);
-                    let dev_owned = remote_dev.to_string();
-                    let env_type = if rejected { "ticket.rejected" } else { "ticket.resolved" };
-                    let payload = json!({
-                        "originTicketId": origin_ticket_id,
-                        "remoteTicketId": ticket_id,
-                        "summary": trimmed_res,
-                        "rejected": rejected,
-                    });
-                    tokio::spawn(async move {
-                        let _ = rt_clone
-                            .send_remote_envelope(&dev_owned, env_type, payload, "durable_queue")
-                            .await;
-                    });
-                }
+        // Cross-machine return callback: use structured `remote_origin` (never string-splitting
+        // colon-delimited agent keys) and return immediately so we never spawn bogus local orphan tasks.
+        if let Some(ref ro) = updated.remote_origin {
+            if !ro.node_id.is_empty()
+                && !ro.origin_ticket_id.is_empty()
+                && tokio::runtime::Handle::try_current().is_ok()
+            {
+                let rt_clone = Arc::clone(self);
+                let dev_owned = ro.node_id.clone();
+                let env_type = if rejected { "ticket.rejected" } else { "ticket.resolved" };
+                let payload = json!({
+                    "originTicketId": ro.origin_ticket_id,
+                    "remoteTicketId": ticket_id,
+                    "summary": trimmed_res,
+                    "rejected": rejected,
+                });
+                tokio::spawn(async move {
+                    let _ = rt_clone
+                        .send_remote_envelope(&dev_owned, env_type, payload, "durable_queue")
+                        .await;
+                });
             }
+            self.broadcast_update("ticket.updated", json!({ "ticket": updated }));
+            return Ok(updated);
         }
 
         // Notify and wake the originating project/task with structured callback.

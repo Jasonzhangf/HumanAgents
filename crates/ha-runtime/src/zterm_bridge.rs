@@ -408,13 +408,14 @@ impl KernelRuntime {
                     .get("originTicketId")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                let remote_from = if origin_ticket_id.is_empty() {
-                    format!("remote:{sender_dev}:{from_agent}")
-                } else {
-                    format!("remote:{sender_dev}:{from_agent}:{origin_ticket_id}")
+                let remote_origin = ha_types::RemoteTicketOrigin {
+                    node_id: sender_dev.to_string(),
+                    from_agent_key: from_agent.to_string(),
+                    origin_ticket_id: origin_ticket_id.to_string(),
                 };
+                let remote_from = format!("remote:{sender_dev}:{from_agent}");
                 if !project_id.is_empty() && self.project_exists(project_id) {
-                    let _ = self.create_structured_ticket_with_bugs(
+                    let _ = self.create_structured_ticket_full(
                         project_id,
                         kind,
                         title,
@@ -423,6 +424,7 @@ impl KernelRuntime {
                         &remote_from,
                         None,
                         &[],
+                        Some(remote_origin),
                     );
                 }
             }

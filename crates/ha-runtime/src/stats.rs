@@ -160,14 +160,18 @@ impl KernelRuntime {
             if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
                 continue;
             }
-            let Ok(raw) = std::fs::read_to_string(&path) else {
+            let Ok(file) = std::fs::File::open(&path) else {
                 continue;
             };
-            for line in raw.lines() {
+            use std::io::BufRead;
+            for line_res in std::io::BufReader::new(file).lines() {
+                let Ok(line) = line_res else {
+                    continue;
+                };
                 if !line.contains("\"debug.exchange\"") {
                     continue;
                 }
-                let Ok(v) = serde_json::from_str::<Value>(line) else {
+                let Ok(v) = serde_json::from_str::<Value>(&line) else {
                     continue;
                 };
                 if v.get("kind").and_then(|x| x.as_str()) != Some("debug.exchange") {

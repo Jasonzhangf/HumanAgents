@@ -24,6 +24,7 @@ HumanAgent 是独立的长程器官式 Harness。它拥有器官、任务、指�
 - 开发仓库只承载源码、文档和测试；`~/.humanagent` 是项目 runtime 的唯一 root（显式 agent）。禁止在 project workspace 中持久化 session、journal、checkpoint、index、artifact、memory、user profile 或 runtime lock。
 - Organ Journal 决定任务状态和恢复责任；DSH Session Log 只证明模型请求、工具调用和具体执行过程。两者不得互相冒充。
 - 控制面与业务 payload 分离。retry、degrade、steer、continuation、health、debug、checkpoint 等控制真相不得写入请求/响应业务字段、metadata 或日志后再重建。
+- 根因治理与零补丁红线（实施、独立审查与显式审批通用强制条款）：任何缺陷修复必须直击唯一 owner 与架构根因，严禁使用绕过（bypass）、打补丁（band-aid）、魔法字符串/中文前缀控制流、脱离状态生命周期的静态全局缓存、静默吞错（`let _ =` / `.catch(() => {})`）或临时兜底掩盖问题。独立 Reviewer 审查发现补丁式绕过时必须直接判定 `verdict="rejected"` 打回重修；显式 Agent 与 CEO 在验收及审批环节同样必须执行本红线，严禁批准或放行任何补丁式修复。
 - `steer` 只能启动标准停止 operation；取消模型请求不等于停止完成。停止必须有收拢 checkpoint 和实际副作用结果。
 - 后台错误默认分层处置、局部降级并保留恢复责任；前台错误立即反馈。降级不能降低权限、正确性或验收标准。
 - 偶发或暂态错误必须自动重试，最多 10 次退避重试；10 次后仍失败才向用户显式暴露错误。重试必须保持同一任务语义，不得另起新任务或丢失原任务上下文。

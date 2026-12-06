@@ -1074,7 +1074,8 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
 pub fn read_only_subagent_tools(role: SubagentRole) -> Option<&'static [&'static str]> {
     match role {
         SubagentRole::Planner | SubagentRole::Reviewer => Some(&[
-            "file.read", "code.search", "code.symbols", "code.calls", "code.value_flow",
+            "read_file", "file.read", "exec_command", "shell",
+            "code.search", "code.symbols", "code.calls", "code.value_flow",
             "code.query", "board.read", "scope.status", "checkpoint.read",
             "bug.search", "bug.create", "bug.reopen", "bug.update",
             "turn.end",

@@ -73,64 +73,68 @@ impl KernelRuntime {
                 "目标项目不存在：{pid}，无法创建 Bug/Feature"
             )));
         }
-        let norm_title = title_trimmed.to_lowercase();
-        if let Some(dup) = self
-            .list_bugs(Some(&pid), None, false)
-            .into_iter()
-            .find(|b| b.title.trim().to_lowercase() == norm_title)
-        {
-            return Err(KernelError::Invalid(format!(
-                "防重复建单：项目「{pid}」已存在相同标题的活跃记录（{}：「{}」）。请使用 bug.update 补充证据并复用该 ID。",
-                dup.bug_id, dup.title
-            )));
-        }
-        let bug_id = self.next_bug_id(&pid, &kind);
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let rec = BugRecord {
-            bug_id: bug_id.clone(),
-            project_id: pid,
-            kind,
-            title: title_trimmed.to_string(),
-            description: if desc_trimmed.is_empty() {
-                title_trimmed.to_string()
-            } else {
-                desc_trimmed.to_string()
-            },
-            status: BugStatus::Open,
-            severity: severity
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_ascii_lowercase()),
-            source: source
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("agent")
-                .to_string(),
-            reopen_count: 0,
-            tags: tags
+        let alloc_lock = self.bugs_journal_path().with_extension("alloc.lock");
+        let rec = self.store.with_path_lock(&alloc_lock, || -> Result<BugRecord, KernelError> {
+            let norm_title = title_trimmed.to_lowercase();
+            if let Some(dup) = self
+                .list_bugs(Some(&pid), None, false)
                 .into_iter()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect(),
-            evidence: evidence
-                .into_iter()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect(),
-            linked_ticket_ids: Vec::new(),
-            resolution: None,
-            created_by: created_by.to_string(),
-            created_at: now.clone(),
-            updated_at: now,
-        };
-        let obj = serde_json::to_value(&rec)?;
-        let data: BTreeMap<String, Value> = obj
-            .as_object()
-            .cloned()
-            .map(|m| m.into_iter().collect())
-            .unwrap_or_default();
-        self.store
-            .append(&self.bugs_journal_path(), "bug.created", data)?;
+                .find(|b| b.title.trim().to_lowercase() == norm_title)
+            {
+                return Err(KernelError::Invalid(format!(
+                    "防重复建单：项目「{pid}」已存在相同标题的活跃记录（{}：「{}」）。请使用 bug.update 补充证据并复用该 ID。",
+                    dup.bug_id, dup.title
+                )));
+            }
+            let bug_id = self.next_bug_id(&pid, &kind);
+            let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            let rec = BugRecord {
+                bug_id: bug_id.clone(),
+                project_id: pid,
+                kind,
+                title: title_trimmed.to_string(),
+                description: if desc_trimmed.is_empty() {
+                    title_trimmed.to_string()
+                } else {
+                    desc_trimmed.to_string()
+                },
+                status: BugStatus::Open,
+                severity: severity
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_ascii_lowercase()),
+                source: source
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("agent")
+                    .to_string(),
+                reopen_count: 0,
+                tags: tags
+                    .into_iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+                evidence: evidence
+                    .into_iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+                linked_ticket_ids: Vec::new(),
+                resolution: None,
+                created_by: created_by.to_string(),
+                created_at: now.clone(),
+                updated_at: now,
+            };
+            let obj = serde_json::to_value(&rec)?;
+            let data: BTreeMap<String, Value> = obj
+                .as_object()
+                .cloned()
+                .map(|m| m.into_iter().collect())
+                .unwrap_or_default();
+            self.store
+                .append(&self.bugs_journal_path(), "bug.created", data)?;
+            Ok(rec)
+        })?;
         self.broadcast_update("bug.created", json!({ "bug": rec }));
         Ok(rec)
     }

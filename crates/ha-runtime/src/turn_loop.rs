@@ -611,6 +611,7 @@ impl KernelRuntime {
                                         &latest_snap,
                                         &holder,
                                         "succeeded",
+                                        None,
                                         &agy_out.response_text,
                                     );
                                 } else {
@@ -1200,6 +1201,7 @@ impl KernelRuntime {
                                 &snap,
                                 &holder,
                                 "succeeded",
+                                None,
                                 &summary,
                             );
                             // Strict Issuer-Only User Display Law: ONLY Explicit / CEO agents
@@ -1218,6 +1220,12 @@ impl KernelRuntime {
                         let save_success_logs = self.save_success_logs_enabled();
                         let mut effective_sandbox = self.config.sandbox.clone();
                         effective_sandbox.safety_guard = self.get_safety_guard();
+                        if matches!(
+                            snap.subagent_role,
+                            Some(ha_types::SubagentRole::Planner | ha_types::SubagentRole::Reviewer)
+                        ) {
+                            effective_sandbox.mode = ha_types::SandboxMode::ReadOnly;
+                        }
                         let tctx = ToolContext {
                             task_id,
                             agent_key: snap.agent_key.as_deref(),
@@ -1313,7 +1321,24 @@ impl KernelRuntime {
                                     .store
                                     .append(&self.store.journal_path(task_id), "tool.call", cm);
                                 let t0 = std::time::Instant::now();
-                                let tr = if let Some(kernel_tr) = self.handle_kernel_tool(
+                                let tr = if !allowed.contains(&call.name.as_str())
+                                    || (is_reviewer_subagent
+                                        && matches!(
+                                            call.name.as_str(),
+                                            "ask.agent" | "ask.user" | "permission.request"
+                                        ))
+                                {
+                                    ha_types::ToolResult {
+                                        call_id: call.call_id.clone(),
+                                        name: call.name.clone(),
+                                        ok: false,
+                                        output: format!(
+                                            "工具白名单拒绝：当前角色不允许调用 `{}`。",
+                                            call.name
+                                        ),
+                                        semantic: None,
+                                    }
+                                } else if let Some(kernel_tr) = self.handle_kernel_tool(
                                     task_id,
                                     &snap,
                                     &holder,
@@ -1995,7 +2020,7 @@ impl KernelRuntime {
             None,
             Some(err_summary),
         );
-        let _ = self.return_ownership_to_creator(task_id, snap, holder, "failed", err_summary);
+        let _ = self.return_ownership_to_creator(task_id, snap, holder, "failed", None, err_summary);
     }
 
     /// Generates a strictly sequential, hierarchical, monotonically increasing request ID
@@ -2022,19 +2047,9 @@ impl KernelRuntime {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("s0");
-        static REQ_SEQ_CACHE: std::sync::OnceLock<
-            std::sync::Mutex<std::collections::HashMap<PathBuf, u64>>,
-        > = std::sync::OnceLock::new();
         let trace_path = self.agent_debug_trace_path(agent_key);
-        let cache = REQ_SEQ_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-        let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
-        let counter = map.entry(trace_path.clone()).or_insert_with(|| {
-            std::fs::read(&trace_path)
-                .map(|bytes| bytes.iter().filter(|&&b| b == b'\n').count() as u64)
-                .unwrap_or(0)
-        });
-        *counter += 1;
-        format!("{proj_seg}.{role_seg}.{session_seg}.req-{:04}", *counter)
+        let req_seq = self.store.next_seq_for_path(&trace_path);
+        format!("{proj_seg}.{role_seg}.{session_seg}.req-{:04}", req_seq)
     }
 
     pub fn agent_debug_trace_path(&self, agent_key: &str) -> PathBuf {

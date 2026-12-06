@@ -191,7 +191,11 @@ pub async fn get_usage_stats(
     State(st): State<AppState>,
     Query(q): Query<ha_runtime::stats::UsageStatsQuery>,
 ) -> Json<Value> {
-    Json(st.runtime.query_usage_stats(&q))
+    let rt = std::sync::Arc::clone(&st.runtime);
+    let res = tokio::task::spawn_blocking(move || rt.query_usage_stats(&q))
+        .await
+        .unwrap_or_else(|_| json!({ "ok": false, "error": "usage stats worker failed" }));
+    Json(res)
 }
 
 #[derive(Deserialize)]
