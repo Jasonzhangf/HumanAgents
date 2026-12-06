@@ -9,9 +9,13 @@
 //!   orchestration and context tools via the local `/api/tasks/{id}/kernel-tool` bridge endpoint.
 
 use crate::KernelRuntime;
-use ha_types::{ConsoleAgentRole, KernelError, SandboxMode, SubagentRole, TaskSnapshot, TaskStatus};
+use ha_operators::retry_op::RetryError;
+use ha_types::{
+    ConsoleAgentRole, FileChangeRecord, KernelError, SandboxMode, SubagentRole, TaskSnapshot,
+    TaskStatus,
+};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -26,6 +30,11 @@ pub struct AgyUsage {
     pub total_tokens: u64,
 }
 
+/// Hard read-only permission override for AGY CLI (`Deny > Ask > Allow`).
+/// Blocks all file writes and shell commands at AGY's permission engine while permitting reads.
+pub const AGY_READONLY_SETTINGS_JSON: &str =
+    r#"{"permissions":{"allow":["read_file(*)"],"deny":["write_file(*)","command(*)"]}}"#;
+
 #[derive(Debug, Clone)]
 pub struct AgyTurnOutput {
     pub response_text: String,
@@ -33,6 +42,25 @@ pub struct AgyTurnOutput {
     pub effective_model: String,
     pub usage: AgyUsage,
     pub latency_ms: u64,
+    pub file_changes: Vec<FileChangeRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgyToolStepState {
+    Active,
+    Done,
+    Error,
+}
+
+#[derive(Debug, Clone)]
+pub struct AgyToolStepEvent {
+    pub call_id: String,
+    pub tool_name: String,
+    pub state: AgyToolStepState,
+    pub parameters: Value,
+    pub duration_ms: u64,
+    pub error_message: Option<String>,
+    pub file_change_path: Option<String>,
 }
 
 pub fn resolve_agy_binary() -> Result<PathBuf, String> {
@@ -113,9 +141,8 @@ pub(crate) fn build_agy_probe_args(model: &str, effort: Option<&str>) -> Vec<Str
     }
     args.extend(
         [
-            "--mode",
-            "plan",
-            "--dangerously-skip-permissions",
+            "--settings",
+            AGY_READONLY_SETTINGS_JSON,
             "--disable-slash-commands",
             "--input-format",
             "stream-json",
@@ -129,6 +156,153 @@ pub(crate) fn build_agy_probe_args(model: &str, effort: Option<&str>) -> Vec<Str
         .map(ToString::to_string),
     );
     args
+}
+
+/// Builds CLI arguments for a live AGY turn with hard read-only isolation for read-only roles.
+pub fn build_agy_turn_args(
+    model: &str,
+    effort: Option<&str>,
+    is_readonly_role: bool,
+    is_turbo: bool,
+    prompt_mode: &str,
+) -> Vec<String> {
+    let mut args = vec!["--model".to_string(), model.to_string()];
+    if let Some(eff) = effort.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--effort".to_string());
+        args.push(eff.to_string());
+    }
+    if is_readonly_role {
+        args.push("--settings".to_string());
+        args.push(AGY_READONLY_SETTINGS_JSON.to_string());
+    } else if is_turbo {
+        args.push("--mode".to_string());
+        args.push("auto".to_string());
+        args.push("--dangerously-skip-permissions".to_string());
+    } else {
+        args.push("--mode".to_string());
+        args.push("accept-edits".to_string());
+    }
+    if prompt_mode != "native" {
+        args.push("--disable-slash-commands".to_string());
+    }
+    args.extend(
+        [
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--print-timeout",
+            "0",
+            "--print=",
+        ]
+        .into_iter()
+        .map(ToString::to_string),
+    );
+    args
+}
+
+/// Parses AGY `step_update` JSON for `step_type == "tool"` into structured Journal events.
+pub fn extract_agy_tool_step_event(su: &Value) -> Option<AgyToolStepEvent> {
+    if su.get("step_type").and_then(|v| v.as_str()) != Some("tool") {
+        return None;
+    }
+    let state = match su.get("state").and_then(|v| v.as_str()).unwrap_or("") {
+        "ACTIVE" => AgyToolStepState::Active,
+        "DONE" => AgyToolStepState::Done,
+        "ERROR" => AgyToolStepState::Error,
+        _ => return None,
+    };
+    let step_index = su.get("step_index").and_then(|v| v.as_u64()).unwrap_or(0);
+    let tool_info = su.get("tool_info");
+    let tool_name = su
+        .get("tool_name")
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            tool_info
+                .and_then(|ti| ti.get("name"))
+                .and_then(|v| v.as_str())
+        })
+        .unwrap_or("unknown_tool")
+        .trim()
+        .to_string();
+    let parameters = tool_info
+        .and_then(|ti| ti.get("parameters"))
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let duration_ms = su
+        .get("duration_seconds")
+        .and_then(|v| v.as_f64())
+        .map(|s| (s.max(0.0) * 1000.0).round() as u64)
+        .unwrap_or(0);
+    let error_message = tool_info
+        .and_then(|ti| ti.get("error"))
+        .and_then(|err| err.get("message").and_then(|v| v.as_str()).or_else(|| err.as_str()))
+        .map(ToString::to_string);
+
+    let is_write_tool = matches!(
+        tool_name.as_str(),
+        "write_file"
+            | "write_to_file"
+            | "edit_file"
+            | "replace_file_content"
+            | "multi_replace_file_content"
+            | "sed_file"
+            | "notebook_edit"
+    );
+    let file_change_path = if state == AgyToolStepState::Done && is_write_tool {
+        ["Path", "path", "TargetFile", "target_file", "file_path"]
+            .iter()
+            .find_map(|k| parameters.get(*k).and_then(|v| v.as_str()))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    } else {
+        None
+    };
+
+    Some(AgyToolStepEvent {
+        call_id: format!("agy-step-{step_index}"),
+        tool_name,
+        state,
+        parameters,
+        duration_ms,
+        error_message,
+        file_change_path,
+    })
+}
+
+/// Classifies an AGY execution failure into retryable transient vs non-retryable fatal error.
+pub fn classify_agy_error(err: &KernelError, aborted: bool) -> RetryError {
+    if aborted {
+        return RetryError {
+            code: "task.aborted".into(),
+            message: "AGY 任务已被中止".into(),
+            retryable: false,
+        };
+    }
+    let msg = err.to_string();
+    let lower = msg.to_ascii_lowercase();
+    let non_retryable = msg.contains("未找到本机 agy CLI")
+        || msg.contains("AGY init.model 不一致")
+        || msg.contains("AGY 任务已被中止")
+        || lower.contains("invalid value")
+        || lower.contains("flag provided but not defined")
+        || lower.contains("unknown model")
+        || lower.contains("invalid_api_key")
+        || lower.contains("unauthorized")
+        || lower.contains("authentication failed")
+        || lower.contains("not logged in")
+        || lower.contains("status 401")
+        || lower.contains("status 403");
+    RetryError {
+        code: if non_retryable {
+            "agy.non_retryable".into()
+        } else {
+            "agy.transient".into()
+        },
+        message: msg,
+        retryable: !non_retryable,
+    }
 }
 
 /// Determines whether `turn_loop` should auto-close / return ownership after a single AGY turn.
@@ -306,32 +480,17 @@ impl KernelRuntime {
         };
 
         let mut cmd = Command::new(&bin);
-        cmd.current_dir(&cwd).arg("--model").arg(model);
-        if let Some(eff) = effort.map(str::trim).filter(|s| !s.is_empty()) {
-            cmd.arg("--effort").arg(eff);
-        }
-        if is_readonly_role {
-            cmd.args(["--mode", "plan", "--dangerously-skip-permissions"]);
-        } else if is_turbo {
-            cmd.args(["--mode", "auto", "--dangerously-skip-permissions"]);
-        } else {
-            cmd.args(["--mode", "accept-edits"]);
-        }
-        if prompt_mode != "native" {
-            cmd.arg("--disable-slash-commands");
-        }
-        cmd.args([
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-            "--print-timeout",
-            "0",
-            "--print=",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        cmd.current_dir(&cwd)
+            .args(build_agy_turn_args(
+                model,
+                effort,
+                is_readonly_role,
+                is_turbo,
+                prompt_mode,
+            ))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
 
         let port = self.config.port;
         let prompt_payload = if prompt_mode == "native" {
@@ -382,6 +541,9 @@ impl KernelRuntime {
         let mut streamed_text = String::new();
         let mut usage = AgyUsage::default();
         let mut result_error: Option<String> = None;
+        let mut seen_tool_calls: HashSet<String> = HashSet::new();
+        let mut seen_file_changes: HashSet<String> = HashSet::new();
+        let mut file_changes: Vec<FileChangeRecord> = Vec::new();
 
         loop {
             tokio::select! {
@@ -414,6 +576,68 @@ impl KernelRuntime {
                                 }
                                 Some("step_update") => {
                                     if let Some(su) = v.get("step_update") {
+                                        if let Some(tool_ev) = extract_agy_tool_step_event(su) {
+                                            if seen_tool_calls.insert(tool_ev.call_id.clone()) {
+                                                let mut cm = BTreeMap::new();
+                                                cm.insert("callId".into(), Value::String(tool_ev.call_id.clone()));
+                                                cm.insert("name".into(), Value::String(tool_ev.tool_name.clone()));
+                                                cm.insert("arguments".into(), tool_ev.parameters.clone());
+                                                cm.insert("backend".into(), Value::String("agy".into()));
+                                                let _ = self.store.append(
+                                                    &self.store.journal_path(task_id),
+                                                    "tool.call",
+                                                    cm,
+                                                );
+                                                self.broadcast_update(
+                                                    "tool.started",
+                                                    json!({ "taskId": task_id, "name": tool_ev.tool_name }),
+                                                );
+                                            }
+                                            if matches!(
+                                                tool_ev.state,
+                                                AgyToolStepState::Done | AgyToolStepState::Error
+                                            ) {
+                                                let ok = tool_ev.state == AgyToolStepState::Done;
+                                                let output_preview = if ok {
+                                                    if let Some(ref p) = tool_ev.file_change_path {
+                                                        format!("AGY 工具 `{}` 已完成（{}）", tool_ev.tool_name, p)
+                                                    } else {
+                                                        format!("AGY 工具 `{}` 已完成", tool_ev.tool_name)
+                                                    }
+                                                } else {
+                                                    tool_ev
+                                                        .error_message
+                                                        .clone()
+                                                        .unwrap_or_else(|| format!("AGY 工具 `{}` 执行失败", tool_ev.tool_name))
+                                                };
+                                                let mut rm = BTreeMap::new();
+                                                rm.insert("callId".into(), Value::String(tool_ev.call_id.clone()));
+                                                rm.insert("name".into(), Value::String(tool_ev.tool_name.clone()));
+                                                rm.insert("ok".into(), Value::Bool(ok));
+                                                rm.insert("durationMs".into(), Value::from(tool_ev.duration_ms));
+                                                rm.insert("output".into(), Value::String(output_preview));
+                                                rm.insert("backend".into(), Value::String("agy".into()));
+                                                let _ = self.store.append(
+                                                    &self.store.journal_path(task_id),
+                                                    "tool.result",
+                                                    rm,
+                                                );
+                                                self.broadcast_update(
+                                                    "tool.completed",
+                                                    json!({ "taskId": task_id, "name": tool_ev.tool_name }),
+                                                );
+                                                if let Some(fc_path) = tool_ev.file_change_path {
+                                                    if seen_file_changes.insert(fc_path.clone()) {
+                                                        file_changes.push(FileChangeRecord {
+                                                            path: fc_path,
+                                                            added: 0,
+                                                            removed: 0,
+                                                            diff: None,
+                                                        });
+                                                    }
+                                                }
+                                            }
+                                        }
                                         if let Some(delta) = su.get("text_delta").and_then(|x| x.as_str()) {
                                             if !delta.is_empty() {
                                                 streamed_text.push_str(delta);
@@ -492,6 +716,7 @@ impl KernelRuntime {
             effective_model,
             usage,
             latency_ms: started.elapsed().as_millis() as u64,
+            file_changes,
         })
     }
 }
@@ -641,5 +866,156 @@ mod tests {
             Some("native")
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_agy_turn_args_enforces_hard_readonly_deny_settings() {
+        let ro_args = build_agy_turn_args("gemini-4-neon-medium", Some("medium"), true, true, "humanagent");
+        assert!(ro_args.iter().any(|a| a == "--settings"));
+        assert!(ro_args.iter().any(|a| a == AGY_READONLY_SETTINGS_JSON));
+        assert!(!ro_args.iter().any(|a| a == "--dangerously-skip-permissions"));
+        assert!(!ro_args.iter().any(|a| a == "plan"));
+        assert!(ro_args.iter().any(|a| a == "--disable-slash-commands"));
+
+        let worker_turbo = build_agy_turn_args("gemini-4-neon-medium", None, false, true, "native");
+        assert!(worker_turbo.iter().any(|a| a == "auto"));
+        assert!(worker_turbo.iter().any(|a| a == "--dangerously-skip-permissions"));
+        assert!(!worker_turbo.iter().any(|a| a == "--disable-slash-commands"));
+        assert!(!worker_turbo.iter().any(|a| a == "--settings"));
+    }
+
+    #[test]
+    fn extract_agy_tool_step_event_parses_active_done_error_and_file_changes() {
+        let active = json!({
+            "step_index": 2,
+            "state": "ACTIVE",
+            "step_type": "tool",
+            "tool_name": "write_file",
+            "tool_info": {
+                "name": "write_file",
+                "parameters": { "Path": "/tmp/demo.rs" }
+            }
+        });
+        let ev_active = extract_agy_tool_step_event(&active).expect("active tool");
+        assert_eq!(ev_active.call_id, "agy-step-2");
+        assert_eq!(ev_active.state, AgyToolStepState::Active);
+        assert_eq!(ev_active.file_change_path, None);
+
+        let done = json!({
+            "step_index": 2,
+            "state": "DONE",
+            "step_type": "tool",
+            "tool_name": "write_file",
+            "duration_seconds": 0.472,
+            "tool_info": {
+                "name": "write_file",
+                "parameters": { "Path": "/tmp/demo.rs" }
+            }
+        });
+        let ev_done = extract_agy_tool_step_event(&done).expect("done tool");
+        assert_eq!(ev_done.state, AgyToolStepState::Done);
+        assert_eq!(ev_done.duration_ms, 472);
+        assert_eq!(ev_done.file_change_path.as_deref(), Some("/tmp/demo.rs"));
+
+        let denied = json!({
+            "step_index": 3,
+            "state": "ERROR",
+            "step_type": "tool",
+            "tool_name": "run_command",
+            "duration_seconds": 0.545,
+            "tool_info": {
+                "name": "run_command",
+                "parameters": { "CommandLine": "echo hi" },
+                "error": {
+                    "type": "TOOL_ERROR",
+                    "message": "Permission denied for command(echo hi)."
+                }
+            }
+        });
+        let ev_err = extract_agy_tool_step_event(&denied).expect("error tool");
+        assert_eq!(ev_err.state, AgyToolStepState::Error);
+        assert_eq!(ev_err.file_change_path, None);
+        assert_eq!(
+            ev_err.error_message.as_deref(),
+            Some("Permission denied for command(echo hi).")
+        );
+    }
+
+    #[test]
+    fn classify_agy_error_distinguishes_transient_vs_fatal_and_aborted() {
+        let aborted = classify_agy_error(&KernelError::Invalid("any".into()), true);
+        assert!(!aborted.retryable);
+        assert_eq!(aborted.code, "task.aborted");
+
+        let mismatch = classify_agy_error(
+            &KernelError::Invalid("AGY init.model 不一致：请求=a，实际=b".into()),
+            false,
+        );
+        assert!(!mismatch.retryable);
+
+        let missing_bin = classify_agy_error(
+            &KernelError::Invalid("未找到本机 agy CLI 可执行文件".into()),
+            false,
+        );
+        assert!(!missing_bin.retryable);
+
+        let transient = classify_agy_error(
+            &KernelError::Invalid("AGY 进程异常退出（exit status: 1）: HTTP 429 rate limit".into()),
+            false,
+        );
+        assert!(transient.retryable);
+        assert_eq!(transient.code, "agy.transient");
+    }
+
+    #[tokio::test]
+    async fn transient_retry_recovers_after_failures_and_stops_on_non_retryable() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_c = Arc::clone(&calls);
+        let res = ha_operators::retry_op::run_with_retry_cancelable(
+            10,
+            1,
+            None,
+            move |_| {
+                let c = Arc::clone(&calls_c);
+                async move {
+                    let n = c.fetch_add(1, Ordering::SeqCst);
+                    if n < 2 {
+                        Err(classify_agy_error(
+                            &KernelError::Invalid("temporary 503 upstream".into()),
+                            false,
+                        ))
+                    } else {
+                        Ok("recovered")
+                    }
+                }
+            },
+            |_, _, _| {},
+        )
+        .await;
+        assert_eq!(res.unwrap(), "recovered");
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+        let fatal_calls = Arc::new(AtomicUsize::new(0));
+        let fc = Arc::clone(&fatal_calls);
+        let fatal_res: Result<&str, RetryError> = ha_operators::retry_op::run_with_retry_cancelable(
+            10,
+            1,
+            None,
+            move |_| {
+                let c = Arc::clone(&fc);
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    Err(classify_agy_error(
+                        &KernelError::Invalid("AGY init.model 不一致：请求=a，实际=b".into()),
+                        false,
+                    ))
+                }
+            },
+            |_, _, _| {},
+        )
+        .await;
+        assert!(fatal_res.is_err());
+        assert_eq!(fatal_calls.load(Ordering::SeqCst), 1);
     }
 }

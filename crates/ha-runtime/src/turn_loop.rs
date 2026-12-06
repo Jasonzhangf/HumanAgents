@@ -503,21 +503,65 @@ impl KernelRuntime {
                         .map(|m| m.content.as_str())
                         .collect::<Vec<_>>()
                         .join("\n\n");
-                    match self
-                        .run_agy_turn(
-                            task_id,
-                            &snap,
-                            &holder,
-                            &endpoint.model,
-                            &agy_prompt_mode,
-                            agy_effort.as_deref(),
-                            &agy_sys,
-                            &agy_user,
-                            &mut abort_rx,
-                        )
-                        .await
-                    {
+                    let agy_exec_res = ha_operators::retry_op::run_with_retry_cancelable(
+                        10,
+                        1_500,
+                        Some(abort_rx.clone()),
+                        |_attempt| {
+                            let rt = Arc::clone(self);
+                            let tid = task_id.to_string();
+                            let snap_c = snap.clone();
+                            let holder_c = holder.clone();
+                            let model_c = endpoint.model.clone();
+                            let pm_c = agy_prompt_mode.clone();
+                            let eff_c = agy_effort.clone();
+                            let sys_c = agy_sys.clone();
+                            let usr_c = agy_user.clone();
+                            let mut rx_c = abort_rx.clone();
+                            async move {
+                                rt.run_agy_turn(
+                                    &tid,
+                                    &snap_c,
+                                    &holder_c,
+                                    &model_c,
+                                    &pm_c,
+                                    eff_c.as_deref(),
+                                    &sys_c,
+                                    &usr_c,
+                                    &mut rx_c,
+                                )
+                                .await
+                                .map_err(|err| {
+                                    crate::agy_backend::classify_agy_error(&err, *rx_c.borrow())
+                                })
+                            }
+                        },
+                        |attempt, delay_ms, err| {
+                            let mut rm = BTreeMap::new();
+                            rm.insert("backend".into(), Value::String("agy".into()));
+                            rm.insert("model".into(), Value::String(endpoint.model.clone()));
+                            rm.insert("attempt".into(), Value::from(attempt as u64));
+                            rm.insert("maxRetries".into(), Value::from(10u64));
+                            rm.insert("delayMs".into(), Value::from(delay_ms));
+                            rm.insert("code".into(), Value::String(err.code.clone()));
+                            rm.insert("error".into(), Value::String(err.message.clone()));
+                            let _ = self.store.append(
+                                &self.store.journal_path(task_id),
+                                "provider.retry",
+                                rm,
+                            );
+                            self.broadcast_update(
+                                "task.updated",
+                                json!({ "taskId": task_id, "retryAttempt": attempt }),
+                            );
+                        },
+                    )
+                    .await;
+                    match agy_exec_res {
                         Ok(agy_out) => {
+                            if !agy_out.file_changes.is_empty() {
+                                turn_file_changes.extend(agy_out.file_changes.clone());
+                            }
                             let now_utc = chrono::Utc::now();
                             let (agy_agent_cat, agy_work_role) =
                                 crate::stats::classify_task_agent_and_role(&holder, &snap);
@@ -572,7 +616,7 @@ impl KernelRuntime {
                                         "succeeded",
                                         Some(&agy_out.response_text),
                                         &format!("AGY ({agy_prompt_mode}) 单轮执行完成并收口"),
-                                        &[],
+                                        &turn_file_changes,
                                     );
                                     let _ = ha_operators::task_ops::task_close_op(
                                         &self.store,
@@ -587,7 +631,7 @@ impl KernelRuntime {
                             break;
                         }
                         Err(e) => {
-                            if *abort_rx.borrow() {
+                            if *abort_rx.borrow() || e.code == "task.aborted" {
                                 break;
                             }
                             if !used_failover {
