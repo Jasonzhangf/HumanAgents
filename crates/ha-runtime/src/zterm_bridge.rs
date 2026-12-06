@@ -374,6 +374,17 @@ impl KernelRuntime {
                     let _ = self.receive_cross_machine_ticket_report(report);
                 }
             }
+            "provider.error" => {
+                if let Ok(mut report) = serde_json::from_value::<
+                    crate::cluster::ProviderErrorReport,
+                >(body.clone())
+                {
+                    if report.source_node_id.trim().is_empty() {
+                        report.source_node_id = sender_dev.to_string();
+                    }
+                    let _ = self.receive_provider_error_report(report);
+                }
+            }
             "workspace.sync" => {
                 let ws_id = body.get("workspaceId").and_then(|v| v.as_str());
                 let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("");

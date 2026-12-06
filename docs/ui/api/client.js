@@ -509,4 +509,15 @@ export const apiClient = {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(payload),
   }),
+  getQqbotStatus: () => requestJson('/api/qqbot/status'),
+  startQqbotQr: () => requestJson('/api/qqbot/qr/start', { method: 'POST' }),
+  cancelQqbotQr: () => requestJson('/api/qqbot/qr/cancel', { method: 'POST' }),
+  generateQqbotPairCode: () => requestJson('/api/qqbot/pair/code', { method: 'POST' }),
+  startQqbotGateway: () => requestJson('/api/qqbot/gateway/start', { method: 'POST' }),
+  stopQqbotGateway: () => requestJson('/api/qqbot/gateway/stop', { method: 'POST' }),
+  sendQqbotMessage: (payload) => requestJson('/api/qqbot/send', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload || {}),
+  }),
 };

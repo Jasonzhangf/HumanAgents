@@ -171,6 +171,7 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
     const tabs = [
       { id: 'providers', label: 'Provider 配置池' },
       { id: 'account', label: '账号与跨机互联' },
+      { id: 'qqbot', label: 'QQ Bot 通道' },
       { id: 'permissions', label: '守护进程权限' },
       { id: 'runtime', label: '运行参数' },
     ];
@@ -778,11 +779,55 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
     return { bodyHtml };
   };
 
+  const renderQqbotBody = async () => {
+    const st = await apiClient.getQqbotStatus().catch((e) => ({ ok: false, error: e?.message || String(e) }));
+    const qr = st?.qrSession || null;
+    const qrWaiting = qr?.status === 'waiting_scan' && qr?.qrDataUrl;
+    const bodyHtml = `
+      <div class="muted" style="font-size:12px;line-height:1.5;">
+        原生集成官方 QQ Bot 双向通道（无需 Collab）：支持手机 QQ 扫码配对、配对码绑定、30 秒文字/图片合并收发，消息直达全局 CEO。
+      </div>
+      ${feedbackText ? `<div class="perm-feedback-box" style="padding:8px 10px;border-radius:8px;background:rgba(56,189,248,0.12);font-size:12px;">${esc(feedbackText)}</div>` : ''}
+      <div class="acct-machines-list">
+        <div class="acct-machine-row"><span>官方 SDK 状态</span><strong>${st?.sdkInstalled ? '已就绪' : '未安装'}</strong></div>
+        <div class="acct-machine-row"><span>机器人凭据</span><strong>${st?.hasCredentials ? `已配对 (${esc(st.appIdMasked || '')})` : '未配对'}</strong></div>
+        <div class="acct-machine-row"><span>绑定 QQ 对象</span><strong>${st?.targetBound ? `已绑定 (${esc(st.targetMasked || '')})` : '未绑定'}</strong></div>
+        <div class="acct-machine-row"><span>网关实时状态</span><strong style="color:${st?.gatewayConnected ? '#34d399' : '#fbbf24'};">${st?.gatewayConnected ? `在线 (PID ${esc(st.gatewayPid)})` : esc(st?.gatewayEvent || '未连接')}</strong></div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">
+        <button type="button" class="send-btn" id="qqbot-qr-start-btn">${qrWaiting ? '刷新扫码二维码' : '手机 QQ 扫码配对'}</button>
+        ${qrWaiting ? '<button type="button" class="subtle-btn" id="qqbot-qr-cancel-btn">取消扫码</button>' : ''}
+        <button type="button" class="subtle-btn" id="qqbot-pair-code-btn">生成配对码</button>
+        <button type="button" class="subtle-btn" id="qqbot-gw-start-btn">${st?.gatewayConnected ? '重启网关' : '启动网关'}</button>
+        ${st?.gatewayConnected ? '<button type="button" class="subtle-btn" id="qqbot-gw-stop-btn">停止网关</button>' : ''}
+      </div>
+      ${st?.pairingActive && st?.pairingCode ? `
+        <div style="padding:10px 12px;border:1px solid rgba(56,189,248,0.35);border-radius:8px;background:rgba(56,189,248,0.08);font-size:12.5px;">
+          当前配对码：<strong>${esc(st.pairingCode)}</strong>（请在手机 QQ 私聊机器人发送此配对码完成绑定）
+        </div>
+      ` : ''}
+      ${qrWaiting ? `
+        <div style="display:flex;flex-direction:column;align-items:center;gap:8px;padding:12px;border:1px solid rgba(255,255,255,0.12);border-radius:10px;background:rgba(0,0,0,0.22);">
+          <img src="${esc(qr.qrDataUrl)}" alt="QQ Bot QR" style="width:220px;height:220px;border-radius:8px;background:#fff;padding:6px;" />
+          <div class="muted" style="font-size:12px;">请使用手机 QQ 扫描上方二维码完成机器人绑定，扫码成功后将自动保存凭据并启动网关。</div>
+        </div>
+      ` : ''}
+      ${st?.hasCredentials && st?.targetBound ? `
+        <div style="display:flex;gap:8px;margin-top:6px;">
+          <input id="qqbot-test-input" class="ws-input" style="flex:1;" placeholder="输入测试消息发送到已绑定 QQ（自动带 [CEO] 前缀）..." />
+          <button type="button" class="subtle-btn" id="qqbot-test-send-btn">发送测试</button>
+        </div>
+      ` : ''}
+    `;
+    return { bodyHtml, qqStatus: st };
+  };
+
   const renderModal = async (cachedData = null) => {
     stopPermPolling();
     let result = { bodyHtml: '' };
     if (activeTab === 'providers') result = await renderProvidersBody(cachedData);
     else if (activeTab === 'account') result = await renderAccountBody();
+    else if (activeTab === 'qqbot') result = await renderQqbotBody();
     else if (activeTab === 'permissions') result = await renderPermissionsBody(cachedData);
     else result = await renderRuntimeBody();
 
@@ -1420,6 +1465,73 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
           await renderModal(fresh);
         }
       }, 2000);
+    } else if (activeTab === 'qqbot') {
+      document.getElementById('qqbot-qr-start-btn')?.addEventListener('click', async () => {
+        feedbackText = '正在向腾讯官方接口申请配对二维码...';
+        await renderModal(null);
+        try {
+          const res = await apiClient.startQqbotQr();
+          feedbackText = res?.ok ? '二维码已生成，请使用手机 QQ 扫码。' : `生成失败：${res?.error || '未知错误'}`;
+        } catch (err) {
+          feedbackText = `扫码配对启动失败：${err?.message || err}`;
+        }
+        await renderModal(null);
+      });
+      document.getElementById('qqbot-qr-cancel-btn')?.addEventListener('click', async () => {
+        await apiClient.cancelQqbotQr().catch(() => null);
+        feedbackText = '已取消扫码配对。';
+        await renderModal(null);
+      });
+      document.getElementById('qqbot-pair-code-btn')?.addEventListener('click', async () => {
+        try {
+          const res = await apiClient.generateQqbotPairCode();
+          feedbackText = res?.ok ? `配对码已生成：${res.code}（请在 QQ 私聊发送给机器人）` : `生成失败：${res?.error || ''}`;
+        } catch (err) {
+          feedbackText = `生成配对码失败：${err?.message || err}`;
+        }
+        await renderModal(null);
+      });
+      document.getElementById('qqbot-gw-start-btn')?.addEventListener('click', async () => {
+        feedbackText = '正在启动 QQ Bot 网关...';
+        await renderModal(null);
+        try {
+          const res = await apiClient.startQqbotGateway();
+          feedbackText = res?.ok ? 'QQ Bot 网关已启动并尝试连接。' : `启动失败：${res?.error || ''}`;
+        } catch (err) {
+          feedbackText = `启动网关失败：${err?.message || err}`;
+        }
+        await renderModal(null);
+      });
+      document.getElementById('qqbot-gw-stop-btn')?.addEventListener('click', async () => {
+        await apiClient.stopQqbotGateway().catch(() => null);
+        feedbackText = 'QQ Bot 网关已停止。';
+        await renderModal(null);
+      });
+      document.getElementById('qqbot-test-send-btn')?.addEventListener('click', async () => {
+        const inp = document.getElementById('qqbot-test-input');
+        const txt = (inp?.value || '').trim() || 'HumanAgent CEO QQ Bot 通道连通性测试成功。';
+        try {
+          const res = await apiClient.sendQqbotMessage({ text: txt.startsWith('[CEO]') ? txt : `[CEO] ${txt}` });
+          feedbackText = res?.ok ? `发送成功（messageId=${res.messageId || 'ok'}）` : `发送失败：${res?.error || ''}`;
+        } catch (err) {
+          feedbackText = `发送失败：${err?.message || err}`;
+        }
+        await renderModal(null);
+      });
+      if (result?.qqStatus?.qrSession?.status === 'waiting_scan' || result?.qqStatus?.qrSession?.status === 'starting') {
+        permPollTimer = setInterval(async () => {
+          if (activeTab !== 'qqbot') return;
+          const fresh = await apiClient.getQqbotStatus().catch(() => null);
+          if (fresh?.qrSession?.status === 'scanned') {
+            feedbackText = '手机 QQ 扫码配对成功！正在自动启动网关...';
+            await apiClient.startQqbotGateway().catch(() => null);
+            await renderModal(null);
+          } else if (fresh?.qrSession?.status === 'error') {
+            feedbackText = `扫码失败：${fresh.qrSession.error || '未知错误'}`;
+            await renderModal(null);
+          }
+        }, 2500);
+      }
     } else if (activeTab === 'runtime') {
       modal.querySelectorAll('[data-set-rt-mode]').forEach((btn) => {
         btn.addEventListener('click', async () => {

@@ -324,6 +324,76 @@ pub async fn post_cluster_ticket_report(
     }
 }
 
+pub async fn post_cluster_provider_error(
+    State(st): State<AppState>,
+    Json(body): Json<Value>,
+) -> Response {
+    match serde_json::from_value::<ha_runtime::cluster::ProviderErrorReport>(body) {
+        Ok(report) => match st.runtime.receive_provider_error_report(report) {
+            Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+        },
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+pub async fn get_qqbot_status(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.qqbot_status().await)
+}
+
+pub async fn post_qqbot_qr_start(State(st): State<AppState>) -> Response {
+    match st.runtime.qqbot_start_qr_pair().await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
+    }
+}
+
+pub async fn post_qqbot_qr_cancel(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.qqbot_cancel_qr_pair())
+}
+
+pub async fn post_qqbot_pair_code(State(st): State<AppState>) -> Response {
+    let port = st.runtime.config.port;
+    let _ = st.runtime.qqbot_start_gateway(port).await;
+    match st.runtime.qqbot_generate_pair_code() {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e }))).into_response(),
+    }
+}
+
+pub async fn post_qqbot_gateway_start(State(st): State<AppState>) -> Response {
+    let port = st.runtime.config.port;
+    match st.runtime.qqbot_start_gateway(port).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
+    }
+}
+
+pub async fn post_qqbot_gateway_stop(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.qqbot_stop_gateway())
+}
+
+pub async fn post_qqbot_send(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
+    let text = body.get("text").and_then(|v| v.as_str());
+    let image_path = body.get("imagePath").and_then(|v| v.as_str());
+    let file_path = body.get("filePath").and_then(|v| v.as_str());
+    let file_name = body.get("fileName").and_then(|v| v.as_str());
+    match st.runtime.qqbot_send(text, image_path, file_path, file_name).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
+    }
+}
+
+pub async fn post_qqbot_inbound(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
+    match serde_json::from_value::<ha_runtime::qqbot::QqbotInboundPayload>(body) {
+        Ok(payload) => match st.runtime.qqbot_receive_inbound(payload).await {
+            Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+        },
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
 pub async fn liveness(State(st): State<AppState>) -> Json<Value> {
     let mut v = st.runtime.runtime_status();
     if let Some(obj) = v.as_object_mut() {

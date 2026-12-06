@@ -711,6 +711,47 @@ impl KernelRuntime {
         ha_operators::provider_routing_op::role_routing_key_for_task(snap)
     }
 
+    /// Resolves the next untried backup endpoint for a task's role.
+    /// For `ceo`, walks through ALL enabled providers across role configs and `provider_pool`
+    /// as emergency backups, skipping any candidate whose endpoint fails to resolve.
+    pub async fn resolve_next_fallback_endpoint_with_meta_for_task(
+        &self,
+        snap: &TaskSnapshot,
+        tried_providers: &mut std::collections::HashSet<String>,
+    ) -> Result<Option<(ModelEndpointConfig, String, String)>, String> {
+        let role_key = Self::role_routing_key_for_task(snap);
+        let max_probes = if role_key == "ceo" { 16 } else { 1 };
+        for _ in 0..max_probes {
+            let fallback_spec = {
+                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                ha_operators::provider_routing_op::resolve_next_fallback_provider_spec(
+                    role_key,
+                    tried_providers,
+                    &st.subagent_defaults,
+                    &st.provider_pool,
+                    st.default_provider_id.as_deref(),
+                    st.default_model_id.as_deref(),
+                )
+            };
+            let Some((fb_provider, fb_model)) = fallback_spec else {
+                return Ok(None);
+            };
+            let mut alt_snap = snap.clone();
+            alt_snap.subagent_role = None;
+            alt_snap.provider_id = Some(fb_provider.clone());
+            alt_snap.model_override = fb_model;
+            match self.resolve_live_endpoint_with_meta_for_task(&alt_snap).await {
+                Ok((ep, pid, key_id)) => return Ok(Some((ep, pid, key_id))),
+                Err(_) if role_key == "ceo" => {
+                    tried_providers.insert(fb_provider);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(None)
+    }
+
     /// Resolves the configured backup (fallback) endpoint for a task's role when the primary
     /// provider fails (`failover_strategy` defaults to `"on_failure"` whenever `fallback_provider`
     /// is configured). Returns `Ok(None)` if no distinct fallback is configured.
@@ -719,27 +760,12 @@ impl KernelRuntime {
         snap: &TaskSnapshot,
         failed_provider_id: &str,
     ) -> Result<Option<(ModelEndpointConfig, String, String)>, String> {
-        let role_key = Self::role_routing_key_for_task(snap);
-        let fallback_spec = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            ha_operators::provider_routing_op::resolve_fallback_provider_spec(
-                role_key,
-                failed_provider_id,
-                &st.subagent_defaults,
-                &st.provider_pool,
-                st.default_provider_id.as_deref(),
-                st.default_model_id.as_deref(),
-            )
-        };
-        let Some((fb_provider, fb_model)) = fallback_spec else {
-            return Ok(None);
-        };
-        let mut alt_snap = snap.clone();
-        alt_snap.subagent_role = None;
-        alt_snap.provider_id = Some(fb_provider.clone());
-        alt_snap.model_override = fb_model;
-        let (ep, pid, key_id) = self.resolve_live_endpoint_with_meta_for_task(&alt_snap).await?;
-        Ok(Some((ep, pid, key_id)))
+        let mut tried = std::collections::HashSet::new();
+        if !failed_provider_id.trim().is_empty() {
+            tried.insert(ha_config::canonical_provider_id(failed_provider_id).to_string());
+        }
+        self.resolve_next_fallback_endpoint_with_meta_for_task(snap, &mut tried)
+            .await
     }
 
     /// Single authoritative live endpoint resolver returning `(ModelEndpointConfig, provider_id, redacted_key_id)`.

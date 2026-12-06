@@ -1036,6 +1036,8 @@ pub fn role_system_prompt(role: ConsoleAgentRole) -> String {
     format!("{base}\n\n{role_part}")
 }
 
+pub const QQBOT_BRIDGE_SCRIPT: &str = include_str!("../scripts/qqbot-bridge.mjs");
+
 pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] {
     match role {
         ConsoleAgentRole::Ceo => &[
@@ -1051,13 +1053,14 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
             "timer.schedule", "patrol.status", "patrol.subscribe", "patrol.unsubscribe",
             "patrol.create", "patrol.list", "patrol.update", "patrol.delete", "patrol.trigger",
             "permission.request", "approval.approve",
-            "approval.reject", "approval.escalate", "plan.update", "ask.user", "remote.machines", "remote.exec", "browser.nodes", "browser.op", "browser.takeover", "node.upgrade", "vault.request_credential", "turn.end",
+            "approval.reject", "approval.escalate", "plan.update", "ask.user", "remote.machines", "remote.exec", "browser.nodes", "browser.op", "browser.takeover", "node.upgrade", "vault.request_credential", "qqbot.send", "turn.end",
         ],
         ConsoleAgentRole::Explicit => &[
             "read_file", "exec_command",
             "file.read", "shell",
             "code.search", "code.symbols", "code.calls", "code.value_flow", "code.query",
             "web.search", "web.fetch", "task.create", "task.update", "task.handoff", "task.close",
+            "qqbot.send",
             "task.inspect", "task.resume", "comm.send", "comm.inbox", "board.read",
             "ticket.create", "ticket.list", "ticket.update", "ticket.resolve", "ticket.reject",
             "bug.search", "bug.create", "bug.reopen", "bug.update",

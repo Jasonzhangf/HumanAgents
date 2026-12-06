@@ -752,6 +752,19 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
             parameters: json!({ "type": "object", "properties": { "taskId": { "type": "string" }, "checkpointId": { "type": "string" }, "indexId": { "type": "string" } } }),
         },
         ToolDefinition {
+            name: "qqbot.send".into(),
+            description: "Send text, image (imagePath), or file (filePath) directly to the paired QQ Bot user (bidirectional CEO QQBot channel, no Collab needed).".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string", "description": "Text message or caption (prefix with [CEO] for CEO replies)." },
+                    "imagePath": { "type": "string", "description": "Optional local absolute path to an image file to send." },
+                    "filePath": { "type": "string", "description": "Optional local absolute path to a file attachment to send." },
+                    "fileName": { "type": "string", "description": "Optional display filename when sending filePath." }
+                }
+            }),
+        },
+        ToolDefinition {
             name: "workspace.create".into(),
             description: "CEO-only built-in tool: create and register a new local (or remote machine) workspace and its initial project + Explicit Agent (<projectId>:explicit). Idempotent when the same cwd is already registered.".into(),
             parameters: json!({

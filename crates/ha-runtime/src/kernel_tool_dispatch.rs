@@ -696,6 +696,16 @@ impl KernelRuntime {
                     None => Some(err(format!("unknown task: {tid}"))),
                 }
             }
+            "qqbot.send" => {
+                let text = call.arguments.get("text").and_then(|v| v.as_str());
+                let image_path = call.arguments.get("imagePath").and_then(|v| v.as_str());
+                let file_path = call.arguments.get("filePath").and_then(|v| v.as_str());
+                let file_name = call.arguments.get("fileName").and_then(|v| v.as_str());
+                match self.qqbot_send(text, image_path, file_path, file_name).await {
+                    Ok(v) => Some(ok(v.to_string())),
+                    Err(e) => Some(err(format!("qqbot.send 失败：{e}"))),
+                }
+            }
             "workspace.create" => {
                 if ha_types::ConsoleAgentRole::from_agent_key(holder) != ha_types::ConsoleAgentRole::Ceo {
                     return Some(err(format!(

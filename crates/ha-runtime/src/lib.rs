@@ -1,7 +1,8 @@
 mod agy_backend;
 mod bugs;
 mod checkpoint_mgmt;
-mod cluster;
+pub mod cluster;
+pub mod qqbot;
 pub mod codex_oauth;
 mod escalation;
 mod intake;

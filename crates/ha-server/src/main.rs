@@ -352,6 +352,8 @@ async fn main() {
 
     // Strictly ONE KernelRuntime instance per serve process.
     let runtime = KernelRuntime::new(cfg.clone(), false);
+    let qqbot_rt = Arc::clone(&runtime);
+    let qqbot_port = cfg.port;
     let effective_ui_root = if cfg.headless { None } else { Some(ui_root) };
     let app = build_router_with_options(runtime, effective_ui_root, Arc::new(AllowAllPolicy));
     let bind_addr = format!("{}:{}", cfg.host, cfg.port);
@@ -359,6 +361,19 @@ async fn main() {
         .await
         .expect("failed to bind TCP listener");
     let local = listener.local_addr().unwrap();
+    // Auto-start integrated QQ Bot gateway on Active CEO when credentials are present.
+    if qqbot_rt.is_active_ceo_node() {
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            let st = qqbot_rt.qqbot_status().await;
+            if st.get("sdkInstalled").and_then(|v| v.as_bool()).unwrap_or(false)
+                && st.get("hasCredentials").and_then(|v| v.as_bool()).unwrap_or(false)
+                && !st.get("gatewayConnected").and_then(|v| v.as_bool()).unwrap_or(false)
+            {
+                let _ = qqbot_rt.qqbot_start_gateway(qqbot_port).await;
+            }
+        });
+    }
     let mode_label = if cfg.headless { "headless" } else { "embedded-ui" };
     println!(
         "HumanAgent Rust Daemon listening on http://{local} [mode: {mode_label}, acp: /acp, concurrency: {}, context: {}]",

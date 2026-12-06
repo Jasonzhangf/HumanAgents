@@ -874,4 +874,278 @@ impl KernelRuntime {
             }
         });
     }
+
+    pub fn is_active_ceo_node(&self) -> bool {
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        st.cluster.role == ClusterNodeRole::ActiveCeo
+    }
+
+    pub fn local_node_id(&self) -> String {
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        st.cluster.local_node_id.clone()
+    }
+
+    /// Receives a structured provider error report (from a local project agent or a remote
+    /// `local_president` node) and routes it directly to Active CEO (`global:ceo`) for
+    /// diagnosis and remediation, deduplicating active reports for the same
+    /// `(sourceNodeId, providerId, code)` so broken providers never spam duplicate tasks.
+    pub fn receive_provider_error_report(
+        self: &Arc<Self>,
+        report: ProviderErrorReport,
+    ) -> Result<Value, KernelError> {
+        let dedup_tag = format!(
+            "[provider-error:{}:{}:{}]",
+            report.source_node_id.trim(),
+            report.provider_id.trim(),
+            report.code.trim()
+        );
+        let existing_open_tid = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.tasks.values().find_map(|t| {
+                let is_open = !t.archived && t.stage != Some(ha_types::TaskStage::Closed);
+                let is_ceo = t.agent_key.as_deref() == Some(ha_types::DEFAULT_CEO_AGENT_KEY)
+                    || t.current_owner.as_deref() == Some(ha_types::DEFAULT_CEO_AGENT_KEY);
+                let is_monitor = t.creator_id.as_deref() == Some("framework-provider-monitor");
+                if is_open && is_ceo && is_monitor && t.directive.contains(&dedup_tag) {
+                    Some(t.task_id.clone())
+                } else {
+                    None
+                }
+            })
+        };
+        if let Some(existing_tid) = existing_open_tid {
+            self.broadcast_update(
+                "provider.error_reported",
+                json!({
+                    "deduplicated": true,
+                    "ceoTaskId": existing_tid,
+                    "sourceNodeId": report.source_node_id,
+                    "providerId": report.provider_id,
+                    "code": report.code,
+                }),
+            );
+            return Ok(json!({
+                "ok": true,
+                "deduplicated": true,
+                "ceoTaskId": existing_tid,
+            }));
+        }
+
+        let tried = if report.tried_providers.is_empty() {
+            "无".to_string()
+        } else {
+            report.tried_providers.join(", ")
+        };
+        let proj_str = report.project_id.as_deref().unwrap_or("global");
+        let tkt_str = report.ticket_id.as_deref().unwrap_or("无");
+        let sample_str = report.error_sample_path.as_deref().unwrap_or("无");
+        let title = format!(
+            "Provider 异常处置：[{}] {} ({})",
+            report.source_node_id, report.provider_id, report.code
+        );
+        let directive = format!(
+            "[Provider 异常上报] {dedup_tag}\n\
+             - 来源节点：{node}\n\
+             - 受损任务：{tid}（「{ttitle}」）\n\
+             - 所属项目 / Agent：{proj} / {agent}\n\
+             - 关联 Ticket：{tkt}\n\
+             - Provider / Model：{prov} / {model}\n\
+             - 错误码：{code}\n\
+             - 已尝试 Provider：{tried}\n\
+             - 错误样本：{sample}\n\
+             - 错误详情：{msg}\n\n\
+             请 CEO 按 Provider 异常处置规则立即排查并处理（严禁将该错误甩回同一故障节点或伪造人类权限审批）：\n\
+             1) 诊断根因（例如远端节点缺少本地 RCC 代理 127.0.0.1:4444、网络/鉴权/配额异常或模型路由不可用）；\n\
+             2) 按 CEO 专项规则自动修复（如通过 remote.exec 修正远端 provider 配置/代理，或切换健康 providerId 重派受损任务）；\n\
+             3) 仅当所有自动修复路径失败或需要用户提供凭据/配额决策时，通过 ask.user 给出明确根因与备选方案。",
+            node = report.source_node_id,
+            tid = report.task_id,
+            ttitle = report.task_title,
+            proj = proj_str,
+            agent = report.agent_key,
+            tkt = tkt_str,
+            prov = report.provider_id,
+            model = report.model,
+            code = report.code,
+            tried = tried,
+            sample = sample_str,
+            msg = report.message,
+        );
+        let from_sender = format!("remote:{}:{}", report.source_node_id, report.agent_key);
+        let _ = self.send_agent_comm(
+            &from_sender,
+            ha_types::DEFAULT_CEO_AGENT_KEY,
+            &title,
+            &directive,
+        );
+        let created = self.create_task(
+            crate::TaskCreateInput {
+                title,
+                directive,
+                project_id: Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string()),
+                parent_task_id: None,
+                ticket_id: report.ticket_id.clone(),
+                creator_id: Some("framework-provider-monitor".into()),
+                initial_owner: Some(ha_types::DEFAULT_CEO_AGENT_KEY.to_string()),
+                agent_key: Some(ha_types::DEFAULT_CEO_AGENT_KEY.to_string()),
+                workspace_cwd: None,
+                ..Default::default()
+            },
+            true,
+        )?;
+        self.broadcast_update(
+            "provider.error_reported",
+            json!({
+                "deduplicated": false,
+                "ceoTaskId": created.snapshot.task_id,
+                "sourceNodeId": report.source_node_id,
+                "providerId": report.provider_id,
+                "code": report.code,
+            }),
+        );
+        Ok(json!({
+            "ok": true,
+            "deduplicated": false,
+            "ceoTaskId": created.snapshot.task_id,
+        }))
+    }
+
+    /// Routes any terminal provider error to the cluster's Active CEO (`global:ceo`).
+    /// - On the Active CEO node: invokes `receive_provider_error_report` directly (skipping
+    ///   recursive self-reports when `global:ceo` itself failed).
+    /// - On a remote `local_president` node: forwards via direct HTTP `POST /api/cluster/provider-error`
+    ///   with durable ZTerm `provider.error` envelope fallback.
+    pub fn report_provider_error_to_active_ceo(self: &Arc<Self>, report: ProviderErrorReport) {
+        let (is_ceo, active_ceo_id, ceo_http_url) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let is_ceo = st.cluster.role == ClusterNodeRole::ActiveCeo;
+            let ceo_id = st.cluster.active_ceo_node_id.clone();
+            let http_url = self
+                .config
+                .ceo_url
+                .clone()
+                .or_else(|| {
+                    ceo_id.as_deref().and_then(|id| {
+                        st.cluster
+                            .peers
+                            .get(id)
+                            .and_then(|p| p.endpoint_url.clone())
+                    })
+                })
+                .map(|u| u.trim().trim_end_matches('/').to_string())
+                .filter(|u| !u.is_empty());
+            (is_ceo, ceo_id, http_url)
+        };
+
+        if is_ceo {
+            if report.agent_key == ha_types::DEFAULT_CEO_AGENT_KEY
+                || report.task_title.starts_with("Provider 异常处置：")
+            {
+                return;
+            }
+            let _ = self.receive_provider_error_report(report);
+            return;
+        }
+
+        let rt = Arc::clone(self);
+        tokio::spawn(async move {
+            if let Some(base_url) = ceo_http_url {
+                let url = format!("{base_url}/api/cluster/provider-error");
+                if let Ok(cli) = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(6))
+                    .build()
+                {
+                    if let Ok(resp) = cli.post(&url).json(&report).send().await {
+                        if resp.status().is_success() {
+                            return;
+                        }
+                    }
+                }
+            }
+            if let Some(ceo_id) = active_ceo_id {
+                let _ = rt
+                    .send_remote_envelope(&ceo_id, "provider.error", json!(report), "durable_queue")
+                    .await;
+            }
+        });
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderErrorReport {
+    pub source_node_id: String,
+    pub task_id: String,
+    pub task_title: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    pub agent_key: String,
+    pub provider_id: String,
+    pub model: String,
+    pub code: String,
+    pub message: String,
+    #[serde(default)]
+    pub tried_providers: Vec<String>,
+    #[serde(default)]
+    pub ticket_id: Option<String>,
+    #[serde(default)]
+    pub error_sample_path: Option<String>,
+}
+
+#[cfg(test)]
+mod provider_error_tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    #[tokio::test]
+    async fn receive_provider_error_report_routes_to_ceo_and_deduplicates() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-prov-err-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = crate::KernelRuntime::new(cfg, true);
+
+        let report = ProviderErrorReport {
+            source_node_id: "homewrt".into(),
+            task_id: "task-92276845".into(),
+            task_title: "Ticket [tkt-ceo-0001] 网络巡检".into(),
+            project_id: Some("proj-d2dc3313".into()),
+            agent_key: "proj-d2dc3313:explicit".into(),
+            provider_id: "rcc-responses".into(),
+            model: "gpt-5.4".into(),
+            code: "provider.network".into(),
+            message: "error sending request for url (http://127.0.0.1:4444/v1/responses)".into(),
+            tried_providers: vec!["rcc-responses".into()],
+            ticket_id: Some("tkt-ceo-0001".into()),
+            error_sample_path: None,
+        };
+
+        let r1 = rt
+            .receive_provider_error_report(report.clone())
+            .expect("first report should create CEO task");
+        assert_eq!(r1["ok"], true);
+        assert_eq!(r1["deduplicated"], false);
+        let ceo_tid = r1["ceoTaskId"].as_str().expect("ceoTaskId").to_string();
+        let ceo_task = rt.get_task(&ceo_tid).expect("CEO task must exist");
+        assert_eq!(
+            ceo_task.snapshot.agent_key.as_deref(),
+            Some(ha_types::DEFAULT_CEO_AGENT_KEY)
+        );
+        assert!(ceo_task.snapshot.title.contains("homewrt"));
+        assert!(ceo_task.snapshot.directive.contains("127.0.0.1:4444"));
+
+        // Second identical report while CEO task is still open must deduplicate.
+        let r2 = rt
+            .receive_provider_error_report(report)
+            .expect("second report should deduplicate");
+        assert_eq!(r2["deduplicated"], true);
+        assert_eq!(r2["ceoTaskId"], ceo_tid);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

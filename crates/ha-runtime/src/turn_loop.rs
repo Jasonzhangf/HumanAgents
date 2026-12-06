@@ -423,6 +423,8 @@ impl KernelRuntime {
                 }
             }
 
+            let is_ceo_emergency_pool =
+                ha_types::ConsoleAgentRole::from_agent_key(&holder) == ha_types::ConsoleAgentRole::Ceo;
             let mut used_failover = false;
             let mut tried_providers: std::collections::HashSet<String> = std::collections::HashSet::new();
             let endpoint_opt = match self.resolve_live_endpoint_with_meta_for_task(&snap).await {
@@ -432,7 +434,7 @@ impl KernelRuntime {
                 }
                 Err(err_msg) => {
                     if let Ok(Some(fb_meta)) = self
-                        .resolve_fallback_endpoint_with_meta_for_task(&snap, "")
+                        .resolve_next_fallback_endpoint_with_meta_for_task(&snap, &mut tried_providers)
                         .await
                     {
                         used_failover = true;
@@ -649,11 +651,11 @@ impl KernelRuntime {
                             if *abort_rx.borrow() || e.code == "task.aborted" {
                                 break;
                             }
-                            if !used_failover {
+                            if !used_failover || (is_ceo_emergency_pool && tried_providers.len() < 16) {
                                 if let Ok(Some((fb_ep, fb_pid, fb_key))) = self
-                                    .resolve_fallback_endpoint_with_meta_for_task(
+                                    .resolve_next_fallback_endpoint_with_meta_for_task(
                                         &snap,
-                                        &resolved_provider_id,
+                                        &mut tried_providers,
                                     )
                                     .await
                                 {
@@ -989,11 +991,11 @@ impl KernelRuntime {
                             const MAX_EMPTY_RETRIES: u8 = 5;
                             // If primary provider repeatedly returns empty responses (>=2), immediately fail over
                             // to the backup provider instead of wasting retries on a broken primary.
-                            if empty_nudge_count >= 2 && !used_failover {
+                            if empty_nudge_count >= 2 && (!used_failover || (is_ceo_emergency_pool && tried_providers.len() < 16)) {
                                 if let Ok(Some((fb_ep, fb_pid, fb_key))) = self
-                                    .resolve_fallback_endpoint_with_meta_for_task(
+                                    .resolve_next_fallback_endpoint_with_meta_for_task(
                                         &snap,
-                                        &resolved_provider_id,
+                                        &mut tried_providers,
                                     )
                                     .await
                                 {
@@ -1600,11 +1602,11 @@ impl KernelRuntime {
                         }
                     }
                     Err(err) => {
-                        if !used_failover {
+                        if !used_failover || (is_ceo_emergency_pool && tried_providers.len() < 16) {
                             if let Ok(Some((fb_ep, fb_pid, fb_key))) = self
-                                .resolve_fallback_endpoint_with_meta_for_task(
+                                .resolve_next_fallback_endpoint_with_meta_for_task(
                                     &snap,
-                                    &resolved_provider_id,
+                                    &mut tried_providers,
                                 )
                                 .await
                             {
@@ -1934,7 +1936,27 @@ impl KernelRuntime {
             return;
         }
 
-        let mut woke_upstream = false;
+        // Report ALL terminal provider errors to the cluster's Active CEO (`global:ceo`)
+        // so CEO can diagnose and remediate (never bounce onto the same broken local/remote node
+        // or synthesize a fake human permission approval).
+        if snap.creator_id.as_deref() != Some("framework-provider-monitor") {
+            let report = crate::cluster::ProviderErrorReport {
+                source_node_id: self.local_node_id(),
+                task_id: task_id.to_string(),
+                task_title: snap.title.clone(),
+                project_id: snap.project_id.clone(),
+                agent_key: holder.to_string(),
+                provider_id: provider_label.to_string(),
+                model: model.to_string(),
+                code: code.to_string(),
+                message: err_summary.to_string(),
+                tried_providers: tried_providers.iter().cloned().collect(),
+                ticket_id: snap.ticket_id.clone(),
+                error_sample_path: sample_path.clone(),
+            };
+            self.report_provider_error_to_active_ceo(report);
+        }
+
         if let Some(ref parent_tid) = snap.parent_task_id {
             let parent_live = self
                 .get_task(parent_tid)
@@ -1949,10 +1971,10 @@ impl KernelRuntime {
                 };
                 let escalate_msg = format!(
                     "[Provider 失败闭合上报 · {role_hint} 子任务 {task_id}]\n{err_summary}\n\n\
-                     主/备 Provider 均未能完成该请求（严禁将此错误作为人类审批上报）。请立即按三级兜底处理：\n\
+                     主/备 Provider 均未能完成该请求（框架已同步上报全局 CEO，严禁将此错误作为人类审批上报）。请立即按三级兜底处理：\n\
                      1) 关闭该失败子任务（task.close）；\n\
                      2) 指定其他健康 providerId 重派，或若 {role_hint} 角色不可用则降级改派 Worker（规划/审查时设 writeScope=[]）替代；\n\
-                     3) 若子角色均不可用，由你直接接管完成，或将具体失败原因汇总上报给 Explicit/CEO。"
+                     3) 若子角色均不可用，由你直接接管完成，或等待全局 CEO 修复 Provider 后恢复。"
                 );
                 let mut pinp = BTreeMap::new();
                 pinp.insert("childTaskId".into(), Value::String(task_id.to_string()));
@@ -1979,40 +2001,6 @@ impl KernelRuntime {
                 if !parent_active {
                     let _ = self.enqueue(parent_tid);
                 }
-                woke_upstream = true;
-            }
-        }
-        if !woke_upstream {
-            // Top-level Implicit task (or orphan subagent whose parent is already closed) failed
-            // after retries & failover: ALWAYS wake the project's registered Explicit/CEO hub
-            // (reusing its Main Session + setting pending_requeue if busy) so there is ZERO dead-wait.
-            let hub = self.resolve_registered_explicit_hub(snap);
-            if hub != holder {
-                let fail_notice = format!(
-                    "[隐式执行 Provider 失败上报 · 任务 {task_id}（「{}」）]\n{err_summary}\n\n主/备 Provider 重试与切换均失败，框架已自动唤醒你（{hub}）。请立即处置：可指定其他健康 providerId 重派该任务，或将具体错误原因与恢复方案清晰告知用户。",
-                    snap.title
-                );
-                let _ = self.send_agent_comm(
-                    holder,
-                    &hub,
-                    &format!("任务执行失败上报：{}", snap.title),
-                    &fail_notice,
-                );
-                let _ = self.create_task(
-                    crate::TaskCreateInput {
-                        title: format!("Provider 失败处置：{}", snap.title),
-                        directive: fail_notice,
-                        project_id: snap.project_id.clone(),
-                        parent_task_id: None,
-                        ticket_id: snap.ticket_id.clone(),
-                        creator_id: Some("framework-monitor".into()),
-                        initial_owner: Some(hub.clone()),
-                        agent_key: Some(hub),
-                        workspace_cwd: snap.workspace_cwd.clone(),
-                        ..Default::default()
-                    },
-                    true,
-                );
             }
         }
 
