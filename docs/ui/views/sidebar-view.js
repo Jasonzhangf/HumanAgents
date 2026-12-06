@@ -225,7 +225,11 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
     globalProjListEl.dataset.lastHtml = nextGlobalHtml;
     globalProjListEl.innerHTML = nextGlobalHtml;
   }
-  const localWsHtml = localWorkspaces.map((ws) => `
+  const remoteNodeIds = new Set(remoteNodes.map((n) => n.nodeId));
+  const visibleLocalWorkspaces = localWorkspaces.filter(
+    (ws) => !ws.machineId || !remoteNodeIds.has(ws.machineId),
+  );
+  const localWsHtml = visibleLocalWorkspaces.map((ws) => `
     <div class="ws-block">
       <div class="ws-head">
         <span class="ws-name">${esc(ws.name)}${ws.machineId ? ` <span class="subtle-btn" style="font-size:10px;padding:0 5px;" title="跨机器 Workspace（${esc(ws.machineId)}）">@${esc(ws.machineName || ws.machineId)}</span>` : ''}</span>
