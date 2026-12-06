@@ -689,7 +689,7 @@ impl KernelRuntime {
             Some(SubagentRole::Planner | SubagentRole::Reviewer)
         ) || matches!(
             ConsoleAgentRole::from_agent_key(holder),
-            ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit | ConsoleAgentRole::Memory
+            ConsoleAgentRole::Ceo | ConsoleAgentRole::Memory
         );
         let is_turbo = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());

@@ -1419,16 +1419,23 @@ async fn gate_manager_startup_diagnostics_and_repair_authority() {
 
 #[tokio::test]
 async fn gate_explicit_forbids_write_tools_and_subagent_spawn() {
-    // 1. Explicit & CEO tool allowlists must NEVER include write/edit tools, and their
-    //    `task.create` tool schema must NEVER expose subagentRole/dependsOn/writeScope.
+    // 1. Explicit has full file-edit tools (soft prompt boundary for specs/contracts/docs),
+    //    CEO remains read-only, and NEITHER `task.create` schema exposes subagentRole/dependsOn/writeScope.
+    let explicit_tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Explicit);
+    for required_edit in ["write_file", "edit_file", "file.write", "file.edit"] {
+        assert!(
+            explicit_tools.contains(&required_edit),
+            "Explicit must retain full file-edit tool {required_edit} (soft boundary only)"
+        );
+    }
+    let ceo_tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Ceo);
+    for forbidden in ["write_file", "edit_file", "file.write", "file.edit"] {
+        assert!(
+            !ceo_tools.contains(&forbidden),
+            "Ceo must not have direct file write tool {forbidden}"
+        );
+    }
     for role in [ha_types::ConsoleAgentRole::Explicit, ha_types::ConsoleAgentRole::Ceo] {
-        let tools = ha_config::default_allowed_tools(role);
-        for forbidden in ["write_file", "edit_file", "file.write", "file.edit"] {
-            assert!(
-                !tools.contains(&forbidden),
-                "{role:?} must not have direct file write tool {forbidden}"
-            );
-        }
         let defs = ha_operators::tool_ops::core_tool_definitions_for_role(role);
         let tc = defs.iter().find(|d| d.name == "task.create").expect("task.create def");
         let props = tc.parameters["properties"].as_object().unwrap();
@@ -4027,6 +4034,7 @@ async fn gate_orphan_implicit_completion_delivers_final_summary_to_ceo() {
             &task.snapshot,
             orphan_implicit,
             "succeeded",
+            None,
             "PR #721 test job 已通过并具备合并条件。",
         )
         .expect("must fall back to registered CEO rather than dropping into black hole");

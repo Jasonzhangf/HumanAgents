@@ -1337,8 +1337,8 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
             "approval.reject", "approval.escalate", "plan.update", "ask.user", "remote.machines", "remote.exec", "browser.nodes", "browser.op", "browser.takeover", "node.upgrade", "vault.request_credential", "qqbot.send", "turn.end",
         ],
         ConsoleAgentRole::Explicit => &[
-            "read_file", "exec_command",
-            "file.read", "shell",
+            "read_file", "write_file", "edit_file", "exec_command",
+            "file.read", "file.write", "file.edit", "shell",
             "code.search", "code.symbols", "code.calls", "code.value_flow", "code.query",
             "web.search", "web.fetch", "task.create", "task.update", "task.handoff", "task.close",
             "qqbot.send",
