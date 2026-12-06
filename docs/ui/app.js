@@ -254,12 +254,17 @@ async function refreshAll() {
         : []);
     const defaultGlobalProjId = state.globalProjects?.[0]?.id || 'global';
     const memByProj = new Map();
+    let globalMemCount = 0;
     for (const item of memItems) {
-      const pid = item?.projectId || defaultGlobalProjId;
-      memByProj.set(pid, (memByProj.get(pid) || 0) + 1);
+      const isGlobalMem = item?.scope !== 'project_memory' || !item?.projectId || item.projectId === defaultGlobalProjId;
+      if (isGlobalMem) {
+        globalMemCount += 1;
+      } else {
+        memByProj.set(item.projectId, (memByProj.get(item.projectId) || 0) + 1);
+      }
     }
     state.clusterNodes = Array.isArray(clusterNodes) ? clusterNodes : [];
-    state.pendingMemoryTotal = memItems.length;
+    state.pendingMemoryTotal = globalMemCount;
     state.pendingMemoryByProject = memByProj;
     state.ztermInfo = ztermRes;
     state.clusterStatus = clusterRes;

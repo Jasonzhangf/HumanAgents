@@ -34,9 +34,10 @@ export function normalizePendingMemoryGroups(data, projectId = null) {
     ? data.items
     : (Array.isArray(data?.grouped) ? data.grouped.flatMap((g) => (Array.isArray(g.items) ? g.items : [])) : []);
 
+  const defaultGlobalProjId = state.globalProjects?.[0]?.id || '';
   const filtered = projectId
-    ? rawItems.filter((item) => item?.projectId === projectId)
-    : rawItems;
+    ? rawItems.filter((item) => item?.projectId === projectId && item?.scope === 'project_memory')
+    : rawItems.filter((item) => item?.scope !== 'project_memory' || !item?.projectId || (defaultGlobalProjId && item.projectId === defaultGlobalProjId));
 
   const sorted = [...filtered].sort(
     (a, b) => Date.parse(b?.createdAt || '') - Date.parse(a?.createdAt || ''),
