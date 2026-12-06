@@ -53,14 +53,32 @@ pub struct BrowserBridgeState {
     pub pending_takeover_resumes: Mutex<HashMap<String, Vec<oneshot::Sender<BrowserTakeoverResumedBody>>>>,
 }
 
+fn resolve_ego_browser_bin() -> Option<String> {
+    let mut candidates = vec!["ego-browser".to_string()];
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.trim().is_empty() {
+            candidates.push(format!("{}/.local/bin/ego-browser", home.trim_end_matches('/')));
+        }
+    }
+    candidates.push("/opt/homebrew/bin/ego-browser".to_string());
+    candidates.push("/usr/local/bin/ego-browser".to_string());
+    for bin in candidates {
+        if std::process::Command::new(&bin)
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+        {
+            return Some(bin);
+        }
+    }
+    None
+}
+
 fn ego_browser_available() -> bool {
-    std::process::Command::new("ego-browser")
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    resolve_ego_browser_bin().is_some()
 }
 
 fn pick_browser_stream_target(
@@ -185,19 +203,16 @@ run()
     )
 }
 
-async fn run_ego_browser_op(
-    space_name: &str,
-    req: &BrowserOpRequest,
-    screenshot_path: Option<&str>,
-) -> Result<Value, String> {
-    let script = build_ego_script(space_name, req, screenshot_path);
-    let mut child = tokio::process::Command::new("ego-browser")
+async fn run_ego_raw_script(script: &str, timeout_ms: u64) -> Result<Value, String> {
+    let bin = resolve_ego_browser_bin()
+        .ok_or_else(|| "ego-browser binary not found in PATH or ~/.local/bin".to_string())?;
+    let mut child = tokio::process::Command::new(&bin)
         .arg("nodejs")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("failed to spawn ego-browser: {e}"))?;
+        .map_err(|e| format!("failed to spawn {bin}: {e}"))?;
 
     if let Some(mut stdin) = child.stdin.take() {
         stdin
@@ -207,7 +222,6 @@ async fn run_ego_browser_op(
         let _ = stdin.shutdown().await;
     }
 
-    let timeout_ms = req.timeout_ms.unwrap_or(30_000).clamp(5_000, 180_000) + 10_000;
     let output = tokio::time::timeout(
         std::time::Duration::from_millis(timeout_ms),
         child.wait_with_output(),
@@ -237,6 +251,103 @@ async fn run_ego_browser_op(
         output.status.code(),
         stderr.trim()
     ))
+}
+
+async fn run_ego_browser_op(
+    space_name: &str,
+    req: &BrowserOpRequest,
+    screenshot_path: Option<&str>,
+) -> Result<Value, String> {
+    let script = build_ego_script(space_name, req, screenshot_path);
+    let timeout_ms = req.timeout_ms.unwrap_or(30_000).clamp(5_000, 180_000) + 10_000;
+    run_ego_raw_script(&script, timeout_ms).await
+}
+
+async fn run_ego_browser_frame(space_name: &str, quality: u8) -> Result<Value, String> {
+    let space_json = serde_json::to_string(space_name).unwrap_or_else(|_| "\"ha-default\"".into());
+    let q = quality.clamp(20, 95);
+    let script = format!(
+        r#"
+const spaceName = {space_json};
+async function run() {{
+  const task = await space.use(spaceName);
+  let pages = await task.pages();
+  let page = pages.find((p) => p.label === "p1") || pages[0];
+  if (!page) throw new Error("no active page in ego-browser space");
+  const meta = await page.evaluate(() => ({{
+    url: location.href || "",
+    title: document.title || "",
+    width: window.innerWidth || 1280,
+    height: window.innerHeight || 800
+  }}));
+  const shot = await page.cdp("Page.captureScreenshot", {{ format: "jpeg", quality: {q} }});
+  if (!shot || !shot.data) throw new Error("Page.captureScreenshot returned no data");
+  return {{
+    url: meta.url,
+    title: meta.title,
+    width: meta.width,
+    height: meta.height,
+    mimeType: "image/jpeg",
+    dataBase64: shot.data
+  }};
+}}
+run()
+  .then((out) => console.log("{EGO_JSON_MARKER}" + JSON.stringify({{ ok: true, ...out }})))
+  .catch((err) => {{
+    console.log("{EGO_JSON_MARKER}" + JSON.stringify({{ ok: false, error: err?.message || String(err) }}));
+    process.exitCode = 1;
+  }});
+"#
+    );
+    run_ego_raw_script(&script, 15_000).await
+}
+
+async fn run_ego_browser_input(
+    space_name: &str,
+    event: &ha_operators::browser_bridge_op::BrowserHumanInputEvent,
+) -> Result<(), String> {
+    let space_json = serde_json::to_string(space_name).unwrap_or_else(|_| "\"ha-default\"".into());
+    let ev_json = serde_json::to_string(event).unwrap_or_else(|_| "{}".into());
+    let script = format!(
+        r#"
+const spaceName = {space_json};
+const ev = {ev_json};
+async function run() {{
+  const task = await space.use(spaceName);
+  let pages = await task.pages();
+  let page = pages.find((p) => p.label === "p1") || pages[0];
+  if (!page) throw new Error("no active page in ego-browser space");
+  if (ev.kind === "click") {{
+    await page.mouse.click(ev.x, ev.y, {{ button: ev.button || "left", clickCount: ev.clickCount || 1 }});
+  }} else if (ev.kind === "move") {{
+    await page.mouse.move(ev.x, ev.y);
+  }} else if (ev.kind === "wheel") {{
+    await page.mouse.move(ev.x, ev.y);
+    await page.mouse.wheel(ev.deltaX || 0, ev.deltaY || 0);
+  }} else if (ev.kind === "insert_text") {{
+    await page.keyboard.insertText(ev.text || "");
+  }} else if (ev.kind === "key") {{
+    await page.keyboard.press(ev.key || "Enter");
+  }} else if (ev.kind === "navigate") {{
+    await page.goto(ev.url, {{ timeout: 20000 }});
+  }} else if (ev.kind === "back") {{
+    await page.evaluate(() => history.back());
+  }} else if (ev.kind === "forward") {{
+    await page.evaluate(() => history.forward());
+  }} else if (ev.kind === "reload") {{
+    await page.reload({{ timeout: 20000 }});
+  }}
+  return {{ ok: true }};
+}}
+run()
+  .then((out) => console.log("{EGO_JSON_MARKER}" + JSON.stringify(out)))
+  .catch((err) => {{
+    console.log("{EGO_JSON_MARKER}" + JSON.stringify({{ ok: false, error: err?.message || String(err) }}));
+    process.exitCode = 1;
+  }});
+"#
+    );
+    run_ego_raw_script(&script, 25_000).await.map(|_| ())
 }
 
 async fn run_chrome_cdp_op(
@@ -969,14 +1080,18 @@ impl KernelRuntime {
 
         let quality = req.quality.unwrap_or(65);
         let cdp_port = rec.cdp_port.unwrap_or(9222);
-        match chrome_cdp_capture_frame_op(
-            &self.client,
-            cdp_port,
-            rec.cdp_target_id.as_deref(),
-            quality,
-        )
-        .await
-        {
+        let frame_res = if rec.backend == "ego-browser" {
+            run_ego_browser_frame(&rec.space_name, quality).await
+        } else {
+            chrome_cdp_capture_frame_op(
+                &self.client,
+                cdp_port,
+                rec.cdp_target_id.as_deref(),
+                quality,
+            )
+            .await
+        };
+        match frame_res {
             Ok(val) => {
                 if let Some(tid) = val.get("cdpTargetId").and_then(|v| v.as_str()) {
                     if let Some(s) = self
@@ -1074,14 +1189,18 @@ impl KernelRuntime {
             };
         }
         let cdp_port = rec.cdp_port.unwrap_or(9222);
-        match chrome_cdp_dispatch_input_op(
-            &self.client,
-            cdp_port,
-            rec.cdp_target_id.as_deref(),
-            &req.event,
-        )
-        .await
-        {
+        let input_res = if rec.backend == "ego-browser" {
+            run_ego_browser_input(&rec.space_name, &req.event).await
+        } else {
+            chrome_cdp_dispatch_input_op(
+                &self.client,
+                cdp_port,
+                rec.cdp_target_id.as_deref(),
+                &req.event,
+            )
+            .await
+        };
+        match input_res {
             Ok(()) => BrowserHumanInputResponse {
                 request_id: req.request_id,
                 session_id: req.session_id,

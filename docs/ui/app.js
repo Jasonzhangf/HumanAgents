@@ -113,7 +113,7 @@ function renderView() {
   }
 
   els.projectOverviewEl.classList.add('hidden');
-  if (state.activePanel && ['board', 'tickets', 'inbox', 'patrol', 'bugs'].includes(state.activePanel)) {
+  if (state.activePanel && ['board', 'tickets', 'inbox', 'patrol', 'bugs', 'browser'].includes(state.activePanel)) {
     els.agentSessionEl.classList.add('hidden');
     els.agentTabPanelEl?.classList.remove('hidden');
   } else {

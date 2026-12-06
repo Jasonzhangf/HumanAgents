@@ -21,6 +21,7 @@ import {
 import { renderCheckpoint3LayerItem } from '../components/win-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderBoardView } from './board-view.js';
+import { renderBrowserView, stopBrowserStreamLoop } from './browser-view.js';
 import { renderRegistryTree } from './debug-pane.js';
 
 export function parseTraceSemantic(entry) {
@@ -71,6 +72,7 @@ export function parseTraceSemantic(entry) {
 }
 
 export function closePanel({ sidePanelEl, agentTabPanelEl, agentSessionEl, debugPaneEl, projectOverviewEl }) {
+  stopBrowserStreamLoop();
   state.activePanel = null;
   sidePanelEl.classList.add('hidden');
   agentTabPanelEl?.classList.add('hidden');
@@ -96,6 +98,7 @@ export async function openPanel(kind, taskId, els) {
     debugPaneEl,
   } = els;
   state.activePanel = kind;
+  if (kind !== 'browser') stopBrowserStreamLoop();
   if (kind === 'doc') {
     const docReq = (taskId && typeof taskId === 'object') ? taskId : { path: String(taskId || ''), cwd: '' };
     state.activeDocPreview = docReq;
@@ -165,6 +168,14 @@ export async function openPanel(kind, taskId, els) {
   }
   const { agent } = findCurrentSelection();
   const targetTaskId = state.selectedTaskId || state.tasks[0]?.taskId;
+
+  if (kind === 'browser') {
+    targetTitleEl.textContent = '浏览器串流与人工接管';
+    if (!targetContentEl.querySelector('.browser-stream-shell')) {
+      await renderBrowserView(targetContentEl);
+    }
+    return;
+  }
 
   if (kind === 'callchain') {
     panelTitleEl.textContent = '任务调用链（上下游导航）';
