@@ -316,9 +316,13 @@ impl KernelRuntime {
                 user_signals.join("\n")
             )
         };
+        let freshness_check_clause = if ha_types::is_global_project(&proj_id) {
+            "2. 全局总控处理中心记忆更新核查：对照现有 `global_memory` 与 `user_preference`，逐项检查「全局总控处理中心节点」的定位与职责、跨项目协作规范、工作区/多机环境拓扑及用户长期偏好是否有新增、变更或过时条目需要更新；仅当确有真实增量或纠偏时调用 `memory.propose_approval`（并写明更新/替代点），无变化则不重复提交；"
+        } else {
+            "2. 项目记忆与全局总控记忆更新核查：对照现有 `project_memory`（本项目定位、唯一 owner、架构边界与核心流程）以及 `global_memory` / `user_preference`（跨项目通用原则、用户长期偏好与全局协作/拓扑变化），检查是否有需要新增、更新或替代过时条目的内容；仅当确有真实增量或纠偏时调用 `memory.propose_approval`，无变化则不重复提交；"
+        };
         let audit_directive = format!(
-            "[任务结案触发 · 独立记忆与架构审计]\n已关闭任务：「{}」（{}，结果：{}）\n结案摘要：{}{}\n\n请作为独立只读的记忆审计 Agent（{}），严格遵循 `memory-curation` Skill 与已审批用户偏好执行以下 4 项扫描：\n1. 语义与架构审计：调用 task.inspect / checkpoint.read / session.list / code.query / code.search / file.read，核对本次任务及全部子任务的改动是否符合项目架构、唯一 owner 与语义不变量；如发现代码与语义漂移，立即通过 comm.send 通知本项目显式与隐式 Agent 自动修复；\n2. 第一宝贵资产优先筛选与项目 Skill 补充检查（Ontology + 用户记忆习惯画像 + Skill 补充）：对照现有记忆、工作区 `.agents/skills/` 与上方用户会话信号，仅当发现**现有记忆中缺失且高价值**的内容时，才将其**抽象为“在什么情况下做什么/禁做什么”的共有行为规则**并调用 `memory.propose_approval` 提交用户审批：\n   (a) 项目 Ontology、架构边界与流程真实规律（第一优先，经代码核实）；\n   (b) 用户在该项目中的关注点/不关注点、高频纠偏规律与筛选习惯（第一优先，结合会话对话）；\n   (c) Skills 补充建议与重点错误/痛苦记忆的抽象防复发规则。
-   (d) 项目记忆与全局记忆归属红线：即使任务由 CEO 发起，只要该记忆对应某个具体项目（或由 CEO 派发给具体项目执行的工单/子任务），必须使用 `scope=\"project_memory\"` 并填具体项目的 `projectId`，严禁归入 `global_memory`；只有跨所有项目通用的原则才归入 `global_memory`。\n3. 零过程流水账禁令：严禁提交单次任务、票号、PR、分支或 commit 的具体执行过程描述，严禁提交启动诊断/自检、状态核对、常规交付摘要或已有重复事实。若无法抽象为长期可复用的共有行为规则，不要调用 `memory.propose_approval`；\n4. 审计收口：完成后调用 turn.end 输出简洁审计结论（说明是否发现架构漂移、是否提交了高价值抽象规则审批项）。记忆 Agent 独立运行，不阻塞交付，也不替主任务宣称完成。",
+            "[任务结案触发 · 独立记忆与架构审计]\n已关闭任务：「{}」（{}，结果：{}）\n结案摘要：{}{}\n\n请作为独立只读的记忆审计 Agent（{}），严格遵循 `memory-curation` Skill 与已审批用户偏好执行以下 5 项扫描：\n1. 语义与架构审计：调用 task.inspect / checkpoint.read / session.list / code.query / code.search / file.read，核对本次任务及全部子任务的改动是否符合项目架构、唯一 owner 与语义不变量；如发现代码与语义漂移，立即通过 comm.send 通知本项目显式与隐式 Agent 自动修复；\n{freshness_check_clause}\n3. 第一宝贵资产优先筛选与项目 Skill 补充检查（Ontology + 用户记忆习惯画像 + Skill 补充）：对照现有记忆、工作区 `.agents/skills/` 与上方用户会话信号，仅当发现**现有记忆中缺失且高价值**的内容时，才将其**抽象为“在什么情况下做什么/禁做什么”的共有行为规则**并调用 `memory.propose_approval` 提交用户审批：\n   (a) 项目 Ontology、架构边界与流程真实规律（第一优先，经代码核实）；\n   (b) 用户在该项目中的关注点/不关注点、高频纠偏规律与筛选习惯（第一优先，结合会话对话）；\n   (c) Skills 补充建议与重点错误/痛苦记忆的抽象防复发规则。\n   (d) 项目记忆与全局记忆归属红线：即使任务由 CEO 发起，只要该记忆对应某个具体项目（或由 CEO 派发给具体项目执行的工单/子任务），必须使用 `scope=\"project_memory\"` 并填具体项目的 `projectId`，严禁归入 `global_memory`；只有跨所有项目通用的原则、全局总控协作规范与多机/工作区拓扑才归入 `global_memory`。\n4. 零过程流水账禁令：严禁提交单次任务、票号、PR、分支或 commit 的具体执行过程描述，严禁提交启动诊断/自检、状态核对、常规交付摘要或已有重复事实。若无法抽象为长期可复用的共有行为规则或真实记忆更新，不要调用 `memory.propose_approval`；\n5. 审计收口：完成后调用 turn.end 输出简洁审计结论（说明是否发现架构漂移、是否检查了记忆更新以及是否提交了高价值审批项）。记忆 Agent 独立运行，不阻塞交付，也不替主任务宣称完成。",
             closed.title, closed.task_id, outcome, summary, user_signal_block, memory_agent_key
         );
         let created = self
