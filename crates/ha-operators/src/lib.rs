@@ -17,11 +17,13 @@ pub mod model_sample_op;
 pub mod ota_op;
 pub mod patrol_op;
 pub mod projection_op;
+pub mod provider_health_op;
 pub mod provider_routing_op;
 pub mod retry_op;
 pub mod review_op;
 pub mod stats_op;
 pub mod status_projection_op;
+pub mod system_metrics_op;
 pub mod task_ops;
 pub mod tool_ops;
 pub mod vault_op;
@@ -38,9 +40,11 @@ pub mod pure {
     pub use crate::ota_op;
     pub use crate::patrol_op;
     pub use crate::projection_op;
+    pub use crate::provider_health_op;
     pub use crate::provider_routing_op;
     pub use crate::retry_op;
     pub use crate::review_op;
+    pub use crate::system_metrics_op;
 }
 
 /// Effectful execution operators (storage journal, shell/fs tools, and HTTP model codecs).

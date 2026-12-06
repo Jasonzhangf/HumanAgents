@@ -2400,3 +2400,72 @@ pub async fn post_safety_guard_test(
     }))
 }
 
+pub async fn get_system_metrics(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.get_system_metrics_report().await)
+}
+
+pub async fn put_system_power_mode(
+    State(st): State<AppState>,
+    Json(cfg): Json<ha_operators::system_metrics_op::PowerModeConfig>,
+) -> Response {
+    match st.runtime.update_power_mode(cfg) {
+        Ok((power_mode, throttle)) => Json(json!({
+            "ok": true,
+            "powerMode": power_mode,
+            "throttle": throttle,
+        }))
+        .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn get_providers_health(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.get_provider_health_report())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderHealthProbeBody {
+    #[serde(default)]
+    provider_id: Option<String>,
+}
+
+pub async fn post_providers_health_probe(
+    State(st): State<AppState>,
+    body: Option<Json<ProviderHealthProbeBody>>,
+) -> Response {
+    let target = body
+        .and_then(|Json(b)| b.provider_id)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(pid) = target {
+        match st.runtime.probe_provider_health_now(&pid).await {
+            Ok(health) => Json(json!({
+                "ok": true,
+                "providerId": pid,
+                "health": health,
+                "report": st.runtime.get_provider_health_report(),
+            }))
+            .into_response(),
+            Err(err) => (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": err })),
+            )
+                .into_response(),
+        }
+    } else {
+        let probed = st.runtime.probe_all_providers_health().await;
+        Json(json!({
+            "ok": true,
+            "probedCount": probed.len(),
+            "report": st.runtime.get_provider_health_report(),
+        }))
+        .into_response()
+    }
+}
+
+

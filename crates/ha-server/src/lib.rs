@@ -41,6 +41,7 @@ pub fn build_router_with_options(
     Router::new()
         .route("/api/meta", get(acp::get_meta))
         .route("/api/nodes", get(node_proxy::get_nodes))
+        .route("/api/nodes/metrics", get(node_proxy::get_nodes_metrics))
         .route("/api/nodes/{node_id}", patch(node_proxy::patch_node))
         .route("/api/nodes/{node_id}/proxy/{*rest}", any(node_proxy::proxy_to_node))
         .route("/api/nodes/{node_id}/rescue", post(node_proxy::post_node_rescue))
@@ -99,6 +100,8 @@ pub fn build_router_with_options(
         .route("/api/providers/defaults", post(routes::api::post_provider_defaults))
         .route("/api/providers/discover-models", post(routes::api::post_provider_discover_models))
         .route("/api/providers/probe", post(routes::api::post_provider_probe))
+        .route("/api/providers/health", get(routes::api::get_providers_health))
+        .route("/api/providers/health/probe", post(routes::api::post_providers_health_probe))
         .route("/api/providers/{id}", axum::routing::delete(routes::api::delete_provider))
         .route("/api/providers/{id}/oauth/start", post(routes::api::post_provider_oauth_start))
         .route("/api/providers/{id}/oauth/import-local", post(routes::api::post_provider_oauth_import_local))
@@ -107,6 +110,8 @@ pub fn build_router_with_options(
         .route("/api/stats/usage", get(routes::api::get_usage_stats))
         .route("/api/stats/errors", get(routes::api::get_error_samples))
         .route("/api/stats/dispatch", get(routes::api::get_dispatch_logs))
+        .route("/api/system/metrics", get(routes::api::get_system_metrics))
+        .route("/api/system/power-mode", axum::routing::put(routes::api::put_system_power_mode))
         .route("/api/runtime/mode", post(routes::api::set_runtime_mode))
         .route("/api/runtime/logging", post(routes::api::set_runtime_logging))
         .route(
@@ -514,5 +519,96 @@ mod tests {
         h_ceo.abort();
         let _ = fs::remove_dir_all(&dir_ceo);
         let _ = fs::remove_dir_all(&dir_worker);
+    }
+
+    #[tokio::test]
+    async fn system_metrics_low_power_and_provider_health_e2e() {
+        let dir = std::env::temp_dir().join(format!("ha-mon-test-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let app = build_headless_router(rt);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // 1. Local real-time system metrics
+        let sys: Value = client
+            .get(format!("{base}/api/system/metrics"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(sys["ok"], true);
+        assert!(sys["metrics"]["cpuCores"].as_u64().unwrap_or(0) >= 1);
+        assert!(sys["metrics"]["disk"]["totalBytes"].as_u64().unwrap_or(0) > 0);
+        assert_eq!(sys["powerMode"]["enabled"], false);
+
+        // 2. Hot-switch low-power mode on (max concurrency 1, memory soft limit 512MB, keep-alive preserved)
+        let updated: Value = client
+            .put(format!("{base}/api/system/power-mode"))
+            .json(&json!({
+                "enabled": true,
+                "maxConcurrentTasks": 1,
+                "memorySoftLimitMb": 512,
+                "cpuSoftLimitPct": 95.0,
+                "gpuSoftLimitPct": 95.0,
+                "keepAliveHeartbeatMs": 15000,
+                "pauseBackgroundPatrols": true
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(updated["ok"], true);
+        assert_eq!(updated["powerMode"]["enabled"], true);
+        assert_eq!(updated["powerMode"]["maxConcurrentTasks"], 1);
+        assert_eq!(updated["throttle"]["keepAlivePreserved"], true);
+        assert!(dir.join("power-mode.json").exists());
+
+        // 3. Nodes metrics aggregation includes self with updated power mode
+        let nodes: Value = client
+            .get(format!("{base}/api/nodes/metrics"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(nodes["ok"], true);
+        let arr = nodes["nodes"].as_array().unwrap();
+        assert!(!arr.is_empty());
+        assert_eq!(arr[0]["isSelf"], true);
+        assert_eq!(arr[0]["powerMode"]["enabled"], true);
+
+        // 4. Provider health report exposes provider pool & multi-level fallback chains
+        let health: Value = client
+            .get(format!("{base}/api/providers/health"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(health["ok"], true);
+        assert!(health["providers"].as_array().map(|a| !a.is_empty()).unwrap_or(false));
+        assert!(health["roleFallbackChains"].is_object());
+
+        handle.abort();
+        let _ = fs::remove_dir_all(&dir);
     }
 }

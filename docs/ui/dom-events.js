@@ -362,7 +362,7 @@ export function registerDomEvents(ctx) {
     }
   });
   sidebarEl?.addEventListener('click', (ev) => {
-    if (isPhoneViewport() && ev.target.closest('button[data-select-agent], button[data-select-remote-agent], button[data-open-approval-inbox], button[data-open-global-dashboard], button[data-open-usage-stats], button[data-open-history], button[data-open-memory-approvals]')) {
+    if (isPhoneViewport() && ev.target.closest('button[data-select-agent], button[data-select-remote-agent], button[data-open-approval-inbox], button[data-open-global-dashboard], button[data-open-usage-stats], button[data-open-remote-monitor], button[data-open-history], button[data-open-memory-approvals]')) {
       setSidebarOpen(false);
     }
   });
@@ -1372,6 +1372,15 @@ export function registerDomEvents(ctx) {
     }
     if (e.target.closest('[data-open-usage-stats]')) {
       state.viewMode = 'usage-stats';
+      state.selectedTaskId = null;
+      sidebarEl.classList.remove('open');
+      closePanel();
+      renderSidebar();
+      renderView();
+      return;
+    }
+    if (e.target.closest('[data-open-remote-monitor]')) {
+      state.viewMode = 'remote-monitor';
       state.selectedTaskId = null;
       sidebarEl.classList.remove('open');
       closePanel();

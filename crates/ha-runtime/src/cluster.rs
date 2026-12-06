@@ -293,6 +293,9 @@ impl KernelRuntime {
             )
         };
 
+        let system_metrics = self.latest_system_metrics();
+        let power_mode = Some(self.power_mode_config());
+        let throttle = Some(self.current_power_throttle());
         let msg_id = format!("cmsg-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
         ClusterEnvelope {
             protocol: CLUSTER_PROTOCOL_VERSION.to_string(),
@@ -314,6 +317,9 @@ impl KernelRuntime {
             waiting_tasks,
             open_tickets,
             projects,
+            system_metrics,
+            power_mode,
+            throttle,
         }
     }
 

@@ -322,6 +322,9 @@ impl KernelRuntime {
                         })
                         .collect()
                 };
+                if rt.should_pause_background_patrols() {
+                    continue;
+                }
                 for jid in due_ids {
                     let _ = rt.trigger_patrol_job(&jid, false);
                 }

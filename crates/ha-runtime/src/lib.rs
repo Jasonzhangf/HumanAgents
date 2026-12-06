@@ -9,8 +9,10 @@ mod intake;
 mod kernel_tool_dispatch;
 mod memory;
 pub mod patrol_jobs;
+pub mod provider_health;
 pub mod stats;
 mod storage;
+pub mod system_metrics;
 mod task_archive;
 mod browser_bridge;
 mod tickets;
@@ -193,11 +195,14 @@ pub(crate) struct RuntimeState {
     pub(crate) safety_guard: ha_types::SafetyGuardConfig,
     pub(crate) pending_timers: HashMap<String, TimerScheduleRecord>,
     pub(crate) provider_pool: BTreeMap<String, ha_config::ProviderPoolEntry>,
+    pub(crate) provider_health: BTreeMap<String, ha_operators::provider_health_op::ProviderHealthState>,
     pub(crate) subagent_defaults: BTreeMap<String, ha_config::SubagentDefaultConfig>,
     pub(crate) default_provider_id: Option<String>,
     pub(crate) default_model_id: Option<String>,
     pub(crate) quota_cache: HashMap<String, (Instant, Value)>,
     pub(crate) cluster: ha_operators::cluster_op::ClusterState,
+    pub(crate) power_mode: ha_operators::system_metrics_op::PowerModeConfig,
+    pub(crate) latest_system_metrics: Option<ha_operators::system_metrics_op::SystemMetricsSnapshot>,
     pub(crate) startup_inference_gate: StartupInferenceGateState,
     pub(crate) task_error_backoff: HashMap<String, (u32, Instant)>,
 }
@@ -295,6 +300,15 @@ impl KernelRuntime {
             .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
             .unwrap_or(saved_save_success_logs);
         let initial_cluster = cluster::load_initial_cluster_state(&config.data_root);
+        let initial_power_mode = system_metrics::load_initial_power_mode(
+            &config.data_root,
+            config.low_power,
+            config.low_power_max_concurrency,
+            config.low_power_memory_soft_limit_mb,
+            config.low_power_cpu_soft_limit_pct,
+            config.low_power_gpu_soft_limit_pct,
+            config.cli_low_power_override,
+        );
         let sandbox_mode = saved_sandbox.unwrap_or(config.sandbox.mode);
         let client = Client::builder()
             .connect_timeout(std::time::Duration::from_secs(15))
@@ -333,11 +347,14 @@ impl KernelRuntime {
                 safety_guard: initial_safety_guard,
                 pending_timers: HashMap::new(),
                 provider_pool: initial_provider_pool,
+                provider_health: BTreeMap::new(),
                 subagent_defaults: initial_subagent_defaults,
                 default_provider_id: initial_default_provider_id,
                 default_model_id: initial_default_model_id,
                 quota_cache: HashMap::new(),
                 cluster: initial_cluster,
+                power_mode: initial_power_mode,
+                latest_system_metrics: None,
                 startup_inference_gate: StartupInferenceGateState::default(),
                 task_error_backoff: HashMap::new(),
             }),
@@ -359,6 +376,8 @@ impl KernelRuntime {
             runtime.spawn_zterm_bridge_loop();
             runtime.spawn_browser_bridge_loop();
             runtime.spawn_cluster_infra_loop();
+            runtime.spawn_system_metrics_loop();
+            runtime.spawn_provider_health_probe_loop();
             runtime.spawn_subagent_stall_watchdog();
             runtime.spawn_storage_retention_loop();
         }
@@ -1734,9 +1753,10 @@ impl KernelRuntime {
             return;
         }
         loop {
+            let effective_max = self.effective_max_concurrency();
             let (next_task_id, failed_dep_blocks) = {
                 let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-                if st.active.len() >= self.config.max_concurrent_tasks || st.queue.is_empty() {
+                if effective_max == 0 || st.active.len() >= effective_max || st.queue.is_empty() {
                     (None, Vec::new())
                 } else {
                     let active_scopes: Vec<(Option<String>, Vec<String>)> = st

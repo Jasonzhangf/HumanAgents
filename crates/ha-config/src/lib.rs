@@ -81,12 +81,15 @@ pub struct SubagentDefaultConfig {
     pub fallback_provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_model: Option<String>,
+    /// Ordered multi-level backup provider chain (each entry is `"providerId"` or `"providerId/model"`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback_providers: Vec<String>,
     /// Failover strategy: "on_failure" (default when fallback_provider is set).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failover_strategy: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KernelRuntimeConfig {
     pub data_root: PathBuf,
@@ -98,6 +101,24 @@ pub struct KernelRuntimeConfig {
     pub host: String,
     #[serde(default)]
     pub headless: bool,
+    #[serde(default)]
+    pub low_power: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_power_max_concurrency: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_power_memory_soft_limit_mb: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_power_cpu_soft_limit_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_power_gpu_soft_limit_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_low_power_override: Option<bool>,
+    #[serde(default = "default_true")]
+    pub provider_probe_enabled: bool,
+    #[serde(default = "default_provider_probe_interval_secs")]
+    pub provider_probe_interval_secs: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub global_fallback_providers: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ceo_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -124,6 +145,10 @@ pub struct KernelRuntimeConfig {
     pub subagent_defaults: BTreeMap<String, SubagentDefaultConfig>,
 }
 
+fn default_provider_probe_interval_secs() -> u64 {
+    120
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct ConfigOverrides {
     pub data_root: Option<PathBuf>,
@@ -133,6 +158,9 @@ pub struct ConfigOverrides {
     pub port: Option<u16>,
     pub host: Option<String>,
     pub headless: Option<bool>,
+    pub low_power: Option<bool>,
+    pub low_power_max_concurrency: Option<usize>,
+    pub low_power_memory_soft_limit_mb: Option<u64>,
     pub ceo_url: Option<String>,
     pub advertise_url: Option<String>,
     pub max_sessions_mb: Option<u64>,
@@ -332,6 +360,30 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         .ok()
         .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
         .unwrap_or(false);
+    let mut low_power = std::env::var("HUMANAGENT_LOW_POWER")
+        .ok()
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+    let mut low_power_max_concurrency: Option<usize> = std::env::var("HUMANAGENT_LOW_POWER_MAX_CONCURRENCY")
+        .ok()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .filter(|&n| n >= 1);
+    let mut low_power_memory_soft_limit_mb: Option<u64> = std::env::var("HUMANAGENT_LOW_POWER_MEMORY_MB")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|&n| n >= 64);
+    let mut low_power_cpu_soft_limit_pct: Option<f64> = None;
+    let mut low_power_gpu_soft_limit_pct: Option<f64> = None;
+    let mut provider_probe_enabled = std::env::var("HUMANAGENT_PROVIDER_PROBE")
+        .ok()
+        .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"))
+        .unwrap_or(true);
+    let mut provider_probe_interval_secs: u64 = std::env::var("HUMANAGENT_PROVIDER_PROBE_INTERVAL_SECS")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|&n| n >= 15)
+        .unwrap_or(120);
+    let mut global_fallback_providers: Vec<String> = Vec::new();
     let mut ceo_url = std::env::var("HUMANAGENT_CEO_URL")
         .ok()
         .map(|s| s.trim().trim_end_matches('/').to_string())
@@ -374,6 +426,59 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
             }
             if let Some(hl) = get_bool(serve, "headless") {
                 headless = hl;
+            }
+            if let Some(lp) = get_bool(serve, "low_power").or_else(|| get_bool(serve, "lowPower")) {
+                low_power = lp;
+            }
+        }
+        if let Some(Value::Object(power)) = toml.get("power").or_else(|| toml.get("low_power")) {
+            if let Some(lp) = get_bool(power, "enabled").or_else(|| get_bool(power, "low_power")) {
+                low_power = lp;
+            }
+            if let Some(n) = get_usize(power, "max_concurrent_tasks")
+                .or_else(|| get_usize(power, "maxConcurrentTasks"))
+                .or_else(|| get_usize(power, "max_concurrency"))
+            {
+                if n >= 1 {
+                    low_power_max_concurrency = Some(n);
+                }
+            }
+            if let Some(n) = get_usize(power, "memory_soft_limit_mb")
+                .or_else(|| get_usize(power, "memorySoftLimitMb"))
+            {
+                if n >= 64 {
+                    low_power_memory_soft_limit_mb = Some(n as u64);
+                }
+            }
+            if let Some(v) = power
+                .get("cpu_soft_limit_pct")
+                .or_else(|| power.get("cpuSoftLimitPct"))
+                .and_then(|x| x.as_f64().or_else(|| x.as_u64().map(|u| u as f64)))
+            {
+                low_power_cpu_soft_limit_pct = Some(v);
+            }
+            if let Some(v) = power
+                .get("gpu_soft_limit_pct")
+                .or_else(|| power.get("gpuSoftLimitPct"))
+                .and_then(|x| x.as_f64().or_else(|| x.as_u64().map(|u| u as f64)))
+            {
+                low_power_gpu_soft_limit_pct = Some(v);
+            }
+        }
+        if let Some(Value::Object(ph)) = toml.get("provider_health").or_else(|| toml.get("providerHealth")) {
+            if let Some(en) = get_bool(ph, "enabled") {
+                provider_probe_enabled = en;
+            }
+            if let Some(n) = get_usize(ph, "interval_secs").or_else(|| get_usize(ph, "intervalSecs")) {
+                if n >= 15 {
+                    provider_probe_interval_secs = n as u64;
+                }
+            }
+            if let Some(Value::Array(arr)) = ph.get("fallback_providers").or_else(|| ph.get("fallbackProviders")) {
+                global_fallback_providers = arr
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string))
+                    .collect();
             }
         }
         if let Some(Value::Object(cluster)) = toml.get("cluster") {
@@ -567,6 +672,16 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
                     s_role,
                     "planner" | "reviewer" | "worker" | "ceo" | "explicit" | "implicit" | "memory"
                 ) {
+                    let fallback_providers = sec
+                        .get("fallbackProviders")
+                        .or_else(|| sec.get("fallback_providers"))
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string))
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
                     subagent_defaults.insert(
                         s_role.to_string(),
                         SubagentDefaultConfig {
@@ -578,6 +693,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
                             fallback_model: get_str(sec, "fallbackModel")
                                 .or_else(|| get_str(sec, "fallback_model"))
                                 .map(ToString::to_string),
+                            fallback_providers,
                             failover_strategy: get_str(sec, "failoverStrategy")
                                 .or_else(|| get_str(sec, "failover_strategy"))
                                 .map(ToString::to_string),
@@ -733,6 +849,16 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         },
     );
 
+    if let Some(lp) = ov.low_power {
+        low_power = lp;
+    }
+    if let Some(mc) = ov.low_power_max_concurrency {
+        low_power_max_concurrency = Some(mc);
+    }
+    if let Some(mem) = ov.low_power_memory_soft_limit_mb {
+        low_power_memory_soft_limit_mb = Some(mem);
+    }
+
     KernelRuntimeConfig {
         data_root,
         agent_cwd,
@@ -742,6 +868,15 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         port,
         host,
         headless,
+        low_power,
+        low_power_max_concurrency,
+        low_power_memory_soft_limit_mb,
+        low_power_cpu_soft_limit_pct,
+        low_power_gpu_soft_limit_pct,
+        cli_low_power_override: ov.low_power,
+        provider_probe_enabled,
+        provider_probe_interval_secs,
+        global_fallback_providers,
         ceo_url,
         advertise_url,
         max_sessions_mb,
@@ -996,6 +1131,18 @@ pub fn update_provider_defaults_in_config_toml(
             if let Some(ref fm) = cfg.fallback_model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 map.insert("fallbackModel".into(), Value::String((*fm).to_string()));
             }
+            if !cfg.fallback_providers.is_empty() {
+                let arr: Vec<Value> = cfg
+                    .fallback_providers
+                    .iter()
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| Value::String(s.to_string()))
+                    .collect();
+                if !arr.is_empty() {
+                    map.insert("fallbackProviders".into(), Value::Array(arr));
+                }
+            }
             if let Some(ref fs) = cfg.failover_strategy.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 map.insert("failoverStrategy".into(), Value::String((*fs).to_string()));
             }
@@ -1236,6 +1383,7 @@ model = "claude-sonnet-4-6"
                 model: Some("gpt-5.4-mini".into()),
                 fallback_provider: Some("rcc-responses".into()),
                 fallback_model: Some("deepseek-v4.1-flash".into()),
+                fallback_providers: vec!["rcc-anthropic".into()],
                 failover_strategy: Some("on_failure".into()),
             },
         );

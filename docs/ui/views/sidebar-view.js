@@ -140,6 +140,7 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
   const globalBlockedCount = statusSnap.globalWaitingCount;
   const isDashSel = state.viewMode === 'global-dashboard';
   const isStatsSel = state.viewMode === 'usage-stats';
+  const isRemoteMonSel = state.viewMode === 'remote-monitor';
   const isInboxSel = state.viewMode === 'approval-inbox';
   const inboxCard = `
     <div class="proj-node ${isInboxSel ? 'selected-proj' : ''} ${globalBlockedCount > 0 ? 'needs-attention' : ''}" style="margin-top:6px;">
@@ -158,7 +159,12 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
     </div>
     <div class="proj-node ${isStatsSel ? 'selected-proj' : ''}" style="margin-top:6px;">
       <button type="button" class="history-row ${isStatsSel ? 'active' : ''}" data-open-usage-stats="1">
-        <span><strong>用量统计</strong></span>
+        <span><strong>监控与用量</strong></span>
+      </button>
+    </div>
+    <div class="proj-node ${isRemoteMonSel ? 'selected-proj' : ''}" style="margin-top:6px;">
+      <button type="button" class="history-row ${isRemoteMonSel ? 'active' : ''}" data-open-remote-monitor="1">
+        <span><strong>远程节点监控</strong></span>
       </button>
     </div>
   `;

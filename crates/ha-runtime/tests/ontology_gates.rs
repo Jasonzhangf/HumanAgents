@@ -3043,6 +3043,9 @@ async fn gate_cluster_single_active_ceo_fencing_and_infra_sync() {
         waiting_tasks: 0,
         open_tickets: 0,
         projects: vec![],
+        system_metrics: None,
+        power_mode: None,
+        throttle: None,
     };
     let stale_err = rt_studio.receive_cluster_envelope(stale_hb).unwrap_err();
     assert!(

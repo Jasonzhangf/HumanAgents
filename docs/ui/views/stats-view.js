@@ -12,7 +12,138 @@ const uiState = {
   agentCategory: '',
   workRole: '',
   activeDetailTab: 'provider-key-model', // 'provider-key-model' | 'project' | 'agent-role'
+  probingProvider: null,
 };
+
+let metricsRefreshTimer = null;
+
+function stopMetricsRefresh() {
+  if (metricsRefreshTimer) {
+    clearInterval(metricsRefreshTimer);
+    metricsRefreshTimer = null;
+  }
+}
+
+function fmtBytesGB(bytes) {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return '0 GB';
+  return `${(n / (1024 ** 3)).toFixed(1)} GB`;
+}
+
+function gaugeBar(pct, warnAt = 75, critAt = 90) {
+  const v = Math.max(0, Math.min(100, Number(pct || 0)));
+  const color = v >= critAt ? '#f87171' : (v >= warnAt ? '#fbbf24' : '#22c55e');
+  return `<div style="width:100%;height:6px;border-radius:999px;background:rgba(255,255,255,0.08);overflow:hidden;">
+    <div style="width:${v > 0 ? Math.max(2, v) : 0}%;height:100%;background:${color};transition:width 0.3s ease;"></div>
+  </div>`;
+}
+
+function circuitBadge(circuit) {
+  const c = String(circuit || 'unknown').toLowerCase();
+  if (c === 'healthy') return '<span class="subtle-btn" style="font-size:10.5px;padding:1px 6px;color:#4ade80;border-color:rgba(74,222,128,0.4);">健康</span>';
+  if (c === 'degraded') return '<span class="subtle-btn" style="font-size:10.5px;padding:1px 6px;color:#fbbf24;border-color:rgba(251,191,36,0.4);">降级</span>';
+  if (c === 'open') return '<span class="subtle-btn" style="font-size:10.5px;padding:1px 6px;color:#f87171;border-color:rgba(248,113,113,0.45);">熔断</span>';
+  if (c === 'half_open') return '<span class="subtle-btn" style="font-size:10.5px;padding:1px 6px;color:#38bdf8;border-color:rgba(56,189,248,0.4);">半开探测</span>';
+  return '<span class="subtle-btn muted" style="font-size:10.5px;padding:1px 6px;">待探测</span>';
+}
+
+function renderLocalSystemPanel(sysData, cardStyle, kpiStyle) {
+  const m = sysData?.metrics || null;
+  const pm = sysData?.powerMode || { enabled: false, maxConcurrentTasks: 2, memorySoftLimitMb: 512, cpuSoftLimitPct: 80, gpuSoftLimitPct: 85 };
+  const th = sysData?.throttle || null;
+  const gpus = Array.isArray(m?.gpus) ? m.gpus : [];
+  const topGpu = gpus.length > 0 ? gpus[0] : null;
+  return `<div style="${cardStyle}display:flex;flex-direction:column;gap:10px;" id="stats-local-sys-panel">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span style="font-size:13px;font-weight:700;color:#f8fafc;">本机实时资源监控</span>
+        ${pm.enabled ? '<span class="subtle-btn" style="font-size:10.5px;padding:1px 7px;color:#38bdf8;border-color:rgba(56,189,248,0.4);">低功耗模式 · 保活</span>' : ''}
+        ${th?.throttled ? '<span class="subtle-btn" style="font-size:10.5px;padding:1px 7px;color:#f87171;border-color:rgba(248,113,113,0.45);">已触发限流</span>' : ''}
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <button type="button" class="subtle-btn ${pm.enabled ? 'active-approve' : ''}" id="stats-toggle-low-power" style="padding:4px 10px;font-size:11.5px;">${pm.enabled ? '关闭本机低功耗' : '开启本机低功耗'}</button>
+        <button type="button" class="subtle-btn" id="stats-open-remote-monitor" style="padding:4px 10px;font-size:11.5px;color:#93c5fd;">查看远程节点监控 (CPU/GPU) →</button>
+      </div>
+    </div>
+    ${!m ? '<div class="muted" style="font-size:12px;">正在采集本机 CPU / 磁盘 / 内存 / GPU 指标…</div>' : `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px;">
+        <div style="${kpiStyle}">
+          <span class="muted" style="font-size:11px;">实时 CPU 占用</span>
+          <strong style="font-size:20px;color:#f8fafc;">${esc(fmtPct(m.cpuUsagePct))}</strong>
+          ${gaugeBar(m.cpuUsagePct, 65, pm.cpuSoftLimitPct || 80)}
+          <span class="muted" style="font-size:10.5px;">${m.cpuCores || '?'} 核${m.loadAvg1m != null ? ` · 负载 ${Number(m.loadAvg1m).toFixed(2)}` : ''} · 活动任务 ${m.activeTasks ?? 0}</span>
+        </div>
+        <div style="${kpiStyle}">
+          <span class="muted" style="font-size:11px;">磁盘占用 (${esc(m.disk?.mount || '/')})</span>
+          <strong style="font-size:20px;color:#f8fafc;">${esc(fmtPct(m.disk?.usedPct))}</strong>
+          ${gaugeBar(m.disk?.usedPct, 75, 90)}
+          <span class="muted" style="font-size:10.5px;">${esc(fmtBytesGB(m.disk?.usedBytes))} / ${esc(fmtBytesGB(m.disk?.totalBytes))}</span>
+        </div>
+        <div style="${kpiStyle}">
+          <span class="muted" style="font-size:11px;">内存 & Agent RSS</span>
+          <strong style="font-size:20px;color:#f8fafc;">${Number(m.processRssMb || 0).toFixed(1)} MB</strong>
+          ${gaugeBar(m.memoryUsedPct, 75, 90)}
+          <span class="muted" style="font-size:10.5px;">整机 ${esc(fmtPct(m.memoryUsedPct))} · 低功耗软限 ${pm.memorySoftLimitMb} MB</span>
+        </div>
+        <div style="${kpiStyle}">
+          <span class="muted" style="font-size:11px;">实时 GPU 占用 (${gpus.length})</span>
+          <strong style="font-size:20px;color:#c084fc;">${topGpu?.utilizationPct != null ? esc(fmtPct(topGpu.utilizationPct)) : '—'}</strong>
+          ${topGpu?.utilizationPct != null ? gaugeBar(topGpu.utilizationPct, 70, pm.gpuSoftLimitPct || 85) : ''}
+          <span class="muted" style="font-size:10.5px;">${topGpu ? esc(topGpu.name) : '未检测到独立 GPU 指标'}</span>
+        </div>
+      </div>
+    `}
+  </div>`;
+}
+
+function renderProviderHealthPanel(healthData, cardStyle) {
+  const list = Array.isArray(healthData?.providers) ? healthData.providers : [];
+  const probingAll = uiState.probingProvider === '__all__';
+  const thStyle = 'text-align:left;padding:6px 8px;font-size:11px;color:#94a3b8;border-bottom:1px solid rgba(255,255,255,0.1);white-space:nowrap;';
+  const tdStyle = 'padding:6px 8px;font-size:12px;border-bottom:1px solid rgba(255,255,255,0.06);white-space:nowrap;';
+  return `<div style="${cardStyle}display:flex;flex-direction:column;gap:8px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+      <div>
+        <span style="font-size:13px;font-weight:700;color:#f8fafc;">Provider 实时探活与多级备份状态</span>
+        <span class="muted" style="font-size:11px;margin-left:8px;">真实最小请求探活 · 连续失败自动熔断并切备份 · 探测恢复后自动切回</span>
+      </div>
+      <button type="button" class="subtle-btn" id="stats-probe-all-providers" style="padding:4px 10px;font-size:11.5px;" ${probingAll ? 'disabled' : ''}>
+        ${probingAll ? '探活中…' : '立即全部探活'}
+      </button>
+    </div>
+    ${list.length === 0 ? '<div class="muted" style="font-size:12px;">暂无已配置 Provider。</div>' : `
+      <div style="overflow-x:auto;">
+        <table style="width:100%;border-collapse:collapse;">
+          <thead><tr>
+            <th style="${thStyle}">Provider</th>
+            <th style="${thStyle}">状态</th>
+            <th style="${thStyle}">模型</th>
+            <th style="${thStyle}text-align:right;">探活延迟</th>
+            <th style="${thStyle}text-align:right;">连续失败 / 切换</th>
+            <th style="${thStyle}">最近错误</th>
+            <th style="${thStyle}text-align:right;">操作</th>
+          </tr></thead>
+          <tbody>
+            ${list.map((p) => {
+              const isProbing = uiState.probingProvider === p.providerId;
+              return `<tr>
+                <td style="${tdStyle}"><strong>${esc(p.label || p.providerId)}</strong> <code style="font-size:10.5px;opacity:0.75;">${esc(p.providerId)}</code>${!p.enabled ? ' <span class="muted">(已禁用)</span>' : ''}</td>
+                <td style="${tdStyle}">${circuitBadge(p.circuit)}</td>
+                <td style="${tdStyle}"><span class="muted">${esc(p.lastModel || p.model || '—')}</span></td>
+                <td style="${tdStyle}text-align:right;">${p.lastLatencyMs != null ? `${p.lastLatencyMs} ms` : '—'}</td>
+                <td style="${tdStyle}text-align:right;color:${p.consecutiveFailures > 0 ? '#f87171' : '#94a3b8'};">${p.consecutiveFailures || 0} / ${p.failoverCount || 0}</td>
+                <td style="${tdStyle}max-width:260px;overflow:hidden;text-overflow:ellipsis;color:#fca5a5;" title="${esc(p.lastError || '')}">${esc(p.lastError || '—')}</td>
+                <td style="${tdStyle}text-align:right;">
+                  <button type="button" class="subtle-btn" data-probe-provider="${esc(p.providerId)}" style="padding:2px 8px;font-size:11px;" ${isProbing || !p.enabled ? 'disabled' : ''}>${isProbing ? '探测中…' : '探活'}</button>
+                </td>
+              </tr>`;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+    `}
+  </div>`;
+}
 
 function fmtNum(n) {
   const num = Number(n || 0);
@@ -223,8 +354,15 @@ export async function renderUsageStatsView(containerEl) {
   if (!alreadyMounted) {
     containerEl.innerHTML = '<div class="msg system">正在加载用量统计…</div>';
   }
-  const data = await apiClient.getUsageStats(buildQueryParams()).catch((err) => ({ ok: false, error: err?.message || String(err) }));
-  if (state.viewMode !== 'usage-stats') return;
+  const [data, sysData, healthData] = await Promise.all([
+    apiClient.getUsageStats(buildQueryParams()).catch((err) => ({ ok: false, error: err?.message || String(err) })),
+    apiClient.getSystemMetrics().catch(() => null),
+    apiClient.getProvidersHealth().catch(() => null),
+  ]);
+  if (state.viewMode !== 'usage-stats') {
+    stopMetricsRefresh();
+    return;
+  }
 
   const s = data?.summary || {};
   const providers = Array.isArray(data?.availableProviders) ? data.availableProviders : [];
@@ -235,6 +373,8 @@ export async function renderUsageStatsView(containerEl) {
   const kpiStyle = `${cardStyle}display:flex;flex-direction:column;gap:4px;`;
 
   containerEl.innerHTML = `<div class="usage-stats-root" style="display:flex;flex-direction:column;gap:14px;padding:4px 2px 24px;">
+    ${renderLocalSystemPanel(sysData, cardStyle, kpiStyle)}
+    ${renderProviderHealthPanel(healthData, cardStyle)}
     <div style="${cardStyle}display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
         <button type="button" class="subtle-btn ${uiState.range === 'today' ? 'active-approve' : ''}" data-stats-range="today" style="padding:5px 12px;font-size:12px;">今天</button>
@@ -391,4 +531,95 @@ export async function renderUsageStatsView(containerEl) {
   containerEl.querySelector('#stats-refresh-btn')?.addEventListener('click', () => {
     void renderUsageStatsView(containerEl);
   });
+  containerEl.querySelector('#stats-open-remote-monitor')?.addEventListener('click', () => {
+    stopMetricsRefresh();
+    document.querySelector('[data-open-remote-monitor]')?.click();
+  });
+  containerEl.querySelector('#stats-toggle-low-power')?.addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget;
+    const cur = sysData?.powerMode || {
+      enabled: false,
+      maxConcurrentTasks: 2,
+      memorySoftLimitMb: 512,
+      cpuSoftLimitPct: 80,
+      gpuSoftLimitPct: 85,
+      keepAliveHeartbeatMs: 15000,
+      pauseBackgroundPatrols: true,
+    };
+    btn.disabled = true;
+    try {
+      await apiClient.updateSystemPowerMode({ ...cur, enabled: !cur.enabled }, null, true);
+    } catch (err) {
+      alert(`切换低功耗模式失败：${err?.message || err}`);
+    }
+    void renderUsageStatsView(containerEl);
+  });
+  containerEl.querySelector('#stats-probe-all-providers')?.addEventListener('click', async () => {
+    uiState.probingProvider = '__all__';
+    void renderUsageStatsView(containerEl);
+    try {
+      await apiClient.probeProvidersHealth(null);
+    } finally {
+      uiState.probingProvider = null;
+      if (state.viewMode === 'usage-stats') void renderUsageStatsView(containerEl);
+    }
+  });
+  containerEl.querySelectorAll('[data-probe-provider]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const pid = btn.getAttribute('data-probe-provider');
+      if (!pid) return;
+      uiState.probingProvider = pid;
+      void renderUsageStatsView(containerEl);
+      try {
+        await apiClient.probeProvidersHealth(pid);
+      } finally {
+        uiState.probingProvider = null;
+        if (state.viewMode === 'usage-stats') void renderUsageStatsView(containerEl);
+      }
+    });
+  });
+
+  if (!metricsRefreshTimer) {
+    metricsRefreshTimer = setInterval(async () => {
+      if (state.viewMode !== 'usage-stats') {
+        stopMetricsRefresh();
+        return;
+      }
+      if (uiState.probingProvider) return;
+      const freshSys = await apiClient.getSystemMetrics().catch(() => null);
+      if (state.viewMode !== 'usage-stats' || !freshSys) return;
+      const panel = containerEl.querySelector('#stats-local-sys-panel');
+      if (panel) {
+        const tmp = document.createElement('div');
+        tmp.innerHTML = renderLocalSystemPanel(freshSys, cardStyle, kpiStyle);
+        const nextPanel = tmp.firstElementChild;
+        if (nextPanel) {
+          panel.replaceWith(nextPanel);
+          nextPanel.querySelector('#stats-open-remote-monitor')?.addEventListener('click', () => {
+            stopMetricsRefresh();
+            document.querySelector('[data-open-remote-monitor]')?.click();
+          });
+          nextPanel.querySelector('#stats-toggle-low-power')?.addEventListener('click', async (ev) => {
+            const btn = ev.currentTarget;
+            const cur = freshSys?.powerMode || {
+              enabled: false,
+              maxConcurrentTasks: 2,
+              memorySoftLimitMb: 512,
+              cpuSoftLimitPct: 80,
+              gpuSoftLimitPct: 85,
+              keepAliveHeartbeatMs: 15000,
+              pauseBackgroundPatrols: true,
+            };
+            btn.disabled = true;
+            try {
+              await apiClient.updateSystemPowerMode({ ...cur, enabled: !cur.enabled }, null, true);
+            } catch (err) {
+              alert(`切换低功耗模式失败：${err?.message || err}`);
+            }
+            void renderUsageStatsView(containerEl);
+          });
+        }
+      }
+    }, 5000);
+  }
 }

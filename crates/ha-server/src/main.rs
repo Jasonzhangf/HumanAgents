@@ -139,6 +139,13 @@ async fn main() {
     } else {
         None
     };
+    let low_power_flag = if args.iter().any(|a| a == "--low-power") {
+        Some(true)
+    } else if args.iter().any(|a| a == "--no-low-power") {
+        Some(false)
+    } else {
+        None
+    };
     let cfg = resolve_kernel_config(Some(ConfigOverrides {
         data_root: read_arg(&args, "--data-root").map(PathBuf::from),
         rcc_base_url: read_arg(&args, "--rcc-url"),
@@ -147,6 +154,9 @@ async fn main() {
         port: port_ov,
         host: read_arg(&args, "--host"),
         headless: headless_flag,
+        low_power: low_power_flag,
+        low_power_max_concurrency: read_arg(&args, "--low-power-max-concurrency").and_then(|s| s.parse::<usize>().ok()),
+        low_power_memory_soft_limit_mb: read_arg(&args, "--low-power-memory-mb").and_then(|s| s.parse::<u64>().ok()),
         ceo_url: read_arg(&args, "--ceo-url"),
         advertise_url: read_arg(&args, "--advertise-url"),
         max_sessions_mb: read_arg(&args, "--max-sessions-mb").and_then(|s| s.parse::<u64>().ok()),

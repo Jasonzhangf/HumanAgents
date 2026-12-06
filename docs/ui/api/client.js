@@ -520,4 +520,23 @@ export const apiClient = {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(payload || {}),
   }),
+  getSystemMetrics: () => requestJson('/api/system/metrics'),
+  updateSystemPowerMode: (cfg, nodeId = null, isSelf = true) => {
+    const opts = {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(cfg),
+    };
+    if (nodeId && !isSelf) {
+      return anchorRequestJson(`/api/nodes/${encodeURIComponent(nodeId)}/proxy/api/system/power-mode`, opts);
+    }
+    return requestJson('/api/system/power-mode', opts);
+  },
+  getNodesMetrics: () => anchorRequestJson('/api/nodes/metrics'),
+  getProvidersHealth: () => requestJson('/api/providers/health'),
+  probeProvidersHealth: (providerId = null) => requestJson('/api/providers/health/probe', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(providerId ? { providerId } : {}),
+  }),
 };

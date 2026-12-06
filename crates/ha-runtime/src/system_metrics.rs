@@ -1,0 +1,487 @@
+use crate::cluster::now_epoch_ms;
+use crate::workspace::write_file_atomic;
+use crate::KernelRuntime;
+#[cfg(target_os = "linux")]
+use ha_operators::system_metrics_op::{compute_cpu_pct_from_totals, parse_proc_stat_totals};
+use ha_operators::system_metrics_op::{
+    evaluate_power_throttle, parse_df_posix_kb, parse_macos_ioreg_gpu, parse_nvidia_smi_csv,
+    DiskMetric, GpuMetric, PowerModeConfig, SystemMetricsSnapshot, ThrottleDecision,
+};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+#[cfg(target_os = "linux")]
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+#[cfg(target_os = "linux")]
+static PREV_LINUX_CPU: OnceLock<Mutex<Option<(u64, u64)>>> = OnceLock::new();
+
+pub(crate) fn power_mode_path(data_root: &Path) -> PathBuf {
+    data_root.join("power-mode.json")
+}
+
+pub(crate) fn load_initial_power_mode(
+    data_root: &Path,
+    cfg_default_enabled: bool,
+    cfg_max_concurrency: Option<usize>,
+    cfg_memory_soft_limit_mb: Option<u64>,
+    cfg_cpu_soft_limit_pct: Option<f64>,
+    cfg_gpu_soft_limit_pct: Option<f64>,
+    cli_force_low_power: Option<bool>,
+) -> PowerModeConfig {
+    let mut cfg = std::fs::read_to_string(power_mode_path(data_root))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<PowerModeConfig>(&raw).ok())
+        .unwrap_or_else(|| {
+            let mut d = PowerModeConfig::default();
+            d.enabled = cfg_default_enabled;
+            if let Some(m) = cfg_max_concurrency {
+                d.max_concurrent_tasks = m;
+            }
+            if let Some(mem) = cfg_memory_soft_limit_mb {
+                d.memory_soft_limit_mb = mem;
+            }
+            if let Some(cpu) = cfg_cpu_soft_limit_pct {
+                d.cpu_soft_limit_pct = cpu;
+            }
+            if let Some(gpu) = cfg_gpu_soft_limit_pct {
+                d.gpu_soft_limit_pct = gpu;
+            }
+            d
+        });
+
+    if let Some(forced) = cli_force_low_power {
+        cfg.enabled = forced;
+        if let Some(m) = cfg_max_concurrency {
+            cfg.max_concurrent_tasks = m;
+        }
+        if let Some(mem) = cfg_memory_soft_limit_mb {
+            cfg.memory_soft_limit_mb = mem;
+        }
+    }
+    cfg.sanitized()
+}
+
+fn run_cmd_stdout(program: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(program).args(args).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8(out.stdout).ok()
+}
+
+fn sample_cpu_cores() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+}
+
+fn sample_load_avg_1m() -> Option<f64> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(raw) = std::fs::read_to_string("/proc/loadavg") {
+            return raw
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse::<f64>().ok());
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(out) = run_cmd_stdout("sysctl", &["-n", "vm.loadavg"]) {
+            // Format: "{ 2.15 1.98 1.85 }"
+            return out
+                .trim()
+                .trim_matches(|c| c == '{' || c == '}')
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse::<f64>().ok());
+        }
+    }
+    None
+}
+
+fn sample_cpu_usage_pct(cores: usize) -> f64 {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = cores;
+        if let Ok(raw) = std::fs::read_to_string("/proc/stat") {
+            if let Some(first) = raw.lines().next() {
+                if let Some(curr) = parse_proc_stat_totals(first) {
+                    let lock = PREV_LINUX_CPU.get_or_init(|| Mutex::new(None));
+                    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let pct = if let Some(prev) = *guard {
+                        compute_cpu_pct_from_totals(prev, curr)
+                    } else {
+                        0.0
+                    };
+                    *guard = Some(curr);
+                    return pct;
+                }
+            }
+        }
+        return 0.0;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // Fast non-blocking sum of process %CPU normalized by logical core count
+        if let Some(out) = run_cmd_stdout("ps", &["-A", "-o", "%cpu="]) {
+            let sum: f64 = out
+                .lines()
+                .filter_map(|l| l.trim().parse::<f64>().ok())
+                .sum();
+            let pct = (sum / (cores.max(1) as f64)).clamp(0.0, 100.0);
+            return (pct * 10.0).round() / 10.0;
+        }
+        0.0
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = cores;
+        0.0
+    }
+}
+
+fn sample_process_rss_mb() -> f64 {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(raw) = std::fs::read_to_string("/proc/self/status") {
+            for line in raw.lines() {
+                if let Some(rest) = line.strip_prefix("VmRSS:") {
+                    if let Some(kb_str) = rest.split_whitespace().next() {
+                        if let Ok(kb) = kb_str.parse::<f64>() {
+                            return ((kb / 1024.0) * 10.0).round() / 10.0;
+                        }
+                    }
+                }
+            }
+        }
+        0.0
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let pid = std::process::id().to_string();
+        if let Some(out) = run_cmd_stdout("ps", &["-o", "rss=", "-p", &pid]) {
+            if let Ok(kb) = out.trim().parse::<f64>() {
+                return ((kb / 1024.0) * 10.0).round() / 10.0;
+            }
+        }
+        0.0
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        0.0
+    }
+}
+
+fn sample_host_memory_mb() -> (u64, u64, f64) {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(raw) = std::fs::read_to_string("/proc/meminfo") {
+            let mut total_kb = 0u64;
+            let mut avail_kb = 0u64;
+            for line in raw.lines() {
+                if let Some(rest) = line.strip_prefix("MemTotal:") {
+                    total_kb = rest
+                        .split_whitespace()
+                        .next()
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .unwrap_or(0);
+                } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+                    avail_kb = rest
+                        .split_whitespace()
+                        .next()
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .unwrap_or(0);
+                }
+            }
+            if total_kb > 0 {
+                let used_kb = total_kb.saturating_sub(avail_kb);
+                let total_mb = total_kb / 1024;
+                let used_mb = used_kb / 1024;
+                let pct = ((used_kb as f64 / total_kb as f64) * 1000.0).round() / 10.0;
+                return (used_mb, total_mb, pct);
+            }
+        }
+        return (0, 0, 0.0);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let total_bytes = run_cmd_stdout("sysctl", &["-n", "hw.memsize"])
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+        let total_mb = total_bytes / (1024 * 1024);
+        if total_mb == 0 {
+            return (0, 0, 0.0);
+        }
+        if let Some(vm) = run_cmd_stdout("vm_stat", &[]) {
+            let page_size = vm
+                .lines()
+                .next()
+                .and_then(|l| {
+                    let marker = "page size of ";
+                    let idx = l.find(marker)?;
+                    let rest = &l[idx + marker.len()..];
+                    rest.split_whitespace().next()?.parse::<u64>().ok()
+                })
+                .unwrap_or(16384);
+            let mut active = 0u64;
+            let mut wired = 0u64;
+            let mut compressed = 0u64;
+            for line in vm.lines() {
+                let parse_pages = |l: &str| -> u64 {
+                    l.split(':')
+                        .nth(1)
+                        .map(|v| v.trim().trim_end_matches('.'))
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .unwrap_or(0)
+                };
+                if line.starts_with("Pages active:") {
+                    active = parse_pages(line);
+                } else if line.starts_with("Pages wired down:") {
+                    wired = parse_pages(line);
+                } else if line.starts_with("Pages occupied by compressor:") {
+                    compressed = parse_pages(line);
+                }
+            }
+            let used_bytes = active
+                .saturating_add(wired)
+                .saturating_add(compressed)
+                .saturating_mul(page_size);
+            let used_mb = (used_bytes / (1024 * 1024)).min(total_mb);
+            let pct = ((used_mb as f64 / total_mb as f64) * 1000.0).round() / 10.0;
+            return (used_mb, total_mb, pct);
+        }
+        (0, total_mb, 0.0)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        (0, 0, 0.0)
+    }
+}
+
+fn sample_disk_metric(data_root: &Path) -> DiskMetric {
+    let target = if data_root.exists() {
+        data_root
+    } else {
+        Path::new("/")
+    };
+    let target_str = target.to_string_lossy().to_string();
+    if let Some(out) = run_cmd_stdout("df", &["-kP", &target_str]) {
+        if let Some(m) = parse_df_posix_kb(&out, &target_str) {
+            return m;
+        }
+    }
+    DiskMetric::default()
+}
+
+fn sample_gpus() -> Vec<GpuMetric> {
+    // 1. Try nvidia-smi (Linux / cross-platform NVIDIA)
+    if let Some(out) = run_cmd_stdout(
+        "nvidia-smi",
+        &[
+            "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
+            "--format=csv,noheader,nounits",
+        ],
+    ) {
+        let gpus = parse_nvidia_smi_csv(&out);
+        if !gpus.is_empty() {
+            return gpus;
+        }
+    }
+
+    // 2. macOS Apple Silicon / Intel GPU via ioreg (fast, zero-sudo)
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(out) = run_cmd_stdout("ioreg", &["-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"]) {
+            let gpus = parse_macos_ioreg_gpu(&out);
+            if !gpus.is_empty() {
+                return gpus;
+            }
+        }
+    }
+
+    Vec::new()
+}
+
+pub fn collect_system_metrics_blocking(
+    data_root: &Path,
+    active_tasks: usize,
+    queued_tasks: usize,
+) -> SystemMetricsSnapshot {
+    let cpu_cores = sample_cpu_cores();
+    let cpu_usage_pct = sample_cpu_usage_pct(cpu_cores);
+    let load_avg_1m = sample_load_avg_1m();
+    let process_rss_mb = sample_process_rss_mb();
+    let (memory_used_mb, memory_total_mb, memory_used_pct) = sample_host_memory_mb();
+    let disk = sample_disk_metric(data_root);
+    let gpus = sample_gpus();
+    SystemMetricsSnapshot {
+        sampled_at_ms: now_epoch_ms(),
+        cpu_usage_pct,
+        cpu_cores,
+        load_avg_1m,
+        process_rss_mb,
+        memory_used_mb,
+        memory_total_mb,
+        memory_used_pct,
+        disk,
+        gpus,
+        active_tasks,
+        queued_tasks,
+    }
+}
+
+impl KernelRuntime {
+    pub fn power_mode_config(&self) -> PowerModeConfig {
+        self.state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .power_mode
+            .clone()
+    }
+
+    pub fn latest_system_metrics(&self) -> Option<SystemMetricsSnapshot> {
+        self.state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .latest_system_metrics
+            .clone()
+    }
+
+    pub fn current_power_throttle(&self) -> ThrottleDecision {
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        evaluate_power_throttle(
+            &st.power_mode,
+            self.config.max_concurrent_tasks,
+            st.latest_system_metrics.as_ref(),
+        )
+    }
+
+    pub fn effective_max_concurrency(&self) -> usize {
+        self.current_power_throttle().effective_max_concurrency
+    }
+
+    pub fn should_pause_background_patrols(&self) -> bool {
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        st.power_mode.enabled && st.power_mode.pause_background_patrols
+    }
+
+    pub async fn sample_and_update_system_metrics(self: &Arc<Self>) -> SystemMetricsSnapshot {
+        let (active_tasks, queued_tasks) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            (st.active.len(), st.queue.len())
+        };
+        let data_root = self.config.data_root.clone();
+        let snap = tokio::task::spawn_blocking(move || {
+            collect_system_metrics_blocking(&data_root, active_tasks, queued_tasks)
+        })
+        .await
+        .unwrap_or_default();
+
+        let should_drain = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let prev_throttled = evaluate_power_throttle(
+                &st.power_mode,
+                self.config.max_concurrent_tasks,
+                st.latest_system_metrics.as_ref(),
+            )
+            .pause_new_tasks;
+            st.latest_system_metrics = Some(snap.clone());
+            let now_throttled = evaluate_power_throttle(
+                &st.power_mode,
+                self.config.max_concurrent_tasks,
+                st.latest_system_metrics.as_ref(),
+            )
+            .pause_new_tasks;
+            prev_throttled && !now_throttled && !st.queue.is_empty()
+        };
+        if should_drain {
+            self.drain_queue();
+        }
+        snap
+    }
+
+    pub async fn get_system_metrics_report(self: &Arc<Self>) -> Value {
+        let cached = self.latest_system_metrics();
+        let now = now_epoch_ms();
+        let metrics = match cached {
+            Some(m) if now.saturating_sub(m.sampled_at_ms) <= 4_000 => m,
+            _ => self.sample_and_update_system_metrics().await,
+        };
+        let (node_id, power_mode, throttle) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let throttle = evaluate_power_throttle(
+                &st.power_mode,
+                self.config.max_concurrent_tasks,
+                Some(&metrics),
+            );
+            (
+                st.cluster.local_node_id.clone(),
+                st.power_mode.clone(),
+                throttle,
+            )
+        };
+        json!({
+            "ok": true,
+            "nodeId": node_id,
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "uptimeSecs": self.started_at.elapsed().as_secs(),
+            "normalMaxConcurrency": self.config.max_concurrent_tasks,
+            "metrics": metrics,
+            "powerMode": power_mode,
+            "throttle": throttle,
+        })
+    }
+
+    pub fn update_power_mode(
+        self: &Arc<Self>,
+        next: PowerModeConfig,
+    ) -> Result<(PowerModeConfig, ThrottleDecision), String> {
+        let clean = next.sanitized();
+        let body = serde_json::to_string_pretty(&clean)
+            .map_err(|e| format!("failed to serialize power-mode.json: {e}"))?;
+        write_file_atomic(&power_mode_path(&self.config.data_root), &body)
+            .map_err(|e| e.to_string())?;
+        let throttle = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            st.power_mode = clean.clone();
+            evaluate_power_throttle(
+                &st.power_mode,
+                self.config.max_concurrent_tasks,
+                st.latest_system_metrics.as_ref(),
+            )
+        };
+        self.broadcast_update(
+            "system.power_mode",
+            json!({
+                "powerMode": clean,
+                "throttle": throttle,
+            }),
+        );
+        self.drain_queue();
+        Ok((clean, throttle))
+    }
+
+    pub(crate) fn spawn_system_metrics_loop(self: &Arc<Self>) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let rt = Arc::clone(self);
+        tokio::spawn(async move {
+            loop {
+                let _ = rt.sample_and_update_system_metrics().await;
+                let low_power = rt.power_mode_config().enabled;
+                let interval = if low_power {
+                    Duration::from_secs(10)
+                } else {
+                    Duration::from_secs(5)
+                };
+                tokio::time::sleep(interval).await;
+            }
+        });
+    }
+}

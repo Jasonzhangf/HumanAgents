@@ -752,19 +752,18 @@ impl KernelRuntime {
         Ok(None)
     }
 
-    /// Resolves the configured backup (fallback) endpoint for a task's role when the primary
-    /// provider fails (`failover_strategy` defaults to `"on_failure"` whenever `fallback_provider`
-    /// is configured). Returns `Ok(None)` if no distinct fallback is configured.
+    /// Resolves the next healthy backup (fallback) endpoint from the ordered multi-level chain.
     pub async fn resolve_fallback_endpoint_with_meta_for_task(
         &self,
         snap: &TaskSnapshot,
         failed_provider_id: &str,
     ) -> Result<Option<(ModelEndpointConfig, String, String)>, String> {
-        let mut tried = std::collections::HashSet::new();
-        if !failed_provider_id.trim().is_empty() {
-            tried.insert(ha_config::canonical_provider_id(failed_provider_id).to_string());
-        }
-        self.resolve_next_fallback_endpoint_with_meta_for_task(snap, &mut tried)
+        let exclude = if failed_provider_id.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![failed_provider_id.to_string()]
+        };
+        self.resolve_next_healthy_fallback_endpoint(snap, &exclude)
             .await
     }
 

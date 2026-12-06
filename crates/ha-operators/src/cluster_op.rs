@@ -1,3 +1,4 @@
+use crate::system_metrics_op::{PowerModeConfig, SystemMetricsSnapshot, ThrottleDecision};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -26,7 +27,7 @@ pub struct RemoteProjectSummary {
     pub total_tasks: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClusterPeerState {
     pub node_id: String,
@@ -48,6 +49,12 @@ pub struct ClusterPeerState {
     pub open_tickets: usize,
     #[serde(default)]
     pub projects: Vec<RemoteProjectSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_metrics: Option<SystemMetricsSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_mode: Option<PowerModeConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub throttle: Option<ThrottleDecision>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,7 +139,7 @@ pub struct PendingClusterOutboxItem {
     pub created_at_ms: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClusterState {
     pub local_node_id: String,
@@ -162,7 +169,7 @@ pub enum ClusterEnvelopeKind {
     InfraSyncSnapshot,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClusterEnvelope {
     pub protocol: String,
@@ -195,6 +202,12 @@ pub struct ClusterEnvelope {
     pub open_tickets: usize,
     #[serde(default)]
     pub projects: Vec<RemoteProjectSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_metrics: Option<SystemMetricsSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_mode: Option<PowerModeConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub throttle: Option<ThrottleDecision>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -337,6 +350,9 @@ pub fn apply_cluster_envelope(
             waiting_tasks: 0,
             open_tickets: 0,
             projects: Vec::new(),
+            system_metrics: None,
+            power_mode: None,
+            throttle: None,
         });
 
     entry.last_seen_ms = now_ms;
@@ -375,6 +391,15 @@ pub fn apply_cluster_envelope(
         entry.open_tickets = env.open_tickets;
         if !env.projects.is_empty() || env.kind == ClusterEnvelopeKind::InfraSyncSnapshot {
             entry.projects = env.projects.clone();
+        }
+        if env.system_metrics.is_some() {
+            entry.system_metrics = env.system_metrics.clone();
+        }
+        if env.power_mode.is_some() {
+            entry.power_mode = env.power_mode.clone();
+        }
+        if env.throttle.is_some() {
+            entry.throttle = env.throttle.clone();
         }
     }
 
@@ -569,6 +594,9 @@ mod tests {
             waiting_tasks: 0,
             open_tickets: 1,
             projects: vec![],
+            system_metrics: None,
+            power_mode: None,
+            throttle: None,
         };
         let res = apply_cluster_envelope(&mut studio, &handover, 5050);
         assert_eq!(

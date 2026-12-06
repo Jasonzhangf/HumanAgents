@@ -429,8 +429,32 @@ impl KernelRuntime {
             let mut tried_providers: std::collections::HashSet<String> = std::collections::HashSet::new();
             let endpoint_opt = match self.resolve_live_endpoint_with_meta_for_task(&snap).await {
                 Ok(ep_meta) => {
-                    tried_providers.insert(ep_meta.1.clone());
-                    Some(ep_meta)
+                    if self.is_provider_circuit_open(&ep_meta.1) {
+                        tried_providers.insert(ep_meta.1.clone());
+                        let exclude: Vec<String> = tried_providers.iter().cloned().collect();
+                        if let Ok(Some(fb_meta)) = self
+                            .resolve_next_healthy_fallback_endpoint(&snap, &exclude)
+                            .await
+                        {
+                            used_failover = true;
+                            tried_providers.insert(fb_meta.1.clone());
+                            self.record_provider_failover_event(&ep_meta.1);
+                            let mut fm = BTreeMap::new();
+                            fm.insert("reason".into(), Value::String("circuit_open_preflight".into()));
+                            fm.insert("fromProvider".into(), Value::String(ep_meta.1.clone()));
+                            fm.insert("fallbackProvider".into(), Value::String(fb_meta.1.clone()));
+                            fm.insert("fallbackModel".into(), Value::String(fb_meta.0.model.clone()));
+                            let _ = self
+                                .store
+                                .append(&self.store.journal_path(task_id), "provider.failover", fm);
+                            Some(fb_meta)
+                        } else {
+                            Some(ep_meta)
+                        }
+                    } else {
+                        tried_providers.insert(ep_meta.1.clone());
+                        Some(ep_meta)
+                    }
                 }
                 Err(err_msg) => {
                     if let Ok(Some(fb_meta)) = self
@@ -651,30 +675,34 @@ impl KernelRuntime {
                             if *abort_rx.borrow() || e.code == "task.aborted" {
                                 break;
                             }
-                            if !used_failover || (is_ceo_emergency_pool && tried_providers.len() < 16) {
-                                if let Ok(Some((fb_ep, fb_pid, fb_key))) = self
-                                    .resolve_next_fallback_endpoint_with_meta_for_task(
-                                        &snap,
-                                        &mut tried_providers,
-                                    )
-                                    .await
-                                {
-                                    if tried_providers.insert(fb_pid.clone()) {
-                                        used_failover = true;
-                                        let mut fm = BTreeMap::new();
-                                        fm.insert("fromProvider".into(), Value::String(resolved_provider_id.clone()));
-                                        fm.insert("fromModel".into(), Value::String(endpoint.model.clone()));
-                                        fm.insert("toProvider".into(), Value::String(fb_pid.clone()));
-                                        fm.insert("toModel".into(), Value::String(fb_ep.model.clone()));
-                                        fm.insert("error".into(), Value::String(e.to_string()));
-                                        let _ = self
-                                            .store
-                                            .append(&self.store.journal_path(task_id), "provider.failover", fm);
-                                        endpoint = fb_ep;
-                                        resolved_provider_id = fb_pid;
-                                        resolved_key_id = fb_key;
-                                        continue;
-                                    }
+                            self.record_provider_outcome(
+                                &resolved_provider_id,
+                                false,
+                                0,
+                                Some(&endpoint.model),
+                                Some(&e.to_string()),
+                            );
+                            let exclude: Vec<String> = tried_providers.iter().cloned().collect();
+                            if let Ok(Some((fb_ep, fb_pid, fb_key))) = self
+                                .resolve_next_healthy_fallback_endpoint(&snap, &exclude)
+                                .await
+                            {
+                                if tried_providers.insert(fb_pid.clone()) {
+                                    used_failover = true;
+                                    self.record_provider_failover_event(&resolved_provider_id);
+                                    let mut fm = BTreeMap::new();
+                                    fm.insert("fromProvider".into(), Value::String(resolved_provider_id.clone()));
+                                    fm.insert("fromModel".into(), Value::String(endpoint.model.clone()));
+                                    fm.insert("toProvider".into(), Value::String(fb_pid.clone()));
+                                    fm.insert("toModel".into(), Value::String(fb_ep.model.clone()));
+                                    fm.insert("error".into(), Value::String(e.to_string()));
+                                    let _ = self
+                                        .store
+                                        .append(&self.store.journal_path(task_id), "provider.failover", fm);
+                                    endpoint = fb_ep;
+                                    resolved_provider_id = fb_pid;
+                                    resolved_key_id = fb_key;
+                                    continue;
                                 }
                             }
                             let err_summary = format!("AGY 执行失败（model={}）：{e}", endpoint.model);
@@ -1602,15 +1630,20 @@ impl KernelRuntime {
                         }
                     }
                     Err(err) => {
-                        if !used_failover || (is_ceo_emergency_pool && tried_providers.len() < 16) {
-                            if let Ok(Some((fb_ep, fb_pid, fb_key))) = self
-                                .resolve_next_fallback_endpoint_with_meta_for_task(
-                                    &snap,
-                                    &mut tried_providers,
-                                )
-                                .await
-                            {
-                                if tried_providers.insert(fb_pid.clone()) {
+                        self.record_provider_outcome(
+                            &resolved_provider_id,
+                            false,
+                            0,
+                            Some(&endpoint.model),
+                            Some(&err.message),
+                        );
+                        let exclude: Vec<String> = tried_providers.iter().cloned().collect();
+                        if let Ok(Some((fb_ep, fb_pid, fb_key))) = self
+                            .resolve_next_healthy_fallback_endpoint(&snap, &exclude)
+                            .await
+                        {
+                            if tried_providers.insert(fb_pid.clone()) {
+                                self.record_provider_failover_event(&resolved_provider_id);
                                     let now_utc = chrono::Utc::now();
                                     let _ = ha_operators::error_sample_op::save_error_sample(
                                         &self.config.data_root,
@@ -1683,7 +1716,6 @@ impl KernelRuntime {
                                     continue;
                                 }
                             }
-                        }
                         let err_summary = format!(
                             "Provider 执行失败（provider={} model={} code={}）：{}",
                             resolved_provider_id, endpoint.model, err.code, err.message

@@ -10,6 +10,7 @@ import { renderTaskHistoryView } from './views/task-history-view.js';
 import { renderProjectOverview } from './views/project-overview.js';
 import { renderGlobalDashboardView } from './views/global-dashboard.js';
 import { renderUsageStatsView } from './views/stats-view.js';
+import { renderRemoteMonitorView } from './views/remote-monitor-view.js';
 import { renderMemoryApprovalsView } from './views/memory-approvals.js';
 import { renderApprovalInboxView } from './views/approval-inbox.js';
 import { renderDebugPane } from './views/debug-pane.js';
@@ -67,11 +68,19 @@ function renderView() {
     return;
   }
   if (state.viewMode === 'usage-stats') {
-    els.headerTitleEl.textContent = '用量统计 · Token / 缓存 / 项目与角色分析';
-    els.livenessBadgeEl.textContent = 'Provider · Key · Model · Project';
-    els.headerCwdEl.textContent = '精确按时间段统计调用量、均值 Token、缓存命中率、错误率与项目角色占比';
+    els.headerTitleEl.textContent = '监控与用量 Dashboard · Token / CPU / 磁盘 / Provider 探活';
+    els.livenessBadgeEl.textContent = '实时资源 · Token · Provider 健康';
+    els.headerCwdEl.textContent = '实时展示本机 CPU、磁盘、内存、GPU、低功耗模式、Provider 探活与 Token 用量';
     showOverviewShell(true);
     void renderUsageStatsView(els.projectOverviewEl);
+    return;
+  }
+  if (state.viewMode === 'remote-monitor') {
+    els.headerTitleEl.textContent = '远程节点监控 · 实时 CPU / GPU / 低功耗控制';
+    els.livenessBadgeEl.textContent = '跨机实时监控 · 低功耗限流保活';
+    els.headerCwdEl.textContent = '统一展示本机与所有远程 Agent 的实时 CPU、GPU、内存、磁盘占用与低功耗模式配置';
+    showOverviewShell(true);
+    void renderRemoteMonitorView(els.projectOverviewEl);
     return;
   }
   if (state.viewMode === 'approval-inbox') {
