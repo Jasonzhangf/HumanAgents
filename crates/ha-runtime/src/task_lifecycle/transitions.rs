@@ -1,0 +1,509 @@
+use super::*;
+
+impl KernelRuntime {
+    pub fn enqueue(self: &Arc<Self>, task_id: &str) -> Result<(), KernelError> {
+        {
+            let mut st = self.write_state();
+            if !st.tasks.contains_key(task_id) {
+                return Err(KernelError::UnknownTask(task_id.to_string()));
+            }
+            if st.active.contains(task_id) || st.queue.iter().any(|id| id == task_id) {
+                return Ok(());
+            }
+            let _ = self.store.append(
+                &self.store.journal_path(task_id),
+                "task.queued",
+                BTreeMap::new(),
+            );
+            if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+                st.tasks.insert(task_id.to_string(), rebuilt);
+            }
+            st.queue.push_back(task_id.to_string());
+        }
+        self.drain_queue();
+        Ok(())
+    }
+
+    fn collect_live_descendants(&self, root_ids: &[String]) -> Vec<String> {
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let mut seen: HashSet<String> = root_ids.iter().cloned().collect();
+        let mut bfs: VecDeque<String> = root_ids.iter().cloned().collect();
+        let mut descendants = Vec::new();
+        while let Some(pid) = bfs.pop_front() {
+            for t in st.tasks.values() {
+                if t.archived || t.stage == Some(TaskStage::Closed) {
+                    continue;
+                }
+                if t.parent_task_id.as_deref() == Some(pid.as_str())
+                    && seen.insert(t.task_id.clone())
+                {
+                    let is_live = st.active.contains(&t.task_id)
+                        || st.queue.iter().any(|q| q == &t.task_id)
+                        || matches!(
+                            t.status,
+                            TaskStatus::Running
+                                | TaskStatus::Queued
+                                | TaskStatus::Created
+                                | TaskStatus::Waiting
+                                | TaskStatus::Blocked
+                        );
+                    if is_live {
+                        descendants.push(t.task_id.clone());
+                    }
+                    bfs.push_back(t.task_id.clone());
+                }
+            }
+        }
+        descendants
+    }
+
+    async fn stop_task_set_internal(
+        self: &Arc<Self>,
+        task_ids: &[String],
+        reason: &str,
+        reconcile_plan: bool,
+    ) -> Vec<String> {
+        let mut unique_ids: Vec<String> = Vec::new();
+        let mut seen = HashSet::new();
+        for id in task_ids {
+            if seen.insert(id.clone()) {
+                unique_ids.push(id.clone());
+            }
+        }
+        if unique_ids.is_empty() {
+            return Vec::new();
+        }
+        let id_set: HashSet<String> = unique_ids.iter().cloned().collect();
+        let (txs, notifies) = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            st.queue.retain(|id| !id_set.contains(id));
+            for id in &unique_ids {
+                st.pending_requeue.remove(id);
+            }
+            let mut txs = Vec::new();
+            let mut notifies = Vec::new();
+            for id in &unique_ids {
+                if let Some(tx) = st.abort_txs.remove(id) {
+                    txs.push(tx);
+                }
+                if let Some(n) = st.done_notifies.get(id).cloned() {
+                    notifies.push(n);
+                }
+            }
+            (txs, notifies)
+        };
+        for tx in txs {
+            let _ = tx.send(true);
+        }
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        for done in notifies {
+            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if rem.is_zero() {
+                break;
+            }
+            let _ = tokio::time::timeout(rem, done.notified()).await;
+        }
+        {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            for id in &unique_ids {
+                st.active.remove(id);
+                st.done_notifies.remove(id);
+                st.pending_requeue.remove(id);
+            }
+        }
+        let mut stopped = Vec::new();
+        for tid in &unique_ids {
+            let snap_before = self
+                .state
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .tasks
+                .get(tid)
+                .cloned();
+            let Some(snap_b) = snap_before else {
+                continue;
+            };
+            let stop_summary = format!("任务「{}」已停止：{reason}", snap_b.title);
+            let _ = commit_checkpoint(
+                &self.store,
+                tid,
+                CommitCheckpointInput {
+                    outcome: "stopped".into(),
+                    summary: stop_summary.clone(),
+                    turn_count: snap_b.turn_count + 1,
+                    compressed: Some(ha_types::CompressedCheckpoint {
+                        summary: stop_summary.clone(),
+                        purpose: Some(snap_b.title.clone()),
+                        process: Some("停止本轮执行并写入收口 checkpoint".into()),
+                        result: Some(stop_summary.clone()),
+                        key_facts: Vec::new(),
+                        artifacts: Vec::new(),
+                        file_changes: Vec::new(),
+                    }),
+                    recovery_state: None,
+                },
+            );
+            if let Some(rebuilt) = self.store.rebuild_task_snapshot(tid) {
+                self.state
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .tasks
+                    .insert(tid.clone(), rebuilt);
+            }
+            if reconcile_plan {
+                self.reconcile_plan_steps_on_terminal(tid, "stopped");
+            }
+            self.emit_explicit_session_summary_if_top_level(tid, &stop_summary);
+            self.broadcast_update("task.stopped", json!({ "taskId": tid, "reason": reason }));
+            stopped.push(tid.clone());
+        }
+        stopped
+    }
+
+    pub async fn stop_task(
+        self: &Arc<Self>,
+        task_id: &str,
+        reason: &str,
+    ) -> Result<ProjectedTask, KernelError> {
+        {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            if !st.tasks.contains_key(task_id) {
+                return Err(KernelError::UnknownTask(task_id.to_string()));
+            }
+        }
+        let mut to_stop = vec![task_id.to_string()];
+        if reason != "steered" {
+            to_stop.extend(self.collect_live_descendants(&[task_id.to_string()]));
+        }
+        let _ = self
+            .stop_task_set_internal(&to_stop, reason, reason != "steered")
+            .await;
+        if reason != "steered" {
+            self.notify_dag_reevaluation(task_id, "task_stopped");
+            self.drain_queue();
+        }
+        Ok(self.get_task(task_id).unwrap())
+    }
+
+    /// Stop all live/queued tasks belonging to a specific agent (CEO, explicit, or implicit)
+    /// AND automatically cascade-stop all of their descendant sub-agent tasks.
+    pub async fn stop_agent_cascade(self: &Arc<Self>, agent_key: &str, reason: &str) -> Value {
+        let root_ids: Vec<String> = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.tasks
+                .values()
+                .filter(|t| !t.archived && t.stage != Some(TaskStage::Closed))
+                .filter(|t| {
+                    t.agent_key.as_deref() == Some(agent_key)
+                        || t.current_owner.as_deref() == Some(agent_key)
+                })
+                .filter(|t| {
+                    st.active.contains(&t.task_id)
+                        || st.queue.iter().any(|q| q == &t.task_id)
+                        || matches!(
+                            t.status,
+                            TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created
+                        )
+                })
+                .map(|t| t.task_id.clone())
+                .collect()
+        };
+        let mut all_ids = root_ids.clone();
+        all_ids.extend(self.collect_live_descendants(&root_ids));
+        let stopped = self.stop_task_set_internal(&all_ids, reason, true).await;
+        self.broadcast_update(
+            "runtime.agent_stopped",
+            json!({ "agentKey": agent_key, "stoppedTaskIds": stopped, "reason": reason }),
+        );
+        json!({
+            "ok": true,
+            "agentKey": agent_key,
+            "stoppedTaskIds": stopped,
+            "count": stopped.len(),
+        })
+    }
+
+    /// Global emergency brake: immediately halt ALL reasoning from CEO down through every
+    /// project explicit agent, implicit agent, and sub-agent without re-triggering the queue.
+    pub async fn stop_all_reasoning(self: &Arc<Self>, reason: &str) -> Value {
+        let all_live_ids: Vec<String> = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            st.queue.clear();
+            st.pending_requeue.clear();
+            let mut ids: HashSet<String> = st.active.iter().cloned().collect();
+            for t in st.tasks.values() {
+                if !t.archived
+                    && t.stage != Some(TaskStage::Closed)
+                    && matches!(
+                        t.status,
+                        TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created
+                    )
+                {
+                    ids.insert(t.task_id.clone());
+                }
+            }
+            ids.into_iter().collect()
+        };
+        let stopped = self
+            .stop_task_set_internal(&all_live_ids, reason, true)
+            .await;
+        if !stopped.is_empty() {
+            let p = self.paused_tasks_path();
+            if let Ok(raw) = serde_json::to_string_pretty(&stopped) {
+                let tmp = p.with_extension("json.tmp");
+                if std::fs::write(&tmp, raw).is_ok() {
+                    let _ = std::fs::rename(&tmp, &p);
+                }
+            }
+        }
+        self.broadcast_update(
+            "runtime.emergency_stop",
+            json!({ "stoppedTaskIds": stopped, "reason": reason }),
+        );
+        json!({
+            "ok": true,
+            "stoppedTaskIds": stopped,
+            "count": stopped.len(),
+        })
+    }
+
+    pub(crate) fn paused_tasks_path(&self) -> std::path::PathBuf {
+        self.config.data_root.join("paused-tasks.json")
+    }
+
+    pub(crate) fn live_turn_context_path(&self, task_id: &str) -> std::path::PathBuf {
+        self.config
+            .data_root
+            .join("tasks")
+            .join(task_id)
+            .join("live-turn-context.json")
+    }
+
+    /// Persists a task's live turn message history both in memory and atomically on disk
+    /// (`~/.humanagent/tasks/<task_id>/live-turn-context.json`) so pause/stop/restart all
+    /// resume in-place without rebuilding a fresh live turn or invalidating KV cache.
+    pub(crate) fn save_live_turn_context(&self, task_id: &str, mut ctx: LiveTurnContext) {
+        while ctx
+            .messages
+            .last()
+            .map(|m| m.role == ha_types::MessageRole::Assistant && !m.tool_calls.is_empty())
+            .unwrap_or(false)
+        {
+            ctx.messages.pop();
+        }
+        if ctx.messages.is_empty() {
+            return;
+        }
+        let path = self.live_turn_context_path(task_id);
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(raw) = serde_json::to_string(&ctx) {
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, raw).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+        self.write_state()
+            .live_turn_contexts
+            .insert(task_id.to_string(), ctx);
+    }
+
+    /// Loads a saved live turn context from memory first, falling back to disk after a daemon restart.
+    pub(crate) fn take_live_turn_context(&self, task_id: &str) -> Option<LiveTurnContext> {
+        if let Some(ctx) = self.write_state().live_turn_contexts.remove(task_id) {
+            return Some(ctx);
+        }
+        let path = self.live_turn_context_path(task_id);
+        let raw = std::fs::read_to_string(&path).ok()?;
+        serde_json::from_str::<LiveTurnContext>(&raw).ok()
+    }
+
+    /// Clears persisted live turn context (called ONLY when a task ends terminally: Closed/Succeeded/Failed).
+    pub(crate) fn clear_live_turn_context(&self, task_id: &str) {
+        self.write_state().live_turn_contexts.remove(task_id);
+        let _ = std::fs::remove_file(self.live_turn_context_path(task_id));
+    }
+
+    /// Global resume: restarts all tasks frozen by `stop_all_reasoning` (or any remaining
+    /// non-archived, non-closed `Stopped` tasks) in-place using their persisted `LiveTurnContext`.
+    pub async fn resume_all_reasoning(self: &Arc<Self>) -> Value {
+        let p = self.paused_tasks_path();
+        let saved_ids: Vec<String> = std::fs::read_to_string(&p)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+            .unwrap_or_default();
+        let mut target_ids: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        {
+            let st = self.read_state();
+            for tid in saved_ids {
+                if let Some(t) = st.tasks.get(&tid) {
+                    if !t.archived
+                        && t.stage != Some(TaskStage::Closed)
+                        && matches!(
+                            t.status,
+                            TaskStatus::Stopped | TaskStatus::Waiting | TaskStatus::Queued
+                        )
+                        && seen.insert(tid.clone())
+                    {
+                        target_ids.push(tid);
+                    }
+                }
+            }
+            for t in st.tasks.values() {
+                if !t.archived
+                    && t.stage != Some(TaskStage::Closed)
+                    && t.status == TaskStatus::Stopped
+                    && seen.insert(t.task_id.clone())
+                {
+                    target_ids.push(t.task_id.clone());
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&p);
+        let mut resumed: Vec<String> = Vec::new();
+        for tid in target_ids {
+            if self.enqueue(&tid).is_ok() {
+                resumed.push(tid);
+            }
+        }
+        self.broadcast_update("runtime.resumed_all", json!({ "resumedTaskIds": resumed }));
+        json!({
+            "ok": true,
+            "resumedTaskIds": resumed,
+            "count": resumed.len(),
+        })
+    }
+
+    /// Steers a running or stopped task to a corrected goal and immediately resumes execution.
+    pub async fn steer_task(
+        self: &Arc<Self>,
+        task_id: &str,
+        corrected_directive: &str,
+        images: Vec<ImageAttachment>,
+    ) -> Result<ProjectedTask, KernelError> {
+        let _ = self.stop_task(task_id, "steered").await?;
+        let mut upd = BTreeMap::new();
+        upd.insert(
+            "directive".into(),
+            Value::String(corrected_directive.to_string()),
+        );
+        upd.insert(
+            "progressNote".into(),
+            Value::String(format!(
+                "Steer 纠偏：{}",
+                corrected_directive.chars().take(120).collect::<String>()
+            )),
+        );
+        upd.insert("stage".into(), Value::String("executing".into()));
+        self.store
+            .append(&self.store.journal_path(task_id), "task.updated", upd)?;
+
+        let steer_directive = format!(
+            "[用户 Steer 转向指令 · 立即生效]\n用户在任务执行中途发来新的纠偏/转向要求：\n{corrected_directive}\n\n你必须立即：\n1. 停止此前与新要求冲突的探索、工具调用或执行路径（严禁忽略本次用户输入继续跑旧步骤）；\n2. 优先调用 `plan.update` 按新要求重写或调整后续执行计划；\n3. 按更新后的计划重新推理并执行。"
+        );
+        let mut inp = BTreeMap::new();
+        inp.insert("text".into(), Value::String(steer_directive));
+        inp.insert(
+            "rawUserText".into(),
+            Value::String(corrected_directive.to_string()),
+        );
+        inp.insert("isSteer".into(), Value::Bool(true));
+        if !images.is_empty() {
+            if let Ok(v) = serde_json::to_value(&images) {
+                inp.insert("images".into(), v);
+            }
+        }
+        self.store
+            .append(&self.store.journal_path(task_id), "task.input", inp)?;
+
+        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+            let epoch = rebuilt.owner_epoch;
+            let owner = rebuilt
+                .agent_key
+                .clone()
+                .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.into());
+            let _ = task_handoff_op(
+                &self.store,
+                task_id,
+                "explicit",
+                &owner,
+                epoch,
+                TaskStage::Executing,
+                Some("steered"),
+                Some(corrected_directive),
+            );
+            if let Some(r2) = self.store.rebuild_task_snapshot(task_id) {
+                self.write_state().tasks.insert(task_id.to_string(), r2);
+            }
+        }
+        let _ = self.waive_failed_depends_on(task_id, corrected_directive);
+        self.enqueue(task_id)?;
+        Ok(self.get_task(task_id).unwrap())
+    }
+
+    pub(crate) fn cache_task_snapshot(&self, task_id: &str, snapshot: TaskSnapshot) {
+        self.state
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .tasks
+            .insert(task_id.to_string(), snapshot);
+    }
+
+    pub(crate) fn persist_task_update(
+        &self,
+        task_id: &str,
+        update: BTreeMap<String, Value>,
+    ) -> Result<(), KernelError> {
+        self.store
+            .append(&self.store.journal_path(task_id), "task.updated", update)?;
+        if let Some(snapshot) = self.store.rebuild_task_snapshot(task_id) {
+            self.cache_task_snapshot(task_id, snapshot);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn defer_requeue_if_active(&self, task_id: &str) -> bool {
+        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+        if st.active.contains(task_id) {
+            st.pending_requeue.insert(task_id.to_string());
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn apply_closed_task(
+        &self,
+        task_id: &str,
+        snapshot: TaskSnapshot,
+        abort_active: bool,
+    ) {
+        let abort_tx = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            st.tasks.insert(task_id.to_string(), snapshot);
+            st.queue.retain(|id| id != task_id);
+            if abort_active {
+                st.active.remove(task_id);
+                st.abort_txs.remove(task_id)
+            } else {
+                None
+            }
+        };
+        if let Some(tx) = abort_tx {
+            let _ = tx.send(true);
+        }
+    }
+
+    pub(crate) fn cache_task_snapshot_and_dequeue(&self, task_id: &str, snapshot: TaskSnapshot) {
+        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+        st.tasks.insert(task_id.to_string(), snapshot);
+        st.queue.retain(|id| id != task_id);
+    }
+
+    pub(crate) fn dequeue_task(&self, task_id: &str) {
+        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+        st.queue.retain(|id| id != task_id);
+    }
+}

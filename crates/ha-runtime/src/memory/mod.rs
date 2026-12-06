@@ -1,0 +1,493 @@
+use crate::KernelRuntime;
+use ha_types::{
+    MemoryApprovalStatus, MemoryEntry, MemoryTargetScope, TaskStatus, DEFAULT_CEO_AGENT_KEY,
+    DEFAULT_GLOBAL_PROJECT_ID,
+};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
+
+
+mod approval;
+mod curation;
+mod scan;
+///   1-based line numbers so agents can progressively expand sections via `read_file`.
+pub(crate) fn format_two_tier_memory_doc(
+    raw: &str,
+    path: &std::path::Path,
+    label: &str,
+    head_byte_limit: usize,
+) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path_str = path.display().to_string();
+    if trimmed.len() <= head_byte_limit {
+        return Some(format!("# {label}\n来源：`{path_str}`\n\n{trimmed}"));
+    }
+
+    // Find the largest valid UTF-8 char boundary <= head_byte_limit
+    let mut split_at = head_byte_limit.min(trimmed.len());
+    while split_at > 0 && !trimmed.is_char_boundary(split_at) {
+        split_at -= 1;
+    }
+    let head = trimmed[..split_at].trim_end();
+    let rest = &trimmed[split_at..];
+    let head_lines = head.lines().count();
+
+    let mut toc = Vec::<String>::new();
+    for (idx, line) in rest.lines().enumerate() {
+        let ltrim = line.trim();
+        let line_no = head_lines + idx + 1;
+        if ltrim.starts_with('#') {
+            toc.push(format!("- L{line_no}: {ltrim}"));
+        } else if ltrim.contains("](") && (ltrim.starts_with('-') || ltrim.starts_with('*')) {
+            toc.push(format!("- L{line_no}: {ltrim}"));
+        }
+        if toc.len() >= 40 {
+            toc.push("- ... (更多目录项请通过 read_file 展开)".to_string());
+            break;
+        }
+    }
+
+    let mut out = format!(
+        "# {label}\n来源：`{path_str}`（首 {split_at} 字节核心摘要 + 目录索引，全文 {} 字节）\n\n{head}",
+        trimmed.len()
+    );
+    if !toc.is_empty() {
+        out.push_str("\n\n## 目录索引（按需使用 read_file 逐级展开）\n");
+        out.push_str(&toc.join("\n"));
+    } else {
+        out.push_str(&format!(
+            "\n\n[其余 {} 字节未展开，按需使用 read_file 读取 `{path_str}` L{} 起内容]",
+            trimmed.len().saturating_sub(split_at),
+            head_lines + 1
+        ));
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    #[test]
+    fn gate_memory_two_layer_approval() {
+        let dir = std::env::temp_dir().join(format!("ha-mem-gate-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+
+        // 1. Proposed memory defaults to [未审批] and is readable in prompt
+        let e1 = rt.propose_memory_for_approval(
+            MemoryTargetScope::ProjectMemory,
+            Some("p1"),
+            Some("t1"),
+            "架构规则",
+            "UI 与推理必须分层",
+        );
+        let prompt_before = rt.build_memory_context_prompt(Some("p1"));
+        assert!(prompt_before.contains("[未审批]"), "Pending memory must be tagged [未审批]");
+        assert!(prompt_before.contains("UI 与推理必须分层"));
+
+        // 2. Approving turns it into [已审批]
+        assert!(rt.resolve_pending_memory(&e1.id, true));
+        let prompt_approved = rt.build_memory_context_prompt(Some("p1"));
+        assert!(prompt_approved.contains("[已审批]"), "Approved memory must be tagged [已审批]");
+
+        // 3. Proposing & removing removes it completely from memory context
+        let e2 = rt.propose_memory_for_approval(
+            MemoryTargetScope::ProjectMemory,
+            Some("p1"),
+            Some("t2"),
+            "错误经验",
+            "这条错误记忆应被移除",
+        );
+        assert!(rt.resolve_pending_memory(&e2.id, false));
+        let prompt_after_remove = rt.build_memory_context_prompt(Some("p1"));
+        assert!(!prompt_after_remove.contains("这条错误记忆应被移除"), "Removed memory must not remain in prompt");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_completed_task_never_auto_enqueues_pending_approval() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-mem-no-autospam-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+
+        let created = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "[启动诊断] 状态自检与异常修复".into(),
+                    directive: "启动自检".into(),
+                    project_id: Some("p1".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let tid = created.snapshot.task_id.clone();
+        {
+            let mut st = rt.write_state();
+            if let Some(t) = st.tasks.get_mut(&tid) {
+                t.status = TaskStatus::Succeeded;
+                t.output = "启动诊断四步完成，本轮零派发。".into();
+            }
+        }
+
+        // Routine / startup task scan writes stream memory only, zero pending approval items
+        assert!(rt.scan_completed_task_for_memory(&tid).is_none());
+        assert!(rt.is_task_memorized("p1", &tid));
+        let grouped = rt.list_pending_memories_grouped(Some("p1"));
+        assert_eq!(
+            grouped
+                .get("items")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len())
+                .unwrap_or(99),
+            0,
+            "routine task scan must never pollute pending approval queue"
+        );
+        // Midnight consolidation also excludes startup diagnostic tasks
+        assert!(rt.run_daily_midnight_consolidation().is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn post_rejection_habit_reflection_batches_and_is_idempotent() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-mem-reject-reflect-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        let e1 = rt.propose_memory_for_approval(
+            MemoryTargetScope::ProjectMemory,
+            Some("p1"),
+            Some("t1"),
+            "tkt-101 收尾状态播报",
+            "PR #101 已合并，核对了 3 个文件，未抽象为通用规则。",
+        );
+        let e2 = rt.propose_memory_for_approval(
+            MemoryTargetScope::ProjectMemory,
+            Some("p1"),
+            Some("t2"),
+            "tkt-102 执行过程记录",
+            "本轮派发了 2 个只读 worker 并跑了 cargo check。",
+        );
+
+        assert!(rt.resolve_pending_memory(&e1.id, false));
+        assert!(rt.resolve_pending_memory(&e2.id, false));
+
+        // 1. Trigger reflection after user finishes rejecting & leaves
+        let reflect_tid = rt
+            .trigger_rejection_habit_reflection()
+            .expect("must dispatch [记忆偏好复盘] task for rejected batch");
+        let reflect_task = rt.get_task(&reflect_tid).unwrap();
+        assert!(reflect_task.snapshot.title.starts_with("[记忆偏好复盘]"));
+        assert!(reflect_task.snapshot.directive.contains("tkt-101 收尾状态播报"));
+        assert!(reflect_task.snapshot.directive.contains("tkt-102 执行过程记录"));
+        assert!(reflect_task.snapshot.directive.contains("user_preference"));
+
+        // 2. Idempotent watermark: calling again does not double-dispatch
+        assert!(
+            rt.trigger_rejection_habit_reflection().is_none(),
+            "already reflected rejections must not re-trigger"
+        );
+
+        // 3. Rejecting a meta-reflection proposal itself does not recurse
+        let meta = rt.propose_memory_for_approval(
+            MemoryTargetScope::UserPreference,
+            Some(DEFAULT_GLOBAL_PROJECT_ID),
+            Some(&reflect_tid),
+            "用户对记忆 Agent 的筛选习惯：禁止提交单次过程流水账",
+            "仅提交抽象的共有行为规则。",
+        );
+        assert!(rt.resolve_pending_memory(&meta.id, false));
+        assert!(
+            rt.trigger_rejection_habit_reflection().is_none(),
+            "rejecting a meta-reflection proposal must not recurse"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_tier_memory_md_loads_1000_byte_head_and_progressive_toc() {
+        let dir = std::env::temp_dir().join(format!("ha-mem-idx-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(dir.join("memory")).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        let head_desc = "# 项目核心事实\nDescription: HumanAgent 是分布式长程自主 Agent 运行时。\n";
+        let filler = "核心架构原则：骨架 + 算子 + 配置，状态由唯一真源驱动。\n".repeat(16);
+        let tail = "\n## 部署与多机互联\n详细部署步骤正文不应该在首屏全量注入（SECRET_TAIL_BODY_MARKER）。\n- [网络拓扑](memory/network.md)\n\n## 故障排查手册\n更多排障细节。\n";
+        let full_doc = format!("{head_desc}{filler}{tail}");
+        assert!(full_doc.len() > 1000);
+        std::fs::write(rt.global_memory_index_path(), &full_doc).unwrap();
+
+        let ctx = rt.build_memory_context_prompt(None);
+        assert!(ctx.contains("Description: HumanAgent 是分布式长程自主 Agent 运行时。"));
+        assert!(ctx.contains("## 目录索引"));
+        assert!(ctx.contains("## 部署与多机互联"));
+        assert!(ctx.contains("## 故障排查手册"));
+        assert!(ctx.contains("[网络拓扑](memory/network.md)"));
+        assert!(
+            !ctx.contains("SECRET_TAIL_BODY_MARKER"),
+            "remainder body beyond 1000 bytes must not be eagerly dumped into context"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ceo_project_dispatched_memory_routes_to_project_memory_without_truncation() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-mem-scope-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let proj_dir = dir.join("routecodex");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("routecodex", &proj_dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+
+        // 1) CEO task dispatches a ticket to `proj_id`; proposing GlobalMemory on that CEO task
+        //    MUST be reclassified to ProjectMemory for `proj_id` and preserve >800-char content.
+        let ceo_task = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "CEO 派发 RouteCodex 任务".into(),
+                    directive: "处理 routecodex 架构修复".into(),
+                    project_id: Some(DEFAULT_GLOBAL_PROJECT_ID.into()),
+                    initial_owner: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                    agent_key: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let _ = rt
+            .create_structured_ticket(
+                &proj_id,
+                "task",
+                "U2-A 封口收敛",
+                "仅单层封口",
+                None,
+                ha_types::DEFAULT_CEO_AGENT_KEY,
+                Some(&ceo_task.snapshot.task_id),
+            )
+            .unwrap();
+
+        let long_content = format!("{}END_MARKER_1200", "架构不变量说明。".repeat(120));
+        assert!(long_content.chars().count() > 800);
+        let entry = rt.propose_memory_for_approval(
+            MemoryTargetScope::GlobalMemory,
+            Some(DEFAULT_GLOBAL_PROJECT_ID),
+            Some(&ceo_task.snapshot.task_id),
+            "单帧投影两阶段单一封口不变量",
+            &long_content,
+        );
+        assert_eq!(entry.scope, MemoryTargetScope::ProjectMemory);
+        assert_eq!(entry.project_id.as_deref(), Some(proj_id.as_str()));
+        assert!(
+            entry.target_file.contains(&proj_id),
+            "target_file should route to project memory, got: {}",
+            entry.target_file
+        );
+        assert!(
+            entry.content.ends_with("END_MARKER_1200"),
+            "approval proposal content must not be truncated at 800 chars"
+        );
+
+        // 2) Truly cross-project proposal (no dispatched project & no unique project name) stays GlobalMemory.
+        let global_entry = rt.propose_memory_for_approval(
+            MemoryTargetScope::GlobalMemory,
+            None,
+            None,
+            "通用代码审查原则",
+            "任何项目都应遵守骨架 + 算子 + 配置与唯一真源。",
+        );
+        assert_eq!(global_entry.scope, MemoryTargetScope::GlobalMemory);
+        assert_eq!(
+            global_entry.project_id.as_deref(),
+            Some(DEFAULT_GLOBAL_PROJECT_ID)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn memory_independent_review_auto_rejects_reject_and_holds_approve_for_human() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-mem-ind-review-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let proj_dir = dir.join("routecodex");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("routecodex", &proj_dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+
+        // 1) Auto-reject mode + REJECT verdict => automatically rejected & removed from pending queue
+        let bad = rt.propose_memory_for_approval(
+            MemoryTargetScope::ProjectMemory,
+            Some(&proj_id),
+            None,
+            "单次测试日志流水账",
+            "今天跑了 cargo test 通过了。",
+        );
+        let res_bad = rt
+            .request_memory_independent_review(&bad.id, true)
+            .unwrap()
+            .expect("should spawn reviewer task");
+        let bad_tid = res_bad["reviewerTaskId"].as_str().unwrap().to_string();
+        let bad_snap = rt.get_task(&bad_tid).unwrap().snapshot;
+        assert_eq!(bad_snap.subagent_role, Some(ha_types::SubagentRole::Reviewer));
+        assert_eq!(bad_snap.project_id.as_deref(), Some(proj_id.as_str()));
+        assert!(rt.complete_memory_independent_review(
+            &bad_snap,
+            "succeeded",
+            "VERDICT: REJECT\n属于单次过程流水账，无长期复用价值。"
+        ));
+        assert!(
+            rt.list_pending_memories()
+                .iter()
+                .all(|m| m.get("id").and_then(|v| v.as_str()) != Some(bad.id.as_str())),
+            "auto_reject=true with REJECT verdict must auto-reject and remove from pending"
+        );
+
+        // 2) Auto-reject mode + APPROVE verdict => NEVER auto-approves; stays Pending with recommend_approve
+        let good = rt.propose_memory_for_approval(
+            MemoryTargetScope::ProjectMemory,
+            Some(&proj_id),
+            None,
+            "唯一真源状态机规则",
+            "状态迁移仅通过 Organ Journal 追加事件驱动。",
+        );
+        let res_good = rt
+            .request_memory_independent_review(&good.id, true)
+            .unwrap()
+            .expect("should spawn reviewer task");
+        let good_tid = res_good["reviewerTaskId"].as_str().unwrap().to_string();
+        let good_snap = rt.get_task(&good_tid).unwrap().snapshot;
+        assert!(rt.complete_memory_independent_review(
+            &good_snap,
+            "succeeded",
+            "VERDICT: APPROVE\n与代码库架构一致，建议人工确认后入库。"
+        ));
+        let pending_good = rt
+            .list_active_memories(Some(&proj_id))
+            .into_iter()
+            .find(|m| m.id == good.id)
+            .expect("APPROVE verdict must stay pending for human confirmation");
+        assert!(!pending_good.approved);
+        assert_eq!(pending_good.status, MemoryApprovalStatus::Pending);
+        let advice = pending_good.review_advice.expect("reviewAdvice should be recorded");
+        assert_eq!(advice.status, "recommend_approve");
+        assert_eq!(advice.verdict, "approve");
+        assert!(!advice.auto_rejected);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scoped_core_memory_and_persona_isolation_handles_missing_md_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-scoped-mem-persona-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        // 1. When NO MD files exist: silently return empty/None without creating placeholder files
+        assert!(rt.build_scoped_core_memory_prompt(ha_types::ConsoleAgentRole::Ceo, None).is_empty());
+        assert!(rt.build_scoped_core_memory_prompt(ha_types::ConsoleAgentRole::Explicit, Some("proj-a")).is_empty());
+        assert!(rt.build_scoped_core_memory_prompt(ha_types::ConsoleAgentRole::Implicit, Some("proj-a")).is_empty());
+        assert!(rt.build_explicit_persona_and_user_prompt(ha_types::ConsoleAgentRole::Ceo).is_none());
+        assert!(rt.build_explicit_persona_and_user_prompt(ha_types::ConsoleAgentRole::Explicit).is_none());
+        assert!(!rt.soul_md_path().exists());
+        assert!(!rt.user_md_path().exists());
+
+        // 2. Write global memory.md, proj-a memory.md, SOUL.md, USER.md
+        let _ = std::fs::create_dir_all(dir.join("memory").join("projects").join("proj-a"));
+        let _ = std::fs::write(rt.global_memory_index_path(), "# CEO Core\nGLOBAL_CEO_FACT");
+        let _ = std::fs::write(
+            dir.join("memory").join("projects").join("proj-a").join("memory.md"),
+            "# Proj A Core\nPROJ_A_ONLY_FACT",
+        );
+        let _ = std::fs::write(rt.soul_md_path(), "SOUL_PERSONALITY_RULE");
+        let _ = std::fs::write(rt.user_md_path(), "USER_HABIT_PREF");
+
+        // CEO loads ONLY global memory.md + SOUL/USER
+        let ceo_mem = rt.build_scoped_core_memory_prompt(ha_types::ConsoleAgentRole::Ceo, Some("proj-a"));
+        assert!(ceo_mem.contains("GLOBAL_CEO_FACT"));
+        assert!(!ceo_mem.contains("PROJ_A_ONLY_FACT"));
+        let ceo_pu = rt.build_explicit_persona_and_user_prompt(ha_types::ConsoleAgentRole::Ceo).unwrap();
+        assert!(ceo_pu.contains("SOUL_PERSONALITY_RULE"));
+        assert!(ceo_pu.contains("USER_HABIT_PREF"));
+
+        // Project Explicit loads ONLY project memory.md + SOUL/USER
+        let exp_mem = rt.build_scoped_core_memory_prompt(ha_types::ConsoleAgentRole::Explicit, Some("proj-a"));
+        assert!(exp_mem.contains("PROJ_A_ONLY_FACT"));
+        assert!(!exp_mem.contains("GLOBAL_CEO_FACT"));
+        assert!(rt.build_explicit_persona_and_user_prompt(ha_types::ConsoleAgentRole::Explicit).is_some());
+
+        // Project Implicit loads ONLY project memory.md, NEVER SOUL/USER
+        let imp_mem = rt.build_scoped_core_memory_prompt(ha_types::ConsoleAgentRole::Implicit, Some("proj-a"));
+        assert!(imp_mem.contains("PROJ_A_ONLY_FACT"));
+        assert!(!imp_mem.contains("GLOBAL_CEO_FACT"));
+        assert!(rt.build_explicit_persona_and_user_prompt(ha_types::ConsoleAgentRole::Implicit).is_none());
+
+        // 3. Adding volatile pending memory must NOT mutate scoped core memory prefix
+        let before = rt.build_scoped_core_memory_prompt(ha_types::ConsoleAgentRole::Implicit, Some("proj-a"));
+        let _ = rt.propose_memory_for_approval(
+            MemoryTargetScope::ProjectMemory,
+            Some("proj-a"),
+            Some("t-volatile"),
+            "Volatile stream note",
+            "SHOULD_NOT_BREAK_CACHE_PREFIX",
+        );
+        let after = rt.build_scoped_core_memory_prompt(ha_types::ConsoleAgentRole::Implicit, Some("proj-a"));
+        assert_eq!(before, after, "unapproved/stream memory must never mutate cached core memory prefix");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

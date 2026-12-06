@@ -1,0 +1,605 @@
+use super::*;
+
+impl KernelRuntime {
+    /// Framework state-anomaly & completion inspector:
+    /// 1) Detects tasks whose persisted status is Running/Queued but not in live active/queue
+    ///    and notifies their owner & dispatcher (does NOT blindly auto-mutate without agent awareness).
+    /// 2) Detects parents whose dispatched child wave has all reached terminal state and notifies
+    ///    the dispatcher once per wave so it never dead-waits.
+    pub fn inspect_task_anomalies(self: &Arc<Self>) -> Value {
+        let mut anomaly_ids: Vec<String> = Vec::new();
+        let mut woken_parents: Vec<String> = Vec::new();
+
+        // Phase 1: detect persisted Running/Queued tasks missing from live active/queue
+        let orphans: Vec<(String, String, Option<String>, String)> = {
+            let st = self.read_state();
+            st.tasks
+                .values()
+                .filter(|t| {
+                    !t.archived
+                        && t.stage != Some(TaskStage::Closed)
+                        && matches!(t.status, TaskStatus::Running | TaskStatus::Queued)
+                        && !st.active.contains(&t.task_id)
+                        && !st.queue.iter().any(|q| q == &t.task_id)
+                })
+                .map(|t| {
+                    let holder = t
+                        .current_owner
+                        .clone()
+                        .filter(|o| o != "user")
+                        .or_else(|| t.agent_key.clone())
+                        .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
+                    (
+                        t.task_id.clone(),
+                        holder,
+                        t.creator_id.clone(),
+                        t.title.clone(),
+                    )
+                })
+                .collect()
+        };
+        for (tid, holder, creator_opt, title) in orphans {
+            let sig = format!("anomaly:{tid}");
+            let already = self
+                .state
+                .read()
+                .unwrap()
+                .patrol_woken_parents
+                .get(&sig)
+                .is_some();
+            if already {
+                continue;
+            }
+            self.state
+                .write()
+                .unwrap()
+                .patrol_woken_parents
+                .insert(sig, "notified".into());
+            let notice = format!(
+                "[任务状态异常通知] 任务「{title}」（{tid}）持久化状态为运行/排队中，但当前不在活跃执行池。请由派发者检查后决定调用 task.resume 恢复或重新派发。"
+            );
+            let _ = self.send_agent_comm("framework-monitor", &holder, "任务状态异常通知", &notice);
+            if let Some(creator) = creator_opt {
+                if creator != holder {
+                    let _ = self.send_agent_comm(
+                        "framework-monitor",
+                        &creator,
+                        "派发任务状态异常通知",
+                        &notice,
+                    );
+                }
+            }
+            self.broadcast_update(
+                "task.state_anomaly",
+                json!({ "taskId": tid, "reason": "missing_from_live_pool" }),
+            );
+            anomaly_ids.push(tid);
+        }
+
+        // Phase 1.5: immediately notify parent whenever ANY individual child enters Stopped/Failed
+        // (do NOT wait for all sibling tasks to finish before alerting the dispatcher).
+        let abnormal_children: Vec<(String, String, String, TaskStatus, String)> = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.tasks
+                .values()
+                .filter_map(|child| {
+                    if child.archived
+                        || !matches!(child.status, TaskStatus::Stopped | TaskStatus::Failed)
+                    {
+                        return None;
+                    }
+                    let pid = child.parent_task_id.as_ref()?;
+                    let parent = st.tasks.get(pid)?;
+                    if parent.archived || parent.stage == Some(TaskStage::Closed) {
+                        return None;
+                    }
+                    let target_agent = parent
+                        .current_owner
+                        .clone()
+                        .or_else(|| parent.agent_key.clone())
+                        .filter(|a| a != "user")
+                        .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
+                    Some((
+                        child.task_id.clone(),
+                        pid.clone(),
+                        target_agent,
+                        child.status,
+                        child.title.clone(),
+                    ))
+                })
+                .collect()
+        };
+        for (cid, pid, target_agent, status, title) in abnormal_children {
+            let sig = format!("child-abnormal:{cid}:{status:?}");
+            {
+                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                if st.patrol_woken_parents.get(&sig).is_some() {
+                    continue;
+                }
+                st.patrol_woken_parents.insert(sig, "notified".into());
+            }
+            let st_label = if status == TaskStatus::Stopped {
+                "已停止"
+            } else {
+                "已失败"
+            };
+            let notice = format!(
+                "[子任务异常通知 · 无需巡航] 子任务「{title}」（{cid}）已变为「{st_label}」。请父任务（{pid}）立即检查并决定调用 task.resume 恢复、重派替代子任务，或将其收口。"
+            );
+            let _ = self.send_agent_comm(
+                "framework-monitor",
+                &target_agent,
+                "子任务异常停止/失败通知",
+                &notice,
+            );
+            self.broadcast_update(
+                "task.child_abnormal",
+                json!({ "childTaskId": cid, "parentTaskId": pid, "status": status, "targetAgent": target_agent }),
+            );
+            anomaly_ids.push(cid);
+        }
+
+        // Phase 2: wake parents whose child wave has all finished (succeeded/failed/stopped/blocked)
+        let mut active_requeue_parents: Vec<String> = Vec::new();
+        let parent_candidates: Vec<(TaskSnapshot, Vec<TaskSnapshot>, String)> = {
+            let st = self.read_state();
+            let mut by_parent: HashMap<String, Vec<TaskSnapshot>> = HashMap::new();
+            for t in st.tasks.values() {
+                if t.archived {
+                    continue;
+                }
+                if let Some(pid) = t.parent_task_id.as_ref() {
+                    by_parent.entry(pid.clone()).or_default().push(t.clone());
+                }
+            }
+            let mut out = Vec::new();
+            for (pid, mut kids) in by_parent {
+                let Some(parent) = st.tasks.get(&pid) else {
+                    continue;
+                };
+                if parent.archived
+                    || parent.stage == Some(TaskStage::Closed)
+                    || matches!(
+                        parent.status,
+                        TaskStatus::Waiting | TaskStatus::Blocked | TaskStatus::ReadyForReview
+                    )
+                {
+                    continue;
+                }
+                let all_terminal = !kids.is_empty()
+                    && kids.iter().all(|k| {
+                        matches!(
+                            k.status,
+                            TaskStatus::Succeeded
+                                | TaskStatus::ReadyForReview
+                                | TaskStatus::Failed
+                                | TaskStatus::Stopped
+                                | TaskStatus::Blocked
+                        )
+                    });
+                if !all_terminal {
+                    continue;
+                }
+                if st.active.contains(&pid) {
+                    // Parent is still active (likely about to enter Delegated Standby): mark
+                    // `pending_requeue` so it wakes immediately after its current turn ends.
+                    active_requeue_parents.push(pid.clone());
+                    continue;
+                }
+                if st.queue.iter().any(|q| q == &pid) {
+                    continue;
+                }
+                let newest_child_ts = kids
+                    .iter()
+                    .map(|k| k.updated_at.as_str())
+                    .max()
+                    .unwrap_or("");
+                // Only auto-wake recent waves (within 24h) so ancient historical tasks never re-trigger.
+                if let Ok(parsed_ts) = chrono::DateTime::parse_from_rfc3339(newest_child_ts) {
+                    let age_secs =
+                        (chrono::Utc::now() - parsed_ts.with_timezone(&chrono::Utc)).num_seconds();
+                    if age_secs > 86_400 {
+                        continue;
+                    }
+                }
+                kids.sort_by(|a, b| a.task_id.cmp(&b.task_id));
+                let sig = kids
+                    .iter()
+                    .map(|k| format!("{}:{:?}:{}", k.task_id, k.status, k.owner_epoch))
+                    .collect::<Vec<_>>()
+                    .join("|");
+                if st.patrol_woken_parents.get(&pid).map(String::as_str) == Some(sig.as_str()) {
+                    continue;
+                }
+                out.push((parent.clone(), kids, sig));
+            }
+            out
+        };
+
+        if !active_requeue_parents.is_empty() {
+            let mut st = self.write_state();
+            for pid in active_requeue_parents {
+                st.pending_requeue.insert(pid);
+            }
+        }
+
+        for (parent, kids, sig) in parent_candidates {
+            {
+                let mut st = self.write_state();
+                st.patrol_woken_parents
+                    .insert(parent.task_id.clone(), sig.clone());
+            }
+            let ok_cnt = kids
+                .iter()
+                .filter(|k| matches!(k.status, TaskStatus::Succeeded | TaskStatus::ReadyForReview))
+                .count();
+            let fail_cnt = kids.len() - ok_cnt;
+            let child_lines: Vec<String> = kids
+                .iter()
+                .map(|k| {
+                    let sum: String = k
+                        .checkpoint
+                        .as_ref()
+                        .map(|c| c.summary.as_str())
+                        .unwrap_or("")
+                        .chars()
+                        .take(260)
+                        .collect();
+                    format!("- {} ({:?}): {} — {}", k.task_id, k.status, k.title, sum)
+                })
+                .collect();
+            let continuation_directive = format!(
+                "[子任务回执回收 · 自动唤醒继续推进]\n父任务「{}」（{}）派发的全部 {} 个子任务已全部结束（成功 {} / 异常 {}）：\n{}\n\n请立即：\n1. 按需调用 checkpoint.read 核对关键子任务细节；\n2. 调用 plan.update 勾选已完成步骤并更新后续计划；\n3. 若仍有未完成缺口或下一波并发任务请继续派发，若目标已全部收口则调用 turn.end 输出最终交付结论。",
+                parent.title,
+                parent.task_id,
+                kids.len(),
+                ok_cnt,
+                fail_cnt,
+                child_lines.join("\n")
+            );
+            let mut wm = BTreeMap::new();
+            wm.insert("signature".into(), Value::String(sig));
+            wm.insert("childCount".into(), Value::from(kids.len() as u64));
+            wm.insert("succeededCount".into(), Value::from(ok_cnt as u64));
+            let _ = self.store.append(
+                &self.store.journal_path(&parent.task_id),
+                "task.patrol_wakeup",
+                wm,
+            );
+            let mut inp = BTreeMap::new();
+            inp.insert("text".into(), Value::String(continuation_directive.clone()));
+            inp.insert("source".into(), Value::String("framework-monitor".into()));
+            let _ = self
+                .store
+                .append(&self.store.journal_path(&parent.task_id), "task.input", inp);
+            let mut upd = BTreeMap::new();
+            upd.insert("stage".into(), Value::String("executing".into()));
+            upd.insert(
+                "progressNote".into(),
+                Value::String(format!(
+                    "已回收 {}/{} 个子任务回执，正在唤醒继续推进",
+                    ok_cnt,
+                    kids.len()
+                )),
+            );
+            let _ = self.store.append(
+                &self.store.journal_path(&parent.task_id),
+                "task.updated",
+                upd,
+            );
+            if let Some(rebuilt) = self.store.rebuild_task_snapshot(&parent.task_id) {
+                self.state
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .tasks
+                    .insert(parent.task_id.clone(), rebuilt);
+            }
+            let target_agent = parent
+                .current_owner
+                .clone()
+                .or_else(|| parent.agent_key.clone())
+                .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
+            let _ = self.send_agent_comm(
+                "framework-monitor",
+                &target_agent,
+                "子任务已全部结束·自动唤醒",
+                &continuation_directive,
+            );
+            // Only emit a clean, structured human event card into the Explicit/CEO session —
+            // NEVER leak internal agent directives (`checkpoint.read`, `plan.update`, `turn.end`).
+            let human_items: Vec<Value> = kids
+                .iter()
+                .map(|k| {
+                    let sum: String = k
+                        .checkpoint
+                        .as_ref()
+                        .map(|c| c.summary.as_str())
+                        .unwrap_or("")
+                        .chars()
+                        .take(220)
+                        .collect();
+                    let status_str = if matches!(k.status, TaskStatus::Succeeded | TaskStatus::ReadyForReview) {
+                        "succeeded"
+                    } else {
+                        "failed"
+                    };
+                    json!({
+                        "taskId": k.task_id,
+                        "title": k.title,
+                        "status": status_str,
+                        "summary": sum,
+                        "agentKey": k.current_owner.as_deref().or(k.agent_key.as_deref()).unwrap_or(""),
+                    })
+                })
+                .collect();
+            let card_status = if fail_cnt > 0 { "failed" } else { "succeeded" };
+            let human_summary = kids
+                .iter()
+                .map(|k| {
+                    let sum: String = k
+                        .checkpoint
+                        .as_ref()
+                        .map(|c| c.summary.as_str())
+                        .unwrap_or("")
+                        .chars()
+                        .take(220)
+                        .collect();
+                    format!("- {}：{}", k.title, sum)
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let event_card = json!({
+                "kind": "subtask_receipt",
+                "status": card_status,
+                "sourceAgent": kids.first().and_then(|k| k.current_owner.as_deref().or(k.agent_key.as_deref())).unwrap_or("implicit"),
+                "taskId": parent.task_id,
+                "taskTitle": parent.title,
+                "projectId": parent.project_id,
+                "projectDone": false,
+                "succeededCount": ok_cnt,
+                "failedCount": fail_cnt,
+                "items": human_items,
+                "summary": human_summary,
+            });
+            self.append_human_event_chat(
+                &target_agent,
+                Some(&parent.task_id),
+                event_card,
+                &human_summary,
+            );
+            self.broadcast_update(
+                "patrol.wakeup",
+                json!({
+                    "parentTaskId": parent.task_id,
+                    "targetAgent": target_agent,
+                    "childCount": kids.len(),
+                    "succeededCount": ok_cnt,
+                    "failedCount": fail_cnt,
+                }),
+            );
+            // Actually enqueue a continuation turn on the parent so it never dead-waits!
+            let _ = self.enqueue(&parent.task_id);
+            woken_parents.push(parent.task_id);
+        }
+
+        // Phase 3: wake CEO / Explicit owner when a task enters ReadyForReview so the
+        // owner ALWAYS reports progress/results to the user and either closes or calls ask.user(options).
+        // Covers both top-level tasks and orphan child tasks whose parent is already closed/terminal/missing:
+        // if an orphan ReadyForReview child's owner is NOT Explicit/CEO (e.g. Implicit or unregistered),
+        // fall back and hand it off to the project's registered Explicit Agent so Explicit can re-dispatch
+        // to Implicit or close it cleanly.
+        let review_candidates: Vec<(TaskSnapshot, String, String, bool)> = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.tasks
+                .values()
+                .filter(|t| {
+                    let parent_cannot_wake = match t.parent_task_id.as_deref() {
+                        None => true,
+                        Some(pid) => st
+                            .tasks
+                            .get(pid)
+                            .map(|p| {
+                                p.archived
+                                    || p.stage == Some(TaskStage::Closed)
+                                    || matches!(
+                                        p.status,
+                                        TaskStatus::Succeeded
+                                            | TaskStatus::Failed
+                                            | TaskStatus::Stopped
+                                    )
+                            })
+                            .unwrap_or(true),
+                    };
+                    !t.archived
+                        && t.stage != Some(TaskStage::Closed)
+                        && t.status == TaskStatus::ReadyForReview
+                        && parent_cannot_wake
+                        && !st.active.contains(&t.task_id)
+                        && !st.queue.iter().any(|q| q == &t.task_id)
+                })
+                .filter_map(|t| {
+                    let raw_owner = t.current_owner.as_deref().unwrap_or("");
+                    let is_explicit_owner = matches!(
+                        ConsoleAgentRole::from_agent_key(raw_owner),
+                        ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
+                    );
+                    let is_orphan_fallback = !is_explicit_owner;
+                    if is_orphan_fallback && t.parent_task_id.is_none() && raw_owner.is_empty() {
+                        return None;
+                    }
+                    if let Ok(parsed_ts) = chrono::DateTime::parse_from_rfc3339(&t.updated_at) {
+                        if (chrono::Utc::now() - parsed_ts.with_timezone(&chrono::Utc))
+                            .num_seconds()
+                            > 86_400
+                        {
+                            return None;
+                        }
+                    }
+                    let sig = format!("review:{}:{}", t.task_id, t.owner_epoch);
+                    if st.patrol_woken_parents.get(&sig).is_some() {
+                        return None;
+                    }
+                    Some((t.clone(), raw_owner.to_string(), sig, is_orphan_fallback))
+                })
+                .collect()
+        };
+
+        let mut woken_reviewers: Vec<String> = Vec::new();
+        for (task, raw_owner, sig, is_orphan_fallback) in review_candidates {
+            {
+                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                st.patrol_woken_parents.insert(sig.clone(), "woken".into());
+            }
+            let owner = if is_orphan_fallback {
+                let fallback_hub = self.resolve_registered_explicit_hub(&task);
+                if let Ok(handed) = task_handoff_op(
+                    &self.store,
+                    &task.task_id,
+                    if raw_owner.is_empty() {
+                        "framework-monitor"
+                    } else {
+                        &raw_owner
+                    },
+                    &fallback_hub,
+                    task.owner_epoch,
+                    TaskStage::ReadyForReview,
+                    Some("orphan_subagent_fallback_to_explicit"),
+                    Some("父任务已关闭或不存在，自动兜底回流给显式 Agent 核查并重派或收口"),
+                ) {
+                    self.state
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .tasks
+                        .insert(task.task_id.clone(), handed);
+                }
+                fallback_hub
+            } else {
+                raw_owner.clone()
+            };
+            let last_summary = task
+                .checkpoint
+                .as_ref()
+                .map(|c| c.summary.as_str())
+                .unwrap_or("子执行已交回结果");
+            let review_directive = if is_orphan_fallback {
+                format!(
+                    "[孤儿任务兜底 · 回流显式 Agent]\n子任务「{}」（{}）的父任务已关闭或不存在，原接收方（{}）未承接，框架已自动兜底回流给你（{}）。\n最新交回摘要：{}\n\n请立即核查并处理：\n1. 若该孤儿任务仍有未完成工作，请立即重新派发给本项目隐式 Agent（ticket.create / task.create）继续执行；\n2. 若目标已全部达成或已作废，直接调用 task.close(taskId=\"{}\", outcome=\"succeeded\", summary=\"...\") 正式关闭；\n3. 若确实需要用户拍板，调用 ask.user(question=\"...\", options=[...])。",
+                    task.title, task.task_id, raw_owner, owner, last_summary, task.task_id
+                )
+            } else {
+                format!(
+                    "[待验收回执 · 自动唤醒发起人汇报与收口]\n任务「{}」（{}）执行已完成并将责任交回给你（{}），当前处于待验收状态。\n最新交回摘要：{}\n\n请立即完成收口：\n1. 向用户清晰汇报已完成的结果、关键产物与状态变化；\n2. 若目标已完全达成且无需用户额外确认，直接调用 task.close(taskId=\"{}\", outcome=\"succeeded\", summary=\"...\") 正式关闭；\n3. 若需要用户验收、确认或选择下一步，必须调用 ask.user(question=\"...\", options=[\"确认验收并关闭\", \"需要补充修改\", ...]) 向用户呈现清晰可点击的选项，严禁静默停在待验收状态。",
+                    task.title, task.task_id, owner, last_summary, task.task_id
+                )
+            };
+            let mut wm = BTreeMap::new();
+            wm.insert("signature".into(), Value::String(sig));
+            wm.insert("owner".into(), Value::String(owner.clone()));
+            let _ = self.store.append(
+                &self.store.journal_path(&task.task_id),
+                "task.review_wakeup",
+                wm,
+            );
+            let mut upd = BTreeMap::new();
+            upd.insert("directive".into(), Value::String(review_directive.clone()));
+            upd.insert(
+                "progressNote".into(),
+                Value::String("已唤醒发起人向用户汇报并验收收口".into()),
+            );
+            let _ = self
+                .store
+                .append(&self.store.journal_path(&task.task_id), "task.updated", upd);
+            if let Some(rebuilt) = self.store.rebuild_task_snapshot(&task.task_id) {
+                self.state
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .tasks
+                    .insert(task.task_id.clone(), rebuilt);
+            }
+            self.broadcast_update(
+                "task.review_wakeup",
+                json!({ "taskId": task.task_id, "owner": owner, "orphanFallback": is_orphan_fallback }),
+            );
+            let _ = self.enqueue(&task.task_id);
+            woken_reviewers.push(task.task_id);
+        }
+
+        // Phase 4: detect orphan Open Tickets (no live linked task) created within 24h and
+        // fall back to the project's Explicit Agent so no dispatched ticket is silently lost.
+        let mut woken_orphan_tickets: Vec<String> = Vec::new();
+        let open_tickets: Vec<ha_types::TicketRecord> = self
+            .list_structured_tickets(None)
+            .into_iter()
+            .filter(|t| t.status == ha_types::TicketStatus::Open)
+            .collect();
+        for tkt in open_tickets {
+            if let Ok(parsed_ts) = chrono::DateTime::parse_from_rfc3339(&tkt.created_at) {
+                if (chrono::Utc::now() - parsed_ts.with_timezone(&chrono::Utc)).num_seconds()
+                    > 86_400
+                {
+                    continue;
+                }
+            }
+            let has_live_linked_task = tkt.linked_task_id.as_deref().map_or(false, |ltid| {
+                let st = self.read_state();
+                st.tasks.get(ltid).map_or(false, |snap| {
+                    !snap.archived && snap.stage != Some(TaskStage::Closed)
+                })
+            });
+            if has_live_linked_task {
+                continue;
+            }
+            let sig = format!("orphan_ticket:{}", tkt.ticket_id);
+            {
+                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                if st.patrol_woken_parents.contains_key(&sig) {
+                    continue;
+                }
+                st.patrol_woken_parents.insert(sig, "woken".into());
+            }
+            let target_explicit = ha_types::default_explicit_agent_for_project(&tkt.project_id);
+            let fallback_owner = if self.is_registered_agent(&target_explicit) {
+                target_explicit
+            } else {
+                ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
+            };
+            let target_cwd = self.find_project_cwd(&tkt.project_id);
+            let recovery_directive = format!(
+                "[孤儿 Ticket 兜底唤醒 · {}]\n系统巡检发现工单「{}」（{}，指派目标：{}）仍处于 Open 状态，但没有任何在途执行任务。\n详情：{}\n\n请显式 Agent 立即核查：\n1. 若该工单仍有效且需执行，请立即调用 task.create 派发给本项目隐式 Agent（并更新工单关联）；\n2. 若该工单已被后续工单替代或作废，请调用 ticket.reject / ticket.resolve 关闭该工单并调用 task.close 收口。",
+                tkt.ticket_id, tkt.title, tkt.ticket_id, tkt.assignee_agent_key, tkt.description
+            );
+            if let Ok(recovery_task) = self.create_task(
+                TaskCreateInput {
+                    title: format!("孤儿工单兜底 [{}] {}", tkt.ticket_id, tkt.title),
+                    directive: recovery_directive,
+                    project_id: Some(tkt.project_id.clone()),
+                    parent_task_id: None,
+                    ticket_id: Some(tkt.ticket_id.clone()),
+                    creator_id: Some("framework-monitor".into()),
+                    initial_owner: Some(fallback_owner.clone()),
+                    agent_key: Some(fallback_owner),
+                    workspace_cwd: target_cwd,
+                    ..Default::default()
+                },
+                true,
+            ) {
+                let _ = self.update_structured_ticket(
+                    &tkt.ticket_id,
+                    "framework-monitor",
+                    Some(ha_types::TicketStatus::InProgress),
+                    Some(&recovery_task.snapshot.task_id),
+                    Some("巡检发现孤儿 Open 工单（无在途任务），已自动兜底唤醒显式 Agent 核查并重派或收口"),
+                );
+                woken_orphan_tickets.push(tkt.ticket_id);
+            }
+        }
+
+        json!({
+            "ok": true,
+            "anomalyIds": anomaly_ids,
+            "wokenParents": woken_parents,
+            "wokenReviewers": woken_reviewers,
+            "wokenOrphanTickets": woken_orphan_tickets,
+        })
+    }
+}

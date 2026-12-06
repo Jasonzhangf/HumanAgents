@@ -1,0 +1,66 @@
+use crate::{AgentNode, KernelRuntime, ProjectNode, WorkspaceNode, WorkspaceRegistry};
+use ha_config::KernelRuntimeConfig;
+use ha_types::{
+    AgentRuntimeStatus, KernelError, ProjectConcurrencyConfig, SandboxMode,
+    DEFAULT_GLOBAL_PROJECT_ID,
+};
+
+
+mod registry;
+mod sync;
+pub(crate) use registry::{
+    load_or_init_workspaces, load_queued_prompts, load_runtime_settings, write_file_atomic,
+};
+#[cfg(test)]
+mod tests {
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    #[test]
+    fn upsert_synced_workspace_preserves_ids_and_is_idempotent() {
+        let base = std::env::temp_dir().join(format!(
+            "ha-ws-sync-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let data_root = base.join("data");
+        let ws_dir = base.join("net-patrol");
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(data_root),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = crate::KernelRuntime::new(cfg, true);
+
+        let ws1 = rt
+            .upsert_synced_workspace(
+                Some("ws-0041e223"),
+                "net-patrol",
+                &ws_dir.display().to_string(),
+                Some("proj-d2dc3313"),
+                Some("homewrt 网络巡检"),
+                true,
+            )
+            .expect("first upsert should succeed");
+        assert!(ws_dir.is_dir(), "create_if_missing should create directory");
+        assert_eq!(ws1.id, "ws-0041e223");
+        assert_eq!(ws1.projects.len(), 1);
+        assert_eq!(ws1.projects[0].id, "proj-d2dc3313");
+        assert_eq!(ws1.projects[0].name, "homewrt 网络巡检");
+        assert!(rt.project_exists("proj-d2dc3313"));
+
+        // Second upsert with same cwd/ids must be idempotent and not duplicate workspaces or projects.
+        let ws2 = rt
+            .upsert_synced_workspace(
+                Some("ws-0041e223"),
+                "net-patrol",
+                &ws_dir.display().to_string(),
+                Some("proj-d2dc3313"),
+                Some("homewrt 网络巡检"),
+                true,
+            )
+            .expect("second upsert should succeed");
+        assert_eq!(ws2.id, "ws-0041e223");
+        assert_eq!(ws2.projects.len(), 1);
+        assert_eq!(rt.list_workspaces().workspaces.len(), 1);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

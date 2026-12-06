@@ -1,0 +1,685 @@
+use super::*;
+impl KernelRuntime {
+    pub fn propose_memory_for_approval(
+        &self,
+        scope: MemoryTargetScope,
+        project_id: Option<&str>,
+        task_id: Option<&str>,
+        title: &str,
+        content: &str,
+    ) -> MemoryEntry {
+        let (effective_scope, effective_proj) =
+            self.resolve_memory_scope_and_project(scope, project_id, task_id, title, content);
+        let target_path = self.memory_target_file(&effective_scope, Some(&effective_proj));
+        let is_meta_reflection = task_id
+            .and_then(|tid| self.get_task(tid))
+            .map(|t| t.snapshot.creator_id.as_deref() == Some("framework-memory-auditor"))
+            .unwrap_or(false)
+            || title.starts_with("用户对记忆 Agent")
+            || title.starts_with("用户记忆筛选偏好");
+        let entry = MemoryEntry {
+            id: format!("mem-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+            scope: effective_scope,
+            project_id: Some(effective_proj),
+            task_id: task_id.map(ToString::to_string),
+            checkpoint_id: None,
+            title: title.to_string(),
+            content: content.trim().to_string(),
+            target_file: target_path.display().to_string(),
+            status: MemoryApprovalStatus::Pending,
+            approved: false,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            review_advice: None,
+            is_meta_reflection,
+        };
+        let pending_path = self.config.data_root.join("memory").join("pending.jsonl");
+        if let Ok(Value::Object(map)) = serde_json::to_value(&entry) {
+            let mut m = BTreeMap::new();
+            for (k, v) in map {
+                m.insert(k, v);
+            }
+            if let Err(e) = self.store.append(&pending_path, "memory.pending", m) {
+                eprintln!("[ha-runtime] failed to persist memory.pending {}: {e}", entry.id);
+            }
+        }
+        entry
+    }
+
+    /// Daily midnight consolidation: NEVER auto-dump raw 15-task event logs into Memory Approval.
+    /// Routine "what happened today" summaries have no durable value; only genuine project-level
+    /// abstractions, reusable methods, and architecture rules proposed by the Memory Agent belong
+    /// in the approval queue.
+    pub fn run_daily_midnight_consolidation(&self) -> Option<MemoryEntry> {
+        let _ = self.record_periodic_host_resource_summary("midnight_consolidation");
+        None
+    }
+
+    /// Spawn a zero-polling background timer that wakes once per day at local 00:00:05
+    /// to run CEO's cross-project daily memory consolidation.
+    pub(crate) fn spawn_midnight_memory_consolidator(self: &std::sync::Arc<Self>) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let rt = std::sync::Arc::clone(self);
+        tokio::spawn(async move {
+            loop {
+                let now = chrono::Local::now();
+                let next_midnight = (now + chrono::Duration::days(1))
+                    .date_naive()
+                    .and_hms_opt(0, 0, 5)
+                    .and_then(|dt| dt.and_local_timezone(chrono::Local).single());
+                let wait_secs = next_midnight
+                    .map(|target| (target - now).num_seconds().max(60) as u64)
+                    .unwrap_or(86_400);
+                tokio::time::sleep(std::time::Duration::from_secs(wait_secs)).await;
+                let _ = rt.run_daily_backup();
+                let _ = rt.run_daily_midnight_consolidation();
+            }
+        });
+    }
+
+    /// Activate the project's independent Memory Agent (`<projectId>:memory`) whenever a
+    /// top-level task closes (succeeded/failed) so it actively scans semantics, architecture,
+    /// project skills, and project memory — without blocking delivery or recursing on itself.
+    pub fn activate_memory_agent_for_closed_task(
+        self: &std::sync::Arc<Self>,
+        closed: &ha_types::TaskSnapshot,
+        outcome: &str,
+    ) -> Option<String> {
+        if outcome != "succeeded" {
+            return None;
+        }
+        if closed.parent_task_id.is_some() {
+            return None;
+        }
+        if closed.creator_id.as_deref() != Some("user") {
+            return None;
+        }
+        if let Some(akey) = closed.agent_key.as_deref() {
+            if ha_types::ConsoleAgentRole::from_agent_key(akey) == ha_types::ConsoleAgentRole::Memory {
+                return None;
+            }
+        }
+        if closed.title.starts_with("[记忆审计")
+            || closed.title.starts_with("[启动诊断")
+            || closed.title.starts_with("[记忆偏好复盘")
+            || closed.title.starts_with("Ticket [")
+            || closed.title.starts_with("[实例取证")
+            || closed.title.starts_with("[只读")
+            || closed.title.starts_with("[生命周期守护")
+            || closed.title.starts_with("[收到消息唤醒")
+        {
+            return None;
+        }
+        let marker = format!("[记忆审计:{}]", closed.task_id);
+        {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            if st
+                .tasks
+                .values()
+                .any(|t| !t.archived && t.title.starts_with(&marker))
+            {
+                return None;
+            }
+        }
+        let proj_id = closed
+            .project_id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_GLOBAL_PROJECT_ID.to_string());
+        let memory_agent_key =
+            ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Memory);
+        let cwd = closed
+            .workspace_cwd
+            .clone()
+            .or_else(|| self.find_project_cwd(&proj_id));
+        let summary = closed
+            .checkpoint
+            .as_ref()
+            .map(|c| c.summary.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(closed.output.as_str());
+        let clipped_title: String = closed.title.chars().take(40).collect();
+        let user_signals = self.recent_user_conversation_signals(Some(&proj_id), 8);
+        let user_signal_block = if user_signals.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\n\n[本项目近期用户会话信号（观察用户关注点、不关注点与高频纠偏）]\n{}",
+                user_signals.join("\n")
+            )
+        };
+        let host_resource_block = self
+            .record_periodic_host_resource_summary("memory_agent_patrol")
+            .map(|summary_text| {
+                format!(
+                    "\n\n[本机资源状态与任务期 Agent 占用变化估算（已自动归档至 ~/.humanagent/memory/host-resource-summary.md）]\n{summary_text}"
+                )
+            })
+            .unwrap_or_default();
+        let freshness_check_clause = if ha_types::is_global_project(&proj_id) {
+            "2. 全局总控处理中心记忆更新核查：对照现有 `global_memory` 与 `user_preference`，逐项检查「全局总控处理中心节点」的定位与职责、跨项目协作规范、工作区/多机环境拓扑及用户长期偏好是否有新增、变更或过时条目需要更新；仅当确有真实增量或纠偏时调用 `memory.propose_approval`（并写明更新/替代点），无变化则不重复提交；"
+        } else {
+            "2. 项目记忆与全局总控记忆更新核查：对照现有 `project_memory`（本项目定位、唯一 owner、架构边界与核心流程）以及 `global_memory` / `user_preference`（跨项目通用原则、用户长期偏好与全局协作/拓扑变化），检查是否有需要新增、更新或替代过时条目的内容；仅当确有真实增量或纠偏时调用 `memory.propose_approval`，无变化则不重复提交；"
+        };
+        let audit_directive = format!(
+            "[任务结案触发 · 独立记忆与架构审计]\n已关闭任务：「{}」（{}，结果：{}）\n结案摘要：{}{}{}\n\n请作为独立只读的记忆审计 Agent（{}），严格遵循 `memory-curation` Skill 与已审批用户偏好执行以下 6 项扫描：\n1. 语义与架构审计：调用 task.inspect / checkpoint.read / session.list / code.query / code.search / file.read，核对本次任务及全部子任务的改动是否符合项目架构、唯一 owner 与语义不变量；如发现代码与语义漂移，立即通过 comm.send 通知本项目显式与隐式 Agent 自动修复；\n{freshness_check_clause}\n3. 第一宝贵资产优先筛选与项目 Skill 补充检查（Ontology + 用户记忆习惯画像 + Skill 补充）：对照现有记忆、工作区 `.agents/skills/` 与上方用户会话信号，仅当发现**现有记忆中缺失且高价值**的内容时，才将其**抽象为“在什么情况下做什么/禁做什么”的共有行为规则**并调用 `memory.propose_approval` 提交用户审批：\n   (a) 项目 Ontology、架构边界与流程真实规律（第一优先，经代码核实）；\n   (b) 用户在该项目中的关注点/不关注点、高频纠偏规律与筛选习惯（第一优先，结合会话对话）；\n   (c) Skills 补充建议与重点错误/痛苦记忆的抽象防复发规则。\n   (d) 项目记忆与全局记忆归属红线：即使任务由 CEO 发起，只要该记忆对应某个具体项目（或由 CEO 派发给具体项目执行的工单/子任务），必须使用 `scope=\"project_memory\"` 并填具体项目的 `projectId`，严禁归入 `global_memory`；只有跨所有项目通用的原则、全局总控协作规范与多机/工作区拓扑才归入 `global_memory`。\n4. 本机资源占用变化巡检：结合上方「本机资源状态与任务期 Agent 占用变化估算」，简明总结任务运行期间本机 CPU、GPU 与内存（Agent RSS / 整机内存）的占用变化与是否存在异常峰值/限流；常规数值仅写入巡检结论与 `host-resource-summary.md`，不要作为日常流水提交到 `memory.propose_approval`，仅当发现持续性资源瓶颈或需要调整低功耗/并发策略的长期规律时再提议；\n5. 零过程流水账禁令：严禁提交单次任务、票号、PR、分支或 commit 的具体执行过程描述，严禁提交启动诊断/自检、状态核对、常规交付摘要或已有重复事实。若无法抽象为长期可复用的共有行为规则或真实记忆更新，不要调用 `memory.propose_approval`；\n6. 审计收口：完成后调用 turn.end 输出简洁审计结论（说明是否发现架构漂移、本机 CPU/GPU/内存占用变化估算、是否检查了记忆更新以及是否提交了高价值审批项）。记忆 Agent 独立运行，不阻塞交付，也不替主任务宣称完成。",
+            closed.title, closed.task_id, outcome, summary, user_signal_block, host_resource_block, memory_agent_key
+        );
+        let created = self
+            .create_task(
+                crate::TaskCreateInput {
+                    title: format!("{marker} {clipped_title}"),
+                    directive: audit_directive,
+                    project_id: Some(proj_id),
+                    parent_task_id: None,
+                    creator_id: Some("framework-memory-auditor".into()),
+                    initial_owner: Some(memory_agent_key.clone()),
+                    agent_key: Some(memory_agent_key.clone()),
+                    workspace_cwd: cwd,
+                    ..Default::default()
+                },
+                true,
+            )
+            .ok()?;
+        Some(created.snapshot.task_id)
+    }
+
+    /// Post-task Layer 1 stream memory recorder:
+    /// Records completed task checkpoints into Layer 1 stream memory ONLY.
+    /// Does NOT auto-enqueue routine task execution summaries into `pending.jsonl` —
+    /// approval proposals must come exclusively from curated high-value Memory Agent
+    /// proposals (`memory.propose_approval`: Skill supplements, missing real architecture /
+    /// workflow / Ontology facts, and painful error memories).
+    pub fn global_memory_index_path(&self) -> PathBuf {
+        self.config.data_root.join("memory").join("memory.md")
+    }
+
+    /// Canonical `SOUL.md` path (`~/.humanagent/memory/SOUL.md`).
+    pub fn soul_md_path(&self) -> PathBuf {
+        self.config.data_root.join("memory").join("SOUL.md")
+    }
+
+    /// Canonical `USER.md` path (`~/.humanagent/memory/USER.md`).
+    pub fn user_md_path(&self) -> PathBuf {
+        self.config.data_root.join("memory").join("USER.md")
+    }
+
+    fn read_capped_md(path: &std::path::Path, max_chars: usize) -> Option<String> {
+        let raw = std::fs::read_to_string(path).ok()?;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let clipped: String = trimmed.chars().take(max_chars).collect();
+        Some(if trimmed.chars().count() > max_chars {
+            format!("{clipped}\n...(truncated)")
+        } else {
+            clipped
+        })
+    }
+
+    /// Cache-friendly scoped core memory loader for `turn_loop`:
+    /// - CEO (or global scope): loads ONLY global `memory.md` (first 1000 bytes + progressive TOC).
+    /// - Project roles (Explicit/Implicit/Subagents): loads ONLY that project's `memory.md`
+    ///   (prefers `memory/projects/<pid>/memory.md`, falls back to `memory/projects/<pid>.md`).
+    /// - Missing or empty files are silently skipped (no placeholder file or empty block created).
+    /// - Excludes volatile reversed Layer-1 stream / pending items so KV cache prefix stays frozen.
+    pub fn build_scoped_core_memory_prompt(
+        &self,
+        role: ha_types::ConsoleAgentRole,
+        project_id: Option<&str>,
+    ) -> String {
+        let pid = project_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != DEFAULT_GLOBAL_PROJECT_ID);
+        if role == ha_types::ConsoleAgentRole::Ceo || pid.is_none() {
+            let candidates = [
+                self.global_memory_index_path(),
+                self.config.data_root.join("memory").join("global").join("memory.md"),
+            ];
+            for path in candidates {
+                if let Ok(raw) = std::fs::read_to_string(&path) {
+                    if let Some(rendered) =
+                        format_two_tier_memory_doc(&raw, &path, "全局核心记忆 (memory.md)", 1000)
+                    {
+                        return rendered;
+                    }
+                }
+            }
+            return String::new();
+        }
+        let pid = pid.unwrap();
+        let proj_dir_doc = self
+            .config
+            .data_root
+            .join("memory")
+            .join("projects")
+            .join(pid)
+            .join("memory.md");
+        let legacy_proj_doc = self.memory_target_file(&MemoryTargetScope::ProjectMemory, Some(pid));
+        for path in [proj_dir_doc, legacy_proj_doc] {
+            if let Ok(raw) = std::fs::read_to_string(&path) {
+                if let Some(rendered) =
+                    format_two_tier_memory_doc(&raw, &path, &format!("项目核心记忆 ({pid})"), 1000)
+                {
+                    return rendered;
+                }
+            }
+        }
+        String::new()
+    }
+
+    /// Loads `SOUL.md` + `USER.md` (fallback `user-preferences.md`) ONLY for user-facing roles
+    /// (`Ceo` and `Explicit`). Returns `None` for `Implicit` / `Memory` / subagents, or when
+    /// neither file exists / has content.
+    pub fn build_explicit_persona_and_user_prompt(
+        &self,
+        role: ha_types::ConsoleAgentRole,
+    ) -> Option<String> {
+        if !matches!(
+            role,
+            ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
+        ) {
+            return None;
+        }
+        let soul = Self::read_capped_md(&self.soul_md_path(), 4000);
+        let user = Self::read_capped_md(&self.user_md_path(), 4000).or_else(|| {
+            let legacy = self.memory_target_file(&MemoryTargetScope::UserPreference, None);
+            Self::read_capped_md(&legacy, 4000)
+        });
+        ha_operators::context_op::build_persona_and_user_reference_message(
+            soul.as_deref(),
+            user.as_deref(),
+        )
+    }
+
+    /// Build context prompt from:
+    /// 1) Two-tier `memory.md` index (first 1000 bytes verbatim + progressive heading/link directory of remainder)
+    ///    for global `memory.md` and (when scoped) `memory/projects/<projectId>.md`.
+    /// 2) Active curated & stream memory entries:
+    ///    - Approved memories are tagged `[已审批]`.
+    ///    - Unapproved pending memories are STILL read by default, explicitly tagged `[未审批]`.
+    ///    - Removed memories are completely excluded.
+    pub fn build_memory_context_prompt(&self, project_id: Option<&str>) -> String {
+        let mut sections = Vec::<String>::new();
+
+        let global_idx = self.global_memory_index_path();
+        if let Ok(raw) = std::fs::read_to_string(&global_idx) {
+            if let Some(rendered) = format_two_tier_memory_doc(&raw, &global_idx, "全局核心记忆 (memory.md)", 1000) {
+                sections.push(rendered);
+            }
+        }
+
+        if let Some(pid) = project_id.filter(|s| !s.trim().is_empty() && *s != DEFAULT_GLOBAL_PROJECT_ID) {
+            let proj_doc = self.memory_target_file(&MemoryTargetScope::ProjectMemory, Some(pid));
+            if let Ok(raw) = std::fs::read_to_string(&proj_doc) {
+                if let Some(rendered) = format_two_tier_memory_doc(&raw, &proj_doc, &format!("项目核心记忆 ({pid})"), 1000) {
+                    sections.push(rendered);
+                }
+            }
+        }
+
+        let memories = self.list_active_memories(project_id);
+        if !memories.is_empty() {
+            let mut lines = vec!["# Memory Context (Layer 1 Stream + Curated Memories)".to_string()];
+            for m in memories.iter().rev().take(24) {
+                let tag = if m.approved { "[已审批]" } else { "[未审批]" };
+                let scope_label = match m.scope {
+                    MemoryTargetScope::UserPreference => "用户偏好",
+                    MemoryTargetScope::GlobalMemory => "全局记忆",
+                    MemoryTargetScope::ProjectMemory => "项目记忆",
+                };
+                lines.push(format!("- {tag}[{scope_label}] {}: {}", m.title, m.content));
+            }
+            sections.push(lines.join("\n"));
+        }
+
+        sections.join("\n\n")
+    }
+
+    pub fn list_pending_memories(&self) -> Vec<Value> {
+        self.list_active_memories(None)
+            .into_iter()
+            .filter(|m| !m.approved && m.status == MemoryApprovalStatus::Pending)
+            .filter_map(|m| serde_json::to_value(m).ok())
+            .collect()
+    }
+
+    pub fn list_pending_memories_grouped(&self, project_id: Option<&str>) -> Value {
+        let items: Vec<MemoryEntry> = self
+            .list_active_memories(project_id)
+            .into_iter()
+            .filter(|m| !m.approved && m.status == MemoryApprovalStatus::Pending)
+            .collect();
+        let mut by_scope: BTreeMap<&'static str, Vec<Value>> = BTreeMap::new();
+        for item in &items {
+            let key = match item.scope {
+                MemoryTargetScope::UserPreference => "用户喜好与偏好",
+                MemoryTargetScope::GlobalMemory => "全局记忆",
+                MemoryTargetScope::ProjectMemory => "项目记忆",
+            };
+            if let Ok(v) = serde_json::to_value(item) {
+                by_scope.entry(key).or_default().push(v);
+            }
+        }
+        let grouped: Vec<Value> = by_scope
+            .into_iter()
+            .map(|(group, entries)| json!({ "group": group, "items": entries }))
+            .collect();
+        let items_json: Vec<Value> = items
+            .into_iter()
+            .filter_map(|m| serde_json::to_value(m).ok())
+            .collect();
+        json!({ "items": items_json, "grouped": grouped })
+    }
+
+    /// Sends a user revision comment back to the Memory Agent so it re-organizes and
+    /// re-submits an improved, cleanly formatted Markdown memory proposal.
+    pub fn revise_pending_memory(
+        self: &std::sync::Arc<Self>,
+        id: &str,
+        comment: &str,
+    ) -> Result<Option<String>, crate::KernelError> {
+        let trimmed = comment.trim();
+        if trimmed.is_empty() {
+            return Err(crate::KernelError::Invalid("修改意见不能为空".into()));
+        }
+        let target = self
+            .list_pending_memories()
+            .into_iter()
+            .find(|e| e.get("id").and_then(|v| v.as_str()) == Some(id));
+        let Some(entry) = target else {
+            return Ok(None);
+        };
+        let _ = self.resolve_pending_memory(id, false);
+        let pid = entry
+            .get("projectId")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID)
+            .to_string();
+        let mem_agent = ha_types::agent_key_for_project(&pid, ha_types::ConsoleAgentRole::Memory);
+        let scope_str = entry
+            .get("scope")
+            .and_then(|v| v.as_str())
+            .unwrap_or("project_memory");
+        let orig_title = entry
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("未命名记忆提案");
+        let orig_content = entry
+            .get("content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let directive = format!(
+            "[记忆修订 · 按用户意见重新整理]\n用户对原待审批记忆提案给出了修改意见，请你按意见重新提炼并再次调用 `memory.propose_approval(scope=\"{scope_str}\", projectId=\"{pid}\", title=\"...\", content=\"...\")` 提交新版提案，完成后立即 `turn.end`。\n\n【原标题】{}\n【原内容】\n{}\n\n【用户修改意见】\n{}\n\n要求：\n1. 严格遵循用户修改意见；\n2. 只保留项目级抽象、有价值的方法或高价值规则，去除日常流水账；\n3. 使用清晰易读的 Markdown 结构（如 `### 适用场景`、`### 核心方法或抽象规则`、`### 价值与边界`）。",
+            orig_title, orig_content, trimmed
+        );
+        let cwd = self.find_project_cwd(&pid);
+        let created = self.create_task(
+            crate::TaskCreateInput {
+                title: format!("[记忆修订] {orig_title}"),
+                directive,
+                workspace_cwd: cwd,
+                project_id: Some(pid),
+                agent_key: Some(mem_agent.clone()),
+                initial_owner: Some(mem_agent),
+                creator_id: Some("user".to_string()),
+                ..Default::default()
+            },
+            true,
+        )?;
+        Ok(Some(created.snapshot.task_id))
+    }
+
+    pub fn record_memory_review_advice(
+        &self,
+        id: &str,
+        advice: ha_types::MemoryReviewAdvice,
+    ) -> bool {
+        let path = self.config.data_root.join("memory").join("pending.jsonl");
+        let mut m = BTreeMap::new();
+        m.insert("id".into(), Value::String(id.to_string()));
+        m.insert("reviewAdvice".into(), json!(advice));
+        self.store.append(&path, "memory.reviewed", m).is_ok()
+    }
+
+    /// Spawn a read-only independent `SubagentRole::Reviewer` task inside the proposal's
+    /// target project to audit facts, scope, and durability against the codebase & existing memory.
+    /// Auto policy: when `auto_reject == true` and Reviewer returns `REJECT`, the proposal is
+    /// automatically rejected; `APPROVE` NEVER auto-approves and always waits for human confirmation.
+    pub fn request_memory_independent_review(
+        self: &std::sync::Arc<Self>,
+        id: &str,
+        auto_reject: bool,
+    ) -> Result<Option<Value>, crate::KernelError> {
+        let entry_opt = self
+            .list_active_memories(None)
+            .into_iter()
+            .find(|m| m.id == id && !m.approved && m.status == MemoryApprovalStatus::Pending);
+        let Some(entry) = entry_opt else {
+            return Ok(None);
+        };
+        let pid = entry
+            .project_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID)
+            .to_string();
+        let cwd = self.find_project_cwd(&pid);
+        let implicit_key = ha_types::agent_key_for_project(&pid, ha_types::ConsoleAgentRole::Implicit);
+        let scope_label = match entry.scope {
+            MemoryTargetScope::UserPreference => "用户偏好 (user_preference)",
+            MemoryTargetScope::GlobalMemory => "全局记忆 (global_memory)",
+            MemoryTargetScope::ProjectMemory => "项目记忆 (project_memory)",
+        };
+        let auto_flag = if auto_reject { "auto" } else { "manual" };
+        let creator_tag = format!("framework-memory-reviewer:{id}:{auto_flag}");
+        let directive = format!(
+            "[记忆提案独立审计 · 只读 Reviewer]\n\
+            你是当前项目（{pid}）的独立只读 Reviewer。请核查下面这条待审批记忆提案是否值得入库：\n\
+            - 提案 ID：{id}\n\
+            - 归属：{scope_label}\n\
+            - 标题：{}\n\
+            - 内容：\n{}\n\n\
+            请执行只读核查：\n\
+            1. 核对提案中的文件路径、符号、架构约束或规则是否与当前代码库事实一致，有无虚构或过时信息；\n\
+            2. 核对是否属于高价值、可复用的项目级规则/方法/抽象（而非单次任务流水账、状态播报或与现有记忆重复的冗余条目）；\n\
+            3. 核对归属范围是否正确（特定项目细节不得混入全局记忆）；\n\
+            4. 不要修改任何文件，不要调用 ask.user / permission.request；核查完成后立即调用 `turn.end(outcome=\"succeeded\", summary=\"...\")`。\n\
+            5. `summary` 第一行必须严格以 `VERDICT: APPROVE` 或 `VERDICT: REJECT` 开头，随后换行给出 2–4 句简洁、带代码/记忆证据的审计建议。",
+            entry.title, entry.content
+        );
+        let created = self.create_task(
+            crate::TaskCreateInput {
+                title: format!("[记忆独立审计] {}", entry.title),
+                directive,
+                workspace_cwd: cwd,
+                project_id: Some(pid.clone()),
+                agent_key: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key),
+                creator_id: Some(creator_tag),
+                subagent_role: Some(ha_types::SubagentRole::Reviewer),
+                task_kind: Some(ha_types::TaskKind::Search),
+                write_scope: Vec::new(),
+                ..Default::default()
+            },
+            true,
+        )?;
+        let reviewer_tid = created.snapshot.task_id.clone();
+        let advice = ha_types::MemoryReviewAdvice {
+            status: "running".to_string(),
+            verdict: "pending".to_string(),
+            reason: format!(
+                "已派发项目 {pid} 独立 Reviewer 审计{}...",
+                if auto_reject { "（开启自动拒绝）" } else { "" }
+            ),
+            auto_rejected: false,
+            reviewer_task_id: Some(reviewer_tid.clone()),
+            updated_at: chrono::Utc::now().to_rfc3339(),
+        };
+        self.record_memory_review_advice(id, advice.clone());
+        Ok(Some(json!({
+            "ok": true,
+            "id": id,
+            "projectId": pid,
+            "autoReject": auto_reject,
+            "reviewerTaskId": reviewer_tid,
+            "reviewAdvice": advice,
+        })))
+    }
+
+    /// Callback invoked when a `framework-memory-reviewer:<mem_id>:<auto|manual>` Reviewer task finishes.
+    /// Returns `true` if `snap` was a memory independent review task (handled & self-closed).
+    pub(crate) fn complete_memory_independent_review(
+        &self,
+        snap: &ha_types::TaskSnapshot,
+        outcome: &str,
+        summary_note: &str,
+    ) -> bool {
+        let Some(creator) = snap.creator_id.as_deref() else {
+            return false;
+        };
+        let Some(rest) = creator.strip_prefix("framework-memory-reviewer:") else {
+            return false;
+        };
+        let mut parts = rest.splitn(2, ':');
+        let mem_id = parts.next().unwrap_or("").trim();
+        let auto_reject = parts.next().unwrap_or("manual").trim() == "auto";
+        if mem_id.is_empty() {
+            return false;
+        }
+
+        let trimmed = summary_note.trim();
+        let upper = trimmed.to_ascii_uppercase();
+        let first_line = trimmed.lines().next().unwrap_or("").trim().to_ascii_uppercase();
+        let is_reject = outcome.eq_ignore_ascii_case("failed")
+            || first_line.contains("VERDICT: REJECT")
+            || first_line.starts_with("REJECT")
+            || (upper.contains("VERDICT: REJECT") && !upper.contains("VERDICT: APPROVE"));
+
+        let verdict = if is_reject { "reject" } else { "approve" };
+        let status = if is_reject {
+            if auto_reject {
+                "auto_rejected"
+            } else {
+                "recommend_reject"
+            }
+        } else {
+            // APPROVE NEVER auto-approves — always requires human confirmation.
+            "recommend_approve"
+        };
+        let reason = if trimmed.is_empty() {
+            if is_reject {
+                "独立审计建议拒绝该提案。".to_string()
+            } else {
+                "独立审计建议通过，待人工确认入库。".to_string()
+            }
+        } else {
+            trimmed.to_string()
+        };
+
+        let auto_rejected = is_reject && auto_reject && self.resolve_pending_memory(mem_id, false);
+        let advice = ha_types::MemoryReviewAdvice {
+            status: status.to_string(),
+            verdict: verdict.to_string(),
+            reason,
+            auto_rejected,
+            reviewer_task_id: Some(snap.task_id.clone()),
+            updated_at: chrono::Utc::now().to_rfc3339(),
+        };
+        self.record_memory_review_advice(mem_id, advice);
+
+        let mut close_map = BTreeMap::new();
+        close_map.insert("outcome".into(), Value::String(outcome.to_string()));
+        close_map.insert("summary".into(), Value::String(trimmed.to_string()));
+        close_map.insert("closedBy".into(), Value::String("framework-memory-reviewer".into()));
+        let _ = self
+            .store
+            .append(&self.store.journal_path(&snap.task_id), "task.closed", close_map);
+        true
+    }
+
+    pub fn resolve_pending_memory(&self, id: &str, approved: bool) -> bool {
+        let entry_opt = self
+            .list_active_memories(None)
+            .into_iter()
+            .find(|m| m.id == id);
+        let path = self.config.data_root.join("memory").join("pending.jsonl");
+        let mut m = BTreeMap::new();
+        m.insert("id".into(), Value::String(id.to_string()));
+        let kind = if approved {
+            "memory.approved"
+        } else {
+            let is_meta_reflection = entry_opt
+                .as_ref()
+                .map(|e| {
+                    e.is_meta_reflection
+                        || e.title.starts_with("用户对记忆 Agent")
+                        || e.title.starts_with("用户记忆筛选偏好")
+                })
+                .unwrap_or(false);
+            if !is_meta_reflection {
+                m.insert("trackReflection".into(), Value::Bool(true));
+            }
+            "memory.removed"
+        };
+        let mut ok = match self.store.append(&path, kind, m) {
+            Ok(_) => true,
+            Err(e) => {
+                eprintln!("[ha-runtime] resolve_pending_memory append failed for {id}: {e}");
+                false
+            }
+        };
+        if let Some(entry) = entry_opt {
+            let target = PathBuf::from(&entry.target_file);
+            if approved {
+                let marker = format!("<!-- mem:{} -->", entry.id);
+                let existing = std::fs::read_to_string(&target).unwrap_or_default();
+                if !existing.contains(&marker) {
+                    let block = format!(
+                        "\n{marker}\n- [已审批] {}: {}\n<!-- /mem:{} -->\n",
+                        entry.title, entry.content, entry.id
+                    );
+                    if let Err(e) = crate::workspace::write_file_atomic(&target, &format!("{existing}{block}")) {
+                        eprintln!("[ha-runtime] failed to write approved memory {}: {e}", target.display());
+                        ok = false;
+                    }
+                }
+            } else if let Ok(existing) = std::fs::read_to_string(&target) {
+                let start_tag = format!("<!-- mem:{} -->", entry.id);
+                let end_tag = format!("<!-- /mem:{} -->", entry.id);
+                if let (Some(s), Some(e)) = (existing.find(&start_tag), existing.find(&end_tag)) {
+                    let mut cleaned = String::new();
+                    cleaned.push_str(&existing[..s]);
+                    cleaned.push_str(&existing[e + end_tag.len()..]);
+                    if let Err(err) = crate::workspace::write_file_atomic(&target, &cleaned) {
+                        eprintln!("[ha-runtime] failed to clean removed memory {}: {err}", target.display());
+                        ok = false;
+                    }
+                }
+            }
+        }
+        ok
+    }
+
+    /// Schedule a debounced post-rejection habit reflection so that once the user finishes
+    /// rejecting a batch of memory proposals (and stops clicking / leaves), the Memory Agent
+    /// analyzes WHY they were rejected and proposes an abstracted `user_preference` rule.
+    pub fn schedule_rejection_habit_reflection(self: &std::sync::Arc<Self>, debounce_secs: u64) {
+        use std::sync::atomic::Ordering;
+        let gen = self.rejection_reflection_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let rt = std::sync::Arc::clone(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(debounce_secs)).await;
+            if rt.rejection_reflection_gen.load(Ordering::SeqCst) == gen {
+                let _ = rt.trigger_rejection_habit_reflection();
+            }
+        });
+    }
+
+}

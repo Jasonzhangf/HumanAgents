@@ -1,0 +1,258 @@
+use super::*;
+
+mod backend_dispatch;
+mod http_sse;
+
+impl KernelRuntime {
+    pub(in crate::turn_loop) async fn run_live_turn(
+        self: &Arc<Self>,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        holder: &String,
+        ws_root: &PathBuf,
+        abort_rx: &mut watch::Receiver<bool>,
+    ) -> Result<crate::LiveTurnContext, ()> {
+        let role = ConsoleAgentRole::from_agent_key(&holder);
+        let allowed = snap
+            .subagent_role
+            .and_then(ha_config::read_only_subagent_tools)
+            .unwrap_or_else(|| default_allowed_tools(role));
+        let is_reviewer_subagent = snap.subagent_role == Some(ha_types::SubagentRole::Reviewer);
+        let tools: Vec<ToolDefinition> = core_tool_definitions_for_role(role)
+            .into_iter()
+            .filter(|t| allowed.contains(&t.name.as_str()))
+            // Standard Framework Flow: read-only independent Reviewer subagents return verdicts
+            // directly to their parent via `turn.end` and NEVER receive approval/ask tools.
+            .filter(|t| {
+                !is_reviewer_subagent
+                    || !matches!(
+                        t.name.as_str(),
+                        "ask.agent" | "ask.user" | "permission.request"
+                    )
+            })
+            .collect();
+
+        let (mut messages, journal_len_at_start) =
+            self.assemble_turn_context(task_id, snap, holder, role);
+
+        // Honor task-level exponential error backoff before hitting providers again
+        // (prevents back-to-back retry storms when child escalations or patrol wakeups re-enqueue a failing task).
+        if let Some((err_count, wait_dur)) = self.remaining_task_error_backoff(task_id) {
+            let mut bm = BTreeMap::new();
+            bm.insert("attempt".into(), Value::from(err_count as u64));
+            bm.insert("delayMs".into(), Value::from(wait_dur.as_millis() as u64));
+            bm.insert(
+                "error".into(),
+                Value::String("consecutive_error_backoff".into()),
+            );
+            let _ = self
+                .store
+                .append(&self.store.journal_path(task_id), "task.retry", bm);
+            let aborted_during_backoff = tokio::select! {
+                biased;
+                _ = abort_rx.changed() => *abort_rx.borrow(),
+                _ = tokio::time::sleep(wait_dur) => false,
+            };
+            if aborted_during_backoff {
+                if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+                    self.write_state()
+                        .tasks
+                        .insert(task_id.to_string(), rebuilt);
+                }
+                {
+                    let mut st = self.write_state();
+                    st.active.remove(task_id);
+                    st.abort_txs.remove(task_id);
+                }
+                self.broadcast_update("task.updated", json!({ "taskId": task_id }));
+                return Err(());
+            }
+        }
+
+        let is_ceo_emergency_pool =
+            ha_types::ConsoleAgentRole::from_agent_key(&holder) == ha_types::ConsoleAgentRole::Ceo;
+        let mut used_failover = false;
+        let mut tried_providers: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let endpoint_opt = match self.resolve_live_endpoint_with_meta_for_task(&snap).await {
+            Ok(ep_meta) => {
+                if self.is_provider_circuit_open(&ep_meta.1) {
+                    tried_providers.insert(ep_meta.1.clone());
+                    let exclude: Vec<String> = tried_providers.iter().cloned().collect();
+                    if let Ok(Some(fb_meta)) = self
+                        .resolve_next_healthy_fallback_endpoint(&snap, &exclude)
+                        .await
+                    {
+                        used_failover = true;
+                        tried_providers.insert(fb_meta.1.clone());
+                        self.record_provider_failover_event(&ep_meta.1);
+                        let mut fm = BTreeMap::new();
+                        fm.insert(
+                            "reason".into(),
+                            Value::String("circuit_open_preflight".into()),
+                        );
+                        fm.insert("fromProvider".into(), Value::String(ep_meta.1.clone()));
+                        fm.insert("fallbackProvider".into(), Value::String(fb_meta.1.clone()));
+                        fm.insert(
+                            "fallbackModel".into(),
+                            Value::String(fb_meta.0.model.clone()),
+                        );
+                        let _ = self.store.append(
+                            &self.store.journal_path(task_id),
+                            "provider.failover",
+                            fm,
+                        );
+                        Some(fb_meta)
+                    } else {
+                        Some(ep_meta)
+                    }
+                } else {
+                    tried_providers.insert(ep_meta.1.clone());
+                    Some(ep_meta)
+                }
+            }
+            Err(err_msg) => {
+                if let Ok(Some(fb_meta)) = self
+                    .resolve_next_fallback_endpoint_with_meta_for_task(&snap, &mut tried_providers)
+                    .await
+                {
+                    used_failover = true;
+                    tried_providers.insert(fb_meta.1.clone());
+                    let mut fm = BTreeMap::new();
+                    fm.insert("reason".into(), Value::String(err_msg));
+                    fm.insert("fallbackProvider".into(), Value::String(fb_meta.1.clone()));
+                    fm.insert(
+                        "fallbackModel".into(),
+                        Value::String(fb_meta.0.model.clone()),
+                    );
+                    let _ = self.store.append(
+                        &self.store.journal_path(task_id),
+                        "provider.failover",
+                        fm,
+                    );
+                    Some(fb_meta)
+                } else {
+                    let fail_summary = format!(
+                        "任务「{}」因 Provider 解析失败而终止：{err_msg}",
+                        snap.title
+                    );
+                    self.escalate_terminal_task_failure(
+                        task_id,
+                        &snap,
+                        &holder,
+                        snap.provider_id.as_deref().unwrap_or("default"),
+                        "no-key",
+                        "",
+                        "provider.resolve_failed",
+                        &fail_summary,
+                        &[],
+                        &tried_providers,
+                        None,
+                    );
+                    None
+                }
+            }
+        };
+        let Some((endpoint, resolved_provider_id, resolved_key_id)) = endpoint_opt else {
+            // Fall through to unified post-turn snapshot rebuild and active-lease cleanup below.
+            if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+                self.write_state()
+                    .tasks
+                    .insert(task_id.to_string(), rebuilt);
+            }
+            {
+                let mut st = self.write_state();
+                st.active.remove(task_id);
+                st.abort_txs.remove(task_id);
+            }
+            self.broadcast_update("task.updated", json!({ "taskId": task_id }));
+            return Err(());
+        };
+
+        let cache_key = Some(ha_operators::context_op::build_prompt_cache_key(
+            snap.project_id.as_deref(),
+            role,
+            snap.subagent_role,
+            "turn",
+        ));
+        let session_id = Some(format!("ha-task-{task_id}"));
+        let debug_path = self.agent_debug_trace_path(&holder);
+        messages = self
+            .run_stream_loop(
+                task_id,
+                snap,
+                holder,
+                ws_root,
+                abort_rx,
+                messages,
+                tools,
+                endpoint,
+                resolved_provider_id,
+                resolved_key_id,
+                used_failover,
+                tried_providers,
+                is_ceo_emergency_pool,
+                cache_key,
+                session_id,
+                debug_path,
+                role,
+                allowed,
+                is_reviewer_subagent,
+            )
+            .await;
+        Ok(crate::LiveTurnContext {
+            holder: holder.clone(),
+            role,
+            workspace_cwd: snap.workspace_cwd.clone(),
+            checkpoint_count: snap.checkpoints.len(),
+            seen_journal_len: journal_len_at_start,
+            messages,
+        })
+    }
+
+    /// Generates a strictly sequential, hierarchical, monotonically increasing request ID
+    /// for the immutable bottom-layer debug ledger:
+    /// `<projectId>.<role>.<sessionOrTicket>.req-<0001..>`
+    pub fn next_hierarchical_request_id(
+        &self,
+        agent_key: &str,
+        ticket_or_session: Option<&str>,
+    ) -> String {
+        let proj = ha_types::project_id_from_agent_key(agent_key);
+        let proj_seg = if proj.is_empty() {
+            ha_types::DEFAULT_GLOBAL_PROJECT_ID
+        } else {
+            proj
+        };
+        let role_seg = match ConsoleAgentRole::from_agent_key(agent_key) {
+            ConsoleAgentRole::Ceo => "ceo",
+            ConsoleAgentRole::Explicit => "explicit",
+            ConsoleAgentRole::Implicit => "implicit",
+            ConsoleAgentRole::Memory => "memory",
+        };
+        let session_seg = ticket_or_session
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("s0");
+        let trace_path = self.agent_debug_trace_path(agent_key);
+        let req_seq = self.store.next_seq_for_path(&trace_path);
+        format!("{proj_seg}.{role_seg}.{session_seg}.req-{:04}", req_seq)
+    }
+
+    pub fn agent_debug_trace_path(&self, agent_key: &str) -> PathBuf {
+        let safe: String = agent_key
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        self.config
+            .data_root
+            .join("debug")
+            .join(format!("{safe}.trace.jsonl"))
+    }
+}

@@ -1,0 +1,615 @@
+import { state, findCurrentSelection } from '../../state/store.js';
+import {
+  computeStatusSnapshot,
+  isAttentionTaskStatus,
+  selectTaskTreeStatus,
+} from '../../operators/status-selector.js';
+import { esc, formatOwnerLabel } from '../../operators/task-tree.js';
+import { formatElapsed, renderMarkdown } from '../../operators/checkpoint-view.js';
+import { captureFoldState, restoreFoldState } from '../../operators/fold-state.js';
+import { captureWaitingInputFocus, restoreWaitingInputFocus } from './composer-bar.js';
+
+export function currentNavLabel() {
+  if (state.viewMode === 'global-dashboard') return '全局 Dashboard';
+  if (state.viewMode === 'approval-inbox') return '审批收件箱';
+  if (state.viewMode === 'memory-approvals') return '记忆审批';
+  if (state.viewMode === 'history') return '任务历史';
+  const { proj, agent } = findCurrentSelection();
+  if (state.selectedTaskId) {
+    const t = state.tasks.find((x) => x.taskId === state.selectedTaskId)
+      || state.allTasks.find((x) => x.taskId === state.selectedTaskId);
+    if (t) return `${(t.title || t.taskId).slice(0, 16)}${(t.title || '').length > 16 ? '…' : ''}`;
+  }
+  if (agent) return `${proj?.name ? `${proj.name} / ` : ''}${agent.name}`;
+  if (proj) return proj.name;
+  return 'CEO';
+}
+
+export function pushNavSnapshot() {
+  const snap = {
+    label: currentNavLabel(),
+    viewMode: state.viewMode,
+    scopeType: state.scopeType,
+    projId: state.projId,
+    agentKey: state.agentKey,
+    selectedTaskId: state.selectedTaskId,
+    historyScope: state.historyScope,
+  };
+  const last = state.navStack[state.navStack.length - 1];
+  if (
+    last
+    && last.viewMode === snap.viewMode
+    && last.agentKey === snap.agentKey
+    && last.selectedTaskId === snap.selectedTaskId
+    && last.projId === snap.projId
+  ) {
+    return;
+  }
+  state.navStack.push(snap);
+  if (state.navStack.length > 24) state.navStack.shift();
+}
+
+export function restoreNavSnapshot(targetIndex, { closePanel, refreshAll }) {
+  if (state.navStack.length === 0) {
+    const { proj, agent } = findCurrentSelection();
+    if (state.selectedTaskId) {
+      const cur = (state.allTasks || []).find((t) => t.taskId === state.selectedTaskId)
+        || (state.tasks || []).find((t) => t.taskId === state.selectedTaskId);
+      if (cur?.parentTaskId) {
+        const parent = (state.allTasks || []).find((t) => t.taskId === cur.parentTaskId);
+        if (parent) {
+          state.selectedTaskId = parent.taskId;
+          if (parent.agentKey) state.agentKey = parent.agentKey;
+          if (parent.projectId) state.projId = parent.projectId;
+          closePanel();
+          void refreshAll();
+          return;
+        }
+      }
+      state.selectedTaskId = null;
+      closePanel();
+      void refreshAll();
+      return;
+    }
+    if (agent?.role === 'implicit' && proj) {
+      const exp = (proj.agents || []).find((a) => a.role === 'explicit' || a.role === 'ceo');
+      if (exp) {
+        state.agentKey = exp.key;
+        state.selectedTaskId = null;
+        closePanel();
+        void refreshAll();
+        return;
+      }
+    }
+    state.selectedTaskId = null;
+    void refreshAll();
+    return;
+  }
+  const idx = typeof targetIndex === 'number'
+    ? Math.max(0, Math.min(targetIndex, state.navStack.length - 1))
+    : state.navStack.length - 1;
+  const snap = state.navStack[idx];
+  state.navStack = state.navStack.slice(0, idx);
+  state.viewMode = snap.viewMode || 'agent';
+  state.scopeType = snap.scopeType || 'workspace';
+  state.projId = snap.projId;
+  state.agentKey = snap.agentKey;
+  state.selectedTaskId = snap.selectedTaskId;
+  state.historyScope = snap.historyScope || null;
+  state.openPillTaskId = null;
+  state.debugLocked = false;
+  closePanel();
+  void refreshAll();
+}
+
+export function renderNavBreadcrumbBar() {
+  const { proj, agent } = findCurrentSelection();
+  const isImplicit = agent?.role === 'implicit';
+  if (state.navStack.length === 0 && !state.selectedTaskId && !isImplicit) return '';
+
+  const explicitSibling = proj?.agents?.find((a) => a.role === 'explicit' || a.role === 'ceo') || null;
+  const allPool = new Map();
+  for (const t of (state.allTasks || [])) if (t?.taskId) allPool.set(t.taskId, t);
+  for (const t of (state.tasks || [])) if (t?.taskId) allPool.set(t.taskId, t);
+
+  const curTask = state.selectedTaskId ? allPool.get(state.selectedTaskId) : null;
+  const ancestors = [];
+  if (curTask) {
+    const seen = new Set([curTask.taskId]);
+    let walk = curTask;
+    while (walk?.parentTaskId && allPool.has(walk.parentTaskId) && !seen.has(walk.parentTaskId)) {
+      const p = allPool.get(walk.parentTaskId);
+      ancestors.unshift(p);
+      seen.add(p.taskId);
+      walk = p;
+    }
+  }
+
+  const prev = state.navStack[state.navStack.length - 1];
+  const fallbackParent = ancestors[ancestors.length - 1] || null;
+  const backLabel = prev
+    ? `← 返回（${prev.label}）`
+    : (fallbackParent
+      ? `← 返回上级（${(fallbackParent.title || fallbackParent.taskId).slice(0, 14)}${(fallbackParent.title || '').length > 14 ? '…' : ''}）`
+      : (state.selectedTaskId
+        ? `← 返回 ${agent?.name || '会话列表'}`
+        : `← 返回 ${explicitSibling?.name || '显式 Agent'}`));
+
+  let crumbsHtml = '';
+  if (state.navStack.length > 0) {
+    crumbsHtml = state.navStack.map((item, idx) =>
+      `<button type="button" class="nav-crumb" data-nav-index="${idx}">${esc(item.label)}</button><span class="nav-sep">›</span>`,
+    ).join('');
+  } else {
+    const parts = [];
+    if (explicitSibling && (isImplicit || state.selectedTaskId)) {
+      parts.push(`<button type="button" class="nav-crumb" data-select-agent="${esc(explicitSibling.key)}" data-proj-id="${esc(state.projId || '')}" data-scope-type="${esc(state.scopeType || 'workspace')}">${esc(explicitSibling.name)}</button>`);
+    }
+    if (agent && state.selectedTaskId && agent.key !== explicitSibling?.key) {
+      parts.push(`<button type="button" class="nav-crumb" data-select-agent="${esc(agent.key)}" data-proj-id="${esc(state.projId || '')}" data-scope-type="${esc(state.scopeType || 'workspace')}">${esc(agent.name)}</button>`);
+    }
+    for (const anc of ancestors) {
+      const shortT = (anc.title || anc.taskId).slice(0, 16);
+      parts.push(`<button type="button" class="nav-crumb" data-jump-callchain-task="${esc(anc.taskId)}">${esc(shortT)}${(anc.title || '').length > 16 ? '…' : ''}</button>`);
+    }
+    crumbsHtml = parts.map((p) => `${p}<span class="nav-sep">›</span>`).join('');
+  }
+
+  const exitTaskBtn = state.selectedTaskId && explicitSibling
+    ? `<button type="button" class="subtle-btn nav-home-btn" data-select-agent="${esc(explicitSibling.key)}" data-proj-id="${esc(state.projId || '')}" data-scope-type="${esc(state.scopeType || 'workspace')}">返回入口</button>`
+    : '';
+
+  return `<div class="nav-breadcrumb-bar is-sticky">
+    <button type="button" class="nav-back-btn" data-nav-back="1">${esc(backLabel)}</button>
+    <div class="nav-crumb-trail">${crumbsHtml}<span class="nav-crumb current">${esc(currentNavLabel())}</span></div>
+    ${exitTaskBtn}
+  </div>`;
+}
+
+export function renderEventCardHtml(m, focusClass, attrs) {
+  const card = m.data.eventCard || {};
+  const status = String(card.status || 'succeeded').toLowerCase();
+  const statusMeta = status === 'failed'
+    ? { cls: 'is-failed', label: '失败' }
+    : (status === 'stopped'
+      ? { cls: 'is-stopped', label: '已停止' }
+      : (status === 'waiting'
+        ? { cls: 'is-waiting', label: '待处理' }
+        : { cls: 'is-succeeded', label: '已完成' }));
+  const sourceLabel = card.sourceAgent ? formatOwnerLabel(card.sourceAgent) : '';
+  const taskId = card.taskId || m.data?.taskId || '';
+  const taskTitle = card.taskTitle || taskId;
+  const projId = card.projectId || state.projId || '';
+  const liveInProj = projId
+    ? (state.allTasks || []).filter((t) => t.projectId === projId && ['running', 'queued', 'created'].includes(t.status)).length
+    : 0;
+  const projectDone = Boolean(card.projectDone) && liveInProj === 0;
+  const projectPill = liveInProj > 0
+    ? `<span class="event-card-proj-pill is-running"><span class="pulse-dot"></span>推进中 · ${liveInProj} 个任务</span>`
+    : `<span class="event-card-proj-pill ${projectDone ? 'is-done' : 'is-open'}">${projectDone ? '项目已收口' : '项目进行中'}</span>`;
+  const taskLinkHtml = taskId
+    ? `<button type="button" class="event-card-task-link" data-enter-task="${esc(taskId)}" data-proj-id="${esc(projId)}">${esc(taskTitle)} ›</button>`
+    : (taskTitle ? `<span class="event-card-task-title">${esc(taskTitle)}</span>` : '');
+  const items = Array.isArray(card.items) ? card.items : [];
+  const bodyHtml = items.length > 0
+    ? `<div class="event-card-items">${items.map((it) => {
+        const itFail = String(it.status || '').toLowerCase() !== 'succeeded';
+        const itOwner = it.agentKey ? formatOwnerLabel(it.agentKey) : '';
+        return `<div class="event-card-item">
+          <div class="event-card-item-head">
+            <span class="event-card-dot ${itFail ? 'is-failed' : 'is-succeeded'}"></span>
+            <button type="button" class="event-card-task-link" data-enter-task="${esc(it.taskId || '')}" data-agent-key="${esc(it.agentKey || '')}" data-proj-id="${esc(projId)}">${esc(it.title || it.taskId || '子任务')} ›</button>
+            ${itOwner ? `<span class="event-card-meta">${esc(itOwner)}</span>` : ''}
+          </div>
+          ${it.summary ? `<div class="event-card-item-summary md-body">${renderMarkdown(String(it.summary))}</div>` : ''}
+        </div>`;
+      }).join('')}</div>`
+    : `<div class="event-card-summary md-body">${renderMarkdown(String(card.summary || m.data?.content || ''))}</div>`;
+  return `<div class="msg event-card-msg ${statusMeta.cls}${focusClass}"${attrs}>
+    <div class="event-card-head">
+      <div class="event-card-head-left">
+        <span class="event-card-status ${statusMeta.cls}">${statusMeta.label}</span>
+        ${sourceLabel ? `<span class="event-card-meta">来自 ${esc(sourceLabel)}</span>` : ''}
+        ${taskLinkHtml}
+      </div>
+      ${projectPill}
+    </div>
+    ${bodyHtml}
+  </div>`;
+}
+
+export function resolveSourceMeta(rawSender) {
+  const key = String(rawSender || '').trim();
+  if (!key) return null;
+  for (const gp of (state.globalProjects || [])) {
+    const a = (gp.agents || []).find((x) => x.key === key);
+    if (a) {
+      const explicitAgent = (gp.agents || []).find((x) => x.role === 'ceo' || x.role === 'explicit') || a;
+      return {
+        wsName: gp.name || '全局总控处理中心',
+        projId: gp.id,
+        scopeType: 'global',
+        agentKey: a.key,
+        explicitAgentKey: explicitAgent.key,
+        agentName: a.name || formatOwnerLabel(a.key),
+      };
+    }
+  }
+  for (const ws of (state.workspaces || [])) {
+    for (const p of (ws.projects || [])) {
+      const explicitAgent = (p.agents || []).find((x) => x.role === 'explicit' || x.role === 'ceo');
+      const a = (p.agents || []).find((x) => x.key === key);
+      if (a) {
+        return {
+          wsName: ws.name || p.name || p.id,
+          projId: p.id,
+          scopeType: 'workspace',
+          agentKey: a.key,
+          explicitAgentKey: explicitAgent?.key || a.key,
+          agentName: a.name || formatOwnerLabel(a.key),
+        };
+      }
+      if (key.startsWith(`${p.id}:`)) {
+        return {
+          wsName: ws.name || p.name || p.id,
+          projId: p.id,
+          scopeType: 'workspace',
+          agentKey: key,
+          explicitAgentKey: explicitAgent?.key || key,
+          agentName: formatOwnerLabel(key),
+        };
+      }
+    }
+  }
+  return {
+    wsName: key.split(':')[0] || key,
+    projId: key.includes(':') ? key.split(':')[0] : '',
+    scopeType: 'workspace',
+    agentKey: '',
+    explicitAgentKey: '',
+    agentName: formatOwnerLabel(key),
+  };
+}
+
+export function parseIncomingAgentMessage(rawContent) {
+  const src = String(rawContent || '').trimStart();
+  if (!src.startsWith('[来自 ')) return null;
+  const closeIdx = src.indexOf(']');
+  if (closeIdx <= 4) return null;
+  const headerInner = src.slice('[来自 '.length, closeIdx).trim();
+  const body = src.slice(closeIdx + 1).trimStart();
+  let rawSender = '';
+  let subject = '';
+  if (headerInner.includes(' · ')) {
+    const [left, ...rest] = headerInner.split(' · ');
+    rawSender = left.trim();
+    subject = rest.join(' · ').trim();
+  } else {
+    const parts = headerInner.split(/\s+/);
+    rawSender = (parts[0] || '').trim();
+    subject = parts.slice(1).join(' ').trim();
+  }
+  if (!rawSender) return null;
+  const meta = resolveSourceMeta(rawSender);
+  return { meta, subject, body };
+}
+
+export function resolveMessageChannelMeta(m, role) {
+  const { proj, agent } = findCurrentSelection();
+  const wsName = proj?.name ? String(proj.name).replace(/\s*项目$/, '') : '';
+  const selfName = agent?.name || (agent?.role === 'ceo' ? 'CEO' : '当前 Agent');
+  const selfLabel = wsName && agent?.role !== 'ceo' ? `${wsName} · ${selfName}` : selfName;
+  const rawChannel = String(m.data?.channel || m.data?.sourceChannel || m.data?.source || '').trim().toLowerCase();
+  const content = String(m.data?.content || '');
+
+  if (role === 'assistant') {
+    return {
+      side: 'left',
+      channel: m.data?.isTaskConclusion ? '任务总结' : '回复',
+      actor: selfLabel,
+    };
+  }
+  if (role === 'user') {
+    let channelLabel = '人类 · 控制台';
+    if (rawChannel.includes('qq') || content.startsWith('[QQ')) {
+      channelLabel = '人类 · QQ 通道';
+    } else if (rawChannel.includes('remote') || rawChannel.includes('cluster')) {
+      channelLabel = '人类 · 远端节点';
+    } else if (rawChannel.includes('cli') || rawChannel.includes('api')) {
+      channelLabel = '人类 · CLI / API';
+    } else if (rawChannel.includes('patrol') || rawChannel.includes('timer')) {
+      channelLabel = '定时巡检触发';
+    }
+    return {
+      side: 'right',
+      channel: channelLabel,
+      actor: '外部输入',
+    };
+  }
+  if (content.startsWith('[跨项目 Ticket')) {
+    return { side: 'right', channel: '跨项目 Ticket', actor: '外部回执' };
+  }
+  return { side: 'left', channel: '系统', actor: selfLabel };
+}
+
+export const LIVE_SESSION_STATUSES = ['created', 'queued', 'running', 'waiting', 'blocked'];
+
+export function isLiveSessionTaskStatus(status) {
+  return LIVE_SESSION_STATUSES.includes(status);
+}
+
+function isMemoryAgentTask(t) {
+  if (!t) return false;
+  if (t.creatorId === 'framework-memory-auditor' || t.agentRole === 'memory') return true;
+  const key = t.agentKey;
+  if (!key) return false;
+  for (const p of (state.globalProjects || [])) {
+    if ((p.agents || []).some((a) => a.key === key && a.role === 'memory')) return true;
+  }
+  for (const w of (state.workspaces || [])) {
+    for (const p of (w.projects || [])) {
+      if ((p.agents || []).some((a) => a.key === key && a.role === 'memory')) return true;
+    }
+  }
+  return false;
+}
+
+function isHumanAttentionTask(t) {
+  if (!t || !isAttentionTaskStatus(t.status)) return false;
+  if (t.error && !t.pendingApproval && !t.waitingQuestion && !t.pendingAsk) return false;
+  if (isMemoryAgentTask(t)) return false;
+  return t?.pendingApproval?.requiresHuman !== false;
+}
+
+export function collectUserFacingScopedTasks(agent, proj, excludeIds = new Set()) {
+  const isUserFacing = Boolean(agent && (agent.role === 'explicit' || agent.role === 'ceo'));
+  if (!isUserFacing) {
+    return { relayedApprovals: [], delegatedLiveTasks: [], allScopedTasks: [] };
+  }
+  const snap = computeStatusSnapshot(state.allTasks, state.globalProjects, state.workspaces);
+  const agentActive = snap.agentActiveTasks.get(agent.key) || [];
+  const projectScoped = proj?.id ? (snap.projectTasks.get(proj.id) || []) : [];
+
+  const relayedApprovals = [];
+  const relayedIds = new Set();
+  for (const t of agentActive) {
+    if (!t || t.archived || excludeIds.has(t.taskId) || relayedIds.has(t.taskId)) continue;
+    if (!isHumanAttentionTask(t)) continue;
+    relayedIds.add(t.taskId);
+    relayedApprovals.push(t);
+  }
+
+  const delegatedCandidates = [];
+  const seenDelegated = new Set();
+  const pushDelegated = (t) => {
+    if (!t || t.archived) return;
+    if (excludeIds.has(t.taskId) || relayedIds.has(t.taskId) || seenDelegated.has(t.taskId)) return;
+    if (!['created', 'queued', 'running'].includes(t.status)) return;
+    seenDelegated.add(t.taskId);
+    delegatedCandidates.push(t);
+  };
+  for (const t of projectScoped) pushDelegated(t);
+  for (const t of state.allTasks || []) {
+    if (t && !t.archived && t.creatorId === agent.key && isLiveSessionTaskStatus(t.status)) {
+      pushDelegated(t);
+    }
+  }
+
+  const renderedLiveIds = new Set([...excludeIds, ...relayedIds, ...seenDelegated]);
+  const delegatedLiveTasks = delegatedCandidates.filter(
+    (t) => !t.parentTaskId || !renderedLiveIds.has(t.parentTaskId),
+  );
+
+  const allScopedMap = new Map();
+  for (const t of projectScoped) if (t?.taskId) allScopedMap.set(t.taskId, t);
+  for (const t of agentActive) if (t?.taskId) allScopedMap.set(t.taskId, t);
+  for (const t of delegatedCandidates) if (t?.taskId) allScopedMap.set(t.taskId, t);
+
+  return {
+    relayedApprovals,
+    delegatedLiveTasks,
+    allScopedTasks: Array.from(allScopedMap.values()),
+  };
+}
+export function renderTaskPills(taskPillBarEl) {
+  if (!taskPillBarEl) return;
+  const { proj, agent } = findCurrentSelection();
+  const isImplicitView = Boolean(agent && agent.role === 'implicit');
+  const isUserFacingAgent = Boolean(agent && (agent.role === 'explicit' || agent.role === 'ceo'));
+  const isLiveStatus = (s) => ['created', 'queued', 'running', 'waiting', 'blocked'].includes(s);
+  const allById = new Map();
+  for (const t of state.allTasks || []) allById.set(t.taskId, t);
+  for (const t of state.tasks || []) allById.set(t.taskId, t);
+
+  let scopedTasks = state.tasks || [];
+  const isTaskFocused = Boolean(state.viewMode === 'agent' && isImplicitView && state.selectedTaskId);
+  if (isTaskFocused) {
+    const focusSet = new Set([state.selectedTaskId]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const t of allById.values()) {
+        if (t.parentTaskId && focusSet.has(t.parentTaskId) && !focusSet.has(t.taskId)) {
+          focusSet.add(t.taskId);
+          grew = true;
+        }
+      }
+    }
+    scopedTasks = Array.from(focusSet).map((id) => allById.get(id)).filter(Boolean);
+  } else if (isUserFacingAgent && proj) {
+    const { allScopedTasks } = collectUserFacingScopedTasks(agent, proj);
+    const mergedMap = new Map();
+    for (const t of scopedTasks) if (t?.taskId) mergedMap.set(t.taskId, t);
+    for (const t of allScopedTasks) if (t?.taskId && !mergedMap.has(t.taskId)) mergedMap.set(t.taskId, t);
+    scopedTasks = Array.from(mergedMap.values());
+  }
+
+  const scopedById = new Map(scopedTasks.map((t) => [t.taskId, t]));
+  const childrenByParent = new Map();
+  for (const t of allById.values()) {
+    if (!t.parentTaskId) continue;
+    if (isTaskFocused && !scopedById.has(t.taskId)) continue;
+    if (!childrenByParent.has(t.parentTaskId)) childrenByParent.set(t.parentTaskId, []);
+    childrenByParent.get(t.parentTaskId).push(t);
+  }
+
+  const findRootTask = (task) => {
+    let cur = task;
+    const seen = new Set([cur.taskId]);
+    while (cur.parentTaskId && !seen.has(cur.parentTaskId)) {
+      const parent = scopedById.get(cur.parentTaskId) || (!isTaskFocused ? allById.get(cur.parentTaskId) : null);
+      if (!parent) break;
+      seen.add(parent.taskId);
+      cur = parent;
+    }
+    return cur;
+  };
+
+  const collectDescendants = (parentId, depth = 0, out = [], seen = new Set([parentId])) => {
+    const kids = (childrenByParent.get(parentId) || []).slice().sort((a, b) => {
+      const aLive = isLiveStatus(a.status) ? 0 : 1;
+      const bLive = isLiveStatus(b.status) ? 0 : 1;
+      if (aLive !== bLive) return aLive - bLive;
+      return String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+    });
+    for (const child of kids) {
+      if (seen.has(child.taskId)) continue;
+      seen.add(child.taskId);
+      out.push({ task: child, depth });
+      collectDescendants(child.taskId, depth + 1, out, seen);
+    }
+    return out;
+  };
+
+  const liveTasks = scopedTasks.filter((t) => isLiveStatus(t.status));
+  const rootOrder = [];
+  const rootSeen = new Set();
+  for (const t of liveTasks) {
+    const root = findRootTask(t);
+    if (!rootSeen.has(root.taskId)) {
+      rootSeen.add(root.taskId);
+      rootOrder.push(root);
+    }
+  }
+  const visibleRoots = rootOrder.slice(0, 6);
+  if (visibleRoots.length === 0) {
+    taskPillBarEl.innerHTML = '';
+    return;
+  }
+
+  const allTaskList = Array.from(allById.values());
+  const pillsHtml = visibleRoots.map((root) => {
+    const descendants = collectDescendants(root.taskId);
+    const liveDescendants = descendants.filter((d) => isLiveStatus(d.task.status));
+    const treeStatus = selectTaskTreeStatus(root, allTaskList);
+    const hasRunning = treeStatus.isLive;
+    const hasBlocked = treeStatus.effectiveStatus === 'blocked';
+    const dot = hasRunning
+      ? '<span class="pulse-dot"></span>'
+      : (hasBlocked ? '<span class="step-dot fail"></span>' : '<span class="step-dot"></span>');
+    const activeTimerAnchor = root.status === 'running'
+      ? root.createdAt
+      : (liveDescendants[0]?.task?.updatedAt || liveDescendants[0]?.task?.createdAt || root.updatedAt || root.createdAt);
+    const timer = hasRunning
+      ? `<span class="live-timer" data-started-at="${esc(activeTimerAnchor)}">${formatElapsed(activeTimerAnchor)}</span>`
+      : '';
+    const ownerLabel = formatOwnerLabel(root.currentOwner || root.agentKey);
+    const roleTag = root.subagentRole ? `[${root.subagentRole}] ` : `[${ownerLabel}] `;
+    const shortTitle = root.title.length > 16 ? `${root.title.slice(0, 16)}…` : root.title;
+    const isOpen = state.openPillTaskId === root.taskId;
+    const childBadge = descendants.length > 0
+      ? `<span class="task-pill-badge">${liveDescendants.length > 0 && liveDescendants.length < descendants.length ? `${liveDescendants.length}/${descendants.length}` : descendants.length} 子任务</span>`
+      : '';
+    const caret = `<span class="task-pill-caret">${isOpen ? '▴' : '▾'}</span>`;
+    const hasRunningDescendant = liveDescendants.some((d) => d.task.status === 'running');
+    const pillStageText = hasRunning
+      ? (root.status === 'queued' && !hasRunningDescendant ? '排队待执行' : '执行中')
+      : (treeStatus.effectiveStatus === 'blocked'
+        ? '受阻待协调'
+        : (treeStatus.effectiveStatus === 'waiting' ? '等待补充信息' : (root.semanticStage || root.status)));
+    return `<button type="button" class="task-pill ${esc(treeStatus.effectiveStatus)}${isOpen ? ' is-open' : ''}" data-pill-task="${esc(root.taskId)}">${dot}<span>${esc(roleTag)}${esc(shortTitle)}</span>${childBadge}<span class="muted">${esc(pillStageText)}</span>${timer}${caret}</button>`;
+  }).join('');
+
+  const openTask = state.openPillTaskId
+    ? (visibleRoots.find((t) => t.taskId === state.openPillTaskId) || allById.get(state.openPillTaskId) || null)
+    : null;
+  const prevPopover = taskPillBarEl.querySelector('.task-pill-popover');
+  const isSameOpen = Boolean(openTask && prevPopover && prevPopover.getAttribute('data-popover-task') === openTask.taskId);
+  const prevScrollTop = prevPopover ? prevPopover.scrollTop : 0;
+  if (!isSameOpen) state.pillStickToBottom = true;
+
+  let popoverHtml = '';
+  if (openTask) {
+    const descendants = collectDescendants(openTask.taskId);
+    const renderStatusDot = (t) => (t.status === 'running'
+      ? '<span class="pulse-dot"></span>'
+      : (t.status === 'completed'
+        ? '<span class="step-dot done"></span>'
+        : ((t.status === 'blocked' || t.status === 'failed')
+          ? '<span class="step-dot fail"></span>'
+          : '<span class="step-dot"></span>')));
+    const parentOwner = formatOwnerLabel(openTask.currentOwner || openTask.agentKey);
+    const parentRole = openTask.subagentRole || parentOwner;
+    const parentRowHtml = `
+      <button type="button" class="pill-task-row pill-parent-row" data-open-drawer-task="${esc(openTask.taskId)}">
+        <span class="pill-row-main">
+          ${renderStatusDot(openTask)}
+          <span class="pill-role-tag">${esc(parentRole)}</span>
+          <span class="pill-row-title">${esc(openTask.title)}</span>
+        </span>
+        <span class="pill-row-meta">
+          <span class="muted">${esc(openTask.semanticStage || openTask.status)}</span>
+          <span class="pill-row-enter">进入会话 ›</span>
+        </span>
+      </button>`;
+    const childrenListHtml = descendants.length > 0
+      ? `<div class="pill-children-section">
+          <div class="pill-children-head">子任务（${descendants.length}）· 点击进入对应会话</div>
+          <div class="pill-children-list">
+            ${descendants.map(({ task: child, depth }) => {
+              const cOwner = formatOwnerLabel(child.currentOwner || child.agentKey);
+              const cRole = child.subagentRole || cOwner;
+              const cTimer = child.status === 'running'
+                ? `<span class="live-timer" data-started-at="${esc(child.createdAt)}">${formatElapsed(child.createdAt)}</span>`
+                : '';
+              const indentStyle = depth > 0 ? ` style="margin-left:${Math.min(depth, 3) * 14}px"` : '';
+              return `<button type="button" class="pill-task-row pill-child-row status-${esc(child.status)}" data-open-drawer-task="${esc(child.taskId)}"${indentStyle}>
+                <span class="pill-row-main">
+                  ${renderStatusDot(child)}
+                  <span class="pill-role-tag">${esc(cRole)}</span>
+                  <span class="pill-row-title">${esc(child.title)}</span>
+                </span>
+                <span class="pill-row-meta">
+                  <span class="muted">${esc(child.semanticStage || child.status)}</span>
+                  ${cTimer}
+                  <span class="pill-row-enter">会话 ›</span>
+                </span>
+              </button>`;
+            }).join('')}
+          </div>
+        </div>`
+      : `<div class="pill-empty-children muted">当前无子任务，点击上方父任务进入会话</div>`;
+    popoverHtml = `<div class="task-pill-popover" data-popover-task="${esc(openTask.taskId)}">
+      <div class="pill-popover-label">父任务</div>
+      ${parentRowHtml}
+      ${childrenListHtml}
+    </div>`;
+  }
+
+  const pillFocus = captureWaitingInputFocus(taskPillBarEl);
+  const pillFolds = captureFoldState(taskPillBarEl);
+  taskPillBarEl.innerHTML = pillsHtml + popoverHtml;
+  restoreFoldState(taskPillBarEl, pillFolds);
+  restoreWaitingInputFocus(taskPillBarEl, pillFocus);
+  const newPopover = taskPillBarEl.querySelector('.task-pill-popover');
+  if (newPopover) {
+    if (isSameOpen || pillFocus) {
+      newPopover.scrollTop = prevScrollTop;
+    } else {
+      newPopover.scrollTop = 0;
+    }
+    newPopover.addEventListener('scroll', () => {
+      state.pillStickToBottom = (newPopover.scrollHeight - newPopover.scrollTop - newPopover.clientHeight) < 40;
+    });
+  }
+}

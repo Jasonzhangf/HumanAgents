@@ -1,0 +1,557 @@
+use super::*;
+impl KernelRuntime {
+    pub fn list_workspaces(&self) -> WorkspaceRegistry {
+        let mut reg = self.read_state().workspaces.clone();
+        let projected_tasks: Vec<ha_types::TaskSnapshot> = self
+            .list_tasks(None)
+            .into_iter()
+            .map(|t| t.snapshot)
+            .collect();
+        let mut known_projects = std::collections::HashSet::new();
+        let mut known_agents = std::collections::HashSet::new();
+        for p in &reg.global_projects {
+            known_projects.insert(p.id.clone());
+            for a in &p.agents {
+                known_agents.insert(a.key.clone());
+            }
+        }
+        for w in &reg.workspaces {
+            for p in &w.projects {
+                known_projects.insert(p.id.clone());
+                for a in &p.agents {
+                    known_agents.insert(a.key.clone());
+                }
+            }
+        }
+        let summary = ha_operators::status_projection_op::project_registry_status(
+            &projected_tasks,
+            &known_projects,
+            &known_agents,
+        );
+        for p in &mut reg.global_projects {
+            p.live_task_count = *summary.project_live_counts.get(&p.id).unwrap_or(&0);
+            for a in &mut p.agents {
+                let cnt = *summary.agent_live_counts.get(&a.key).unwrap_or(&0);
+                a.live_task_count = cnt;
+                a.runtime_status = Some(
+                    ha_operators::status_projection_op::derive_agent_runtime_status(a.live, cnt),
+                );
+            }
+        }
+        for w in &mut reg.workspaces {
+            for p in &mut w.projects {
+                p.live_task_count = *summary.project_live_counts.get(&p.id).unwrap_or(&0);
+                for a in &mut p.agents {
+                    let cnt = *summary.agent_live_counts.get(&a.key).unwrap_or(&0);
+                    a.live_task_count = cnt;
+                    a.runtime_status = Some(
+                        ha_operators::status_projection_op::derive_agent_runtime_status(a.live, cnt),
+                    );
+                }
+            }
+        }
+        reg
+    }
+
+    pub fn create_workspace(&self, name: &str, cwd: &str) -> WorkspaceNode {
+        self.create_workspace_with_machine(name, cwd, None, None)
+    }
+
+    pub fn create_workspace_with_machine(
+        &self,
+        name: &str,
+        cwd: &str,
+        machine_id: Option<String>,
+        machine_name: Option<String>,
+    ) -> WorkspaceNode {
+        let ws_id = format!("ws-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let proj_id = format!("proj-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let resolved_name = {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                ha_operators::intake_op::default_workspace_name_from_cwd(cwd)
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let norm_machine_id = machine_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && s != "local");
+        let norm_machine_name = if norm_machine_id.is_some() {
+            machine_name
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| norm_machine_id.clone())
+        } else {
+            None
+        };
+        let ws = WorkspaceNode {
+            id: ws_id,
+            name: resolved_name,
+            cwd: cwd.trim().to_string(),
+            machine_id: norm_machine_id,
+            machine_name: norm_machine_name,
+            projects: vec![make_project(&proj_id, "新项目", cwd.trim(), false)],
+        };
+        let ws_snap = {
+            let mut st = self.write_state();
+            st.workspaces.workspaces.push(ws.clone());
+            st.workspaces.clone()
+        };
+        save_workspaces(&self.config.data_root, &ws_snap);
+        ws
+    }
+
+    /// Idempotently create or reconcile a local workspace synced from a remote CEO / peer,
+    /// preserving the exact `workspace_id` and `project_id` so cross-machine tickets route cleanly.
+    pub fn upsert_synced_workspace(
+        &self,
+        workspace_id: Option<&str>,
+        name: &str,
+        cwd: &str,
+        project_id: Option<&str>,
+        project_name: Option<&str>,
+        create_if_missing: bool,
+    ) -> Result<WorkspaceNode, KernelError> {
+        let norm_cwd = cwd.trim();
+        if norm_cwd.is_empty() {
+            return Err(KernelError::Invalid("workspace cwd is required".to_string()));
+        }
+        if create_if_missing {
+            let path = std::path::Path::new(norm_cwd);
+            if !path.exists() {
+                std::fs::create_dir_all(path).map_err(|e| {
+                    KernelError::Invalid(format!("failed to create workspace directory {norm_cwd}: {e}"))
+                })?;
+            } else if !path.is_dir() {
+                return Err(KernelError::Invalid(format!(
+                    "workspace path is not a directory: {norm_cwd}"
+                )));
+            }
+        }
+        let req_ws_id = workspace_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let req_proj_id = project_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let req_proj_name = project_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let resolved_ws_name = {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                ha_operators::intake_op::default_workspace_name_from_cwd(norm_cwd)
+            } else {
+                trimmed.to_string()
+            }
+        };
+
+        let (result_ws, ws_snap) = {
+            let mut st = self.write_state();
+            let existing_idx = st.workspaces.workspaces.iter().position(|w| {
+                w.machine_id.is_none()
+                    && (req_ws_id.map(|id| w.id == id).unwrap_or(false)
+                        || w.cwd.trim() == norm_cwd)
+            });
+            if let Some(idx) = existing_idx {
+                let w = &mut st.workspaces.workspaces[idx];
+                if let Some(pid) = req_proj_id {
+                    if let Some(existing_p) = w.projects.iter_mut().find(|p| p.id == pid) {
+                        if let Some(pname) = req_proj_name {
+                            if pname != "新项目" {
+                                existing_p.name = pname.to_string();
+                                existing_p.name_locked = true;
+                            }
+                        }
+                    } else {
+                        let pname = req_proj_name.unwrap_or("新项目");
+                        let mut p = make_project(pid, pname, norm_cwd, false);
+                        p.name_locked = pname != "新项目";
+                        w.projects.push(p);
+                    }
+                }
+                let cloned = w.clone();
+                (cloned, st.workspaces.clone())
+            } else {
+                let ws_id = req_ws_id
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| format!("ws-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
+                let proj_id = req_proj_id
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| format!("proj-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
+                let pname = req_proj_name.unwrap_or("新项目");
+                let mut p = make_project(&proj_id, pname, norm_cwd, false);
+                p.name_locked = pname != "新项目";
+                let ws = WorkspaceNode {
+                    id: ws_id,
+                    name: resolved_ws_name,
+                    cwd: norm_cwd.to_string(),
+                    machine_id: None,
+                    machine_name: None,
+                    projects: vec![p],
+                };
+                st.workspaces.workspaces.push(ws.clone());
+                (ws, st.workspaces.clone())
+            }
+        };
+        save_workspaces(&self.config.data_root, &ws_snap);
+        self.broadcast_update(
+            "workspaces.updated",
+            serde_json::json!({ "workspaceId": result_ws.id, "synced": true }),
+        );
+        Ok(result_ws)
+    }
+
+    /// Synchronize a locally-registered remote workspace onto the target machine's daemon.
+    /// Tries direct HTTP `POST /api/workspaces` first (synchronous) and falls back to durable ZTerm `workspace.sync`.
+    pub async fn sync_workspace_to_remote_node(
+        &self,
+        remote_node_id: &str,
+        ws: &WorkspaceNode,
+        create_if_missing: bool,
+    ) -> serde_json::Value {
+        let first_proj = ws.projects.first();
+        let proj_id = first_proj.map(|p| p.id.clone());
+        let proj_name = first_proj
+            .map(|p| p.name.clone())
+            .filter(|n| !n.trim().is_empty() && n.trim() != "新项目");
+        let payload = serde_json::json!({
+            "workspaceId": ws.id,
+            "name": ws.name,
+            "cwd": ws.cwd,
+            "projectId": proj_id,
+            "projectName": proj_name,
+            "createIfMissing": create_if_missing,
+        });
+
+        let endpoint_url = {
+            let st = self.read_state();
+            st.cluster
+                .peers
+                .get(remote_node_id)
+                .and_then(|p| p.endpoint_url.clone())
+                .map(|u| u.trim().trim_end_matches('/').to_string())
+                .filter(|u| !u.is_empty())
+        };
+
+        let mut http_error: Option<String> = None;
+        if let Some(base_url) = endpoint_url {
+            let url = format!("{base_url}/api/workspaces");
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(4))
+                .build();
+            if let Ok(cli) = client {
+                match cli.post(&url).json(&payload).send().await {
+                    Ok(resp) if resp.status().is_success() => {
+                        let body = resp.json::<serde_json::Value>().await.ok();
+                        let remote_proj_matches = proj_id.as_deref().map(|pid| {
+                            body.as_ref()
+                                .and_then(|b| b.pointer("/workspace/projects"))
+                                .and_then(|v| v.as_array())
+                                .map(|arr| {
+                                    arr.iter()
+                                        .any(|p| p.get("id").and_then(|v| v.as_str()) == Some(pid))
+                                })
+                                .unwrap_or(false)
+                        }).unwrap_or(true);
+                        if remote_proj_matches {
+                            return serde_json::json!({
+                                "ok": true,
+                                "transport": "http",
+                                "endpoint": url,
+                            });
+                        }
+                        http_error = Some("remote daemon ignored projectId (legacy version); falling back to zterm".to_string());
+                    }
+                    Ok(resp) => {
+                        http_error = Some(format!("HTTP {}", resp.status().as_u16()));
+                    }
+                    Err(e) => {
+                        http_error = Some(e.to_string());
+                    }
+                }
+            }
+        }
+
+        match self
+            .send_remote_envelope(remote_node_id, "workspace.sync", payload, "durable_queue")
+            .await
+        {
+            Ok(res) => serde_json::json!({
+                "ok": res.ok,
+                "transport": "zterm",
+                "httpFallbackReason": http_error,
+                "delivery": res,
+            }),
+            Err(e) => serde_json::json!({
+                "ok": false,
+                "transport": "zterm",
+                "httpFallbackReason": http_error,
+                "error": e.to_string(),
+            }),
+        }
+    }
+}
+
+pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> ProjectNode {
+    let agents = if is_global {
+        vec![
+            AgentNode {
+                key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Ceo),
+                role: "ceo".into(),
+                name: "CEO".into(),
+                live: true,
+                runtime_status: Some(AgentRuntimeStatus::Idle),
+                live_task_count: 0,
+                report_channel: "全局控制台".into(),
+            },
+            AgentNode {
+                key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Implicit),
+                role: "implicit".into(),
+                name: "隐式编排 Agent".into(),
+                live: true,
+                runtime_status: Some(AgentRuntimeStatus::Idle),
+                live_task_count: 0,
+                report_channel: "CEO 内部执行队列".into(),
+            },
+        ]
+    } else {
+        vec![
+            AgentNode {
+                key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Explicit),
+                role: "explicit".into(),
+                name: "显式 Agent".into(),
+                live: true,
+                runtime_status: Some(AgentRuntimeStatus::Idle),
+                live_task_count: 0,
+                report_channel: "工作区主会话".into(),
+            },
+            AgentNode {
+                key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Implicit),
+                role: "implicit".into(),
+                name: "隐式 Agent".into(),
+                live: true,
+                runtime_status: Some(AgentRuntimeStatus::Idle),
+                live_task_count: 0,
+                report_channel: "内部执行队列".into(),
+            },
+            AgentNode {
+                key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Memory),
+                role: "memory".into(),
+                name: "记忆 Agent".into(),
+                live: true,
+                runtime_status: Some(AgentRuntimeStatus::Idle),
+                live_task_count: 0,
+                report_channel: "独立记忆通道".into(),
+            },
+        ]
+    };
+    ProjectNode {
+        id: id.into(),
+        name: name.into(),
+        cwd: cwd.into(),
+        name_locked: is_global,
+        live_task_count: 0,
+        high_concurrency: true,
+        max_concurrency: 8,
+        todos: vec!["待拆解".into()],
+        tickets: vec!["待建档".into()],
+        bugs: vec!["暂无".into()],
+        agents,
+    }
+}
+
+pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceRegistry {
+    let path = cfg.data_root.join("workspaces.json");
+    match std::fs::read_to_string(&path) {
+        Ok(raw) => match serde_json::from_str::<WorkspaceRegistry>(&raw) {
+            Ok(mut reg) if !reg.global_projects.is_empty() => {
+                let mut migrated = false;
+                for p in &mut reg.global_projects {
+                    if p.id == ha_types::LEGACY_GLOBAL_PROJECT_ID {
+                        p.id = DEFAULT_GLOBAL_PROJECT_ID.into();
+                        for a in &mut p.agents {
+                            let prefix = format!("{}:", ha_types::LEGACY_GLOBAL_PROJECT_ID);
+                            if let Some(rest) = a.key.strip_prefix(&prefix) {
+                                a.key = format!("{DEFAULT_GLOBAL_PROJECT_ID}:{rest}");
+                            }
+                        }
+                        // Smoothly migrate legacy global chat & agent files on disk if target does not exist.
+                        for role_suffix in ["ceo", "implicit", "memory"] {
+                            let old_chat = cfg.data_root.join("chat").join(format!("{}_{role_suffix}.jsonl", ha_types::LEGACY_GLOBAL_PROJECT_ID));
+                            let new_chat = cfg.data_root.join("chat").join(format!("{DEFAULT_GLOBAL_PROJECT_ID}_{role_suffix}.jsonl"));
+                            if old_chat.exists() && !new_chat.exists() {
+                                let _ = std::fs::rename(&old_chat, &new_chat);
+                            }
+                            let old_agent_dir = cfg.data_root.join("agents").join(format!("{}_{role_suffix}", ha_types::LEGACY_GLOBAL_PROJECT_ID));
+                            let new_agent_dir = cfg.data_root.join("agents").join(format!("{DEFAULT_GLOBAL_PROJECT_ID}_{role_suffix}"));
+                            if old_agent_dir.exists() && !new_agent_dir.exists() {
+                                let _ = std::fs::rename(&old_agent_dir, &new_agent_dir);
+                            }
+                        }
+                        migrated = true;
+                    }
+                    if p.name == "全局 MVP 总控" || p.name == "全局总控" {
+                        p.name = ha_types::DEFAULT_GLOBAL_PROJECT_NAME.into();
+                        migrated = true;
+                    }
+                    let imp_key = ha_types::agent_key_for_project(&p.id, ha_types::ConsoleAgentRole::Implicit);
+                    if !p.agents.iter().any(|a| a.key == imp_key || a.role == "implicit") {
+                        p.agents.push(AgentNode {
+                            key: imp_key,
+                            role: "implicit".into(),
+                            name: "隐式编排 Agent".into(),
+                            live: true,
+                            runtime_status: Some(AgentRuntimeStatus::Idle),
+                            live_task_count: 0,
+                            report_channel: "CEO 内部执行队列".into(),
+                        });
+                        migrated = true;
+                    }
+                }
+                if migrated {
+                    save_workspaces(&cfg.data_root, &reg);
+                }
+                return reg;
+            }
+            Ok(_) | Err(_) => {
+                // NEVER silently overwrite a corrupt workspaces.json; preserve backup first!
+                let backup = cfg.data_root.join(format!(
+                    "workspaces.json.corrupt-{}",
+                    chrono::Utc::now().timestamp()
+                ));
+                let _ = std::fs::copy(&path, &backup);
+                eprintln!(
+                    "[ha-runtime] workspaces.json failed to parse; preserved corrupt copy at {}",
+                    backup.display()
+                );
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            eprintln!("[ha-runtime] failed to read {}: {e}", path.display());
+        }
+    }
+    let reg = WorkspaceRegistry {
+        global_projects: vec![make_project(
+            DEFAULT_GLOBAL_PROJECT_ID,
+            ha_types::DEFAULT_GLOBAL_PROJECT_NAME,
+            &cfg.data_root.display().to_string(),
+            true,
+        )],
+        workspaces: Vec::new(),
+    };
+    if !path.exists() {
+        save_workspaces(&cfg.data_root, &reg);
+    }
+    reg
+}
+
+pub(crate) fn write_file_atomic(path: &std::path::Path, content: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    static PERSIST_LOCKS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, std::sync::Arc<std::sync::Mutex<()>>>>,
+    > = std::sync::OnceLock::new();
+    let path_lock = {
+        let map = PERSIST_LOCKS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+        let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+        std::sync::Arc::clone(
+            guard
+                .entry(path.to_path_buf())
+                .or_insert_with(|| std::sync::Arc::new(std::sync::Mutex::new(()))),
+        )
+    };
+    let _write_guard = path_lock.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4().simple()));
+    let mut f = std::fs::File::create(&tmp)?;
+    if let Err(e) = f.write_all(content.as_bytes()).and_then(|_| f.sync_all()) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    drop(f);
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+pub(crate) fn save_workspaces(data_root: &std::path::Path, reg: &WorkspaceRegistry) {
+    if let Ok(json) = serde_json::to_string_pretty(reg) {
+        if let Err(e) = write_file_atomic(&data_root.join("workspaces.json"), &json) {
+            eprintln!("[ha-runtime] save_workspaces failed: {e}");
+        }
+    }
+}
+
+pub(crate) fn load_runtime_settings(
+    data_root: &std::path::Path,
+) -> (
+    Option<SandboxMode>,
+    std::collections::HashMap<String, ProjectConcurrencyConfig>,
+    bool,
+    ha_types::BusyInputMode,
+) {
+    let path = data_root.join("runtime-settings.json");
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return (None, std::collections::HashMap::new(), false, ha_types::BusyInputMode::Queue);
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return (None, std::collections::HashMap::new(), false, ha_types::BusyInputMode::Queue);
+    };
+    let mode = val
+        .get("sandboxMode")
+        .and_then(|v| serde_json::from_value::<SandboxMode>(v.clone()).ok());
+    let overrides = val
+        .get("projectOverrides")
+        .and_then(|v| serde_json::from_value::<std::collections::HashMap<String, ProjectConcurrencyConfig>>(v.clone()).ok())
+        .unwrap_or_default();
+    let save_success_logs = val
+        .get("saveSuccessLogs")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let busy_input_mode = val
+        .get("busyInputMode")
+        .and_then(|v| serde_json::from_value::<ha_types::BusyInputMode>(v.clone()).ok())
+        .unwrap_or(ha_types::BusyInputMode::Queue);
+    (mode, overrides, save_success_logs, busy_input_mode)
+}
+
+pub(crate) fn save_runtime_settings(
+    data_root: &std::path::Path,
+    mode: SandboxMode,
+    overrides: &std::collections::HashMap<String, ProjectConcurrencyConfig>,
+    save_success_logs: bool,
+    busy_input_mode: ha_types::BusyInputMode,
+) {
+    let payload = serde_json::json!({
+        "sandboxMode": mode,
+        "projectOverrides": overrides,
+        "saveSuccessLogs": save_success_logs,
+        "busyInputMode": busy_input_mode,
+    });
+    if let Ok(json) = serde_json::to_string_pretty(&payload) {
+        let _ = write_file_atomic(&data_root.join("runtime-settings.json"), &json);
+    }
+}
+
+pub(crate) fn load_queued_prompts(data_root: &std::path::Path) -> Vec<ha_types::QueuedPromptItem> {
+    let path = data_root.join("queued-prompts.json");
+    std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Vec<ha_types::QueuedPromptItem>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+pub(crate) fn save_queued_prompts(
+    data_root: &std::path::Path,
+    items: &[ha_types::QueuedPromptItem],
+) {
+    if let Ok(json) = serde_json::to_string_pretty(items) {
+        let _ = write_file_atomic(&data_root.join("queued-prompts.json"), &json);
+    }
+}

@@ -1,0 +1,538 @@
+import { apiClient } from '../../api/client.js';
+import { state, findCurrentSelection } from '../../state/store.js';
+import { isAttentionTaskStatus } from '../../operators/status-selector.js';
+import { esc, formatOwnerLabel } from '../../operators/task-tree.js';
+import { formatElapsed, renderMarkdown } from '../../operators/checkpoint-view.js';
+import { captureFoldState, restoreFoldState } from '../../operators/fold-state.js';
+import {
+  resolveToolDisplay,
+  formatParsedShellPayload,
+  renderToolDiffHtml,
+  renderToolReadPreviewHtml,
+  formatModelTimingSummary,
+  renderToolTimingBadgesHtml,
+} from '../../operators/shell-tool.js';
+import { renderTaskCardHtml } from '../../components/task-card.js';
+import { renderNavBreadcrumbBar } from './task-header.js';
+import {
+  captureWaitingInputFocus,
+  restoreWaitingInputFocus,
+} from './composer-bar.js';
+import {
+  parseIncomingAgentMessage,
+  renderEventCardHtml,
+  resolveMessageChannelMeta,
+} from './task-header.js';
+import { collectUserFacingScopedTasks } from './task-header.js';
+import { renderComposerQueueBar } from './composer-bar.js';
+
+const INTERNAL_AGENT_SYSTEM_PREFIXES = [
+  '[启动自检',
+  '[内置定时器唤醒',
+  '[框架巡检',
+  '[任务状态异常通知',
+  '[子任务回执回收 · 自动唤醒',
+  '[下游请示已路由至',
+];
+
+export function isInternalAgentSystemMessage(m) {
+  if (!m || m.data?.role !== 'system') return false;
+  if (m.data?.eventCard) return false;
+  if (m.data?.audience === 'agent') return true;
+  const content = String(m.data?.content || '').trim();
+  return INTERNAL_AGENT_SYSTEM_PREFIXES.some((prefix) => content.startsWith(prefix));
+}
+
+export function renderMessageHtml(m) {
+  const role = m.data?.role || 'system';
+  const content = m.data?.content || '';
+  const seq = m.seq;
+  const taskAttr = m.data?.taskId ? ` data-task-id="${esc(m.data.taskId)}"` : '';
+  const userSeq = role === 'user' && typeof seq === 'number'
+    ? seq
+    : (typeof m.data?.userMsgSeq === 'number' ? m.data.userMsgSeq : null);
+  const seqAttr = typeof seq === 'number' ? ` data-msg-seq="${seq}"` : '';
+  const userSeqAttr = userSeq !== null ? ` data-user-seq="${userSeq}"` : '';
+  const reqIdAttr = typeof m.data?.requestId === 'string' && m.data.requestId
+    ? ` data-request-id="${esc(m.data.requestId)}"`
+    : '';
+  const isBoundMsg = Boolean(
+    state.debugLocked && (
+      (state.selectedRequestId && m.data?.requestId === state.selectedRequestId) ||
+      (state.selectedUserSeq !== null && userSeq === state.selectedUserSeq) ||
+      (state.selectedTaskId && !state.selectedUserSeq && m.data?.taskId === state.selectedTaskId)
+    ),
+  );
+  const focusClass = isBoundMsg ? ' selected-focus' : '';
+  if (m.data?.eventCard && typeof m.data.eventCard === 'object') {
+    return renderEventCardHtml(m, focusClass, `${taskAttr}${seqAttr}${userSeqAttr}${reqIdAttr}`);
+  }
+  const incoming = parseIncomingAgentMessage(content);
+  if (incoming && incoming.meta) {
+    const { meta, subject, body } = incoming;
+    const liveCount = meta.projId
+      ? (state.allTasks || []).filter((t) => t.projectId === meta.projId && ['running', 'queued', 'created'].includes(t.status)).length
+      : 0;
+    const isRunning = liveCount > 0;
+    const targetKey = meta.explicitAgentKey || meta.agentKey || '';
+    const jumpAttrs = targetKey
+      ? ` data-select-agent="${esc(targetKey)}" data-proj-id="${esc(meta.projId)}" data-scope-type="${esc(meta.scopeType || 'workspace')}" data-nav-push="1"`
+      : '';
+    const cleanWs = String(meta.wsName || '').replace(/\s*项目$/, '');
+    const liveBadgeHtml = isRunning
+      ? `<button type="button" class="msg-source-live is-running"${jumpAttrs} title="点击跳转到 ${esc(cleanWs)} 显式 Agent 查看推进进度"><span class="pulse-dot"></span><span>推进中 · ${liveCount} ›</span></button>`
+      : `<button type="button" class="msg-source-live is-idle"${jumpAttrs} title="点击跳转到 ${esc(cleanWs)} 显式 Agent"><span>空闲 ›</span></button>`;
+    const copyBtnHtml = typeof seq === 'number'
+      ? `<button type="button" class="subtle-btn msg-source-copy" data-copy-seq="${seq}">复制</button>`
+      : '';
+    const progressRail = isRunning ? '<div class="msg-source-progress-rail" aria-hidden="true"><div class="msg-source-progress-bar"></div></div>' : '';
+    return `<div class="msg ${esc(role)} formal-report from-agent-msg msg-side-right${isRunning ? ' is-source-running' : ''}${focusClass}"${taskAttr}${seqAttr}${userSeqAttr}${reqIdAttr}><div class="msg-source-bar"><div class="msg-source-left"><span class="msg-channel-pill">Agent 通讯</span><button type="button" class="msg-source-origin"${jumpAttrs} title="点击跳转到 ${esc(cleanWs)} 显式 Agent"><span class="msg-source-ws">${esc(cleanWs)}</span><span class="msg-source-sep">/</span><span class="msg-source-agent">${esc(meta.agentName)}</span></button>${subject ? `<span class="msg-source-subject" title="${esc(subject)}">${esc(subject)}</span>` : ''}</div><div class="msg-source-right">${liveBadgeHtml}${copyBtnHtml}</div></div>${progressRail}<div class="msg-source-body md-body">${renderMarkdown(body || content)}</div></div>`;
+  }
+  const canAct = (role === 'user' || role === 'assistant') && typeof seq === 'number';
+  const actionsHtml = canAct
+    ? `<div class="msg-actions">
+        <button type="button" class="subtle-btn" data-copy-seq="${seq}">复制</button>
+        <button type="button" class="subtle-btn" data-fork-seq="${seq}">分叉</button>
+        ${role === 'user' ? `<button type="button" class="subtle-btn" data-rerun-seq="${seq}">重跑</button>` : ''}
+        <button type="button" class="subtle-btn" data-remove-seq="${seq}">移除</button>
+      </div>`
+    : '';
+  const linkedTask = m.data?.isTaskConclusion && m.data?.taskId ? state.tasks.find((t) => t.taskId === m.data.taskId) : null;
+  const conclusionBadge = linkedTask
+    ? `<div class="task-meta" style="margin-bottom:4px;">任务结论 · ${esc(linkedTask.title)}</div>`
+    : '';
+  const msgImages = Array.isArray(m.data?.images) ? m.data.images : [];
+  const imagesHtml = msgImages.length > 0
+    ? `<div class="msg-images">${msgImages.map((img) => `<button type="button" class="msg-image-btn" title="点击查看大图"><img class="msg-image-thumb" src="${esc(img.dataUrl || '')}" alt="${esc(img.name || 'image')}" /></button>`).join('')}</div>`
+    : '';
+  const isFormalReport = role === 'system' && (
+    Boolean(m.data?.isTaskConclusion)
+    || content.startsWith('[跨项目 Ticket 结案回执')
+    || content.startsWith('[任务结论')
+    || (content.length > 180 && content.includes('\n'))
+  );
+  const formalClass = isFormalReport ? ' formal-report' : '';
+  const chMeta = resolveMessageChannelMeta(m, role);
+  const sideClass = chMeta.side === 'right' ? ' msg-side-right' : ' msg-side-left';
+  const channelHeaderHtml = (role === 'user' || role === 'assistant' || isFormalReport)
+    ? `<div class="msg-channel-bar ${chMeta.side === 'right' ? 'is-right' : 'is-left'}">
+        <span class="msg-channel-pill${chMeta.side === 'left' ? ' is-self' : ''}">${esc(chMeta.side === 'left' ? chMeta.actor : chMeta.channel)}</span>
+        ${chMeta.side === 'left' ? `<span class="msg-channel-sub">${esc(chMeta.channel)}</span>` : ''}
+      </div>`
+    : '';
+  return `<div class="msg ${esc(role)}${formalClass}${sideClass}${focusClass}"${taskAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${channelHeaderHtml}${conclusionBadge}${imagesHtml}<div class="md-body">${renderMarkdown(content)}</div>${actionsHtml}</div>`;
+}
+
+export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
+  const scrollEl = document.getElementById('session-scroll');
+  if (scrollEl && !scrollEl.dataset.scrollBound) {
+    scrollEl.dataset.scrollBound = '1';
+    scrollEl.addEventListener('scroll', () => {
+      state.sessionStickToBottom = (scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight) < 80;
+    });
+  }
+  const nearBottom = state.sessionStickToBottom;
+  const { proj } = findCurrentSelection();
+  const isUserFacingAgent = Boolean(agent && (agent.role === 'explicit' || agent.role === 'ceo'));
+  const preScoped = !state.selectedTaskId
+    ? collectUserFacingScopedTasks(agent, proj)
+    : { relayedApprovals: [], delegatedLiveTasks: [], allScopedTasks: [] };
+  if (
+    state.messages.length === 0
+    && state.tasks.length === 0
+    && preScoped.relayedApprovals.length === 0
+    && preScoped.delegatedLiveTasks.length === 0
+    && !state.pendingIntakeStartedAt
+  ) {
+    const emptyMsg = agent && (agent.runtimeStatus === 'offline' || !agent.live)
+      ? `${agent.name} 已离线`
+      : '就绪';
+    chatFeedEl.innerHTML = `${renderNavBreadcrumbBar()}<div class="msg system">${esc(emptyMsg)}</div>`;
+    if (activeTasksEl) activeTasksEl.innerHTML = '';
+    return;
+  }
+  const isImplicitView = Boolean(agent && agent.role === 'implicit');
+  if (isImplicitView && !state.selectedTaskId && state.tasks.length > 0) {
+    state.selectedTaskId = state.tasks[0].taskId;
+  }
+  const focusedTask = state.selectedTaskId
+    ? (state.tasks.find((t) => t.taskId === state.selectedTaskId)
+      || state.allTasks.find((t) => t.taskId === state.selectedTaskId)
+      || null)
+    : null;
+  const navBarHtml = renderNavBreadcrumbBar();
+  const visibleTasks = focusedTask ? [focusedTask] : state.tasks.slice(0, 12);
+  const baseMessages = state.messages.filter((m) => !isInternalAgentSystemMessage(m));
+  const visibleMessages = focusedTask
+    ? baseMessages.filter((m) => !m.data?.taskId || m.data.taskId === focusedTask.taskId)
+    : baseMessages;
+  const explicitSibling = proj?.agents?.find((a) => a.role === 'explicit');
+  const implicitRtBarHtml = isImplicitView
+    ? `<div class="implicit-rt-bar">
+        <span class="muted">任务：</span>
+        ${state.tasks.slice(0, 8).map((rt) => `
+          <button type="button" class="subtle-btn ${state.selectedTaskId === rt.taskId ? 'active-rt' : ''}" data-jump-implicit-runtime="${esc(rt.taskId)}" data-agent-key="${esc(agent.key)}" data-proj-id="${esc(state.projId || '')}" data-scope-type="${esc(state.scopeType || 'workspace')}">
+            ${esc((rt.title || rt.taskId).slice(0, 14))}${(rt.title || '').length > 14 ? '…' : ''} · ${esc(rt.semanticStage || rt.status)}
+          </button>
+        `).join('')}
+        ${explicitSibling ? `<button type="button" class="subtle-btn" data-select-agent="${esc(explicitSibling.key)}" data-proj-id="${esc(state.projId || '')}" data-scope-type="${esc(state.scopeType || 'workspace')}">← 返回显式 Agent</button>` : ''}
+      </div>`
+    : '';
+  const taskById = new Map(visibleTasks.map((t) => [t.taskId, t]));
+  const tasksWithSpokenConclusion = new Set(
+    visibleMessages
+      .filter((m) => m.data?.role === 'assistant' && m.data?.isTaskConclusion && m.data?.taskId)
+      .map((m) => m.data.taskId),
+  );
+  const isLiveStatus = (s) => ['created', 'queued', 'running', 'waiting', 'blocked'].includes(s);
+  const visibleIds = new Set(visibleTasks.map((t) => t.taskId));
+  const topLevelTasks = focusedTask
+    ? visibleTasks
+    : visibleTasks.filter((t) => !t.parentTaskId || !visibleIds.has(t.parentTaskId));
+  const liveTasks = topLevelTasks.filter((t) => isLiveStatus(t.status));
+  const stableTasks = topLevelTasks.filter((t) => !isLiveStatus(t.status));
+  let latestStableTaskId = null;
+  let latestStableTs = -1;
+  for (const tk of stableTasks) {
+    const ts = Date.parse(tk.updatedAt || tk.createdAt || '') || 0;
+    if (ts >= latestStableTs) {
+      latestStableTs = ts;
+      latestStableTaskId = tk.taskId;
+    }
+  }
+  const userMessages = visibleMessages.filter((m) => m.data?.role === 'user');
+  const buildCallerBubbleHtml = (t) => {
+    const directive = String(t.directive || '').trim();
+    if (!directive) return '';
+    const createdMs = Date.parse(t.createdAt || '') || 0;
+    const hasMatchingUserMsg = userMessages.some((m) => {
+      if (m.data?.taskId && m.data.taskId === t.taskId) return true;
+      const mTs = Date.parse(m.ts || '') || 0;
+      const mText = String(m.data?.content || '').trim();
+      return Math.abs(createdMs - mTs) <= 90_000 && (mText.includes(directive.slice(0, 32)) || directive.includes(mText.slice(0, 32)));
+    });
+    if (hasMatchingUserMsg) return '';
+    const callerLabel = t.parentTaskId
+      ? `上级任务 ${t.parentTaskId}`
+      : (t.creatorId ? formatOwnerLabel(t.creatorId) : (isImplicitView ? '显式 Agent' : '用户输入'));
+    const upstreamJump = t.parentTaskId
+      ? `<button type="button" class="subtle-btn" data-jump-callchain-task="${esc(t.parentTaskId)}">查看上游任务</button>`
+      : `<button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>`;
+    return `<div class="msg user caller-input msg-side-right" data-task-id="${esc(t.taskId)}">
+      <div class="msg-channel-bar is-right">
+        <span class="msg-channel-pill">${isImplicitView ? `派发输入 · ${esc(callerLabel)}` : `外部输入 · ${esc(callerLabel)}`}</span>
+        ${upstreamJump}
+      </div>
+      <div class="md-body">${renderMarkdown(directive)}</div>
+    </div>`;
+  };
+  const syntheticCallerItems = [];
+  for (const t of [...stableTasks, ...liveTasks]) {
+    const html = buildCallerBubbleHtml(t);
+    if (!html) continue;
+    const createdMs = Date.parse(t.createdAt || '') || 0;
+    syntheticCallerItems.push({ kind: 'message', sortMs: Math.max(0, createdMs - 2), order: -1, html });
+  }
+  const roleRank = (item) => {
+    if (item.kind === 'task') return 1;
+    if (item.role === 'user') return 0;
+    if (item.role === 'system') return 2;
+    return 3;
+  };
+  const timeline = [
+    ...visibleMessages.map((m, idx) => {
+      const sortMs = Date.parse(m.ts || '') || 0;
+      const role = m.data?.role || 'system';
+      return { kind: 'message', role, sortMs, order: idx, html: renderMessageHtml(m) };
+    }),
+    ...syntheticCallerItems.map((it) => ({ ...it, role: 'user' })),
+    ...stableTasks.map((t, idx) => ({
+      kind: 'task',
+      role: 'task',
+      // Place completed task cards chronologically at creation (above their final conclusion messages),
+      // never sinking below the final reply at the bottom of the session.
+      sortMs: Date.parse(t.createdAt || t.updatedAt || '') || 0,
+      order: idx,
+      html: renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), {
+        expandLatestSummary: Boolean(focusedTask || t.taskId === latestStableTaskId),
+      }),
+    })),
+    ...liveTasks.map((t, idx) => ({
+      kind: 'task',
+      role: 'task',
+      // Keep live tasks chronologically anchored at creation time so mid-turn user steer inputs
+      // render in real time order relative to when the task started (never sinking live cards below later turns).
+      sortMs: Date.parse(t.createdAt || t.updatedAt || '') || 0,
+      order: stableTasks.length + idx,
+      html: `<div class="live-timeline-card"><div class="live-zone-head"><span class="pulse-dot"></span><span>${esc(isAttentionTaskStatus(t.status) ? '待审批' : '进行中')}</span></div>${renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: true, allowUserAction: isUserFacingAgent })}</div>`,
+    })),
+  ].sort((a, b) => {
+    if (a.sortMs !== b.sortMs) return a.sortMs - b.sortMs;
+    const ra = roleRank(a);
+    const rb = roleRank(b);
+    if (ra !== rb) return ra - rb;
+    return a.order - b.order;
+  });
+
+  const formatTimeGapLabel = (prevMs, curMs) => {
+    if (!curMs || curMs <= 0) return '';
+    const d = new Date(curMs);
+    const pad = (n) => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    if (!prevMs || prevMs <= 0) return stamp;
+    const diffMin = Math.round((curMs - prevMs) / 60000);
+    if (diffMin < 10 && new Date(prevMs).toDateString() === d.toDateString()) return '';
+    if (diffMin >= 1440) return `${stamp} · 间隔 ${Math.round(diffMin / 1440)} 天`;
+    if (diffMin >= 60) return `${stamp} · 间隔 ${Math.round(diffMin / 60)} 小时`;
+    return `${stamp} · 间隔 ${Math.max(1, diffMin)} 分钟`;
+  };
+  const timelineParts = [];
+  let lastTimelineMs = 0;
+  for (const item of timeline) {
+    const gapLabel = formatTimeGapLabel(lastTimelineMs, item.sortMs);
+    if (gapLabel) {
+      timelineParts.push(`<div class="timeline-divider"><span>${esc(gapLabel)}</span></div>`);
+    }
+    if (item.sortMs > 0) lastTimelineMs = item.sortMs;
+    timelineParts.push(item.html);
+  }
+  const alreadyPersisted = Boolean(
+    state.pendingText && state.messages.some(
+      (m) => m.data?.role === 'user'
+        && String(m.data?.content || '').trim() === state.pendingText.trim()
+        && Date.parse(m.ts || '') >= (state.pendingIntakeStartedAt - 5000),
+    ),
+  );
+  const pendingHtml = state.pendingIntakeStartedAt
+    ? `${state.pendingText && !alreadyPersisted ? `<div class="msg user"><div>${esc(state.pendingText)}</div></div>` : ''}
+       <div class="msg system" style="display:flex;align-items:center;gap:6px;"><span class="pulse-dot"></span><span>正在解析并路由请求...</span><span class="live-timer" data-started-at="${new Date(state.pendingIntakeStartedAt).toISOString()}">0.0s</span></div>`
+    : '';
+  const liveTaskIds = new Set(liveTasks.map((t) => t.taskId));
+  const { relayedApprovals, delegatedLiveTasks } = !focusedTask
+    ? collectUserFacingScopedTasks(agent, proj, liveTaskIds)
+    : { relayedApprovals: [], delegatedLiveTasks: [] };
+  const hasLiveWork = relayedApprovals.length > 0 || delegatedLiveTasks.length > 0 || Boolean(pendingHtml);
+  const relayedBodyHtml = relayedApprovals
+    .map((t) => renderTaskCardHtml(t, false, { expandLatestSummary: true, allowUserAction: true }))
+    .join('');
+  const delegatedBodyHtml = delegatedLiveTasks
+    .map((t) => renderTaskCardHtml(t, false, { expandLatestSummary: true, allowUserAction: true }))
+    .join('');
+  const liveBodyHtml = relayedBodyHtml + delegatedBodyHtml + pendingHtml;
+  const waitingCount = relayedApprovals.length;
+  const runningCount = delegatedLiveTasks.length;
+  const liveZoneTitle = waitingCount > 0 && runningCount > 0
+    ? `待审批 ${waitingCount} · 进行中 ${runningCount}`
+    : (waitingCount > 0
+      ? `待审批 ${waitingCount}`
+      : (runningCount > 0 ? `进行中 ${runningCount}` : '执行中'));
+  const liveZoneHtml = hasLiveWork
+    ? `<section class="live-zone" aria-label="进行中">
+        <div class="live-zone-head"><span class="pulse-dot"></span><span>${esc(liveZoneTitle)}</span></div>
+        ${liveBodyHtml}
+      </section>`
+    : '';
+  const archiveBarHtml = !focusedTask
+    ? `<div class="history-tier-head" style="margin-bottom:6px;">
+        <span></span>
+        <form class="archive-search-form" data-archive-search-form="session">
+          <input type="search" class="archive-search-input" placeholder="搜索已归档会话并恢复..." value="${esc(state.archiveSearchQuery || '')}" />
+          <button type="submit" class="subtle-btn">搜归档</button>
+        </form>
+      </div>
+      <div class="archive-search-results" data-archive-results="session"></div>`
+    : '';
+  if (!state.focusedJournalHtmlByTask) state.focusedJournalHtmlByTask = new Map();
+  const isFocusedRunning = Boolean(focusedTask && ['running', 'queued'].includes(focusedTask.status));
+  if (!state.liveStreamScrollByTask) state.liveStreamScrollByTask = new Map();
+  // Use a stable shell signature in itemsHtml so live journal updates never trigger full
+  // chatFeedEl.innerHTML replacement (which would reset .live-stream-list scrollTop to 0).
+  const focusedJournalPlaceholder = focusedTask
+    ? `<details class="task-live-stream" id="focused-task-journal-stream" data-journal-task="${esc(focusedTask.taskId)}" data-fold-key="jstream:${esc(focusedTask.taskId)}"${isFocusedRunning ? ' open' : ''}><summary class="live-stream-head"><span>执行过程</span><span class="muted live-stream-meta">加载中…</span></summary><div class="live-stream-list"></div></details>`
+    : '';
+  const itemsHtml = navBarHtml + implicitRtBarHtml + archiveBarHtml + timelineParts.join('') + liveZoneHtml + focusedJournalPlaceholder;
+  const chatFocus = captureWaitingInputFocus(chatFeedEl);
+  // Never destroy DOM under an actively focused input/textarea inside chatFeedEl (prevents SSE
+  // re-renders from wiping user keystrokes or breaking Chinese IME composition).
+  if (chatFocus && chatFocus.el && document.activeElement === chatFocus.el) {
+    if (!chatFocus.el.dataset.deferBlurBound) {
+      chatFocus.el.dataset.deferBlurBound = '1';
+      chatFocus.el.addEventListener('blur', () => {
+        setTimeout(() => {
+          const stillInside = document.activeElement && chatFeedEl.contains(document.activeElement)
+            && (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA');
+          if (!stillInside) {
+            renderChat(agent, { chatFeedEl, activeTasksEl });
+          }
+        }, 60);
+      }, { once: true });
+    }
+    return;
+  }
+  const bindStreamScroll = (listEl, tid) => {
+    if (!listEl || listEl.dataset.scrollBound === '1') return;
+    listEl.dataset.scrollBound = '1';
+    listEl.addEventListener('scroll', () => {
+      const nearBot = (listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight) < 36;
+      state.liveStreamScrollByTask.set(tid, { top: listEl.scrollTop, nearBottom: nearBot });
+    }, { passive: true });
+  };
+  if (chatFeedEl.dataset.lastHtml !== itemsHtml) {
+    const prevContainer = document.getElementById('focused-task-journal-stream');
+    const prevTid = prevContainer?.getAttribute('data-journal-task');
+    const prevListEl = prevContainer?.querySelector('.live-stream-list');
+    if (prevTid && prevListEl) {
+      const nearBot = (prevListEl.scrollHeight - prevListEl.scrollTop - prevListEl.clientHeight) < 36;
+      state.liveStreamScrollByTask.set(prevTid, { top: prevListEl.scrollTop, nearBottom: nearBot });
+    }
+    chatFeedEl.dataset.lastHtml = itemsHtml;
+    const chatFolds = captureFoldState(chatFeedEl);
+    chatFeedEl.innerHTML = itemsHtml;
+    restoreFoldState(chatFeedEl, chatFolds);
+    restoreWaitingInputFocus(chatFeedEl, chatFocus);
+    if (focusedTask) {
+      const restoredContainer = document.getElementById('focused-task-journal-stream');
+      const cached = state.focusedJournalHtmlByTask.get(focusedTask.taskId);
+      if (restoredContainer && cached) {
+        restoredContainer.innerHTML = cached;
+        const listEl = restoredContainer.querySelector('.live-stream-list');
+        if (listEl) {
+          bindStreamScroll(listEl, focusedTask.taskId);
+          const saved = state.liveStreamScrollByTask.get(focusedTask.taskId);
+          listEl.scrollTop = saved ? (saved.nearBottom ? listEl.scrollHeight : saved.top) : listEl.scrollHeight;
+        }
+      }
+    }
+  }
+  if (focusedTask) {
+    const targetTid = focusedTask.taskId;
+    void apiClient.getTaskJournal(targetTid).then((res) => {
+      const container = document.getElementById('focused-task-journal-stream');
+      if (!container || container.getAttribute('data-journal-task') !== targetTid) return;
+      const entries = Array.isArray(res?.entries) ? res.entries : [];
+      const resultByCallId = new Map();
+      for (const e of entries) {
+        if (e.kind === 'tool.result' && e.data?.callId) {
+          resultByCallId.set(e.data.callId, e);
+        }
+      }
+      const lastTs = entries.length > 0 ? entries[entries.length - 1].ts : null;
+      const lastAgoSec = lastTs ? Math.max(0, Math.round((Date.now() - Date.parse(lastTs)) / 1000)) : null;
+      const agoLabel = lastAgoSec === null ? '无活动' : (lastAgoSec < 60 ? `${lastAgoSec}s 前` : `${Math.round(lastAgoSec / 60)}m 前`);
+      const rows = [];
+      for (const e of entries) {
+        if (e.kind === 'model.text' && String(e.data?.text || '').trim()) {
+          const mtSummary = formatModelTimingSummary(e.data?.modelTiming);
+          const mtHtml = mtSummary ? `<div class="live-stream-text-meta">${esc(mtSummary)}</div>` : '';
+          rows.push(`<div class="live-stream-text">${mtHtml}<div class="md-body">${renderMarkdown(String(e.data.text))}</div></div>`);
+        } else if (e.kind === 'tool.call') {
+          const cid = e.data?.callId;
+          const resEntry = cid ? resultByCallId.get(cid) : null;
+          const okFlag = resEntry ? (resEntry.data?.ok !== false) : null;
+          const timingHtml = renderToolTimingBadgesHtml(
+            resEntry?.data?.durationMs,
+            resEntry?.data?.modelTiming || e.data?.modelTiming,
+            !resEntry,
+          );
+          const statusIcon = okFlag === null ? '⋯' : (okFlag ? '✓' : '✗');
+          const statusCls = okFlag === null ? 'running' : (okFlag ? 'ok' : 'fail');
+          const resolved = resolveToolDisplay(e.data?.name, e.data?.arguments, {
+            shellTool: e.data?.shellTool || resEntry?.data?.shellTool || resEntry?.data?.semantic?.shellTool,
+            fileChange: resEntry?.data?.fileChange || resEntry?.data?.semantic?.fileChange || e.data?.fileChange,
+            readInfo: resEntry?.data?.readInfo || e.data?.readInfo,
+            output: resEntry?.data?.output,
+          });
+          const argsHint = resolved.argsPreview ? resolved.argsPreview.slice(0, 120) : '';
+          const purposeText = e.data?.arguments?.purpose ? String(e.data.arguments.purpose).slice(0, 48) : '';
+          const targetParts = [];
+          const primaryTarget = resolved.targetLabel || argsHint;
+          if (primaryTarget) targetParts.push(primaryTarget);
+          if (purposeText && !primaryTarget.includes(purposeText)) targetParts.push(purposeText);
+          const targetText = targetParts.join(' · ');
+          const targetHtml = targetText
+            ? `<span class="tool-target-label" title="${esc(resolved.filePath || targetText)}">${esc(targetText.slice(0, 110))}</span>`
+            : '';
+          const diffStatHtml = resolved.fileChange
+            ? `<span class="tool-diff-stats">${resolved.fileChange.added > 0 ? `<span class="diff-stat-add">+${resolved.fileChange.added}</span>` : ''}${resolved.fileChange.removed > 0 ? `<span class="diff-stat-del">-${resolved.fileChange.removed}</span>` : ''}</span>`
+            : (resolved.kind === 'read' && resolved.readInfo?.lines > 0
+              ? `<span class="muted" style="font-size:11px;">${resolved.readInfo.lines} 行</span>`
+              : '');
+          let bodyInnerHtml = '';
+          if ((resolved.kind === 'edit' || resolved.kind === 'write') && resolved.fileChange?.diff) {
+            bodyInnerHtml = renderToolDiffHtml(resolved.fileChange);
+            if (okFlag === false && resEntry?.data?.output) {
+              bodyInnerHtml += `<pre class="live-tool-out">${esc(String(resEntry.data.output).slice(0, 1200))}</pre>`;
+            }
+          } else if (resolved.kind === 'read' && okFlag !== false) {
+            bodyInnerHtml = renderToolReadPreviewHtml(resolved.filePath, resEntry?.data?.output || '', resolved.readInfo);
+          } else {
+            const argStr = resolved.isShell
+              ? formatParsedShellPayload(resolved.parsed, resolved.rawCommand)
+              : JSON.stringify(e.data?.arguments ?? {}, null, 2);
+            const outStr = resEntry ? String(resEntry.data?.output ?? '').slice(0, 1200) : '';
+            bodyInnerHtml = `<pre>${esc(argStr)}</pre>${outStr ? `<pre class="live-tool-out">${esc(outStr)}</pre>` : ''}`;
+          }
+          const hoverDiffAttr = resolved.fileChange?.diff
+            ? ` data-hover-diff-payload="${esc(encodeURIComponent(JSON.stringify(resolved.fileChange)))}"`
+            : '';
+          rows.push(`<details class="live-stream-tool ${statusCls}" data-fold-key="jcall:${esc(String(e.seq))}">
+            <summary${hoverDiffAttr}><span class="live-tool-dot ${statusCls}">${statusIcon}</span><code>${esc(resolved.displayName)}</code>${targetHtml}${diffStatHtml}${timingHtml}</summary>
+            <div class="live-tool-body">${bodyInnerHtml}</div>
+          </details>`);
+        } else if (e.kind === 'task.input' && (e.data?.isSteer || Number(e.seq || 0) > 2)) {
+          const rawText = String(e.data?.rawUserText || e.data?.text || '').trim();
+          if (rawText) {
+            const steerTime = e.ts ? new Date(e.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+            rows.push(`<div class="live-stream-steer"><span class="live-stream-steer-tag">${e.data?.isSteer ? '用户 Steer 转向' : '中途补充输入'}${steerTime ? ` · ${esc(steerTime)}` : ''}</span><div class="md-body">${renderMarkdown(rawText)}</div></div>`);
+          }
+        } else if (e.kind === 'task.retry' || e.kind === 'task.empty_response_retry' || e.kind === 'task.error') {
+          const msg = e.data?.message || e.data?.error || e.data?.reason || e.kind;
+          rows.push(`<div class="live-stream-alert">${esc(e.kind)}：${esc(String(msg))}</div>`);
+        }
+      }
+      const emptyFallback = focusedTask?.status === 'queued'
+        ? `<div class="muted" style="font-size:11.5px;">排队待执行${focusedTask.updatedAt ? `（已等待 ${esc(formatElapsed(focusedTask.updatedAt))}）` : ''}</div>`
+        : (focusedTask?.status === 'running'
+          ? '<div class="muted" style="font-size:11.5px;">等待模型与工具响应中…</div>'
+          : '<div class="muted" style="font-size:11.5px;">暂无执行记录</div>');
+      const rowsHtml = rows.slice(-40).join('') || emptyFallback;
+      const metaText = `共 ${rows.length} 步 · 最近活动 ${agoLabel}`;
+      const existingList = container.querySelector('.live-stream-list');
+      const existingMeta = container.querySelector('.live-stream-meta');
+      if (existingList && container.dataset.lastRowsHtml === rowsHtml) {
+        if (existingMeta) existingMeta.textContent = metaText;
+        bindStreamScroll(existingList, targetTid);
+        return;
+      }
+      const savedScroll = state.liveStreamScrollByTask.get(targetTid);
+      const prevScrollTop = existingList && existingList.scrollTop > 0
+        ? existingList.scrollTop
+        : (savedScroll ? savedScroll.top : 0);
+      const wasNearBottom = existingList && existingList.scrollHeight > existingList.clientHeight
+        ? (existingList.scrollHeight - existingList.scrollTop - existingList.clientHeight) < 36
+        : (savedScroll ? savedScroll.nearBottom : true);
+      const nextStreamInner = `
+        <summary class="live-stream-head">
+          <span>执行过程</span>
+          <span class="muted live-stream-meta">${esc(metaText)}</span>
+        </summary>
+        <div class="live-stream-list">${rowsHtml}</div>
+      `;
+      state.focusedJournalHtmlByTask.set(targetTid, nextStreamInner);
+      container.dataset.lastRowsHtml = rowsHtml;
+      const prevStreamFolds = captureFoldState(container);
+      container.innerHTML = nextStreamInner;
+      restoreFoldState(container, prevStreamFolds);
+      const newList = container.querySelector('.live-stream-list');
+      if (newList) {
+        bindStreamScroll(newList, targetTid);
+        newList.scrollTop = wasNearBottom ? newList.scrollHeight : prevScrollTop;
+      }
+    }).catch(() => {});
+  }
+  if (activeTasksEl) activeTasksEl.innerHTML = '';
+  renderComposerQueueBar(agent);
+  if (scrollEl && !chatFocus && (nearBottom || state.pendingIntakeStartedAt)) {
+    scrollEl.scrollTop = scrollEl.scrollHeight;
+  }
+}

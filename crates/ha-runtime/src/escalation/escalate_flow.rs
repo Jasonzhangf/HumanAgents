@@ -1,0 +1,555 @@
+use super::*;
+
+impl KernelRuntime {
+    /// Resolve the canonical root lineage key & title for a task (root `ticket_id` if present
+    /// on the task, any ancestor, or embedded `tkt-...` tag in title; otherwise root ancestor
+    /// `task_id` via `parent_task_id` chain). Used both to group multi-item approvals under ONE
+    /// Ticket in the Approval Inbox and to enforce single-chain deduplication.
+    pub fn resolve_lineage_root_key(&self, snap: &TaskSnapshot) -> (String, String) {
+        let mut discovered_tkt = snap
+            .ticket_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.split('.').next().unwrap_or(s).to_string())
+            .or_else(|| extract_ticket_id_from_text(&snap.title));
+
+        let (root_task_id, root_task_title) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let mut cur = snap;
+            let mut visited = HashSet::new();
+            visited.insert(cur.task_id.clone());
+            while let Some(pid) = cur.parent_task_id.as_deref() {
+                if !visited.insert(pid.to_string()) {
+                    break;
+                }
+                if let Some(parent) = st.tasks.get(pid) {
+                    if discovered_tkt.is_none() {
+                        discovered_tkt = parent
+                            .ticket_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.split('.').next().unwrap_or(s).to_string())
+                            .or_else(|| extract_ticket_id_from_text(&parent.title));
+                    }
+                    cur = parent;
+                } else {
+                    break;
+                }
+            }
+            (cur.task_id.clone(), cur.title.clone())
+        };
+
+        if let Some(start_tkt_id) = discovered_tkt {
+            let tickets = self.list_structured_tickets(None);
+            let by_id: std::collections::HashMap<&str, &ha_types::TicketRecord> =
+                tickets.iter().map(|t| (t.ticket_id.as_str(), t)).collect();
+            let mut cur_id: &str = start_tkt_id.as_str();
+            let mut root_id = start_tkt_id.clone();
+            let mut root_title = clean_ticket_display_title(&root_task_title);
+            let mut seen = HashSet::new();
+            while seen.insert(cur_id.to_string()) {
+                if let Some(rec) = by_id.get(cur_id) {
+                    root_id = rec.ticket_id.clone();
+                    root_title = clean_ticket_display_title(&rec.title);
+                    if let Some(parent_tkt) = rec.parent_ticket_id.as_deref() {
+                        cur_id = parent_tkt;
+                        continue;
+                    }
+                }
+                break;
+            }
+            return (root_id, root_title);
+        }
+        (root_task_id, clean_ticket_display_title(&root_task_title))
+    }
+
+    /// Resolve the SOLE legal target for an Implicit Agent's `ask.agent` call:
+    /// the immediate upstream agent that dispatched/issued this ticket or task (never `user`).
+    pub fn resolve_ticket_issuer(&self, snap: &TaskSnapshot) -> String {
+        if let Some(tkt_id) = snap.ticket_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            let tickets = self.list_structured_tickets(None);
+            if let Some(rec) = tickets.iter().find(|t| t.ticket_id == tkt_id) {
+                let from = rec.from_agent_key.trim();
+                if !from.is_empty() && from != "user" {
+                    return from.to_string();
+                }
+            }
+        }
+        if let Some(parent_id) = snap.parent_task_id.as_deref() {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(parent) = st.tasks.get(parent_id) {
+                if let Some(ak) = parent
+                    .agent_key
+                    .as_deref()
+                    .or(parent.current_owner.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != "user")
+                {
+                    return ak.to_string();
+                }
+            }
+        }
+        if let Some(creator) = snap
+            .creator_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "user")
+        {
+            return creator.to_string();
+        }
+        self.resolve_origin_initiator(snap)
+    }
+
+    /// Walk up the Ticket lineage (`ticket_id` -> `parent_ticket_id` -> root `from_agent_key`)
+    /// and `parent_task_id` chain to find the true root user-facing Explicit/CEO Agent:
+    /// - If the ticket originated from CEO (`gp-mvp:ceo`), ALL user interaction & approval routes to CEO.
+    /// - If the ticket originated from a project's Explicit Agent, ALL user interaction routes to that Explicit Agent.
+    /// - Non-explicit agents (`:implicit` / `:memory`) NEVER interact directly with the user.
+    pub fn resolve_origin_initiator(&self, snap: &TaskSnapshot) -> String {
+        let normalize_to_explicit = |agent: &str| -> String {
+            let trimmed = agent.trim();
+            if trimmed.is_empty() || trimmed == "user" {
+                return DEFAULT_CEO_AGENT_KEY.to_string();
+            }
+            if ha_types::is_ceo_agent(trimmed) {
+                return DEFAULT_CEO_AGENT_KEY.to_string();
+            }
+            match ha_types::ConsoleAgentRole::from_agent_key(trimmed) {
+                ha_types::ConsoleAgentRole::Ceo => DEFAULT_CEO_AGENT_KEY.to_string(),
+                ha_types::ConsoleAgentRole::Explicit => trimmed.to_string(),
+                ha_types::ConsoleAgentRole::Implicit | ha_types::ConsoleAgentRole::Memory => {
+                    let pid = ha_types::project_id_from_agent_key(trimmed);
+                    if pid.is_empty() || is_global_project(pid) {
+                        DEFAULT_CEO_AGENT_KEY.to_string()
+                    } else {
+                        default_explicit_agent_for_project(pid)
+                    }
+                }
+            }
+        };
+
+        // 1) First check hierarchical Ticket lineage (works seamlessly across cross-project boundaries!)
+        if let Some(start_tkt_id) = snap.ticket_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            let tickets = self.list_structured_tickets(None);
+            let by_id: std::collections::HashMap<&str, &ha_types::TicketRecord> =
+                tickets.iter().map(|t| (t.ticket_id.as_str(), t)).collect();
+            let mut cur_id = start_tkt_id;
+            let mut root_from: Option<&str> = None;
+            let mut seen = HashSet::new();
+            while seen.insert(cur_id.to_string()) {
+                if let Some(rec) = by_id.get(cur_id) {
+                    root_from = Some(rec.from_agent_key.as_str());
+                    if let Some(parent_tkt) = rec.parent_ticket_id.as_deref() {
+                        cur_id = parent_tkt;
+                        continue;
+                    }
+                }
+                break;
+            }
+            if let Some(from_k) = root_from {
+                if !from_k.trim().is_empty() && from_k != "user" {
+                    return normalize_to_explicit(from_k);
+                }
+            }
+            if start_tkt_id.starts_with("tkt-ceo-") {
+                return DEFAULT_CEO_AGENT_KEY.to_string();
+            }
+        }
+
+        // 2) Fallback: walk `parent_task_id` chain
+        let st = self.read_state();
+        let mut cur = snap;
+        let mut visited = HashSet::new();
+        visited.insert(cur.task_id.clone());
+        while let Some(pid) = cur.parent_task_id.as_deref() {
+            if !visited.insert(pid.to_string()) {
+                break;
+            }
+            if let Some(parent) = st.tasks.get(pid) {
+                cur = parent;
+            } else {
+                break;
+            }
+        }
+        for candidate in [
+            cur.creator_id.as_deref(),
+            cur.manager_id.as_deref(),
+            cur.agent_key.as_deref(),
+            cur.current_owner.as_deref(),
+        ] {
+            if let Some(c) = candidate {
+                let c = c.trim();
+                if !c.is_empty() && c != "user" {
+                    return normalize_to_explicit(c);
+                }
+            }
+        }
+        if let Some(proj) = cur.project_id.as_deref() {
+            return default_explicit_agent_for_project(proj);
+        }
+        DEFAULT_CEO_AGENT_KEY.to_string()
+    }
+
+    /// Build layered upward escalation chain from requester -> parent layer(s) -> origin initiator -> human.
+    pub fn build_escalation_chain(
+        &self,
+        snap: &TaskSnapshot,
+        requested_by: &str,
+        kind: &ApprovalKind,
+    ) -> (Vec<String>, String, String, bool) {
+        let origin = self.resolve_origin_initiator(snap);
+        let (chain, current_approver, requires_human) = build_escalation_chain_for_origin(
+            requested_by,
+            snap.project_id.as_deref(),
+            &origin,
+            kind,
+        );
+        (chain, origin, current_approver, requires_human)
+    }
+
+    /// Escalate a blocked or waiting task up the initiation chain so the initiator & human can see and act on it.
+    pub fn escalate_task_blocked(
+        self: &Arc<Self>,
+        task_id: &str,
+        kind: ApprovalKind,
+        reason: &str,
+        requested_by: &str,
+    ) -> Result<ProjectedTask, KernelError> {
+        self.escalate_task_blocked_with_options(task_id, kind, reason, &[], requested_by)
+    }
+
+    /// Escalate a blocked or waiting task with optional clickable user-choice options (for `ask.user`).
+    pub fn escalate_task_blocked_with_options(
+        self: &Arc<Self>,
+        task_id: &str,
+        kind: ApprovalKind,
+        reason: &str,
+        options: &[String],
+        requested_by: &str,
+    ) -> Result<ProjectedTask, KernelError> {
+        let snap = self
+            .state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .tasks
+            .get(task_id)
+            .cloned()
+            .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
+
+        // Single-Role-Per-Chain Approval Invariant:
+        // On the same Ticket / task lineage chain, two different roles are NEVER allowed to
+        // hold concurrent pending approval requests. Multiple approval items in the same ticket
+        // must come from the same requester role.
+        let (my_root_key, _) = self.resolve_lineage_root_key(&snap);
+        let my_role = ha_types::ConsoleAgentRole::from_agent_key(requested_by);
+        let active_others: Vec<TaskSnapshot> = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.tasks
+                .values()
+                .filter(|t| {
+                    !t.archived
+                        && t.task_id != task_id
+                        && matches!(t.status, TaskStatus::Waiting | TaskStatus::Blocked)
+                })
+                .cloned()
+                .collect()
+        };
+        for other in active_others {
+            let (other_root_key, _) = self.resolve_lineage_root_key(&other);
+            if other_root_key == my_root_key {
+                if let Some(existing_ap) = other.pending_approval.as_ref() {
+                    let existing_role =
+                        ha_types::ConsoleAgentRole::from_agent_key(&existing_ap.requested_by);
+                    if existing_role != my_role || existing_ap.requested_by != requested_by {
+                        return Err(KernelError::Invalid(format!(
+                            "单链单审批红线：同一 Ticket/任务链条（{}）上已有来自 {} 的待审批请求，同一链条不允许不同角色或跨作用域重复发起审批。",
+                            my_root_key, existing_ap.requested_by
+                        )));
+                    }
+                }
+            }
+        }
+
+        let (chain, origin_initiator, current_approver, raw_requires_human) =
+            self.build_escalation_chain(&snap, requested_by, &kind);
+        // Hard Invariant: ONLY Explicit Agent or CEO may wait on the human user.
+        // Non-explicit agents (`implicit` / `memory`) ALWAYS wait on their upstream Explicit/CEO agent.
+        let requester_is_user_facing = matches!(
+            my_role,
+            ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+        );
+        let requires_human = requester_is_user_facing && raw_requires_human;
+
+        let approval = PendingApproval {
+            approval_id: format!("apr-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+            kind: kind.clone(),
+            reason: reason.to_string(),
+            requested_by: requested_by.to_string(),
+            origin_initiator: origin_initiator.clone(),
+            current_approver: current_approver.clone(),
+            escalation_chain: chain,
+            requires_human,
+            created_at: chrono::Utc::now().to_rfc3339(),
+        };
+
+        let normalized_options = normalize_approval_options(&kind, options);
+
+        let mut m = BTreeMap::new();
+        m.insert("reason".into(), Value::String(reason.to_string()));
+        m.insert("question".into(), Value::String(reason.to_string()));
+        m.insert("askedBy".into(), Value::String(requested_by.to_string()));
+        m.insert("proxyAgent".into(), Value::String(current_approver.clone()));
+        if !normalized_options.is_empty() {
+            let opt_vals: Vec<Value> = normalized_options
+                .iter()
+                .map(|s| json!({ "label": s }))
+                .collect();
+            if !opt_vals.is_empty() {
+                m.insert("options".into(), Value::Array(opt_vals));
+            }
+        }
+        if let Ok(v) = serde_json::to_value(&approval) {
+            m.insert("approval".into(), v);
+        }
+
+        let event_kind = if !requester_is_user_facing {
+            "task.blocked"
+        } else {
+            match kind {
+                ApprovalKind::Permission => "task.blocked",
+                ApprovalKind::Feedback => "task.waiting",
+            }
+        };
+        self.store
+            .append(&self.store.journal_path(task_id), event_kind, m)?;
+
+        let tx_opt = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            st.active.remove(task_id);
+            st.queue.retain(|id| id != task_id);
+            st.abort_txs.remove(task_id)
+        };
+        if let Some(tx) = tx_opt {
+            let _ = tx.send(true);
+        }
+
+        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+            self.state
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .tasks
+                .insert(task_id.to_string(), rebuilt);
+        }
+
+        let opts_suffix = if !normalized_options.is_empty() {
+            format!("\n可选操作：{}", normalized_options.join(" / "))
+        } else {
+            String::new()
+        };
+        let notice = match kind {
+            ApprovalKind::Permission => {
+                format!(
+                    "任务「{}」({task_id}) 权限受阻待审批：{reason}{opts_suffix}",
+                    snap.title
+                )
+            }
+            ApprovalKind::Feedback => {
+                format!(
+                    "任务「{}」({task_id}) 等待确认/验收：{reason}{opts_suffix}",
+                    snap.title
+                )
+            }
+        };
+        if !requires_human {
+            // Explicit-First Triage: route strictly to Explicit/CEO inbox & wakeup task —
+            // never dump internal routing chatter into the human chat stream.
+            // Note: when requires_human == true, the live task card (pendingAsk/pendingApproval)
+            // and Approval Inbox are the single source of truth; do NOT duplicate stale
+            // "等待确认/验收" plain-text bubbles into chat that persist after the task closes.
+            let _ = self.send_agent_comm(
+                requested_by,
+                &current_approver,
+                "下游请示待显式自主裁决",
+                &notice,
+            );
+            self.wake_manager_for_approval_triage(
+                &snap,
+                &current_approver,
+                requested_by,
+                reason,
+                &opts_suffix,
+            );
+        }
+        if requires_human && kind == ApprovalKind::Permission && current_approver != "human" {
+            let _ = self.send_agent_comm(
+                requested_by,
+                &current_approver,
+                "任务受阻交回待确认",
+                &notice,
+            );
+        }
+        self.broadcast_update(
+            "task.escalation",
+            json!({
+                "taskId": task_id,
+                "originInitiator": origin_initiator,
+                "currentApprover": current_approver,
+                "approval": approval,
+            }),
+        );
+        Ok(self.get_task(task_id).unwrap())
+    }
+
+    /// Wake the Explicit Agent / CEO (`manager_key`) via single-runtime coalescing to decide on a
+    /// downstream `permission.request` / `ask.agent` autonomously without bothering the human.
+    fn wake_manager_for_approval_triage(
+        self: &Arc<Self>,
+        snap: &TaskSnapshot,
+        manager_key: &str,
+        requested_by: &str,
+        reason: &str,
+        opts_suffix: &str,
+    ) {
+        let is_turbo = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.sandbox_mode == ha_types::SandboxMode::Turbo
+        };
+        let mode_hint = if is_turbo {
+            "当前为 Turbo 自动授权模式：常规项目内操作（git commit / push / PR / 合并、关闭项目任务与 Ticket、清理自有已合并 worktree/分支、构建测试与本地重启等）均已默认授权，请直接自主裁决并调用 `approval.approve` 放行，或调用 `approval.reject` / `task.close` 收口，严禁打扰用户。仅当涉及危险文件删除、危险系统目录操作、批量/全量移除等高危破坏性命令，或超出项目授权边界时，才调用 `approval.escalate` 上报人类审批。"
+        } else {
+            "请先核查该请示是否在你的项目裁决权限内：属于常规调度/收口的请直接调用 `approval.approve` / `approval.reject` / `task.close`；确实需要用户拍板的再调用 `approval.escalate` 上报人类审批。"
+        };
+        let directive = format!(
+            "[下游请示 · 显式 Manager 自主裁决]\n下游 `{requested_by}` 对任务「{}」（`{}`）发起请示/审批：\n{reason}{opts_suffix}\n\n{mode_hint}\n\n可执行工具：\n- 批准并继续：`approval.approve(taskId=\"{}\", note=\"...\")`\n- 拒绝并关闭：`approval.reject(taskId=\"{}\", note=\"...\")`\n- 确实超权需人类拍板：`approval.escalate(taskId=\"{}\", note=\"...\")`",
+            snap.title, snap.task_id, snap.task_id, snap.task_id, snap.task_id
+        );
+
+        let target_role = ha_types::ConsoleAgentRole::from_agent_key(manager_key);
+        if !matches!(
+            target_role,
+            ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+        ) {
+            return;
+        }
+        // Single-Runtime Explicit/CEO Coalescing: if manager already has a live runtime task,
+        // inject `task.input` instead of spawning extra runtimes.
+        let existing_live = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.tasks
+                .values()
+                .find(|t| {
+                    !t.archived
+                        && t.task_id != snap.task_id
+                        && t.stage != Some(ha_types::TaskStage::Closed)
+                        && matches!(
+                            t.status,
+                            TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created
+                        )
+                        && (t.current_owner.as_deref() == Some(manager_key)
+                            || t.agent_key.as_deref() == Some(manager_key))
+                })
+                .map(|t| t.task_id.clone())
+        };
+        if let Some(existing_tid) = existing_live {
+            let mut inp = BTreeMap::new();
+            inp.insert("text".into(), Value::String(directive));
+            let _ = self
+                .store
+                .append(&self.store.journal_path(&existing_tid), "task.input", inp);
+            return;
+        }
+        let target_proj = if manager_key == DEFAULT_CEO_AGENT_KEY {
+            Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string())
+        } else {
+            let p = ha_types::project_id_from_agent_key(manager_key);
+            if p.is_empty() {
+                snap.project_id.clone()
+            } else {
+                Some(p.to_string())
+            }
+        };
+        let target_cwd = target_proj
+            .as_deref()
+            .and_then(|pid| self.find_project_cwd(pid))
+            .or_else(|| snap.workspace_cwd.clone());
+        let _ = self.create_task(
+            crate::TaskCreateInput {
+                title: format!("自主裁决请示：{}", snap.title),
+                directive,
+                workspace_cwd: target_cwd,
+                project_id: target_proj,
+                agent_key: Some(manager_key.to_string()),
+                creator_id: Some(requested_by.to_string()),
+                provider_id: None,
+                parent_task_id: None,
+                subagent_role: None,
+                write_scope: Vec::new(),
+                depends_on: Vec::new(),
+                ticket_id: snap.ticket_id.clone(),
+                images: Vec::new(),
+                ..Default::default()
+            },
+            true,
+        );
+    }
+
+    /// Prunes any `depends_on` entries whose upstream task is already `Failed` or `Stopped`
+    /// once a human or authorized approver explicitly approves/continues or steers the task.
+    /// Without this waiver, `drain_queue()` would immediately re-escalate the task back to
+    /// `Waiting` on the same millisecond.
+    pub(crate) fn waive_failed_depends_on(&self, task_id: &str, reason: &str) -> Vec<String> {
+        let (failed_deps, remaining_deps) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let Some(snap) = st.tasks.get(task_id) else {
+                return Vec::new();
+            };
+            if snap.depends_on.is_empty() {
+                return Vec::new();
+            }
+            let mut failed = Vec::new();
+            let mut remaining = Vec::new();
+            for dep_id in &snap.depends_on {
+                let is_failed = st
+                    .tasks
+                    .get(dep_id)
+                    .map(|d| matches!(d.status, TaskStatus::Failed | TaskStatus::Stopped))
+                    .unwrap_or(false);
+                if is_failed {
+                    failed.push(dep_id.clone());
+                } else {
+                    remaining.push(dep_id.clone());
+                }
+            }
+            (failed, remaining)
+        };
+        if failed_deps.is_empty() {
+            return Vec::new();
+        }
+        let mut upd = BTreeMap::new();
+        upd.insert(
+            "dependsOn".into(),
+            Value::Array(remaining_deps.into_iter().map(Value::String).collect()),
+        );
+        upd.insert(
+            "progressNote".into(),
+            Value::String(format!(
+                "已豁免失败/停止的上游依赖（{}）：{}",
+                failed_deps.join(", "),
+                reason.chars().take(100).collect::<String>()
+            )),
+        );
+        let _ = self
+            .store
+            .append(&self.store.journal_path(task_id), "task.updated", upd);
+        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+            self.state
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .tasks
+                .insert(task_id.to_string(), rebuilt);
+        }
+        failed_deps
+    }
+}
