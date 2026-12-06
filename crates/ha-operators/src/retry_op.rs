@@ -35,6 +35,14 @@ pub fn compute_backoff_delay_ms(
     (raw_ms.saturating_mul(jitter_pct) / 100).max(1)
 }
 
+/// Computes task-level consecutive terminal error backoff (5s -> 10s -> 20s -> 40s -> 60s cap).
+pub fn compute_task_error_backoff(prev_count: u32) -> (u32, Duration) {
+    let next_count = prev_count.saturating_add(1).min(10);
+    let shift = next_count.saturating_sub(1).min(4);
+    let delay_secs = (5u64.saturating_mul(1u64 << shift)).min(60);
+    (next_count, Duration::from_secs(delay_secs))
+}
+
 /// Retries transient/retryable errors up to `max_retries` (default 10) with capped exponential backoff.
 pub async fn run_with_retry<T, F, Fut, OnRetry>(
     max_retries: usize,

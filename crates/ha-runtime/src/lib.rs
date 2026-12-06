@@ -309,10 +309,7 @@ impl KernelRuntime {
     pub(crate) fn record_task_error_backoff(&self, task_id: &str) -> std::time::Duration {
         let mut st = self.write_state();
         let prev_count = st.task_error_backoff.get(task_id).map(|(c, _)| *c).unwrap_or(0);
-        let next_count = prev_count.saturating_add(1).min(10);
-        let shift = next_count.saturating_sub(1).min(4);
-        let delay_secs = (5u64.saturating_mul(1u64 << shift)).min(60);
-        let delay = std::time::Duration::from_secs(delay_secs);
+        let (next_count, delay) = ha_operators::retry_op::compute_task_error_backoff(prev_count);
         st.task_error_backoff
             .insert(task_id.to_string(), (next_count, Instant::now() + delay));
         delay
@@ -3113,25 +3110,13 @@ impl KernelRuntime {
         summary_note: &str,
     ) -> Option<ha_types::ReviewReceipt> {
         let parent_tid = reviewer_snap.parent_task_id.as_deref()?;
-        let lower = summary_note.to_ascii_lowercase();
-        let looks_rejected = outcome != "succeeded"
-            || lower.contains("verdict: reject")
-            || lower.contains("review: reject")
-            || lower.contains("审查不通过")
-            || lower.contains("评审不通过")
-            || lower.contains("拒绝通过")
-            || lower.contains("阻断项");
-        let verdict = if looks_rejected { "rejected" } else { "ok" };
-        let receipt = ha_types::ReviewReceipt {
-            receipt_id: format!("rev-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]),
-            reviewer_task_id: reviewer_snap.task_id.clone(),
-            reviewer_agent_key: reviewer_holder.to_string(),
-            reviewer_provider: reviewer_snap.provider_id.clone(),
-            reviewer_model: reviewer_snap.model_override.clone(),
-            verdict: verdict.to_string(),
-            summary: summary_note.chars().take(400).collect(),
-            issued_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-        };
+        let receipt = ha_operators::review_op::build_review_receipt(
+            reviewer_snap,
+            reviewer_holder,
+            outcome,
+            None,
+            summary_note,
+        );
         if let Ok(Value::Object(map)) = serde_json::to_value(&receipt) {
             let mut bm = BTreeMap::new();
             for (k, v) in map {
@@ -3157,7 +3142,7 @@ impl KernelRuntime {
             Some(ha_types::SubagentRole::Reviewer),
             reviewer_snap.task_kind,
             "review.receipt",
-            verdict,
+            &receipt.verdict,
             Some(&receipt.receipt_id),
             Some(summary_note),
         );

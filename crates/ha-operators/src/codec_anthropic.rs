@@ -20,6 +20,7 @@ pub async fn anthropic_codec_op(
     mut on_event: impl FnMut(ModelEvent),
 ) {
     let url = format!("{}/v1/messages", req.endpoint.base_url.trim_end_matches('/'));
+    let wire_to_internal = crate::codec_responses::build_wire_tool_name_map(&req.tools, &req.messages);
     let system_text = req
         .messages
         .iter()
@@ -200,9 +201,10 @@ pub async fn anthropic_codec_op(
                         }
                     }
                     Some("tool_use") => {
+                        let raw_name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
                         let call = ToolCall {
                             call_id: b.get("id").and_then(|v| v.as_str()).unwrap_or("call").to_string(),
-                            name: b.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            name: crate::codec_responses::decode_wire_tool_name(raw_name, &wire_to_internal, false),
                             arguments: b
                                 .get("input")
                                 .and_then(|v| v.as_object())
@@ -265,7 +267,8 @@ pub async fn anthropic_codec_op(
                         }
                         if cb_type == Some("tool_use") {
                             let id = cb.get("id").and_then(|v| v.as_str()).unwrap_or("call").to_string();
-                            let name = cb.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            let raw_name = cb.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                            let name = crate::codec_responses::decode_wire_tool_name(raw_name, &wire_to_internal, false);
                             current_tool = Some((id, name, String::new()));
                         }
                     }

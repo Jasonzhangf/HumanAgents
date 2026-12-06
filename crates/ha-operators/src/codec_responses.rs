@@ -24,7 +24,7 @@ fn safe_json_args(raw: &str) -> BTreeMap<String, Value> {
 
 /// Encodes dotted/non-conforming internal tool names (e.g. `file.read`, `code.search`) into
 /// OpenAI Codex Responses API-compliant names matching `^[a-zA-Z0-9_-]+$` (`file__read`).
-fn encode_codex_tool_name(name: &str) -> String {
+pub(crate) fn encode_codex_tool_name(name: &str) -> String {
     let mut out = String::with_capacity(name.len() + 4);
     for ch in name.chars() {
         if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
@@ -42,18 +42,60 @@ fn encode_codex_tool_name(name: &str) -> String {
     }
 }
 
-fn decode_wire_tool_name(
+/// Builds a wire-name -> canonical-internal-name lookup map for all declared tools and history calls,
+/// covering exact names (`task.create`), Codex-encoded names (`task__create`), and underscore-normalized
+/// names emitted by OpenAI/DeepSeek-compatible backends (`task_create`).
+pub(crate) fn build_wire_tool_name_map(
+    tools: &[ha_types::ToolDefinition],
+    messages: &[ha_types::ModelMessage],
+) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    let mut register = |orig: &str| {
+        if orig.is_empty() {
+            return;
+        }
+        map.entry(orig.to_string()).or_insert_with(|| orig.to_string());
+        let encoded = encode_codex_tool_name(orig);
+        map.entry(encoded).or_insert_with(|| orig.to_string());
+        if orig.contains('.') {
+            let underscored = orig.replace('.', "_");
+            map.entry(underscored).or_insert_with(|| orig.to_string());
+        }
+    };
+    for t in tools {
+        register(&t.name);
+    }
+    for m in messages {
+        for c in &m.tool_calls {
+            register(&c.name);
+        }
+    }
+    map
+}
+
+/// Resolves an incoming wire tool name back to the declared canonical tool name.
+/// Handles exact matches, underscore/double-underscore encodings, and numeric disambiguation
+/// suffixes (`task_create_1`, `comm_send_2`) emitted by some OpenAI-compatible models/proxies.
+pub(crate) fn decode_wire_tool_name(
     wire: &str,
-    is_codex: bool,
     wire_to_internal: &BTreeMap<String, String>,
+    allow_double_underscore_fallback: bool,
 ) -> String {
-    if let Some(orig) = wire_to_internal.get(wire) {
+    let trimmed = wire.trim();
+    if let Some(orig) = wire_to_internal.get(trimmed) {
         return orig.clone();
     }
-    if is_codex {
-        wire.replace("__", ".")
+    if let Some((base, suffix)) = trimmed.rsplit_once('_') {
+        if !base.is_empty() && !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()) {
+            if let Some(orig) = wire_to_internal.get(base) {
+                return orig.clone();
+            }
+        }
+    }
+    if allow_double_underscore_fallback {
+        trimmed.replace("__", ".")
     } else {
-        wire.to_string()
+        trimmed.to_string()
     }
 }
 
@@ -64,21 +106,7 @@ pub async fn responses_codec_op(
     mut on_event: impl FnMut(ModelEvent),
 ) {
     let is_codex = req.endpoint.protocol == ProviderProtocol::CodexResponses;
-    let mut wire_to_internal = BTreeMap::<String, String>::new();
-    for t in &req.tools {
-        wire_to_internal.insert(encode_codex_tool_name(&t.name), t.name.clone());
-        if t.name.contains('.') {
-            wire_to_internal.insert(t.name.replace('.', "_"), t.name.clone());
-        }
-    }
-    for m in &req.messages {
-        for c in &m.tool_calls {
-            wire_to_internal.insert(encode_codex_tool_name(&c.name), c.name.clone());
-            if c.name.contains('.') {
-                wire_to_internal.insert(c.name.replace('.', "_"), c.name.clone());
-            }
-        }
-    }
+    let wire_to_internal = build_wire_tool_name_map(&req.tools, &req.messages);
     let url = if is_codex {
         crate::codex_oauth_op::resolve_codex_responses_url(&req.endpoint.base_url)
     } else {
@@ -340,7 +368,7 @@ pub async fn responses_codec_op(
                             item.get("name").and_then(|v| v.as_str()),
                         ) {
                             let args_raw = item.get("arguments").and_then(|v| v.as_str()).unwrap_or("{}");
-                            let decoded_name = decode_wire_tool_name(name, is_codex, &wire_to_internal);
+                            let decoded_name = decode_wire_tool_name(name, &wire_to_internal, is_codex);
                             let call = ToolCall {
                                 call_id: call_id.to_string(),
                                 name: decoded_name,
@@ -500,7 +528,7 @@ pub async fn responses_codec_op(
                                 .map(ToString::to_string)
                                 .or_else(|| entry.as_ref().map(|e| e.1.clone()))
                                 .unwrap_or_else(|| "unknown".to_string());
-                            let name = decode_wire_tool_name(&raw_name, is_codex, &wire_to_internal);
+                            let name = decode_wire_tool_name(&raw_name, &wire_to_internal, is_codex);
                             let args_raw = evt
                                 .get("arguments")
                                 .and_then(|v| v.as_str())
@@ -532,7 +560,7 @@ pub async fn responses_codec_op(
                                             .get("name")
                                             .and_then(|v| v.as_str())
                                             .unwrap_or("unknown");
-                                        let name = decode_wire_tool_name(raw_name, is_codex, &wire_to_internal);
+                                        let name = decode_wire_tool_name(raw_name, &wire_to_internal, is_codex);
                                         let args_raw = item
                                             .get("arguments")
                                             .and_then(|v| v.as_str())
@@ -651,4 +679,39 @@ fn parse_responses_usage(u: Option<&Value>) -> Option<ModelUsage> {
         cached_input_tokens,
         total_tokens,
     })
+}
+
+#[cfg(test)]
+mod tool_name_codec_tests {
+    use super::{build_wire_tool_name_map, decode_wire_tool_name};
+    use ha_types::ToolDefinition;
+    use serde_json::json;
+
+    fn mk_tool(name: &str) -> ToolDefinition {
+        ToolDefinition {
+            name: name.to_string(),
+            description: String::new(),
+            parameters: json!({ "type": "object" }),
+        }
+    }
+
+    #[test]
+    fn decodes_underscored_and_numeric_suffix_wire_tool_names() {
+        let tools = vec![
+            mk_tool("task.create"),
+            mk_tool("comm.send"),
+            mk_tool("board.read"),
+            mk_tool("exec_command"),
+        ];
+        let map = build_wire_tool_name_map(&tools, &[]);
+        assert_eq!(decode_wire_tool_name("task.create", &map, false), "task.create");
+        assert_eq!(decode_wire_tool_name("task_create", &map, false), "task.create");
+        assert_eq!(decode_wire_tool_name("task_create_1", &map, false), "task.create");
+        assert_eq!(decode_wire_tool_name("task_create_4", &map, false), "task.create");
+        assert_eq!(decode_wire_tool_name("task__create", &map, true), "task.create");
+        assert_eq!(decode_wire_tool_name("comm_send", &map, false), "comm.send");
+        assert_eq!(decode_wire_tool_name("comm_send_1", &map, false), "comm.send");
+        assert_eq!(decode_wire_tool_name("exec_command_2", &map, false), "exec_command");
+        assert_eq!(decode_wire_tool_name("unknown_tool_9", &map, false), "unknown_tool_9");
+    }
 }
