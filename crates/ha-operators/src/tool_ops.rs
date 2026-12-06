@@ -295,7 +295,83 @@ pub fn detect_dangerous_shell_command(cmd: &str) -> Option<String> {
     detect_dangerous_shell_command_with_config(cmd, &ha_types::SafetyGuardConfig::default())
 }
 
-fn resolve_target_path(workspace_root: &Path, raw: &str, sandbox: &SandboxConfig) -> Result<PathBuf, String> {
+fn normalize_lexical_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(c) => out.push(c),
+        }
+    }
+    out
+}
+
+fn canonicalize_or_normalize(path: &Path) -> PathBuf {
+    if let Ok(canon) = fs::canonicalize(path) {
+        return canon;
+    }
+    let norm = normalize_lexical_path(path);
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = norm.as_path();
+    while let Some(parent) = cur.parent() {
+        if let Ok(canon_parent) = fs::canonicalize(parent) {
+            if let Some(name) = cur.file_name() {
+                suffix.push(name.to_os_string());
+            }
+            let mut full = canon_parent;
+            for part in suffix.into_iter().rev() {
+                full.push(part);
+            }
+            return full;
+        }
+        if let Some(name) = cur.file_name() {
+            suffix.push(name.to_os_string());
+        }
+        cur = parent;
+    }
+    norm
+}
+
+fn is_default_allowed_path(target_canon: &Path, is_write: bool) -> bool {
+    if let Ok(home) = std::env::var("HOME") {
+        let home_path = PathBuf::from(&home);
+        for sensitive in [".ssh", ".aws", ".gnupg"] {
+            let sp = home_path.join(sensitive);
+            let sp_canon = canonicalize_or_normalize(&sp);
+            if target_canon.starts_with(&sp_canon) {
+                return false;
+            }
+        }
+        if !is_write {
+            for global_read_root in [".agents", ".humanagent", ".codex"] {
+                let rp = home_path.join(global_read_root);
+                let rp_canon = canonicalize_or_normalize(&rp);
+                if target_canon.starts_with(&rp_canon) {
+                    return true;
+                }
+            }
+        }
+    }
+    let playground = PathBuf::from("/Volumes/extension/playground");
+    let pg_canon = canonicalize_or_normalize(&playground);
+    if target_canon.starts_with(&pg_canon) {
+        return true;
+    }
+    false
+}
+
+fn resolve_target_path(
+    workspace_root: &Path,
+    raw: &str,
+    sandbox: &SandboxConfig,
+    is_write: bool,
+) -> Result<PathBuf, String> {
     let p = Path::new(raw);
     let joined = if p.is_absolute() {
         p.to_path_buf()
@@ -305,16 +381,19 @@ fn resolve_target_path(workspace_root: &Path, raw: &str, sandbox: &SandboxConfig
     if matches!(sandbox.mode, SandboxMode::Turbo | SandboxMode::Unrestricted) {
         return Ok(joined);
     }
-    let root_canon = fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
-    let target_canon = fs::canonicalize(&joined).unwrap_or_else(|_| joined.clone());
+    let root_canon = canonicalize_or_normalize(workspace_root);
+    let target_canon = canonicalize_or_normalize(&joined);
     if target_canon.starts_with(&root_canon) {
         return Ok(joined);
     }
     for extra in &sandbox.extra_allowed_paths {
-        let ep = fs::canonicalize(extra).unwrap_or_else(|_| PathBuf::from(extra));
+        let ep = canonicalize_or_normalize(Path::new(extra));
         if target_canon.starts_with(&ep) {
             return Ok(joined);
         }
+    }
+    if is_default_allowed_path(&target_canon, is_write) {
+        return Ok(joined);
     }
     Err(format!("sandbox: path outside workspace: {}", joined.display()))
 }
@@ -403,7 +482,7 @@ pub async fn run_tool_operator_with_cancel(
             let Some(path_arg) = arg_str(call, "path") else {
                 return fail_result(call, "path is required for read_file");
             };
-            match resolve_target_path(ctx.workspace_root, path_arg, ctx.sandbox) {
+            match resolve_target_path(ctx.workspace_root, path_arg, ctx.sandbox, false) {
                 Ok(p) => fs::read_to_string(&p).map_err(|e| format!("read {}: {e}", p.display())),
                 Err(e) => Err(e),
             }
@@ -416,7 +495,7 @@ pub async fn run_tool_operator_with_cancel(
                 return fail_result(call, "path is required for write_file");
             };
             let content = call.arguments.get("content").and_then(|v| v.as_str()).unwrap_or("");
-            match resolve_target_path(ctx.workspace_root, path_arg, ctx.sandbox) {
+            match resolve_target_path(ctx.workspace_root, path_arg, ctx.sandbox, true) {
                 Ok(p) => {
                     if let Some(reason) = detect_dangerous_file_write(&p, &ctx.sandbox.safety_guard) {
                         return fail_result(call, &format!("safety guard blocked file write: {reason}"));
@@ -456,7 +535,7 @@ pub async fn run_tool_operator_with_cancel(
                 .or_else(|| call.arguments.get("new_text"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            match resolve_target_path(ctx.workspace_root, path_arg, ctx.sandbox) {
+            match resolve_target_path(ctx.workspace_root, path_arg, ctx.sandbox, true) {
                 Ok(p) => {
                     if let Some(reason) = detect_dangerous_file_write(&p, &ctx.sandbox.safety_guard) {
                         return fail_result(call, &format!("safety guard blocked file edit: {reason}"));
@@ -1918,7 +1997,7 @@ pub fn classify_shell_tool_category(parsed: &ParsedShellTool) -> &'static str {
         "rg" | "grep" | "egrep" | "fgrep" | "ag" | "ack" | "fd" | "find" | "locate" => "search",
         "cat" | "head" | "tail" | "less" | "more" | "ls" | "ll" | "tree" | "stat" | "file"
         | "wc" | "pwd" | "which" | "ps" | "env" | "printenv" | "uname" | "whoami" | "date"
-        | "du" | "df" => "read",
+        | "du" | "df" | "sed" => "read",
         "mkdir" | "touch" | "cp" | "mv" | "rm" | "chmod" | "chown" | "ln" | "tee" => "write",
         "git" => match parsed.subcommand.as_deref() {
             Some(
@@ -2194,5 +2273,22 @@ mod tests {
         assert!(!fsem.title.contains("exec_command"));
         assert_eq!(fsem.shell_tool.as_ref().unwrap().tool, "git");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_target_path_allows_global_skill_reads_and_playground_worktrees_and_blocks_traversal() {
+        let ro_sb = SandboxConfig {
+            mode: SandboxMode::ReadOnly,
+            ..SandboxConfig::default()
+        };
+        let ws = Path::new("/tmp/fake-workspace");
+        if let Ok(home) = std::env::var("HOME") {
+            let skill_path = format!("{home}/.agents/skills/nn-code/SKILL.md");
+            assert!(resolve_target_path(ws, &skill_path, &ro_sb, false).is_ok());
+            assert!(resolve_target_path(ws, &skill_path, &ro_sb, true).is_err());
+        }
+        assert!(resolve_target_path(ws, "/Volumes/extension/playground/humanagent/wt-demo/foo.rs", &ro_sb, true).is_ok());
+        assert!(resolve_target_path(ws, "/Volumes/extension/playground/../../../etc/passwd", &ro_sb, true).is_err());
+        assert!(resolve_target_path(ws, "/etc/hosts", &ro_sb, true).is_err());
     }
 }
