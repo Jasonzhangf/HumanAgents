@@ -6643,6 +6643,44 @@ mod tests {
             .unwrap();
         assert!(!cross_res.ok && cross_res.output.contains("跨项目元任务递归拦截"));
 
+        // 4) Leaf subagent (worker/planner/reviewer) is strictly forbidden from spawning sub-workers
+        let leaf_worker = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "LeafWorker".into(),
+                    directive: "只做叶子执行".into(),
+                    project_id: Some(proj_id.clone()),
+                    parent_task_id: Some(complex_parent.snapshot.task_id.clone()),
+                    creator_id: Some(implicit_key.clone()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    subagent_role: Some(ha_types::SubagentRole::Worker),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let leaf_spawn_blocked = rt
+            .handle_kernel_tool(
+                &leaf_worker.snapshot.task_id,
+                &leaf_worker.snapshot,
+                &implicit_key,
+                &ha_types::ToolCall {
+                    call_id: "tc-leaf-subworker".into(),
+                    name: "task.create".into(),
+                    arguments: serde_json::from_value(serde_json::json!({
+                        "title": "禁止 Worker 派生 sub-worker",
+                        "directive": "子任务",
+                        "subagentRole": "worker"
+                    })).unwrap(),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!leaf_spawn_blocked.ok && leaf_spawn_blocked.output.contains("叶子执行者边界红线"));
+
+        // 4b) Non-leaf orchestrator nesting depth cap (MAX_SUBTASK_DEPTH = 2)
         let lvl1 = rt
             .create_task(
                 TaskCreateInput {
@@ -6653,7 +6691,6 @@ mod tests {
                     creator_id: Some(implicit_key.clone()),
                     initial_owner: Some(implicit_key.clone()),
                     agent_key: Some(implicit_key.clone()),
-                    subagent_role: Some(ha_types::SubagentRole::Planner),
                     ..Default::default()
                 },
                 false,
@@ -6669,7 +6706,6 @@ mod tests {
                     creator_id: Some(implicit_key.clone()),
                     initial_owner: Some(implicit_key.clone()),
                     agent_key: Some(implicit_key.clone()),
-                    subagent_role: Some(ha_types::SubagentRole::Worker),
                     ..Default::default()
                 },
                 false,

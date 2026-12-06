@@ -936,10 +936,14 @@ impl KernelRuntime {
                     (holder.to_string(), Some(eff_agent))
                 };
                 let caller_role = ha_types::ConsoleAgentRole::from_agent_key(holder);
+                if snap.subagent_role.is_some() {
+                    return Some(err(
+                        "叶子执行者边界红线：worker / planner / reviewer 属于叶子执行角色，不走三段式编排，严禁再调用 task.create 派生 sub-worker。请直接完成当前受托任务并通过 turn.end 交回隐式编排 Agent。".to_string(),
+                    ));
+                }
                 if is_cross_project
-                    && ((caller_role == ha_types::ConsoleAgentRole::Implicit
-                        && !ha_types::is_global_project(caller_proj))
-                        || snap.subagent_role.is_some())
+                    && caller_role == ha_types::ConsoleAgentRole::Implicit
+                    && !ha_types::is_global_project(caller_proj)
                 {
                     return Some(err(
                         "跨项目元任务递归拦截：禁止在业务执行线（implicit / subagent）内跨项目递归派发子任务。如遇其他项目或框架问题，请先用 bug.create 记录（非 P0/P1 不阻断主线）；确属 P0/P1 阻断时请直接上报 Explicit / CEO 裁决，严禁把旁支问题挂入当前业务任务树。".to_string(),

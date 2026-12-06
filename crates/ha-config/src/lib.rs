@@ -1304,7 +1304,17 @@ pub fn read_only_subagent_tools(role: SubagentRole) -> Option<&'static [&'static
             "bug.search", "bug.create", "bug.reopen", "bug.update",
             "turn.end",
         ]),
-        SubagentRole::Worker => None,
+        // Leaf Worker receives execution tools ONLY — no task.create / ticket.create / patrol.subscribe.
+        SubagentRole::Worker => Some(&[
+            "read_file", "write_file", "edit_file", "exec_command",
+            "file.read", "file.write", "file.edit", "shell",
+            "code.search", "code.symbols", "code.calls", "code.value_flow", "code.query",
+            "web.search", "web.fetch", "board.read", "checkpoint.read",
+            "bug.search", "bug.create", "bug.reopen", "bug.update",
+            "plan.update", "permission.request", "ask.agent",
+            "remote.machines", "remote.exec", "browser.nodes", "browser.op", "browser.takeover",
+            "vault.request_credential", "turn.end",
+        ]),
     }
 }
 
@@ -1334,6 +1344,22 @@ mod tests {
                 "builtin skill `{name}` still contains legacy `gp-mvp` identity"
             );
         }
+    }
+
+    #[test]
+    fn leaf_worker_tool_allowlist_excludes_orchestration_and_subworker_spawning() {
+        let worker_tools = read_only_subagent_tools(SubagentRole::Worker)
+            .expect("Worker must have an explicit leaf tool allowlist");
+        for forbidden in ["task.create", "task.handoff", "ticket.create", "patrol.subscribe"] {
+            assert!(
+                !worker_tools.contains(&forbidden),
+                "leaf Worker tool allowlist MUST NOT expose `{forbidden}`"
+            );
+        }
+        assert!(worker_tools.contains(&"write_file"));
+        assert!(worker_tools.contains(&"edit_file"));
+        assert!(worker_tools.contains(&"exec_command"));
+        assert!(worker_tools.contains(&"turn.end"));
     }
 
     #[test]
