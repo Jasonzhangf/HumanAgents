@@ -1,3 +1,8 @@
+/**
+ * Components layer: sole owner of provider role default binding and update controls.
+ * Exports createRoleDefaultsBinder for provider settings role configuration.
+ */
+
 export function createRoleDefaultsBinder(state) {
   const { apiClient, modal, renderModal, onChanged, stopOAuthPolling, shared, modelsForProvider } = state;
 

@@ -1,3 +1,8 @@
+/**
+ * Components layer: sole owner of task card, step, checkpoint, and subtask markup.
+ * Exports the task card renderers used by board and session views.
+ */
+
 import { state } from '../state/store.js';
 import {
   esc,

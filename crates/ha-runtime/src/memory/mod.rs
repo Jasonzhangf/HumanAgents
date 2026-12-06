@@ -1,3 +1,7 @@
+//! Owns runtime memory curation, approval, reconciliation, and progressive document views.
+//! `scan`, `curation`, `approval`, and `reconcile` separate discovery and review workflows.
+//! Coordinates scoped memory effects through runtime services; shared memory contracts
+//! remain in `ha-types`, separate from task execution and provider protocols.
 use crate::KernelRuntime;
 use ha_types::{
     MemoryApprovalStatus, MemoryEntry, MemoryTargetScope, TaskStatus, DEFAULT_CEO_AGENT_KEY,

@@ -1,3 +1,8 @@
+/**
+ * Components layer: sole owner of the local credential vault modal and save flow.
+ * Exports openVaultModal and closeVaultModal for manual and event-driven access.
+ */
+
 import { apiClient } from '../api/client.js';
 import { esc } from '../operators/task-tree.js';
 

@@ -1,3 +1,7 @@
+//! Owns runtime patrol subscriptions, delayed wakeups, and watchdog scheduling.
+//! `patrol_sub`, `timers`, and `watchdog` implement the three scheduling paths.
+//! Integrates scheduled work with runtime task lifecycle; shared domain contracts
+//! and pure scheduling decisions remain in `ha-types` and `ha-operators`.
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

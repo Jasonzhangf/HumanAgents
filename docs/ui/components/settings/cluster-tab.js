@@ -1,3 +1,8 @@
+/**
+ * Components layer: sole owner of the cluster/settings tab rendering and node controls.
+ * Exports createClusterTab for the settings modal composition path.
+ */
+
 import { apiClient } from '../../api/client.js';
 import { esc } from '../../operators/task-tree.js';
 

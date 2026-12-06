@@ -1,3 +1,8 @@
+/**
+ * Components layer: sole owner of the file changes modal and line diff presentation.
+ * Exports open, close, file selection, content, and diff rendering helpers.
+ */
+
 import { esc } from '../operators/task-tree.js';
 
 export function renderDiffLines(diff) {

@@ -1,3 +1,8 @@
+/**
+ * State layer: sole owner of shared mutable UI state and selection/scope resolution.
+ * Exports state, MAIN_TAB_PANELS, findCurrentSelection, and project lookup helpers.
+ */
+
 export const MAIN_TAB_PANELS = new Set(['board', 'tickets', 'inbox', 'patrol', 'bugs', 'browser']);
 
 export const state = {

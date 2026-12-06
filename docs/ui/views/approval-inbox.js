@@ -1,3 +1,8 @@
+/**
+ * Views layer: sole owner of the approval inbox rendering path.
+ * Exports renderApprovalInboxView for the main content dispatcher.
+ */
+
 import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 import { esc, formatOwnerLabel } from '../operators/task-tree.js';

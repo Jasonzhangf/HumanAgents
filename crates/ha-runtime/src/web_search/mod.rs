@@ -1,3 +1,7 @@
+//! Owns runtime web search execution, page extraction, and browser resource cleanup.
+//! `providers` coordinates searches; `fetch` handles page retrieval and node discovery.
+//! Executes local and remote I/O while search planning, extraction rules, and route
+//! memory transformations remain in `ha-operators::web_search_op`.
 use crate::KernelRuntime;
 use ha_operators::web_search_op::{
     build_ego_search_script, build_search_plan, detect_block_reason, evaluate_search_success,

@@ -1,3 +1,8 @@
+/**
+ * Components layer: sole owner of the provider settings tab and provider access controls.
+ * Exports createProviderTab for the settings modal composition path.
+ */
+
 import { apiClient } from '../../api/client.js';
 import { esc } from '../../operators/task-tree.js';
 import { formatDurationMs } from '../../operators/shell-tool.js';

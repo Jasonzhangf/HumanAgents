@@ -1,3 +1,7 @@
+//! Owns routing of kernel tool calls to runtime capability handlers.
+//! `handle_kernel_tool` selects task, ticket/bug, patrol/timer, escalation/communication,
+//! context/memory, or edge handlers; unrecognized calls return `None`.
+//! Routes runtime effects while domain contracts and pure operators stay in their crates.
 use crate::KernelRuntime;
 use ha_types::{FileChangeRecord, TaskSnapshot, ToolCall};
 use std::sync::Arc;

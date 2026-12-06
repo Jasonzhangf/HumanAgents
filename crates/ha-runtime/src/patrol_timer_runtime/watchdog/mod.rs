@@ -1,3 +1,7 @@
+//! Owns runtime scope diagnostics and watchdog coordination for stalled work.
+//! Startup diagnostics and the watchdog loop compose `anomaly_repair` and `stall_detect`.
+//! Applies recovery through runtime lifecycle services; pure scope diagnosis stays
+//! in `ha-operators`, separate from model turn execution.
 use super::*;
 
 mod anomaly_repair;

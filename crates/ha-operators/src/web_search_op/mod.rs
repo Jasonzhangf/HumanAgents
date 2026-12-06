@@ -1,3 +1,6 @@
+//! Owns web-search planning, result extraction, and learned execution-route selection.
+//! Re-exports query, extract, and routing helpers through this module.
+//! Provides plans, browser scripts, and route-memory I/O; runtime callers execute searches.
 mod extract;
 mod query;
 mod routing;

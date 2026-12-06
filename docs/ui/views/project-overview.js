@@ -1,3 +1,8 @@
+/**
+ * Views layer: sole owner of project overview summary presentation.
+ * Exports renderProjectOverview for project navigation and inspector views.
+ */
+
 import { apiClient } from '../api/client.js';
 import { esc, formatOwnerLabel, buildTaskHierarchy, computeProjectStats } from '../operators/task-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';

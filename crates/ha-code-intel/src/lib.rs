@@ -1,3 +1,6 @@
+//! Owns in-process source analysis and optional structured execution logging.
+//! The raw and logged execution APIs delegate command handling to the private engine.
+//! Reads repository files without depending on runtime orchestration or server transport.
 mod engine;
 
 use chrono::Utc;

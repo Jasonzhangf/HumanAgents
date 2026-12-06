@@ -1,3 +1,8 @@
+/**
+ * Views layer: sole owner of board task hierarchy and card presentation.
+ * Exports renderBoardView for the board main view and task selection flow.
+ */
+
 import { apiClient } from '../api/client.js';
 import { state, resolveProjectAgentKey } from '../state/store.js';
 import {

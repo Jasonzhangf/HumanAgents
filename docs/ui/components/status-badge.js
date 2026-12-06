@@ -1,3 +1,8 @@
+/**
+ * Components layer: sole owner of task tracking status badge presentation.
+ * Exports formatTaskTrackingBadge for task cards, history, board, and debug views.
+ */
+
 import { esc } from '../operators/task-tree.js';
 
 export function formatTaskTrackingBadge(tk) {

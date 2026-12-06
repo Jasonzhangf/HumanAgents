@@ -1,3 +1,8 @@
+/**
+ * Views layer: sole owner of memory approval and reconciliation presentation.
+ * Exports normalization, pending group markup, and renderMemoryApprovalsView.
+ */
+
 import { apiClient } from '../api/client.js';
 import { state, resolveProjectName } from '../state/store.js';
 import { esc } from '../operators/task-tree.js';

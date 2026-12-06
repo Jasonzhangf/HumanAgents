@@ -1,3 +1,7 @@
+//! Resolves kernel configuration and maintains its local configuration layout.
+//! resolve_kernel_config combines defaults, files, environment, and explicit overrides.
+//! Parsing, persistence, and provider hydration use parse_toml, persist, and provider_pool.
+//! Produces schema and ha-types values; does not start the runtime or invoke providers.
 use crate::schema::*;
 use crate::skills::{install_builtin_skills, user_home};
 use ha_types::{

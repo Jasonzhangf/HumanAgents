@@ -1,3 +1,8 @@
+/**
+ * Views layer: sole owner of project and workspace sidebar presentation.
+ * Exports renderSidebar, renderProjectCard, and project membership selection helpers.
+ */
+
 import { state } from '../state/store.js';
 import { getDaemonBaseUrl } from '../api/client.js';
 import { esc } from '../operators/task-tree.js';

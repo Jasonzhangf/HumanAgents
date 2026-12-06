@@ -1,3 +1,8 @@
+/**
+ * Operator layer: sole owner of collapsible disclosure capture and restoration.
+ * Exports captureFoldState and restoreFoldState for detail views.
+ */
+
 function foldKeyFor(detailsEl, index) {
   if (detailsEl.dataset.foldKey) return detailsEl.dataset.foldKey;
   const ckptHolder = detailsEl.closest('[data-ckpt-id]');

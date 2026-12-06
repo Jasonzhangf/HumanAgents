@@ -1,3 +1,8 @@
+/**
+ * Components layer: sole owner of the provider OAuth interaction panel.
+ * Exports createOAuthPanel; renders and binds provider authorization state inside settings.
+ */
+
 export function createOAuthPanel(state) {
   const {
     apiClient, esc, modal, renderModal, onChanged, stopOAuthPolling, shared,

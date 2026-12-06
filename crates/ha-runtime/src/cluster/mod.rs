@@ -1,3 +1,7 @@
+//! Owns runtime coordination of cluster leases, peer synchronization, and reports.
+//! `lease` handles persisted cluster state and leadership; `sync` handles exchanges.
+//! Cluster adapters use `OrchestrationGateway` as the single entry to orchestration;
+//! cluster protocol transformations remain in `ha-operators`.
 use crate::workspace::write_file_atomic;
 use crate::{KernelRuntime, OrchestrationGateway};
 use ha_operators::cluster_op::{

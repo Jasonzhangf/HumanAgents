@@ -1,3 +1,8 @@
+/**
+ * Views layer: sole owner of task history hierarchy presentation and scoped history loading.
+ * Exports renderTaskHistoryTreeNode and renderTaskHistoryView for the history main view.
+ */
+
 import { apiClient } from '../api/client.js';
 import { state, resolveProjectName, resolveProjectAgentKey } from '../state/store.js';
 import { esc, formatOwnerLabel, buildTaskHierarchy, isTerminalTaskStatus } from '../operators/task-tree.js';

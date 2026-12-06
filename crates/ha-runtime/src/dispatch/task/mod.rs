@@ -1,3 +1,7 @@
+//! Owns dispatch of task, plan, and turn-completion kernel tool calls.
+//! `handle_task_tool` routes to `create`, `mutate`, or `close_turn` handlers.
+//! Called through kernel tool dispatch, it coordinates runtime lifecycle and checkpoint
+//! effects while task operations and domain contracts remain in their owning crates.
 use crate::KernelRuntime;
 use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
 use ha_operators::task_ops::{task_close_op, task_handoff_op, TaskCreateInput};

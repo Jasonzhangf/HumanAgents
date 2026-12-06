@@ -1,3 +1,6 @@
+//! Owns daemon service setup, permissions, release activation, and rollback operations.
+//! Re-exports service_install, ota_upgrade, and lkg_rollback through one module facade.
+//! Encapsulates platform service and release-file effects outside task orchestration.
 use std::path::PathBuf;
 
 mod lkg_rollback;

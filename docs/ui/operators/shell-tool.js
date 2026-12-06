@@ -1,3 +1,8 @@
+/**
+ * Operator layer: sole owner of shell/tool display normalization and inspection markup.
+ * Exports parsing, diff, read, timing, duration, and tool display projection helpers.
+ */
+
 const SHELL_WRAPPER_TOOLS = new Set([
   'exec_command',
   'shell',

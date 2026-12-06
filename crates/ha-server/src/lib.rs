@@ -1,3 +1,7 @@
+//! Owns HTTP/SSE and static-UI route assembly around the kernel runtime.
+//! build_router_with_options is the shared assembly entry for UI and headless routers.
+//! Handler, ACP, authentication, daemon, and node-proxy modules supply server behavior.
+//! Adapts Axum transport to ha-runtime; domain lifecycle orchestration stays in the runtime.
 pub mod acp;
 pub mod auth;
 pub mod cli_client;

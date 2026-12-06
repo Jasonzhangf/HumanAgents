@@ -1,3 +1,8 @@
+/**
+ * Components layer: sole owner of collapsible work and checkpoint tree markup.
+ * Exports tree, checklist, edited-file, and three-layer checkpoint renderers.
+ */
+
 import { esc } from '../operators/task-tree.js';
 import { projectCheckpoint3Layers, renderMarkdown } from '../operators/checkpoint-view.js';
 

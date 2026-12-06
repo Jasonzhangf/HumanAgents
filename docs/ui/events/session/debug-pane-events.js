@@ -1,3 +1,8 @@
+/**
+ * Events layer: sole owner of session debug controls and tool detail interactions.
+ * Exports registerDebugControls and createDebugPaneEvents for session event composition.
+ */
+
 import { state, findCurrentSelection } from '../../state/store.js';
 import { renderDebugPane } from '../../views/debug-pane.js';
 

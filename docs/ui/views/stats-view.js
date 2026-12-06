@@ -1,3 +1,8 @@
+/**
+ * Views layer: sole owner of usage statistics presentation.
+ * Exports renderUsageStatsView; projects usage and timing data into the stats main view.
+ */
+
 import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 import { esc } from '../operators/task-tree.js';

@@ -1,3 +1,8 @@
+/**
+ * API layer: sole owner of multi-node connection routing and per-node SSE subscriptions.
+ * Exports NodeConnectionPool and createNodePool for direct, fallback, and shared client access.
+ */
+
 import {
   buildDaemonUrl,
   createNodeClient,

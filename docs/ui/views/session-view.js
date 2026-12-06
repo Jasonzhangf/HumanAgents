@@ -1,3 +1,8 @@
+/**
+ * Views layer: sole owner of the session view public re-export surface.
+ * Exports composer, navigation, message list, and task pill view entry points.
+ */
+
 export {
   refreshComposerQuotaPill,
   syncProviderSelector,

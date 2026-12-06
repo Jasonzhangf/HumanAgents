@@ -1,3 +1,8 @@
+/**
+ * Events layer: sole owner of session action handler composition and runtime controls.
+ * Exports registerSessionEvents and composes composer, task, and debug sub-handlers.
+ */
+
 import { createComposerEvents, registerTurboControl, registerRerunControl } from './session/composer-events.js';
 import { createTaskActionEvents, registerPanelControls, registerRuntimeControls } from './session/task-action-events.js';
 import { createDebugPaneEvents, registerDebugControls } from './session/debug-pane-events.js';

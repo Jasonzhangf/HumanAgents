@@ -1,3 +1,7 @@
+//! Owns the runtime state and orchestration of HumanAgent tasks and execution turns.
+//! `KernelRuntime` composes lifecycle, dispatch, turn, recovery, and edge modules.
+//! Domain contracts, pure operators, and journal storage remain in their own crates;
+//! edge adapters reach orchestration through `OrchestrationGateway`.
 mod agy_backend;
 pub mod gateway;
 pub use gateway::OrchestrationGateway;

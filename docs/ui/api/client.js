@@ -1,3 +1,8 @@
+/**
+ * API layer: sole owner of the daemon endpoint, token, and shared HTTP client configuration.
+ * Exports apiClient plus base URL and node client helpers for all UI request paths.
+ */
+
 const DAEMON_URL_STORAGE_KEY = 'ha.daemonBaseUrl';
 const DAEMON_TOKEN_STORAGE_KEY = 'ha.daemonToken';
 let activeRouteBaseUrl = '';

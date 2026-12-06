@@ -1,3 +1,7 @@
+//! Owns AGY CLI turn execution, conversation reuse, and streamed result collection.
+//! `run_agy_turn` coordinates `cli_args` construction and `stream_parse` decoding.
+//! Adapts the external process to runtime task and journal semantics; AGY conversation
+//! identifiers remain backend details rather than HumanAgent task identities.
 use crate::KernelRuntime;
 use ha_types::{
     ConsoleAgentRole, FileChangeRecord, KernelError, SandboxMode, SubagentRole, TaskSnapshot,

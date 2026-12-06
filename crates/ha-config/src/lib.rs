@@ -1,3 +1,6 @@
+//! Owns configuration schemas, resolution, bundled skills, prompts, and tool allowlists.
+//! Re-exports the loader, schema, skills, and tools modules through the crate root.
+//! Builds on ha-types and local configuration resources, without runtime orchestration.
 mod loader;
 mod schema;
 mod skills;

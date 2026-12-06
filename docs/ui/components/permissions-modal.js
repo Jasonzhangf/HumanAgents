@@ -1,3 +1,8 @@
+/**
+ * Components layer: sole owner of the permissions approval modal and its response flow.
+ * Exports openPermissionsModal and closePermissionsModal for permission event handlers.
+ */
+
 import { apiClient } from '../api/client.js';
 import { esc } from '../operators/task-tree.js';
 

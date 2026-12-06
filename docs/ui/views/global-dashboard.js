@@ -1,3 +1,8 @@
+/**
+ * Views layer: sole owner of the global project and agent dashboard presentation.
+ * Exports renderGlobalDashboardView for the global dashboard main view.
+ */
+
 import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 import { esc } from '../operators/task-tree.js';

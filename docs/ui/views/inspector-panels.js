@@ -1,3 +1,8 @@
+/**
+ * Views layer: sole owner of side panel open/close orchestration and trace semantics.
+ * Exports openPanel, closePanel, and parseTraceSemantic for view navigation.
+ */
+
 import { apiClient } from '../api/client.js';
 import { MAIN_TAB_PANELS, state, findCurrentSelection } from '../state/store.js';
 import {

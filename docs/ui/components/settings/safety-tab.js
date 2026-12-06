@@ -1,3 +1,8 @@
+/**
+ * Components layer: sole owner of the safety settings tab and approval mode controls.
+ * Exports createSafetyTab for the settings modal composition path.
+ */
+
 import { apiClient } from '../../api/client.js';
 import { state } from '../../state/store.js';
 import { esc } from '../../operators/task-tree.js';

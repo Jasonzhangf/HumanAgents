@@ -1,3 +1,8 @@
+/**
+ * Components layer: sole owner of the settings modal shell and tab orchestration.
+ * Exports openSettingsModal and closeSettingsModal; delegates tab bodies to settings modules.
+ */
+
 import { esc } from '../operators/task-tree.js';
 import { createProviderTab } from './settings/provider-tab.js';
 import { createClusterTab } from './settings/cluster-tab.js';

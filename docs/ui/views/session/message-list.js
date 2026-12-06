@@ -1,3 +1,8 @@
+/**
+ * Views layer: sole owner of chat feed and individual message presentation.
+ * Exports renderChat, renderMessageHtml, and internal system message classification.
+ */
+
 import { apiClient } from '../../api/client.js';
 import { state, findCurrentSelection } from '../../state/store.js';
 import { isAttentionTaskStatus } from '../../operators/status-selector.js';

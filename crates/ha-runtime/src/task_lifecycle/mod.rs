@@ -1,3 +1,7 @@
+//! Owns task admission, queue draining, and active execution resource cleanup.
+//! `create`, `queries`, and `transitions` provide lifecycle operations around `drain_queue`.
+//! Schedules execution into `turn_loop`; domain transitions and journal persistence
+//! remain with `ha-operators` and `ha-store`.
 use super::*;
 
 mod create;

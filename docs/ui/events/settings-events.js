@@ -1,3 +1,8 @@
+/**
+ * Events layer: sole owner of settings, account, vault, and provider modal launch controls.
+ * Exports registerSettingsEvents for the top-level DOM event registrar.
+ */
+
 import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 import { openSettingsModal } from '../components/settings-modal.js';

@@ -1,3 +1,6 @@
+//! Owns node-facing HTTP handlers, stream forwarding, and remote management endpoints.
+//! Re-exports http_proxy, sse_proxy, and remote_mgmt for the crate's router assembly.
+//! Uses AppState runtime services and HTTP/ZTerm transport at the server boundary.
 mod http_proxy;
 mod remote_mgmt;
 mod sse_proxy;

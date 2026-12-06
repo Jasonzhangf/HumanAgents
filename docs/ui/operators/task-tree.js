@@ -1,3 +1,8 @@
+/**
+ * Operator layer: sole owner of escaping, hierarchy, ownership, status, and task formatting helpers.
+ * Exports the shared pure task projection primitives consumed by components and views.
+ */
+
 export function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }

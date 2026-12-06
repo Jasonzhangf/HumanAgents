@@ -1,3 +1,8 @@
+/**
+ * Views layer: sole owner of session navigation, task pills, event cards, and channel metadata.
+ * Exports navigation, rendering, status, and incoming message projection helpers.
+ */
+
 import { state, findCurrentSelection } from '../../state/store.js';
 import {
   computeStatusSnapshot,

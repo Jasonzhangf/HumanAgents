@@ -1,3 +1,8 @@
+/**
+ * Components layer: sole owner of the providers modal and provider capability presentation.
+ * Exports openProvidersModal and closeProvidersModal for provider status access.
+ */
+
 import { apiClient } from '../api/client.js';
 import { esc } from '../operators/task-tree.js';
 

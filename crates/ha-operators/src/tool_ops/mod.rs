@@ -1,3 +1,7 @@
+//! Executes filesystem, shell, and code-intelligence tools within a supplied ToolContext.
+//! run_tool_operator and its cancelable variant dispatch calls to tool implementations.
+//! Helpers own path sandboxing, tool registration, safety checks, and shell semantics.
+//! Uses ha-types and ha-code-intel; task lifecycle and orchestration remain with callers.
 mod fs_sandbox;
 mod readonly_plan;
 mod registry;

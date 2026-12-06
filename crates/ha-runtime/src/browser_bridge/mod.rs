@@ -1,3 +1,7 @@
+//! Owns browser sessions, remote operation correlation, and human takeover handling.
+//! `session`, `cdp`, and `takeover` separate session control, transport, and arbitration.
+//! Browser adapters use `OrchestrationGateway` as the single entry to orchestration;
+//! browser protocol and transport operators remain in `ha-operators`.
 use crate::{KernelRuntime, OrchestrationGateway};
 use ha_operators::chrome_cdp_op::{
     chrome_cdp_capture_frame_op, chrome_cdp_dispatch_input_op, chrome_cdp_exec_op,

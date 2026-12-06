@@ -1,3 +1,8 @@
+/**
+ * Events layer: sole owner of prompt composer submit, queue, stop, and mode interactions.
+ * Exports createComposerEvents, registerTurboControl, and registerRerunControl.
+ */
+
 import { apiClient } from '../../api/client.js';
 import { state, findCurrentSelection } from '../../state/store.js';
 import { esc } from '../../operators/task-tree.js';

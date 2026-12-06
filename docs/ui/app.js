@@ -1,3 +1,8 @@
+/**
+ * App composition layer: sole owner of root DOM setup, refresh scheduling, and UI startup wiring.
+ * No exports; boots the shared state, views, event coordinators, and node connection pool.
+ */
+
 import { apiClient, buildDaemonUrl, getDaemonBaseUrl, setDaemonBaseUrl, setActiveRouteBaseUrl } from './api/client.js';
 import { createNodePool } from './api/node-pool.js';
 import { state, findCurrentSelection } from './state/store.js';

@@ -1,3 +1,8 @@
+/**
+ * Components layer: sole owner of the workspace create/edit modal and save interaction.
+ * Exports openWorkspaceModal and closeWorkspaceModal for workspace navigation actions.
+ */
+
 import { apiClient } from '../api/client.js';
 import { esc } from '../operators/task-tree.js';
 

@@ -1,3 +1,8 @@
+/**
+ * Events layer: sole owner of sidebar navigation, project, agent, and workspace interactions.
+ * Exports registerSidebarEvents for the top-level DOM event registrar.
+ */
+
 import { apiClient, setDaemonBaseUrl, setActiveRouteBaseUrl } from '../api/client.js';
 import { state } from '../state/store.js';
 import { openWorkspaceModal } from '../components/workspace-modal.js';

@@ -1,3 +1,7 @@
+//! Owns live-turn context setup, provider selection, streaming, and failure coordination.
+//! `run_live_turn` composes `backend_dispatch` and `http_sse` for backend execution.
+//! Returns turn context to the parent loop; protocol decoding stays in `ha-operators`
+//! and task finalization stays in the parent turn lifecycle.
 use super::*;
 
 mod backend_dispatch;

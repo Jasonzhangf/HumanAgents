@@ -1,3 +1,8 @@
+/**
+ * Views layer: sole owner of composer provider/quota, queue, and focus presentation.
+ * Exports composer rendering plus provider synchronization and focus capture helpers.
+ */
+
 import { apiClient } from '../../api/client.js';
 import { state } from '../../state/store.js';
 import { esc } from '../../operators/task-tree.js';

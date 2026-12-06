@@ -1,3 +1,8 @@
+/**
+ * Views layer: sole owner of the live browser stream view and stream loop lifecycle.
+ * Exports renderBrowserView and stopBrowserStreamLoop for navigation and cleanup.
+ */
+
 import { esc } from '../operators/task-tree.js';
 
 let pollTimer = null;

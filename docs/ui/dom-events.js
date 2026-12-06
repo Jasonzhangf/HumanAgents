@@ -1,3 +1,8 @@
+/**
+ * Events layer: sole owner of the delegated DOM event registration entry point.
+ * Exports registerDomEvents; composes session, sidebar, settings, and permission handlers.
+ */
+
 import { registerSessionEvents } from './events/session-events.js';
 import { registerSidebarEvents } from './events/sidebar-events.js';
 import { registerSettingsEvents } from './events/settings-events.js';

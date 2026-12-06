@@ -1,3 +1,8 @@
+/**
+ * Events layer: sole owner of task action, panel, runtime, link, and artifact interactions.
+ * Exports task-action factories plus image, panel, and runtime control registrars.
+ */
+
 import { apiClient } from '../../api/client.js';
 import { state, findCurrentSelection, resolveProjectAgentKey } from '../../state/store.js';
 import { esc } from '../../operators/task-tree.js';

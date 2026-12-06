@@ -1,3 +1,8 @@
+/**
+ * Components layer: sole owner of provider pool labels and pool list item rendering.
+ * Exports createPoolListRenderer for the provider settings tab.
+ */
+
 function kindLabel(kind) {
   if (kind === 'codex-oauth' || kind === 'codex') return 'Codex OAuth';
   if (kind === 'agy') return 'AGY 订阅';

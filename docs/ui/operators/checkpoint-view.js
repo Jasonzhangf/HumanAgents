@@ -1,3 +1,8 @@
+/**
+ * Operator layer: sole owner of checkpoint formatting and safe Markdown/HTML projection.
+ * Exports elapsed, document path, Markdown, expandable, and three-layer checkpoint helpers.
+ */
+
 import { esc } from './task-tree.js';
 
 export function formatElapsed(iso) {

@@ -1,3 +1,8 @@
+/**
+ * Views layer: sole owner of debug registry, trace, timing, and checkpoint inspection markup.
+ * Exports renderRegistryTree and renderDebugPane for the debug side panel.
+ */
+
 import { apiClient } from '../api/client.js';
 import { state, findCurrentSelection, resolveProjectAgentKey } from '../state/store.js';
 import {

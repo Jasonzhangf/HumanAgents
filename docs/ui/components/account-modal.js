@@ -1,3 +1,8 @@
+/**
+ * Components layer: sole owner of the account management modal lifecycle and form rendering.
+ * Exports openAccountModal and closeAccountModal for settings and identity actions.
+ */
+
 import { apiClient } from '../api/client.js';
 import { esc } from '../operators/task-tree.js';
 import { openVaultModal } from './vault-modal.js';
