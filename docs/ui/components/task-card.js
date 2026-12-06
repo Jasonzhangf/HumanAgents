@@ -430,8 +430,12 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
     const liveIcon = isActivelyRunning
       ? '<span class="codex-live-spinner" aria-hidden="true"></span>'
       : '<span class="codex-queued-dot" aria-hidden="true">◷</span>';
+    const liveSubCount = subtasks.filter((st) => ['created', 'queued', 'running', 'waiting', 'blocked'].includes(st?.status)).length;
+    const subBadgeLabel = liveSubCount > 0
+      ? `${liveSubCount}/${subtasks.length} 活跃子任务`
+      : `${subtasks.length} 已结子任务`;
     const liveSubBadge = subtasks.length > 0
-      ? `<button type="button" class="codex-live-chain-pill" data-open-callchain-task="${esc(t.taskId)}" title="点击在右侧展开多层级调用链">${subtasks.length} 子任务 ›</button>`
+      ? `<button type="button" class="codex-live-chain-pill" data-open-callchain-task="${esc(t.taskId)}" title="点击在右侧展开多层级调用链（活跃 ${liveSubCount} / 历史累计 ${subtasks.length}）">${subBadgeLabel} ›</button>`
       : `<button type="button" class="codex-live-chain-pill subtle" data-open-callchain-task="${esc(t.taskId)}" title="点击查看调用链">调用链 ›</button>`;
     const latestStepHint = steps.length > 0
       ? String(steps[steps.length - 1]?.title || '').trim()

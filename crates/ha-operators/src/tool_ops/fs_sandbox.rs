@@ -45,43 +45,32 @@ fn canonicalize_or_normalize(path: &Path) -> PathBuf {
     norm
 }
 
-fn is_default_allowed_path(target_canon: &Path, is_write: bool) -> bool {
+fn is_sensitive_credential_path(target_canon: &Path) -> bool {
+    let mut roots: Vec<PathBuf> = Vec::new();
     if let Ok(home) = std::env::var("HOME") {
-        let home_path = PathBuf::from(&home);
-        for sensitive in [".ssh", ".aws", ".gnupg"] {
-            let sp = home_path.join(sensitive);
-            let sp_canon = canonicalize_or_normalize(&sp);
-            if target_canon.starts_with(&sp_canon) {
-                return false;
-            }
+        if !home.trim().is_empty() {
+            roots.push(PathBuf::from(home));
         }
-        if !is_write {
-            for global_read_root in [".agents", ".humanagent", ".codex"] {
-                let rp = home_path.join(global_read_root);
-                let rp_canon = canonicalize_or_normalize(&rp);
-                if target_canon.starts_with(&rp_canon) {
-                    return true;
-                }
+    }
+    roots.push(PathBuf::from("/root"));
+    for root in roots {
+        for sensitive in [".ssh", ".aws", ".gnupg"] {
+            let sp_canon = canonicalize_or_normalize(&root.join(sensitive));
+            if target_canon.starts_with(&sp_canon) {
+                return true;
             }
         }
     }
-    // Always allow read-only access to HumanAgent's own spilled tool outputs and data_root
-    // (critical on OpenWrt/systemd where HOME may be unset or `/` instead of `/root`).
+    false
+}
+
+fn is_default_allowed_path(target_canon: &Path, is_write: bool) -> bool {
+    if is_sensitive_credential_path(target_canon) {
+        return false;
+    }
+    // All non-sensitive read-only paths are allowed across the filesystem without unnecessary approval.
     if !is_write {
-        let target_str = target_canon.to_string_lossy();
-        if target_str.contains("/.humanagent/artifacts/spills/")
-            || target_str.starts_with("/root/.humanagent/artifacts/spills/")
-        {
-            return true;
-        }
-        if let Ok(data_root) = std::env::var("HUMANAGENT_DATA_ROOT") {
-            if !data_root.trim().is_empty() {
-                let dr_canon = canonicalize_or_normalize(Path::new(data_root.trim()));
-                if target_canon.starts_with(&dr_canon) {
-                    return true;
-                }
-            }
-        }
+        return true;
     }
     let playground = PathBuf::from("/Volumes/extension/playground");
     let pg_canon = canonicalize_or_normalize(&playground);
@@ -169,8 +158,42 @@ fn is_system_toolchain_or_device_path(p: &str) -> bool {
     SAFE_SYSTEM_PREFIXES.iter().any(|pref| p.starts_with(pref))
 }
 
+fn shell_command_may_write(cmd: &str) -> bool {
+    let effective = super::safety_guard::strip_heredoc_bodies(cmd);
+    // Ignore stderr/stdout fd redirects to /dev/null (e.g. `2>/dev/null`) when checking for writes.
+    let without_devnull = effective
+        .replace("2>/dev/null", "")
+        .replace(">/dev/null", "")
+        .replace("2>&1", "");
+    if without_devnull.contains('>') {
+        return true;
+    }
+    const WRITE_BINS: &[&str] = &[
+        "rm", "mv", "cp", "chmod", "chown", "chgrp", "touch", "mkdir", "rmdir",
+        "tee", "dd", "truncate", "ln", "install", "unzip", "patch", "uci",
+    ];
+    for seg in effective.split(|c: char| matches!(c, ';' | '|' | '&' | '\n')) {
+        let mut words = seg.split_whitespace().map(|w| w.trim_matches(|c| matches!(c, '"' | '\'')));
+        let Some(first) = words.next() else { continue };
+        let cmd_word = if first == "sudo" || first == "env" {
+            words.next().unwrap_or("")
+        } else {
+            first
+        };
+        let bin = Path::new(cmd_word).file_name().and_then(|s| s.to_str()).unwrap_or(cmd_word);
+        if WRITE_BINS.contains(&bin) {
+            return true;
+        }
+        if matches!(bin, "sed" | "perl") && seg.contains(" -i") {
+            return true;
+        }
+    }
+    false
+}
+
 /// Checks whether a shell command references paths outside `workspace_root` / allowed paths
-/// without prior approval. Ignores heredoc bodies and standard system toolchain binaries.
+/// without prior approval. Non-sensitive read-only shell commands are permitted without approval;
+/// mutating shell commands and sensitive credential paths (`~/.ssh`, `~/.aws`, `~/.gnupg`) remain guarded.
 pub(super) fn check_shell_command_workspace_paths(
     cmd: &str,
     workspace_root: &Path,
@@ -179,6 +202,7 @@ pub(super) fn check_shell_command_workspace_paths(
     if sandbox.mode == SandboxMode::Unrestricted {
         return Ok(());
     }
+    let is_write_cmd = shell_command_may_write(cmd);
     let effective = super::safety_guard::strip_heredoc_bodies(cmd);
     for raw_word in effective.split(|c: char| {
         c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '<' | '>')
@@ -225,7 +249,7 @@ pub(super) fn check_shell_command_workspace_paths(
                 continue;
             }
         }
-        check_workspace_boundary(workspace_root, clean, sandbox, false)?;
+        check_workspace_boundary(workspace_root, clean, sandbox, is_write_cmd)?;
     }
     Ok(())
 }
@@ -372,23 +396,37 @@ mod tests {
     }
 
     #[test]
-    fn shell_workspace_guard_blocks_outside_paths_until_approved_and_allows_workspace_and_tmp() {
+    fn shell_workspace_guard_allows_readonly_external_paths_and_blocks_outside_writes_until_approved() {
         let ws = Path::new("/Volumes/extension/code/humanagent");
         let mut sb = SandboxConfig::default(); // Turbo mode
+
+        // Non-sensitive external reads are allowed immediately (no unnecessary path approval)
+        assert!(check_shell_command_workspace_paths(
+            "cat /etc/router_patrol.sh && ls -la /Users/fanzhang/Documents/github/ 2>/dev/null",
+            ws,
+            &sb,
+        )
+        .is_ok());
+        assert!(check_workspace_boundary(ws, "/etc/router_patrol.sh", &sb, false).is_ok());
+
+        // Sensitive credential paths remain blocked even for reads
+        assert!(check_shell_command_workspace_paths("cat ~/.ssh/id_rsa", ws, &sb).is_err());
+
+        // Writes outside workspace still require approval until granted
         let err = check_shell_command_workspace_paths(
-            "cd /Users/fanzhang/Documents/projects/humanagent && git status",
+            "echo hi > /Users/fanzhang/Documents/projects/humanagent/out.txt",
             ws,
             &sb,
         )
         .unwrap_err();
         assert!(err.starts_with("sandbox: path outside workspace (approval required): "));
         let extracted = extract_outside_workspace_path(&err).unwrap();
-        assert_eq!(extracted, "/Users/fanzhang/Documents/projects/humanagent");
+        assert_eq!(extracted, "/Users/fanzhang/Documents/projects/humanagent/out.txt");
 
         // After approval grants that path in extra_allowed_paths, it is permitted
         sb.extra_allowed_paths.push(extracted);
         assert!(check_shell_command_workspace_paths(
-            "cd /Users/fanzhang/Documents/projects/humanagent && git status",
+            "echo hi > /Users/fanzhang/Documents/projects/humanagent/out.txt",
             ws,
             &sb,
         )
