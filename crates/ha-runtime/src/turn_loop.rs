@@ -161,18 +161,20 @@ impl KernelRuntime {
                 let start_idx = ctx.seen_journal_len.min(journal_len_at_start);
                 (ctx.messages, start_idx, true)
             } else {
-                let mem_ctx = self.build_memory_context_prompt(snap.project_id.as_deref());
+                let mem_ctx = self.build_scoped_core_memory_prompt(role, snap.project_id.as_deref());
+                let persona_user_ref = self.build_explicit_persona_and_user_prompt(role);
                 let static_sys = ha_operators::context_op::assemble_static_system_prompt(
                     &role_system_prompt(role),
                     snap.workspace_cwd.as_deref(),
                 );
-                // Strictly order messages from most-static to most-dynamic (aligned with Codex/DSH
+                // Strictly order messages from most-static to most-dynamic (aligned with Codex/DSH/pi
                 // KV-cache prefix discipline):
                 //   0. Frozen static system prompt (global -> role -> project)
-                //   1. Stable project memory reference (shared across tasks & turns in the project)
-                //   2. Stable task directive (never prefixed with dynamic wall-clock timestamps)
-                //   3. Append-only historical checkpoints (chronological, never rewrites earlier lines)
-                //   4+. Dynamic tail: followup inputs, active provider notices, unread inbox, scope diagnosis
+                //   1. Scoped curated core memory (CEO: global memory.md; Project: project memory.md)
+                //   2. Persona & user profile (SOUL.md -> USER.md; ONLY for Ceo/Explicit, omitted if absent)
+                //   3. Stable task directive (never prefixed with dynamic wall-clock timestamps)
+                //   4. Append-only historical checkpoints (chronological, never rewrites earlier lines)
+                //   5+. Dynamic tail: followup inputs, active provider notices, unread inbox, scope diagnosis
                 let mut fresh = vec![ModelMessage {
                     role: MessageRole::System,
                     content: static_sys,
@@ -184,6 +186,15 @@ impl KernelRuntime {
                     fresh.push(ModelMessage {
                         role: MessageRole::User,
                         content: mem_ref,
+                        images: Vec::new(),
+                        tool_calls: Vec::new(),
+                        tool_call_id: None,
+                    });
+                }
+                if let Some(pu_ref) = persona_user_ref {
+                    fresh.push(ModelMessage {
+                        role: MessageRole::User,
+                        content: pu_ref,
                         images: Vec::new(),
                         tool_calls: Vec::new(),
                         tool_call_id: None,

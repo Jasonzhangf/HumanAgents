@@ -430,6 +430,31 @@ pub fn build_memory_reference_message(memory_context: &str) -> Option<String> {
     }
 }
 
+/// Pure persona & user-profile reference message for Explicit/CEO agents ONLY.
+/// Places lower-churn `SOUL.md` ahead of continuously updated `USER.md` so updates to `USER.md`
+/// preserve the `SOUL.md` prefix. Missing or empty files are silently omitted; returns `None`
+/// when neither file has content so no empty block pollutes the prompt or KV cache.
+pub fn build_persona_and_user_reference_message(
+    soul_md: Option<&str>,
+    user_md: Option<&str>,
+) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(s) = soul_md.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("## Agent 人格与沟通习惯 (SOUL.md)\n{s}"));
+    }
+    if let Some(u) = user_md.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("## 用户偏好与沟通习惯 (USER.md)\n{u}"));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "<persona-and-user-profile>\n{}\n</persona-and-user-profile>",
+            parts.join("\n\n")
+        ))
+    }
+}
+
 /// Pure append-only historical checkpoints reference message placed AFTER stable memory and
 /// directive so checkpoint growth only appends bytes at the tail.
 pub fn build_checkpoints_reference_message(checkpoints: &[CheckpointData]) -> Option<String> {
@@ -848,5 +873,27 @@ mod tests {
             p_turn_3.starts_with(&p_turn_2),
             "appending a new checkpoint must preserve byte-identical prefix of earlier checkpoints for KV cache reuse\n--- turn 2 ---\n{p_turn_2}\n--- turn 3 ---\n{p_turn_3}"
         );
+    }
+
+    #[test]
+    fn persona_and_user_profile_handles_missing_files_and_orders_soul_before_user() {
+        assert!(build_persona_and_user_reference_message(None, None).is_none());
+        assert!(build_persona_and_user_reference_message(Some("   "), Some("")).is_none());
+
+        let only_user = build_persona_and_user_reference_message(None, Some("简洁直接回复"))
+            .expect("user-only should render");
+        assert!(only_user.contains("USER.md"));
+        assert!(!only_user.contains("SOUL.md"));
+
+        let only_soul = build_persona_and_user_reference_message(Some("冷静果断"), None)
+            .expect("soul-only should render");
+        assert!(only_soul.contains("SOUL.md"));
+        assert!(!only_soul.contains("USER.md"));
+
+        let both = build_persona_and_user_reference_message(Some("SOUL_BODY"), Some("USER_BODY"))
+            .expect("both should render");
+        let idx_soul = both.find("SOUL_BODY").unwrap();
+        let idx_user = both.find("USER_BODY").unwrap();
+        assert!(idx_soul < idx_user, "SOUL.md must precede USER.md for prefix stability");
     }
 }

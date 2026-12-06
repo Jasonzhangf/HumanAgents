@@ -455,6 +455,105 @@ impl KernelRuntime {
         self.config.data_root.join("memory").join("memory.md")
     }
 
+    /// Canonical `SOUL.md` path (`~/.humanagent/memory/SOUL.md`).
+    pub fn soul_md_path(&self) -> PathBuf {
+        self.config.data_root.join("memory").join("SOUL.md")
+    }
+
+    /// Canonical `USER.md` path (`~/.humanagent/memory/USER.md`).
+    pub fn user_md_path(&self) -> PathBuf {
+        self.config.data_root.join("memory").join("USER.md")
+    }
+
+    fn read_capped_md(path: &std::path::Path, max_chars: usize) -> Option<String> {
+        let raw = std::fs::read_to_string(path).ok()?;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let clipped: String = trimmed.chars().take(max_chars).collect();
+        Some(if trimmed.chars().count() > max_chars {
+            format!("{clipped}\n...(truncated)")
+        } else {
+            clipped
+        })
+    }
+
+    /// Cache-friendly scoped core memory loader for `turn_loop`:
+    /// - CEO (or global scope): loads ONLY global `memory.md` (first 1000 bytes + progressive TOC).
+    /// - Project roles (Explicit/Implicit/Subagents): loads ONLY that project's `memory.md`
+    ///   (prefers `memory/projects/<pid>/memory.md`, falls back to `memory/projects/<pid>.md`).
+    /// - Missing or empty files are silently skipped (no placeholder file or empty block created).
+    /// - Excludes volatile reversed Layer-1 stream / pending items so KV cache prefix stays frozen.
+    pub fn build_scoped_core_memory_prompt(
+        &self,
+        role: ha_types::ConsoleAgentRole,
+        project_id: Option<&str>,
+    ) -> String {
+        let pid = project_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != DEFAULT_GLOBAL_PROJECT_ID);
+        if role == ha_types::ConsoleAgentRole::Ceo || pid.is_none() {
+            let candidates = [
+                self.global_memory_index_path(),
+                self.config.data_root.join("memory").join("global").join("memory.md"),
+            ];
+            for path in candidates {
+                if let Ok(raw) = std::fs::read_to_string(&path) {
+                    if let Some(rendered) =
+                        format_two_tier_memory_doc(&raw, &path, "全局核心记忆 (memory.md)", 1000)
+                    {
+                        return rendered;
+                    }
+                }
+            }
+            return String::new();
+        }
+        let pid = pid.unwrap();
+        let proj_dir_doc = self
+            .config
+            .data_root
+            .join("memory")
+            .join("projects")
+            .join(pid)
+            .join("memory.md");
+        let legacy_proj_doc = self.memory_target_file(&MemoryTargetScope::ProjectMemory, Some(pid));
+        for path in [proj_dir_doc, legacy_proj_doc] {
+            if let Ok(raw) = std::fs::read_to_string(&path) {
+                if let Some(rendered) =
+                    format_two_tier_memory_doc(&raw, &path, &format!("项目核心记忆 ({pid})"), 1000)
+                {
+                    return rendered;
+                }
+            }
+        }
+        String::new()
+    }
+
+    /// Loads `SOUL.md` + `USER.md` (fallback `user-preferences.md`) ONLY for user-facing roles
+    /// (`Ceo` and `Explicit`). Returns `None` for `Implicit` / `Memory` / subagents, or when
+    /// neither file exists / has content.
+    pub fn build_explicit_persona_and_user_prompt(
+        &self,
+        role: ha_types::ConsoleAgentRole,
+    ) -> Option<String> {
+        if !matches!(
+            role,
+            ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
+        ) {
+            return None;
+        }
+        let soul = Self::read_capped_md(&self.soul_md_path(), 4000);
+        let user = Self::read_capped_md(&self.user_md_path(), 4000).or_else(|| {
+            let legacy = self.memory_target_file(&MemoryTargetScope::UserPreference, None);
+            Self::read_capped_md(&legacy, 4000)
+        });
+        ha_operators::context_op::build_persona_and_user_reference_message(
+            soul.as_deref(),
+            user.as_deref(),
+        )
+    }
+
     /// Build context prompt from:
     /// 1) Two-tier `memory.md` index (first 1000 bytes verbatim + progressive heading/link directory of remainder)
     ///    for global `memory.md` and (when scoped) `memory/projects/<projectId>.md`.
@@ -1524,6 +1623,73 @@ mod tests {
         assert_eq!(advice.status, "recommend_approve");
         assert_eq!(advice.verdict, "approve");
         assert!(!advice.auto_rejected);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scoped_core_memory_and_persona_isolation_handles_missing_md_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-scoped-mem-persona-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        // 1. When NO MD files exist: silently return empty/None without creating placeholder files
+        assert!(rt.build_scoped_core_memory_prompt(ha_types::ConsoleAgentRole::Ceo, None).is_empty());
+        assert!(rt.build_scoped_core_memory_prompt(ha_types::ConsoleAgentRole::Explicit, Some("proj-a")).is_empty());
+        assert!(rt.build_scoped_core_memory_prompt(ha_types::ConsoleAgentRole::Implicit, Some("proj-a")).is_empty());
+        assert!(rt.build_explicit_persona_and_user_prompt(ha_types::ConsoleAgentRole::Ceo).is_none());
+        assert!(rt.build_explicit_persona_and_user_prompt(ha_types::ConsoleAgentRole::Explicit).is_none());
+        assert!(!rt.soul_md_path().exists());
+        assert!(!rt.user_md_path().exists());
+
+        // 2. Write global memory.md, proj-a memory.md, SOUL.md, USER.md
+        let _ = std::fs::create_dir_all(dir.join("memory").join("projects").join("proj-a"));
+        let _ = std::fs::write(rt.global_memory_index_path(), "# CEO Core\nGLOBAL_CEO_FACT");
+        let _ = std::fs::write(
+            dir.join("memory").join("projects").join("proj-a").join("memory.md"),
+            "# Proj A Core\nPROJ_A_ONLY_FACT",
+        );
+        let _ = std::fs::write(rt.soul_md_path(), "SOUL_PERSONALITY_RULE");
+        let _ = std::fs::write(rt.user_md_path(), "USER_HABIT_PREF");
+
+        // CEO loads ONLY global memory.md + SOUL/USER
+        let ceo_mem = rt.build_scoped_core_memory_prompt(ha_types::ConsoleAgentRole::Ceo, Some("proj-a"));
+        assert!(ceo_mem.contains("GLOBAL_CEO_FACT"));
+        assert!(!ceo_mem.contains("PROJ_A_ONLY_FACT"));
+        let ceo_pu = rt.build_explicit_persona_and_user_prompt(ha_types::ConsoleAgentRole::Ceo).unwrap();
+        assert!(ceo_pu.contains("SOUL_PERSONALITY_RULE"));
+        assert!(ceo_pu.contains("USER_HABIT_PREF"));
+
+        // Project Explicit loads ONLY project memory.md + SOUL/USER
+        let exp_mem = rt.build_scoped_core_memory_prompt(ha_types::ConsoleAgentRole::Explicit, Some("proj-a"));
+        assert!(exp_mem.contains("PROJ_A_ONLY_FACT"));
+        assert!(!exp_mem.contains("GLOBAL_CEO_FACT"));
+        assert!(rt.build_explicit_persona_and_user_prompt(ha_types::ConsoleAgentRole::Explicit).is_some());
+
+        // Project Implicit loads ONLY project memory.md, NEVER SOUL/USER
+        let imp_mem = rt.build_scoped_core_memory_prompt(ha_types::ConsoleAgentRole::Implicit, Some("proj-a"));
+        assert!(imp_mem.contains("PROJ_A_ONLY_FACT"));
+        assert!(!imp_mem.contains("GLOBAL_CEO_FACT"));
+        assert!(rt.build_explicit_persona_and_user_prompt(ha_types::ConsoleAgentRole::Implicit).is_none());
+
+        // 3. Adding volatile pending memory must NOT mutate scoped core memory prefix
+        let before = rt.build_scoped_core_memory_prompt(ha_types::ConsoleAgentRole::Implicit, Some("proj-a"));
+        let _ = rt.propose_memory_for_approval(
+            MemoryTargetScope::ProjectMemory,
+            Some("proj-a"),
+            Some("t-volatile"),
+            "Volatile stream note",
+            "SHOULD_NOT_BREAK_CACHE_PREFIX",
+        );
+        let after = rt.build_scoped_core_memory_prompt(ha_types::ConsoleAgentRole::Implicit, Some("proj-a"));
+        assert_eq!(before, after, "unapproved/stream memory must never mutate cached core memory prefix");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
