@@ -1,0 +1,25 @@
+name: macOS Client CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'clients/macos/**'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'clients/macos/**'
+
+concurrency:
+  group: macos-client-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-macos:
+    name: Build macOS Client
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Swift build
+        working-directory: clients/macos
+        run: swift build

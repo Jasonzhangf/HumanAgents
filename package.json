@@ -14,6 +14,7 @@
     "e2e:mia:rust": "cargo build --release --bin humanagent-rs && HUMANAGENT_BIN=$PWD/target/release/humanagent-rs HUMANAGENT_UI_ROOT=$PWD/docs/ui node tests/e2e/mia-mvp-5-gates.mjs",
     "serve:rust": "cargo run --release --bin humanagent-rs -- serve",
     "test": "pnpm run test:rust && pnpm run test:gates && pnpm run test:ui:syntax",
-    "ci": "node scripts/run-ci.mjs"
+    "ci": "node scripts/run-ci.mjs",
+    "ci:full": "node scripts/run-ci.mjs --full"
   }
 }

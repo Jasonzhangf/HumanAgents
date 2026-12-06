@@ -1,0 +1,50 @@
+name: Release Full CI
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  full-ci:
+    name: Full Rust + Gates + E2E CI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.31.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Playwright Chromium for E2E
+        run: npm install -g playwright && playwright install chromium
+
+      - name: Run Rust workspace tests
+        run: pnpm run test:rust
+
+      - name: Run release & architecture gates
+        run: pnpm run test:gates
+
+      - name: Run UI syntax check
+        run: pnpm run test:ui:syntax
+
+      - name: Run Mia MVP 5-gates E2E
+        run: pnpm run e2e:mia:rust
+
+  full-macos:
+    name: Release macOS Client Build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Swift release build
+        working-directory: clients/macos
+        run: swift build -c release
