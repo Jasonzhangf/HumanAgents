@@ -108,6 +108,197 @@ impl KernelRuntime {
         ws
     }
 
+    /// Idempotently create or reconcile a local workspace synced from a remote CEO / peer,
+    /// preserving the exact `workspace_id` and `project_id` so cross-machine tickets route cleanly.
+    pub fn upsert_synced_workspace(
+        &self,
+        workspace_id: Option<&str>,
+        name: &str,
+        cwd: &str,
+        project_id: Option<&str>,
+        project_name: Option<&str>,
+        create_if_missing: bool,
+    ) -> Result<WorkspaceNode, KernelError> {
+        let norm_cwd = cwd.trim();
+        if norm_cwd.is_empty() {
+            return Err(KernelError::Invalid("workspace cwd is required".to_string()));
+        }
+        if create_if_missing {
+            let path = std::path::Path::new(norm_cwd);
+            if !path.exists() {
+                std::fs::create_dir_all(path).map_err(|e| {
+                    KernelError::Invalid(format!("failed to create workspace directory {norm_cwd}: {e}"))
+                })?;
+            } else if !path.is_dir() {
+                return Err(KernelError::Invalid(format!(
+                    "workspace path is not a directory: {norm_cwd}"
+                )));
+            }
+        }
+        let req_ws_id = workspace_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let req_proj_id = project_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let req_proj_name = project_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let resolved_ws_name = {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                ha_operators::intake_op::default_workspace_name_from_cwd(norm_cwd)
+            } else {
+                trimmed.to_string()
+            }
+        };
+
+        let (result_ws, ws_snap) = {
+            let mut st = self.write_state();
+            let existing_idx = st.workspaces.workspaces.iter().position(|w| {
+                w.machine_id.is_none()
+                    && (req_ws_id.map(|id| w.id == id).unwrap_or(false)
+                        || w.cwd.trim() == norm_cwd)
+            });
+            if let Some(idx) = existing_idx {
+                let w = &mut st.workspaces.workspaces[idx];
+                if let Some(pid) = req_proj_id {
+                    if let Some(existing_p) = w.projects.iter_mut().find(|p| p.id == pid) {
+                        if let Some(pname) = req_proj_name {
+                            if pname != "新项目" {
+                                existing_p.name = pname.to_string();
+                                existing_p.name_locked = true;
+                            }
+                        }
+                    } else {
+                        let pname = req_proj_name.unwrap_or("新项目");
+                        let mut p = make_project(pid, pname, norm_cwd, false);
+                        p.name_locked = pname != "新项目";
+                        w.projects.push(p);
+                    }
+                }
+                let cloned = w.clone();
+                (cloned, st.workspaces.clone())
+            } else {
+                let ws_id = req_ws_id
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| format!("ws-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
+                let proj_id = req_proj_id
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| format!("proj-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
+                let pname = req_proj_name.unwrap_or("新项目");
+                let mut p = make_project(&proj_id, pname, norm_cwd, false);
+                p.name_locked = pname != "新项目";
+                let ws = WorkspaceNode {
+                    id: ws_id,
+                    name: resolved_ws_name,
+                    cwd: norm_cwd.to_string(),
+                    machine_id: None,
+                    machine_name: None,
+                    projects: vec![p],
+                };
+                st.workspaces.workspaces.push(ws.clone());
+                (ws, st.workspaces.clone())
+            }
+        };
+        save_workspaces(&self.config.data_root, &ws_snap);
+        self.broadcast_update(
+            "workspaces.updated",
+            serde_json::json!({ "workspaceId": result_ws.id, "synced": true }),
+        );
+        Ok(result_ws)
+    }
+
+    /// Synchronize a locally-registered remote workspace onto the target machine's daemon.
+    /// Tries direct HTTP `POST /api/workspaces` first (synchronous) and falls back to durable ZTerm `workspace.sync`.
+    pub async fn sync_workspace_to_remote_node(
+        &self,
+        remote_node_id: &str,
+        ws: &WorkspaceNode,
+        create_if_missing: bool,
+    ) -> serde_json::Value {
+        let first_proj = ws.projects.first();
+        let proj_id = first_proj.map(|p| p.id.clone());
+        let proj_name = first_proj
+            .map(|p| p.name.clone())
+            .filter(|n| !n.trim().is_empty() && n.trim() != "新项目");
+        let payload = serde_json::json!({
+            "workspaceId": ws.id,
+            "name": ws.name,
+            "cwd": ws.cwd,
+            "projectId": proj_id,
+            "projectName": proj_name,
+            "createIfMissing": create_if_missing,
+        });
+
+        let endpoint_url = {
+            let st = self.read_state();
+            st.cluster
+                .peers
+                .get(remote_node_id)
+                .and_then(|p| p.endpoint_url.clone())
+                .map(|u| u.trim().trim_end_matches('/').to_string())
+                .filter(|u| !u.is_empty())
+        };
+
+        let mut http_error: Option<String> = None;
+        if let Some(base_url) = endpoint_url {
+            let url = format!("{base_url}/api/workspaces");
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(4))
+                .build();
+            if let Ok(cli) = client {
+                match cli.post(&url).json(&payload).send().await {
+                    Ok(resp) if resp.status().is_success() => {
+                        let body = resp.json::<serde_json::Value>().await.ok();
+                        let remote_proj_matches = proj_id.as_deref().map(|pid| {
+                            body.as_ref()
+                                .and_then(|b| b.pointer("/workspace/projects"))
+                                .and_then(|v| v.as_array())
+                                .map(|arr| {
+                                    arr.iter()
+                                        .any(|p| p.get("id").and_then(|v| v.as_str()) == Some(pid))
+                                })
+                                .unwrap_or(false)
+                        }).unwrap_or(true);
+                        if remote_proj_matches {
+                            return serde_json::json!({
+                                "ok": true,
+                                "transport": "http",
+                                "endpoint": url,
+                            });
+                        }
+                        http_error = Some("remote daemon ignored projectId (legacy version); falling back to zterm".to_string());
+                    }
+                    Ok(resp) => {
+                        http_error = Some(format!("HTTP {}", resp.status().as_u16()));
+                    }
+                    Err(e) => {
+                        http_error = Some(e.to_string());
+                    }
+                }
+            }
+        }
+
+        match self
+            .send_remote_envelope(remote_node_id, "workspace.sync", payload, "durable_queue")
+            .await
+        {
+            Ok(res) => serde_json::json!({
+                "ok": res.ok,
+                "transport": "zterm",
+                "httpFallbackReason": http_error,
+                "delivery": res,
+            }),
+            Err(e) => serde_json::json!({
+                "ok": false,
+                "transport": "zterm",
+                "httpFallbackReason": http_error,
+                "error": e.to_string(),
+            }),
+        }
+    }
+
     pub fn create_project(&self, ws_id: &str, name: &str) -> Result<ProjectNode, KernelError> {
         let proj_id = format!("proj-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
         let trimmed = name.trim();
@@ -815,5 +1006,59 @@ pub(crate) fn save_runtime_settings(
     });
     if let Ok(json) = serde_json::to_string_pretty(&payload) {
         let _ = write_file_atomic(&data_root.join("runtime-settings.json"), &json);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    #[test]
+    fn upsert_synced_workspace_preserves_ids_and_is_idempotent() {
+        let base = std::env::temp_dir().join(format!(
+            "ha-ws-sync-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let data_root = base.join("data");
+        let ws_dir = base.join("net-patrol");
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(data_root),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = crate::KernelRuntime::new(cfg, true);
+
+        let ws1 = rt
+            .upsert_synced_workspace(
+                Some("ws-0041e223"),
+                "net-patrol",
+                &ws_dir.display().to_string(),
+                Some("proj-d2dc3313"),
+                Some("homewrt 网络巡检"),
+                true,
+            )
+            .expect("first upsert should succeed");
+        assert!(ws_dir.is_dir(), "create_if_missing should create directory");
+        assert_eq!(ws1.id, "ws-0041e223");
+        assert_eq!(ws1.projects.len(), 1);
+        assert_eq!(ws1.projects[0].id, "proj-d2dc3313");
+        assert_eq!(ws1.projects[0].name, "homewrt 网络巡检");
+        assert!(rt.project_exists("proj-d2dc3313"));
+
+        // Second upsert with same cwd/ids must be idempotent and not duplicate workspaces or projects.
+        let ws2 = rt
+            .upsert_synced_workspace(
+                Some("ws-0041e223"),
+                "net-patrol",
+                &ws_dir.display().to_string(),
+                Some("proj-d2dc3313"),
+                Some("homewrt 网络巡检"),
+                true,
+            )
+            .expect("second upsert should succeed");
+        assert_eq!(ws2.id, "ws-0041e223");
+        assert_eq!(ws2.projects.len(), 1);
+        assert_eq!(rt.list_workspaces().workspaces.len(), 1);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

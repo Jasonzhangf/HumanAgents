@@ -774,6 +774,14 @@ impl KernelRuntime {
                         .cloned()
                 };
                 if let Some(ws) = existing {
+                    let remote_sync = if let Some(ref remote_id) = ws.machine_id {
+                        Some(
+                            self.sync_workspace_to_remote_node(remote_id, &ws, create_if_missing)
+                                .await,
+                        )
+                    } else {
+                        None
+                    };
                     let proj_id = ws.projects.first().map(|p| p.id.clone());
                     let explicit_key = proj_id
                         .as_deref()
@@ -784,6 +792,7 @@ impl KernelRuntime {
                         "workspace": ws,
                         "projectId": proj_id,
                         "explicitAgentKey": explicit_key,
+                        "remoteSync": remote_sync,
                     })
                     .to_string()));
                 }
@@ -791,7 +800,7 @@ impl KernelRuntime {
                 let mut ws = self.create_workspace_with_machine(
                     name,
                     raw_cwd,
-                    machine_id,
+                    machine_id.clone(),
                     machine_name,
                 );
                 if let (Some(pname), Some(first_proj)) = (project_name, ws.projects.first()) {
@@ -801,11 +810,22 @@ impl KernelRuntime {
                         }
                     }
                 }
+                let remote_sync = if let Some(ref remote_id) = machine_id {
+                    Some(
+                        self.sync_workspace_to_remote_node(remote_id, &ws, create_if_missing)
+                            .await,
+                    )
+                } else {
+                    None
+                };
                 let proj_id = ws.projects.first().map(|p| p.id.clone());
                 let explicit_key = proj_id
                     .as_deref()
                     .map(|pid| ha_types::agent_key_for_project(&pid, ha_types::ConsoleAgentRole::Explicit));
-                self.broadcast_update("workspaces.updated", json!({ "workspaceId": ws.id }));
+                self.broadcast_update(
+                    "workspaces.updated",
+                    json!({ "workspaceId": ws.id, "machineId": ws.machine_id }),
+                );
                 self.record_dispatch_event(
                     task_id,
                     None,
@@ -825,6 +845,7 @@ impl KernelRuntime {
                     "workspace": ws,
                     "projectId": proj_id,
                     "explicitAgentKey": explicit_key,
+                    "remoteSync": remote_sync,
                 })
                 .to_string()))
             }
@@ -1626,8 +1647,29 @@ impl KernelRuntime {
                         )
                         .ok()
                         .map(|t| t.ticket_id);
+                    let (ws_id, ws_name, ws_cwd, proj_name) = {
+                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                        st.workspaces
+                            .workspaces
+                            .iter()
+                            .find_map(|w| {
+                                w.projects.iter().find(|p| p.id == target_proj).map(|p| {
+                                    (
+                                        Some(w.id.clone()),
+                                        Some(w.name.clone()),
+                                        Some(w.cwd.clone()),
+                                        Some(p.name.clone()),
+                                    )
+                                })
+                            })
+                            .unwrap_or((None, None, None, None))
+                    };
                     let payload = json!({
                         "projectId": target_proj,
+                        "workspaceId": ws_id,
+                        "workspaceName": ws_name,
+                        "workspaceCwd": ws_cwd,
+                        "projectName": proj_name,
                         "kind": kind,
                         "title": title,
                         "description": effective_desc,

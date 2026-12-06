@@ -474,6 +474,14 @@ pub struct CreateWorkspaceBody {
     machine_id: Option<String>,
     #[serde(default)]
     machine_name: Option<String>,
+    #[serde(default)]
+    workspace_id: Option<String>,
+    #[serde(default)]
+    project_id: Option<String>,
+    #[serde(default)]
+    project_name: Option<String>,
+    #[serde(default)]
+    create_if_missing: bool,
 }
 
 pub async fn post_workspace(State(st): State<AppState>, Json(body): Json<CreateWorkspaceBody>) -> Response {
@@ -485,9 +493,36 @@ pub async fn post_workspace(State(st): State<AppState>, Json(body): Json<CreateW
         )
             .into_response();
     }
+    let has_sync_fields = body.workspace_id.is_some()
+        || body.project_id.is_some()
+        || body.project_name.is_some()
+        || body.create_if_missing;
+    if body.machine_id.is_none() && has_sync_fields {
+        match st.runtime.upsert_synced_workspace(
+            body.workspace_id.as_deref(),
+            &body.name,
+            cwd,
+            body.project_id.as_deref(),
+            body.project_name.as_deref(),
+            body.create_if_missing,
+        ) {
+            Ok(ws) => return Json(json!({ "workspace": ws })).into_response(),
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": e.to_string() })),
+                )
+                    .into_response();
+            }
+        }
+    }
     let ws = st
         .runtime
         .create_workspace_with_machine(&body.name, cwd, body.machine_id, body.machine_name);
+    st.runtime.broadcast_update(
+        "workspaces.updated",
+        json!({ "workspaceId": ws.id, "machineId": ws.machine_id }),
+    );
     Json(json!({ "workspace": ws })).into_response()
 }
 

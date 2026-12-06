@@ -252,12 +252,32 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
       } else {
         const rGlobals = Array.isArray(snap?.globalProjects) ? snap.globalProjects : [];
         const rWs = Array.isArray(snap?.workspaces) ? snap.workspaces : [];
-        const ceoBtn = rGlobals.map((gp) => (gp.agents || []).map((a) => `
+        const formatRemoteAgentBadge = (a) => {
+          const liveCnt = Number(a?.liveTaskCount || 0);
+          const rawStatus = String(a?.runtimeStatus || (a?.live ? 'idle' : 'offline')).toLowerCase();
+          if (liveCnt > 0 || rawStatus === 'running' || rawStatus === 'busy') {
+            return { cls: 'busy', label: liveCnt > 0 ? `忙碌 (${liveCnt})` : '忙碌' };
+          }
+          if (rawStatus === 'waiting' || rawStatus === 'blocked') {
+            return { cls: 'waiting', label: '待审' };
+          }
+          if (rawStatus === 'offline') {
+            return { cls: 'offline', label: '离线' };
+          }
+          return { cls: 'idle', label: '空闲' };
+        };
+        const staleWarnHtml = snap?.staleError
+          ? `<div class="muted" style="font-size:10px;padding:2px 6px;color:#fbbf24;">刷新失败（显示缓存）：${esc(snap.staleError)}</div>`
+          : '';
+        const ceoBtn = rGlobals.map((gp) => (gp.agents || []).map((a) => {
+          const badge = formatRemoteAgentBadge(a);
+          return `
           <button type="button" class="agent-row live ${isActiveNode && state.agentKey === a.key ? 'active' : ''}" data-select-remote-agent="${esc(a.key)}" data-remote-node-id="${esc(n.nodeId)}" data-remote-proj-id="${esc(gp.id)}" data-scope-type="global">
             <span>${esc(a.name || 'CEO')}</span>
-            <span class="muted" style="font-size:10px;">总控</span>
+            <span class="rt-badge-${esc(badge.cls)}">${esc(badge.label)}</span>
           </button>
-        `).join('')).join('') || `<button type="button" class="agent-row live" data-select-remote-agent="" data-remote-node-id="${esc(n.nodeId)}" data-remote-proj-id="" data-scope-type="global"><span>CEO / 总控</span><span class="muted" style="font-size:10px;">进入</span></button>`;
+        `;
+        }).join('')).join('') || `<button type="button" class="agent-row live" data-select-remote-agent="" data-remote-node-id="${esc(n.nodeId)}" data-remote-proj-id="" data-scope-type="global"><span>CEO / 总控</span><span class="muted" style="font-size:10px;">进入</span></button>`;
         const rWsHtml = rWs.length > 0
           ? rWs.map((w) => `
             <div style="margin-top:6px;padding-left:8px;border-left:1px solid var(--border);">
@@ -269,18 +289,21 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
               ${(w.projects || []).map((p) => `
                 <div class="proj-node" style="margin-top:4px;padding:4px 6px;">
                   <div style="font-size:11.5px;font-weight:600;margin-bottom:2px;">${esc(p.name)}</div>
-                  ${(p.agents || []).map((a) => `
+                  ${(p.agents || []).map((a) => {
+                    const badge = formatRemoteAgentBadge(a);
+                    return `
                     <button type="button" class="agent-row live ${isActiveNode && state.agentKey === a.key ? 'active' : ''}" data-select-remote-agent="${esc(a.key)}" data-remote-node-id="${esc(n.nodeId)}" data-remote-proj-id="${esc(p.id)}" data-scope-type="workspace">
                       <span>${esc(a.name)}</span>
-                      <span class="muted" style="font-size:10px;">${esc(a.role)}</span>
+                      <span class="rt-badge-${esc(badge.cls)}">${esc(badge.label)}</span>
                     </button>
-                  `).join('')}
+                  `;
+                  }).join('')}
                 </div>
               `).join('')}
             </div>
           `).join('')
           : '<div class="muted" style="font-size:10.5px;padding:4px 6px;">暂无远端 Workspace，点击上方 + Workspace 创建</div>';
-        innerHtml = `<div style="margin-top:6px;display:flex;flex-direction:column;gap:4px;">${ceoBtn}${rWsHtml}</div>`;
+        innerHtml = `<div style="margin-top:6px;display:flex;flex-direction:column;gap:4px;">${staleWarnHtml}${ceoBtn}${rWsHtml}</div>`;
       }
     }
     return `

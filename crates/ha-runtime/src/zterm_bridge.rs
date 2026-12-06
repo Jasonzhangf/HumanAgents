@@ -374,6 +374,27 @@ impl KernelRuntime {
                     let _ = self.receive_cross_machine_ticket_report(report);
                 }
             }
+            "workspace.sync" => {
+                let ws_id = body.get("workspaceId").and_then(|v| v.as_str());
+                let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let cwd = body.get("cwd").and_then(|v| v.as_str()).unwrap_or("");
+                let proj_id = body.get("projectId").and_then(|v| v.as_str());
+                let proj_name = body.get("projectName").and_then(|v| v.as_str());
+                let create_if_missing = body
+                    .get("createIfMissing")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                if !cwd.trim().is_empty() {
+                    let _ = self.upsert_synced_workspace(
+                        ws_id,
+                        name,
+                        cwd,
+                        proj_id,
+                        proj_name,
+                        create_if_missing,
+                    );
+                }
+            }
             "ticket.create" => {
                 let project_id = body
                     .get("projectId")
@@ -414,6 +435,25 @@ impl KernelRuntime {
                     origin_ticket_id: origin_ticket_id.to_string(),
                 };
                 let remote_from = format!("remote:{sender_dev}:{from_agent}");
+                if !project_id.is_empty() && !self.project_exists(project_id) {
+                    if let Some(ws_cwd) = body
+                        .get("workspaceCwd")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        let ws_id = body.get("workspaceId").and_then(|v| v.as_str());
+                        let ws_name = body.get("workspaceName").and_then(|v| v.as_str()).unwrap_or("");
+                        let proj_name = body.get("projectName").and_then(|v| v.as_str());
+                        let _ = self.upsert_synced_workspace(
+                            ws_id,
+                            ws_name,
+                            ws_cwd,
+                            Some(project_id),
+                            proj_name,
+                            true,
+                        );
+                    }
+                }
                 if !project_id.is_empty() && self.project_exists(project_id) {
                     let _ = self.create_structured_ticket_full(
                         project_id,

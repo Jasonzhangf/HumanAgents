@@ -274,10 +274,53 @@ setInterval(() => {
   }
 }, 200);
 
+const remoteSnapshotInFlight = new Set();
+
+async function refreshRemoteNodeSnapshot(nodeId, { forceLoading = false } = {}) {
+  const id = String(nodeId || '').trim();
+  if (!id || remoteSnapshotInFlight.has(id)) return;
+  remoteSnapshotInFlight.add(id);
+  const prev = state.remoteNodeSnapshots[id];
+  const hasPrevData = Boolean(prev && (Array.isArray(prev.workspaces) || Array.isArray(prev.globalProjects)));
+  if (forceLoading || !hasPrevData) {
+    state.remoteNodeSnapshots[id] = { loading: true };
+    renderSidebar(els.globalProjListEl, els.workspaceTreeEl);
+  }
+  try {
+    const wsRes = await nodePool.requestNode(id, '/api/workspaces');
+    state.remoteNodeSnapshots[id] = {
+      globalProjects: wsRes?.globalProjects || [],
+      workspaces: wsRes?.workspaces || [],
+      updatedAt: Date.now(),
+    };
+  } catch (err) {
+    const msg = err?.message || '远端不可达';
+    if (hasPrevData) {
+      state.remoteNodeSnapshots[id] = { ...prev, staleError: msg };
+    } else {
+      state.remoteNodeSnapshots[id] = { error: msg };
+    }
+  } finally {
+    remoteSnapshotInFlight.delete(id);
+    renderSidebar(els.globalProjListEl, els.workspaceTreeEl);
+  }
+}
+
+async function refreshExpandedRemoteNodes({ excludeActive = false } = {}) {
+  const targets = new Set(state.expandedRemoteNodes || []);
+  if (!excludeActive && state.activeNodeId) targets.add(state.activeNodeId);
+  if (excludeActive && state.activeNodeId) targets.delete(state.activeNodeId);
+  if (targets.size === 0) return;
+  await Promise.allSettled(
+    Array.from(targets).map((nodeId) => refreshRemoteNodeSnapshot(nodeId)),
+  );
+}
+
 registerDomEvents({
   els,
   nodePool,
   refreshAll,
+  refreshRemoteNodeSnapshot,
   renderView,
   renderSidebar: () => renderSidebar(els.globalProjListEl, els.workspaceTreeEl),
   renderChat: (agent) => renderChat(agent, { chatFeedEl: els.chatFeedEl, activeTasksEl: els.activeTasksEl }),
@@ -293,6 +336,13 @@ sse.addEventListener('update', (ev) => {
   if (!ev?.data) return;
   try {
     const parsed = JSON.parse(ev.data);
+    if (
+      !document.hidden
+      && state.expandedRemoteNodes?.size > 0
+      && ['workspaces.updated', 'ticket.created', 'ticket.resolved', 'cluster.updated'].includes(parsed?.kind)
+    ) {
+      void refreshExpandedRemoteNodes();
+    }
     if (parsed?.kind === 'vault.credential_required' && parsed?.data) {
       const payload = parsed.data;
       void openVaultModal({
@@ -318,7 +368,11 @@ const flushPendingRejectionsOnLeave = () => {
   }
 };
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') flushPendingRejectionsOnLeave();
+  if (document.visibilityState === 'hidden') {
+    flushPendingRejectionsOnLeave();
+  } else if (document.visibilityState === 'visible' && state.expandedRemoteNodes?.size > 0) {
+    void refreshExpandedRemoteNodes();
+  }
 });
 window.addEventListener('pagehide', flushPendingRejectionsOnLeave);
 window.addEventListener('beforeunload', () => {
@@ -330,6 +384,12 @@ setInterval(() => {
   const hasActive = state.tasks.some((t) => ['created', 'queued', 'running'].includes(t.status));
   if (hasActive || sse.readyState !== EventSource.OPEN) scheduleBackgroundRefresh(200);
 }, 3000);
+setInterval(() => {
+  if (document.hidden) return;
+  if (state.expandedRemoteNodes?.size > 0) {
+    void refreshExpandedRemoteNodes();
+  }
+}, 8000);
 
 void refreshAll().then(async () => {
   const params = new URLSearchParams(window.location.search || '');

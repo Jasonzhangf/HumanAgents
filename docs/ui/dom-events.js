@@ -311,6 +311,7 @@ export function registerDomEvents(ctx) {
     els,
     nodePool,
     refreshAll,
+    refreshRemoteNodeSnapshot,
     renderView,
     renderSidebar,
     renderChat,
@@ -387,18 +388,23 @@ export function registerDomEvents(ctx) {
         return;
       }
       state.expandedRemoteNodes.add(nodeId);
-      state.remoteNodeSnapshots[nodeId] = { loading: true };
-      renderSidebar();
-      try {
-        const wsRes = await nodePool.requestNode(nodeId, '/api/workspaces');
-        state.remoteNodeSnapshots[nodeId] = {
-          globalProjects: wsRes.globalProjects || [],
-          workspaces: wsRes.workspaces || [],
-        };
-      } catch (err) {
-        state.remoteNodeSnapshots[nodeId] = { error: err?.message || '远端不可达' };
+      if (typeof refreshRemoteNodeSnapshot === 'function') {
+        await refreshRemoteNodeSnapshot(nodeId);
+      } else {
+        state.remoteNodeSnapshots[nodeId] = { loading: true };
+        renderSidebar();
+        try {
+          const wsRes = await nodePool.requestNode(nodeId, '/api/workspaces');
+          state.remoteNodeSnapshots[nodeId] = {
+            globalProjects: wsRes.globalProjects || [],
+            workspaces: wsRes.workspaces || [],
+            updatedAt: Date.now(),
+          };
+        } catch (err) {
+          state.remoteNodeSnapshots[nodeId] = { error: err?.message || '远端不可达' };
+        }
+        renderSidebar();
       }
-      renderSidebar();
       return;
     }
 
@@ -423,7 +429,10 @@ export function registerDomEvents(ctx) {
       setActiveRouteBaseUrl(transport.baseUrl);
       openWorkspaceModal({
         mode: 'create-ws',
-        onSaved: async () => { await refreshAll(); },
+        onSaved: async () => {
+          await refreshAll();
+          if (typeof refreshRemoteNodeSnapshot === 'function') await refreshRemoteNodeSnapshot(nodeId);
+        },
       });
       return;
     }
@@ -439,7 +448,10 @@ export function registerDomEvents(ctx) {
       openWorkspaceModal({
         mode: 'create-proj',
         wsId,
-        onSaved: async () => { await refreshAll(); },
+        onSaved: async () => {
+          await refreshAll();
+          if (typeof refreshRemoteNodeSnapshot === 'function') await refreshRemoteNodeSnapshot(nodeId);
+        },
       });
       return;
     }
