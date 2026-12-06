@@ -429,10 +429,10 @@ button.active { background: var(--text); color: var(--bg); font-weight: 500; }
   word-break: break-word;
 }
 .msg.user { align-self: flex-end; background: var(--surface-2); color: #f8fafc; max-width: 78%; }
-.msg.assistant { align-self: flex-start; color: #f8fafc; max-width: 88%; }
+.msg.assistant { align-self: stretch; color: #f8fafc; width: 100%; max-width: 100%; }
 .msg.assistant .md-body { color: #f8fafc; }
 .msg.system { align-self: flex-start; background: transparent; color: var(--muted); font-size: 12px; padding: 2px; }
-.msg.system.formal-report { align-self: flex-start; background: var(--surface); color: #f8fafc; font-size: 14px; padding: 10px 14px; border-radius: 10px; max-width: 90%; }
+.msg.system.formal-report { align-self: stretch; background: var(--surface); color: #f8fafc; font-size: 14px; padding: 10px 14px; border-radius: 10px; width: 100%; max-width: 100%; }
 .msg.system.formal-report .md-body { color: #f8fafc; }
 .msg-actions { display: flex; gap: 4px; margin-top: 4px; opacity: 0.72; flex-wrap: wrap; }
 .msg:hover .msg-actions { opacity: 1; }
@@ -1011,8 +1011,9 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
 
 /* Incoming task/agent message standard header bar & live running animation */
 .msg.from-agent-msg {
-  padding-top: 0;
+  padding: 0;
   overflow: hidden;
+  white-space: normal;
   border: 1px solid rgba(255, 255, 255, 0.1);
 }
 .msg.from-agent-msg.is-source-running {
@@ -1022,12 +1023,15 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 7px 12px;
-  margin: 0 -13px 10px;
+  gap: 8px;
+  padding: 7px 14px;
+  margin: 0;
   background: rgba(255, 255, 255, 0.04);
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   flex-wrap: wrap;
+}
+.msg-source-body {
+  padding: 10px 14px 12px;
 }
 .msg-source-left {
   display: flex;
@@ -1085,10 +1089,19 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 2px 8px;
+  padding: 2px 9px;
   border-radius: 999px;
   font-size: 11px;
   font-weight: 600;
+  cursor: pointer;
+}
+.msg-source-live.is-running:hover {
+  background: rgba(34, 197, 94, 0.24);
+  border-color: rgba(34, 197, 94, 0.55);
+}
+.msg-source-live.is-idle:hover {
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--text);
 }
 .msg-source-live.is-running,
 .event-card-proj-pill.is-running {
@@ -1108,7 +1121,7 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
 .msg-source-progress-rail {
   position: relative;
   height: 2px;
-  margin: -10px -13px 10px;
+  margin: 0;
   background: rgba(34, 197, 94, 0.12);
   overflow: hidden;
 }

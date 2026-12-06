@@ -260,22 +260,28 @@ function resolveSourceMeta(rawSender) {
   for (const gp of (state.globalProjects || [])) {
     const a = (gp.agents || []).find((x) => x.key === key);
     if (a) {
+      const explicitAgent = (gp.agents || []).find((x) => x.role === 'ceo' || x.role === 'explicit') || a;
       return {
         wsName: gp.name || '全局总控',
         projId: gp.id,
+        scopeType: 'global',
         agentKey: a.key,
+        explicitAgentKey: explicitAgent.key,
         agentName: a.name || formatOwnerLabel(a.key),
       };
     }
   }
   for (const ws of (state.workspaces || [])) {
     for (const p of (ws.projects || [])) {
+      const explicitAgent = (p.agents || []).find((x) => x.role === 'explicit' || x.role === 'ceo');
       const a = (p.agents || []).find((x) => x.key === key);
       if (a) {
         return {
           wsName: ws.name || p.name || p.id,
           projId: p.id,
+          scopeType: 'workspace',
           agentKey: a.key,
+          explicitAgentKey: explicitAgent?.key || a.key,
           agentName: a.name || formatOwnerLabel(a.key),
         };
       }
@@ -283,7 +289,9 @@ function resolveSourceMeta(rawSender) {
         return {
           wsName: ws.name || p.name || p.id,
           projId: p.id,
+          scopeType: 'workspace',
           agentKey: key,
+          explicitAgentKey: explicitAgent?.key || key,
           agentName: formatOwnerLabel(key),
         };
       }
@@ -292,7 +300,9 @@ function resolveSourceMeta(rawSender) {
   return {
     wsName: key.split(':')[0] || key,
     projId: key.includes(':') ? key.split(':')[0] : '',
+    scopeType: 'workspace',
     agentKey: '',
+    explicitAgentKey: '',
     agentName: formatOwnerLabel(key),
   };
 }
@@ -351,31 +361,18 @@ export function renderMessageHtml(m) {
       ? (state.allTasks || []).filter((t) => t.projectId === meta.projId && ['running', 'queued', 'created'].includes(t.status)).length
       : 0;
     const isRunning = liveCount > 0;
-    const jumpAttr = meta.agentKey ? ` data-select-agent="${esc(meta.agentKey)}"` : '';
+    const targetKey = meta.explicitAgentKey || meta.agentKey || '';
+    const jumpAttrs = targetKey
+      ? ` data-select-agent="${esc(targetKey)}" data-proj-id="${esc(meta.projId)}" data-scope-type="${esc(meta.scopeType || 'workspace')}" data-nav-push="1"`
+      : '';
     const liveBadgeHtml = isRunning
-      ? `<span class="msg-source-live is-running" title="该项目当前有 ${liveCount} 个任务正在推进"><span class="pulse-dot"></span><span>推进中 · ${liveCount}</span></span>`
-      : `<span class="msg-source-live is-idle">空闲</span>`;
+      ? `<button type="button" class="msg-source-live is-running"${jumpAttrs} title="点击跳转到 ${esc(meta.wsName)} 显式 Agent 查看推进进度"><span class="pulse-dot"></span><span>推进中 · ${liveCount} ›</span></button>`
+      : `<button type="button" class="msg-source-live is-idle"${jumpAttrs} title="点击跳转到 ${esc(meta.wsName)} 显式 Agent"><span>空闲 ›</span></button>`;
     const copyBtnHtml = typeof seq === 'number'
       ? `<button type="button" class="subtle-btn msg-source-copy" data-copy-seq="${seq}">复制</button>`
       : '';
-    return `<div class="msg ${esc(role)} formal-report from-agent-msg${isRunning ? ' is-source-running' : ''}${focusClass}"${taskAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>
-      <div class="msg-source-bar">
-        <div class="msg-source-left">
-          <button type="button" class="msg-source-origin"${jumpAttr} title="点击跳转到 ${esc(meta.wsName)} / ${esc(meta.agentName)}">
-            <span class="msg-source-ws">${esc(meta.wsName)}</span>
-            <span class="msg-source-sep">/</span>
-            <span class="msg-source-agent">${esc(meta.agentName)}</span>
-          </button>
-          ${subject ? `<span class="msg-source-subject" title="${esc(subject)}">${esc(subject)}</span>` : ''}
-        </div>
-        <div class="msg-source-right">
-          ${liveBadgeHtml}
-          ${copyBtnHtml}
-        </div>
-      </div>
-      ${isRunning ? '<div class="msg-source-progress-rail" aria-hidden="true"><div class="msg-source-progress-bar"></div></div>' : ''}
-      <div class="md-body">${renderMarkdown(body || content)}</div>
-    </div>`;
+    const progressRail = isRunning ? '<div class="msg-source-progress-rail" aria-hidden="true"><div class="msg-source-progress-bar"></div></div>' : '';
+    return `<div class="msg ${esc(role)} formal-report from-agent-msg${isRunning ? ' is-source-running' : ''}${focusClass}"${taskAttr}${seqAttr}${userSeqAttr}${reqIdAttr}><div class="msg-source-bar"><div class="msg-source-left"><button type="button" class="msg-source-origin"${jumpAttrs} title="点击跳转到 ${esc(meta.wsName)} 显式 Agent"><span class="msg-source-ws">${esc(meta.wsName)}</span><span class="msg-source-sep">/</span><span class="msg-source-agent">${esc(meta.agentName)}</span></button>${subject ? `<span class="msg-source-subject" title="${esc(subject)}">${esc(subject)}</span>` : ''}</div><div class="msg-source-right">${liveBadgeHtml}${copyBtnHtml}</div></div>${progressRail}<div class="msg-source-body md-body">${renderMarkdown(body || content)}</div></div>`;
   }
   const canAct = (role === 'user' || role === 'assistant') && typeof seq === 'number';
   const actionsHtml = canAct

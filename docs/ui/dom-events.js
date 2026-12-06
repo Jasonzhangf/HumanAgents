@@ -331,7 +331,7 @@ export function registerDomEvents(ctx) {
   } = els;
 
   const sidebarBackdrop = document.getElementById('sidebar-backdrop');
-  const isPhoneViewport = () => window.innerWidth <= 520;
+  const isPhoneViewport = () => window.innerWidth <= 640 && (window.innerWidth / Math.max(window.innerHeight, 1)) <= (10 / 16);
   const setSidebarOpen = (open) => {
     if (!isPhoneViewport()) {
       sidebarEl?.classList.remove('open');
@@ -1600,7 +1600,9 @@ export function registerDomEvents(ctx) {
     const agentBtn = e.target.closest('[data-select-agent]');
     if (agentBtn) {
       const fromSidebar = Boolean(agentBtn.closest('#sidebar'));
-      if (!fromSidebar && state.viewMode !== 'agent') {
+      const nextAgentKey = agentBtn.getAttribute('data-select-agent');
+      const wantsNavPush = agentBtn.hasAttribute('data-nav-push');
+      if (!fromSidebar && (wantsNavPush || state.viewMode !== 'agent' || state.agentKey !== nextAgentKey)) {
         pushNavSnapshot();
       } else if (fromSidebar) {
         state.navStack = [];
@@ -1609,9 +1611,10 @@ export function registerDomEvents(ctx) {
       state.historyScope = null;
       state.sessionStickToBottom = true;
       state.debugStickToBottom = true;
-      state.agentKey = agentBtn.getAttribute('data-select-agent');
+      state.agentKey = nextAgentKey;
       state.projId = agentBtn.getAttribute('data-proj-id');
       state.scopeType = agentBtn.getAttribute('data-scope-type') || 'workspace';
+      if (state.projId) state.expandedProjIds.add(state.projId);
       state.selectedTaskId = null;
       state.debugLocked = false;
       state.selectedUserSeq = null;
