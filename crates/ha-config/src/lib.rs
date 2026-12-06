@@ -767,7 +767,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         }
     }
 
-    let default_endpoint = ModelEndpointConfig {
+    let mut default_endpoint = ModelEndpointConfig {
         protocol,
         base_url: rcc_base_url,
         api_key: None,
@@ -775,6 +775,47 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         timeout_ms: Some(timeout_ms),
         extra_headers: BTreeMap::new(),
     };
+    // Hydrate `default_endpoint` from the configured `default_provider_id` in `provider_pool`
+    // (or `rcc-responses` if explicitly configured in `[providers.*]`), so remote nodes that
+    // configure Tailscale RCC under `[providers.rcc-responses]` never fall back to 127.0.0.1:4444.
+    let preferred_pool_entry = default_provider_id
+        .as_deref()
+        .map(canonical_provider_id)
+        .and_then(|pid| provider_pool.get(pid))
+        .or_else(|| provider_pool.get("rcc-responses"));
+    if let Some(entry) = preferred_pool_entry {
+        if entry.enabled && entry.kind == "http" {
+            if let Some(ref bu) = entry.base_url {
+                if !bu.trim().is_empty() {
+                    default_endpoint.base_url = bu.trim().to_string();
+                }
+            }
+            if let Some(dm) = default_model_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| entry.model.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+            {
+                default_endpoint.model = dm.to_string();
+            }
+            if let Some(ref proto) = entry.protocol {
+                if proto.eq_ignore_ascii_case("anthropic") {
+                    default_endpoint.protocol = ProviderProtocol::Anthropic;
+                } else if proto.eq_ignore_ascii_case("responses") {
+                    default_endpoint.protocol = ProviderProtocol::Responses;
+                }
+            }
+            if entry.api_key.is_some() {
+                default_endpoint.api_key = entry.api_key.clone();
+            }
+            if entry.timeout_ms.is_some() {
+                default_endpoint.timeout_ms = entry.timeout_ms;
+            }
+            if !entry.headers.is_empty() {
+                default_endpoint.extra_headers = entry.headers.clone();
+            }
+        }
+    }
     let rcc_anthropic_ep = ModelEndpointConfig {
         protocol: ProviderProtocol::Anthropic,
         ..default_endpoint.clone()

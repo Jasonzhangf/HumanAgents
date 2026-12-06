@@ -767,6 +767,156 @@ impl KernelRuntime {
             .await
     }
 
+    /// Resolves the live provider endpoint for Two-Tier Intake (`ceo` / `explicit`) directly from
+    /// live `provider_pool` + `subagent_defaults` + `default_provider_id`, ensuring intake never
+    /// falls back to stale `127.0.0.1:4444` or unauthenticated `codex-oauth`.
+    pub async fn resolve_live_intake_endpoint_with_meta(
+        &self,
+        agent_key: &str,
+    ) -> (ModelEndpointConfig, String, String) {
+        let role_key = if ha_types::ConsoleAgentRole::from_agent_key(agent_key)
+            == ha_types::ConsoleAgentRole::Ceo
+        {
+            "ceo"
+        } else {
+            "explicit"
+        };
+        let (candidate_entry, chosen_model) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let role_cfg = st.subagent_defaults.get(role_key);
+            let role_provider = role_cfg
+                .and_then(|c| c.provider.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let role_model = role_cfg
+                .and_then(|c| c.model.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let effective_pid = role_provider.or_else(|| {
+                st.default_provider_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
+            let found = effective_pid.and_then(|pid| {
+                st.provider_pool
+                    .get(pid)
+                    .or_else(|| st.provider_pool.get(ha_config::canonical_provider_id(pid)))
+                    .cloned()
+            });
+            let model = found.as_ref().and_then(|entry| {
+                ha_operators::provider_routing_op::resolve_model_for_provider_entry(
+                    entry,
+                    None,
+                    role_model.as_deref(),
+                    role_provider,
+                    st.default_provider_id.as_deref(),
+                    st.default_model_id.as_deref(),
+                    None,
+                )
+            });
+            (found, model)
+        };
+
+        let entry_opt = match candidate_entry {
+            Some(e) if self.is_provider_auth_and_probe_routable(&e.id) => Some((e, chosen_model)),
+            _ => self.resolve_first_routable_default_provider().map(|e| {
+                let m = e
+                    .model
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| e.models.first().cloned());
+                (e, m)
+            }),
+        };
+
+        if let Some((entry, model_opt)) = entry_opt {
+            if entry.kind == "http" {
+                let protocol = match entry.protocol.as_deref() {
+                    Some("anthropic") => ProviderProtocol::Anthropic,
+                    Some("responses") => ProviderProtocol::Responses,
+                    _ => self.config.default_endpoint.protocol,
+                };
+                let base_url = entry
+                    .base_url
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| self.config.default_endpoint.base_url.clone());
+                let model = model_opt
+                    .or_else(|| entry.model.clone().filter(|s| !s.trim().is_empty()))
+                    .or_else(|| entry.models.first().cloned())
+                    .unwrap_or_else(|| self.config.default_endpoint.model.clone());
+                let key_id = ha_operators::stats_op::redact_key_identifier(
+                    &entry.kind,
+                    entry.api_key.as_deref(),
+                    None,
+                );
+                return (
+                    ModelEndpointConfig {
+                        protocol,
+                        base_url,
+                        api_key: entry.api_key,
+                        model,
+                        timeout_ms: entry.timeout_ms.or(self.config.default_endpoint.timeout_ms),
+                        extra_headers: entry.headers,
+                    },
+                    entry.id,
+                    key_id,
+                );
+            }
+            if entry.kind == "codex-oauth" {
+                if let Ok(token) = self.get_fresh_codex_oauth_token(&entry.id).await {
+                    if let Some(account_id) = token.account_id.clone() {
+                        let mut extra_headers = entry.headers.clone();
+                        extra_headers.insert("chatgpt-account-id".to_string(), account_id.clone());
+                        let model = model_opt
+                            .or_else(|| entry.model.clone().filter(|s| !s.trim().is_empty()))
+                            .or_else(|| entry.models.first().cloned())
+                            .unwrap_or_else(|| "gpt-5.4".to_string());
+                        let base_url = entry
+                            .base_url
+                            .clone()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| CODEX_DEFAULT_BASE_URL.to_string());
+                        let key_id = ha_operators::stats_op::redact_key_identifier(
+                            &entry.kind,
+                            None,
+                            Some(&account_id),
+                        );
+                        return (
+                            ModelEndpointConfig {
+                                protocol: ProviderProtocol::CodexResponses,
+                                base_url,
+                                api_key: Some(token.access_token),
+                                model,
+                                timeout_ms: entry
+                                    .timeout_ms
+                                    .or(self.config.default_endpoint.timeout_ms),
+                                extra_headers,
+                            },
+                            entry.id,
+                            key_id,
+                        );
+                    }
+                }
+            }
+        }
+
+        let fallback_pid = self
+            .state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .default_provider_id
+            .clone()
+            .unwrap_or_else(|| "default".into());
+        (
+            self.config.default_endpoint.clone(),
+            fallback_pid,
+            "no-key".to_string(),
+        )
+    }
+
     /// Single authoritative live endpoint resolver returning `(ModelEndpointConfig, provider_id, redacted_key_id)`.
     pub async fn resolve_live_endpoint_with_meta_for_task(
         &self,

@@ -754,8 +754,10 @@ impl KernelRuntime {
              - If required info missing -> {{\"kind\":\"relay\",\"question\":\"...\",\"sessionTitle\":\"...\"}}"
         );
         let dynamic_ref = self.build_intake_context_reference(agent_key);
+        let (live_endpoint, live_provider_id, live_key_id) =
+            self.resolve_live_intake_endpoint_with_meta(agent_key).await;
         let req = ModelRequest {
-            endpoint: self.config.default_endpoint.clone(),
+            endpoint: live_endpoint.clone(),
             messages: vec![
                 ModelMessage {
                     role: MessageRole::System,
@@ -843,19 +845,13 @@ impl KernelRuntime {
                         code: e.code.clone(),
                         message: e.message.clone(),
                         retryable: e.retryable,
-                        provider_id: self
-                            .state
-                            .read()
-                            .unwrap_or_else(|x| x.into_inner())
-                            .default_provider_id
-                            .clone()
-                            .unwrap_or_else(|| "default".into()),
-                        key_id: "no-key".into(),
-                        model: self.config.default_endpoint.model.clone(),
+                        provider_id: live_provider_id.clone(),
+                        key_id: live_key_id.clone(),
+                        model: live_endpoint.model.clone(),
                         task_id: None,
                         agent_key: Some(agent_key.to_string()),
                         project_id: Some(ha_types::project_id_from_agent_key(agent_key).to_string()),
-                        tried_providers: vec!["default".into()],
+                        tried_providers: vec![live_provider_id.clone()],
                         request_context: Some(json!({ "inputPreview": text.chars().take(400).collect::<String>() })),
                         raw_response_tail: Vec::new(),
                     },
@@ -884,10 +880,7 @@ impl KernelRuntime {
             );
             dbg.insert("agentKey".into(), Value::String(agent_key.to_string()));
             dbg.insert("phase".into(), Value::String("intake".into()));
-            dbg.insert(
-                "model".into(),
-                Value::String(self.config.default_endpoint.model.clone()),
-            );
+            dbg.insert("model".into(), Value::String(live_endpoint.model.clone()));
             dbg.insert("response".into(), json!({ "text": raw_text, "usage": usage }));
             let _ = self
                 .store
