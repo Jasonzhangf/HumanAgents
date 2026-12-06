@@ -451,7 +451,7 @@ async function cmdQrPair(stateDir) {
 
     stopFn = qqbotConn.startQrConnect(
       {
-        onQrUrl: async (url) => {
+        onQrDisplayed: async (url) => {
           try {
             const qrDataUrl = await QRCode.toDataURL(url, { width: 280, margin: 2 });
             await writeJson0600(qrFile, {
@@ -467,6 +467,12 @@ async function cmdQrPair(stateDir) {
               updatedAt: new Date().toISOString(),
             });
           }
+        },
+        onQrExpired: async () => {
+          await writeJson0600(qrFile, {
+            status: "expired",
+            updatedAt: new Date().toISOString(),
+          });
         },
         onSuccess: async (credentials) => {
           try {
@@ -496,7 +502,7 @@ async function cmdQrPair(stateDir) {
           }
           finish();
         },
-        onError: async (err) => {
+        onFailure: async (err) => {
           await writeJson0600(qrFile, {
             status: "error",
             error: err?.message || String(err),
