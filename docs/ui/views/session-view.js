@@ -152,6 +152,36 @@ export function pushNavSnapshot() {
 
 export function restoreNavSnapshot(targetIndex, { closePanel, refreshAll }) {
   if (state.navStack.length === 0) {
+    const { proj, agent } = findCurrentSelection();
+    if (state.selectedTaskId) {
+      const cur = (state.allTasks || []).find((t) => t.taskId === state.selectedTaskId)
+        || (state.tasks || []).find((t) => t.taskId === state.selectedTaskId);
+      if (cur?.parentTaskId) {
+        const parent = (state.allTasks || []).find((t) => t.taskId === cur.parentTaskId);
+        if (parent) {
+          state.selectedTaskId = parent.taskId;
+          if (parent.agentKey) state.agentKey = parent.agentKey;
+          if (parent.projectId) state.projId = parent.projectId;
+          closePanel();
+          void refreshAll();
+          return;
+        }
+      }
+      state.selectedTaskId = null;
+      closePanel();
+      void refreshAll();
+      return;
+    }
+    if (agent?.role === 'implicit' && proj) {
+      const exp = (proj.agents || []).find((a) => a.role === 'explicit' || a.role === 'ceo');
+      if (exp) {
+        state.agentKey = exp.key;
+        state.selectedTaskId = null;
+        closePanel();
+        void refreshAll();
+        return;
+      }
+    }
     state.selectedTaskId = null;
     void refreshAll();
     return;
@@ -174,15 +204,66 @@ export function restoreNavSnapshot(targetIndex, { closePanel, refreshAll }) {
 }
 
 export function renderNavBreadcrumbBar() {
-  if (state.navStack.length === 0 && !state.selectedTaskId) return '';
+  const { proj, agent } = findCurrentSelection();
+  const isImplicit = agent?.role === 'implicit';
+  if (state.navStack.length === 0 && !state.selectedTaskId && !isImplicit) return '';
+
+  const explicitSibling = proj?.agents?.find((a) => a.role === 'explicit' || a.role === 'ceo') || null;
+  const allPool = new Map();
+  for (const t of (state.allTasks || [])) if (t?.taskId) allPool.set(t.taskId, t);
+  for (const t of (state.tasks || [])) if (t?.taskId) allPool.set(t.taskId, t);
+
+  const curTask = state.selectedTaskId ? allPool.get(state.selectedTaskId) : null;
+  const ancestors = [];
+  if (curTask) {
+    const seen = new Set([curTask.taskId]);
+    let walk = curTask;
+    while (walk?.parentTaskId && allPool.has(walk.parentTaskId) && !seen.has(walk.parentTaskId)) {
+      const p = allPool.get(walk.parentTaskId);
+      ancestors.unshift(p);
+      seen.add(p.taskId);
+      walk = p;
+    }
+  }
+
   const prev = state.navStack[state.navStack.length - 1];
-  const backLabel = prev ? `← 返回上一级（${prev.label}）` : '← 返回上一级';
-  const crumbs = state.navStack.map((item, idx) =>
-    `<button type="button" class="nav-crumb" data-nav-index="${idx}">${esc(item.label)}</button><span class="nav-sep">›</span>`,
-  ).join('');
-  return `<div class="nav-breadcrumb-bar">
+  const fallbackParent = ancestors[ancestors.length - 1] || null;
+  const backLabel = prev
+    ? `← 返回（${prev.label}）`
+    : (fallbackParent
+      ? `← 返回上级（${(fallbackParent.title || fallbackParent.taskId).slice(0, 14)}${(fallbackParent.title || '').length > 14 ? '…' : ''}）`
+      : (state.selectedTaskId
+        ? `← 返回 ${agent?.name || '会话列表'}`
+        : `← 返回 ${explicitSibling?.name || '显式 Agent'}`));
+
+  let crumbsHtml = '';
+  if (state.navStack.length > 0) {
+    crumbsHtml = state.navStack.map((item, idx) =>
+      `<button type="button" class="nav-crumb" data-nav-index="${idx}">${esc(item.label)}</button><span class="nav-sep">›</span>`,
+    ).join('');
+  } else {
+    const parts = [];
+    if (explicitSibling && (isImplicit || state.selectedTaskId)) {
+      parts.push(`<button type="button" class="nav-crumb" data-select-agent="${esc(explicitSibling.key)}" data-proj-id="${esc(state.projId || '')}" data-scope-type="${esc(state.scopeType || 'workspace')}">${esc(explicitSibling.name)}</button>`);
+    }
+    if (agent && state.selectedTaskId && agent.key !== explicitSibling?.key) {
+      parts.push(`<button type="button" class="nav-crumb" data-select-agent="${esc(agent.key)}" data-proj-id="${esc(state.projId || '')}" data-scope-type="${esc(state.scopeType || 'workspace')}">${esc(agent.name)}</button>`);
+    }
+    for (const anc of ancestors) {
+      const shortT = (anc.title || anc.taskId).slice(0, 16);
+      parts.push(`<button type="button" class="nav-crumb" data-jump-callchain-task="${esc(anc.taskId)}">${esc(shortT)}${(anc.title || '').length > 16 ? '…' : ''}</button>`);
+    }
+    crumbsHtml = parts.map((p) => `${p}<span class="nav-sep">›</span>`).join('');
+  }
+
+  const exitTaskBtn = state.selectedTaskId && explicitSibling
+    ? `<button type="button" class="subtle-btn nav-home-btn" data-select-agent="${esc(explicitSibling.key)}" data-proj-id="${esc(state.projId || '')}" data-scope-type="${esc(state.scopeType || 'workspace')}">返回入口</button>`
+    : '';
+
+  return `<div class="nav-breadcrumb-bar is-sticky">
     <button type="button" class="nav-back-btn" data-nav-back="1">${esc(backLabel)}</button>
-    <div class="nav-crumb-trail">${crumbs}<span class="nav-crumb current">${esc(currentNavLabel())}</span></div>
+    <div class="nav-crumb-trail">${crumbsHtml}<span class="nav-crumb current">${esc(currentNavLabel())}</span></div>
+    ${exitTaskBtn}
   </div>`;
 }
 

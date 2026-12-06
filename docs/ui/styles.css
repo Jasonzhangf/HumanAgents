@@ -4202,3 +4202,29 @@ body.is-col-resizing {
   white-space: nowrap;
   opacity: 0.75;
 }
+
+/* === Sticky Session Entry / Back Breadcrumb Bar === */
+.nav-breadcrumb-bar.is-sticky {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: var(--bg);
+  border-bottom: 1px solid var(--divider);
+  padding: 7px 10px;
+  margin: -6px -6px 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+.nav-breadcrumb-bar.is-sticky .nav-crumb-trail {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.nav-home-btn {
+  flex-shrink: 0;
+  font-size: 11px;
+  padding: 2px 8px;
+}
