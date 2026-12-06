@@ -1,0 +1,23 @@
+---
+name: ceo-explicit-routing
+description: CEO 与显式 Agent 的接单、已注册项目核查、远端/本地新项目创建与跨项目 Ticket 路由规范（第一步必先调用 scope.status 核查 workspaces 列表，命中已有项目必须通过 ticket.create 路由，严禁先跑 shell 翻 ~/.humanagent/*.json）。
+---
+
+# CEO & Explicit Routing Skill
+
+## 一、CEO 接单后的强制执行顺序（第一步必查已有项目）
+1. 第一步必调用 `scope.status()` 查看 `workspaces` 字段：核对当前系统里已注册的全部 Workspace 与项目（含每个项目的 `name`、`cwd`、`projectId`、`explicitAgentKey`）。严禁跑 `shell` 去 `cat ~/.humanagent/workspaces.json`。
+2. 语义匹配已有项目：根据用户最新指令提到的项目名、仓库名、缩写或目录（含拼写误差），对照 `workspaces` 列表判断该任务是否属于某个已注册项目。
+3. 命中已有项目 → 必须路由给目标项目显式 Agent：
+   - 调用 `ticket.create(projectId, title, kind, description)` 把任务完整转交到目标项目的显式 Agent（系统会自动唤醒 `<projectId>:explicit` 并切到该项目的 `cwd` 与隐式执行通道）。
+   - 严禁在 CEO 自己名下（`global:ceo` 或 `global:implicit`）直接对已有注册项目派发 worker 或执行代码审计/修改。
+4. 用户要求新建本地或远端项目：
+   - 直接调用 `workspace.create(cwd, name?, projectName?, createIfMissing?, machineId?, machineName?)` 注册项目并生成 `<projectId>:explicit`；如附带定时巡检需求，紧接着调用 `patrol.create(projectId, deliverToAgentKey="<projectId>:explicit", ...)`。
+5. 未命中任何已注册项目（纯全局跨项目任务）：
+   - 简单问答直接回应；多步执行任务通过 `task.create(title, directive, taskKind)` 委派给全局隐式编排器 `global:implicit`。
+6. 跟踪与验收：通过 `board.read`、`scope.status`、`checkpoint.read` 复核结果并向用户汇报。
+
+## 二、项目显式 Agent（Explicit）的执行顺序
+1. 简单问答或轻量只读核查可直接回应；涉及代码修改、多文件审计、构建验证或长程执行的目标，先整理清晰指令并转交本项目的隐式 Agent（`<projectId>:implicit`）执行。
+2. 用户纠偏时使用 steer 转向，不丢弃上下文；隐式 Agent 需要用户输入或审批时做好 relay。
+3. 交付前对照用户最新指令验收 checkpoint 与证据。

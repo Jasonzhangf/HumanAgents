@@ -5,11 +5,13 @@ description: 使用本地 humanagent-rs CLI 枚举已注册项目、查询显式
 
 # HumanAgent 外部双向通信与巡检触发（humanagent-cli）
 
+> 适用边界：本 Skill 面向外部脚本、系统 `cron`/`launchd`、CI Webhook 与第三方宿主；HumanAgent 内部 Agent（CEO / 显式 / 隐式）请直接调用内置工具（`scope.status`、`comm.send`、`ticket.create`、`patrol.create`），严禁在内部运行 `which humanagent-rs` 或 `humanagent-rs --help` 探路。
+
 本 Skill 随 `humanagent-rs` 内置分发，在机器初始化时自动安装到 `~/.humanagent/skills/humanagent-cli/SKILL.md` 与 `~/.agents/skills/humanagent-cli/SKILL.md`。
 
 ## 核心边界与能力
 
-1. 严格显式入口：外部脚本、Webhook、Cron 与第三方 Agent 只能枚举已注册项目，并仅与项目的显式 Agent（`<projectId>:explicit` 或全局 `gp-mvp:ceo`）双向通信；任何直接指向 `:implicit` 或 `:memory` 的调用都会被客户端与服务端双重拒绝。
+1. 严格显式入口：外部脚本、Webhook、Cron 与第三方 Agent 只能枚举已注册项目，并仅与项目的显式 Agent（`<projectId>:explicit` 或全局 `global:ceo`）双向通信；任何直接指向 `:implicit` 或 `:memory` 的调用都会被客户端与服务端双重拒绝。
 2. 无感自动唤醒：外部调用方无需关心目标 Agent 当前是 `idle`、`waiting` 还是 `running`，直接 `humanagent-rs send` 投递即可——本地 daemon 会自动拉起新推理、恢复等待中的任务或对运行中的任务做 steering。
 3. 双向可观测：外部既可以异步投递（立即返回），也可以 `--wait` 同步等待显式 Agent 回复，或随时用 `status` / `history` 拉取当前工作状态与历史结论。
 

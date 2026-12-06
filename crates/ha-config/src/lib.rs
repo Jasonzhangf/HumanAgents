@@ -261,12 +261,22 @@ pub fn ensure_default_control_layout(data_root: &Path, session_root: &Path, logs
 /// Installs/refreshes built-in HumanAgent skills into `<data_root>/skills/` and
 /// `~/.agents/skills/` (when running against the user's real HOME) so both HumanAgent
 /// agents and external host agents on the installed machine can immediately discover them.
-pub fn install_builtin_skills(data_root: &Path) {
-    let builtin_skills: &[(&str, &str)] = &[
+pub fn builtin_skill_entries() -> &'static [(&'static str, &'static str)] {
+    &[
+        ("ceo-explicit-routing", BUILTIN_SKILL_CEO_EXPLICIT_ROUTING),
+        ("concurrent-dag-scheduling", BUILTIN_SKILL_CONCURRENT_DAG_SCHEDULING),
         ("humanagent-cli", BUILTIN_SKILL_HUMANAGENT_CLI),
+        ("internal-collaboration-ticket", BUILTIN_SKILL_INTERNAL_COLLABORATION_TICKET),
+        ("internal-tools", BUILTIN_SKILL_INTERNAL_TOOLS),
+        ("memory-curation", BUILTIN_SKILL_MEMORY_CURATION),
         ("multi-machine-ota", BUILTIN_SKILL_MULTI_MACHINE_OTA),
+        ("skill-creator", BUILTIN_SKILL_SKILL_CREATOR),
         ("web-search", BUILTIN_SKILL_WEB_SEARCH),
-    ];
+    ]
+}
+
+pub fn install_builtin_skills(data_root: &Path) {
+    let builtin_skills = builtin_skill_entries();
     let home = user_home();
     let default_data_root = home.join(".humanagent");
     for (name, content) in builtin_skills {
@@ -1005,8 +1015,14 @@ const PROMPT_CEO: &str = include_str!("../prompts/ceo.md");
 const PROMPT_EXPLICIT: &str = include_str!("../prompts/explicit.md");
 const PROMPT_IMPLICIT: &str = include_str!("../prompts/implicit.md");
 const PROMPT_MEMORY: &str = include_str!("../prompts/memory.md");
+const BUILTIN_SKILL_CEO_EXPLICIT_ROUTING: &str = include_str!("../skills/ceo-explicit-routing/SKILL.md");
+const BUILTIN_SKILL_CONCURRENT_DAG_SCHEDULING: &str = include_str!("../skills/concurrent-dag-scheduling/SKILL.md");
 const BUILTIN_SKILL_HUMANAGENT_CLI: &str = include_str!("../skills/humanagent-cli/SKILL.md");
+const BUILTIN_SKILL_INTERNAL_COLLABORATION_TICKET: &str = include_str!("../skills/internal-collaboration-ticket/SKILL.md");
+const BUILTIN_SKILL_INTERNAL_TOOLS: &str = include_str!("../skills/internal-tools/SKILL.md");
+const BUILTIN_SKILL_MEMORY_CURATION: &str = include_str!("../skills/memory-curation/SKILL.md");
 const BUILTIN_SKILL_MULTI_MACHINE_OTA: &str = include_str!("../skills/multi-machine-ota/SKILL.md");
+const BUILTIN_SKILL_SKILL_CREATOR: &str = include_str!("../skills/skill-creator/SKILL.md");
 const BUILTIN_SKILL_WEB_SEARCH: &str = include_str!("../skills/web-search/SKILL.md");
 
 pub fn role_system_prompt(role: ConsoleAgentRole) -> String {
@@ -1089,6 +1105,30 @@ pub fn read_only_subagent_tools(role: SubagentRole) -> Option<&'static [&'static
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builtin_skills_have_valid_frontmatter_and_no_legacy_gp_mvp() {
+        let entries = builtin_skill_entries();
+        assert_eq!(entries.len(), 9);
+        for (name, content) in entries {
+            assert!(
+                content.starts_with("---\n"),
+                "builtin skill `{name}` missing YAML frontmatter"
+            );
+            assert!(
+                content.contains(&format!("name: {name}")),
+                "builtin skill `{name}` frontmatter name mismatch"
+            );
+            assert!(
+                content.contains("description:"),
+                "builtin skill `{name}` missing description"
+            );
+            assert!(
+                !content.contains("gp-mvp"),
+                "builtin skill `{name}` still contains legacy `gp-mvp` identity"
+            );
+        }
+    }
 
     #[test]
     fn resolves_256k_and_per_project_concurrency_from_toml() {
