@@ -531,18 +531,35 @@ impl KernelRuntime {
                 if let Some((agy_prompt_mode, agy_effort)) =
                     crate::agy_backend::parse_agy_endpoint_marker(&endpoint.base_url)
                 {
-                    let agy_sys = messages
+                    let custom_prompt_opt = {
+                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                        st.provider_pool
+                            .get(&resolved_provider_id)
+                            .and_then(|e| e.custom_system_prompt.clone())
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                    };
+                    let mut agy_sys = messages
                         .iter()
                         .filter(|m| m.role == MessageRole::System)
                         .map(|m| m.content.as_str())
                         .collect::<Vec<_>>()
                         .join("\n\n");
-                    let agy_user = messages
+                    let mut agy_user = messages
                         .iter()
                         .filter(|m| m.role != MessageRole::System)
                         .map(|m| m.content.as_str())
                         .collect::<Vec<_>>()
                         .join("\n\n");
+                    if let Some(ref csp) = custom_prompt_opt {
+                        if agy_prompt_mode == "native" {
+                            agy_user = format!("[深度客制化提示词]\n{csp}\n\n{agy_user}");
+                        } else if agy_sys.is_empty() {
+                            agy_sys = format!("[深度客制化提示词]\n{csp}");
+                        } else {
+                            agy_sys = format!("{agy_sys}\n\n[深度客制化提示词]\n{csp}");
+                        }
+                    }
                     let agy_exec_res = ha_operators::retry_op::run_with_retry_cancelable(
                         10,
                         1_500,

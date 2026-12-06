@@ -76,6 +76,7 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
     headers: [],
     effort: kind === 'agy' ? 'medium' : '',
     promptMode: kind === 'agy' ? 'humanagent' : '',
+    customSystemPrompt: '',
   });
 
   const headersArrayToMap = (arr) => {
@@ -227,6 +228,8 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
                 : '<span class="subtle-btn" style="font-size:10px;padding:0 5px;color:#4ade80;">OAuth 已授权</span>')
               : '<span class="subtle-btn" style="font-size:10px;padding:0 5px;color:#f87171;">未授权</span>')
             : '';
+          const isAgyRow = p.kind === 'agy';
+          const supportsQuota = (isCodexOAuth && oauth?.authorized) || isAgyRow;
           const details = isCodexOAuth
             ? [
                 p.protocol || 'codex-responses',
@@ -234,8 +237,13 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
                 oauth?.email || (oauth?.accountId ? `acct:${oauth.accountId.slice(0, 8)}…` : ''),
                 p.baseUrl || 'https://chatgpt.com/backend-api',
               ].filter(Boolean).join(' · ')
-            : (p.kind === 'agy'
-              ? [p.promptMode === 'native' ? 'AGY 默认模式 + 内置工具桥' : 'HumanAgent 角色提示词', p.effort ? `档位 ${p.effort}` : '', `${mList.length} 个模型`].filter(Boolean).join(' · ')
+            : (isAgyRow
+              ? [
+                  p.promptMode === 'native' ? 'AGY 原生默认模式 + 内置工具桥' : 'HumanAgent 深度客制化提示词',
+                  p.customSystemPrompt ? '已配自定义提示词' : '',
+                  p.effort ? `档位 ${p.effort}` : '',
+                  `${mList.length} 个模型`,
+                ].filter(Boolean).join(' · ')
               : [p.protocol || 'responses', `${mList.length} 个模型`, p.baseUrl || ''].filter(Boolean).join(' · '));
           const rowProbe = rowProbeResults[p.id] || null;
           const rowProbeHtml = rowProbe
@@ -245,7 +253,7 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
                 ? `<div style="margin-top:6px;padding:5px 8px;border-radius:6px;font-size:11.5px;background:rgba(34,197,94,0.12);border:1px solid rgba(74,222,128,0.4);color:#86efac;">✓ 探针验证通过 · 模型：${esc(rowProbe.model)} · 耗时 ${esc(formatDurationMs(rowProbe.latencyMs))}${rowProbe.replyPreview ? ` · 回复：${esc(rowProbe.replyPreview)}` : ''}</div>`
                 : `<div style="margin-top:6px;padding:5px 8px;border-radius:6px;font-size:11.5px;background:rgba(239,68,68,0.12);border:1px solid rgba(248,113,113,0.4);color:#fca5a5;word-break:break-all;">✗ 探针验证失败（${esc(formatDurationMs(rowProbe.latencyMs || 0))}）：${esc(rowProbe.error || '未知错误')}</div>`))
             : '';
-          const rowQuotaHtml = isCodexOAuth && oauth?.authorized ? renderQuotaBarHtml(rowQuotaMap[p.id]) : '';
+          const rowQuotaHtml = supportsQuota ? renderQuotaBarHtml(rowQuotaMap[p.id]) : '';
           return `<div class="acct-machine-row" style="flex-direction:column;align-items:stretch;gap:0;padding:9px 11px;">
             <div style="display:flex;align-items:center;gap:8px;">
               <div style="flex:1;min-width:0;">
@@ -260,7 +268,7 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
                 <div class="muted" style="font-size:11px;margin-top:3px;word-break:break-all;">${esc(details)}</div>
               </div>
               <span style="display:inline-flex;gap:4px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;">
-                ${isCodexOAuth && oauth?.authorized ? `<button type="button" class="subtle-btn" data-prov-row-quota="${esc(p.id)}" ${rowQuotaMap[p.id]?.loading ? 'disabled' : ''} style="font-size:11px;padding:2px 7px;">刷新额度</button>` : ''}
+                ${supportsQuota ? `<button type="button" class="subtle-btn" data-prov-row-quota="${esc(p.id)}" ${rowQuotaMap[p.id]?.loading ? 'disabled' : ''} style="font-size:11px;padding:2px 7px;">刷新额度</button>` : ''}
                 <button type="button" class="subtle-btn" data-prov-row-probe="${esc(p.id)}" ${rowProbe?.running ? 'disabled' : ''} style="font-size:11px;padding:2px 7px;">${rowProbe?.running ? '验证中…' : '验证探针'}</button>
                 <button type="button" class="subtle-btn" data-prov-edit="${esc(p.id)}" style="font-size:11px;padding:2px 7px;">编辑</button>
                 <button type="button" class="subtle-btn" data-prov-toggle="${esc(p.id)}" style="font-size:11px;padding:2px 7px;">${p.enabled !== false ? '停用' : '启用'}</button>
@@ -479,10 +487,10 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
               <input type="text" id="prov-label" class="ws-modal-input" placeholder="例如：AGY Gemini 4" value="${esc(draft.label)}" />
             </label>
             <label class="ws-modal-field">
-              <span>提示词与工具模式</span>
+              <span>提示词与工具模式（可添加多条 AGY 配置共存）</span>
               <select id="prov-prompt-mode" class="ws-modal-input">
-                <option value="humanagent" ${!draft.promptMode || draft.promptMode === 'humanagent' ? 'selected' : ''}>HumanAgent 角色提示词 + 压缩上下文</option>
-                <option value="native" ${draft.promptMode === 'native' ? 'selected' : ''}>AGY 默认提示词 + HumanAgent 内置工具桥</option>
+                <option value="humanagent" ${!draft.promptMode || draft.promptMode === 'humanagent' ? 'selected' : ''}>HumanAgent 深度客制化角色提示词 + 压缩上下文</option>
+                <option value="native" ${draft.promptMode === 'native' ? 'selected' : ''}>AGY 原生默认提示词 + HumanAgent 内置工具桥</option>
               </select>
             </label>
             <label class="ws-modal-field">
@@ -495,6 +503,10 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
               </select>
             </label>
           </div>
+          <label class="ws-modal-field">
+            <span>深度客制化提示词（可选，追加注入到该 AGY 实例的系统提示词）</span>
+            <textarea id="prov-custom-system-prompt" class="ws-modal-input" rows="3" placeholder="例如：优先走最小改动路径、严格输出结构化验证证据、保持双模式共存约束…">${esc(draft.customSystemPrompt || '')}</textarea>
+          </label>
           ${renderModelsEditorBlock(true)}
           ${renderProbeBanner()}
           <div class="ws-modal-footer" style="margin-top:2px;justify-content:space-between;flex-wrap:wrap;gap:6px;">
@@ -895,6 +907,8 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
         if (effEl) draft.effort = effEl.value;
         const pmEl = document.getElementById('prov-prompt-mode');
         if (pmEl) draft.promptMode = pmEl.value;
+        const cspEl = document.getElementById('prov-custom-system-prompt');
+        if (cspEl) draft.customSystemPrompt = cspEl.value;
         modal.querySelectorAll('[data-hdr-k]').forEach((el) => {
           const idx = Number(el.getAttribute('data-hdr-k'));
           if (draft.headers[idx]) draft.headers[idx].k = el.value;
@@ -1184,6 +1198,7 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
           headers: headersArrayToMap(draft.headers),
           effort: draft.effort || undefined,
           promptMode: draft.kind === 'agy' ? (draft.promptMode || 'humanagent') : undefined,
+          customSystemPrompt: draft.kind === 'agy' ? (String(draft.customSystemPrompt || '').trim() || undefined) : undefined,
         };
         try {
           const next = await apiClient.upsertProvider(payload);
@@ -1215,7 +1230,9 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
         await renderModal(result.data);
       };
       for (const p of pool) {
-        if ((p.kind === 'codex-oauth' || p.kind === 'codex') && p.oauthStatus?.authorized && !rowQuotaMap[p.id]) {
+        const canFetchQuota = ((p.kind === 'codex-oauth' || p.kind === 'codex') && p.oauthStatus?.authorized)
+          || p.kind === 'agy';
+        if (canFetchQuota && !rowQuotaMap[p.id]) {
           void fetchRowQuota(p.id, false);
         }
       }
@@ -1277,6 +1294,7 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
             headers: Object.entries(target.headers || {}).map(([k, v]) => ({ k, v })),
             effort: target.effort || '',
             promptMode: target.promptMode || (target.kind === 'agy' ? 'humanagent' : ''),
+            customSystemPrompt: target.customSystemPrompt || '',
           };
           codexAuthState = target.oauthStatus || null;
           codexStep = target.oauthStatus?.authorized ? 3 : 2;

@@ -57,6 +57,9 @@ pub struct ProviderPoolEntry {
     /// or "native" (use AGY default prompt + expose HumanAgent kernel tools via HTTP bridge).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_mode: Option<String>,
+    /// Optional deep custom system prompt appended into AGY / provider prompts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_system_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
 }
@@ -629,6 +632,15 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
                 let parsed_headers: BTreeMap<String, String> = get_str(sec, "headersJson")
                     .and_then(|raw| serde_json::from_str::<BTreeMap<String, String>>(raw).ok())
                     .unwrap_or_default();
+                let parsed_custom_prompt = get_str(sec, "customSystemPromptJson")
+                    .and_then(|raw| serde_json::from_str::<String>(raw).ok())
+                    .or_else(|| {
+                        get_str(sec, "customSystemPrompt")
+                            .or_else(|| get_str(sec, "custom_system_prompt"))
+                            .map(ToString::to_string)
+                    })
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
                 let pool_entry = ProviderPoolEntry {
                     id: pid.to_string(),
                     kind: kind.clone(),
@@ -645,6 +657,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
                     prompt_mode: get_str(sec, "promptMode")
                         .or_else(|| get_str(sec, "prompt_mode"))
                         .map(ToString::to_string),
+                    custom_system_prompt: parsed_custom_prompt,
                     timeout_ms: sec.get("timeoutMs").and_then(|v| v.as_u64()).filter(|&t| t > 0),
                 };
                 provider_pool.insert(pid.to_string(), pool_entry);
@@ -862,6 +875,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
             headers: BTreeMap::new(),
             effort: None,
             prompt_mode: None,
+            custom_system_prompt: None,
             timeout_ms: default_endpoint.timeout_ms,
         });
         provider_pool.entry("rcc-responses".to_string()).or_insert_with(|| ProviderPoolEntry {
@@ -878,8 +892,62 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
             headers: BTreeMap::new(),
             effort: None,
             prompt_mode: None,
+            custom_system_prompt: None,
             timeout_ms: default_endpoint.timeout_ms,
         });
+    }
+
+    // Auto-seed coexisting built-in AGY entries (both deeply-customized HumanAgent prompt mode
+    // and AGY native prompt mode) whenever local `agy` CLI is installed, unless already defined.
+    let local_agy_present = home.join(".local").join("bin").join("agy").is_file()
+        || Path::new("/opt/homebrew/bin/agy").is_file()
+        || Path::new("/usr/local/bin/agy").is_file();
+    if local_agy_present {
+        let agy_default_models = vec![
+            "gemini-4-neon-medium".to_string(),
+            "gemini-4-neon-high".to_string(),
+            "gemini-4-carbon-medium".to_string(),
+            "claude-opus-5-5-medium".to_string(),
+            "claude-sonnet-5-5-medium".to_string(),
+        ];
+        provider_pool
+            .entry("agy-humanagent".to_string())
+            .or_insert_with(|| ProviderPoolEntry {
+                id: "agy-humanagent".into(),
+                kind: "agy".into(),
+                label: Some("AGY · 深度客制化提示词".into()),
+                enabled: true,
+                protocol: None,
+                base_url: None,
+                api_key: None,
+                profile: None,
+                model: Some("gemini-4-neon-medium".into()),
+                models: agy_default_models.clone(),
+                headers: BTreeMap::new(),
+                effort: Some("medium".into()),
+                prompt_mode: Some("humanagent".into()),
+                custom_system_prompt: None,
+                timeout_ms: None,
+            });
+        provider_pool
+            .entry("agy-native".to_string())
+            .or_insert_with(|| ProviderPoolEntry {
+                id: "agy-native".into(),
+                kind: "agy".into(),
+                label: Some("AGY · 原生默认模式".into()),
+                enabled: true,
+                protocol: None,
+                base_url: None,
+                api_key: None,
+                profile: None,
+                model: Some("gemini-4-neon-medium".into()),
+                models: agy_default_models,
+                headers: BTreeMap::new(),
+                effort: Some("medium".into()),
+                prompt_mode: Some("native".into()),
+                custom_system_prompt: None,
+                timeout_ms: None,
+            });
     }
 
     let mut endpoints = BTreeMap::new();
@@ -1107,6 +1175,16 @@ pub fn upsert_provider_in_config_toml(
     }
     if let Some(ref pm) = entry.prompt_mode.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         sec.insert("promptMode".into(), Value::String((*pm).to_string()));
+    }
+    if let Some(ref csp) = entry
+        .custom_system_prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Ok(encoded) = serde_json::to_string(csp) {
+            sec.insert("customSystemPromptJson".into(), Value::String(encoded));
+        }
     }
     if let Some(t) = entry.timeout_ms.filter(|&x| x > 0) {
         sec.insert("timeoutMs".into(), Value::Number(t.into()));
@@ -1432,6 +1510,7 @@ model = "claude-sonnet-4-6"
                 headers: custom_headers,
                 effort: None,
                 prompt_mode: None,
+                custom_system_prompt: None,
                 timeout_ms: None,
             },
         )
@@ -1452,6 +1531,7 @@ model = "claude-sonnet-4-6"
                 headers: BTreeMap::new(),
                 effort: Some("medium".into()),
                 prompt_mode: Some("native".into()),
+                custom_system_prompt: Some("Always verify with live tests.\nKeep output concise.".into()),
                 timeout_ms: None,
             },
         )

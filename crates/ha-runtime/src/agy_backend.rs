@@ -132,6 +132,182 @@ pub async fn list_agy_models() -> Result<Vec<String>, String> {
     Ok(models)
 }
 
+/// Parses `agy usage` CLI output into the unified HumanAgent subscription quota JSON schema.
+pub fn parse_agy_usage_output(raw: &str, model: Option<&str>) -> Value {
+    let mut gemini_weekly_rem: Option<f64> = None;
+    let mut gemini_5h_rem: Option<f64> = None;
+    let mut gemini_weekly_reset: Option<String> = None;
+    let mut gemini_5h_reset: Option<String> = None;
+    let mut claude_weekly_rem: Option<f64> = None;
+    let mut claude_5h_rem: Option<f64> = None;
+    let mut claude_weekly_reset: Option<String> = None;
+    let mut claude_5h_reset: Option<String> = None;
+
+    for raw_line in raw.lines() {
+        let line = raw_line.rsplit('\r').next().unwrap_or(raw_line).trim();
+        if line.is_empty() || !line.contains('%') {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        let is_gemini = lower.contains("gemini");
+        let is_claude_gpt = lower.contains("claude") || lower.contains("gpt");
+        if !is_gemini && !is_claude_gpt {
+            continue;
+        }
+        let is_weekly = lower.contains("weekly");
+        let is_5h = lower.contains("five hour") || lower.contains("5 hour") || lower.contains("5h");
+        if !is_weekly && !is_5h {
+            continue;
+        }
+        let pct_idx = match line.find('%') {
+            Some(i) => i,
+            None => continue,
+        };
+        let before = line[..pct_idx].trim_end();
+        let num_str: String = before
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        let Ok(rem_pct) = num_str.parse::<f64>() else {
+            continue;
+        };
+        let rem_clamped = rem_pct.clamp(0.0, 100.0);
+        let reset_text = line[pct_idx + 1..].trim();
+        let reset_opt = if reset_text.is_empty() || reset_text.starts_with("1969-") || reset_text.starts_with("1970-") {
+            None
+        } else {
+            Some(reset_text.to_string())
+        };
+
+        if is_gemini {
+            if is_weekly {
+                gemini_weekly_rem = Some(rem_clamped);
+                gemini_weekly_reset = reset_opt;
+            } else if is_5h {
+                gemini_5h_rem = Some(rem_clamped);
+                gemini_5h_reset = reset_opt;
+            }
+        } else if is_claude_gpt {
+            if is_weekly {
+                claude_weekly_rem = Some(rem_clamped);
+                claude_weekly_reset = reset_opt;
+            } else if is_5h {
+                claude_5h_rem = Some(rem_clamped);
+                claude_5h_reset = reset_opt;
+            }
+        }
+    }
+
+    let prefer_claude = model
+        .map(|m| {
+            let l = m.to_ascii_lowercase();
+            l.contains("claude") || l.contains("gpt") || l.contains("opus") || l.contains("sonnet")
+        })
+        .unwrap_or(false);
+
+    let (plan_type, five_h_rem, weekly_rem, five_h_reset, weekly_reset) = if prefer_claude
+        && (claude_5h_rem.is_some() || claude_weekly_rem.is_some())
+    {
+        (
+            "AGY · Claude/GPT",
+            claude_5h_rem,
+            claude_weekly_rem,
+            claude_5h_reset.clone(),
+            claude_weekly_reset.clone(),
+        )
+    } else {
+        (
+            "AGY · Gemini",
+            gemini_5h_rem,
+            gemini_weekly_rem,
+            gemini_5h_reset.clone(),
+            gemini_weekly_reset.clone(),
+        )
+    };
+
+    let primary_window = five_h_rem.map(|rem| {
+        json!({
+            "usedPercent": ((100.0 - rem) * 10.0).round() / 10.0,
+            "remainingPercent": rem,
+            "windowSeconds": 18_000,
+            "resetAtText": five_h_reset,
+        })
+    });
+    let secondary_window = weekly_rem.map(|rem| {
+        json!({
+            "usedPercent": ((100.0 - rem) * 10.0).round() / 10.0,
+            "remainingPercent": rem,
+            "windowSeconds": 604_800,
+            "resetAtText": weekly_reset,
+        })
+    });
+    let limit_reached = five_h_rem.map(|r| r <= 0.0).unwrap_or(false)
+        || weekly_rem.map(|r| r <= 0.0).unwrap_or(false);
+
+    let mut agy_buckets = Vec::new();
+    if gemini_5h_rem.is_some() || gemini_weekly_rem.is_some() {
+        agy_buckets.push(json!({
+            "family": "Gemini Models",
+            "fiveHourRemainingPercent": gemini_5h_rem,
+            "weeklyRemainingPercent": gemini_weekly_rem,
+            "fiveHourResetAt": gemini_5h_reset,
+            "weeklyResetAt": gemini_weekly_reset,
+        }));
+    }
+    if claude_5h_rem.is_some() || claude_weekly_rem.is_some() {
+        agy_buckets.push(json!({
+            "family": "Claude and GPT models",
+            "fiveHourRemainingPercent": claude_5h_rem,
+            "weeklyRemainingPercent": claude_weekly_rem,
+            "fiveHourResetAt": claude_5h_reset,
+            "weeklyResetAt": claude_weekly_reset,
+        }));
+    }
+
+    json!({
+        "ok": true,
+        "supported": primary_window.is_some() || secondary_window.is_some(),
+        "planType": plan_type,
+        "limitReached": limit_reached,
+        "primaryWindow": primary_window,
+        "secondaryWindow": secondary_window,
+        "agyBuckets": agy_buckets,
+    })
+}
+
+/// Calls `agy usage` CLI and returns parsed real-time AGY subscription quota.
+pub async fn fetch_agy_usage(model: Option<&str>) -> Result<Value, String> {
+    let bin = resolve_agy_binary()?;
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        Command::new(&bin)
+            .arg("usage")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output(),
+    )
+    .await
+    .map_err(|_| "agy usage 超时（>20s）".to_string())?
+    .map_err(|e| format!("执行 agy usage 失败：{e}"))?;
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let combined = format!("{stdout}\n{stderr}");
+    if !out.status.success() && !combined.contains("Quota:") {
+        return Err(format!("agy usage 返回非零退出码：{}", stderr.trim()));
+    }
+    let parsed = parse_agy_usage_output(&combined, model);
+    if !parsed.get("supported").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return Err("未能从 agy usage 解析出有效额度信息".to_string());
+    }
+    Ok(parsed)
+}
+
 /// Builds CLI arguments for minimal single-turn `agy` probe.
 pub(crate) fn build_agy_probe_args(model: &str, effort: Option<&str>) -> Vec<String> {
     let mut args = vec!["--model".to_string(), model.to_string()];
@@ -892,6 +1068,7 @@ mod tests {
                 headers: BTreeMap::new(),
                 effort: Some("medium".into()),
                 prompt_mode: Some("native".into()),
+                custom_system_prompt: None,
                 timeout_ms: None,
             })
             .unwrap();
@@ -1118,5 +1295,22 @@ mod tests {
             "Orchestrate",
         );
         assert!(implicit.contains("/api/tasks/t4/kernel-tool"));
+    }
+
+    #[test]
+    fn parses_agy_usage_quota_output_for_gemini_and_claude_models() {
+        let sample = "\r⠋ Fetching usage...\rQuota:\nGemini Models          Weekly Limit Remaining     87%   2026-12-12 14:45 PST\nGemini Models          Five Hour Limit Remaining  94%   2026-12-06 05:45 PST\nClaude and GPT models  Weekly Limit Remaining     100%  1969-12-31 16:00 PST\nClaude and GPT models  Five Hour Limit Remaining  80%   2026-12-06 05:45 PST\n";
+        let g = parse_agy_usage_output(sample, Some("gemini-4-neon-medium"));
+        assert_eq!(g["supported"], true);
+        assert_eq!(g["planType"], "AGY · Gemini");
+        assert_eq!(g["primaryWindow"]["usedPercent"], 6.0);
+        assert_eq!(g["secondaryWindow"]["usedPercent"], 13.0);
+        assert_eq!(g["agyBuckets"].as_array().unwrap().len(), 2);
+
+        let c = parse_agy_usage_output(sample, Some("claude-opus-5-5-medium"));
+        assert_eq!(c["supported"], true);
+        assert_eq!(c["planType"], "AGY · Claude/GPT");
+        assert_eq!(c["primaryWindow"]["usedPercent"], 20.0);
+        assert_eq!(c["secondaryWindow"]["usedPercent"], 0.0);
     }
 }

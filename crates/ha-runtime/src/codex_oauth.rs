@@ -479,11 +479,27 @@ impl KernelRuntime {
             .as_ref()
             .map(|e| e.kind.as_str())
             .unwrap_or("codex-oauth");
+        if kind == "agy" {
+            let target_model = entry
+                .as_ref()
+                .and_then(|e| e.model.as_deref().or_else(|| e.models.first().map(String::as_str)));
+            let mut usage = crate::agy_backend::fetch_agy_usage(target_model)
+                .await
+                .map_err(KernelError::Invalid)?;
+            if let Some(obj) = usage.as_object_mut() {
+                obj.insert("providerId".into(), Value::String(clean_id.clone()));
+            }
+            {
+                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                st.quota_cache.insert(clean_id, (Instant::now(), usage.clone()));
+            }
+            return Ok(usage);
+        }
         if kind != "codex-oauth" && kind != "codex" {
             return Ok(json!({
                 "ok": true,
                 "supported": false,
-                "note": "仅订阅型 Provider 支持实时额度查询",
+                "note": "仅订阅型 Provider（Codex OAuth / AGY）支持实时额度查询",
             }));
         }
         let token = self

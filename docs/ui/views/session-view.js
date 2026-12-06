@@ -49,7 +49,8 @@ export async function refreshComposerQuotaPill(providerId, force = false) {
   if (!pill) return;
   const prov = (state.providers || []).find((p) => p.id === providerId);
   const isCodex = prov && (prov.kind === 'codex-oauth' || prov.kind === 'codex') && prov.oauthAuthorized;
-  if (!isCodex) {
+  const isAgy = prov && prov.kind === 'agy';
+  if (!isCodex && !isAgy) {
     pill.classList.add('hidden');
     pill.textContent = '';
     lastQuotaPillProviderId = '';

@@ -256,6 +256,7 @@ mod tests {
             headers: BTreeMap::new(),
             effort: None,
             prompt_mode: None,
+            custom_system_prompt: None,
             timeout_ms: None,
         }
     }
