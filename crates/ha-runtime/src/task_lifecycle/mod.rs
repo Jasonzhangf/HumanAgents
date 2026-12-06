@@ -80,12 +80,25 @@ impl KernelRuntime {
             let effective_max = self.effective_max_concurrency();
             let (next_task_id, failed_dep_blocks) = {
                 let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-                let at_worker_cap = st.active.len() >= effective_max;
-                // Reserve +1 control-plane slot for CEO / Explicit adjudicators so an Explicit
-                // Agent woken to resolve a Blocked subagent is NEVER starved in `queued` behind
-                // `implicit` workers (especially on low-power routers where effective_max == 1).
-                let at_hard_cap = st.active.len() >= effective_max.saturating_add(1);
-                if effective_max == 0 || at_hard_cap || st.queue.is_empty() {
+                let is_control_plane_role = |r: ha_types::ConsoleAgentRole| {
+                    matches!(r, ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit)
+                };
+                // Control-plane orchestrators (CEO & Project Explicit) NEVER queue behind worker
+                // concurrency caps (`effective_max` / low-power throttle). Only count non-control-plane
+                // workers (Implicit / Memory) against `effective_max`.
+                let worker_active_count = st
+                    .active
+                    .iter()
+                    .filter(|aid| {
+                        st.tasks
+                            .get(*aid)
+                            .and_then(|t| t.agent_key.as_deref())
+                            .map(|ak| !is_control_plane_role(ha_types::ConsoleAgentRole::from_agent_key(ak)))
+                            .unwrap_or(true)
+                    })
+                    .count();
+                let at_worker_cap = effective_max == 0 || worker_active_count >= effective_max;
+                if st.queue.is_empty() {
                     (None, Vec::new())
                 } else {
                     let active_scopes: Vec<(Option<String>, Vec<String>)> = st
@@ -177,27 +190,15 @@ impl KernelRuntime {
                                 .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY)
                         };
                         let eff_role = ha_types::ConsoleAgentRole::from_agent_key(eff_holder);
-                        if at_worker_cap
-                            && !matches!(
-                                eff_role,
-                                ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
-                            )
-                        {
+                        let is_control_plane = is_control_plane_role(eff_role);
+                        if at_worker_cap && !is_control_plane {
                             continue;
                         }
                         if !matches!(eff_role, ha_types::ConsoleAgentRole::Implicit) {
                             let same_agent_busy = st.active.iter().any(|aid| {
                                 st.tasks
                                     .get(aid)
-                                    .map(|at| {
-                                        let a_holder = at
-                                            .current_owner
-                                            .as_deref()
-                                            .filter(|o| !o.trim().is_empty() && *o != "user")
-                                            .or(at.agent_key.as_deref())
-                                            .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
-                                        a_holder == eff_holder
-                                    })
+                                    .map(|at| at.agent_key.as_deref() == Some(eff_holder))
                                     .unwrap_or(false)
                             });
                             if same_agent_busy {
@@ -266,7 +267,12 @@ impl KernelRuntime {
                                 }
                             }
                         }
-                        let score = ha_operators::dag_sched_op::bottleneck_score(tid, &st.tasks);
+                        let base_score = ha_operators::dag_sched_op::bottleneck_score(tid, &st.tasks);
+                        let score = if is_control_plane {
+                            base_score.saturating_add(100_000)
+                        } else {
+                            base_score
+                        };
                         if best.map(|(_, s)| score > s).unwrap_or(true) {
                             best = Some((idx, score));
                         }
