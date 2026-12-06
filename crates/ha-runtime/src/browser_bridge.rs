@@ -126,13 +126,14 @@ const timeoutMs = {timeout_ms};
 const shotPath = {shot_json};
 
 async function run() {{
-  const task = await space.use(spaceName);
+  const task = await taskSpace(spaceName);
   let pages = await task.pages();
   let page = pages.find((p) => p.label === "p1") || pages[0];
   if (op === "close") {{
     if (page) {{
       await page.close();
     }}
+    await task.finish({{ keep: [] }});
     return {{ closed: true }};
   }}
   if (!page) {{
@@ -270,7 +271,7 @@ async fn run_ego_browser_frame(space_name: &str, quality: u8) -> Result<Value, S
         r#"
 const spaceName = {space_json};
 async function run() {{
-  const task = await space.use(spaceName);
+  const task = await taskSpace(spaceName);
   let pages = await task.pages();
   let page = pages.find((p) => p.label === "p1") || pages[0];
   if (!page) throw new Error("no active page in ego-browser space");
@@ -313,7 +314,7 @@ async fn run_ego_browser_input(
 const spaceName = {space_json};
 const ev = {ev_json};
 async function run() {{
-  const task = await space.use(spaceName);
+  const task = await taskSpace(spaceName);
   let pages = await task.pages();
   let page = pages.find((p) => p.label === "p1") || pages[0];
   if (!page) throw new Error("no active page in ego-browser space");
