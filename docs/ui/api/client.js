@@ -125,6 +125,36 @@ export const apiClient = {
   }),
   getAnchorWorkspaces: () => anchorRequestJson('/api/workspaces'),
   getDaemonReleases: () => requestJson('/api/daemon/releases').catch(() => null),
+  checkDaemonUpdate: () => requestJson('/api/daemon/update/check').catch(() => null),
+  pullDaemonUpdate: (opts = {}) => requestJson('/api/daemon/update/pull', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(opts),
+  }),
+  upgradeNode: (nodeId, opts = {}) => anchorRequestJson(`/api/nodes/${encodeURIComponent(nodeId)}/upgrade`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(opts),
+  }),
+  upgradeAllNodes: (opts = {}) => anchorRequestJson('/api/nodes/upgrade-all', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(opts),
+  }),
+  execOnNode: (nodeId, payload) => anchorRequestJson(`/api/nodes/${encodeURIComponent(nodeId)}/exec`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  }),
+  getSecurityVault: () => anchorRequestJson('/api/security/vault').catch(() => null),
+  saveSecurityVaultEntry: (deviceKey, payload) => anchorRequestJson(`/api/security/vault/${encodeURIComponent(deviceKey)}`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  }),
+  deleteSecurityVaultEntry: (deviceKey) => anchorRequestJson(`/api/security/vault/${encodeURIComponent(deviceKey)}`, {
+    method: 'DELETE',
+  }),
   rollbackDaemon: (restart = true) => requestJson('/api/daemon/rollback', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

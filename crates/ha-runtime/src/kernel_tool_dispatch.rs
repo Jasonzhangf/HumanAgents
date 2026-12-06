@@ -38,6 +38,171 @@ impl KernelRuntime {
             semantic: None,
         };
         match call.name.as_str() {
+            "remote.machines" => {
+                let machines = self.zterm_list_machines().await;
+                let cluster = self.cluster_status();
+                let vault = ha_operators::vault_op::load_machine_vault(&self.config.data_root);
+                let vault_entries = ha_operators::vault_op::list_vault_entries_redacted(&vault);
+                Some(ok(json!({
+                    "ok": true,
+                    "zterm": machines,
+                    "clusterPeers": cluster.peers,
+                    "vault": vault_entries,
+                })
+                .to_string()))
+            }
+            "remote.exec" => {
+                let device = call
+                    .arguments
+                    .get("device")
+                    .or_else(|| call.arguments.get("deviceId"))
+                    .or_else(|| call.arguments.get("nodeId"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("");
+                let raw_cmd = call
+                    .arguments
+                    .get("command")
+                    .or_else(|| call.arguments.get("cmd"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("");
+                if device.is_empty() || raw_cmd.is_empty() {
+                    return Some(err("remote.exec requires non-empty `device` and `command`".into()));
+                }
+                if let Some(reason) = ha_operators::tool_ops::detect_dangerous_shell_command(raw_cmd) {
+                    return Some(err(format!("turbo safety guard blocked remote command: {reason}")));
+                }
+                let use_sudo = call
+                    .arguments
+                    .get("useSudo")
+                    .or_else(|| call.arguments.get("use_sudo"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let vault = ha_operators::vault_op::load_machine_vault(&self.config.data_root);
+                let mut secrets: Vec<String> = Vec::new();
+                let (effective_cmd, used_vault_sudo) = if use_sudo {
+                    if let Some(pw) = ha_operators::vault_op::resolve_vault_sudo_password(&vault, device) {
+                        secrets.push(pw.to_string());
+                        (
+                            ha_operators::vault_op::wrap_command_with_vault_sudo(raw_cmd, pw),
+                            true,
+                        )
+                    } else {
+                        return Some(err(format!(
+                            "no sudo password found in local machine vault (`~/.humanagent/security/machine-vault.json`) for `{device}`"
+                        )));
+                    }
+                } else {
+                    (raw_cmd.to_string(), false)
+                };
+                let timeout_sec = call
+                    .arguments
+                    .get("timeoutSec")
+                    .or_else(|| call.arguments.get("timeout_sec"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(60)
+                    .clamp(5, 300);
+                let started = std::time::Instant::now();
+                let fut = tokio::process::Command::new("zterm")
+                    .args(["exec", "--device", device, "--", "sh", "-lc", &effective_cmd])
+                    .output();
+                match tokio::time::timeout(std::time::Duration::from_secs(timeout_sec), fut).await {
+                    Ok(Ok(out)) => {
+                        let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
+                        let stdout = ha_operators::vault_op::redact_secrets_from_output(
+                            &String::from_utf8_lossy(&out.stdout),
+                            &secret_refs,
+                        );
+                        let stderr = ha_operators::vault_op::redact_secrets_from_output(
+                            &String::from_utf8_lossy(&out.stderr),
+                            &secret_refs,
+                        );
+                        let payload = json!({
+                            "ok": out.status.success(),
+                            "device": device,
+                            "usedVaultSudo": used_vault_sudo,
+                            "exitCode": out.status.code(),
+                            "durationMs": started.elapsed().as_millis() as u64,
+                            "stdout": stdout,
+                            "stderr": stderr,
+                        });
+                        if out.status.success() {
+                            Some(ok(payload.to_string()))
+                        } else {
+                            Some(err(payload.to_string()))
+                        }
+                    }
+                    Ok(Err(e)) => Some(err(format!("failed to invoke zterm exec on `{device}`: {e}"))),
+                    Err(_) => Some(err(format!(
+                        "remote.exec on `{device}` timed out after {timeout_sec}s"
+                    ))),
+                }
+            }
+            "node.upgrade" => {
+                let node_id = call
+                    .arguments
+                    .get("nodeId")
+                    .or_else(|| call.arguments.get("node_id"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("");
+                if node_id.is_empty() {
+                    return Some(err("node.upgrade requires `nodeId` (target nodeId or \"all\")".into()));
+                }
+                let force = call.arguments.get("force").and_then(|v| v.as_bool()).unwrap_or(true);
+                let restart = call.arguments.get("restart").and_then(|v| v.as_bool()).unwrap_or(true);
+                let only_silent = call
+                    .arguments
+                    .get("onlySilentPlatforms")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let download_url = call.arguments.get("downloadUrl").and_then(|v| v.as_str());
+                let version = call.arguments.get("version").and_then(|v| v.as_str());
+                let base = format!("http://127.0.0.1:{}", self.config.port);
+                let (url, payload) = if node_id.eq_ignore_ascii_case("all") {
+                    (
+                        format!("{base}/api/nodes/upgrade-all"),
+                        json!({
+                            "onlySilentPlatforms": only_silent,
+                            "force": force,
+                            "restart": restart,
+                            "downloadUrl": download_url,
+                            "version": version,
+                        }),
+                    )
+                } else {
+                    (
+                        format!("{base}/api/nodes/{node_id}/upgrade"),
+                        json!({
+                            "force": force,
+                            "restart": restart,
+                            "autoPermissions": true,
+                            "downloadUrl": download_url,
+                            "version": version,
+                        }),
+                    )
+                };
+                match self
+                    .client
+                    .post(&url)
+                    .timeout(std::time::Duration::from_secs(150))
+                    .json(&payload)
+                    .send()
+                    .await
+                {
+                    Ok(resp) => {
+                        let status_ok = resp.status().is_success();
+                        let text = resp.text().await.unwrap_or_default();
+                        if status_ok {
+                            Some(ok(text))
+                        } else {
+                            Some(err(text))
+                        }
+                    }
+                    Err(e) => Some(err(format!("node.upgrade request failed: {e}"))),
+                }
+            }
             "timer.schedule" => {
                 let delay_secs = call
                     .arguments

@@ -576,15 +576,17 @@ pub fn probe_daemon_permissions(data_root: &Path) -> Value {
         .filter(|it| it.category == "system_permission" && it.status != "granted")
         .count();
     let any_needs_restart = items.iter().any(|it| it.needs_restart);
+    let policy = detect_platform_update_policy();
 
     json!({
         "ok": true,
         "os": std::env::consts::OS,
         "binaryPath": display_target,
         "bundledApp": is_macos && app_bundle.exists(),
-        "setupCompleted": setup.setup_completed,
+        "setupCompleted": setup.setup_completed || !policy.requires_manual_permission_verification,
         "pendingSystemCount": pending_system_count,
         "anyNeedsRestart": any_needs_restart,
+        "platformPolicy": policy,
         "items": items,
     })
 }
@@ -676,6 +678,71 @@ pub fn activate_daemon_permission(data_root: &Path, id: &str) -> Result<Value, S
     }))
 }
 
+pub fn is_openwrt_host() -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    let os_rel = std::fs::read_to_string("/etc/os-release").ok();
+    let has_openwrt_file = Path::new("/etc/openwrt_release").exists();
+    let has_procd = Path::new("/sbin/procd").exists() && Path::new("/etc/init.d").is_dir();
+    ha_operators::ota_op::is_openwrt_os_release(os_rel.as_deref(), has_openwrt_file, has_procd)
+}
+
+pub fn detect_platform_update_policy() -> ha_operators::ota_op::PlatformUpdatePolicy {
+    let is_openwrt = is_openwrt_host();
+    let has_systemd = cfg!(target_os = "linux") && !is_openwrt && Path::new("/run/systemd/system").exists();
+    let is_root = cfg!(target_os = "linux") && linux_is_root();
+    ha_operators::ota_op::resolve_platform_update_policy(
+        std::env::consts::OS,
+        is_openwrt,
+        has_systemd,
+        is_root,
+    )
+}
+
+/// Automatically reconciles runtime directory, binary executable, and setup-completion permissions
+/// on platforms that do not enforce manual OS permission dialogs (Linux and OpenWrt).
+pub fn reconcile_auto_permissions(data_root: &Path) -> Value {
+    let policy = detect_platform_update_policy();
+    if !policy.supports_auto_permission_grant {
+        return json!({
+            "ok": true,
+            "autoReconciled": false,
+            "reason": "platform requires OS-enforced manual permission verification",
+            "platformPolicy": policy,
+        });
+    }
+    for sub in ["releases", "logs", "tasks", "workspace", "security"] {
+        let p = data_root.join(sub);
+        let _ = std::fs::create_dir_all(&p);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = if sub == "security" { 0o700 } else { 0o755 };
+            let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode));
+        }
+    }
+    let current_bin = releases_dir(data_root).join("current");
+    if current_bin.exists() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&current_bin, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+    let mut setup = read_permissions_setup(data_root);
+    if !setup.setup_completed {
+        setup.setup_completed = true;
+        setup.updated_at = Some(unix_now_string());
+        let _ = write_permissions_setup(data_root, &setup);
+    }
+    json!({
+        "ok": true,
+        "autoReconciled": true,
+        "platformPolicy": policy,
+    })
+}
+
 pub fn trigger_daemon_self_restart() -> Value {
     if cfg!(target_os = "macos") {
         let uid = current_uid();
@@ -689,13 +756,27 @@ pub fn trigger_daemon_self_restart() -> Value {
         return json!({ "ok": true, "restarting": true, "platform": "macos-launchd" });
     }
     if cfg!(target_os = "linux") {
-        std::thread::spawn(|| {
+        if is_openwrt_host() && Path::new("/etc/init.d/humanagent").exists() {
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                let _ = Command::new("/etc/init.d/humanagent").arg("restart").output();
+            });
+            return json!({ "ok": true, "restarting": true, "platform": "openwrt-procd" });
+        }
+        let is_root = linux_is_root();
+        std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(250));
+            let sys_args: &[&str] = if is_root { &[] } else { &["--user"] };
             let _ = Command::new("systemctl")
-                .args(["--user", "restart", SYSTEMD_SERVICE])
+                .args(sys_args)
+                .args(["restart", SYSTEMD_SERVICE])
                 .output();
         });
-        return json!({ "ok": true, "restarting": true, "platform": "linux-systemd-user" });
+        return json!({
+            "ok": true,
+            "restarting": true,
+            "platform": if is_root { "linux-systemd-system" } else { "linux-systemd-user" },
+        });
     }
     json!({ "ok": false, "error": "unsupported OS" })
 }
@@ -1044,37 +1125,69 @@ pub fn run_daemon_subcommand(
                     "permissionsSetupUrl": setup_url,
                 }))
             } else if cfg!(target_os = "linux") {
-                let unit = linux_service_path();
-                if let Some(parent) = unit.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
                 let effective_bin = if releases_dir(data_root).join("current").exists() {
                     releases_dir(data_root).join("current")
                 } else {
                     exe.clone()
                 };
-                let content = render_linux_systemd_unit(&effective_bin, data_root, ui_root, port);
-                std::fs::write(&unit, content)
-                    .map_err(|e| format!("failed to write {}: {e}", unit.display()))?;
-                let sys_args: &[&str] = if linux_is_root() { &[] } else { &["--user"] };
-                let _ = Command::new("systemctl")
-                    .args(sys_args)
-                    .arg("daemon-reload")
-                    .output();
-                let _ = Command::new("systemctl")
-                    .args(sys_args)
-                    .args(["enable", "--now", SYSTEMD_SERVICE])
-                    .output();
-                std::thread::sleep(std::time::Duration::from_millis(1200));
-                let health = probe_health(port);
-                Ok(json!({
-                    "ok": true,
-                    "platform": if linux_is_root() { "linux-systemd-system" } else { "linux-systemd-user" },
-                    "unit": unit.display().to_string(),
-                    "binary": effective_bin.display().to_string(),
-                    "node": ident,
-                    "health": health,
-                }))
+                let auto_perm = reconcile_auto_permissions(data_root);
+                if is_openwrt_host() {
+                    let init_path = PathBuf::from("/etc/init.d/humanagent");
+                    let content = ha_operators::ota_op::render_openwrt_init_script(
+                        &effective_bin.display().to_string(),
+                        &data_root.display().to_string(),
+                        &ui_root.display().to_string(),
+                        port,
+                    );
+                    std::fs::write(&init_path, content)
+                        .map_err(|e| format!("failed to write {}: {e}", init_path.display()))?;
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = std::fs::set_permissions(&init_path, std::fs::Permissions::from_mode(0o755));
+                    }
+                    let _ = Command::new(&init_path).arg("enable").output();
+                    let _ = Command::new(&init_path).arg("restart").output();
+                    std::thread::sleep(std::time::Duration::from_millis(1200));
+                    let health = probe_health(port);
+                    Ok(json!({
+                        "ok": true,
+                        "platform": "openwrt-procd",
+                        "initScript": init_path.display().to_string(),
+                        "binary": effective_bin.display().to_string(),
+                        "node": ident,
+                        "health": health,
+                        "autoPermissions": auto_perm,
+                    }))
+                } else {
+                    let unit = linux_service_path();
+                    if let Some(parent) = unit.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let content = render_linux_systemd_unit(&effective_bin, data_root, ui_root, port);
+                    std::fs::write(&unit, content)
+                        .map_err(|e| format!("failed to write {}: {e}", unit.display()))?;
+                    let sys_args: &[&str] = if linux_is_root() { &[] } else { &["--user"] };
+                    let _ = Command::new("systemctl")
+                        .args(sys_args)
+                        .arg("daemon-reload")
+                        .output();
+                    let _ = Command::new("systemctl")
+                        .args(sys_args)
+                        .args(["enable", "--now", SYSTEMD_SERVICE])
+                        .output();
+                    std::thread::sleep(std::time::Duration::from_millis(1200));
+                    let health = probe_health(port);
+                    Ok(json!({
+                        "ok": true,
+                        "platform": if linux_is_root() { "linux-systemd-system" } else { "linux-systemd-user" },
+                        "unit": unit.display().to_string(),
+                        "binary": effective_bin.display().to_string(),
+                        "node": ident,
+                        "health": health,
+                        "autoPermissions": auto_perm,
+                    }))
+                }
             } else if cfg!(target_os = "windows") {
                 let task_cmd = format!(
                     "\"{}\" serve --port {port} --data-root \"{}\" --ui-root \"{}\"",
@@ -1117,18 +1230,32 @@ pub fn run_daemon_subcommand(
                     "health": probe_health(port),
                 }))
             } else if cfg!(target_os = "linux") {
-                let sys_args: &[&str] = if linux_is_root() { &[] } else { &["--user"] };
-                let out = Command::new("systemctl")
-                    .args(sys_args)
-                    .args(["restart", SYSTEMD_SERVICE])
-                    .output()
-                    .map_err(|e| format!("systemctl restart failed: {e}"))?;
-                std::thread::sleep(std::time::Duration::from_millis(1200));
-                Ok(json!({
-                    "ok": out.status.success(),
-                    "platform": if linux_is_root() { "linux-systemd-system" } else { "linux-systemd-user" },
-                    "health": probe_health(port),
-                }))
+                let _ = reconcile_auto_permissions(data_root);
+                if is_openwrt_host() && Path::new("/etc/init.d/humanagent").exists() {
+                    let out = Command::new("/etc/init.d/humanagent")
+                        .arg("restart")
+                        .output()
+                        .map_err(|e| format!("openwrt init restart failed: {e}"))?;
+                    std::thread::sleep(std::time::Duration::from_millis(1200));
+                    Ok(json!({
+                        "ok": out.status.success(),
+                        "platform": "openwrt-procd",
+                        "health": probe_health(port),
+                    }))
+                } else {
+                    let sys_args: &[&str] = if linux_is_root() { &[] } else { &["--user"] };
+                    let out = Command::new("systemctl")
+                        .args(sys_args)
+                        .args(["restart", SYSTEMD_SERVICE])
+                        .output()
+                        .map_err(|e| format!("systemctl restart failed: {e}"))?;
+                    std::thread::sleep(std::time::Duration::from_millis(1200));
+                    Ok(json!({
+                        "ok": out.status.success(),
+                        "platform": if linux_is_root() { "linux-systemd-system" } else { "linux-systemd-user" },
+                        "health": probe_health(port),
+                    }))
+                }
             } else if cfg!(target_os = "windows") {
                 let _ = Command::new("schtasks")
                     .args(["/End", "/TN", "HumanAgentDaemon"])

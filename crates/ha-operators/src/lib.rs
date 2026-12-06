@@ -11,6 +11,7 @@ pub mod error_sample_op;
 pub mod escalation_op;
 pub mod intake_op;
 pub mod model_sample_op;
+pub mod ota_op;
 pub mod projection_op;
 pub mod provider_routing_op;
 pub mod retry_op;
@@ -19,6 +20,7 @@ pub mod stats_op;
 pub mod status_projection_op;
 pub mod task_ops;
 pub mod tool_ops;
+pub mod vault_op;
 pub mod zterm_bridge_op;
 
 /// Pure deterministic operators with zero filesystem or network side effects.
@@ -27,6 +29,7 @@ pub mod pure {
     pub use crate::context_op;
     pub use crate::escalation_op;
     pub use crate::intake_op;
+    pub use crate::ota_op;
     pub use crate::projection_op;
     pub use crate::provider_routing_op;
     pub use crate::retry_op;

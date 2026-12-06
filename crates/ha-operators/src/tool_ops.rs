@@ -859,6 +859,42 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
             }),
         },
         ToolDefinition {
+            name: "remote.machines".into(),
+            description: "Enumerate all connected ZTerm daemon machines and cluster peers with OS/arch, online state, silent-update capability, and whether local vault sudo credentials exist (passwords are never returned).".into(),
+            parameters: json!({ "type": "object", "properties": { "purpose": { "type": "string" } } }),
+        },
+        ToolDefinition {
+            name: "remote.exec".into(),
+            description: "Execute a shell command directly on a remote machine via the integrated ZTerm daemon (`zterm exec`). Set `useSudo=true` to automatically inject the machine's stored password from the local security vault (`~/.humanagent/security/machine-vault.json`) without exposing secrets in logs or output.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "device": { "type": "string", "description": "Target machine / ZTerm device ID or name (e.g. huawei-opwrt, hk-vps, coder2)" },
+                    "command": { "type": "string", "description": "Shell command to execute on the remote machine" },
+                    "useSudo": { "type": "boolean", "description": "If true, inject stored sudo password from local machine vault via stdin" },
+                    "timeoutSec": { "type": "integer", "description": "Timeout in seconds (default 60, max 300)" },
+                    "purpose": { "type": "string", "description": "Concise human-readable purpose for this remote command" }
+                },
+                "required": ["device", "command"]
+            }),
+        },
+        ToolDefinition {
+            name: "node.upgrade".into(),
+            description: "Trigger remote OTA upgrade on a target cluster node (`nodeId`) or across all silent-capable Linux/OpenWrt nodes (`nodeId=\"all\"`). Linux/OpenWrt upgrade silently with automatic permission reconciliation; macOS/Android require manual OS verification unless explicitly forced.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "nodeId": { "type": "string", "description": "Target peer nodeId, or \"all\" for fleet-wide upgrade" },
+                    "onlySilentPlatforms": { "type": "boolean", "description": "When nodeId=\"all\", skip macOS/Android manual-verification platforms (default true)" },
+                    "force": { "type": "boolean", "description": "Force remote upgrade even if same version (default true)" },
+                    "downloadUrl": { "type": "string", "description": "Optional explicit binary download URL" },
+                    "version": { "type": "string", "description": "Optional target version tag" },
+                    "restart": { "type": "boolean", "description": "Restart target daemon with auto-rollback after staging (default true)" }
+                },
+                "required": ["nodeId"]
+            }),
+        },
+        ToolDefinition {
             name: "turn.end".into(),
             description: "Commit a 3-layer checkpoint and finish the current turn with a non-empty summary. Use turn.end for: (1) any subagent (planner/worker/reviewer) returning results to its parent task (automatically mints ReviewReceipt for reviewer; do NOT call task.handoff); (2) Implicit returning results to Explicit/CEO (coding/debug requires a completed reviewer ReviewReceipt first); (3) Explicit/CEO yielding to IDLE while delegated children/tickets are running. For a completed user-facing Explicit/CEO task with no running children, call task.close instead.".into(),
             parameters: json!({ "type": "object", "properties": { "outcome": { "type": "string", "enum": ["succeeded", "failed", "stopped"] }, "title": { "type": "string" }, "summary": { "type": "string", "description": "Mandatory non-empty summary returned to the issuer." }, "detail": { "type": "string" }, "purpose": { "type": "string" }, "process": { "type": "string" }, "result": { "type": "string" }, "userSummary": { "type": "string" } }, "required": ["outcome", "summary"] }),

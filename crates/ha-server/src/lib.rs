@@ -45,6 +45,8 @@ pub fn build_router_with_options(
         .route("/api/nodes/{node_id}/proxy/{*rest}", any(node_proxy::proxy_to_node))
         .route("/api/nodes/{node_id}/rescue", post(node_proxy::post_node_rescue))
         .route("/api/nodes/{node_id}/upgrade", post(node_proxy::post_node_upgrade))
+        .route("/api/nodes/{node_id}/exec", post(node_proxy::post_node_exec))
+        .route("/api/nodes/upgrade-all", post(node_proxy::post_nodes_upgrade_all))
         .route("/api/daemon/releases", get(node_proxy::get_daemon_releases))
         .route("/api/daemon/releases/artifacts", get(node_proxy::list_release_artifacts))
         .route(
@@ -56,8 +58,16 @@ pub fn build_router_with_options(
             get(node_proxy::download_release_artifact),
         )
         .route("/api/daemon/releases/ui-bundle", get(node_proxy::get_ui_bundle))
+        .route("/api/daemon/update/check", get(node_proxy::get_daemon_update_check))
+        .route("/api/daemon/update/pull", post(node_proxy::post_daemon_update_pull))
         .route("/api/daemon/upgrade", post(node_proxy::post_daemon_upgrade))
         .route("/api/daemon/rollback", post(node_proxy::post_daemon_rollback))
+        .route("/api/security/vault", get(node_proxy::get_security_vault))
+        .route(
+            "/api/security/vault/{device_key}",
+            axum::routing::put(node_proxy::put_security_vault_entry)
+                .delete(node_proxy::delete_security_vault_entry),
+        )
         .route("/api/storage/retention", get(routes::api::get_storage_retention))
         .route("/api/storage/retention/run", post(routes::api::post_storage_retention_run))
         .route("/acp", post(acp::post_acp_rpc))

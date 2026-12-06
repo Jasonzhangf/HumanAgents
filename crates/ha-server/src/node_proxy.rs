@@ -593,6 +593,12 @@ pub struct DaemonUpgradeBody {
     pub version: Option<String>,
     #[serde(default = "default_true")]
     pub restart: bool,
+    #[serde(default)]
+    pub force: bool,
+    #[serde(default = "default_true")]
+    pub auto_permissions: bool,
+    #[serde(default)]
+    pub trigger_mode: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -676,6 +682,11 @@ pub async fn post_daemon_upgrade(
     let _ = std::fs::remove_file(&tmp_bin);
     match staged {
         Ok(val) => {
+            let auto_perm = if body.auto_permissions {
+                crate::daemon::reconcile_auto_permissions(&st.runtime.config.data_root)
+            } else {
+                json!({ "ok": true, "autoReconciled": false })
+            };
             if body.restart {
                 let data_root = st.runtime.config.data_root.clone();
                 let ui_root = st.ui_root.clone().unwrap_or_else(|| data_root.join("ui"));
@@ -712,6 +723,9 @@ pub async fn post_daemon_upgrade(
             Json(json!({
                 "ok": true,
                 "restartScheduled": body.restart,
+                "triggerMode": body.trigger_mode.unwrap_or_else(|| if body.force { "remote_force".into() } else { "client_pull".into() }),
+                "autoPermissions": auto_perm,
+                "platformPolicy": crate::daemon::detect_platform_update_policy(),
                 "staged": val,
             }))
             .into_response()
@@ -733,6 +747,10 @@ pub struct PushNodeUpgradeBody {
     pub version: Option<String>,
     #[serde(default = "default_true")]
     pub restart: bool,
+    #[serde(default = "default_true")]
+    pub force: bool,
+    #[serde(default = "default_true")]
+    pub auto_permissions: bool,
 }
 
 /// Primary node push-upgrade orchestrator: dispatches an OTA upgrade command to a target peer node
@@ -765,6 +783,9 @@ pub async fn post_node_upgrade(
         "downloadUrl": download_url,
         "version": body.version,
         "restart": body.restart,
+        "force": body.force,
+        "autoPermissions": body.auto_permissions,
+        "triggerMode": "remote_force",
     });
 
     // Try direct HTTP first if peer has endpointUrl, otherwise fall back transparently to ZTerm HTTP tunnel
@@ -916,6 +937,488 @@ pub async fn post_node_rescue(
                 "action": body.action,
                 "error": format!("failed to invoke zterm rescue channel: {err}"),
             })),
+        )
+            .into_response(),
+    }
+}
+
+/// Client-side update check: probes local/upstream release artifact catalog for current `(os, arch)`
+/// and evaluates silent-update vs manual-consent policy.
+pub async fn get_daemon_update_check(State(st): State<AppState>) -> Json<Value> {
+    let policy = crate::daemon::detect_platform_update_policy();
+    let releases = crate::daemon::list_daemon_releases(&st.runtime.config.data_root);
+    let current_version = releases
+        .get("currentReleaseId")
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+    let os = std::env::consts::OS;
+    let arch = std::env::consts::ARCH;
+
+    let cluster = st.runtime.cluster_status();
+    let upstream_base = st
+        .runtime
+        .config
+        .advertise_url
+        .clone()
+        .or_else(|| {
+            cluster
+                .peers
+                .values()
+                .find(|p| Some(p.node_id.as_str()) == cluster.active_ceo_node_id.as_deref())
+                .and_then(|p| p.endpoint_url.clone())
+        });
+
+    let mut available_version: Option<String> = None;
+    let mut download_url: Option<String> = None;
+    if let Some(ref base) = upstream_base {
+        let base_trim = base.trim_end_matches('/');
+        let catalog_url = format!("{base_trim}/api/daemon/releases/artifacts");
+        if let Ok(resp) = proxy_http_client()
+            .get(&catalog_url)
+            .timeout(std::time::Duration::from_secs(8))
+            .send()
+            .await
+        {
+            if let Ok(val) = resp.json::<Value>().await {
+                if let Some(arr) = val.get("artifacts").and_then(|v| v.as_array()) {
+                    if let Some(hit) = arr.iter().find(|a| {
+                        a.get("os").and_then(|v| v.as_str()) == Some(os)
+                            && a.get("arch").and_then(|v| v.as_str()) == Some(arch)
+                    }) {
+                        available_version = hit
+                            .get("version")
+                            .and_then(|v| v.as_str())
+                            .map(ToString::to_string);
+                        download_url = Some(format!(
+                            "{base_trim}/api/daemon/releases/download/{os}/{arch}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    let decision = ha_operators::ota_op::evaluate_ota_decision(
+        &current_version,
+        available_version.as_deref(),
+        ha_operators::ota_op::UpdateTriggerMode::ClientPull,
+        false,
+        &policy,
+    );
+    let update_available = available_version.is_some()
+        && decision != ha_operators::ota_op::OtaDecision::SkipUpToDate;
+
+    Json(json!({
+        "ok": true,
+        "os": os,
+        "arch": arch,
+        "currentVersion": current_version,
+        "availableVersion": available_version,
+        "updateAvailable": update_available,
+        "decision": decision,
+        "downloadUrl": download_url,
+        "platformPolicy": policy,
+    }))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientPullUpdateBody {
+    #[serde(default)]
+    pub download_url: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub force: bool,
+    #[serde(default = "default_true")]
+    pub restart: bool,
+    #[serde(default = "default_true")]
+    pub auto_permissions: bool,
+}
+
+/// Client-initiated pull upgrade endpoint (`POST /api/daemon/update/pull`).
+/// Automatically applies silently on Linux/OpenWrt; requires `force: true` on macOS/Android unless user-confirmed.
+pub async fn post_daemon_update_pull(
+    State(st): State<AppState>,
+    Json(body): Json<ClientPullUpdateBody>,
+) -> Response {
+    let policy = crate::daemon::detect_platform_update_policy();
+    let decision = ha_operators::ota_op::evaluate_ota_decision(
+        env!("CARGO_PKG_VERSION"),
+        body.version.as_deref(),
+        ha_operators::ota_op::UpdateTriggerMode::ClientPull,
+        body.force,
+        &policy,
+    );
+    if decision == ha_operators::ota_op::OtaDecision::RequiresManualConsent && !body.force {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "ok": false,
+                "decision": decision,
+                "platformPolicy": policy,
+                "error": format!(
+                    "platform `{}` requires manual verification; pass `force: true` after user confirmation",
+                    policy.platform_family
+                ),
+            })),
+        )
+            .into_response();
+    }
+    let resolved_url = if let Some(u) = body
+        .download_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        u.to_string()
+    } else {
+        let check = get_daemon_update_check(State(st.clone())).await.0;
+        let Some(u) = check.get("downloadUrl").and_then(|v| v.as_str()) else {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "ok": false,
+                    "error": "no matching release artifact downloadUrl found; provide `downloadUrl` explicitly",
+                })),
+            )
+                .into_response();
+        };
+        u.to_string()
+    };
+
+    post_daemon_upgrade(
+        State(st),
+        Json(DaemonUpgradeBody {
+            download_url: resolved_url,
+            version: body.version,
+            restart: body.restart,
+            force: body.force,
+            auto_permissions: body.auto_permissions,
+            trigger_mode: Some("client_pull".into()),
+        }),
+    )
+    .await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetUpgradeBody {
+    #[serde(default)]
+    pub target_node_ids: Vec<String>,
+    #[serde(default = "default_true")]
+    pub only_silent_platforms: bool,
+    #[serde(default = "default_true")]
+    pub force: bool,
+    #[serde(default = "default_true")]
+    pub restart: bool,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub download_url: Option<String>,
+}
+
+/// Fleet-wide remote force upgrade orchestrator (`POST /api/nodes/upgrade-all`).
+/// Defaults to silently upgrading Linux/OpenWrt peer nodes while skipping manual-verification
+/// platforms (macOS/Android) unless `onlySilentPlatforms: false`.
+pub async fn post_nodes_upgrade_all(
+    State(st): State<AppState>,
+    Json(body): Json<FleetUpgradeBody>,
+) -> Json<Value> {
+    let cluster = st.runtime.cluster_status();
+    let targets: Vec<_> = cluster
+        .peers
+        .values()
+        .filter(|p| {
+            if body.target_node_ids.is_empty() {
+                true
+            } else {
+                body.target_node_ids.iter().any(|id| id == &p.node_id)
+            }
+        })
+        .cloned()
+        .collect();
+
+    let mut results = Vec::new();
+    for peer in targets {
+        let is_openwrt = peer.os.eq_ignore_ascii_case("openwrt")
+            || peer.node_id.to_ascii_lowercase().contains("opwrt")
+            || peer.node_id.to_ascii_lowercase().contains("openwrt");
+        let peer_policy = ha_operators::ota_op::resolve_platform_update_policy(
+            &peer.os,
+            is_openwrt,
+            !is_openwrt && peer.os.eq_ignore_ascii_case("linux"),
+            is_openwrt,
+        );
+        if body.only_silent_platforms && !peer_policy.supports_silent_update {
+            results.push(json!({
+                "nodeId": peer.node_id,
+                "os": peer.os,
+                "arch": peer.arch,
+                "status": "skipped_manual_platform",
+                "platformPolicy": peer_policy,
+            }));
+            continue;
+        }
+        let resp = post_node_upgrade(
+            State(st.clone()),
+            AxumPath(peer.node_id.clone()),
+            Json(PushNodeUpgradeBody {
+                download_url: body.download_url.clone(),
+                version: body.version.clone(),
+                restart: body.restart,
+                force: body.force,
+                auto_permissions: true,
+            }),
+        )
+        .await;
+        let ok = resp.status().is_success();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap_or_default();
+        let payload: Value =
+            serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({ "ok": ok }));
+        results.push(json!({
+            "nodeId": peer.node_id,
+            "os": peer.os,
+            "arch": peer.arch,
+            "status": if ok { "upgraded" } else { "failed" },
+            "platformPolicy": peer_policy,
+            "result": payload,
+        }));
+    }
+
+    let upgraded = results
+        .iter()
+        .filter(|r| r.get("status").and_then(|v| v.as_str()) == Some("upgraded"))
+        .count();
+    let skipped = results
+        .iter()
+        .filter(|r| r.get("status").and_then(|v| v.as_str()) == Some("skipped_manual_platform"))
+        .count();
+    let failed = results
+        .iter()
+        .filter(|r| r.get("status").and_then(|v| v.as_str()) == Some("failed"))
+        .count();
+
+    Json(json!({
+        "ok": failed == 0,
+        "summary": {
+            "total": results.len(),
+            "upgraded": upgraded,
+            "skippedManualPlatform": skipped,
+            "failed": failed,
+        },
+        "results": results,
+    }))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeExecBody {
+    pub command: String,
+    #[serde(default)]
+    pub use_sudo: bool,
+    #[serde(default)]
+    pub device_id: Option<String>,
+    #[serde(default)]
+    pub timeout_sec: Option<u64>,
+}
+
+/// Executes a remote shell command on a target machine via ZTerm CLI (`zterm exec`),
+/// optionally injecting the machine's stored sudo password from `<data_root>/security/machine-vault.json`.
+pub async fn post_node_exec(
+    State(st): State<AppState>,
+    AxumPath(node_id): AxumPath<String>,
+    Json(body): Json<NodeExecBody>,
+) -> Response {
+    let raw_cmd = body.command.trim();
+    if raw_cmd.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "command is required" })),
+        )
+            .into_response();
+    }
+    if let Some(reason) = ha_operators::tool_ops::detect_dangerous_shell_command(raw_cmd) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "error": reason })),
+        )
+            .into_response();
+    }
+    let target_device = body
+        .device_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(node_id.as_str());
+    let vault = ha_operators::vault_op::load_machine_vault(&st.runtime.config.data_root);
+    let mut secrets_to_redact: Vec<String> = Vec::new();
+    let (effective_cmd, used_vault_sudo) = if body.use_sudo {
+        if let Some(pw) = ha_operators::vault_op::resolve_vault_sudo_password(&vault, target_device)
+            .or_else(|| ha_operators::vault_op::resolve_vault_sudo_password(&vault, &node_id))
+        {
+            secrets_to_redact.push(pw.to_string());
+            (
+                ha_operators::vault_op::wrap_command_with_vault_sudo(raw_cmd, pw),
+                true,
+            )
+        } else {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "ok": false,
+                    "error": format!("no sudo password found in local machine vault for `{target_device}`"),
+                })),
+            )
+                .into_response();
+        }
+    } else {
+        (raw_cmd.to_string(), false)
+    };
+
+    let timeout = std::time::Duration::from_secs(body.timeout_sec.unwrap_or(60).clamp(5, 300));
+    let started = std::time::Instant::now();
+    let exec_fut = tokio::process::Command::new("zterm")
+        .args(["exec", "--device", target_device, "--", "sh", "-lc", &effective_cmd])
+        .output();
+
+    match tokio::time::timeout(timeout, exec_fut).await {
+        Ok(Ok(out)) => {
+            let secret_refs: Vec<&str> = secrets_to_redact.iter().map(String::as_str).collect();
+            let stdout = ha_operators::vault_op::redact_secrets_from_output(
+                &String::from_utf8_lossy(&out.stdout),
+                &secret_refs,
+            );
+            let stderr = ha_operators::vault_op::redact_secrets_from_output(
+                &String::from_utf8_lossy(&out.stderr),
+                &secret_refs,
+            );
+            Json(json!({
+                "ok": out.status.success(),
+                "nodeId": node_id,
+                "deviceId": target_device,
+                "usedVaultSudo": used_vault_sudo,
+                "exitCode": out.status.code(),
+                "durationMs": started.elapsed().as_millis() as u64,
+                "stdout": stdout,
+                "stderr": stderr,
+            }))
+            .into_response()
+        }
+        Ok(Err(err)) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "ok": false,
+                "nodeId": node_id,
+                "deviceId": target_device,
+                "error": format!("failed to run zterm exec: {err}"),
+            })),
+        )
+            .into_response(),
+        Err(_) => (
+            StatusCode::GATEWAY_TIMEOUT,
+            Json(json!({
+                "ok": false,
+                "nodeId": node_id,
+                "deviceId": target_device,
+                "error": format!("remote command timed out after {}s", timeout.as_secs()),
+            })),
+        )
+            .into_response(),
+    }
+}
+
+/// Lists redacted local machine password vault entries (never returns raw passwords).
+pub async fn get_security_vault(State(st): State<AppState>) -> Json<Value> {
+    let store = ha_operators::vault_op::load_machine_vault(&st.runtime.config.data_root);
+    let entries = ha_operators::vault_op::list_vault_entries_redacted(&store);
+    Json(json!({
+        "ok": true,
+        "vaultPath": ha_operators::vault_op::vault_file_path(&st.runtime.config.data_root).display().to_string(),
+        "entries": entries,
+    }))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PutVaultEntryBody {
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub sudo_password: Option<String>,
+    #[serde(default)]
+    pub ssh_password: Option<String>,
+    #[serde(default)]
+    pub env_secrets: BTreeMap<String, String>,
+}
+
+pub async fn put_security_vault_entry(
+    State(st): State<AppState>,
+    AxumPath(device_key): AxumPath<String>,
+    Json(body): Json<PutVaultEntryBody>,
+) -> Response {
+    let key = device_key.trim().to_string();
+    if key.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "deviceKey is required" })),
+        )
+            .into_response();
+    }
+    let mut store = ha_operators::vault_op::load_machine_vault(&st.runtime.config.data_root);
+    let existing = store.machines.get(&key).cloned().unwrap_or_default();
+    let entry = ha_operators::vault_op::MachineVaultEntry {
+        device_key: key.clone(),
+        label: body.label.or(existing.label),
+        sudo_password: body.sudo_password.or(existing.sudo_password),
+        ssh_password: body.ssh_password.or(existing.ssh_password),
+        env_secrets: if body.env_secrets.is_empty() {
+            existing.env_secrets
+        } else {
+            body.env_secrets
+        },
+        updated_at: Some(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs().to_string())
+                .unwrap_or_else(|_| "0".into()),
+        ),
+    };
+    store.machines.insert(key.clone(), entry);
+    match ha_operators::vault_op::save_machine_vault(&st.runtime.config.data_root, &store) {
+        Ok(()) => Json(json!({
+            "ok": true,
+            "deviceKey": key,
+            "entries": ha_operators::vault_op::list_vault_entries_redacted(&store),
+        }))
+        .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn delete_security_vault_entry(
+    State(st): State<AppState>,
+    AxumPath(device_key): AxumPath<String>,
+) -> Response {
+    let mut store = ha_operators::vault_op::load_machine_vault(&st.runtime.config.data_root);
+    let removed = store.machines.remove(device_key.trim()).is_some();
+    match ha_operators::vault_op::save_machine_vault(&st.runtime.config.data_root, &store) {
+        Ok(()) => Json(json!({
+            "ok": true,
+            "removed": removed,
+            "entries": ha_operators::vault_op::list_vault_entries_redacted(&store),
+        }))
+        .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": err })),
         )
             .into_response(),
     }
