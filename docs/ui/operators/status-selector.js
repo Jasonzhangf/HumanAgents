@@ -130,7 +130,7 @@ export function computeStatusSnapshot(allTasks = [], globalProjects = [], worksp
     const wait = isAttentionTaskStatus(t.status);
     const role = roleFromAgentKey(agentKey);
     const isExplicitOrCeo = role === 'explicit' || role === 'ceo';
-    const isImplicit = role === 'implicit';
+    const isWorkerOrPatrol = role === 'implicit' || role === 'patrol' || role === 'memory';
     const isReasoning = Boolean(t.activeLease) || t.runtimeStatus === 'busy';
     const waitingOnTimer = Boolean(t.waitingOnTimer) && !isReasoning;
     const delegatedExplicitNotReasoning = isExplicitOrCeo && parentsWithOpenChild.has(t.taskId) && !isReasoning;
@@ -138,7 +138,7 @@ export function computeStatusSnapshot(allTasks = [], globalProjects = [], worksp
     // Tasks parked waiting on a built-in timer are NOT busy.
     const countsAsLive = waitingOnTimer
       ? false
-      : (isImplicit ? (live || isReasoning) : (live && !delegatedExplicitNotReasoning));
+      : (isWorkerOrPatrol ? (live || isReasoning) : (live && !delegatedExplicitNotReasoning));
 
     if (countsAsLive) {
       globalLiveCount += 1;
@@ -180,8 +180,14 @@ export function computeStatusSnapshot(allTasks = [], globalProjects = [], worksp
     }
   }
 
+  let activeProjectCount = 0;
+  for (const cnt of projectLive.values()) {
+    if (cnt > 0) activeProjectCount += 1;
+  }
+
   return {
     globalLiveCount,
+    activeProjectCount,
     globalWaitingCount,
     projectLive,
     projectWaiting,
