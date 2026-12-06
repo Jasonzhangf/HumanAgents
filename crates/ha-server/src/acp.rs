@@ -167,7 +167,7 @@ pub async fn dispatch_acp_request(
                 .or_else(|| req.params.get("_meta").and_then(|m| m.get("providerId")))
                 .and_then(|v| v.as_str());
             match runtime
-                .receive_chat_with_provider(&text, Some(&agent_key), task_id, Vec::new(), provider_id)
+                .receive_chat_with_provider(&text, Some(&agent_key), task_id, Vec::new(), provider_id, None)
                 .await
             {
                 Ok(val) => jsonrpc_ok(

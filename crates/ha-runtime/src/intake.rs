@@ -224,7 +224,7 @@ impl KernelRuntime {
         task_id: Option<&str>,
         images: Vec<ImageAttachment>,
     ) -> Result<Value, KernelError> {
-        self.receive_chat_with_provider(text, agent_key, task_id, images, None)
+        self.receive_chat_with_provider(text, agent_key, task_id, images, None, None)
             .await
     }
 
@@ -235,6 +235,7 @@ impl KernelRuntime {
         task_id: Option<&str>,
         images: Vec<ImageAttachment>,
         provider_id: Option<&str>,
+        mode: Option<&str>,
     ) -> Result<Value, KernelError> {
         let chosen_provider = provider_id
             .map(str::trim)
@@ -299,7 +300,33 @@ impl KernelRuntime {
             }
         }
 
-        self.append_chat("user", text, Some(eff_agent), task_id, &images);
+        let explicit_steer_mode = mode
+            .map(|m| m.trim().eq_ignore_ascii_case("steer"))
+            .unwrap_or(false);
+        let resolved_steer_tid = if explicit_steer_mode {
+            task_id.map(ToString::to_string).or_else(|| {
+                self.list_tasks_for_agent(Some(eff_agent))
+                    .into_iter()
+                    .find(|t| {
+                        matches!(
+                            t.snapshot.status,
+                            TaskStatus::Running | TaskStatus::Waiting | TaskStatus::Queued | TaskStatus::Created
+                        )
+                    })
+                    .map(|t| t.snapshot.task_id)
+            })
+        } else {
+            None
+        };
+        let chat_bind_tid = resolved_steer_tid.as_deref().or(task_id);
+        self.append_chat("user", text, Some(eff_agent), chat_bind_tid, &images);
+
+        if let Some(stid) = resolved_steer_tid.as_deref() {
+            if self.get_task(stid).is_some() {
+                let t = self.steer_task(stid, text, images).await?;
+                return Ok(json!({ "decision": { "kind": "steered", "taskId": stid }, "task": t }));
+            }
+        }
 
         let eff_project_id = Some(ha_types::project_id_from_agent_key(eff_agent))
             .filter(|pid| !pid.is_empty() && !ha_types::is_global_project(pid))
@@ -360,10 +387,38 @@ impl KernelRuntime {
                 }
                 ExplicitIntakeDecision::RouteTask {
                     task_id: target_tid,
+                    action,
                     ..
                 } => {
+                    // When intake classifies the user's message as steering a currently live task
+                    // owned by this Explicit/CEO agent, preempt & steer that task immediately so
+                    // the agent stops its obsolete path and updates its plan.
+                    // Never hijack an `:implicit` task from an `:explicit` chat.
+                    let can_steer_target = action.eq_ignore_ascii_case("steer")
+                        && self
+                            .get_task(&target_tid)
+                            .map(|t| {
+                                let same_agent = t.snapshot.agent_key.as_deref() == Some(eff_agent);
+                                let is_live = matches!(
+                                    t.snapshot.status,
+                                    TaskStatus::Created
+                                        | TaskStatus::Queued
+                                        | TaskStatus::Running
+                                        | TaskStatus::Waiting
+                                        | TaskStatus::Blocked
+                                );
+                                same_agent && is_live
+                            })
+                            .unwrap_or(false);
+                    if can_steer_target {
+                        let t = self.steer_task(&target_tid, text, images).await?;
+                        return Ok(json!({
+                            "decision": { "kind": "steered", "taskId": target_tid },
+                            "task": t
+                        }));
+                    }
                     // Concurrent Multi-Request & Strict Hierarchy Law:
-                    // Normal user chat (without explicit UI `Steer` button) MUST ALWAYS land on
+                    // Normal user chat targeting a non-steer / implicit / completed task lands on
                     // the Explicit/CEO agent as its own concurrent task with the user's verbatim
                     // input (never rewriting user input and never hijacking an `:implicit` task).
                     let eff_target = eff_agent.to_string();

@@ -2014,6 +2014,7 @@ pub struct ChatBody {
     agent_key: Option<String>,
     task_id: Option<String>,
     provider_id: Option<String>,
+    mode: Option<String>,
     #[serde(default)]
     images: Vec<ImageAttachment>,
 }
@@ -2036,6 +2037,7 @@ pub async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -
             body.task_id.as_deref(),
             body.images,
             body.provider_id.as_deref(),
+            body.mode.as_deref(),
         )
         .await
     {

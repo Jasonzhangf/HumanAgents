@@ -1642,8 +1642,13 @@ impl KernelRuntime {
         self.store
             .append(&self.store.journal_path(task_id), "task.updated", upd)?;
 
+        let steer_directive = format!(
+            "[用户 Steer 转向指令 · 立即生效]\n用户在任务执行中途发来新的纠偏/转向要求：\n{corrected_directive}\n\n你必须立即：\n1. 停止此前与新要求冲突的探索、工具调用或执行路径（严禁忽略本次用户输入继续跑旧步骤）；\n2. 优先调用 `plan.update` 按新要求重写或调整后续执行计划；\n3. 按更新后的计划重新推理并执行。"
+        );
         let mut inp = BTreeMap::new();
-        inp.insert("text".into(), Value::String(corrected_directive.to_string()));
+        inp.insert("text".into(), Value::String(steer_directive));
+        inp.insert("rawUserText".into(), Value::String(corrected_directive.to_string()));
+        inp.insert("isSteer".into(), Value::Bool(true));
         if !images.is_empty() {
             if let Ok(v) = serde_json::to_value(&images) {
                 inp.insert("images".into(), v);

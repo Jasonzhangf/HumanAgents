@@ -550,7 +550,12 @@ export function registerDomEvents(ctx) {
     chatInput.value = '';
     autoGrowChatInput();
     const { agent } = findCurrentSelection();
-    await apiClient.sendChat({ input, mode: 'steer', ...(agent ? { agentKey: agent.key } : {}) });
+    await apiClient.sendChat({
+      input,
+      mode: 'steer',
+      ...(agent ? { agentKey: agent.key } : {}),
+      ...(state.selectedTaskId ? { taskId: state.selectedTaskId } : {}),
+    });
     await refreshAll();
   });
 
@@ -710,10 +715,19 @@ export function registerDomEvents(ctx) {
         return;
       }
       const selectedProvider = state.selectedProviderId || document.getElementById('provider-select')?.value || '';
+      const focusedLiveTask = state.selectedTaskId
+        ? (state.tasks.find((t) => t.taskId === state.selectedTaskId) || state.allTasks.find((t) => t.taskId === state.selectedTaskId))
+        : null;
+      const shouldSteerFocused = Boolean(
+        focusedLiveTask
+        && focusedLiveTask.agentKey === agent.key
+        && ['created', 'queued', 'running', 'waiting', 'blocked'].includes(focusedLiveTask.status),
+      );
       await apiClient.sendChat({
         input,
         ...(imagesToSend.length > 0 ? { images: imagesToSend } : {}),
         agentKey: agent.key,
+        ...(shouldSteerFocused ? { taskId: focusedLiveTask.taskId, mode: 'steer' } : {}),
         ...(selectedProvider ? { providerId: selectedProvider } : {}),
       });
       await refreshAll();

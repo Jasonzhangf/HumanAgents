@@ -625,7 +625,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     </div>`;
   };
   const syntheticCallerItems = [];
-  for (const t of stableTasks) {
+  for (const t of [...stableTasks, ...liveTasks]) {
     const html = buildCallerBubbleHtml(t);
     if (!html) continue;
     const createdMs = Date.parse(t.createdAt || '') || 0;
@@ -654,6 +654,15 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       html: renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), {
         expandLatestSummary: Boolean(focusedTask || t.taskId === latestStableTaskId),
       }),
+    })),
+    ...liveTasks.map((t, idx) => ({
+      kind: 'task',
+      role: 'task',
+      // Keep live tasks chronologically anchored at creation time so mid-turn user steer inputs
+      // render in real time order relative to when the task started (never sinking live cards below later turns).
+      sortMs: Date.parse(t.createdAt || t.updatedAt || '') || 0,
+      order: stableTasks.length + idx,
+      html: `<div class="live-timeline-card"><div class="live-zone-head"><span class="pulse-dot"></span><span>${esc(isAttentionTaskStatus(t.status) ? '待审批' : '进行中')}</span></div>${renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: true, allowUserAction: isUserFacingAgent })}</div>`,
     })),
   ].sort((a, b) => {
     if (a.sortMs !== b.sortMs) return a.sortMs - b.sortMs;
@@ -700,18 +709,16 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const { relayedApprovals, delegatedLiveTasks } = !focusedTask
     ? collectUserFacingScopedTasks(agent, proj, liveTaskIds)
     : { relayedApprovals: [], delegatedLiveTasks: [] };
-  const hasLiveWork = liveTasks.length > 0 || relayedApprovals.length > 0 || delegatedLiveTasks.length > 0 || Boolean(pendingHtml);
+  const hasLiveWork = relayedApprovals.length > 0 || delegatedLiveTasks.length > 0 || Boolean(pendingHtml);
   const relayedBodyHtml = relayedApprovals
     .map((t) => renderTaskCardHtml(t, false, { expandLatestSummary: true, allowUserAction: true }))
     .join('');
   const delegatedBodyHtml = delegatedLiveTasks
     .map((t) => renderTaskCardHtml(t, false, { expandLatestSummary: true, allowUserAction: true }))
     .join('');
-  const liveBodyHtml = relayedBodyHtml + liveTasks
-    .map((t) => `${buildCallerBubbleHtml(t)}${renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: true, allowUserAction: isUserFacingAgent })}`)
-    .join('') + delegatedBodyHtml + pendingHtml;
-  const waitingCount = relayedApprovals.length + liveTasks.filter((t) => isAttentionTaskStatus(t.status)).length;
-  const runningCount = liveTasks.filter((t) => !isAttentionTaskStatus(t.status)).length + delegatedLiveTasks.length;
+  const liveBodyHtml = relayedBodyHtml + delegatedBodyHtml + pendingHtml;
+  const waitingCount = relayedApprovals.length;
+  const runningCount = delegatedLiveTasks.length;
   const liveZoneTitle = waitingCount > 0 && runningCount > 0
     ? `待审批 ${waitingCount} · 进行中 ${runningCount}`
     : (waitingCount > 0
@@ -870,6 +877,12 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
             <summary${hoverDiffAttr}><span class="live-tool-dot ${statusCls}">${statusIcon}</span><code>${esc(resolved.displayName)}</code>${targetHtml}${diffStatHtml}${timingHtml}</summary>
             <div class="live-tool-body">${bodyInnerHtml}</div>
           </details>`);
+        } else if (e.kind === 'task.input' && (e.data?.isSteer || Number(e.seq || 0) > 2)) {
+          const rawText = String(e.data?.rawUserText || e.data?.text || '').trim();
+          if (rawText) {
+            const steerTime = e.ts ? new Date(e.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+            rows.push(`<div class="live-stream-steer"><span class="live-stream-steer-tag">${e.data?.isSteer ? '用户 Steer 转向' : '中途补充输入'}${steerTime ? ` · ${esc(steerTime)}` : ''}</span><div class="md-body">${renderMarkdown(rawText)}</div></div>`);
+          }
         } else if (e.kind === 'task.retry' || e.kind === 'task.empty_response_retry' || e.kind === 'task.error') {
           const msg = e.data?.message || e.data?.error || e.data?.reason || e.kind;
           rows.push(`<div class="live-stream-alert">${esc(e.kind)}：${esc(String(msg))}</div>`);
