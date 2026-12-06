@@ -4377,3 +4377,54 @@ body.is-col-resizing {
   background: rgba(255, 255, 255, 0.16);
   border-color: rgba(255, 255, 255, 0.34);
 }
+
+/* === Session Channel Alignment: Left = Current Agent, Right = Incoming External/Human/Other-Agent === */
+.msg.msg-side-left {
+  align-self: flex-start;
+  width: auto;
+  max-width: 88%;
+  border-left: 2px solid rgba(255, 255, 255, 0.2);
+}
+.msg.msg-side-right {
+  align-self: flex-end;
+  width: auto;
+  max-width: 84%;
+  background: var(--surface-2);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-right: 2px solid rgba(255, 255, 255, 0.34);
+}
+.msg.from-agent-msg.msg-side-right {
+  width: min(86%, 720px);
+  max-width: 86%;
+}
+.msg-channel-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  font-size: 11px;
+}
+.msg-channel-bar.is-right {
+  justify-content: flex-end;
+}
+.msg-channel-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #e4e4e7;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+.msg-channel-pill.is-self {
+  color: #fafafa;
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+.msg-channel-sub {
+  font-size: 10.5px;
+  color: var(--muted);
+}

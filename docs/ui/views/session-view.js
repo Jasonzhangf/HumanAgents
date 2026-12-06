@@ -412,6 +412,44 @@ function parseIncomingAgentMessage(rawContent) {
   return { meta, subject, body };
 }
 
+function resolveMessageChannelMeta(m, role) {
+  const { proj, agent } = findCurrentSelection();
+  const wsName = proj?.name ? String(proj.name).replace(/\s*项目$/, '') : '';
+  const selfName = agent?.name || (agent?.role === 'ceo' ? 'CEO' : '当前 Agent');
+  const selfLabel = wsName && agent?.role !== 'ceo' ? `${wsName} · ${selfName}` : selfName;
+  const rawChannel = String(m.data?.channel || m.data?.sourceChannel || m.data?.source || '').trim().toLowerCase();
+  const content = String(m.data?.content || '');
+
+  if (role === 'assistant') {
+    return {
+      side: 'left',
+      channel: m.data?.isTaskConclusion ? '任务总结' : '回复',
+      actor: selfLabel,
+    };
+  }
+  if (role === 'user') {
+    let channelLabel = '人类 · 控制台';
+    if (rawChannel.includes('qq') || content.startsWith('[QQ')) {
+      channelLabel = '人类 · QQ 通道';
+    } else if (rawChannel.includes('remote') || rawChannel.includes('cluster')) {
+      channelLabel = '人类 · 远端节点';
+    } else if (rawChannel.includes('cli') || rawChannel.includes('api')) {
+      channelLabel = '人类 · CLI / API';
+    } else if (rawChannel.includes('patrol') || rawChannel.includes('timer')) {
+      channelLabel = '定时巡检触发';
+    }
+    return {
+      side: 'right',
+      channel: channelLabel,
+      actor: '外部输入',
+    };
+  }
+  if (content.startsWith('[跨项目 Ticket')) {
+    return { side: 'right', channel: '跨项目 Ticket', actor: '外部回执' };
+  }
+  return { side: 'left', channel: '系统', actor: selfLabel };
+}
+
 export function renderMessageHtml(m) {
   const role = m.data?.role || 'system';
   const content = m.data?.content || '';
@@ -447,14 +485,15 @@ export function renderMessageHtml(m) {
     const jumpAttrs = targetKey
       ? ` data-select-agent="${esc(targetKey)}" data-proj-id="${esc(meta.projId)}" data-scope-type="${esc(meta.scopeType || 'workspace')}" data-nav-push="1"`
       : '';
+    const cleanWs = String(meta.wsName || '').replace(/\s*项目$/, '');
     const liveBadgeHtml = isRunning
-      ? `<button type="button" class="msg-source-live is-running"${jumpAttrs} title="点击跳转到 ${esc(meta.wsName)} 显式 Agent 查看推进进度"><span class="pulse-dot"></span><span>推进中 · ${liveCount} ›</span></button>`
-      : `<button type="button" class="msg-source-live is-idle"${jumpAttrs} title="点击跳转到 ${esc(meta.wsName)} 显式 Agent"><span>空闲 ›</span></button>`;
+      ? `<button type="button" class="msg-source-live is-running"${jumpAttrs} title="点击跳转到 ${esc(cleanWs)} 显式 Agent 查看推进进度"><span class="pulse-dot"></span><span>推进中 · ${liveCount} ›</span></button>`
+      : `<button type="button" class="msg-source-live is-idle"${jumpAttrs} title="点击跳转到 ${esc(cleanWs)} 显式 Agent"><span>空闲 ›</span></button>`;
     const copyBtnHtml = typeof seq === 'number'
       ? `<button type="button" class="subtle-btn msg-source-copy" data-copy-seq="${seq}">复制</button>`
       : '';
     const progressRail = isRunning ? '<div class="msg-source-progress-rail" aria-hidden="true"><div class="msg-source-progress-bar"></div></div>' : '';
-    return `<div class="msg ${esc(role)} formal-report from-agent-msg${isRunning ? ' is-source-running' : ''}${focusClass}"${taskAttr}${seqAttr}${userSeqAttr}${reqIdAttr}><div class="msg-source-bar"><div class="msg-source-left"><button type="button" class="msg-source-origin"${jumpAttrs} title="点击跳转到 ${esc(meta.wsName)} 显式 Agent"><span class="msg-source-ws">${esc(meta.wsName)}</span><span class="msg-source-sep">/</span><span class="msg-source-agent">${esc(meta.agentName)}</span></button>${subject ? `<span class="msg-source-subject" title="${esc(subject)}">${esc(subject)}</span>` : ''}</div><div class="msg-source-right">${liveBadgeHtml}${copyBtnHtml}</div></div>${progressRail}<div class="msg-source-body md-body">${renderMarkdown(body || content)}</div></div>`;
+    return `<div class="msg ${esc(role)} formal-report from-agent-msg msg-side-right${isRunning ? ' is-source-running' : ''}${focusClass}"${taskAttr}${seqAttr}${userSeqAttr}${reqIdAttr}><div class="msg-source-bar"><div class="msg-source-left"><span class="msg-channel-pill">Agent 通讯</span><button type="button" class="msg-source-origin"${jumpAttrs} title="点击跳转到 ${esc(cleanWs)} 显式 Agent"><span class="msg-source-ws">${esc(cleanWs)}</span><span class="msg-source-sep">/</span><span class="msg-source-agent">${esc(meta.agentName)}</span></button>${subject ? `<span class="msg-source-subject" title="${esc(subject)}">${esc(subject)}</span>` : ''}</div><div class="msg-source-right">${liveBadgeHtml}${copyBtnHtml}</div></div>${progressRail}<div class="msg-source-body md-body">${renderMarkdown(body || content)}</div></div>`;
   }
   const canAct = (role === 'user' || role === 'assistant') && typeof seq === 'number';
   const actionsHtml = canAct
@@ -480,7 +519,15 @@ export function renderMessageHtml(m) {
     || (content.length > 180 && content.includes('\n'))
   );
   const formalClass = isFormalReport ? ' formal-report' : '';
-  return `<div class="msg ${esc(role)}${formalClass}${focusClass}"${taskAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${conclusionBadge}${imagesHtml}<div class="md-body">${renderMarkdown(content)}</div>${actionsHtml}</div>`;
+  const chMeta = resolveMessageChannelMeta(m, role);
+  const sideClass = chMeta.side === 'right' ? ' msg-side-right' : ' msg-side-left';
+  const channelHeaderHtml = (role === 'user' || role === 'assistant' || isFormalReport)
+    ? `<div class="msg-channel-bar ${chMeta.side === 'right' ? 'is-right' : 'is-left'}">
+        <span class="msg-channel-pill${chMeta.side === 'left' ? ' is-self' : ''}">${esc(chMeta.side === 'left' ? chMeta.actor : chMeta.channel)}</span>
+        ${chMeta.side === 'left' ? `<span class="msg-channel-sub">${esc(chMeta.channel)}</span>` : ''}
+      </div>`
+    : '';
+  return `<div class="msg ${esc(role)}${formalClass}${sideClass}${focusClass}"${taskAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${channelHeaderHtml}${conclusionBadge}${imagesHtml}<div class="md-body">${renderMarkdown(content)}</div>${actionsHtml}</div>`;
 }
 
 export function captureWaitingInputFocus(container) {
@@ -698,9 +745,9 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     const upstreamJump = t.parentTaskId
       ? `<button type="button" class="subtle-btn" data-jump-callchain-task="${esc(t.parentTaskId)}">查看上游任务</button>`
       : `<button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>`;
-    return `<div class="msg user caller-input" data-task-id="${esc(t.taskId)}">
-      <div class="task-meta" style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
-        <span>${isImplicitView ? `来自 ${esc(callerLabel)} 的任务输入` : `用户输入 · ${esc(callerLabel)}`}</span>
+    return `<div class="msg user caller-input msg-side-right" data-task-id="${esc(t.taskId)}">
+      <div class="msg-channel-bar is-right">
+        <span class="msg-channel-pill">${isImplicitView ? `派发输入 · ${esc(callerLabel)}` : `外部输入 · ${esc(callerLabel)}`}</span>
         ${upstreamJump}
       </div>
       <div class="md-body">${renderMarkdown(directive)}</div>
