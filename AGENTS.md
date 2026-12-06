@@ -48,6 +48,7 @@ HumanAgent 是独立的长程器官式 Harness。它拥有器官、任务、指�
 ## 工作边界
 
 - 设计与文档：`docs/`、`README.md`、`note.md`；启动/release gate：`scripts/`、`tests/release/`。
+- 项目治理校验唯一入口：`appsdk verify .`（规范见 `~/.agents/skills/appsdk-project-governance/SKILL.md`，`.appsdk/project.json` 为 0.1.0016 极简 5 字段配置）。
 - 已批准 MVP 实现代码在 `packages/`、`tests/`；当前阶段已经进入 runtime 实现。
 - 未获批准的 DSH adapter、SQLite、vector/RAG、daemon 和生产部署能力不得作为 MVP 放行结果声称。
 - DSH 源码只作为外部依赖证据读取；不得把本项目代码写入 `/Volumes/extension/code/dsh`。
