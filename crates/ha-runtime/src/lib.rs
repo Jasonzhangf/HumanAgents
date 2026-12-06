@@ -2088,6 +2088,64 @@ impl KernelRuntime {
 
     /// Returns `true` if `task_id` currently has an active built-in timer scheduled.
     /// Allows a ticket-holding non-explicit agent to cleanly pause inference until timer wakeup.
+    /// Resolves the immutable root origin anchor (original user request or root Ticket)
+    /// for any task in a hierarchy so Planner, Reviewer, and `task.update` always align
+    /// against the original user intent without scope drift.
+    pub fn resolve_origin_anchor_for_task(&self, task_id: &str) -> Option<String> {
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let mut cur_id = task_id.to_string();
+        let mut seen = HashSet::new();
+        let mut root_snap = st.tasks.get(&cur_id)?;
+        for _ in 0..12 {
+            if !seen.insert(cur_id.clone()) {
+                break;
+            }
+            let Some(parent_id) = root_snap.parent_task_id.as_deref() else {
+                break;
+            };
+            if let Some(parent_snap) = st.tasks.get(parent_id) {
+                cur_id = parent_id.to_string();
+                root_snap = parent_snap;
+            } else {
+                break;
+            }
+        }
+        let ticket_id = root_snap
+            .ticket_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let (anchor_title, anchor_body) = if let Some(tid) = ticket_id {
+            if let Some(tkt) = st.tickets.get(tid) {
+                (
+                    tkt.title.trim().to_string(),
+                    tkt.description.trim().to_string(),
+                )
+            } else {
+                (
+                    root_snap.title.trim().to_string(),
+                    root_snap.directive.trim().to_string(),
+                )
+            }
+        } else {
+            (
+                root_snap.title.trim().to_string(),
+                root_snap.directive.trim().to_string(),
+            )
+        };
+        if anchor_title.is_empty() && anchor_body.is_empty() {
+            return None;
+        }
+        let body_clipped: String = anchor_body.chars().take(600).collect();
+        Some(format!(
+            "[原始需求锚点 · Origin Anchor | rootTask={} | ticket={}]\n原始标题：{}\n原始需求：{}",
+            root_snap.task_id,
+            ticket_id.unwrap_or("无"),
+            anchor_title,
+            body_clipped,
+        ))
+    }
+
     pub fn has_pending_timer(&self, task_id: &str) -> bool {
         self.state
             .read()

@@ -1067,6 +1067,24 @@ impl KernelRuntime {
                         )));
                     }
                 }
+                // Inject immutable Origin Anchor into Planner and Reviewer directives so both
+                // planning and review strictly align with the original user request / root Ticket.
+                if matches!(
+                    parsed_subagent_role,
+                    Some(ha_types::SubagentRole::Planner | ha_types::SubagentRole::Reviewer)
+                ) && !effective_directive.contains("[原始需求锚点 · Origin Anchor")
+                {
+                    if let Some(anchor) = self.resolve_origin_anchor_for_task(task_id) {
+                        let gate_note = if parsed_subagent_role == Some(ha_types::SubagentRole::Planner) {
+                            "【Planner 原始需求对齐硬门禁】规划前必须逐条核对本子任务是否与上方「原始需求锚点」一致；若派发指令包含原始需求未要求的额外框架/看门狗/回退演练/删除算子等膨胀范围，必须主动裁剪回最小必要边界并在计划中标注 scopeDrift。"
+                        } else {
+                            "【Reviewer 原始需求对齐硬门禁】审查时必须以「原始需求锚点」为唯一验收基准：一方面拦截补丁式绕过，另一方面禁止借审查扩大原始需求范围、禁止为测试残留要求新建子项目或额外演练框架。"
+                        };
+                        effective_directive = format!(
+                            "{anchor}\n{gate_note}\n\n---\n{effective_directive}"
+                        );
+                    }
+                }
                 // Planner -> Worker Contract Gate & Injection:
                 // For Coding / Debug tasks (or any Worker declaring non-empty `writeScope`),
                 // an Implicit Orchestrator MUST first obtain a completed `planner` contract
@@ -1427,12 +1445,24 @@ impl KernelRuntime {
                 let Some(existing_task) = self.get_task(tid) else {
                     return Some(err(format!("unknown task: {tid}")));
                 };
-                let new_directive = call
+                let new_directive_raw = call
                     .arguments
                     .get("directive")
                     .and_then(|v| v.as_str())
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
+                let aligned_directive_owned = new_directive_raw.map(|d| {
+                    if d.contains("[原始需求锚点 · Origin Anchor") {
+                        d.to_string()
+                    } else if let Some(anchor) = self.resolve_origin_anchor_for_task(tid) {
+                        format!(
+                            "{anchor}\n【目标更新对齐校验】本次目标更新必须严格对齐上方「原始需求锚点」，不得偏离或擅自膨胀原始用户需求/Ticket 边界。\n\n---\n{d}"
+                        )
+                    } else {
+                        d.to_string()
+                    }
+                });
+                let new_directive = aligned_directive_owned.as_deref();
                 let update_mode = call
                     .arguments
                     .get("deliveryMode")
