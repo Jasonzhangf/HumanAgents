@@ -242,13 +242,50 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
     </div>
   `).join('');
 
+  if (!state.collapsedRemoteNodes) state.collapsedRemoteNodes = new Set();
+  if (!state.prevBusyRemoteNodes) state.prevBusyRemoteNodes = new Set();
+
   const remoteNodesHtml = remoteNodes.map((n) => {
-    const isExp = state.expandedRemoteNodes?.has(n.nodeId) || state.activeNodeId === n.nodeId;
-    const isActiveNode = state.activeNodeId === n.nodeId;
     const snap = state.remoteNodeSnapshots?.[n.nodeId] || null;
+    const snapAgents = [
+      ...(Array.isArray(snap?.globalProjects) ? snap.globalProjects : []),
+      ...(Array.isArray(snap?.workspaces) ? snap.workspaces.flatMap((w) => w.projects || []) : []),
+    ].flatMap((p) => p.agents || []);
+    const snapLiveCount = snapAgents.reduce((acc, a) => {
+      const cnt = Number(a?.liveTaskCount || 0);
+      const st = String(a?.runtimeStatus || '').toLowerCase();
+      return acc + (cnt > 0 ? cnt : ((st === 'running' || st === 'busy') ? 1 : 0));
+    }, 0);
+    const snapWaitCount = snapAgents.filter((a) => {
+      const st = String(a?.runtimeStatus || '').toLowerCase();
+      return st === 'waiting' || st === 'blocked';
+    }).length;
+    const remoteLiveCount = Math.max(Number(n.liveTasks || 0), snapLiveCount);
+    const remoteWaitingCount = Math.max(Number(n.waitingTasks || 0), snapWaitCount);
+    const isBusyRemote = n.online && (remoteLiveCount > 0 || remoteWaitingCount > 0);
+    if (isBusyRemote && !state.prevBusyRemoteNodes.has(n.nodeId)) {
+      state.collapsedRemoteNodes.delete(n.nodeId);
+      state.expandedRemoteNodes?.add(n.nodeId);
+    }
+    if (isBusyRemote) state.prevBusyRemoteNodes.add(n.nodeId);
+    else state.prevBusyRemoteNodes.delete(n.nodeId);
+
+    const isExp = state.activeNodeId === n.nodeId
+      || (isBusyRemote && !state.collapsedRemoteNodes.has(n.nodeId))
+      || state.expandedRemoteNodes?.has(n.nodeId);
+    const isActiveNode = state.activeNodeId === n.nodeId;
     const rawLabel = n.nickname || n.displayName || n.nodeId;
     const nodeLabel = String(rawLabel).split('|')[0].trim() || n.nodeId;
     const modeLabel = n.connectionMode === 'direct' ? '直连' : '隧道';
+    const remoteStatusPill = !n.online
+      ? '<span class="rt-badge-offline" style="font-size:10px;" title="离线">离线</span>'
+      : (remoteLiveCount > 0 && remoteWaitingCount > 0
+        ? `<span class="proj-busy-badge" title="运行中 ${esc(remoteLiveCount)} · 待审 ${esc(remoteWaitingCount)}"><span class="pulse-dot"></span>${esc(remoteLiveCount)} · ${esc(remoteWaitingCount)}</span>`
+        : (remoteLiveCount > 0
+          ? `<span class="proj-busy-badge" title="运行中 ${esc(remoteLiveCount)}"><span class="pulse-dot"></span>${esc(remoteLiveCount)}</span>`
+          : (remoteWaitingCount > 0
+            ? `<span class="proj-busy-badge waiting" title="待审批 ${esc(remoteWaitingCount)}">${esc(remoteWaitingCount)}</span>`
+            : '<span class="rt-badge-idle" style="font-size:10px;" title="在线空闲">空闲</span>')));
     let innerHtml = '';
     if (isExp) {
       if (snap?.loading) {
@@ -320,6 +357,7 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
             <span class="acct-dot ${n.online ? 'ok' : 'off'}" style="width:6px;height:6px;"></span>
             <span>${esc(nodeLabel)}</span>
             <span class="muted" style="font-size:10px;">${esc(modeLabel)}</span>
+            ${remoteStatusPill}
           </button>
           <span style="display:inline-flex;align-items:center;gap:4px;">
             <button type="button" class="subtle-btn" data-edit-node-nickname="${esc(n.nodeId)}" data-current-nickname="${esc(n.nickname || '')}" title="设置机器别名" style="font-size:10px;padding:1px 5px;">改名</button>

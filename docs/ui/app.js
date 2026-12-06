@@ -253,6 +253,14 @@ async function refreshAll() {
     }
     if (els.debugToggleBtn) els.debugToggleBtn.textContent = `Debug：${state.debug ? '开' : '关'}`;
     renderSidebar(els.globalProjListEl, els.workspaceTreeEl);
+    // Auto-fetch snapshots for any busy remote nodes that were just auto-expanded.
+    if (state.expandedRemoteNodes?.size > 0) {
+      for (const nid of state.expandedRemoteNodes) {
+        if (!state.remoteNodeSnapshots?.[nid]) {
+          void refreshRemoteNodeSnapshot(nid);
+        }
+      }
+    }
     renderView();
     if (state.activePanel) await openPanel(state.activePanel, state.selectedTaskId, els);
   } catch (err) {

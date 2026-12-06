@@ -382,11 +382,14 @@ export function registerDomEvents(ctx) {
     if (toggleNodeBtn && nodePool) {
       const nodeId = toggleNodeBtn.getAttribute('data-toggle-remote-node');
       if (!nodeId) return;
+      if (!state.collapsedRemoteNodes) state.collapsedRemoteNodes = new Set();
       if (state.expandedRemoteNodes.has(nodeId)) {
         state.expandedRemoteNodes.delete(nodeId);
+        state.collapsedRemoteNodes.add(nodeId);
         renderSidebar();
         return;
       }
+      state.collapsedRemoteNodes.delete(nodeId);
       state.expandedRemoteNodes.add(nodeId);
       if (typeof refreshRemoteNodeSnapshot === 'function') {
         await refreshRemoteNodeSnapshot(nodeId);

@@ -1838,7 +1838,7 @@ impl KernelRuntime {
                         // If a queued Executing task has `agent_key = :implicit` and no pending
                         // approval, treat it as an Implicit executor even if a stale approval
                         // handoff left `current_owner = :explicit`.
-                        let is_resumed_implicit_exec = snap.stage == Some(TaskStage::Executing)
+                        let is_resumed_implicit_exec = snap.stage != Some(TaskStage::Closed)
                             && snap.pending_approval.is_none()
                             && snap
                                 .agent_key
