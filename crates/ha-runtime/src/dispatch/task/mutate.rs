@@ -31,7 +31,113 @@ impl KernelRuntime {
                     .and_then(|v| v.as_str())
                     .unwrap_or(task_id);
                 match self.get_task(tid) {
-                    Some(t) => Some(ok(json!(t).to_string())),
+                    Some(t) => {
+                        let now = chrono::Utc::now();
+                        let calc_idle_secs = |ts_str: &str| -> i64 {
+                            chrono::DateTime::parse_from_rfc3339(ts_str)
+                                .map(|dt| now.signed_duration_since(dt.with_timezone(&chrono::Utc)).num_seconds().max(0))
+                                .unwrap_or(0)
+                        };
+                        let (is_active, is_queued, children_obs) = {
+                            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                            let active = st.active.contains(tid);
+                            let queued = st.queue.iter().any(|q| q == tid);
+                            let kids: Vec<serde_json::Value> = st
+                                .tasks
+                                .values()
+                                .filter(|c| !c.archived && c.parent_task_id.as_deref() == Some(tid))
+                                .map(|c| {
+                                    let c_blocked_reason = c
+                                        .pending_approval
+                                        .as_ref()
+                                        .map(|p| p.reason.as_str())
+                                        .or_else(|| c.error.as_ref().map(|e| e.message.as_str()))
+                                        .or(c.waiting_question.as_deref());
+                                    json!({
+                                        "taskId": c.task_id,
+                                        "title": c.title,
+                                        "subagentRole": c.subagent_role,
+                                        "agentKey": c.agent_key,
+                                        "status": c.status,
+                                        "stage": c.stage,
+                                        "isActivelyRunning": st.active.contains(&c.task_id),
+                                        "isQueued": st.queue.iter().any(|q| q == &c.task_id),
+                                        "idleSeconds": calc_idle_secs(&c.updated_at),
+                                        "blockedReason": c_blocked_reason,
+                                    })
+                                })
+                                .collect();
+                            (active, queued, kids)
+                        };
+                        let journal_tail = self.read_task_journal_tail(tid, 40);
+                        let recent_steps: Vec<serde_json::Value> = journal_tail
+                            .iter()
+                            .filter(|e| {
+                                matches!(
+                                    e.kind.as_str(),
+                                    "tool.call"
+                                        | "tool.result"
+                                        | "model.text"
+                                        | "task.error"
+                                        | "task.blocked"
+                                        | "approval.requested"
+                                        | "checkpoint.saved"
+                                )
+                            })
+                            .rev()
+                            .take(8)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .map(|e| {
+                                json!({
+                                    "seq": e.seq,
+                                    "ts": e.ts,
+                                    "kind": e.kind,
+                                    "name": e.data.get("name"),
+                                    "ok": e.data.get("ok"),
+                                    "summary": e.data.get("output")
+                                        .or_else(|| e.data.get("text"))
+                                        .or_else(|| e.data.get("reason"))
+                                        .or_else(|| e.data.get("message"))
+                                        .and_then(|v| v.as_str())
+                                        .map(|s| s.chars().take(180).collect::<String>()),
+                                })
+                            })
+                            .collect();
+                        let blocked_reason = t
+                            .snapshot
+                            .pending_approval
+                            .as_ref()
+                            .map(|p| p.reason.as_str())
+                            .or_else(|| t.snapshot.error.as_ref().map(|e| e.message.as_str()))
+                            .or(t.snapshot.waiting_question.as_deref());
+                        let mut out = json!(t);
+                        if let Some(obj) = out.as_object_mut() {
+                            obj.insert(
+                                "liveObservation".into(),
+                                json!({
+                                    "isActivelyRunning": is_active,
+                                    "isQueued": is_queued,
+                                    "isBlocked": matches!(t.snapshot.status, ha_types::TaskStatus::Blocked | ha_types::TaskStatus::Waiting),
+                                    "idleSeconds": calc_idle_secs(&t.snapshot.updated_at),
+                                    "blockedReason": blocked_reason,
+                                    "recentSteps": recent_steps,
+                                    "children": children_obs,
+                                    "availableActions": [
+                                        "approval.approve",
+                                        "approval.reject",
+                                        "task.steer",
+                                        "task.resume",
+                                        "task.stop",
+                                        "task.close"
+                                    ],
+                                }),
+                            );
+                        }
+                        Some(ok(out.to_string()))
+                    }
                     None => Some(err(format!("unknown task: {tid}"))),
                 }
             }

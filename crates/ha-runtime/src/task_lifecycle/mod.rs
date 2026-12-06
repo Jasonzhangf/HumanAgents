@@ -80,7 +80,12 @@ impl KernelRuntime {
             let effective_max = self.effective_max_concurrency();
             let (next_task_id, failed_dep_blocks) = {
                 let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-                if effective_max == 0 || st.active.len() >= effective_max || st.queue.is_empty() {
+                let at_worker_cap = st.active.len() >= effective_max;
+                // Reserve +1 control-plane slot for CEO / Explicit adjudicators so an Explicit
+                // Agent woken to resolve a Blocked subagent is NEVER starved in `queued` behind
+                // `implicit` workers (especially on low-power routers where effective_max == 1).
+                let at_hard_cap = st.active.len() >= effective_max.saturating_add(1);
+                if effective_max == 0 || at_hard_cap || st.queue.is_empty() {
                     (None, Vec::new())
                 } else {
                     let active_scopes: Vec<(Option<String>, Vec<String>)> = st
@@ -172,6 +177,14 @@ impl KernelRuntime {
                                 .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY)
                         };
                         let eff_role = ha_types::ConsoleAgentRole::from_agent_key(eff_holder);
+                        if at_worker_cap
+                            && !matches!(
+                                eff_role,
+                                ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
+                            )
+                        {
+                            continue;
+                        }
                         if !matches!(eff_role, ha_types::ConsoleAgentRole::Implicit) {
                             let same_agent_busy = st.active.iter().any(|aid| {
                                 st.tasks

@@ -65,6 +65,24 @@ fn is_default_allowed_path(target_canon: &Path, is_write: bool) -> bool {
             }
         }
     }
+    // Always allow read-only access to HumanAgent's own spilled tool outputs and data_root
+    // (critical on OpenWrt/systemd where HOME may be unset or `/` instead of `/root`).
+    if !is_write {
+        let target_str = target_canon.to_string_lossy();
+        if target_str.contains("/.humanagent/artifacts/spills/")
+            || target_str.starts_with("/root/.humanagent/artifacts/spills/")
+        {
+            return true;
+        }
+        if let Ok(data_root) = std::env::var("HUMANAGENT_DATA_ROOT") {
+            if !data_root.trim().is_empty() {
+                let dr_canon = canonicalize_or_normalize(Path::new(data_root.trim()));
+                if target_canon.starts_with(&dr_canon) {
+                    return true;
+                }
+            }
+        }
+    }
     let playground = PathBuf::from("/Volumes/extension/playground");
     let pg_canon = canonicalize_or_normalize(&playground);
     if target_canon.starts_with(&pg_canon) {

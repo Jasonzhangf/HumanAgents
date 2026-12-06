@@ -235,14 +235,12 @@ impl KernelRuntime {
         let agent_busy = self.is_agent_busy_for_user_input(eff_agent);
         let default_mode = self.busy_input_mode();
 
-        // When Explicit/CEO agent is currently busy and effective input mode is Queue,
-        // store the prompt in the editable/mergeable composer queue instead of interrupting or
-        // scattering out-of-order chat bubbles.
-        if !is_flush_mode
-            && !explicit_steer_mode
-            && agent_busy
-            && (explicit_queue_mode || default_mode == ha_types::BusyInputMode::Queue)
-        {
+        // Human-Only Composer Queue Law:
+        // `queued_prompts` (Q) is STRICTLY for interactive human UI composer submissions that
+        // explicitly pass `mode = "queue"`. All inter-task, CLI (`humanagent-rs send`), patrol,
+        // and agent-to-agent messages (where `mode` is None or "steer") MUST steer directly when
+        // the target agent is busy instead of piling up in the human composer queue.
+        if !is_flush_mode && !explicit_steer_mode && agent_busy && explicit_queue_mode {
             let item = self.enqueue_user_prompt(eff_agent, text, images, provider_id, task_id);
             return Ok(json!({
                 "decision": { "kind": "queued", "queuedItem": item },
@@ -251,7 +249,7 @@ impl KernelRuntime {
         }
 
         let effective_steer = explicit_steer_mode
-            || (!is_flush_mode && agent_busy && default_mode == ha_types::BusyInputMode::Steer);
+            || (!is_flush_mode && !explicit_queue_mode && agent_busy);
         let resolved_steer_tid = if effective_steer {
             task_id.map(ToString::to_string).or_else(|| {
                 self.list_tasks_for_agent(Some(eff_agent))

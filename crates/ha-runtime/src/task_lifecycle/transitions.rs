@@ -7,7 +7,12 @@ impl KernelRuntime {
             if !st.tasks.contains_key(task_id) {
                 return Err(KernelError::UnknownTask(task_id.to_string()));
             }
-            if st.active.contains(task_id) || st.queue.iter().any(|id| id == task_id) {
+            if st.active.contains(task_id) {
+                return Ok(());
+            }
+            if st.queue.iter().any(|id| id == task_id) {
+                drop(st);
+                self.drain_queue();
                 return Ok(());
             }
             let _ = self.store.append(

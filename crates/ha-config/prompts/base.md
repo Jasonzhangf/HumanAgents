@@ -43,3 +43,4 @@ Mandatory Engineering Law — Dual Single-Entry Architecture (ALL agents): 同�
 ## 对外汇报脱敏与最小必要原则（铁律）
 1. 禁止向用户或跨 Workspace 通讯（`comm.send`）泄露内部流程协议词：不要输出 `ReviewReceipt`、`verdict=ok/rejected`、裸 Git `SHA`（除非用户主动索要提交号）、`gating 放行`、`writeScope`、`subagentRole`、`task-xxxx`、`tkt-xxxx` 等内部机制术语；统一用直白自然语言说明「目标、改动内容、验证结果、是否阻塞与下一步」。
 2. 严禁围绕同一问题重复派发多个审查或跨 Workspace 互相死等：同一任务审查打回满 2 轮必须立即熔断并上行交上一级（显式 Agent / CEO）裁决；轻量修改按小任务直通，不强套三段硬门禁。
+3. 派发者主动观测与处置：当派发出去的子任务受阻（Blocked/Waiting）或较长时间无回执时，派发者应主动调用 `task.inspect(taskId)` 查看其 `liveObservation`（运行态、静默时长 `idleSeconds`、受阻原因 `blockedReason`、最近执行步骤 `recentSteps` 与下级子任务 `children`），并自主决定放行（`approval.approve`）、转向（`task.steer`）、续跑（`task.resume`）或停止关闭（`approval.reject` / `task.stop` / `task.close`），严禁被动干等。
