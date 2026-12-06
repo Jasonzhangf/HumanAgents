@@ -233,7 +233,7 @@ async fn run_ego_raw_script(script: &str, timeout_ms: u64) -> Result<Value, Stri
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    for line in stdout.lines().rev() {
+    for line in stdout.lines().rev().chain(stderr.lines().rev()) {
         if let Some(json_str) = line.strip_prefix(EGO_JSON_MARKER) {
             let parsed: Value = serde_json::from_str(json_str)
                 .map_err(|e| format!("ego-browser json parse failed: {e}"))?;
