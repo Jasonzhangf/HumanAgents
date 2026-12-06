@@ -8,10 +8,13 @@ pub mod context_op;
 pub mod dag_sched_op;
 pub mod dispatch_log_op;
 pub mod error_sample_op;
+pub mod escalation_op;
 pub mod intake_op;
 pub mod model_sample_op;
 pub mod projection_op;
+pub mod provider_routing_op;
 pub mod retry_op;
+pub mod review_op;
 pub mod stats_op;
 pub mod status_projection_op;
 pub mod task_ops;
@@ -22,9 +25,12 @@ pub mod zterm_bridge_op;
 pub mod pure {
     pub use crate::acp_op;
     pub use crate::context_op;
+    pub use crate::escalation_op;
     pub use crate::intake_op;
     pub use crate::projection_op;
+    pub use crate::provider_routing_op;
     pub use crate::retry_op;
+    pub use crate::review_op;
 }
 
 /// Effectful execution operators (storage journal, shell/fs tools, and HTTP model codecs).

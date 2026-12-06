@@ -1,5 +1,9 @@
 use crate::{KernelRuntime, ProjectedTask};
 use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
+use ha_operators::escalation_op::{
+    build_escalation_chain_for_origin, clean_ticket_display_title, extract_ticket_id_from_text,
+    normalize_approval_options,
+};
 use ha_operators::task_ops::task_close_op;
 use ha_types::{
     default_explicit_agent_for_project, is_global_project, ApprovalKind, CompressedCheckpoint,
@@ -8,46 +12,6 @@ use ha_types::{
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
-
-fn extract_ticket_id_from_text(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i + 4 < bytes.len() {
-        if &bytes[i..i + 4] == b"tkt-" {
-            let mut end = i + 4;
-            while end < bytes.len()
-                && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'-' | b'_' | b'.'))
-            {
-                end += 1;
-            }
-            if end > i + 4 {
-                let raw = &text[i..end];
-                // Strip any sub-ticket suffix `.1` / `.2` to reach the root ticket key
-                let root = raw.split('.').next().unwrap_or(raw);
-                if root.len() > 4 {
-                    return Some(root.to_string());
-                }
-            }
-            i = end;
-            continue;
-        }
-        i += 1;
-    }
-    None
-}
-
-fn clean_ticket_display_title(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if let Some(rest) = trimmed.strip_prefix("Ticket [") {
-        if let Some(idx) = rest.find(']') {
-            let after = rest[idx + 1..].trim();
-            if !after.is_empty() {
-                return after.to_string();
-            }
-        }
-    }
-    trimmed.to_string()
-}
 
 impl KernelRuntime {
     /// Resolve the canonical root lineage key & title for a task (root `ticket_id` if present
@@ -253,64 +217,12 @@ impl KernelRuntime {
         kind: &ApprovalKind,
     ) -> (Vec<String>, String, String, bool) {
         let origin = self.resolve_origin_initiator(snap);
-        let mut chain: Vec<String> = Vec::new();
-        let mut push_uniq = |s: String| {
-            if !s.is_empty() && !chain.contains(&s) {
-                chain.push(s);
-            }
-        };
-
-        push_uniq(requested_by.to_string());
-        if ha_types::ConsoleAgentRole::from_agent_key(requested_by) == ha_types::ConsoleAgentRole::Implicit {
-            push_uniq(ha_types::sibling_agent_key(requested_by, ha_types::ConsoleAgentRole::Explicit));
-        } else if let Some(proj) = snap.project_id.as_deref() {
-            if !is_global_project(proj) {
-                push_uniq(ha_types::default_explicit_agent_for_project(proj));
-            }
-        }
-        push_uniq(origin.clone());
-        if origin != DEFAULT_CEO_AGENT_KEY {
-            push_uniq(DEFAULT_CEO_AGENT_KEY.to_string());
-        }
-        push_uniq("human".to_string());
-
-        // Explicit-First Approval Law (NEVER bypass Explicit/CEO straight to human):
-        // - When a non-explicit agent (Implicit / Sub-Agent / Memory) calls `permission.request`
-        //   or `ask.agent`, the request routes FIRST to its Explicit Manager / CEO with
-        //   `requires_human = false` so Explicit/CEO decides autonomously under Turbo mode.
-        // - Only when Explicit/CEO directly asks the user (`ask.user` / `permission.request`) or
-        //   explicitly escalates via `approval.escalate` does `requires_human` become `true`.
-        let requester_role = ha_types::ConsoleAgentRole::from_agent_key(requested_by);
-        let is_explicit_or_ceo = matches!(
-            requester_role,
-            ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+        let (chain, current_approver, requires_human) = build_escalation_chain_for_origin(
+            requested_by,
+            snap.project_id.as_deref(),
+            &origin,
+            kind,
         );
-        let (current_approver, requires_human) = if is_explicit_or_ceo {
-            match kind {
-                ApprovalKind::Permission => {
-                    if origin == DEFAULT_CEO_AGENT_KEY {
-                        (DEFAULT_CEO_AGENT_KEY.to_string(), true)
-                    } else {
-                        (origin.clone(), true)
-                    }
-                }
-                ApprovalKind::Feedback => (origin.clone(), true),
-            }
-        } else {
-            let manager_target = if ha_types::ConsoleAgentRole::from_agent_key(&origin)
-                == ha_types::ConsoleAgentRole::Explicit
-                || origin == DEFAULT_CEO_AGENT_KEY
-            {
-                origin.clone()
-            } else if ha_types::ConsoleAgentRole::from_agent_key(requested_by)
-                == ha_types::ConsoleAgentRole::Implicit
-            {
-                ha_types::sibling_agent_key(requested_by, ha_types::ConsoleAgentRole::Explicit)
-            } else {
-                DEFAULT_CEO_AGENT_KEY.to_string()
-            };
-            (manager_target, false)
-        };
         (chain, origin, current_approver, requires_human)
     }
 
@@ -392,36 +304,7 @@ impl KernelRuntime {
             created_at: chrono::Utc::now().to_rfc3339(),
         };
 
-        let normalized_options: Vec<String> = if kind == ApprovalKind::Feedback {
-            let mut opts: Vec<String> = Vec::new();
-            for raw in options {
-                let s = raw.trim();
-                if !s.is_empty() && !opts.iter().any(|x| x == s) {
-                    opts.push(s.to_string());
-                }
-            }
-            if opts.is_empty() {
-                opts.extend([
-                    "确认并继续".to_string(),
-                    "需要调整方案".to_string(),
-                    "暂停或关闭该任务".to_string(),
-                ]);
-            }
-            let has_custom = opts
-                .last()
-                .map(|s| s.contains("自定义") || s.starts_with("其他"))
-                .unwrap_or(false);
-            if !has_custom {
-                opts.push("其他（自定义补充说明）".to_string());
-            }
-            opts
-        } else {
-            options
-                .iter()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect()
-        };
+        let normalized_options = normalize_approval_options(&kind, options);
 
         let mut m = BTreeMap::new();
         m.insert("reason".into(), Value::String(reason.to_string()));
