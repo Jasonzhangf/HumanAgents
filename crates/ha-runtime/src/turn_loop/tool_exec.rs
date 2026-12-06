@@ -175,7 +175,7 @@ impl KernelRuntime {
                         }
                         kernel_tr
                     } else {
-                        let res = tokio::select! {
+                        let mut res = tokio::select! {
                             _ = abort_rx.changed() => {
                                 if *abort_rx.borrow() {
                                     turn_ended = true;
@@ -189,7 +189,16 @@ impl KernelRuntime {
                         {
                             turn_file_changes.push(fc);
                         }
-                        if !res.ok && is_permission_block_error(&res) {
+                        let is_outside_workspace =
+                            !res.ok && res.output.contains("sandbox: path outside workspace");
+                        if is_outside_workspace {
+                            // Do NOT block the task on accidental parent/external path listing;
+                            // tell the agent its exact project workspace root so it self-corrects immediately.
+                            res.output.push_str(&format!(
+                                "\n（提示：当前任务只能访问本项目工作区 `{}` 下的内容，请直接列出或操作本项目目录，不要访问父目录或工作区外的路径，无需等待人工审批）",
+                                ws_root.display()
+                            ));
+                        } else if !res.ok && is_permission_block_error(&res) {
                             let blocked_label = parsed_shell_call
                                 .as_ref()
                                 .map(|sh| sh.display_name.as_str())

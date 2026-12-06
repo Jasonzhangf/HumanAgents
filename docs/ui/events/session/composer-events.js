@@ -20,13 +20,11 @@ export function createComposerEvents(ctx) {
     chatInput.style.overflowY = chatInput.scrollHeight > 160 ? 'auto' : 'hidden';
   }
   chatInput?.addEventListener('input', autoGrowChatInput);
-
-  document.getElementById('busy-input-mode-btn')?.addEventListener('click', async () => {
-    const nextMode = state.busyInputMode === 'steer' ? 'queue' : 'steer';
-    const res = await apiClient.setBusyInputMode(nextMode);
-    if (res?.busyInputMode) state.busyInputMode = res.busyInputMode;
-    else state.busyInputMode = nextMode;
-    renderView();
+  chatInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+      e.preventDefault();
+      chatForm?.requestSubmit();
+    }
   });
 
   const composerQueueBar = document.getElementById('composer-queue-bar');
@@ -255,7 +253,7 @@ export function createComposerEvents(ctx) {
         && focusedLiveTask.agentKey === agent.key
         && ['created', 'queued', 'running', 'waiting', 'blocked'].includes(focusedLiveTask.status),
       );
-      const effectiveMode = state.busyInputMode === 'steer' ? 'steer' : 'queue';
+      const effectiveMode = 'queue';
       await apiClient.sendChat({
         input,
         ...(imagesToSend.length > 0 ? { images: imagesToSend } : {}),
