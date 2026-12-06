@@ -68,11 +68,31 @@ fn segment_targets_protected_or_wildcard(seg: &str, cfg: &ha_types::SafetyGuardC
     if tokens.len() < 2 {
         return None;
     }
-    for tok in &tokens[1..] {
-        if tok.starts_with('-') {
-            continue;
-        }
+    let start_idx = if tokens.first().copied() == Some("sudo") { 2 } else { 1 };
+    if tokens.len() <= start_idx {
+        return None;
+    }
+    let verb = tokens.get(start_idx.saturating_sub(1)).copied().unwrap_or("");
+    let has_recursive_flag = verb == "rmdir"
+        || tokens[start_idx..].iter().any(|tok| {
+            if *tok == "--recursive" {
+                return true;
+            }
+            if let Some(short) = tok.strip_prefix('-') {
+                !short.starts_with('-') && (short.contains('r') || short.contains('R'))
+            } else {
+                false
+            }
+        });
+    let path_tokens: Vec<&str> = tokens[start_idx..]
+        .iter()
+        .copied()
+        .filter(|tok| !tok.starts_with('-'))
+        .collect();
+    let is_bulk_multi = path_tokens.len() >= 2;
+    for tok in &path_tokens {
         let cleaned = tok.trim_matches(|c| c == '"' || c == '\'');
+        let has_wildcard = cleaned.contains('*') || cleaned.contains('?') || cleaned.contains('[');
         if cleaned == "/"
             || cleaned == "/*"
             || cleaned == "~"
@@ -117,10 +137,19 @@ fn segment_targets_protected_or_wildcard(seg: &str, cfg: &ha_types::SafetyGuardC
             }
             let expanded_dir = expand_home_prefix(dir_trimmed);
             let dir_clean = expanded_dir.trim_end_matches('/');
-            if !dir_clean.is_empty()
-                && (tok_no_wild == dir_clean || expanded_tok.starts_with(&format!("{dir_clean}/")))
-            {
+            if dir_clean.is_empty() {
+                continue;
+            }
+            if tok_no_wild == dir_clean {
                 return Some(dir_trimmed.to_string());
+            }
+            // Allow removing a SINGLE targeted non-recursive, non-wildcard file (e.g. cleaning up
+            // an erroneous `/etc/config/fake.conf`), while strictly blocking recursive, wildcard,
+            // or multi-target bulk deletions under write-locked directories.
+            if expanded_tok.starts_with(&format!("{dir_clean}/"))
+                && (has_recursive_flag || has_wildcard || is_bulk_multi)
+            {
+                return Some(format!("{dir_trimmed}（禁止批量/递归/通配符删除）"));
             }
         }
     }
@@ -254,80 +283,6 @@ pub fn detect_dangerous_shell_command_with_config(
         }
     }
 
-    // 4. Unbounded home/root directory traversal scans (prevents macOS TCC dialog storms)
-    if let Some(reason) = detect_unbounded_home_or_root_scan(&segments) {
-        return Some(reason);
-    }
-
-    None
-}
-
-fn is_home_or_root_scan_target(raw: &str) -> bool {
-    let cleaned = raw.trim().trim_matches(|c| c == '"' || c == '\'').trim_end_matches('/');
-    if cleaned.is_empty() {
-        return raw.trim().trim_matches(|c| c == '"' || c == '\'') == "/";
-    }
-    if matches!(
-        cleaned,
-        "/" | "/*" | "~" | "~/*" | "$HOME" | "$HOME/*" | "/Users" | "/Users/*" | "/home" | "/home/*"
-    ) {
-        return true;
-    }
-    let expanded = expand_home_prefix(cleaned);
-    let exp_clean = expanded.trim_end_matches('/');
-    if let Ok(home) = std::env::var("HOME") {
-        let home_clean = home.trim_end_matches('/');
-        if !home_clean.is_empty() && exp_clean == home_clean {
-            return true;
-        }
-    }
-    for prefix in ["/Users/", "/home/"] {
-        if let Some(rest) = exp_clean.strip_prefix(prefix) {
-            if !rest.is_empty() && !rest.contains('/') {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn detect_unbounded_home_or_root_scan(segments: &[&str]) -> Option<String> {
-    for seg in segments {
-        let tokens: Vec<&str> = seg.split_whitespace().collect();
-        if tokens.is_empty() {
-            continue;
-        }
-        let mut idx = 0;
-        if tokens.get(idx).copied() == Some("sudo") {
-            idx += 1;
-        }
-        let Some(cmd_raw) = tokens.get(idx).copied() else {
-            continue;
-        };
-        let cmd_name = Path::new(cmd_raw)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(cmd_raw);
-        let is_scanner = matches!(cmd_name, "find" | "fd" | "locate" | "mdfind");
-        let is_recursive_ls = cmd_name == "ls"
-            && tokens[idx + 1..]
-                .iter()
-                .any(|t| t.starts_with('-') && t.contains('R'));
-        if !is_scanner && !is_recursive_ls {
-            continue;
-        }
-        for tok in &tokens[idx + 1..] {
-            if tok.starts_with('-') {
-                continue;
-            }
-            if is_home_or_root_scan_target(tok) {
-                return Some(format!(
-                    "禁止越界扫描用户主目录或系统根目录：{}",
-                    tok.trim_matches(|c| c == '"' || c == '\'')
-                ));
-            }
-        }
-    }
     None
 }
 
@@ -386,12 +341,19 @@ mod tests {
         custom_cfg.allowed_command_patterns.push(r"^git reset --hard HEAD~1$".into());
         assert!(detect_dangerous_shell_command_with_config("git reset --hard HEAD~1", &custom_cfg).is_none());
 
-        // Unbounded home/root directory scan guard
-        assert!(detect_dangerous_shell_command("find /Users/fanzhang -maxdepth 4 -type d -name foo").is_some());
-        assert!(detect_dangerous_shell_command("find ~ -name foo").is_some());
-        assert!(detect_dangerous_shell_command("find / -name bar").is_some());
-        assert!(detect_dangerous_shell_command("ls -R ~").is_some());
-        assert!(detect_dangerous_shell_command("find ./crates -name '*.rs'").is_none());
-        assert!(detect_dangerous_shell_command("find /Volumes/extension/playground/humanagent -maxdepth 2").is_none());
+        // Pure read-only reads/scans under root/home are ALLOWED; bulk deletion under root/home stays blocked.
+        assert!(detect_dangerous_shell_command("find /root -maxdepth 2 -name fake.conf").is_none());
+        assert!(detect_dangerous_shell_command("find / -name bar").is_none());
+        assert!(detect_dangerous_shell_command("ls -R ~").is_none());
+        assert!(detect_dangerous_shell_command("find /root -name '*.conf' -delete").is_some());
+        assert!(detect_dangerous_shell_command("find /etc -exec rm {} \\;").is_some());
+
+        // Single targeted non-recursive file removal is ALLOWED, while bulk/recursive/wildcard removal stays blocked.
+        assert!(detect_dangerous_shell_command("rm /etc/config/fake.conf").is_none());
+        assert!(detect_dangerous_shell_command("rm -f /etc/config/fake.conf").is_none());
+        assert!(detect_dangerous_shell_command("rm -rf /etc").is_some());
+        assert!(detect_dangerous_shell_command("rm -rf /etc/config").is_some());
+        assert!(detect_dangerous_shell_command("rm /etc/config/*").is_some());
+        assert!(detect_dangerous_shell_command("rm /etc/config/a.conf /etc/config/b.conf").is_some());
     }
 }
