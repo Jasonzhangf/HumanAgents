@@ -42,36 +42,263 @@ fn strip_heredoc_bodies(cmd: &str) -> String {
     out.join("\n")
 }
 
-/// Turbo Mode safety guard: blocks bulk destructive deletions and high-risk system/process commands
-/// while ignoring heredoc bodies.
-pub fn detect_dangerous_shell_command(cmd: &str) -> Option<&'static str> {
-    static RULES: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
-    let rules = RULES.get_or_init(|| {
-        vec![
-            (Regex::new(r"\brm\s+(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\b[^\n;|&]*(?:\s+(?:/(?:\s|$|\*)|~(?:/|\s|$|\*)|\$HOME\b|\.\.(?:/|\s|$)|\*|\.(?:\s|$)))").unwrap(), "批量/根目录递归删除 (rm -rf)"),
-            (Regex::new(r"\bsudo\s+rm\b").unwrap(), "特权删除命令 (sudo rm)"),
-            (Regex::new(r"\bfind\b[^\n;|&]*(?:-delete\b|-exec\s+rm\b)").unwrap(), "批量查找删除 (find -delete / -exec rm)"),
-            (Regex::new(r"\bxargs\b[^\n;|&]*\brm\b").unwrap(), "管道批量删除 (xargs rm)"),
-            (Regex::new(r"\bgit\s+clean\s+-[a-zA-Z]*f[a-zA-Z]*d").unwrap(), "批量清理未跟踪文件 (git clean -fd)"),
-            (Regex::new(r"\bgit\s+reset\s+--hard\b").unwrap(), "破坏性重置工作区 (git reset --hard)"),
-            (Regex::new(r"\bgit\s+push\b[^\n;|&]*(?:--force\b|-f\b)[^\n;|&]*(?:\bmain\b|\bmaster\b)").unwrap(), "强制推送主分支 (git push --force)"),
-            (Regex::new(r"\btmux\s+(?:kill-server\b|kill-session\s+-a\b)").unwrap(), "终止全部 tmux 会话 (tmux kill-server / kill-session -a)"),
-            (Regex::new(r"\b(?:killall|pkill)\b").unwrap(), "批量终止进程 (killall / pkill)"),
-            (Regex::new(r"\b(?:mkfs(?:\.[a-z0-9]+)?|wipefs|fdisk|parted|shred|shutdown|reboot|halt|poweroff)\b").unwrap(), "高危系统/磁盘格式化命令"),
-            (Regex::new(r"\bdiskutil\s+(?:eraseDisk|eraseVolume|partitionDisk|zeroDisk|randomDisk|apfs\s+deleteContainer)\b").unwrap(), "macOS 磁盘格式化/擦除命令 (diskutil erase)"),
-            (Regex::new(r"\bdd\b[^\n;|&]*\bof=/dev/").unwrap(), "直接写设备文件 (dd of=/dev/...)"),
-            (Regex::new(r"\b(?:chmod\s+-R\s+777\s+/|chown\s+-R\s+[^\n;|&]+\s+/(?:\s|$))").unwrap(), "破坏性根目录权限修改 (chmod/chown -R /)"),
-            (Regex::new(r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:").unwrap(), "系统 Fork 炸弹"),
-            (Regex::new(r"\btccutil\s+reset\b").unwrap(), "系统隐私权限重置 (tccutil reset)"),
-        ]
-    });
-    let effective = strip_heredoc_bodies(cmd);
-    for (re, reason) in rules {
-        if re.is_match(&effective) {
-            return Some(reason);
+fn expand_home_prefix(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let home = std::env::var("HOME").unwrap_or_default();
+    if home.is_empty() {
+        return trimmed.to_string();
+    }
+    if trimmed == "~" || trimmed == "$HOME" {
+        return home;
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/") {
+        return format!("{home}/{rest}");
+    }
+    if let Some(rest) = trimmed.strip_prefix("$HOME/") {
+        return format!("{home}/{rest}");
+    }
+    trimmed.to_string()
+}
+
+fn is_always_write_locked_dir(expanded: &str) -> bool {
+    let clean = expanded.trim_end_matches('/');
+    if matches!(
+        clean,
+        "/System" | "/usr" | "/bin" | "/sbin" | "/etc" | "/var" | "/Library"
+    ) {
+        return true;
+    }
+    clean.ends_with("/.ssh") || clean.ends_with("/.gnupg") || clean.ends_with("/.aws")
+}
+
+/// Checks if a direct `write_file` / `edit_file` target hits a write-protected system or credential directory.
+pub fn detect_dangerous_file_write(path: &Path, cfg: &ha_types::SafetyGuardConfig) -> Option<String> {
+    if !cfg.enabled {
+        return None;
+    }
+    let path_str = path.to_string_lossy();
+    let clean_target = path_str.trim_end_matches('/');
+    for raw_dir in &cfg.protected_dirs {
+        let expanded = expand_home_prefix(raw_dir);
+        let clean_dir = expanded.trim_end_matches('/');
+        if clean_dir.is_empty() {
+            continue;
+        }
+        if is_always_write_locked_dir(clean_dir)
+            && (clean_target == clean_dir || clean_target.starts_with(&format!("{clean_dir}/")))
+        {
+            return Some(format!("禁止直接修改受保护的系统或凭据目录：{raw_dir}"));
         }
     }
     None
+}
+
+fn segment_targets_protected_or_wildcard(seg: &str, protected_dirs: &[String]) -> Option<String> {
+    let tokens: Vec<&str> = seg.split_whitespace().collect();
+    if tokens.len() < 2 {
+        return None;
+    }
+    for tok in &tokens[1..] {
+        if tok.starts_with('-') {
+            continue;
+        }
+        let cleaned = tok.trim_matches(|c| c == '"' || c == '\'');
+        if cleaned == "/"
+            || cleaned == "/*"
+            || cleaned == "~"
+            || cleaned == "~/"
+            || cleaned == "~/*"
+            || cleaned == "$HOME"
+            || cleaned == "$HOME/"
+            || cleaned == "$HOME/*"
+            || cleaned == "."
+            || cleaned == "./"
+            || cleaned == ".."
+            || cleaned == "../"
+            || cleaned == "*"
+        {
+            return Some(cleaned.to_string());
+        }
+        let expanded_tok = expand_home_prefix(cleaned);
+        let tok_no_wild = expanded_tok.trim_end_matches('*').trim_end_matches('/');
+        for raw_dir in protected_dirs {
+            let dir_trimmed = raw_dir.trim();
+            if dir_trimmed.is_empty() {
+                continue;
+            }
+            let expanded_dir = expand_home_prefix(dir_trimmed);
+            let dir_clean = expanded_dir.trim_end_matches('/');
+            if dir_clean.is_empty() {
+                // root "/"
+                if expanded_tok == "/" || expanded_tok == "/*" {
+                    return Some(dir_trimmed.to_string());
+                }
+                continue;
+            }
+            // Exact match against protected dir or top-level wildcard (e.g. ~/Documents or ~/Documents/*)
+            if tok_no_wild == dir_clean || cleaned.trim_end_matches('*').trim_end_matches('/') == dir_trimmed.trim_end_matches('/') {
+                return Some(dir_trimmed.to_string());
+            }
+            // Any descendant inside system/credential locked dirs is also blocked
+            if is_always_write_locked_dir(dir_clean)
+                && expanded_tok.starts_with(&format!("{dir_clean}/"))
+            {
+                return Some(dir_trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn segment_matches_flag_rule(seg: &str, rule: &ha_types::BlockedFlagRule) -> bool {
+    let trimmed = seg.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let cmd_pat = format!(r"(?:^|\s)(?:sudo\s+)?{}\b", regex::escape(rule.command.trim()));
+    let Ok(cmd_re) = Regex::new(&cmd_pat) else {
+        return false;
+    };
+    if !cmd_re.is_match(trimmed) {
+        return false;
+    }
+    if rule.flags.is_empty() {
+        return true;
+    }
+    for flag in &rule.flags {
+        let f = flag.trim();
+        if f.is_empty() {
+            continue;
+        }
+        // Multi-word flag/subcommand (e.g. "push --force", "kill-session -a", "-R 777")
+        if f.contains(' ') {
+            let parts: Vec<String> = f.split_whitespace().map(regex::escape).collect();
+            let pat = format!(r"\b{}", parts.join(r"[^\n;|&]*\s+"));
+            if let Ok(re) = Regex::new(&pat) {
+                if re.is_match(trimmed) {
+                    return true;
+                }
+            }
+            // Also support leading '-' flags like "-R 777" where \b before '-' doesn't match
+            let pat_dash = parts.join(r"\s+");
+            if let Ok(re) = Regex::new(&pat_dash) {
+                if re.is_match(trimmed) {
+                    return true;
+                }
+            }
+        } else if f.starts_with("--") {
+            if trimmed.split_whitespace().any(|t| t == f) {
+                return true;
+            }
+        } else if let Some(short_chars) = f.strip_prefix('-') {
+            // Match combined short flags like `-rf` matching `-r`, `-fr`, `-rfv`
+            for tok in trimmed.split_whitespace() {
+                if let Some(tok_chars) = tok.strip_prefix('-') {
+                    if !tok_chars.starts_with('-')
+                        && short_chars.chars().all(|c| tok_chars.contains(c))
+                    {
+                        return true;
+                    }
+                }
+            }
+        } else if trimmed.split_whitespace().any(|t| t == f) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Configurable tool-execution safety guard: blocks protected directory destruction,
+/// dangerous command+flag combinations, and high-risk command patterns while ignoring heredoc bodies.
+pub fn detect_dangerous_shell_command_with_config(
+    cmd: &str,
+    cfg: &ha_types::SafetyGuardConfig,
+) -> Option<String> {
+    if !cfg.enabled {
+        return None;
+    }
+    let effective = strip_heredoc_bodies(cmd);
+    for allow_pat in &cfg.allowed_command_patterns {
+        let pat = allow_pat.trim();
+        if pat.is_empty() {
+            continue;
+        }
+        if let Ok(re) = Regex::new(pat) {
+            if re.is_match(&effective) {
+                return None;
+            }
+        }
+    }
+
+    let seg_splitter = Regex::new(r"(?:\n|&&|\|\||[;|])").unwrap();
+    let segments: Vec<&str> = seg_splitter.split(&effective).collect();
+
+    // 1. Configurable command + flag/argument rules
+    for rule in &cfg.blocked_flag_rules {
+        if !rule.enabled || rule.command.trim().is_empty() {
+            continue;
+        }
+        for seg in &segments {
+            if !segment_matches_flag_rule(seg, rule) {
+                continue;
+            }
+            if rule.scope == "protected_or_wildcard" {
+                if let Some(hit) = segment_targets_protected_or_wildcard(seg, &cfg.protected_dirs) {
+                    return Some(format!("{} [命中目标: {}]", rule.label, hit));
+                }
+            } else {
+                return Some(rule.label.clone());
+            }
+        }
+    }
+
+    // 2. Destructive shell commands targeting protected directories directly
+    static DESTRUCTIVE_VERB_RE: OnceLock<Regex> = OnceLock::new();
+    let verb_re = DESTRUCTIVE_VERB_RE.get_or_init(|| {
+        Regex::new(r"(?:^|\s)(?:sudo\s+)?(?:rm|rmdir|shred|mv)\b").unwrap()
+    });
+    for seg in &segments {
+        if verb_re.is_match(seg) {
+            if let Some(hit) = segment_targets_protected_or_wildcard(seg, &cfg.protected_dirs) {
+                return Some(format!("禁止对受保护目录执行删除/移动操作：{hit}"));
+            }
+        }
+    }
+
+    // 3. Configurable regex command-combination patterns
+    for rule in &cfg.blocked_command_patterns {
+        if !rule.enabled || rule.pattern.trim().is_empty() {
+            continue;
+        }
+        if let Ok(re) = Regex::new(rule.pattern.trim()) {
+            if re.is_match(&effective) {
+                return Some(rule.label.clone());
+            }
+        }
+    }
+
+    None
+}
+
+/// Validates regex patterns inside a `SafetyGuardConfig`.
+pub fn validate_safety_guard_config(cfg: &ha_types::SafetyGuardConfig) -> Result<(), String> {
+    for p in &cfg.blocked_command_patterns {
+        if !p.pattern.trim().is_empty() {
+            Regex::new(p.pattern.trim())
+                .map_err(|e| format!("无效的拦截正则 '{}': {e}", p.pattern))?;
+        }
+    }
+    for a in &cfg.allowed_command_patterns {
+        if !a.trim().is_empty() {
+            Regex::new(a.trim()).map_err(|e| format!("无效的白名单正则 '{a}': {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Default Turbo Mode safety guard using built-in `SafetyGuardConfig::default()`.
+pub fn detect_dangerous_shell_command(cmd: &str) -> Option<String> {
+    detect_dangerous_shell_command_with_config(cmd, &ha_types::SafetyGuardConfig::default())
 }
 
 fn resolve_target_path(workspace_root: &Path, raw: &str, sandbox: &SandboxConfig) -> Result<PathBuf, String> {
@@ -197,6 +424,9 @@ pub async fn run_tool_operator_with_cancel(
             let content = call.arguments.get("content").and_then(|v| v.as_str()).unwrap_or("");
             match resolve_target_path(ctx.workspace_root, path_arg, ctx.sandbox) {
                 Ok(p) => {
+                    if let Some(reason) = detect_dangerous_file_write(&p, &ctx.sandbox.safety_guard) {
+                        return fail_result(call, &format!("safety guard blocked file write: {reason}"));
+                    }
                     let before = fs::read_to_string(&p).unwrap_or_default();
                     if let Some(parent) = p.parent() {
                         let _ = fs::create_dir_all(parent);
@@ -233,7 +463,11 @@ pub async fn run_tool_operator_with_cancel(
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             match resolve_target_path(ctx.workspace_root, path_arg, ctx.sandbox) {
-                Ok(p) => match fs::read_to_string(&p) {
+                Ok(p) => {
+                    if let Some(reason) = detect_dangerous_file_write(&p, &ctx.sandbox.safety_guard) {
+                        return fail_result(call, &format!("safety guard blocked file edit: {reason}"));
+                    }
+                    match fs::read_to_string(&p) {
                     Ok(orig) => {
                         if !orig.contains(old_text) {
                             Err(format!("oldText not found in {}", p.display()))
@@ -250,7 +484,8 @@ pub async fn run_tool_operator_with_cancel(
                         }
                     }
                     Err(e) => Err(format!("read {}: {e}", p.display())),
-                },
+                    }
+                }
                 Err(e) => Err(e),
             }
         }
@@ -261,7 +496,7 @@ pub async fn run_tool_operator_with_cancel(
             let Some(cmd) = arg_str(call, "command").or_else(|| arg_str(call, "cmd")) else {
                 return fail_result(call, "command is required for exec_command");
             };
-            if let Some(reason) = detect_dangerous_shell_command(cmd) {
+            if let Some(reason) = detect_dangerous_shell_command_with_config(cmd, &ctx.sandbox.safety_guard) {
                 return fail_result(
                     call,
                     &format!("safety guard blocked dangerous command (requires explicit refusal or authorization): {reason}"),
@@ -552,9 +787,9 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
                 role,
                 ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
             ) {
-                json!({ "type": "object", "properties": { "title": { "type": "string" }, "directive": { "type": "string" }, "taskKind": { "type": "string", "enum": ["simple", "search", "coding", "debug"] } }, "required": ["title", "directive"] })
+                json!({ "type": "object", "properties": { "title": { "type": "string" }, "directive": { "type": "string" }, "taskKind": { "type": "string", "enum": ["simple", "search", "coding", "debug"] }, "bugIds": { "type": "array", "items": { "type": "string" }, "description": "Canonical BUG-... / FEAT-... IDs carried by this task; runtime auto-injects their truth and links the minted Ticket." } }, "required": ["title", "directive"] })
             } else {
-                json!({ "type": "object", "properties": { "title": { "type": "string" }, "directive": { "type": "string" }, "taskKind": { "type": "string", "enum": ["simple", "search", "coding", "debug"], "description": "Task classification: simple (direct answer), search (read-only lookup, no mandatory planner/reviewer), coding (enforces planner + reviewer receipt), debug (enforces planner + reviewer receipt even for root-cause analysis)." }, "toAgentKey": { "type": "string" }, "parentTaskId": { "type": "string" }, "subagentRole": { "type": "string", "enum": ["planner", "reviewer", "worker"] }, "dependsOn": { "type": "array", "items": { "type": "string" } }, "writeScope": { "type": "array", "items": { "type": "string" } }, "providerId": { "type": "string", "description": "Optional alternative providerId when recovering from a failed subagent provider." } }, "required": ["title", "directive"] })
+                json!({ "type": "object", "properties": { "title": { "type": "string" }, "directive": { "type": "string" }, "taskKind": { "type": "string", "enum": ["simple", "search", "coding", "debug"], "description": "Task classification: simple (direct answer), search (read-only lookup, no mandatory planner/reviewer), coding (enforces planner + reviewer receipt), debug (enforces planner + reviewer receipt even for root-cause analysis)." }, "toAgentKey": { "type": "string" }, "parentTaskId": { "type": "string" }, "subagentRole": { "type": "string", "enum": ["planner", "reviewer", "worker"] }, "dependsOn": { "type": "array", "items": { "type": "string" } }, "writeScope": { "type": "array", "items": { "type": "string" } }, "bugIds": { "type": "array", "items": { "type": "string" }, "description": "Optional canonical BUG-... / FEAT-... IDs carried by this task." }, "providerId": { "type": "string", "description": "Optional alternative providerId when recovering from a failed subagent provider." } }, "required": ["title", "directive"] })
             },
         },
         ToolDefinition {
@@ -663,15 +898,77 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
             }),
         },
         ToolDefinition {
+            name: "bug.search".into(),
+            description: "Search the local Bug & Feature ledger (including resolved/closed history by default) BEFORE filing or dispatching coding/debug work: reopen closed matches, reuse active matches, or create a new bug/feature. Pure search tasks do not require a bugId.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "query": { "type": "string", "description": "Keywords, error text, file path, or bugId to search." },
+                    "kind": { "type": "string", "enum": ["bug", "feature"] },
+                    "includeClosed": { "type": "boolean", "description": "Defaults to true so recurring closed bugs can be reopened." }
+                }
+            }),
+        },
+        ToolDefinition {
+            name: "bug.create".into(),
+            description: "Create a new Bug (defect/patrol/reviewer/test finding) or Feature (new user requirement) in the local ledger without human confirmation, returning a canonical BUG-... or FEAT-... ID to pass via ticket.create(bugIds=[...]).".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["bug", "feature"], "description": "Use 'bug' for defects/detected issues and 'feature' for new user requirements." },
+                    "title": { "type": "string" },
+                    "description": { "type": "string" },
+                    "severity": { "type": "string", "enum": ["p0", "p1", "p2", "p3"] },
+                    "source": { "type": "string", "enum": ["user", "patrol", "reviewer", "test", "runtime"] },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "evidence": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["kind", "title", "description"]
+            }),
+        },
+        ToolDefinition {
+            name: "bug.reopen".into(),
+            description: "Reopen a previously resolved/closed Bug or Feature when the issue recurs or needs follow-up, incrementing reopenCount and attaching new evidence.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "bugId": { "type": "string" },
+                    "reason": { "type": "string" },
+                    "evidence": { "type": "string" },
+                    "source": { "type": "string", "enum": ["user", "patrol", "reviewer", "test", "runtime"] }
+                },
+                "required": ["bugId", "reason"]
+            }),
+        },
+        ToolDefinition {
+            name: "bug.update".into(),
+            description: "Update an existing Bug or Feature status (open/in_progress/resolved/closed), append evidence/notes, record resolution, or link a Ticket.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "bugId": { "type": "string" },
+                    "status": { "type": "string", "enum": ["open", "in_progress", "reopened", "resolved", "closed"] },
+                    "note": { "type": "string" },
+                    "evidence": { "type": "string" },
+                    "resolution": { "type": "string" },
+                    "linkedTicketId": { "type": "string" }
+                },
+                "required": ["bugId"]
+            }),
+        },
+        ToolDefinition {
             name: "ticket.create".into(),
-            description: "Create a structured internal ticket (bug, cross-project task delegation, or discussion) on a project and notify its Explicit Agent.".into(),
+            description: "Create a structured internal ticket (bug, feature, cross-project task delegation, or discussion) on a project and notify its Explicit Agent. For coding/debug tickets, pass bugIds=['BUG-...'] / ['FEAT-...'] so the runtime injects the canonical Bug/Feature truth automatically instead of repeating long prose.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "projectId": { "type": "string" },
                     "title": { "type": "string" },
-                    "kind": { "type": "string", "enum": ["bug", "task", "discussion"] },
+                    "kind": { "type": "string", "enum": ["bug", "feature", "task", "discussion"] },
                     "description": { "type": "string" },
+                    "bugIds": { "type": "array", "items": { "type": "string" }, "description": "Canonical BUG-... / FEAT-... IDs carried by this ticket; runtime auto-injects their full truth and links them." },
                     "assigneeAgentKey": { "type": "string" }
                 },
                 "required": ["title", "kind", "description"]
@@ -794,6 +1091,80 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
             }),
         },
         ToolDefinition {
+            name: "patrol.create".into(),
+            description: "Create and activate a persistent periodic Patrol Job after confirming the semantic objective, schedule (interval or daily fixed time + timezone), and issue-delivery target with the user.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "Short human-readable patrol job title." },
+                    "description": { "type": "string", "description": "Semantic summary confirmed with the user (what is checked, anomaly criteria, expected outcome)." },
+                    "checkPrompt": { "type": "string", "description": "Concrete inspection instruction executed on each patrol run." },
+                    "scheduleKind": { "type": "string", "enum": ["interval", "daily"], "description": "'interval' for every N minutes/hours, or 'daily' for fixed HH:MM in timezone." },
+                    "intervalMinutes": { "type": "integer", "description": "Required when scheduleKind='interval' (1..43200, e.g. 30 for every 30 min, 120 for every 2 hours)." },
+                    "timeOfDay": { "type": "string", "description": "Required when scheduleKind='daily' (24h HH:MM, e.g. '09:00' or '22:30')." },
+                    "weekdays": { "type": "array", "items": { "type": "integer" }, "description": "Optional ISO weekdays (1=Mon..7=Sun) for daily schedule; empty means every day." },
+                    "timezone": { "type": "string", "description": "IANA timezone (e.g. 'Asia/Shanghai', 'America/Los_Angeles', 'UTC') or fixed offset ('+08:00'). Defaults to 'Asia/Shanghai'." },
+                    "deliverToAgentKey": { "type": "string", "description": "Target agent key to deliver discovered issues to. Defaults to current project's explicit agent ('<projectId>:explicit', or 'gp-mvp:ceo' for global)." },
+                    "projectId": { "type": "string", "description": "Optional project ID (defaults to current project)." },
+                    "enabled": { "type": "boolean", "description": "Whether the patrol job starts enabled (default true)." }
+                },
+                "required": ["title", "description", "checkPrompt", "scheduleKind"]
+            }),
+        },
+        ToolDefinition {
+            name: "patrol.list".into(),
+            description: "List configured persistent periodic patrol jobs for the current project (or all projects for CEO).".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" }
+                }
+            }),
+        },
+        ToolDefinition {
+            name: "patrol.update".into(),
+            description: "Update an existing periodic patrol job's description, checkPrompt, schedule/timezone, deliverToAgentKey, or enabled state.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "jobId": { "type": "string" },
+                    "title": { "type": "string" },
+                    "description": { "type": "string" },
+                    "checkPrompt": { "type": "string" },
+                    "scheduleKind": { "type": "string", "enum": ["interval", "daily"] },
+                    "intervalMinutes": { "type": "integer" },
+                    "timeOfDay": { "type": "string" },
+                    "weekdays": { "type": "array", "items": { "type": "integer" } },
+                    "timezone": { "type": "string" },
+                    "deliverToAgentKey": { "type": "string" },
+                    "enabled": { "type": "boolean" }
+                },
+                "required": ["jobId"]
+            }),
+        },
+        ToolDefinition {
+            name: "patrol.delete".into(),
+            description: "Delete a persistent periodic patrol job by jobId.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "jobId": { "type": "string" }
+                },
+                "required": ["jobId"]
+            }),
+        },
+        ToolDefinition {
+            name: "patrol.trigger".into(),
+            description: "Immediately execute a configured patrol job once on demand.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "jobId": { "type": "string" }
+                },
+                "required": ["jobId"]
+            }),
+        },
+        ToolDefinition {
             name: "plan.update".into(),
             description: "Update the live checklist of sub-steps for the current task (supports pending, in_progress, done, edited, and removed steps; automatically tracks edits and marks dropped steps as removed).".into(),
             parameters: json!({
@@ -861,7 +1232,7 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
         ToolDefinition {
             name: "turn.end".into(),
             description: "Commit a 3-layer checkpoint and finish the current turn with a non-empty summary. Use turn.end for: (1) any subagent (planner/worker/reviewer) returning results to its parent task (automatically mints ReviewReceipt for reviewer; do NOT call task.handoff); (2) Implicit returning results to Explicit/CEO (coding/debug requires a completed reviewer ReviewReceipt first); (3) Explicit/CEO yielding to IDLE while delegated children/tickets are running. For a completed user-facing Explicit/CEO task with no running children, call task.close instead.".into(),
-            parameters: json!({ "type": "object", "properties": { "outcome": { "type": "string", "enum": ["succeeded", "failed", "stopped"] }, "title": { "type": "string" }, "summary": { "type": "string", "description": "Mandatory non-empty summary returned to the issuer." }, "detail": { "type": "string" }, "purpose": { "type": "string" }, "process": { "type": "string" }, "result": { "type": "string" }, "userSummary": { "type": "string" } }, "required": ["outcome", "summary"] }),
+            parameters: json!({ "type": "object", "properties": { "outcome": { "type": "string", "enum": ["succeeded", "failed", "stopped"] }, "verdict": { "type": "string", "enum": ["ok", "rejected"], "description": "Required for independent Reviewer subagents: explicitly declare 'ok' (approved) or 'rejected' (blocking defects found)." }, "title": { "type": "string" }, "summary": { "type": "string", "description": "Mandatory non-empty summary returned to the issuer." }, "detail": { "type": "string" }, "purpose": { "type": "string" }, "process": { "type": "string" }, "result": { "type": "string" }, "userSummary": { "type": "string" } }, "required": ["outcome", "summary"] }),
         },
     ]
 }
@@ -1463,11 +1834,27 @@ mod tests {
     #[test]
     fn turbo_guard_blocks_dangerous_commands_and_allows_heredoc_bodies() {
         assert!(detect_dangerous_shell_command("rm -rf /").is_some());
+        assert!(detect_dangerous_shell_command("rm -rf ~/Documents").is_some());
         assert!(detect_dangerous_shell_command("git push --force origin main").is_some());
         assert!(detect_dangerous_shell_command("tmux kill-server").is_some());
+        assert!(detect_dangerous_shell_command("diskutil eraseDisk APFS Test disk2").is_some());
         assert!(detect_dangerous_shell_command("cargo test --workspace").is_none());
         let heredoc = "cat <<'EOF' > notes.md\nNever run rm -rf / or tmux kill-server\nEOF";
         assert!(detect_dangerous_shell_command(heredoc).is_none());
+
+        // File write guard blocks system & credential dirs, allows normal project files under ~/Documents/github/...
+        let default_cfg = ha_types::SafetyGuardConfig::default();
+        assert!(detect_dangerous_file_write(Path::new("/etc/hosts"), &default_cfg).is_some());
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/Users/test".into());
+        assert!(detect_dangerous_file_write(Path::new(&format!("{home}/.ssh/authorized_keys")), &default_cfg).is_some());
+        assert!(detect_dangerous_file_write(Path::new(&format!("{home}/Documents/github/routecodex/src/lib.rs")), &default_cfg).is_none());
+
+        // Custom user config: custom protected dir + allowlist override
+        let mut custom_cfg = ha_types::SafetyGuardConfig::default();
+        custom_cfg.protected_dirs.push("/data/prod".into());
+        assert!(detect_dangerous_shell_command_with_config("rm -rf /data/prod", &custom_cfg).is_some());
+        custom_cfg.allowed_command_patterns.push(r"^git reset --hard HEAD~1$".into());
+        assert!(detect_dangerous_shell_command_with_config("git reset --hard HEAD~1", &custom_cfg).is_none());
     }
 
     #[tokio::test]

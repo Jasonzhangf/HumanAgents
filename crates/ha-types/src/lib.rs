@@ -138,6 +138,184 @@ pub enum SandboxMode {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct BlockedFlagRule {
+    pub command: String,
+    #[serde(default)]
+    pub flags: Vec<String>,
+    /// `"any"` blocks whenever command + any flag matches; `"protected_or_wildcard"` blocks when targeting a protected dir or wildcard (`*`, `.`, `..`).
+    #[serde(default = "default_flag_scope")]
+    pub scope: String,
+    pub label: String,
+    #[serde(default = "default_true_bool")]
+    pub enabled: bool,
+}
+
+fn default_flag_scope() -> String {
+    "any".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockedCommandPattern {
+    pub pattern: String,
+    pub label: String,
+    #[serde(default = "default_true_bool")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SafetyGuardConfig {
+    #[serde(default = "default_true_bool")]
+    pub enabled: bool,
+    /// Directories protected against destructive shell commands and direct file writes/edits.
+    #[serde(default = "default_protected_dirs")]
+    pub protected_dirs: Vec<String>,
+    /// Command + dangerous flag/subcommand combinations blocked by default.
+    #[serde(default = "default_blocked_flag_rules")]
+    pub blocked_flag_rules: Vec<BlockedFlagRule>,
+    /// Regex command-combination patterns blocked by default.
+    #[serde(default = "default_blocked_command_patterns")]
+    pub blocked_command_patterns: Vec<BlockedCommandPattern>,
+    /// Optional regex allowlist overrides explicitly permitted by the user.
+    #[serde(default)]
+    pub allowed_command_patterns: Vec<String>,
+}
+
+pub fn default_protected_dirs() -> Vec<String> {
+    vec![
+        "/".into(),
+        "~".into(),
+        "$HOME".into(),
+        "/System".into(),
+        "/usr".into(),
+        "/bin".into(),
+        "/sbin".into(),
+        "/etc".into(),
+        "/var".into(),
+        "/Library".into(),
+        "~/Desktop".into(),
+        "~/Documents".into(),
+        "~/Downloads".into(),
+        "~/.ssh".into(),
+        "~/.gnupg".into(),
+        "~/.aws".into(),
+    ]
+}
+
+pub fn default_blocked_flag_rules() -> Vec<BlockedFlagRule> {
+    vec![
+        BlockedFlagRule {
+            command: "rm".into(),
+            flags: vec!["-rf".into(), "-fr".into(), "-r".into(), "-R".into(), "--recursive".into()],
+            scope: "protected_or_wildcard".into(),
+            label: "递归删除保护目录或通配符 (rm -rf)".into(),
+            enabled: true,
+        },
+        BlockedFlagRule {
+            command: "git".into(),
+            flags: vec!["push --force".into(), "push -f".into(), "reset --hard".into(), "clean -fd".into(), "clean -fdx".into()],
+            scope: "any".into(),
+            label: "破坏性 Git 历史/工作区改写".into(),
+            enabled: true,
+        },
+        BlockedFlagRule {
+            command: "tmux".into(),
+            flags: vec!["kill-server".into(), "kill-session -a".into()],
+            scope: "any".into(),
+            label: "终止全部 tmux 会话 (tmux kill-server / kill-session -a)".into(),
+            enabled: true,
+        },
+        BlockedFlagRule {
+            command: "diskutil".into(),
+            flags: vec![
+                "eraseDisk".into(),
+                "eraseVolume".into(),
+                "partitionDisk".into(),
+                "zeroDisk".into(),
+                "randomDisk".into(),
+                "apfs deleteContainer".into(),
+            ],
+            scope: "any".into(),
+            label: "macOS 磁盘格式化/擦除命令 (diskutil erase)".into(),
+            enabled: true,
+        },
+        BlockedFlagRule {
+            command: "chmod".into(),
+            flags: vec!["-R 777".into(), "-R 000".into()],
+            scope: "any".into(),
+            label: "递归危险权限修改 (chmod -R)".into(),
+            enabled: true,
+        },
+        BlockedFlagRule {
+            command: "tccutil".into(),
+            flags: vec!["reset".into()],
+            scope: "any".into(),
+            label: "系统隐私权限重置 (tccutil reset)".into(),
+            enabled: true,
+        },
+    ]
+}
+
+pub fn default_blocked_command_patterns() -> Vec<BlockedCommandPattern> {
+    vec![
+        BlockedCommandPattern {
+            pattern: r"\bsudo\s+rm\b".into(),
+            label: "特权删除命令 (sudo rm)".into(),
+            enabled: true,
+        },
+        BlockedCommandPattern {
+            pattern: r"\bfind\b[^\n;|&]*(?:-delete\b|-exec\s+rm\b)".into(),
+            label: "批量查找删除 (find -delete / -exec rm)".into(),
+            enabled: true,
+        },
+        BlockedCommandPattern {
+            pattern: r"\bxargs\b[^\n;|&]*\brm\b".into(),
+            label: "管道批量删除 (xargs rm)".into(),
+            enabled: true,
+        },
+        BlockedCommandPattern {
+            pattern: r"\b(?:killall|pkill)\b".into(),
+            label: "批量终止进程 (killall / pkill)".into(),
+            enabled: true,
+        },
+        BlockedCommandPattern {
+            pattern: r"\b(?:mkfs(?:\.[a-z0-9]+)?|wipefs|fdisk|parted|shred|shutdown|reboot|halt|poweroff)\b".into(),
+            label: "高危系统/磁盘格式化命令".into(),
+            enabled: true,
+        },
+        BlockedCommandPattern {
+            pattern: r"\bdd\b[^\n;|&]*\bof=/dev/".into(),
+            label: "直接写设备文件 (dd of=/dev/...)".into(),
+            enabled: true,
+        },
+        BlockedCommandPattern {
+            pattern: r"\bchown\s+-R\s+[^\n;|&]+\s+/(?:\s|$)".into(),
+            label: "破坏性根目录属主修改 (chown -R /)".into(),
+            enabled: true,
+        },
+        BlockedCommandPattern {
+            pattern: r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:".into(),
+            label: "系统 Fork 炸弹".into(),
+            enabled: true,
+        },
+    ]
+}
+
+impl Default for SafetyGuardConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            protected_dirs: default_protected_dirs(),
+            blocked_flag_rules: default_blocked_flag_rules(),
+            blocked_command_patterns: default_blocked_command_patterns(),
+            allowed_command_patterns: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SandboxConfig {
     pub mode: SandboxMode,
     pub network: bool,
@@ -145,6 +323,8 @@ pub struct SandboxConfig {
     pub allow_env_keys: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_allowed_paths: Vec<String>,
+    #[serde(default)]
+    pub safety_guard: SafetyGuardConfig,
 }
 
 impl Default for SandboxConfig {
@@ -154,6 +334,7 @@ impl Default for SandboxConfig {
             network: true,
             allow_env_keys: Vec::new(),
             extra_allowed_paths: Vec::new(),
+            safety_guard: SafetyGuardConfig::default(),
         }
     }
 }
@@ -588,6 +769,85 @@ pub enum TicketStatus {
     Rejected,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BugKind {
+    Bug,
+    Feature,
+}
+
+impl BugKind {
+    pub fn parse_loose(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "feature" | "feat" | "req" | "requirement" | "enhancement" => Self::Feature,
+            _ => Self::Bug,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Bug => "bug",
+            Self::Feature => "feature",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BugStatus {
+    Open,
+    InProgress,
+    Reopened,
+    Resolved,
+    Closed,
+}
+
+impl BugStatus {
+    pub fn parse_loose(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "open" => Some(Self::Open),
+            "in_progress" | "in-progress" | "fixing" => Some(Self::InProgress),
+            "reopened" | "reopen" => Some(Self::Reopened),
+            "resolved" | "fixed" => Some(Self::Resolved),
+            "closed" | "done" => Some(Self::Closed),
+            _ => None,
+        }
+    }
+
+    pub fn is_closed_like(&self) -> bool {
+        matches!(self, Self::Resolved | Self::Closed)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BugRecord {
+    pub bug_id: String,
+    pub project_id: String,
+    pub kind: BugKind,
+    pub title: String,
+    pub description: String,
+    pub status: BugStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub severity: Option<String>,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub reopen_count: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_ticket_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
+    #[serde(default)]
+    pub created_by: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TicketRecord {
@@ -607,6 +867,8 @@ pub struct TicketRecord {
     pub from_task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linked_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bug_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -843,6 +1105,69 @@ pub trait JournalSink: Send + Sync {
         kind: &str,
         build_data: Box<dyn FnOnce(Option<&TaskSnapshot>, u64) -> BTreeMap<String, Value> + '_>,
     ) -> Result<(JournalEntry, TaskSnapshot), KernelError>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PatrolScheduleKind {
+    Interval,
+    Daily,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatrolSchedule {
+    pub kind: PatrolScheduleKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval_minutes: Option<u64>,
+    /// Daily trigger time in 24h `HH:MM` format (evaluated in `timezone`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_of_day: Option<String>,
+    /// Optional ISO weekday filter (1 = Monday .. 7 = Sunday). Empty means every day.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub weekdays: Vec<u8>,
+    /// IANA timezone (e.g. `Asia/Shanghai`, `America/Los_Angeles`, `UTC`) or fixed offset (`+08:00`, `-08:00`).
+    #[serde(default = "default_patrol_timezone")]
+    pub timezone: String,
+}
+
+fn default_patrol_timezone() -> String {
+    "Asia/Shanghai".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatrolJob {
+    pub id: String,
+    pub project_id: String,
+    pub title: String,
+    pub description: String,
+    pub check_prompt: String,
+    pub schedule: PatrolSchedule,
+    /// Agent key to deliver discovered issues to (defaults to `<projectId>:explicit`, or `gp-mvp:ceo` for global).
+    pub deliver_to_agent_key: String,
+    #[serde(default)]
+    pub created_by_agent: String,
+    #[serde(default = "default_true_bool")]
+    pub enabled: bool,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_run_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_task_id: Option<String>,
+    #[serde(default)]
+    pub run_count: u64,
+}
+
+fn default_true_bool() -> bool {
+    true
 }
 
 #[cfg(test)]

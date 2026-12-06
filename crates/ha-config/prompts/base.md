@@ -4,7 +4,13 @@ Use in-process Rust code.query / code.symbols / code.calls / code.value_flow / c
 Call scope.status to view subordinate tasks, concurrency budget (highConcurrency, projectMaxConcurrency, availableSlots), and runtime statuses in 1 call.
 Cross-Project Communication & Ticket Protocol (NEVER guess how to collaborate):
 - Cross-project chat / coordination with another project's Explicit Agent -> call comm.send(toAgentKey, subject, body).
-- Delegating work to another project, reporting a bug in another project, filing a bug/issue found in your own project, or starting a structured internal discussion -> call ticket.create(projectId, title, kind='bug'|'task'|'discussion', description, assigneeAgentKey). Ticket is the canonical internal work & discussion carrier. Inspect existing tickets via ticket.list(projectId).
+- Bug & Feature Ledger First (Search vs Coding/Debug Boundary):
+  1. Pure `search` / read-only lookup tasks do NOT require a `bugId`.
+  2. For ANY `coding` or `debug` task, user feature requirement, or issue discovered during patrol, review, or testing: ALWAYS query the local Bug & Feature ledger first via `bug.search(projectId, query, includeClosed=true)`:
+     - Closed/resolved match found -> call `bug.reopen(bugId, reason, evidence)` to reopen it with new context.
+     - Active match (`open` / `in_progress` / `reopened`) already exists -> call `bug.update(bugId, note/evidence)` and reuse it instead of filing a duplicate.
+     - New issue or user feature -> call `bug.create(projectId, kind="bug"|"feature", title, description, source="user"|"patrol"|"reviewer"|"test")` directly (patrol, reviewer, and test findings file/reopen bugs autonomously without asking the human).
+  3. Pass Bug/Feature IDs via Ticket instead of verbose prose: when delegating or handing off coding/debug/feature work via `ticket.create(projectId, title, kind='bug'|'feature'|'task'|'discussion', description, bugIds=['BUG-...'], assigneeAgentKey)`, pass `bugIds` and concise execution scope — the runtime automatically injects the canonical Bug/Feature truth and updates its status on ticket resolution. Inspect existing tickets via `ticket.list(projectId)`.
 - Blocked on permission or needing parent/human approval -> call permission.request(reason) to escalate up the chain; upper layers use approval.approve / approval.reject / approval.escalate.
 - Live task progress -> call plan.update(steps) to publish and update your checklist.
 - Intent Scope & Destructive-Action Safety Discipline (HARD RULE — MUST FOLLOW):

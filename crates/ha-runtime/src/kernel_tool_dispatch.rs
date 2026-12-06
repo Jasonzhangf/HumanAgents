@@ -93,6 +93,98 @@ impl KernelRuntime {
                 let removed = self.unsubscribe_patrol(sid);
                 Some(ok(json!({ "ok": removed, "subscriptionId": sid }).to_string()))
             }
+            "patrol.create" => {
+                let title = call.arguments.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                let description = call.arguments.get("description").and_then(|v| v.as_str()).unwrap_or("");
+                let check_prompt = call.arguments.get("checkPrompt").and_then(|v| v.as_str()).unwrap_or("");
+                let project_id = call
+                    .arguments
+                    .get("projectId")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or(snap.project_id.as_deref())
+                    .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID)
+                    .to_string();
+                let deliver_to = call
+                    .arguments
+                    .get("deliverToAgentKey")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string);
+                let enabled = call.arguments.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+                let args_val = serde_json::to_value(&call.arguments).unwrap_or_default();
+                match crate::patrol_jobs::parse_schedule_from_json(&args_val) {
+                    Ok(schedule) => match self.create_patrol_job(crate::patrol_jobs::CreatePatrolJobParams {
+                        project_id,
+                        title: title.to_string(),
+                        description: description.to_string(),
+                        check_prompt: check_prompt.to_string(),
+                        schedule,
+                        deliver_to_agent_key: deliver_to,
+                        created_by_agent: holder.to_string(),
+                        enabled,
+                    }) {
+                        Ok(job) => Some(ok(json!({ "ok": true, "job": job }).to_string())),
+                        Err(e) => Some(err(e.to_string())),
+                    },
+                    Err(e) => Some(err(e)),
+                }
+            }
+            "patrol.list" => {
+                let pid = call
+                    .arguments
+                    .get("projectId")
+                    .and_then(|v| v.as_str())
+                    .or(snap.project_id.as_deref());
+                let jobs = self.list_patrol_jobs(pid);
+                Some(ok(json!({ "ok": true, "jobs": jobs }).to_string()))
+            }
+            "patrol.update" => {
+                let jid = call.arguments.get("jobId").and_then(|v| v.as_str()).unwrap_or("");
+                let has_schedule_field = call.arguments.get("scheduleKind").is_some()
+                    || call.arguments.get("intervalMinutes").is_some()
+                    || call.arguments.get("timeOfDay").is_some()
+                    || call.arguments.get("weekdays").is_some()
+                    || call.arguments.get("timezone").is_some()
+                    || call.arguments.get("schedule").is_some();
+                let schedule_opt = if has_schedule_field {
+                    let args_val = serde_json::to_value(&call.arguments).unwrap_or_default();
+                match crate::patrol_jobs::parse_schedule_from_json(&args_val) {
+                        Ok(s) => Some(s),
+                        Err(e) => return Some(err(e)),
+                    }
+                } else {
+                    None
+                };
+                match self.update_patrol_job(
+                    jid,
+                    crate::patrol_jobs::UpdatePatrolJobParams {
+                        title: call.arguments.get("title").and_then(|v| v.as_str()).map(ToString::to_string),
+                        description: call.arguments.get("description").and_then(|v| v.as_str()).map(ToString::to_string),
+                        check_prompt: call.arguments.get("checkPrompt").and_then(|v| v.as_str()).map(ToString::to_string),
+                        schedule: schedule_opt,
+                        deliver_to_agent_key: call.arguments.get("deliverToAgentKey").and_then(|v| v.as_str()).map(ToString::to_string),
+                        enabled: call.arguments.get("enabled").and_then(|v| v.as_bool()),
+                    },
+                ) {
+                    Ok(job) => Some(ok(json!({ "ok": true, "job": job }).to_string())),
+                    Err(e) => Some(err(e.to_string())),
+                }
+            }
+            "patrol.delete" => {
+                let jid = call.arguments.get("jobId").and_then(|v| v.as_str()).unwrap_or("");
+                match self.delete_patrol_job(jid) {
+                    Ok(_) => Some(ok(json!({ "ok": true, "deletedJobId": jid }).to_string())),
+                    Err(e) => Some(err(e.to_string())),
+                }
+            }
+            "patrol.trigger" => {
+                let jid = call.arguments.get("jobId").and_then(|v| v.as_str()).unwrap_or("");
+                match self.trigger_patrol_job(jid, true) {
+                    Ok(v) => Some(ok(v.to_string())),
+                    Err(e) => Some(err(e.to_string())),
+                }
+            }
             "scope.status" => {
                 let pid = call
                     .arguments
@@ -388,6 +480,7 @@ impl KernelRuntime {
                 let raw_subagent_role = call
                     .arguments
                     .get("subagentRole")
+                    .or_else(|| call.arguments.get("subagent_role"))
                     .and_then(|v| v.as_str())
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
@@ -426,6 +519,14 @@ impl KernelRuntime {
                 }
                 let parsed_subagent_role: Option<ha_types::SubagentRole> = raw_subagent_role
                     .and_then(|s| serde_json::from_value(serde_json::Value::String(s.to_lowercase())).ok());
+                if caller_role == ha_types::ConsoleAgentRole::Implicit
+                    && !is_cross_project
+                    && parsed_subagent_role.is_none()
+                {
+                    return Some(err(
+                        "角色声明缺失：隐式编排 Agent 派发项目内子任务必须显式指定 subagentRole=\"planner\" | \"worker\" | \"reviewer\"（禁止创建无角色子任务，否则会丢失只读/审查身份并无法铸造 ReviewReceipt）。请补齐 subagentRole 后重新调用 task.create。".to_string(),
+                    ));
+                }
                 // Single-Dispatch Forward-Completion Guard: never dispatch a duplicate live copy
                 // of the same logical task (same normalized title in the same project scope).
                 let norm_title = title.trim().to_lowercase();
@@ -559,8 +660,32 @@ impl KernelRuntime {
                         .filter(|s| !s.is_empty())
                         .map(ToString::to_string)
                 };
+                let bug_ids: Vec<String> = call
+                    .arguments
+                    .get("bugIds")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                            .filter(|s| !s.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for bid in &bug_ids {
+                    if self.get_bug(bid).is_none() {
+                        return Some(err(format!(
+                            "未知的 Bug/Feature ID：{bid}。请先调用 bug.search 核查或 bug.create 建单后再传入 bugIds。"
+                        )));
+                    }
+                }
+                if !bug_ids.is_empty() {
+                    let bug_ctx = self.format_bugs_context_for_ticket(&bug_ids);
+                    if !bug_ctx.is_empty() {
+                        effective_directive = format!("{effective_directive}{bug_ctx}");
+                    }
+                }
                 let minted_ticket_id = self
-                    .mint_dispatch_ticket(
+                    .mint_dispatch_ticket_with_bugs(
                         dispatch_proj,
                         snap.ticket_id.as_deref(),
                         &title,
@@ -569,6 +694,7 @@ impl KernelRuntime {
                         Some(task_id),
                         assignee_str,
                         None,
+                        &bug_ids,
                     )
                     .ok()
                     .map(|t| t.ticket_id);
@@ -1024,15 +1150,52 @@ impl KernelRuntime {
                     .arguments
                     .get("assigneeAgentKey")
                     .and_then(|v| v.as_str());
+                let bug_ids: Vec<String> = call
+                    .arguments
+                    .get("bugIds")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                            .filter(|s| !s.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for bid in &bug_ids {
+                    if self.get_bug(bid).is_none() {
+                        return Some(err(format!(
+                            "未知的 Bug/Feature ID：{bid}。请先调用 bug.search 核查或 bug.create 建单后再传入 bugIds。"
+                        )));
+                    }
+                }
                 let effective_desc = desc.to_string();
                 if let Some((remote_dev_id, remote_dev_name)) = self.remote_machine_for_project(target_proj) {
+                    let bug_ctx = self.format_bugs_context_for_ticket(&bug_ids);
+                    let local_origin_tkt = self
+                        .mint_dispatch_ticket_with_bugs(
+                            target_proj,
+                            snap.ticket_id.as_deref(),
+                            title,
+                            &effective_desc,
+                            holder,
+                            Some(task_id),
+                            assignee.unwrap_or(&format!("remote:{remote_dev_id}")),
+                            None,
+                            &bug_ids,
+                        )
+                        .ok()
+                        .map(|t| t.ticket_id);
                     let payload = json!({
                         "projectId": target_proj,
                         "kind": kind,
                         "title": title,
                         "description": effective_desc,
+                        "bugIds": bug_ids,
+                        "bugContext": bug_ctx,
+                        "assigneeAgentKey": assignee,
                         "fromAgentKey": holder,
                         "fromTaskId": task_id,
+                        "originTicketId": local_origin_tkt,
                     });
                     return match self
                         .send_remote_envelope(&remote_dev_id, "ticket.create", payload, "durable_queue")
@@ -1041,6 +1204,7 @@ impl KernelRuntime {
                         Ok(res) => Some(ok(json!({
                             "created": res.ok,
                             "remote": true,
+                            "originTicketId": local_origin_tkt,
                             "targetMachineId": remote_dev_id,
                             "targetMachineName": remote_dev_name,
                             "delivery": res,
@@ -1052,7 +1216,7 @@ impl KernelRuntime {
                         ))),
                     };
                 }
-                match self.create_structured_ticket(
+                match self.create_structured_ticket_with_bugs(
                     target_proj,
                     kind,
                     title,
@@ -1060,12 +1224,154 @@ impl KernelRuntime {
                     assignee,
                     holder,
                     Some(task_id),
+                    &bug_ids,
                 ) {
                     Ok(rec) => Some(ok(json!({
                         "created": true,
                         "ticket": rec,
                         "nextActionHint": "Ticket 已派发给目标项目，下游回传 summary 或需裁决时框架会自动唤醒你。如当前无其他立即可处理事项，建议直接调用 turn.end(outcome=\"succeeded\", summary=\"...\") 进入 IDLE 状态以随时承接新项目，无需原地 sleep 轮询等待。"
                     }).to_string())),
+                    Err(e) => Some(err(e.to_string())),
+                }
+            }
+            "bug.search" => {
+                let target_proj = call
+                    .arguments
+                    .get("projectId")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .or(snap.project_id.as_deref());
+                let query = call
+                    .arguments
+                    .get("query")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let kind = call
+                    .arguments
+                    .get("kind")
+                    .and_then(|v| v.as_str())
+                    .map(ha_types::BugKind::parse_loose);
+                let include_closed = call
+                    .arguments
+                    .get("includeClosed")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let bugs = self.search_bugs(target_proj, query, kind, include_closed);
+                Some(ok(json!({
+                    "projectId": target_proj,
+                    "query": query,
+                    "includeClosed": include_closed,
+                    "count": bugs.len(),
+                    "bugs": bugs,
+                })
+                .to_string()))
+            }
+            "bug.create" => {
+                let target_proj = call
+                    .arguments
+                    .get("projectId")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .or(snap.project_id.as_deref());
+                let kind_raw = call
+                    .arguments
+                    .get("kind")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("bug");
+                let kind = ha_types::BugKind::parse_loose(kind_raw);
+                let title = call
+                    .arguments
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let description = call
+                    .arguments
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let severity = call.arguments.get("severity").and_then(|v| v.as_str());
+                let source = call.arguments.get("source").and_then(|v| v.as_str());
+                let tags: Vec<String> = call
+                    .arguments
+                    .get("tags")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str().map(ToString::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let evidence: Vec<String> = call
+                    .arguments
+                    .get("evidence")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str().map(ToString::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                match self.create_bug(
+                    target_proj,
+                    kind,
+                    title,
+                    description,
+                    severity,
+                    source,
+                    tags,
+                    evidence,
+                    holder,
+                ) {
+                    Ok(rec) => Some(ok(json!({ "created": true, "bug": rec }).to_string())),
+                    Err(e) => Some(err(e.to_string())),
+                }
+            }
+            "bug.reopen" => {
+                let bug_id = call
+                    .arguments
+                    .get("bugId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let reason = call
+                    .arguments
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let evidence = call.arguments.get("evidence").and_then(|v| v.as_str());
+                let source = call.arguments.get("source").and_then(|v| v.as_str());
+                match self.reopen_bug(bug_id, reason, evidence, source, holder) {
+                    Ok(rec) => Some(ok(json!({ "reopened": true, "bug": rec }).to_string())),
+                    Err(e) => Some(err(e.to_string())),
+                }
+            }
+            "bug.update" => {
+                let bug_id = call
+                    .arguments
+                    .get("bugId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let status = call
+                    .arguments
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .and_then(ha_types::BugStatus::parse_loose);
+                let note = call.arguments.get("note").and_then(|v| v.as_str());
+                let evidence = call.arguments.get("evidence").and_then(|v| v.as_str());
+                let resolution = call.arguments.get("resolution").and_then(|v| v.as_str());
+                let linked_ticket = call
+                    .arguments
+                    .get("linkedTicketId")
+                    .and_then(|v| v.as_str());
+                match self.update_bug(
+                    bug_id,
+                    status,
+                    note,
+                    evidence,
+                    resolution,
+                    linked_ticket,
+                    holder,
+                ) {
+                    Ok(rec) => Some(ok(json!({ "updated": true, "bug": rec }).to_string())),
                     Err(e) => Some(err(e.to_string())),
                 }
             }
@@ -1543,12 +1849,27 @@ impl KernelRuntime {
                 }
             }
             "turn.end" => {
-                let outcome = call
+                let raw_outcome = call
                     .arguments
                     .get("outcome")
                     .and_then(|v| v.as_str())
                     .unwrap_or("succeeded")
                     .to_string();
+                let explicit_verdict = call
+                    .arguments
+                    .get("verdict")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_ascii_lowercase());
+                // Typed Reviewer Verdict Law: if an independent Reviewer declares verdict="rejected"
+                // (even with outcome="succeeded"), treat the turn outcome as "failed" so the runtime
+                // mints `ReviewReceipt(verdict="rejected")` and bounces directly back to parent.
+                let outcome = if snap.subagent_role == Some(ha_types::SubagentRole::Reviewer)
+                    && matches!(explicit_verdict.as_deref(), Some("rejected" | "reject" | "blocking"))
+                {
+                    "failed".to_string()
+                } else {
+                    raw_outcome
+                };
                 let raw_summary = call
                     .arguments
                     .get("summary")
@@ -1586,11 +1907,16 @@ impl KernelRuntime {
                     .unwrap_or(false);
                 // Mandatory Reviewer Runtime Receipt Gate: for any Coding/Debug task (or task with
                 // writeScope / file_changes), the Implicit Orchestrator MUST obtain a runtime-minted
-                // `ReviewReceipt` (`verdict == "ok"`) from an independent `reviewer` before `turn.end(succeeded)`.
+                // `ReviewReceipt` (`verdict == "ok"`) from an independent `reviewer` before final
+                // `turn.end(succeeded)`.
+                // IMPORTANT: When this task still has live in-flight children/tickets
+                // (`has_inflight_delegations`), `turn.end` enters Delegated Standby (it does NOT
+                // finalize or return ownership) — NEVER block standby waiting on its own children!
                 if !should_rollback
                     && outcome == "succeeded"
                     && ha_types::ConsoleAgentRole::from_agent_key(holder)
                         == ha_types::ConsoleAgentRole::Implicit
+                    && !self.has_inflight_delegations(task_id)
                 {
                     if let Err(msg) = self.check_review_receipt_gate(task_id) {
                         return Some(err(msg));
@@ -1733,26 +2059,16 @@ impl KernelRuntime {
                             json!({ "taskId": task_id, "standbyWaitingChildren": true }),
                         );
                     } else {
+                        // Ensure finished task is immediately removed from pending queue so parent
+                        // `has_inflight_delegations` accurately reflects that this child has completed.
+                        {
+                            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                            st.queue.retain(|id| id != task_id);
+                        }
                         // Reconcile any remaining open plan steps before returning ownership
                         self.reconcile_plan_steps_on_terminal(task_id, &outcome);
-                        // Record mandatory return summary on the bound hierarchical Ticket/Sub-Ticket
-                        if let Some(ref bound_tkt) = snap.ticket_id {
-                            let is_rej = matches!(outcome.as_str(), "failed" | "stopped");
-                            let mut tdata = std::collections::BTreeMap::new();
-                            tdata.insert("ticketId".into(), serde_json::Value::String(bound_tkt.clone()));
-                            tdata.insert("actor".into(), serde_json::Value::String(holder.to_string()));
-                            tdata.insert("summary".into(), serde_json::Value::String(user_summary.clone()));
-                            tdata.insert(
-                                if is_rej { "reason" } else { "resolution" }.into(),
-                                serde_json::Value::String(user_summary.clone()),
-                            );
-                            let _ = self.store.append(
-                                &self.tickets_journal_path(),
-                                if is_rej { "ticket.rejected" } else { "ticket.resolved" },
-                                tdata,
-                            );
-                        }
-                        // Return ownership back to creator on succeeded / failed / stopped so no task stalls orphaned
+                        // Return ownership back to creator FIRST so Reviewer ReviewReceipt is minted
+                        // cleanly and task transitions before ticket resolution callbacks fire.
                         let _ = self.return_ownership_to_creator(
                             task_id,
                             snap,
@@ -1760,6 +2076,34 @@ impl KernelRuntime {
                             &outcome,
                             &user_summary,
                         );
+                        // Record mandatory return summary on the bound hierarchical Ticket/Sub-Ticket:
+                        // for top-level ticket-bound tasks, route through `resolve_or_reject_ticket`
+                        // so Bug propagation, SSE broadcast, and originator wakeup are never bypassed.
+                        if let Some(ref bound_tkt) = snap.ticket_id {
+                            let is_rej = matches!(outcome.as_str(), "failed" | "stopped");
+                            if snap.subagent_role.is_none() {
+                                let _ = self.resolve_or_reject_ticket(
+                                    bound_tkt,
+                                    holder,
+                                    is_rej,
+                                    &user_summary,
+                                );
+                            } else {
+                                let mut tdata = std::collections::BTreeMap::new();
+                                tdata.insert("ticketId".into(), serde_json::Value::String(bound_tkt.clone()));
+                                tdata.insert("actor".into(), serde_json::Value::String(holder.to_string()));
+                                tdata.insert("summary".into(), serde_json::Value::String(user_summary.clone()));
+                                tdata.insert(
+                                    if is_rej { "reason" } else { "resolution" }.into(),
+                                    serde_json::Value::String(user_summary.clone()),
+                                );
+                                let _ = self.store.append(
+                                    &self.tickets_journal_path(),
+                                    if is_rej { "ticket.rejected" } else { "ticket.resolved" },
+                                    tdata,
+                                );
+                            }
+                        }
                     }
                 }
                 // Strict Issuer-Only User Display Law: ONLY Explicit / CEO agents (the user-facing

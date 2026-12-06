@@ -380,7 +380,7 @@ impl KernelRuntime {
     /// Reconstruct all non-removed memory entries (both approved and unapproved/pending).
     pub fn list_active_memories(&self, project_id: Option<&str>) -> Vec<MemoryEntry> {
         let path = self.config.data_root.join("memory").join("pending.jsonl");
-        let entries = self.store.replay_tail(&path, 500, 1024 * 1024);
+        let entries = self.store.replay(&path);
         let mut approved_ids = HashSet::new();
         let mut removed_ids = HashSet::new();
         let mut review_by_id: std::collections::HashMap<String, ha_types::MemoryReviewAdvice> =

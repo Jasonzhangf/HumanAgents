@@ -115,7 +115,10 @@ impl KernelRuntime {
             }
         } else {
             let role = ConsoleAgentRole::from_agent_key(&holder);
-            let allowed = default_allowed_tools(role);
+            let allowed = snap
+                .subagent_role
+                .and_then(ha_config::read_only_subagent_tools)
+                .unwrap_or_else(|| default_allowed_tools(role));
             let is_reviewer_subagent = snap.subagent_role == Some(ha_types::SubagentRole::Reviewer);
             let tools: Vec<ToolDefinition> = core_tool_definitions_for_role(role)
                 .into_iter()
@@ -1115,6 +1118,8 @@ impl KernelRuntime {
                             break;
                         }
                         let save_success_logs = self.save_success_logs_enabled();
+                        let mut effective_sandbox = self.config.sandbox.clone();
+                        effective_sandbox.safety_guard = self.get_safety_guard();
                         let tctx = ToolContext {
                             task_id,
                             agent_key: snap.agent_key.as_deref(),
@@ -1124,7 +1129,7 @@ impl KernelRuntime {
                             } else {
                                 None
                             },
-                            sandbox: &self.config.sandbox,
+                            sandbox: &effective_sandbox,
                         };
                         let mut turn_ended = false;
                         let can_run_parallel_readonly = tool_calls.len() > 1
@@ -1153,7 +1158,7 @@ impl KernelRuntime {
                                 } else {
                                     None
                                 };
-                                let sb_owned = self.config.sandbox.clone();
+                                let sb_owned = effective_sandbox.clone();
                                 set.spawn(async move {
                                     let t0 = std::time::Instant::now();
                                     let ctx = ToolContext {
@@ -1881,8 +1886,19 @@ impl KernelRuntime {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("s0");
-        let existing_count = self.store.replay(&self.agent_debug_trace_path(agent_key)).len();
-        format!("{proj_seg}.{role_seg}.{session_seg}.req-{:04}", existing_count + 1)
+        static REQ_SEQ_CACHE: std::sync::OnceLock<
+            std::sync::Mutex<std::collections::HashMap<PathBuf, u64>>,
+        > = std::sync::OnceLock::new();
+        let trace_path = self.agent_debug_trace_path(agent_key);
+        let cache = REQ_SEQ_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+        let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+        let counter = map.entry(trace_path.clone()).or_insert_with(|| {
+            std::fs::read(&trace_path)
+                .map(|bytes| bytes.iter().filter(|&&b| b == b'\n').count() as u64)
+                .unwrap_or(0)
+        });
+        *counter += 1;
+        format!("{proj_seg}.{role_seg}.{session_seg}.req-{:04}", *counter)
     }
 
     pub fn agent_debug_trace_path(&self, agent_key: &str) -> PathBuf {

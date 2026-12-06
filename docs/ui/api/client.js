@@ -293,6 +293,29 @@ export const apiClient = {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ autoReject: Boolean(autoReject) }),
   }),
+  listBugs: ({ projectId = '', q = '', kind = '', includeClosed = true } = {}) => {
+    const qs = new URLSearchParams();
+    if (projectId) qs.set('projectId', projectId);
+    if (q) qs.set('q', q);
+    if (kind) qs.set('kind', kind);
+    qs.set('includeClosed', includeClosed ? 'true' : 'false');
+    return requestJson(`/api/bugs?${qs.toString()}`).catch((err) => ({ ok: false, error: err?.message || 'failed', count: 0, bugs: [] }));
+  },
+  createBug: (payload) => requestJson('/api/bugs', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload || {}),
+  }),
+  reopenBug: (id, reason, evidence = '') => requestJson(`/api/bugs/${encodeURIComponent(id)}/reopen`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ reason, evidence }),
+  }),
+  updateBug: (id, payload) => requestJson(`/api/bugs/${encodeURIComponent(id)}/update`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload || {}),
+  }),
   readFile: (path, cwd = '') => {
     const qs = new URLSearchParams({ path });
     if (cwd) qs.set('cwd', cwd);
@@ -398,6 +421,37 @@ export const apiClient = {
     body: JSON.stringify({ mode }),
   }),
   sendChat: (payload) => requestJson('/api/chat', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  }),
+  listPatrolJobs: (projectId) => requestJson(`/api/patrol-jobs${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
+  createPatrolJob: (payload) => requestJson('/api/patrol-jobs', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  }),
+  updatePatrolJob: (id, payload) => requestJson(`/api/patrol-jobs/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  }),
+  deletePatrolJob: (id) => requestJson(`/api/patrol-jobs/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  }),
+  triggerPatrolJob: (id) => requestJson(`/api/patrol-jobs/${encodeURIComponent(id)}/trigger`, {
+    method: 'POST',
+  }),
+  getSafetyGuard: () => requestJson('/api/safety-guard'),
+  saveSafetyGuard: (cfg) => requestJson('/api/safety-guard', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(cfg),
+  }),
+  resetSafetyGuard: () => requestJson('/api/safety-guard/reset', {
+    method: 'POST',
+  }),
+  testSafetyGuard: (payload) => requestJson('/api/safety-guard/test', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(payload),

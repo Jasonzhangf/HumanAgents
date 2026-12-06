@@ -1,4 +1,5 @@
 mod agy_backend;
+mod bugs;
 mod checkpoint_mgmt;
 mod cluster;
 pub mod codex_oauth;
@@ -6,6 +7,7 @@ mod escalation;
 mod intake;
 mod kernel_tool_dispatch;
 mod memory;
+pub mod patrol_jobs;
 pub mod stats;
 mod storage;
 mod task_archive;
@@ -170,6 +172,8 @@ pub(crate) struct RuntimeState {
     pub(crate) save_success_logs: bool,
     pub(crate) patrol_woken_parents: HashMap<String, String>,
     pub(crate) patrol_subscriptions: HashMap<String, PatrolSubscription>,
+    pub(crate) patrol_jobs: HashMap<String, ha_types::PatrolJob>,
+    pub(crate) safety_guard: ha_types::SafetyGuardConfig,
     pub(crate) pending_timers: HashMap<String, TimerScheduleRecord>,
     pub(crate) provider_pool: BTreeMap<String, ha_config::ProviderPoolEntry>,
     pub(crate) subagent_defaults: BTreeMap<String, ha_config::SubagentDefaultConfig>,
@@ -248,6 +252,10 @@ impl KernelRuntime {
         let initial_subagent_defaults = config.subagent_defaults.clone();
         let initial_default_provider_id = config.default_provider_id.clone();
         let initial_default_model_id = config.default_model_id.clone();
+        let initial_safety_guard = std::fs::read_to_string(config.data_root.join("safety-guard.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<ha_types::SafetyGuardConfig>(&s).ok())
+            .unwrap_or_default();
         let runtime = Arc::new(Self {
             config,
             store,
@@ -265,6 +273,8 @@ impl KernelRuntime {
                 save_success_logs,
                 patrol_woken_parents: HashMap::new(),
                 patrol_subscriptions: HashMap::new(),
+                patrol_jobs: HashMap::new(),
+                safety_guard: initial_safety_guard,
                 pending_timers: HashMap::new(),
                 provider_pool: initial_provider_pool,
                 subagent_defaults: initial_subagent_defaults,
@@ -286,6 +296,7 @@ impl KernelRuntime {
         if !skip_recovery {
             runtime.ensure_today_daily_backup();
             runtime.restore_patrol_subscriptions();
+            runtime.restore_and_spawn_patrol_jobs();
             runtime.restore_pending_timers();
             runtime.spawn_midnight_memory_consolidator();
             runtime.spawn_zterm_bridge_loop();
@@ -839,6 +850,37 @@ impl KernelRuntime {
             }
         }
         false
+    }
+
+    pub fn get_safety_guard(&self) -> ha_types::SafetyGuardConfig {
+        self.state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .safety_guard
+            .clone()
+    }
+
+    pub fn set_safety_guard(
+        &self,
+        cfg: ha_types::SafetyGuardConfig,
+    ) -> Result<ha_types::SafetyGuardConfig, KernelError> {
+        ha_operators::tool_ops::validate_safety_guard_config(&cfg)
+            .map_err(KernelError::Invalid)?;
+        if let Ok(raw) = serde_json::to_string_pretty(&cfg) {
+            let _ = write_file_atomic(&self.config.data_root.join("safety-guard.json"), &raw);
+        }
+        self.state
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .safety_guard = cfg.clone();
+        self.broadcast_update("safety_guard.updated", json!({ "enabled": cfg.enabled }));
+        Ok(cfg)
+    }
+
+    pub fn reset_safety_guard(&self) -> ha_types::SafetyGuardConfig {
+        let def = ha_types::SafetyGuardConfig::default();
+        let _ = self.set_safety_guard(def.clone());
+        def
     }
 
     pub fn list_tasks(&self, project_id: Option<&str>) -> Vec<ProjectedTask> {
@@ -1851,11 +1893,6 @@ impl KernelRuntime {
         let rt = Arc::clone(self);
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(wait_secs)).await;
-            {
-                let mut st = rt.state.write().unwrap_or_else(|e| e.into_inner());
-                st.pending_timers.remove(&rec.timer_id);
-            }
-            rt.save_pending_timers();
             while rt.is_agent_busy(&rec.holder_agent) {
                 tokio::time::sleep(std::time::Duration::from_secs(15)).await;
             }
@@ -1898,6 +1935,13 @@ impl KernelRuntime {
                     let _ = rt.enqueue(tid);
                 }
             }
+            // Remove timer from persistent store only AFTER wakeup delivery succeeds
+            // so a crash during busy-deferral never loses the timer.
+            {
+                let mut st = rt.state.write().unwrap_or_else(|e| e.into_inner());
+                st.pending_timers.remove(&rec.timer_id);
+            }
+            rt.save_pending_timers();
             rt.broadcast_update(
                 "timer.fired",
                 json!({
@@ -2133,6 +2177,7 @@ impl KernelRuntime {
             );
 
             // If the parent task exists and is currently idle, wake it immediately so it can act.
+            let mut woke_parent = false;
             if let Some(ref pid) = parent_tid_opt {
                 let should_wake_parent = {
                     let st = self.state.read().unwrap_or_else(|e| e.into_inner());
@@ -2161,12 +2206,253 @@ impl KernelRuntime {
                             .insert(pid.clone(), rebuilt);
                     }
                     let _ = self.enqueue(pid);
+                    woke_parent = true;
+                }
+            }
+            if !woke_parent {
+                if let Some(snap_for_hub) = self
+                    .state
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .tasks
+                    .get(&tid)
+                    .cloned()
+                {
+                    let hub = self.resolve_registered_explicit_hub(&snap_for_hub);
+                    if hub != holder {
+                        let _ = self.send_agent_comm(
+                            "framework-monitor",
+                            &hub,
+                            "卡死任务兜底责任人唤醒",
+                            &notice,
+                        );
+                        self.wake_explicit_hub_for_lifecycle(&hub, snap_for_hub.project_id.as_deref(), &notice);
+                    }
                 }
             }
 
             alerted.push(tid);
         }
         alerted
+    }
+
+    fn wake_explicit_hub_for_lifecycle(
+        self: &Arc<Self>,
+        hub_agent: &str,
+        project_id: Option<&str>,
+        notice: &str,
+    ) {
+        let existing_main = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let found = st
+                .tasks
+                .values()
+                .filter(|t| !t.archived && t.agent_key.as_deref() == Some(hub_agent))
+                .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                .map(|t| t.task_id.clone());
+            if let Some(ref tid) = found {
+                if st.active.contains(tid) {
+                    st.pending_requeue.insert(tid.clone());
+                    return;
+                }
+            }
+            found
+        };
+        if let Some(tid) = existing_main {
+            let mut upd = BTreeMap::new();
+            upd.insert("directive".into(), Value::String(notice.to_string()));
+            upd.insert("stage".into(), Value::String("executing".into()));
+            upd.insert("progressNote".into(), Value::String("框架生命周期守护唤醒责任人".into()));
+            let _ = self.store.append(&self.store.journal_path(&tid), "task.updated", upd);
+            if let Some(rebuilt) = self.store.rebuild_task_snapshot(&tid) {
+                self.state
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .tasks
+                    .insert(tid.clone(), rebuilt);
+            }
+            let _ = self.enqueue(&tid);
+        } else {
+            let _ = self.create_task(
+                TaskCreateInput {
+                    title: "[生命周期守护唤醒]".into(),
+                    directive: notice.to_string(),
+                    project_id: project_id.map(ToString::to_string),
+                    agent_key: Some(hub_agent.to_string()),
+                    initial_owner: Some(hub_agent.to_string()),
+                    creator_id: Some("framework-monitor".into()),
+                    ..TaskCreateInput::default()
+                },
+                true,
+            );
+        }
+    }
+
+    /// Full-lifecycle zombie watchdog covering non-Running states (`Blocked`, `ReadyForReview`, `Queued`).
+    /// Guarantees every live task has a live responsible owner that is woken automatically so no task
+    /// can silently stall or become an unmonitored orphan.
+    pub fn detect_zombie_lifecycle_tasks(self: &Arc<Self>, threshold_secs: u64) -> Vec<String> {
+        self.detect_zombie_lifecycle_tasks_at(threshold_secs, chrono::Utc::now())
+    }
+
+    pub fn detect_zombie_lifecycle_tasks_at(
+        self: &Arc<Self>,
+        threshold_secs: u64,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Vec<String> {
+        if self.get_startup_inference_gate().paused {
+            return Vec::new();
+        }
+        let snapshot_list: Vec<(TaskSnapshot, bool, bool)> = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.tasks
+                .values()
+                .filter(|t| !t.archived && t.stage != Some(TaskStage::Closed))
+                .filter(|t| {
+                    matches!(
+                        t.status,
+                        TaskStatus::Blocked | TaskStatus::ReadyForReview | TaskStatus::Queued
+                    )
+                })
+                .map(|t| {
+                    let in_active = st.active.contains(&t.task_id);
+                    let in_queue = st.queue.iter().any(|q| q == &t.task_id);
+                    (t.clone(), in_active, in_queue)
+                })
+                .collect()
+        };
+
+        let mut recovered = Vec::new();
+        for (snap, in_active, in_queue) in snapshot_list {
+            if in_active {
+                continue;
+            }
+            let Ok(updated_dt) = chrono::DateTime::parse_from_rfc3339(&snap.updated_at) else {
+                continue;
+            };
+            let idle_secs = now
+                .signed_duration_since(updated_dt.with_timezone(&chrono::Utc))
+                .num_seconds();
+            if idle_secs < threshold_secs as i64 {
+                continue;
+            }
+            let tid = snap.task_id.clone();
+            match snap.status {
+                TaskStatus::Blocked => {
+                    // Only auto-wake Manager for internal Blocked tasks (not human-only WaitingUser).
+                    if snap.pending_approval.as_ref().map(|a| a.requires_human).unwrap_or(false) {
+                        continue;
+                    }
+                    let dedup_key = format!("zombie-blocked:{tid}:{}", snap.updated_at);
+                    {
+                        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                        if st.patrol_woken_parents.contains_key(&dedup_key) {
+                            continue;
+                        }
+                        st.patrol_woken_parents.insert(dedup_key, "woken".into());
+                    }
+                    let owner = snap
+                        .current_owner
+                        .as_deref()
+                        .filter(|o| {
+                            matches!(
+                                ha_types::ConsoleAgentRole::from_agent_key(o),
+                                ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+                            )
+                        })
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| self.resolve_registered_explicit_hub(&snap));
+                    let notice = format!(
+                        "[生命周期守护 · 待裁决唤醒] 任务「{}」（{tid}）已在 Blocked 状态滞留 {idle_secs} 秒等待裁决。请按正规工程与架构规范立即审核并通过 approval.approve / approval.reject / task.close 推进。",
+                        snap.title
+                    );
+                    let _ = self.send_agent_comm("framework-monitor", &owner, "待裁决任务超时提醒", &notice);
+                    self.wake_explicit_hub_for_lifecycle(&owner, snap.project_id.as_deref(), &notice);
+                    recovered.push(tid);
+                }
+                TaskStatus::ReadyForReview => {
+                    let dedup_key = format!("zombie-rfr:{tid}:{}", snap.updated_at);
+                    {
+                        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                        if st.patrol_woken_parents.contains_key(&dedup_key) {
+                            continue;
+                        }
+                        st.patrol_woken_parents.insert(dedup_key, "woken".into());
+                    }
+                    let parent_alive = snap.parent_task_id.as_deref().and_then(|pid| {
+                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                        st.tasks.get(pid).and_then(|p| {
+                            if !p.archived && p.stage != Some(TaskStage::Closed) {
+                                Some(pid.to_string())
+                            } else {
+                                None
+                            }
+                        })
+                    });
+                    let notice = format!(
+                        "[生命周期守护 · 待验收未收口] 子任务「{}」（{tid}）已处于 ReadyForReview 达 {idle_secs} 秒尚未收口。请立即验收结果并调用 task.close 收口。",
+                        snap.title
+                    );
+                    if let Some(pid) = parent_alive {
+                        let mut upd = BTreeMap::new();
+                        upd.insert("directive".into(), Value::String(notice));
+                        upd.insert("stage".into(), Value::String("executing".into()));
+                        let _ = self.store.append(&self.store.journal_path(&pid), "task.updated", upd);
+                        if let Some(rebuilt) = self.store.rebuild_task_snapshot(&pid) {
+                            self.state
+                                .write()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .tasks
+                                .insert(pid.clone(), rebuilt);
+                        }
+                        let _ = self.enqueue(&pid);
+                    } else {
+                        let hub = self.resolve_registered_explicit_hub(&snap);
+                        let _ = self.send_agent_comm("framework-monitor", &hub, "孤儿待验收子任务收口提醒", &notice);
+                        self.wake_explicit_hub_for_lifecycle(&hub, snap.project_id.as_deref(), &notice);
+                    }
+                    recovered.push(tid);
+                }
+                TaskStatus::Queued => {
+                    let failed_deps: Vec<String> = {
+                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                        snap.depends_on
+                            .iter()
+                            .filter(|dep| {
+                                st.tasks
+                                    .get(*dep)
+                                    .map(|d| matches!(d.status, TaskStatus::Failed | TaskStatus::Stopped))
+                                    .unwrap_or(false)
+                            })
+                            .cloned()
+                            .collect()
+                    };
+                    if !failed_deps.is_empty() {
+                        let dedup_key = format!("zombie-queued-dep:{tid}:{}", snap.updated_at);
+                        {
+                            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                            if st.patrol_woken_parents.contains_key(&dedup_key) {
+                                continue;
+                            }
+                            st.patrol_woken_parents.insert(dedup_key, "woken".into());
+                        }
+                        let hub = self.resolve_registered_explicit_hub(&snap);
+                        let notice = format!(
+                            "[生命周期守护 · 依赖失败阻塞] 排队任务「{}」（{tid}）前置依赖 {:?} 已失败/取消，滞留 {idle_secs} 秒。请裁决重试上游、改派或关闭。",
+                            snap.title, failed_deps
+                        );
+                        let _ = self.send_agent_comm("framework-monitor", &hub, "排队任务依赖失败提醒", &notice);
+                        self.wake_explicit_hub_for_lifecycle(&hub, snap.project_id.as_deref(), &notice);
+                        recovered.push(tid);
+                    } else if !in_queue {
+                        let _ = self.enqueue(&tid);
+                        recovered.push(tid);
+                    }
+                }
+                _ => {}
+            }
+        }
+        recovered
     }
 
     pub(crate) fn spawn_subagent_stall_watchdog(self: &Arc<Self>) {
@@ -2185,6 +2471,7 @@ impl KernelRuntime {
             loop {
                 interval.tick().await;
                 let _ = rt.detect_stalled_active_tasks(threshold_secs);
+                let _ = rt.detect_zombie_lifecycle_tasks(threshold_secs);
                 let _ = rt.inspect_task_anomalies();
             }
         });
@@ -2387,6 +2674,7 @@ impl KernelRuntime {
         }
 
         // Phase 2: wake parents whose child wave has all finished (succeeded/failed/stopped/blocked)
+        let mut active_requeue_parents: Vec<String> = Vec::new();
         let parent_candidates: Vec<(TaskSnapshot, Vec<TaskSnapshot>, String)> = {
             let st = self.read_state();
             let mut by_parent: HashMap<String, Vec<TaskSnapshot>> = HashMap::new();
@@ -2403,10 +2691,13 @@ impl KernelRuntime {
                 let Some(parent) = st.tasks.get(&pid) else {
                     continue;
                 };
-                if parent.archived || parent.stage == Some(TaskStage::Closed) {
-                    continue;
-                }
-                if st.active.contains(&pid) || st.queue.iter().any(|q| q == &pid) {
+                if parent.archived
+                    || parent.stage == Some(TaskStage::Closed)
+                    || matches!(
+                        parent.status,
+                        TaskStatus::Waiting | TaskStatus::Blocked | TaskStatus::ReadyForReview
+                    )
+                {
                     continue;
                 }
                 let all_terminal = !kids.is_empty()
@@ -2421,6 +2712,15 @@ impl KernelRuntime {
                         )
                     });
                 if !all_terminal {
+                    continue;
+                }
+                if st.active.contains(&pid) {
+                    // Parent is still active (likely about to enter Delegated Standby): mark
+                    // `pending_requeue` so it wakes immediately after its current turn ends.
+                    active_requeue_parents.push(pid.clone());
+                    continue;
+                }
+                if st.queue.iter().any(|q| q == &pid) {
                     continue;
                 }
                 let newest_child_ts = kids
@@ -2448,6 +2748,13 @@ impl KernelRuntime {
             }
             out
         };
+
+        if !active_requeue_parents.is_empty() {
+            let mut st = self.write_state();
+            for pid in active_requeue_parents {
+                st.pending_requeue.insert(pid);
+            }
+        }
 
         for (parent, kids, sig) in parent_candidates {
             {
@@ -2491,8 +2798,15 @@ impl KernelRuntime {
                 "task.patrol_wakeup",
                 wm,
             );
+            let mut inp = BTreeMap::new();
+            inp.insert("text".into(), Value::String(continuation_directive.clone()));
+            inp.insert("source".into(), Value::String("framework-monitor".into()));
+            let _ = self.store.append(
+                &self.store.journal_path(&parent.task_id),
+                "task.input",
+                inp,
+            );
             let mut upd = BTreeMap::new();
-            upd.insert("directive".into(), Value::String(continuation_directive.clone()));
             upd.insert("stage".into(), Value::String("executing".into()));
             upd.insert(
                 "progressNote".into(),
@@ -2506,7 +2820,7 @@ impl KernelRuntime {
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(&parent.task_id) {
                 self.state
                     .write()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .tasks
                     .insert(parent.task_id.clone(), rebuilt);
             }
@@ -2529,7 +2843,7 @@ impl KernelRuntime {
                         .chars()
                         .take(220)
                         .collect();
-                    let status_str = if k.status == TaskStatus::Succeeded {
+                    let status_str = if matches!(k.status, TaskStatus::Succeeded | TaskStatus::ReadyForReview) {
                         "succeeded"
                     } else {
                         "failed"
@@ -3203,29 +3517,34 @@ impl KernelRuntime {
         let Some(task) = st.tasks.get(tid) else {
             return Ok(None);
         };
-        // Only enforce on orchestrator/parent tasks (not on leaf planner/worker/reviewer subagents themselves).
+        // Only enforce on root Implicit orchestrator tasks (not on leaf planner/worker/reviewer
+        // subagents, nor on nested child tasks whose parent is already an `:implicit` orchestrator
+        // owning the unified ReviewReceipt gate for the subtree).
         if task.subagent_role.is_some() {
             return Ok(None);
         }
-        if let Some(ok_rec) = task
-            .review_receipts
-            .iter()
-            .rev()
-            .find(|r| r.verdict == "ok")
-        {
+        if let Some(pid) = task.parent_task_id.as_deref() {
+            if let Some(parent) = st.tasks.get(pid) {
+                let parent_is_implicit = parent
+                    .agent_key
+                    .as_deref()
+                    .map(|k| ConsoleAgentRole::from_agent_key(k) == ConsoleAgentRole::Implicit)
+                    .unwrap_or(false);
+                if parent_is_implicit {
+                    return Ok(None);
+                }
+            }
+        }
+        // Require the LATEST ReviewReceipt to be `"ok"` (a newer `"rejected"` receipt invalidates stale `"ok"`).
+        if let Some(ok_rec) = task.review_receipts.last().filter(|r| r.verdict == "ok") {
             return Ok(Some(ok_rec.clone()));
         }
-        // Check if any direct child Implicit task already obtained an `ok` ReviewReceipt (for Explicit/CEO closing parent).
+        // Check if any direct child Implicit task's LATEST ReviewReceipt is `"ok"` (for Explicit/CEO closing parent).
         for child in st.tasks.values() {
             if child.archived || child.parent_task_id.as_deref() != Some(tid) {
                 continue;
             }
-            if let Some(ok_rec) = child
-                .review_receipts
-                .iter()
-                .rev()
-                .find(|r| r.verdict == "ok")
-            {
+            if let Some(ok_rec) = child.review_receipts.last().filter(|r| r.verdict == "ok") {
                 return Ok(Some(ok_rec.clone()));
             }
         }
@@ -3411,7 +3730,7 @@ impl KernelRuntime {
             .filter(|t| {
                 !t.archived
                     && t.parent_task_id.as_deref() == Some(parent_task_id)
-                    && t.stage != Some(TaskStage::Closed)
+                    && !matches!(t.stage, Some(TaskStage::Closed | TaskStage::ReadyForReview))
                     && (st.active.contains(&t.task_id)
                         || st.queue.iter().any(|q| q == &t.task_id)
                         || matches!(
@@ -3434,15 +3753,40 @@ impl KernelRuntime {
     }
 
     pub(crate) fn live_outgoing_ticket_ids(&self, from_task_id: &str) -> Vec<String> {
-        let mut ids: Vec<String> = self
-            .list_structured_tickets(None)
+        // Read tickets.jsonl BEFORE acquiring self.state.read() so we never hold RwLock across disk I/O.
+        let tickets = self.list_structured_tickets(None);
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let mut ids: Vec<String> = tickets
             .into_iter()
             .filter(|t| {
-                t.from_task_id.as_deref() == Some(from_task_id)
-                    && matches!(
+                if t.from_task_id.as_deref() != Some(from_task_id)
+                    || !matches!(
                         t.status,
                         ha_types::TicketStatus::Open | ha_types::TicketStatus::InProgress
                     )
+                {
+                    return false;
+                }
+                if let Some(ref ltid) = t.linked_task_id {
+                    if let Some(child) = st.tasks.get(ltid) {
+                        let still_live = !child.archived
+                            && !matches!(child.stage, Some(TaskStage::Closed | TaskStage::ReadyForReview))
+                            && (st.active.contains(ltid)
+                                || st.queue.iter().any(|q| q == ltid)
+                                || matches!(
+                                    child.status,
+                                    TaskStatus::Created
+                                        | TaskStatus::Queued
+                                        | TaskStatus::Running
+                                        | TaskStatus::Waiting
+                                        | TaskStatus::Blocked
+                                ));
+                        if !still_live {
+                            return false;
+                        }
+                    }
+                }
+                true
             })
             .map(|t| t.ticket_id)
             .collect();
@@ -3451,7 +3795,9 @@ impl KernelRuntime {
     }
 
     pub(crate) fn has_inflight_delegations(&self, task_id: &str) -> bool {
-        self.has_live_children(task_id) || !self.live_outgoing_ticket_ids(task_id).is_empty()
+        self.has_live_children(task_id)
+            || !self.live_outgoing_ticket_ids(task_id).is_empty()
+            || self.has_pending_timer(task_id)
     }
 
     pub(crate) fn cascade_close_reviewed_children(&self, parent_task_id: &str, outcome: &str) {
@@ -4931,26 +5277,41 @@ mod tests {
             .await
             .unwrap();
         assert!(w_res.ok);
+        let w_json: Value = serde_json::from_str(&w_res.output).unwrap();
+        let w_tid = w_json["taskId"].as_str().unwrap().to_string();
 
-        let blocked_end = rt
+        // 2a) While worker + reviewer children are in-flight, parent `turn.end` MUST succeed
+        //     to enter Delegated Standby (NEVER deadlock waiting on its own running reviewer!).
+        let standby_end = rt
             .handle_kernel_tool(
                 &pid,
                 &parent.snapshot,
                 "gp-mvp:implicit",
                 &ha_types::ToolCall {
-                    call_id: "c-early-end".into(),
+                    call_id: "c-standby-end".into(),
                     name: "turn.end".into(),
                     arguments: mk_args(json!({
                         "outcome": "succeeded",
-                        "summary": "试图跳过 reviewer 直接结束",
+                        "summary": "已派发 worker 与 reviewer，进入待命等待回执",
                     })),
                 },
                 &[],
             )
             .await
             .unwrap();
-        assert!(!blocked_end.ok, "turn.end without completed reviewer must be rejected");
-        assert!(blocked_end.output.contains("reviewer"));
+        assert!(
+            standby_end.ok,
+            "turn.end while children are in-flight must enter Delegated Standby, got: {}",
+            standby_end.output
+        );
+        assert_ne!(
+            rt.get_task(&pid).unwrap().snapshot.status,
+            TaskStatus::ReadyForReview,
+            "standby turn.end must not prematurely mark parent ReadyForReview"
+        );
+
+        // Complete the worker child so only reviewer outcome governs final completion
+        let _ = rt.close_task_by_actor(&w_tid, "gp-mvp:implicit", Some("已修改 src/lib.rs"));
 
         // 3) Reviewer rejection (`outcome="failed"`) MUST bounce directly back to parent
         //    WITHOUT creating a human PendingApproval (never enters Approval Inbox), and MUST NOT pass gate!
@@ -4983,6 +5344,29 @@ mod tests {
             TaskStatus::Blocked,
             "rejected reviewer MUST bounce back to parent, not block on human approval"
         );
+
+        // 3b) Now that no children are in-flight and NO `ok` ReviewReceipt exists,
+        //     attempting final `turn.end(succeeded)` on parent MUST be rejected by ReviewReceipt gate!
+        let parent_after_rej = rt.get_task(&pid).unwrap().snapshot;
+        let blocked_end = rt
+            .handle_kernel_tool(
+                &pid,
+                &parent_after_rej,
+                "gp-mvp:implicit",
+                &ha_types::ToolCall {
+                    call_id: "c-early-end".into(),
+                    name: "turn.end".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "summary": "试图在 reviewer 驳回后直接结束",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!blocked_end.ok, "final turn.end without ok ReviewReceipt must be rejected");
+        assert!(blocked_end.output.contains("reviewer"));
 
         // 4) Complete the reviewer with ok via `turn.end` ->
         //    MUST succeed on first try and automatically mint runtime `ReviewReceipt(ok)` on parent!

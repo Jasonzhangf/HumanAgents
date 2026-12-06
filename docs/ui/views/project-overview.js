@@ -61,7 +61,10 @@ export function extractProjectBugs(proj, tasks = []) {
 
 export async function renderProjectOverview(containerEl, proj) {
   containerEl.innerHTML = '<div class="msg system">加载项目总览...</div>';
-  const ov = await apiClient.getProjectOverview(proj.id).catch(() => ({}));
+  const [ov, bugsRes] = await Promise.all([
+    apiClient.getProjectOverview(proj.id).catch(() => ({})),
+    apiClient.listBugs({ projectId: proj.id, includeClosed: false }),
+  ]);
   const tasks = Array.isArray(ov.tasks) ? ov.tasks : [];
   const s = computeProjectStats(tasks, ov.stats || {});
   const { roots: rootTrackingTasks, childrenByParent } = buildTaskHierarchy(tasks);
@@ -159,24 +162,26 @@ export async function renderProjectOverview(containerEl, proj) {
     ? '<div class="dash-empty">暂无任务记录</div>'
     : `<div class="dash-task-list">${rootTrackingTasks.slice(0, 12).map((tk) => renderTrackingItem(tk, 0)).join('')}</div>`;
 
-  // P0 Bugs section (primary P0 focus + entry into Bug tool)
-  const allBugs = extractProjectBugs(proj, tasks);
+  // Active Bugs / Features from canonical `/api/bugs` ledger (single source of truth)
+  const ledgerBugs = Array.isArray(bugsRes?.bugs) ? bugsRes.bugs : [];
+  const allBugs = ledgerBugs.map((b) => ({
+    bugId: b.bugId,
+    kind: b.kind || 'bug',
+    severity: String(b.severity || (b.kind === 'feature' ? 'FEAT' : 'P1')).toUpperCase(),
+    title: b.title || b.bugId,
+    status: b.status || 'open',
+  }));
   const p0Bugs = allBugs.filter((b) => b.severity === 'P0');
   const displayBugs = p0Bugs.length > 0 ? p0Bugs.slice(0, 6) : allBugs.slice(0, 5);
   const bugsHtml = displayBugs.length === 0
-    ? '<div class="dash-empty">当前无 P0 Bug（点击右上角进入 Bug 工具查看全部）</div>'
-    : `<div class="dash-compact-list">${displayBugs.map((b) => {
-        const clickAttrs = b.taskId
-          ? `data-enter-task="${esc(b.taskId)}" data-agent-key="${esc(b.agentKey || defaultExplicitKey)}" data-proj-id="${esc(proj.id)}"`
-          : `data-open-panel="bugs"`;
-        return `
-          <div class="dash-bug-row" ${clickAttrs} title="点击查看 Bug 详情">
+    ? '<div class="dash-empty">当前无活跃 Bug / 需求（点击右上角进入 Bug / 需求账本）</div>'
+    : `<div class="dash-compact-list">${displayBugs.map((b) => `
+          <div class="dash-bug-row" data-open-panel="bugs" title="点击进入 Bug / 需求账本">
             <span class="dash-sev-pill sev-${esc(b.severity.toLowerCase())}">${esc(b.severity)}</span>
-            <span class="dash-bug-title">${esc(b.title)}</span>
+            <span class="dash-bug-title">${esc(b.bugId ? `[${b.bugId}] ${b.title}` : b.title)}</span>
             <span class="dash-row-go">查看 →</span>
           </div>
-        `;
-      }).join('')}</div>`;
+        `).join('')}</div>`;
 
   // Compact Tickets preview (single-line summaries, clickable to Tickets tool)
   const rawTickets = (Array.isArray(proj.tickets) ? proj.tickets : [])

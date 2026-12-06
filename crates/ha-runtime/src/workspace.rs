@@ -633,9 +633,9 @@ pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> 
 
 pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceRegistry {
     let path = cfg.data_root.join("workspaces.json");
-    if let Ok(raw) = std::fs::read_to_string(&path) {
-        if let Ok(mut reg) = serde_json::from_str::<WorkspaceRegistry>(&raw) {
-            if !reg.global_projects.is_empty() {
+    match std::fs::read_to_string(&path) {
+        Ok(raw) => match serde_json::from_str::<WorkspaceRegistry>(&raw) {
+            Ok(mut reg) if !reg.global_projects.is_empty() => {
                 let mut migrated = false;
                 for p in &mut reg.global_projects {
                     let imp_key = ha_types::agent_key_for_project(&p.id, ha_types::ConsoleAgentRole::Implicit);
@@ -657,6 +657,22 @@ pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceReg
                 }
                 return reg;
             }
+            Ok(_) | Err(_) => {
+                // NEVER silently overwrite a corrupt workspaces.json; preserve backup first!
+                let backup = cfg.data_root.join(format!(
+                    "workspaces.json.corrupt-{}",
+                    chrono::Utc::now().timestamp()
+                ));
+                let _ = std::fs::copy(&path, &backup);
+                eprintln!(
+                    "[ha-runtime] workspaces.json failed to parse; preserved corrupt copy at {}",
+                    backup.display()
+                );
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            eprintln!("[ha-runtime] failed to read {}: {e}", path.display());
         }
     }
     let reg = WorkspaceRegistry {
@@ -668,7 +684,9 @@ pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceReg
         )],
         workspaces: Vec::new(),
     };
-    save_workspaces(&cfg.data_root, &reg);
+    if !path.exists() {
+        save_workspaces(&cfg.data_root, &reg);
+    }
     reg
 }
 
@@ -679,8 +697,10 @@ pub(crate) fn write_file_atomic(path: &std::path::Path, content: &str) -> std::i
     }
     let tmp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4().simple()));
     let mut f = std::fs::File::create(&tmp)?;
-    f.write_all(content.as_bytes())?;
-    let _ = f.sync_all();
+    if let Err(e) = f.write_all(content.as_bytes()).and_then(|_| f.sync_all()) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
     drop(f);
     std::fs::rename(&tmp, path)?;
     Ok(())
@@ -688,7 +708,9 @@ pub(crate) fn write_file_atomic(path: &std::path::Path, content: &str) -> std::i
 
 pub(crate) fn save_workspaces(data_root: &std::path::Path, reg: &WorkspaceRegistry) {
     if let Ok(json) = serde_json::to_string_pretty(reg) {
-        let _ = write_file_atomic(&data_root.join("workspaces.json"), &json);
+        if let Err(e) = write_file_atomic(&data_root.join("workspaces.json"), &json) {
+            eprintln!("[ha-runtime] save_workspaces failed: {e}");
+        }
     }
 }
 
