@@ -57,14 +57,16 @@ impl KernelRuntime {
                     recovery_state: None,
                 },
             );
-            let _ = task_close_op(
+            if let Err(err) = task_close_op(
                 &self.store,
                 task_id,
                 "admin",
                 &[],
                 "succeeded",
                 Some(&summary),
-            );
+            ) {
+                eprintln!("[finalize] task_close_op failed for {task_id}: {err}");
+            }
         }
     }
 

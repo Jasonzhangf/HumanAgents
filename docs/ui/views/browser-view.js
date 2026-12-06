@@ -3,6 +3,7 @@
  * Exports renderBrowserView and stopBrowserStreamLoop for navigation and cleanup.
  */
 
+import { apiClient } from '../api/client.js';
 import { esc } from '../operators/task-tree.js';
 
 let pollTimer = null;
@@ -28,9 +29,7 @@ export function stopBrowserStreamLoop() {
 }
 
 async function fetchJson(url, opts) {
-  const res = await fetch(url, opts);
-  const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
-  return { status: res.status, data };
+  return apiClient.requestRawJson(url, opts);
 }
 
 function collectSessionsForDevice(nodes, deviceId, localSessions) {

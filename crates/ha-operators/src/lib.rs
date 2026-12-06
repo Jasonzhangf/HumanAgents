@@ -30,6 +30,7 @@ pub mod status_projection_op;
 pub mod system_metrics_op;
 pub mod task_ops;
 pub mod tool_ops;
+pub mod tool_wire_op;
 pub mod vault_op;
 pub mod web_search_op;
 pub mod zterm_bridge_op;

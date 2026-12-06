@@ -170,14 +170,16 @@ impl KernelRuntime {
                     recovery_state: None,
                 },
             );
-            let _ = task_close_op(
+            if let Err(err) = task_close_op(
                 &self.store,
                 task_id,
                 "admin",
                 &[],
                 "failed",
                 Some(&reject_reason),
-            );
+            ) {
+                eprintln!("[approval.reject] task_close_op failed for {task_id}: {err}");
+            }
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
                 self.state
                     .write()
@@ -260,14 +262,16 @@ impl KernelRuntime {
                         recovery_state: None,
                     },
                 );
-                let _ = task_close_op(
+                if let Err(err) = task_close_op(
                     &self.store,
                     task_id,
                     "admin",
                     &[],
                     "succeeded",
                     Some(&summary),
-                );
+                ) {
+                    eprintln!("[approval.approve] task_close_op failed for {task_id}: {err}");
+                }
                 if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
                     self.state
                         .write()
@@ -300,7 +304,7 @@ impl KernelRuntime {
                         .rebuild_task_snapshot(task_id)
                         .map(|s| s.owner_epoch)
                         .unwrap_or(snap.owner_epoch);
-                    let _ = ha_operators::task_ops::task_handoff_op(
+                    if let Err(err) = ha_operators::task_ops::task_handoff_op(
                         &self.store,
                         task_id,
                         if cur_owner.is_empty() {
@@ -313,7 +317,9 @@ impl KernelRuntime {
                         ha_types::TaskStage::Executing,
                         Some("approval_approved_return_to_executor"),
                         Some(&approve_note),
-                    );
+                    ) {
+                        eprintln!("[approval.approve] task_handoff_op failed for {task_id}: {err}");
+                    }
                 }
             }
 

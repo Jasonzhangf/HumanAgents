@@ -511,6 +511,229 @@ pub async fn run_cli_subcommand(cmd: &str, args: &[String]) -> Result<(), String
             }
             Ok(())
         }
+        "bug" | "bugs" => {
+            let sub = if cmd == "bugs" {
+                "list"
+            } else {
+                args.get(1).map(String::as_str).unwrap_or("list")
+            };
+            let resolve_optional_project = |raw: Option<String>| async {
+                let Some(target) = raw.filter(|s| !s.trim().is_empty()) else {
+                    return Ok::<Option<String>, String>(None);
+                };
+                if let Ok(projects) = fetch_projects(&client, &base_url).await {
+                    if let Ok(found) = resolve_project_target(&projects, &target) {
+                        return Ok(Some(found.project_id));
+                    }
+                }
+                Ok(Some(target.trim().to_string()))
+            };
+            match sub {
+                "list" | "ls" | "search" => {
+                    let project_id = resolve_optional_project(read_flag(args, "--project")).await?;
+                    let query = read_flag(args, "--q").or_else(|| read_flag(args, "--query"));
+                    let kind = read_flag(args, "--kind");
+                    let include_closed = has_flag(args, "--include-closed") || has_flag(args, "--all");
+                    let mut qs: Vec<(String, String)> = Vec::new();
+                    if let Some(pid) = project_id {
+                        qs.push(("projectId".into(), pid));
+                    }
+                    if let Some(q) = query {
+                        qs.push(("q".into(), q));
+                    }
+                    if let Some(k) = kind {
+                        qs.push(("kind".into(), k));
+                    }
+                    qs.push((
+                        "includeClosed".into(),
+                        if include_closed { "true" } else { "false" }.into(),
+                    ));
+                    let url = format!("{base_url}/api/bugs");
+                    let resp = client
+                        .get(&url)
+                        .query(&qs)
+                        .send()
+                        .await
+                        .map_err(|e| format!("查询 Bug 失败（{url}）：{e}"))?;
+                    let status = resp.status();
+                    let val: Value = resp
+                        .json()
+                        .await
+                        .map_err(|e| format!("解析 Bug 响应失败：{e}"))?;
+                    if !status.is_success() {
+                        return Err(format!("查询 Bug 被拒绝（HTTP {status}）：{val}"));
+                    }
+                    if as_json {
+                        println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+                    } else {
+                        let bugs = val.get("bugs").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                        println!("共 {} 条记录：", bugs.len());
+                        for b in &bugs {
+                            let id = b.get("bugId").and_then(|v| v.as_str()).unwrap_or("-");
+                            let st = b.get("status").and_then(|v| v.as_str()).unwrap_or("-");
+                            let sev = b.get("severity").and_then(|v| v.as_str()).unwrap_or("-");
+                            let pid = b.get("projectId").and_then(|v| v.as_str()).unwrap_or("-");
+                            let title = b.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                            println!("  - {id} [{st} | {sev} | {pid}] {title}");
+                        }
+                    }
+                    Ok(())
+                }
+                "create" | "report" | "new" => {
+                    let project_id = resolve_optional_project(read_flag(args, "--project")).await?;
+                    let title = read_flag(args, "--title")
+                        .ok_or_else(|| "必须通过 --title 指定 Bug 标题。".to_string())?;
+                    let description = read_flag(args, "--description")
+                        .or_else(|| read_flag(args, "--desc"))
+                        .unwrap_or_default();
+                    let kind = read_flag(args, "--kind").unwrap_or_else(|| "bug".to_string());
+                    let severity = read_flag(args, "--severity").unwrap_or_else(|| "p2".to_string());
+                    let source = read_flag(args, "--source").unwrap_or_else(|| "cli".to_string());
+                    let tags: Vec<String> = args
+                        .windows(2)
+                        .filter(|w| w[0] == "--tag")
+                        .map(|w| w[1].clone())
+                        .collect();
+                    let evidence: Vec<String> = args
+                        .windows(2)
+                        .filter(|w| w[0] == "--evidence")
+                        .map(|w| w[1].clone())
+                        .collect();
+                    let body = json!({
+                        "projectId": project_id,
+                        "kind": kind,
+                        "title": title,
+                        "description": description,
+                        "severity": severity,
+                        "source": source,
+                        "tags": tags,
+                        "evidence": evidence,
+                    });
+                    let url = format!("{base_url}/api/bugs");
+                    let resp = client
+                        .post(&url)
+                        .json(&body)
+                        .send()
+                        .await
+                        .map_err(|e| format!("创建 Bug 失败（{url}）：{e}"))?;
+                    let status = resp.status();
+                    let val: Value = resp
+                        .json()
+                        .await
+                        .map_err(|e| format!("解析创建 Bug 响应失败：{e}"))?;
+                    if !status.is_success() {
+                        return Err(format!(
+                            "创建 Bug 失败（HTTP {status}）：{}",
+                            val.get("error").and_then(|v| v.as_str()).unwrap_or(&val.to_string())
+                        ));
+                    }
+                    if as_json {
+                        println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+                    } else {
+                        let id = val.pointer("/bug/bugId").and_then(|v| v.as_str()).unwrap_or("-");
+                        let t = val.pointer("/bug/title").and_then(|v| v.as_str()).unwrap_or("");
+                        println!("已创建：{id} — {t}");
+                    }
+                    Ok(())
+                }
+                "update" | "close" | "resolve" => {
+                    let bug_id = args
+                        .get(2)
+                        .filter(|s| !s.starts_with("--"))
+                        .cloned()
+                        .or_else(|| read_flag(args, "--id"))
+                        .ok_or_else(|| format!("必须指定 Bug ID：humanagent-rs bug {sub} <BUG_ID> [--note TEXT]"))?;
+                    let default_status = match sub {
+                        "close" => Some("closed".to_string()),
+                        "resolve" => Some("resolved".to_string()),
+                        _ => None,
+                    };
+                    let status_val = read_flag(args, "--status").or(default_status);
+                    let note = read_flag(args, "--note");
+                    let resolution = read_flag(args, "--resolution");
+                    let evidence = read_flag(args, "--evidence");
+                    let mut body = json!({});
+                    if let Some(s) = status_val {
+                        body["status"] = Value::String(s);
+                    }
+                    if let Some(n) = note {
+                        body["note"] = Value::String(n);
+                    }
+                    if let Some(r) = resolution {
+                        body["resolution"] = Value::String(r);
+                    }
+                    if let Some(ev) = evidence {
+                        body["evidence"] = Value::String(ev);
+                    }
+                    let url = format!("{base_url}/api/bugs/{bug_id}/update");
+                    let resp = client
+                        .post(&url)
+                        .json(&body)
+                        .send()
+                        .await
+                        .map_err(|e| format!("更新 Bug 失败（{url}）：{e}"))?;
+                    let status = resp.status();
+                    let val: Value = resp
+                        .json()
+                        .await
+                        .map_err(|e| format!("解析更新 Bug 响应失败：{e}"))?;
+                    if !status.is_success() {
+                        return Err(format!(
+                            "更新 Bug 失败（HTTP {status}）：{}",
+                            val.get("error").and_then(|v| v.as_str()).unwrap_or(&val.to_string())
+                        ));
+                    }
+                    if as_json {
+                        println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+                    } else {
+                        let st = val.pointer("/bug/status").and_then(|v| v.as_str()).unwrap_or("-");
+                        println!("已更新 {bug_id} -> status={st}");
+                    }
+                    Ok(())
+                }
+                "reopen" => {
+                    let bug_id = args
+                        .get(2)
+                        .filter(|s| !s.starts_with("--"))
+                        .cloned()
+                        .or_else(|| read_flag(args, "--id"))
+                        .ok_or_else(|| "必须指定 Bug ID：humanagent-rs bug reopen <BUG_ID> [--reason TEXT]".to_string())?;
+                    let reason = read_flag(args, "--reason").unwrap_or_else(|| "问题复现，重新打开".to_string());
+                    let evidence = read_flag(args, "--evidence");
+                    let mut body = json!({ "reason": reason, "source": "cli" });
+                    if let Some(ev) = evidence {
+                        body["evidence"] = Value::String(ev);
+                    }
+                    let url = format!("{base_url}/api/bugs/{bug_id}/reopen");
+                    let resp = client
+                        .post(&url)
+                        .json(&body)
+                        .send()
+                        .await
+                        .map_err(|e| format!("重开 Bug 失败（{url}）：{e}"))?;
+                    let status = resp.status();
+                    let val: Value = resp
+                        .json()
+                        .await
+                        .map_err(|e| format!("解析重开 Bug 响应失败：{e}"))?;
+                    if !status.is_success() {
+                        return Err(format!(
+                            "重开 Bug 失败（HTTP {status}）：{}",
+                            val.get("error").and_then(|v| v.as_str()).unwrap_or(&val.to_string())
+                        ));
+                    }
+                    if as_json {
+                        println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+                    } else {
+                        println!("已重开 {bug_id}");
+                    }
+                    Ok(())
+                }
+                other => Err(format!(
+                    "未知 bug 子命令：{other}（支持：list | create | update | close | resolve | reopen）"
+                )),
+            }
+        }
         _ => Err(format!("未知 CLI 子命令：{cmd}")),
     }
 }

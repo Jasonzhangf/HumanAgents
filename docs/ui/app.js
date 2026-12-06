@@ -361,7 +361,7 @@ registerDomEvents({
   closePanel: () => closePanel(els),
 });
 
-const sse = new EventSource(buildDaemonUrl('/api/events'));
+const sse = apiClient.openEventStream('/api/events');
 sse.addEventListener('snapshot', () => { if (!document.hidden) scheduleBackgroundRefresh(300); });
 sse.addEventListener('update', (ev) => {
   if (!document.hidden) scheduleBackgroundRefresh(500);

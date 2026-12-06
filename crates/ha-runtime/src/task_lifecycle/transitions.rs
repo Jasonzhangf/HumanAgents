@@ -429,7 +429,7 @@ impl KernelRuntime {
                 .agent_key
                 .clone()
                 .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.into());
-            let _ = task_handoff_op(
+            if let Err(err) = task_handoff_op(
                 &self.store,
                 task_id,
                 "explicit",
@@ -438,7 +438,9 @@ impl KernelRuntime {
                 TaskStage::Executing,
                 Some("steered"),
                 Some(corrected_directive),
-            );
+            ) {
+                eprintln!("[steer_task] task_handoff_op failed for {task_id}: {err}");
+            }
             if let Some(r2) = self.store.rebuild_task_snapshot(task_id) {
                 self.write_state().tasks.insert(task_id.to_string(), r2);
             }

@@ -318,8 +318,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn gate_memory_two_layer_approval() {
+    #[tokio::test]
+    async fn gate_memory_two_layer_approval() {
         let dir = std::env::temp_dir().join(format!("ha-mem-gate-{}", uuid::Uuid::new_v4().simple()));
         let cfg = resolve_kernel_config(Some(ConfigOverrides {
             data_root: Some(dir.clone()),
@@ -360,8 +360,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn scan_completed_task_never_auto_enqueues_pending_approval() {
+    #[tokio::test]
+    async fn scan_completed_task_never_auto_enqueues_pending_approval() {
         let dir = std::env::temp_dir().join(format!(
             "ha-mem-no-autospam-{}",
             uuid::Uuid::new_v4().simple()

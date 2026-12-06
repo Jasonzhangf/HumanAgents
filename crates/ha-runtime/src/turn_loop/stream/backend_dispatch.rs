@@ -180,14 +180,16 @@ impl KernelRuntime {
                                     &format!("AGY ({agy_prompt_mode}) 单轮执行完成并收口"),
                                     &turn_file_changes,
                                 );
-                                let _ = ha_operators::task_ops::task_close_op(
+                                if let Err(err) = ha_operators::task_ops::task_close_op(
                                     &self.store,
                                     task_id,
                                     &holder,
                                     &[],
                                     "succeeded",
                                     Some(&agy_out.response_text),
-                                );
+                                ) {
+                                    eprintln!("[backend_dispatch] task_close_op failed for {task_id}: {err}");
+                                }
                             }
                         }
                         return std::ops::ControlFlow::Break(());

@@ -39,6 +39,22 @@ printf "CI 失败日志：\n%s\n" "$ERR_LOG" | humanagent-rs send --project rout
 
 # 4. 读取显式 Agent 最近对话与回复历史
 humanagent-rs history --project routecodex --limit 20
+
+# 5. 外部查询、上报、更新与关闭 Bug / Feature
+# 列出某项目当前未关闭 Bug（加 --include-closed 查看全部）
+humanagent-rs bug list --project humanagent
+humanagent-rs bug list --project humanagent --q "sandbox" --json
+
+# 外部报 Bug（支持 --kind bug|feature, --severity p0|p1|p2|p3, --tag, --evidence）
+humanagent-rs bug create --project humanagent \
+  --title "简明问题标题" \
+  --description "复现步骤与根因说明" \
+  --severity p1 --source cli
+
+# 更新 / 关闭 / 重开 Bug
+humanagent-rs bug update BUG-proj-787818a8-0001 --status in_progress --note "已开始定位"
+humanagent-rs bug close BUG-proj-787818a8-0001 --note "已修复并验证通过"
+humanagent-rs bug reopen BUG-proj-787818a8-0001 --reason "线上复现"
 ```
 
 ## 实战案例：外部巡检脚本自动触发固定 Agent 排查

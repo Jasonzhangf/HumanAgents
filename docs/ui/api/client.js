@@ -313,6 +313,12 @@ export const apiClient = {
   },
   getTaskTrace: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/trace`),
   getTaskJournal: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/journal`),
+  requestRawJson: async (url, opts) => {
+    const res = await fetch(url, opts);
+    const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+    return { status: res.status, data };
+  },
+  openEventStream: (path = '/api/events') => new EventSource(buildDaemonUrl(path)),
   getAgentPaths: (agentKey) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/paths`).catch(() => ({ ok: false, primaryPath: null, allowedPaths: [] })),
   addAgentPath: (agentKey, path) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/paths`, {
     method: 'POST',
