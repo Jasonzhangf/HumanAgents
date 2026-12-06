@@ -35,7 +35,13 @@ HumanAgent 内置 `web.search` 与 `web.fetch` 工具，统一承载多引擎搜
 - 默认优先走无头轻量 Markdown 抽取（`defuddle.md` -> `r.jina.ai`），失败自动降级到本地 `ego-browser`，再遇网络/地区封锁自动切换远端海外 VPS。
 - 对强动态渲染或需要复用本地登录态的站点，传 `useBrowser: true`。
 
-## 4. 并发调研与路由巡检
+## 4. 无依赖本地兜底与一键资源回收
+
+- 即使目标机器未安装 `ego-browser`、未安装系统 Chrome 且无在线远端 VPS，内置零依赖本地兜底仍可自动降级为 `local_http_reader`（`defuddle.md` / `r.jina.ai`）-> `local_direct_http`（纯 Rust 原生 HTTP + HTML 正文提取），保障搜索与抓取可用。
+- 所有本地浏览器执行均受并发上限（最多 3 路）、`try/finally` TaskSpace 回收、`kill_on_drop` 子进程终止与 RAII 临时目录删除保护。
+- 一键回收入口：调用 `web.search({ cleanup: true })` 或 `POST /api/web/cleanup`，可一键清理全部残留 `ha-search-*` 空间与 `ha-headless-chrome-*` 临时目录。
+
+## 5. 并发调研与路由巡检
 
 - 多维度调研任务（如同时查官方文档、社区讨论和竞品对比），由隐式 Agent 并发扇出多个只读搜索子任务并行调用 `web.search` / `web.fetch` 后汇总，并保留原始来源链接。
 - 如需查看当前已学习到的网站路由记忆和在线远端 VPS 节点，调用 `web.search({ inspectRoutes: true })`。

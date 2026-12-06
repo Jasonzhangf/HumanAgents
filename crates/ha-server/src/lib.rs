@@ -182,6 +182,7 @@ pub fn build_router_with_options(
         .route("/api/web/routes", get(routes::api::get_web_routes))
         .route("/api/web/search", post(routes::api::post_web_search))
         .route("/api/web/fetch", post(routes::api::post_web_fetch))
+        .route("/api/web/cleanup", post(routes::api::post_web_cleanup))
         .route("/api/zterm/login", post(routes::api::post_zterm_login))
         .route("/api/patrol-jobs", get(routes::api::get_patrol_jobs).post(routes::api::post_patrol_job))
         .route("/api/patrol-jobs/{id}", axum::routing::patch(routes::api::patch_patrol_job).delete(routes::api::delete_patrol_job))

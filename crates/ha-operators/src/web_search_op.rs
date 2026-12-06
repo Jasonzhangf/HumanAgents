@@ -1,7 +1,9 @@
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 pub const SEARCH_ROUTES_MEMORY_FILE: &str = "search-routes.json";
 pub const MAX_READABLE_CHARS: usize = 15_000;
@@ -591,25 +593,28 @@ const timeoutMs = {timeout_clamped};
 const closeAfter = {close_flag};
 
 async function run() {{
-  const task = await taskSpace(spaceName);
-  const pages = await task.pages();
-  const label = (pages.find((p) => p.label === "p1") || pages[0])?.label;
-  const page = label ? task.page(label) : await task.newPage();
-  await page.goto(targetUrl, {{ timeout: timeoutMs }});
-  if (waitSel) {{
-    try {{
-      await page.waitForSelector("loc=css:" + waitSel.split(",")[0].trim(), {{ timeout: Math.min(timeoutMs, 6000) }});
-    }} catch (_) {{
-      await page.waitForTimeout(1500);
+  let task = null;
+  try {{
+    task = await taskSpace(spaceName);
+    const pages = await task.pages();
+    const label = (pages.find((p) => p.label === "p1") || pages[0])?.label;
+    const page = label ? task.page(label) : await task.newPage();
+    await page.goto(targetUrl, {{ timeout: timeoutMs }});
+    if (waitSel) {{
+      try {{
+        await page.waitForSelector("loc=css:" + waitSel.split(",")[0].trim(), {{ timeout: Math.min(timeoutMs, 6000) }});
+      }} catch (_) {{
+        await page.waitForTimeout(1500);
+      }}
+    }} else {{
+      await page.waitForTimeout(1200);
     }}
-  }} else {{
-    await page.waitForTimeout(1200);
+    return await page.evaluate({READABLE_EXTRACT_JS});
+  }} finally {{
+    if (closeAfter && task) {{
+      try {{ await task.finish({{ keep: [] }}); }} catch (_) {{}}
+    }}
   }}
-  const extracted = await page.evaluate({READABLE_EXTRACT_JS});
-  if (closeAfter) {{
-    try {{ await task.finish({{ keep: [] }}); }} catch (_) {{}}
-  }}
-  return extracted;
 }}
 
 run()
@@ -620,6 +625,101 @@ run()
   }});
 "#
     )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtractedLink {
+    pub title: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HtmlReadableExtract {
+    pub title: String,
+    pub text: String,
+    pub links: Vec<ExtractedLink>,
+}
+
+fn decode_basic_html_entities(raw: &str) -> String {
+    raw.replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+}
+
+/// Zero-dependency pure Rust HTML-to-readable-text extractor used as the universal
+/// local fallback when neither `ego-browser`, system Chrome, nor external reader APIs are available.
+pub fn extract_readable_from_html(html: &str) -> HtmlReadableExtract {
+    static COMMENT_RE: OnceLock<Regex> = OnceLock::new();
+    static NOISE_BLOCK_RE: OnceLock<Regex> = OnceLock::new();
+    static TITLE_RE: OnceLock<Regex> = OnceLock::new();
+    static LINK_RE: OnceLock<Regex> = OnceLock::new();
+    static TAG_RE: OnceLock<Regex> = OnceLock::new();
+    static WS_RE: OnceLock<Regex> = OnceLock::new();
+
+    let comment_re = COMMENT_RE.get_or_init(|| Regex::new(r"(?s)<!--.*?-->").unwrap());
+    let noise_re = NOISE_BLOCK_RE.get_or_init(|| {
+        Regex::new(
+            r"(?is)<script[^>]*>.*?</script>|<style[^>]*>.*?</style>|<noscript[^>]*>.*?</noscript>|<svg[^>]*>.*?</svg>|<iframe[^>]*>.*?</iframe>|<template[^>]*>.*?</template>",
+        )
+        .unwrap()
+    });
+    let title_re = TITLE_RE.get_or_init(|| Regex::new(r"(?is)<title[^>]*>(.*?)</title>").unwrap());
+    let link_re = LINK_RE.get_or_init(|| {
+        Regex::new(r#"(?is)<a\b[^>]*href\s*=\s*["'](https?://[^"'\s>]+)["'][^>]*>(.*?)</a>"#)
+            .unwrap()
+    });
+    let tag_re = TAG_RE.get_or_init(|| Regex::new(r"(?s)<[^>]+>").unwrap());
+    let ws_re = WS_RE.get_or_init(|| Regex::new(r"\s+").unwrap());
+
+    let no_comments = comment_re.replace_all(html, " ");
+    let cleaned = noise_re.replace_all(&no_comments, " ");
+
+    let title = title_re
+        .captures(&cleaned)
+        .and_then(|c| c.get(1))
+        .map(|m| {
+            let decoded = decode_basic_html_entities(m.as_str());
+            ws_re.replace_all(&decoded, " ").trim().to_string()
+        })
+        .unwrap_or_default();
+
+    let mut links = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for cap in link_re.captures_iter(&cleaned) {
+        let Some(href_m) = cap.get(1) else { continue };
+        let Some(inner_m) = cap.get(2) else { continue };
+        let href = decode_basic_html_entities(href_m.as_str()).trim().to_string();
+        if href.is_empty() || seen.contains(&href) {
+            continue;
+        }
+        let label_plain = tag_re.replace_all(inner_m.as_str(), " ");
+        let label_dec = decode_basic_html_entities(&label_plain);
+        let label = ws_re.replace_all(&label_dec, " ").trim().to_string();
+        if label.chars().count() < 3 {
+            continue;
+        }
+        seen.insert(href.clone());
+        links.push(ExtractedLink {
+            title: label.chars().take(120).collect(),
+            url: href,
+        });
+        if links.len() >= 15 {
+            break;
+        }
+    }
+
+    let stripped = tag_re.replace_all(&cleaned, " ");
+    let decoded = decode_basic_html_entities(&stripped);
+    let collapsed = ws_re.replace_all(&decoded, " ").trim().to_string();
+    let text: String = collapsed.chars().take(MAX_READABLE_CHARS).collect();
+
+    HtmlReadableExtract { title, text, links }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1004,6 +1104,40 @@ pub fn plan_execution_routes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ego_script_guarantees_finally_cleanup_and_html_extractor_works_zero_dep() {
+        let script = build_ego_search_script("ha-search-test", "https://example.com", None, 10_000, true);
+        assert!(script.contains("try {"), "script must wrap lifecycle in try");
+        assert!(script.contains("finally {"), "script must reclaim TaskSpace in finally");
+        assert!(script.contains("task.finish({ keep: [] })"));
+
+        let sample_html = r#"
+        <html>
+          <head>
+            <title>Rust &amp; Tokio Guide</title>
+            <style>.hidden { display: none; }</style>
+            <script>console.log("secret noise");</script>
+          </head>
+          <body>
+            <!-- ignored comment -->
+            <main>
+              <h1>Async Rust</h1>
+              <p>Tokio is an event-driven runtime for writing reliable async applications.</p>
+              <a href="https://tokio.rs/tokio/tutorial">Tokio Official Tutorial</a>
+              <a href="https://docs.rs/tokio">Tokio API Docs</a>
+            </main>
+          </body>
+        </html>
+        "#;
+        let extracted = extract_readable_from_html(sample_html);
+        assert_eq!(extracted.title, "Rust & Tokio Guide");
+        assert!(extracted.text.contains("Tokio is an event-driven runtime"));
+        assert!(!extracted.text.contains("secret noise"));
+        assert!(!extracted.text.contains("display: none"));
+        assert_eq!(extracted.links.len(), 2);
+        assert_eq!(extracted.links[0].url, "https://tokio.rs/tokio/tutorial");
+    }
 
     #[test]
     fn infers_intent_and_builds_openminis_fallback_chains() {

@@ -1,18 +1,73 @@
 use crate::KernelRuntime;
 use ha_operators::web_search_op::{
     build_ego_search_script, build_search_plan, detect_block_reason, evaluate_search_success,
-    extract_domain, is_network_or_geo_block_error, is_overseas_domain, load_search_route_memory,
-    plan_execution_routes, record_local_network_failure, record_local_success,
-    record_remote_failure, record_remote_success, save_search_route_memory,
+    extract_domain, extract_readable_from_html, is_network_or_geo_block_error, is_overseas_domain,
+    load_search_route_memory, plan_execution_routes, record_local_network_failure,
+    record_local_success, record_remote_failure, record_remote_success, save_search_route_memory,
     search_route_memory_path, ExecutionRoute, OnlineRemoteNode, SearchEngineId, SearchIntent,
     EGO_SEARCH_JSON_MARKER, MAX_READABLE_CHARS,
 };
 use ha_operators::zterm_bridge_op::{load_zterm_daemon_runtime, zterm_directory};
 use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncWriteExt;
+use tokio::sync::Semaphore;
 use uuid::Uuid;
+
+const MAX_CONCURRENT_LOCAL_BROWSERS: usize = 3;
+const TEMP_CHROME_DIR_PREFIX: &str = "ha-headless-chrome-";
+
+static BROWSER_SEARCH_SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
+static TRACKED_EGO_SPACES: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static TRACKED_TEMP_DIRS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+
+fn browser_semaphore() -> &'static Arc<Semaphore> {
+    BROWSER_SEARCH_SEMAPHORE.get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_LOCAL_BROWSERS)))
+}
+
+fn tracked_ego_spaces() -> &'static Mutex<HashSet<String>> {
+    TRACKED_EGO_SPACES.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn tracked_temp_dirs() -> &'static Mutex<HashSet<PathBuf>> {
+    TRACKED_TEMP_DIRS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+struct TempDirGuard {
+    path: PathBuf,
+}
+
+impl TempDirGuard {
+    fn create(prefix: &str) -> Result<Self, String> {
+        let dir = std::env::temp_dir().join(format!(
+            "{prefix}{}",
+            &Uuid::new_v4().simple().to_string()[..10]
+        ));
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("failed to create temp browser profile dir: {e}"))?;
+        if let Ok(mut set) = tracked_temp_dirs().lock() {
+            set.insert(dir.clone());
+        }
+        Ok(Self { path: dir })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+        if let Ok(mut set) = tracked_temp_dirs().lock() {
+            set.remove(&self.path);
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 struct ExtractedPage {
@@ -47,7 +102,7 @@ fn resolve_ego_browser_bin() -> Option<String> {
             format!("{home}/.local/share/ego/active_version_dir/Helpers/ego-browser"),
         ];
         for cand in candidates {
-            if std::path::Path::new(&cand).exists()
+            if Path::new(&cand).exists()
                 && std::process::Command::new(&cand)
                     .arg("--version")
                     .stdout(Stdio::null())
@@ -65,6 +120,43 @@ fn resolve_ego_browser_bin() -> Option<String> {
 
 fn ego_browser_available() -> bool {
     resolve_ego_browser_bin().is_some()
+}
+
+fn resolve_system_browser_bin() -> Option<String> {
+    let path_bins = [
+        "google-chrome",
+        "chromium",
+        "chromium-browser",
+        "microsoft-edge",
+        "brave-browser",
+    ];
+    for bin in path_bins {
+        if std::process::Command::new(bin)
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+        {
+            return Some(bin.to_string());
+        }
+    }
+    let abs_candidates = [
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+        "/usr/bin/google-chrome",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+    ];
+    for cand in abs_candidates {
+        if Path::new(cand).exists() {
+            return Some(cand.to_string());
+        }
+    }
+    None
 }
 
 fn shell_single_quote(s: &str) -> String {
@@ -126,36 +218,83 @@ fn parse_ego_output(stdout: &str, stderr: &str, fallback_url: &str) -> Result<Ex
     ))
 }
 
+async fn finish_ego_space_best_effort(ego_bin: &str, space_name: &str) -> bool {
+    let space_json = serde_json::to_string(space_name).unwrap_or_else(|_| "\"\"".into());
+    let cleanup_script = format!(
+        "const t = await taskSpace({space_json}); await t.finish({{ keep: [] }});"
+    );
+    let mut cmd = tokio::process::Command::new(ego_bin);
+    cmd.args(["nodejs", "-e", &cleanup_script])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    match tokio::time::timeout(Duration::from_secs(6), cmd.status()).await {
+        Ok(Ok(status)) => status.success(),
+        _ => false,
+    }
+}
+
 async fn run_local_ego_extract(
     url: &str,
     wait_selector: Option<&str>,
     timeout_ms: u64,
 ) -> Result<ExtractedPage, String> {
-    let space_name = format!("ha-search-{}", &Uuid::new_v4().simple().to_string()[..8]);
-    let script = build_ego_search_script(&space_name, url, wait_selector, timeout_ms, true);
     let ego_bin = resolve_ego_browser_bin()
         .ok_or_else(|| "ego-browser binary not found in PATH or ~/.local/bin".to_string())?;
+    let _permit = browser_semaphore()
+        .acquire()
+        .await
+        .map_err(|_| "browser semaphore closed".to_string())?;
+
+    let space_name = format!("ha-search-{}", &Uuid::new_v4().simple().to_string()[..8]);
+    if let Ok(mut set) = tracked_ego_spaces().lock() {
+        set.insert(space_name.clone());
+    }
+    let script = build_ego_search_script(&space_name, url, wait_selector, timeout_ms, true);
     let mut child = tokio::process::Command::new(&ego_bin)
         .arg("nodejs")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .kill_on_drop(true)
         .spawn()
         .map_err(|e| format!("failed to spawn ego-browser: {e}"))?;
 
     if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(script.as_bytes())
-            .await
-            .map_err(|e| format!("failed to write ego-browser script: {e}"))?;
+        if let Err(e) = stdin.write_all(script.as_bytes()).await {
+            let _ = child.kill().await;
+            let _ = finish_ego_space_best_effort(&ego_bin, &space_name).await;
+            if let Ok(mut set) = tracked_ego_spaces().lock() {
+                set.remove(&space_name);
+            }
+            return Err(format!("failed to write ego-browser script: {e}"));
+        }
         let _ = stdin.shutdown().await;
     }
 
     let hard_timeout = Duration::from_millis(timeout_ms.clamp(5_000, 60_000) + 10_000);
     let out = match tokio::time::timeout(hard_timeout, child.wait_with_output()).await {
-        Ok(Ok(o)) => o,
-        Ok(Err(e)) => return Err(format!("ego-browser wait failed: {e}")),
+        Ok(Ok(o)) => {
+            if let Ok(mut set) = tracked_ego_spaces().lock() {
+                set.remove(&space_name);
+            }
+            o
+        }
+        Ok(Err(e)) => {
+            let _ = finish_ego_space_best_effort(&ego_bin, &space_name).await;
+            if let Ok(mut set) = tracked_ego_spaces().lock() {
+                set.remove(&space_name);
+            }
+            return Err(format!("ego-browser wait failed: {e}"));
+        }
         Err(_) => {
+            // Child process is terminated automatically by kill_on_drop(true);
+            // reclaim the TaskSpace explicitly so no orphan space remains.
+            if finish_ego_space_best_effort(&ego_bin, &space_name).await {
+                if let Ok(mut set) = tracked_ego_spaces().lock() {
+                    set.remove(&space_name);
+                }
+            }
             return Err(format!(
                 "ego-browser timed out after {}ms",
                 hard_timeout.as_millis()
@@ -165,6 +304,71 @@ async fn run_local_ego_extract(
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     parse_ego_output(&stdout, &stderr, url)
+}
+
+async fn run_local_system_chrome_extract(
+    url: &str,
+    timeout_ms: u64,
+) -> Result<ExtractedPage, String> {
+    let chrome_bin = resolve_system_browser_bin()
+        .ok_or_else(|| "no system Chrome/Chromium/Edge binary found".to_string())?;
+    let _permit = browser_semaphore()
+        .acquire()
+        .await
+        .map_err(|_| "browser semaphore closed".to_string())?;
+    let profile_guard = TempDirGuard::create(TEMP_CHROME_DIR_PREFIX)?;
+
+    let mut cmd = tokio::process::Command::new(&chrome_bin);
+    cmd.args([
+        "--headless=new",
+        "--disable-gpu",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-background-networking",
+        "--disable-extensions",
+        "--virtual-time-budget=6000",
+        "--dump-dom",
+    ])
+    .arg(format!("--user-data-dir={}", profile_guard.path().display()))
+    .arg(url)
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .kill_on_drop(true);
+
+    let hard_timeout = Duration::from_millis(timeout_ms.clamp(5_000, 45_000));
+    let out = match tokio::time::timeout(hard_timeout, cmd.output()).await {
+        Ok(Ok(o)) => o,
+        Ok(Err(e)) => return Err(format!("system browser exec failed: {e}")),
+        Err(_) => {
+            return Err(format!(
+                "system browser timed out after {}ms",
+                hard_timeout.as_millis()
+            ));
+        }
+    };
+    // `profile_guard` drops automatically here, deleting the temp user-data-dir.
+    let html = String::from_utf8_lossy(&out.stdout);
+    if html.trim().len() < 80 {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "system browser returned empty DOM (code={:?}): {}",
+            out.status.code(),
+            stderr.trim().chars().take(300).collect::<String>()
+        ));
+    }
+    let parsed = extract_readable_from_html(&html);
+    let links: Vec<Value> = parsed
+        .links
+        .into_iter()
+        .map(|l| json!({ "title": l.title, "url": l.url }))
+        .collect();
+    Ok(ExtractedPage {
+        url: url.to_string(),
+        title: parsed.title,
+        text: parsed.text,
+        source: "system_chrome_headless".to_string(),
+        links,
+    })
 }
 
 async fn run_remote_vps_extract(
@@ -218,14 +422,10 @@ fi"#
     );
 
     let hard_timeout = Duration::from_millis(timeout_ms.clamp(8_000, 60_000) + 12_000);
-    let mut out = match tokio::time::timeout(
-        hard_timeout,
-        tokio::process::Command::new("zterm")
-            .args(["exec", "--device", device_id, "--", "sh", "-lc", &remote_cmd])
-            .output(),
-    )
-    .await
-    {
+    let mut cmd = tokio::process::Command::new("zterm");
+    cmd.args(["exec", "--device", device_id, "--", "sh", "-lc", &remote_cmd])
+        .kill_on_drop(true);
+    let mut out = match tokio::time::timeout(hard_timeout, cmd.output()).await {
         Ok(Ok(o)) => o,
         Ok(Err(e)) => return Err(format!("zterm exec failed on {device_id}: {e}")),
         Err(_) => {
@@ -249,50 +449,42 @@ fi"#
             .map(str::trim)
             .filter(|s| !s.is_empty());
         if let Some(sess) = first_session {
-            if let Ok(Ok(retry_out)) = tokio::time::timeout(
-                hard_timeout,
-                tokio::process::Command::new("zterm")
-                    .args([
-                        "exec",
-                        "--device",
-                        device_id,
-                        "--session",
-                        sess,
-                        "--",
-                        "sh",
-                        "-lc",
-                        &remote_cmd,
-                    ])
-                    .output(),
-            )
-            .await
-            {
+            let mut retry_cmd = tokio::process::Command::new("zterm");
+            retry_cmd
+                .args([
+                    "exec",
+                    "--device",
+                    device_id,
+                    "--session",
+                    sess,
+                    "--",
+                    "sh",
+                    "-lc",
+                    &remote_cmd,
+                ])
+                .kill_on_drop(true);
+            if let Ok(Ok(retry_out)) = tokio::time::timeout(hard_timeout, retry_cmd.output()).await {
                 out = retry_out;
             }
         }
     } else if !out.status.success() && initial_err.contains("没有可用 session") {
-        let _ = tokio::time::timeout(
-            Duration::from_secs(8),
-            tokio::process::Command::new("zterm")
-                .args(["session", "create", "--device", device_id, "main"])
-                .output(),
-        )
-        .await;
-        if let Ok(Ok(retry_out)) = tokio::time::timeout(
-            hard_timeout,
-            tokio::process::Command::new("zterm")
-                .args(["exec", "--device", device_id, "--", "sh", "-lc", &remote_cmd])
-                .output(),
-        )
-        .await
-        {
+        let mut create_cmd = tokio::process::Command::new("zterm");
+        create_cmd
+            .args(["session", "create", "--device", device_id, "main"])
+            .kill_on_drop(true);
+        let _ = tokio::time::timeout(Duration::from_secs(8), create_cmd.output()).await;
+        let mut retry_cmd = tokio::process::Command::new("zterm");
+        retry_cmd
+            .args(["exec", "--device", device_id, "--", "sh", "-lc", &remote_cmd])
+            .kill_on_drop(true);
+        if let Ok(Ok(retry_out)) = tokio::time::timeout(hard_timeout, retry_cmd.output()).await {
             out = retry_out;
         }
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
 
-    if stdout.contains(EGO_SEARCH_JSON_MARKER) {
+    if stdout.contains(EGO_SEARCH_JSON_MARKER) || stderr.contains(EGO_SEARCH_JSON_MARKER) {
         let page = parse_ego_output(&stdout, &stderr, url)?;
         return Ok((page, "remote_ego_browser".to_string()));
     }
@@ -348,6 +540,65 @@ fi"#
 }
 
 impl KernelRuntime {
+    /// One-click cleanup for all locally managed search/browser resources:
+    /// closes any tracked `ego-browser` TaskSpaces and deletes leftover temp Chrome profile dirs.
+    pub async fn cleanup_web_search_resources(&self) -> Value {
+        let mut cleaned_ego_spaces = Vec::new();
+        let mut failed_ego_spaces = Vec::new();
+        let spaces: Vec<String> = tracked_ego_spaces()
+            .lock()
+            .map(|s| s.iter().cloned().collect())
+            .unwrap_or_default();
+        if let Some(ego_bin) = resolve_ego_browser_bin() {
+            for sp in spaces {
+                if finish_ego_space_best_effort(&ego_bin, &sp).await {
+                    cleaned_ego_spaces.push(sp.clone());
+                    if let Ok(mut set) = tracked_ego_spaces().lock() {
+                        set.remove(&sp);
+                    }
+                } else {
+                    failed_ego_spaces.push(sp);
+                }
+            }
+        }
+
+        let mut cleaned_temp_dirs = Vec::new();
+        let tracked_dirs: Vec<PathBuf> = tracked_temp_dirs()
+            .lock()
+            .map(|s| s.iter().cloned().collect())
+            .unwrap_or_default();
+        for dir in tracked_dirs {
+            if std::fs::remove_dir_all(&dir).is_ok() || !dir.exists() {
+                cleaned_temp_dirs.push(dir.display().to_string());
+                if let Ok(mut set) = tracked_temp_dirs().lock() {
+                    set.remove(&dir);
+                }
+            }
+        }
+        // Also sweep any orphaned `ha-headless-chrome-*` directories in system temp_dir
+        if let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    if name.starts_with(TEMP_CHROME_DIR_PREFIX) && p.is_dir() {
+                        if std::fs::remove_dir_all(&p).is_ok() {
+                            cleaned_temp_dirs.push(p.display().to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        json!({
+            "ok": true,
+            "cleanedEgoSpaces": cleaned_ego_spaces,
+            "failedEgoSpaces": failed_ego_spaces,
+            "cleanedTempDirs": cleaned_temp_dirs,
+            "localEgoBrowserAvailable": ego_browser_available(),
+            "systemBrowserBin": resolve_system_browser_bin(),
+        })
+    }
+
     pub(crate) async fn discover_online_remote_search_nodes(&self) -> Vec<OnlineRemoteNode> {
         let Some(rt) = load_zterm_daemon_runtime() else {
             return Vec::new();
@@ -467,6 +718,87 @@ impl KernelRuntime {
         Err(last_err)
     }
 
+    /// Zero-dependency local direct HTTP fetch + pure Rust HTML extraction fallback.
+    async fn fetch_via_local_direct_http(
+        &self,
+        url: &str,
+        timeout_ms: u64,
+    ) -> Result<ExtractedPage, String> {
+        let timeout = Duration::from_millis(timeout_ms.clamp(4_000, 25_000));
+        let resp = self
+            .client
+            .get(url)
+            .timeout(timeout)
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+            )
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+            .send()
+            .await
+            .map_err(|e| format!("direct_http request error: {e}"))?;
+        let final_url = resp.url().to_string();
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(format!("direct_http HTTP {}", status.as_u16()));
+        }
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| format!("direct_http read error: {e}"))?;
+        let extracted = extract_readable_from_html(&body);
+        if extracted.text.trim().chars().count() < 40 {
+            return Err("direct_http extracted empty or too short content".into());
+        }
+        let links: Vec<Value> = extracted
+            .links
+            .into_iter()
+            .map(|l| json!({ "title": l.title, "url": l.url }))
+            .collect();
+        Ok(ExtractedPage {
+            url: final_url,
+            title: extracted.title,
+            text: extracted.text,
+            source: "direct_http_html".to_string(),
+            links,
+        })
+    }
+
+    async fn run_local_search_fallback_chain(
+        &self,
+        url: &str,
+        wait_selector: Option<&str>,
+        timeout_ms: u64,
+        has_ego: bool,
+        has_system_chrome: bool,
+    ) -> Result<(ExtractedPage, &'static str), String> {
+        let mut errors = Vec::new();
+
+        if has_ego {
+            match run_local_ego_extract(url, wait_selector, timeout_ms).await {
+                Ok(page) => return Ok((page, "local_ego_browser")),
+                Err(e) => errors.push(format!("ego:{e}")),
+            }
+        }
+        if has_system_chrome {
+            match run_local_system_chrome_extract(url, timeout_ms).await {
+                Ok(page) => return Ok((page, "local_system_chrome")),
+                Err(e) => errors.push(format!("chrome:{e}")),
+            }
+        }
+        match self.fetch_via_local_http_readers(url, timeout_ms).await {
+            Ok(page) => return Ok((page, "local_http_reader")),
+            Err(e) => errors.push(format!("reader:{e}")),
+        }
+        match self.fetch_via_local_direct_http(url, timeout_ms).await {
+            Ok(page) => return Ok((page, "local_direct_http")),
+            Err(e) => errors.push(format!("direct:{e}")),
+        }
+
+        Err(errors.join(" | "))
+    }
+
     fn maybe_commit_learned_route_to_stream_memory(
         &self,
         project_id: &str,
@@ -501,14 +833,21 @@ impl KernelRuntime {
         project_id: &str,
         args: &Value,
     ) -> Value {
+        if args.get("cleanup").and_then(|v| v.as_bool()) == Some(true) {
+            return self.cleanup_web_search_resources().await;
+        }
+
         let mut mem = load_search_route_memory(&self.config.data_root);
         let online_nodes = self.discover_online_remote_search_nodes().await;
+        let system_browser = resolve_system_browser_bin();
 
         if args.get("inspectRoutes").and_then(|v| v.as_bool()) == Some(true) {
             return json!({
                 "ok": true,
                 "memoryPath": search_route_memory_path(&self.config.data_root).display().to_string(),
                 "localEgoBrowserAvailable": ego_browser_available(),
+                "localSystemBrowserBin": system_browser,
+                "zeroDepDirectHttpFallback": true,
                 "onlineRemoteNodes": online_nodes,
                 "routeMemory": mem,
             });
@@ -522,7 +861,7 @@ impl KernelRuntime {
         if query.is_empty() {
             return json!({
                 "ok": false,
-                "error": "web.search requires non-empty `query` (or `inspectRoutes: true`)",
+                "error": "web.search requires non-empty `query` (or `inspectRoutes: true` / `cleanup: true`)",
             });
         }
 
@@ -552,9 +891,15 @@ impl KernelRuntime {
             .and_then(|v| v.as_u64())
             .unwrap_or(3)
             .clamp(1, 5) as usize;
+        let skip_browser = args
+            .get("noBrowser")
+            .or_else(|| args.get("no_browser"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
 
         let plan = build_search_plan(query, intent, explicit_engines.as_deref());
-        let has_ego = ego_browser_available();
+        let has_ego = !skip_browser && ego_browser_available();
+        let has_system_chrome = !skip_browser && system_browser.is_some();
         let mut attempts: Vec<Value> = Vec::new();
         let mut memory_dirty = false;
 
@@ -566,19 +911,15 @@ impl KernelRuntime {
             for route in routes {
                 match route {
                     ExecutionRoute::Local => {
-                        let res = if has_ego {
-                            run_local_ego_extract(
+                        let res = self
+                            .run_local_search_fallback_chain(
                                 &step.url,
                                 Some(&step.result_hint_selectors),
                                 timeout_ms,
+                                has_ego,
+                                has_system_chrome,
                             )
-                            .await
-                            .map(|p| (p, "local_ego_browser"))
-                        } else {
-                            self.fetch_via_local_http_readers(&step.url, timeout_ms)
-                                .await
-                                .map(|p| (p, "local_http_reader"))
-                        };
+                            .await;
 
                         match res {
                             Ok((page, route_kind)) => {
@@ -625,14 +966,13 @@ impl KernelRuntime {
                                     record_local_network_failure(&mut mem, &step.domain, &reason, now_ms());
                                     memory_dirty = true;
                                 } else {
-                                    // Engine returned empty/login page locally; try next engine
                                     break;
                                 }
                             }
                             Err(err) => {
                                 attempts.push(json!({
                                     "engine": step.engine.as_str(),
-                                    "route": if has_ego { "local_ego_browser" } else { "local_http_reader" },
+                                    "route": "local_fallback_chain",
                                     "ok": false,
                                     "reason": err,
                                 }));
@@ -802,6 +1142,11 @@ impl KernelRuntime {
             .or_else(|| args.get("use_browser"))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let skip_browser = args
+            .get("noBrowser")
+            .or_else(|| args.get("no_browser"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let forced_device = args
             .get("device")
             .or_else(|| args.get("deviceId"))
@@ -817,7 +1162,8 @@ impl KernelRuntime {
         let mut mem = load_search_route_memory(&self.config.data_root);
         let online_nodes = self.discover_online_remote_search_nodes().await;
         let routes = plan_execution_routes(&domain, &mem, &online_nodes, forced_device);
-        let has_ego = ego_browser_available();
+        let has_ego = !skip_browser && ego_browser_available();
+        let has_system_chrome = !skip_browser && resolve_system_browser_bin().is_some();
         let mut attempts: Vec<Value> = Vec::new();
         let mut local_failed_first = false;
         let mut remote_tried = 0usize;
@@ -853,27 +1199,41 @@ impl KernelRuntime {
                             }
                         }
                     }
-                    // Tier 2: local ego-browser
+                    // Tier 2: local ego-browser -> Tier 3: system headless Chrome -> Tier 4: zero-dep direct HTTP
+                    let mut local_candidates: Vec<&'static str> = Vec::new();
                     if has_ego {
-                        match run_local_ego_extract(&url, None, timeout_ms).await {
+                        local_candidates.push("local_ego_browser");
+                    }
+                    if has_system_chrome {
+                        local_candidates.push("local_system_chrome");
+                    }
+                    local_candidates.push("local_direct_http");
+
+                    for kind in local_candidates {
+                        let res = match kind {
+                            "local_ego_browser" => run_local_ego_extract(&url, None, timeout_ms).await,
+                            "local_system_chrome" => run_local_system_chrome_extract(&url, timeout_ms).await,
+                            _ => self.fetch_via_local_direct_http(&url, timeout_ms).await,
+                        };
+                        match res {
                             Ok(page) => {
                                 if let Some(blocked) = detect_block_reason(&page.url, &page.title, &page.text) {
                                     local_failed_first = true;
                                     record_local_network_failure(&mut mem, &domain, &blocked, now_ms());
                                     memory_dirty = true;
                                     attempts.push(json!({
-                                        "route": "local_ego_browser",
+                                        "route": kind,
                                         "ok": false,
                                         "reason": blocked,
                                     }));
                                 } else if page.text.trim().chars().count() >= 40 {
-                                    record_local_success(&mut mem, &domain, "local_ego_browser", now_ms());
+                                    record_local_success(&mut mem, &domain, kind, now_ms());
                                     let _ = save_search_route_memory(&self.config.data_root, &mem);
                                     return json!({
                                         "ok": true,
                                         "url": page.url,
                                         "domain": domain,
-                                        "route": "local_ego_browser",
+                                        "route": kind,
                                         "source": page.source,
                                         "title": page.title,
                                         "content": page.text,
@@ -883,7 +1243,7 @@ impl KernelRuntime {
                                     });
                                 } else {
                                     attempts.push(json!({
-                                        "route": "local_ego_browser",
+                                        "route": kind,
                                         "ok": false,
                                         "reason": "empty_page_content",
                                     }));
@@ -896,14 +1256,12 @@ impl KernelRuntime {
                                     memory_dirty = true;
                                 }
                                 attempts.push(json!({
-                                    "route": "local_ego_browser",
+                                    "route": kind,
                                     "ok": false,
                                     "reason": err,
                                 }));
                             }
                         }
-                    } else {
-                        local_failed_first = true;
                     }
                 }
                 ExecutionRoute::Remote {

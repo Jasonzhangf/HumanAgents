@@ -1241,7 +1241,9 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
                     "device": { "type": "string", "description": "Optional explicit remote ZTerm VPS deviceId to route through (e.g. 'hk-vps')" },
                     "timeoutMs": { "type": "integer", "description": "Per-attempt timeout in ms (default 20000, range 5000..60000)" },
                     "maxEngines": { "type": "integer", "description": "Max fallback engines to try (default 3, range 1..5)" },
-                    "inspectRoutes": { "type": "boolean", "description": "If true, return persisted site/VPS route memory and online remote nodes without running a search" }
+                    "inspectRoutes": { "type": "boolean", "description": "If true, return persisted site/VPS route memory and online remote nodes without running a search" },
+                    "cleanup": { "type": "boolean", "description": "If true, one-click reclaim all tracked ego-browser search TaskSpaces and temporary headless Chrome profile directories" },
+                    "noBrowser": { "type": "boolean", "description": "If true, skip browser tiers and use zero-dependency HTTP/HTML fallback directly" }
                 }
             }),
         },

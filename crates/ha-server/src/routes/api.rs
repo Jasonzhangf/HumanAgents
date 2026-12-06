@@ -1792,6 +1792,10 @@ pub async fn post_web_fetch(
     Json(st.runtime.execute_web_fetch("api-web-fetch", ha_types::DEFAULT_GLOBAL_PROJECT_ID, &body).await)
 }
 
+pub async fn post_web_cleanup(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.cleanup_web_search_resources().await)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ZTermLoginBody {
