@@ -627,7 +627,7 @@ impl KernelRuntime {
         drained
     }
 
-    pub(crate) fn find_project_cwd(&self, project_id: &str) -> Option<String> {
+    pub fn find_project_cwd(&self, project_id: &str) -> Option<String> {
         let st = self.read_state();
         st.workspaces
             .global_projects
