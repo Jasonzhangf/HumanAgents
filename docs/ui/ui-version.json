@@ -1,3 +1,5 @@
 {
-  "uiVersion": "2026.12.05.1"
+  "uiVersion": "1.1.0",
+  "apiVersion": "1.1.0",
+  "compatibleApiRange": ">=1.0.0 <2.0.0"
 }

@@ -9,16 +9,80 @@ use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::path::{Component, Path as StdPath, PathBuf};
 
-/// Frontend-backend UI contract version. Must match `docs/ui/ui-version.json` (`uiVersion`).
-pub const EXPECTED_UI_VERSION: &str = "2026.12.05.1";
+/// Backend HTTP/API semantic version exposed to clients and UI bundles.
+pub const BACKEND_API_SEMVER: &str = "1.1.0";
+/// Range of UI `apiVersion` values compatible with this backend binary.
+pub const BACKEND_COMPATIBLE_UI_API_RANGE: &str = ">=1.0.0 <2.0.0";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SemVer {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+}
+
+pub fn parse_semver(raw: &str) -> Option<SemVer> {
+    let trimmed = raw.trim().trim_start_matches('v');
+    let core = trimmed.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(SemVer { major, minor, patch })
+}
+
+/// Evaluates whitespace-separated semver clauses (`>=`, `>`, `<=`, `<`, `=`, `^`), e.g. `>=1.0.0 <2.0.0`.
+pub fn semver_satisfies_range(version: &str, range: &str) -> bool {
+    let Some(v) = parse_semver(version) else {
+        return false;
+    };
+    let clauses: Vec<&str> = range.split_whitespace().collect();
+    if clauses.is_empty() {
+        return false;
+    }
+    for clause in clauses {
+        if let Some(rest) = clause.strip_prefix(">=") {
+            let Some(rhs) = parse_semver(rest) else { return false; };
+            if v < rhs { return false; }
+        } else if let Some(rest) = clause.strip_prefix("<=") {
+            let Some(rhs) = parse_semver(rest) else { return false; };
+            if v > rhs { return false; }
+        } else if let Some(rest) = clause.strip_prefix('>') {
+            let Some(rhs) = parse_semver(rest) else { return false; };
+            if v <= rhs { return false; }
+        } else if let Some(rest) = clause.strip_prefix('<') {
+            let Some(rhs) = parse_semver(rest) else { return false; };
+            if v >= rhs { return false; }
+        } else if let Some(rest) = clause.strip_prefix('^') {
+            let Some(rhs) = parse_semver(rest) else { return false; };
+            let upper = if rhs.major > 0 {
+                SemVer { major: rhs.major + 1, minor: 0, patch: 0 }
+            } else {
+                SemVer { major: 0, minor: rhs.minor + 1, patch: 0 }
+            };
+            if v < rhs || v >= upper { return false; }
+        } else {
+            let rest = clause.strip_prefix('=').unwrap_or(clause);
+            let Some(rhs) = parse_semver(rest) else { return false; };
+            if v != rhs { return false; }
+        }
+    }
+    true
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct UiBundleCheck {
     pub ok: bool,
-    pub expected_ui_version: String,
-    pub actual_ui_version: Option<String>,
-    pub version_mismatch: bool,
+    pub backend_api_version: String,
+    pub backend_compatible_range: String,
+    pub ui_version: Option<String>,
+    pub ui_api_version: Option<String>,
+    pub ui_compatible_api_range: Option<String>,
+    pub api_incompatible: bool,
     pub missing_files: Vec<String>,
     pub reason: Option<String>,
 }
@@ -47,7 +111,6 @@ fn extract_relative_es_imports(js_source: &str) -> Vec<String> {
     let bytes = js_source.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        // Look for `from` keyword followed by quote or `import(` / `import "`
         let slice = &js_source[i..];
         let matched = if slice.starts_with("from ")
             || slice.starts_with("from\t")
@@ -87,14 +150,13 @@ fn extract_relative_es_imports(js_source: &str) -> Vec<String> {
                 }
             }
         }
-        // Advance to next char boundary safely
         i += js_source[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
     }
     specs
 }
 
-/// Verifies that `ui_root` matches `EXPECTED_UI_VERSION` and has no missing core assets or broken
-/// relative ES module imports reachable from `app.js`.
+/// Verifies that `ui_root` has bidirectional API version range compatibility with this backend
+/// AND has no missing core files or broken relative ES module imports reachable from `app.js`.
 pub fn verify_ui_bundle(ui_root: &StdPath) -> UiBundleCheck {
     let mut missing_files = Vec::new();
     for core in ["index.html", "app.js", "styles.css", "ui-version.json"] {
@@ -103,12 +165,31 @@ pub fn verify_ui_bundle(ui_root: &StdPath) -> UiBundleCheck {
         }
     }
 
-    let actual_ui_version = fs::read_to_string(ui_root.join("ui-version.json"))
+    let manifest = fs::read_to_string(ui_root.join("ui-version.json"))
         .ok()
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-        .and_then(|v| v.get("uiVersion").and_then(|s| s.as_str()).map(String::from));
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
 
-    let version_mismatch = actual_ui_version.as_deref() != Some(EXPECTED_UI_VERSION);
+    let ui_version = manifest
+        .as_ref()
+        .and_then(|v| v.get("uiVersion").and_then(|s| s.as_str()).map(String::from));
+    let ui_api_version = manifest
+        .as_ref()
+        .and_then(|v| v.get("apiVersion").and_then(|s| s.as_str()).map(String::from));
+    let ui_compatible_api_range = manifest.as_ref().and_then(|v| {
+        v.get("compatibleApiRange")
+            .and_then(|s| s.as_str())
+            .map(String::from)
+    });
+
+    let backend_accepts_ui = ui_api_version
+        .as_deref()
+        .map(|v| semver_satisfies_range(v, BACKEND_COMPATIBLE_UI_API_RANGE))
+        .unwrap_or(false);
+    let ui_accepts_backend = ui_compatible_api_range
+        .as_deref()
+        .map(|r| semver_satisfies_range(BACKEND_API_SEMVER, r))
+        .unwrap_or(false);
+    let api_incompatible = !(backend_accepts_ui && ui_accepts_backend);
 
     // Recursively check relative ES module imports starting from app.js
     let mut visited: HashSet<PathBuf> = HashSet::new();
@@ -139,19 +220,25 @@ pub fn verify_ui_bundle(ui_root: &StdPath) -> UiBundleCheck {
         }
     }
 
-    let ok = !version_mismatch && missing_files.is_empty();
+    let ok = !api_incompatible && missing_files.is_empty();
     let reason = if ok {
         None
-    } else if version_mismatch && !missing_files.is_empty() {
+    } else if api_incompatible && !missing_files.is_empty() {
         Some(format!(
-            "前端版本不匹配（期望 {EXPECTED_UI_VERSION}，实际 {}）且缺失 {} 个资源文件",
-            actual_ui_version.as_deref().unwrap_or("未声明"),
+            "API 版本不兼容（后端 {} [兼容 {}]，前端 API {} [兼容 {}]）且缺失 {} 个资源文件",
+            BACKEND_API_SEMVER,
+            BACKEND_COMPATIBLE_UI_API_RANGE,
+            ui_api_version.as_deref().unwrap_or("未声明"),
+            ui_compatible_api_range.as_deref().unwrap_or("未声明"),
             missing_files.len()
         ))
-    } else if version_mismatch {
+    } else if api_incompatible {
         Some(format!(
-            "前端版本不匹配（后端期望 {EXPECTED_UI_VERSION}，当前 UI 目录为 {}）",
-            actual_ui_version.as_deref().unwrap_or("未声明")
+            "API 版本不兼容（后端 {} [兼容 {}]，前端 API {} [兼容 {}]）",
+            BACKEND_API_SEMVER,
+            BACKEND_COMPATIBLE_UI_API_RANGE,
+            ui_api_version.as_deref().unwrap_or("未声明"),
+            ui_compatible_api_range.as_deref().unwrap_or("未声明"),
         ))
     } else {
         Some(format!("前端资源缺失：{}", missing_files.join(", ")))
@@ -159,19 +246,26 @@ pub fn verify_ui_bundle(ui_root: &StdPath) -> UiBundleCheck {
 
     UiBundleCheck {
         ok,
-        expected_ui_version: EXPECTED_UI_VERSION.to_string(),
-        actual_ui_version,
-        version_mismatch,
+        backend_api_version: BACKEND_API_SEMVER.to_string(),
+        backend_compatible_range: BACKEND_COMPATIBLE_UI_API_RANGE.to_string(),
+        ui_version,
+        ui_api_version,
+        ui_compatible_api_range,
+        api_incompatible,
         missing_files,
         reason,
     }
 }
 
 fn render_ui_mismatch_html(check: &UiBundleCheck) -> String {
-    let actual = check
-        .actual_ui_version
+    let ui_api = check
+        .ui_api_version
         .as_deref()
         .unwrap_or("缺失 ui-version.json");
+    let ui_range = check
+        .ui_compatible_api_range
+        .as_deref()
+        .unwrap_or("未声明");
     let missing_html = if check.missing_files.is_empty() {
         "<li>无</li>".to_string()
     } else {
@@ -188,10 +282,10 @@ fn render_ui_mismatch_html(check: &UiBundleCheck) -> String {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>HumanAgent 前端版本校验未通过</title>
+  <title>HumanAgent API 兼容性与资源校验未通过</title>
   <style>
     body {{ margin:0; background:#0f1117; color:#e6e9f2; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; display:flex; align-items:center; justify-content:center; min-height:100vh; padding:20px; }}
-    .card {{ max-width:560px; width:100%; background:#171a22; border:1px solid #2e3445; border-radius:12px; padding:24px; }}
+    .card {{ max-width:580px; width:100%; background:#171a22; border:1px solid #2e3445; border-radius:12px; padding:24px; }}
     h2 {{ margin:0 0 10px; font-size:18px; color:#fbbf24; }}
     p {{ margin:6px 0; font-size:13.5px; line-height:1.6; color:#cbd5e1; }}
     code {{ background:#0d1016; padding:2px 6px; border-radius:4px; color:#93c5fd; }}
@@ -201,17 +295,21 @@ fn render_ui_mismatch_html(check: &UiBundleCheck) -> String {
 </head>
 <body>
   <div class="card">
-    <h2>前端资源与后端版本不匹配，已阻止静默卡死</h2>
-    <p>后端期望前端版本：<code>{}</code></p>
-    <p>当前 UI 目录版本：<code>{}</code></p>
+    <h2>前端 API 兼容范围或资源校验未通过，已阻止静默卡死</h2>
+    <p>后端 API 版本：<code>{}</code>（兼容范围：<code>{}</code>）</p>
+    <p>前端 API 版本：<code>{}</code>（兼容范围：<code>{}</code>）</p>
     <p>缺失的文件或模块：</p>
     <ul>{}</ul>
-    <p>请将完整 <code>docs/ui/</code> 同步到运行时 UI 目录（<code>~/.humanagent/ui/</code>）后刷新。</p>
+    <p>请将完整兼容版本的 <code>docs/ui/</code> 同步到 <code>~/.humanagent/ui/</code> 后刷新。</p>
     <button onclick="location.reload()">重新检测并刷新</button>
   </div>
 </body>
 </html>"#,
-        check.expected_ui_version, actual, missing_html
+        check.backend_api_version,
+        check.backend_compatible_range,
+        ui_api,
+        ui_range,
+        missing_html
     )
 }
 
@@ -326,14 +424,25 @@ mod tests {
     use uuid::Uuid;
 
     #[test]
-    fn verify_ui_bundle_accepts_matching_version_and_intact_imports() {
+    fn semver_range_supports_compatible_minor_upgrades_and_rejects_breaking_major() {
+        assert!(semver_satisfies_range("1.0.0", ">=1.0.0 <2.0.0"));
+        assert!(semver_satisfies_range("1.5.2", ">=1.0.0 <2.0.0"));
+        assert!(semver_satisfies_range("1.2.0", "^1.0.0"));
+        assert!(!semver_satisfies_range("0.9.9", ">=1.0.0 <2.0.0"));
+        assert!(!semver_satisfies_range("2.0.0", ">=1.0.0 <2.0.0"));
+        assert!(!semver_satisfies_range("2.0.0", "^1.0.0"));
+    }
+
+    #[test]
+    fn verify_ui_bundle_allows_different_minor_version_within_compatible_api_range() {
         let dir = std::env::temp_dir().join(format!("ha-ui-ok-{}", Uuid::new_v4()));
         fs::create_dir_all(dir.join("components")).unwrap();
         fs::write(dir.join("index.html"), "<html></html>").unwrap();
         fs::write(dir.join("styles.css"), "body{}").unwrap();
+        // UI is on older 1.0.0 but declares compatibleApiRange >=1.0.0 <2.0.0 -> compatible with backend 1.1.0!
         fs::write(
             dir.join("ui-version.json"),
-            format!(r#"{{"uiVersion":"{EXPECTED_UI_VERSION}"}}"#),
+            r#"{"uiVersion":"1.0.3","apiVersion":"1.0.0","compatibleApiRange":">=1.0.0 <2.0.0"}"#,
         )
         .unwrap();
         fs::write(
@@ -344,19 +453,23 @@ mod tests {
         fs::write(dir.join("components/vault-modal.js"), "export const x = 1;\n").unwrap();
 
         let check = verify_ui_bundle(&dir);
-        assert!(check.ok, "expected ok bundle, got {:?}", check);
-        assert!(!check.version_mismatch);
+        assert!(check.ok, "expected compatible range to pass, got {:?}", check);
+        assert!(!check.api_incompatible);
         assert!(check.missing_files.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn verify_ui_bundle_catches_version_mismatch_and_missing_es_import() {
+    fn verify_ui_bundle_rejects_incompatible_api_range_and_missing_es_import() {
         let dir = std::env::temp_dir().join(format!("ha-ui-bad-{}", Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("index.html"), "<html></html>").unwrap();
         fs::write(dir.join("styles.css"), "body{}").unwrap();
-        fs::write(dir.join("ui-version.json"), r#"{"uiVersion":"2025.01.01.0"}"#).unwrap();
+        fs::write(
+            dir.join("ui-version.json"),
+            r#"{"uiVersion":"2.0.0","apiVersion":"2.0.0","compatibleApiRange":">=2.0.0 <3.0.0"}"#,
+        )
+        .unwrap();
         fs::write(
             dir.join("app.js"),
             "import { openVault } from './components/vault-modal.js';\n",
@@ -365,7 +478,7 @@ mod tests {
 
         let check = verify_ui_bundle(&dir);
         assert!(!check.ok);
-        assert!(check.version_mismatch);
+        assert!(check.api_incompatible);
         assert!(check
             .missing_files
             .contains(&"components/vault-modal.js".to_string()));
