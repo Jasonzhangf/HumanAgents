@@ -56,6 +56,7 @@ impl JsonlStore {
         let mut archived = false;
         let mut plan_steps: Vec<ha_types::PlanStep> = Vec::new();
         let mut review_receipts: Vec<ha_types::ReviewReceipt> = Vec::new();
+        let mut approved_extra_paths: Vec<String> = Vec::new();
 
         let str_field = |d: &BTreeMap<String, Value>, k: &str| -> Option<String> {
             d.get(k)
@@ -361,6 +362,14 @@ impl JsonlStore {
                         status = TaskStatus::Queued;
                         stage = Some(TaskStage::Executing);
                         error = None;
+                        if let Some(arr) = d.get("grantedPaths").and_then(|v| v.as_array()) {
+                            for item in arr.iter().filter_map(|v| v.as_str()) {
+                                let p = item.trim();
+                                if !p.is_empty() && !approved_extra_paths.iter().any(|x| x == p) {
+                                    approved_extra_paths.push(p.to_string());
+                                }
+                            }
+                        }
                     }
                 }
                 "task.archived" => {
@@ -587,6 +596,7 @@ impl JsonlStore {
             archived,
             plan_steps,
             review_receipts,
+            approved_extra_paths,
         })
     }
 

@@ -7,9 +7,9 @@ mod readonly_plan;
 mod registry;
 mod safety_guard;
 mod shell_semantic;
-use fs_sandbox::resolve_target_path;
+use fs_sandbox::{check_shell_command_workspace_paths, check_workspace_boundary};
 use ha_types::{FileChangeRecord, SandboxConfig, SandboxMode, ToolCall, ToolResult, ToolSemantic};
-pub use fs_sandbox::build_line_diff;
+pub use fs_sandbox::{build_line_diff, extract_outside_workspace_path};
 pub use readonly_plan::{is_readonly_safe_shell_command, plan_readonly_exec, ReadonlyExecPlan};
 pub use registry::{core_tool_definitions, core_tool_definitions_for_role, is_permission_block_error, is_pure_readonly_tool};
 pub use safety_guard::{detect_dangerous_file_write, detect_dangerous_shell_command, detect_dangerous_shell_command_with_config, validate_safety_guard_config};
@@ -49,7 +49,7 @@ pub async fn run_tool_operator_with_cancel(
             let Some(path_arg) = arg_str(call, "path") else {
                 return fail_result(call, "path is required for read_file");
             };
-            match resolve_target_path(ctx.workspace_root, path_arg, ctx.sandbox, false) {
+            match check_workspace_boundary(ctx.workspace_root, path_arg, ctx.sandbox, false) {
                 Ok(p) => fs::read_to_string(&p).map_err(|e| format!("read {}: {e}", p.display())),
                 Err(e) => Err(e),
             }
@@ -62,7 +62,7 @@ pub async fn run_tool_operator_with_cancel(
                 return fail_result(call, "path is required for write_file");
             };
             let content = call.arguments.get("content").and_then(|v| v.as_str()).unwrap_or("");
-            match resolve_target_path(ctx.workspace_root, path_arg, ctx.sandbox, true) {
+            match check_workspace_boundary(ctx.workspace_root, path_arg, ctx.sandbox, true) {
                 Ok(p) => {
                     if let Some(reason) = detect_dangerous_file_write(&p, &ctx.sandbox.safety_guard) {
                         return fail_result(call, &format!("safety guard blocked file write: {reason}"));
@@ -102,7 +102,7 @@ pub async fn run_tool_operator_with_cancel(
                 .or_else(|| call.arguments.get("new_text"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            match resolve_target_path(ctx.workspace_root, path_arg, ctx.sandbox, true) {
+            match check_workspace_boundary(ctx.workspace_root, path_arg, ctx.sandbox, true) {
                 Ok(p) => {
                     if let Some(reason) = detect_dangerous_file_write(&p, &ctx.sandbox.safety_guard) {
                         return fail_result(call, &format!("safety guard blocked file edit: {reason}"));
@@ -146,6 +146,9 @@ pub async fn run_tool_operator_with_cancel(
                     call,
                     &format!("safety guard blocked dangerous command (requires explicit refusal or authorization): {reason}"),
                 );
+            }
+            if let Err(reason) = check_shell_command_workspace_paths(cmd, ctx.workspace_root, ctx.sandbox) {
+                return fail_result(call, &reason);
             }
             let explicit_timeout_ms = call
                 .arguments

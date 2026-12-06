@@ -217,6 +217,11 @@ impl KernelRuntime {
             am.insert("decision".into(), Value::String("approved".into()));
             am.insert("actor".into(), Value::String(actor_label.to_string()));
             am.insert("note".into(), Value::String(approve_note.clone()));
+            if let Some(reason) = snap.pending_approval.as_ref().map(|p| p.reason.as_str()) {
+                if let Some(granted_path) = ha_operators::tool_ops::extract_outside_workspace_path(reason) {
+                    am.insert("grantedPaths".into(), json!([granted_path]));
+                }
+            }
             self.store.append(
                 &self.store.journal_path(task_id),
                 "task.approval_resolved",

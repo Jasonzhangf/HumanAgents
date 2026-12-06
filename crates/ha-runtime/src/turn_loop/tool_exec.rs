@@ -30,6 +30,11 @@ impl KernelRuntime {
         let save_success_logs = self.save_success_logs_enabled();
         let mut effective_sandbox = self.config.sandbox.clone();
         effective_sandbox.safety_guard = self.get_safety_guard();
+        for p in &snap.approved_extra_paths {
+            if !effective_sandbox.extra_allowed_paths.iter().any(|x| x == p) {
+                effective_sandbox.extra_allowed_paths.push(p.clone());
+            }
+        }
         // Planner/Reviewer follow soft read-only guidance in prompts rather than hard
         // SandboxMode::ReadOnly interception, so they can run verification commands or
         // write review/plan docs when needed while still guarded by safety_guard.

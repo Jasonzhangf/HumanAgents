@@ -393,6 +393,8 @@ pub struct TaskSnapshot {
     pub plan_steps: Vec<PlanStep>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub review_receipts: Vec<ReviewReceipt>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approved_extra_paths: Vec<String>,
 }
 
 

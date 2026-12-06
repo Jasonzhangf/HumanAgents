@@ -254,6 +254,80 @@ pub fn detect_dangerous_shell_command_with_config(
         }
     }
 
+    // 4. Unbounded home/root directory traversal scans (prevents macOS TCC dialog storms)
+    if let Some(reason) = detect_unbounded_home_or_root_scan(&segments) {
+        return Some(reason);
+    }
+
+    None
+}
+
+fn is_home_or_root_scan_target(raw: &str) -> bool {
+    let cleaned = raw.trim().trim_matches(|c| c == '"' || c == '\'').trim_end_matches('/');
+    if cleaned.is_empty() {
+        return raw.trim().trim_matches(|c| c == '"' || c == '\'') == "/";
+    }
+    if matches!(
+        cleaned,
+        "/" | "/*" | "~" | "~/*" | "$HOME" | "$HOME/*" | "/Users" | "/Users/*" | "/home" | "/home/*"
+    ) {
+        return true;
+    }
+    let expanded = expand_home_prefix(cleaned);
+    let exp_clean = expanded.trim_end_matches('/');
+    if let Ok(home) = std::env::var("HOME") {
+        let home_clean = home.trim_end_matches('/');
+        if !home_clean.is_empty() && exp_clean == home_clean {
+            return true;
+        }
+    }
+    for prefix in ["/Users/", "/home/"] {
+        if let Some(rest) = exp_clean.strip_prefix(prefix) {
+            if !rest.is_empty() && !rest.contains('/') {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn detect_unbounded_home_or_root_scan(segments: &[&str]) -> Option<String> {
+    for seg in segments {
+        let tokens: Vec<&str> = seg.split_whitespace().collect();
+        if tokens.is_empty() {
+            continue;
+        }
+        let mut idx = 0;
+        if tokens.get(idx).copied() == Some("sudo") {
+            idx += 1;
+        }
+        let Some(cmd_raw) = tokens.get(idx).copied() else {
+            continue;
+        };
+        let cmd_name = Path::new(cmd_raw)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(cmd_raw);
+        let is_scanner = matches!(cmd_name, "find" | "fd" | "locate" | "mdfind");
+        let is_recursive_ls = cmd_name == "ls"
+            && tokens[idx + 1..]
+                .iter()
+                .any(|t| t.starts_with('-') && t.contains('R'));
+        if !is_scanner && !is_recursive_ls {
+            continue;
+        }
+        for tok in &tokens[idx + 1..] {
+            if tok.starts_with('-') {
+                continue;
+            }
+            if is_home_or_root_scan_target(tok) {
+                return Some(format!(
+                    "禁止越界扫描用户主目录或系统根目录：{}",
+                    tok.trim_matches(|c| c == '"' || c == '\'')
+                ));
+            }
+        }
+    }
     None
 }
 
@@ -311,5 +385,13 @@ mod tests {
         assert!(detect_dangerous_file_write(Path::new("/etc/hosts"), &custom_cfg).is_none());
         custom_cfg.allowed_command_patterns.push(r"^git reset --hard HEAD~1$".into());
         assert!(detect_dangerous_shell_command_with_config("git reset --hard HEAD~1", &custom_cfg).is_none());
+
+        // Unbounded home/root directory scan guard
+        assert!(detect_dangerous_shell_command("find /Users/fanzhang -maxdepth 4 -type d -name foo").is_some());
+        assert!(detect_dangerous_shell_command("find ~ -name foo").is_some());
+        assert!(detect_dangerous_shell_command("find / -name bar").is_some());
+        assert!(detect_dangerous_shell_command("ls -R ~").is_some());
+        assert!(detect_dangerous_shell_command("find ./crates -name '*.rs'").is_none());
+        assert!(detect_dangerous_shell_command("find /Volumes/extension/playground/humanagent -maxdepth 2").is_none());
     }
 }

@@ -88,22 +88,49 @@ fn is_default_allowed_path(target_canon: &Path, is_write: bool) -> bool {
     if target_canon.starts_with(&pg_canon) {
         return true;
     }
+    for tmp_root in ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"] {
+        let tc = canonicalize_or_normalize(Path::new(tmp_root));
+        if target_canon.starts_with(&tc) {
+            return true;
+        }
+    }
     false
 }
 
-pub(super) fn resolve_target_path(
+fn expand_home_token(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.is_empty() {
+            if trimmed == "~" || trimmed == "$HOME" {
+                return home;
+            }
+            if let Some(rest) = trimmed.strip_prefix("~/") {
+                return format!("{home}/{rest}");
+            }
+            if let Some(rest) = trimmed.strip_prefix("$HOME/") {
+                return format!("{home}/{rest}");
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+/// Enforces project workspace boundary for both file tools and shell commands
+/// (active in `ReadOnly`, `WorkspaceWrite`, and `Turbo`; only `Unrestricted` bypasses).
+pub(super) fn check_workspace_boundary(
     workspace_root: &Path,
     raw: &str,
     sandbox: &SandboxConfig,
     is_write: bool,
 ) -> Result<PathBuf, String> {
-    let p = Path::new(raw);
+    let expanded = expand_home_token(raw);
+    let p = Path::new(&expanded);
     let joined = if p.is_absolute() {
         p.to_path_buf()
     } else {
         workspace_root.join(p)
     };
-    if matches!(sandbox.mode, SandboxMode::Turbo | SandboxMode::Unrestricted) {
+    if sandbox.mode == SandboxMode::Unrestricted {
         return Ok(joined);
     }
     let root_canon = canonicalize_or_normalize(workspace_root);
@@ -112,7 +139,7 @@ pub(super) fn resolve_target_path(
         return Ok(joined);
     }
     for extra in &sandbox.extra_allowed_paths {
-        let ep = canonicalize_or_normalize(Path::new(extra));
+        let ep = canonicalize_or_normalize(Path::new(&expand_home_token(extra)));
         if target_canon.starts_with(&ep) {
             return Ok(joined);
         }
@@ -120,7 +147,104 @@ pub(super) fn resolve_target_path(
     if is_default_allowed_path(&target_canon, is_write) {
         return Ok(joined);
     }
-    Err(format!("sandbox: path outside workspace: {}", joined.display()))
+    Err(format!(
+        "sandbox: path outside workspace (approval required): {}",
+        joined.display()
+    ))
+}
+
+fn is_system_toolchain_or_device_path(p: &str) -> bool {
+    const SAFE_SYSTEM_PREFIXES: &[&str] = &[
+        "/bin/",
+        "/usr/bin/",
+        "/usr/local/bin/",
+        "/opt/homebrew/",
+        "/dev/",
+        "/System/",
+        "/Library/Frameworks/",
+        "/usr/lib/",
+        "/usr/share/",
+        "/etc/ssl/",
+    ];
+    SAFE_SYSTEM_PREFIXES.iter().any(|pref| p.starts_with(pref))
+}
+
+/// Checks whether a shell command references paths outside `workspace_root` / allowed paths
+/// without prior approval. Ignores heredoc bodies and standard system toolchain binaries.
+pub(super) fn check_shell_command_workspace_paths(
+    cmd: &str,
+    workspace_root: &Path,
+    sandbox: &SandboxConfig,
+) -> Result<(), String> {
+    if sandbox.mode == SandboxMode::Unrestricted {
+        return Ok(());
+    }
+    let effective = super::safety_guard::strip_heredoc_bodies(cmd);
+    for raw_word in effective.split(|c: char| {
+        c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '<' | '>')
+    }) {
+        let tok = raw_word.trim_matches(|c| matches!(c, '"' | '\'' | '`'));
+        if tok.is_empty() {
+            continue;
+        }
+        let candidate = if let Some((_, rhs)) = tok.split_once('=') {
+            rhs.trim_matches(|c| matches!(c, '"' | '\''))
+        } else {
+            tok
+        };
+        if candidate.is_empty()
+            || candidate.contains("://")
+            || candidate.starts_with("//")
+        {
+            continue;
+        }
+        // Strip trailing glob wildcard for prefix/directory boundary check (e.g. ~/Documents/*)
+        let clean = candidate.trim_end_matches('*');
+        if clean.is_empty() {
+            continue;
+        }
+        let is_home_expr = clean == "~"
+            || clean.starts_with("~/")
+            || clean == "$HOME"
+            || clean.starts_with("$HOME/");
+        let is_abs = clean.starts_with('/');
+        let has_parent_escape = clean == ".."
+            || clean.starts_with("../")
+            || clean.contains("/../")
+            || clean.ends_with("/..");
+        if !(is_home_expr || is_abs || has_parent_escape) {
+            continue;
+        }
+        if is_abs && (clean == "/" || is_system_toolchain_or_device_path(clean)) {
+            continue;
+        }
+        // Ignore single-slash regex/sed expressions like `/foo/bar/` unless it starts with a real root dir
+        if is_abs && clean.ends_with('/') && clean.matches('/').count() >= 3 && !Path::new(clean).exists() {
+            let first_seg = clean.trim_start_matches('/').split('/').next().unwrap_or("");
+            if !matches!(first_seg, "Users" | "home" | "Volumes" | "Applications" | "Library" | "etc" | "var" | "opt" | "root") {
+                continue;
+            }
+        }
+        check_workspace_boundary(workspace_root, clean, sandbox, false)?;
+    }
+    Ok(())
+}
+
+/// Extracts the blocked external path from a `sandbox: path outside workspace ...` error string.
+pub fn extract_outside_workspace_path(reason: &str) -> Option<String> {
+    for marker in [
+        "sandbox: path outside workspace (approval required): ",
+        "sandbox: path outside workspace: ",
+    ] {
+        if let Some(idx) = reason.find(marker) {
+            let rest = reason[idx + marker.len()..].trim();
+            let path = rest.lines().next().unwrap_or(rest).trim();
+            if !path.is_empty() {
+                return Some(path.to_string());
+            }
+        }
+    }
+    None
 }
 
 /// Builds a concise line-level diff (`+line` / `-line`) trimming common prefix and suffix lines.
@@ -239,11 +363,43 @@ mod tests {
         let ws = Path::new("/tmp/fake-workspace");
         if let Ok(home) = std::env::var("HOME") {
             let skill_path = format!("{home}/.agents/skills/nn-code/SKILL.md");
-            assert!(resolve_target_path(ws, &skill_path, &ro_sb, false).is_ok());
-            assert!(resolve_target_path(ws, &skill_path, &ro_sb, true).is_err());
+            assert!(check_workspace_boundary(ws, &skill_path, &ro_sb, false).is_ok());
+            assert!(check_workspace_boundary(ws, &skill_path, &ro_sb, true).is_err());
         }
-        assert!(resolve_target_path(ws, "/Volumes/extension/playground/humanagent/wt-demo/foo.rs", &ro_sb, true).is_ok());
-        assert!(resolve_target_path(ws, "/Volumes/extension/playground/../../../etc/passwd", &ro_sb, true).is_err());
-        assert!(resolve_target_path(ws, "/etc/hosts", &ro_sb, true).is_err());
+        assert!(check_workspace_boundary(ws, "/Volumes/extension/playground/humanagent/wt-demo/foo.rs", &ro_sb, true).is_ok());
+        assert!(check_workspace_boundary(ws, "/Volumes/extension/playground/../../../etc/passwd", &ro_sb, true).is_err());
+        assert!(check_workspace_boundary(ws, "/etc/hosts", &ro_sb, true).is_err());
+    }
+
+    #[test]
+    fn shell_workspace_guard_blocks_outside_paths_until_approved_and_allows_workspace_and_tmp() {
+        let ws = Path::new("/Volumes/extension/code/humanagent");
+        let mut sb = SandboxConfig::default(); // Turbo mode
+        let err = check_shell_command_workspace_paths(
+            "cd /Users/fanzhang/Documents/projects/humanagent && git status",
+            ws,
+            &sb,
+        )
+        .unwrap_err();
+        assert!(err.starts_with("sandbox: path outside workspace (approval required): "));
+        let extracted = extract_outside_workspace_path(&err).unwrap();
+        assert_eq!(extracted, "/Users/fanzhang/Documents/projects/humanagent");
+
+        // After approval grants that path in extra_allowed_paths, it is permitted
+        sb.extra_allowed_paths.push(extracted);
+        assert!(check_shell_command_workspace_paths(
+            "cd /Users/fanzhang/Documents/projects/humanagent && git status",
+            ws,
+            &sb,
+        )
+        .is_ok());
+
+        // Workspace, playground worktrees, /tmp, toolchain binaries, and URLs are allowed
+        assert!(check_shell_command_workspace_paths(
+            "cd /Volumes/extension/playground/humanagent/wt-1 && /usr/bin/env cargo test && curl -s https://example.com/a/b >/tmp/out.txt",
+            ws,
+            &SandboxConfig::default(),
+        )
+        .is_ok());
     }
 }
