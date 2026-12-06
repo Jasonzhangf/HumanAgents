@@ -1548,12 +1548,25 @@ impl KernelRuntime {
                         // Strict Single-Runtime Law: CEO, Project Explicit, and Memory agents MUST
                         // run at most 1 active runtime at a time (FIFO serialized). ONLY Implicit
                         // orchestration agents (`:implicit`) may run concurrent runtimes.
-                        let eff_holder = snap
-                            .current_owner
-                            .as_deref()
-                            .filter(|o| !o.trim().is_empty() && *o != "user")
-                            .or(snap.agent_key.as_deref())
-                            .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
+                        // If a queued Executing task has `agent_key = :implicit` and no pending
+                        // approval, treat it as an Implicit executor even if a stale approval
+                        // handoff left `current_owner = :explicit`.
+                        let is_resumed_implicit_exec = snap.stage == Some(TaskStage::Executing)
+                            && snap.pending_approval.is_none()
+                            && snap
+                                .agent_key
+                                .as_deref()
+                                .map(|ak| ha_types::ConsoleAgentRole::from_agent_key(ak) == ha_types::ConsoleAgentRole::Implicit)
+                                .unwrap_or(false);
+                        let eff_holder = if is_resumed_implicit_exec {
+                            snap.agent_key.as_deref().unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY)
+                        } else {
+                            snap.current_owner
+                                .as_deref()
+                                .filter(|o| !o.trim().is_empty() && *o != "user")
+                                .or(snap.agent_key.as_deref())
+                                .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY)
+                        };
                         let eff_role = ha_types::ConsoleAgentRole::from_agent_key(eff_holder);
                         if !matches!(eff_role, ha_types::ConsoleAgentRole::Implicit) {
                             let same_agent_busy = st.active.iter().any(|aid| {
@@ -5230,6 +5243,112 @@ mod tests {
             .await
             .unwrap();
         assert!(d2.ok, "second concurrent router dispatch must NOT be blocked by has_live_children: {}", d2.output);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn implicit_terminal_provider_failure_wakes_explicit_and_subagent_failure_requeues_active_parent() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-prov-fail-wake-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let proj_dir = dir.join("demo-proj");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("demo-proj", &proj_dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+        let implicit_key =
+            ha_types::agent_key_for_project(&proj_id, ConsoleAgentRole::Implicit);
+
+        // 1) Top-level Implicit task (parent_task_id: None) hits terminal provider failure ->
+        //    MUST immediately wake Explicit Agent (creating/reusing Explicit's Main Session).
+        let imp_task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "隐式主任务".into(),
+                    directive: "执行修复".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(explicit_key.clone()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let tried = std::collections::HashSet::new();
+        rt.escalate_terminal_task_failure(
+            &imp_task.snapshot.task_id,
+            &imp_task.snapshot,
+            &implicit_key,
+            "codex-oauth",
+            "k1",
+            "gpt-6.2-sol",
+            "provider.502",
+            "主备 Provider 均失败",
+            &[],
+            &tried,
+            None,
+        );
+        let woke_explicit = rt.read_state().tasks.values().any(|t| {
+            t.agent_key.as_deref() == Some(explicit_key.as_str())
+                && t.directive.contains("隐式执行 Provider 失败上报")
+        });
+        assert!(
+            woke_explicit,
+            "terminal provider failure on Implicit task MUST wake Explicit Agent (no dead-wait)"
+        );
+
+        // 2) Subagent fails while parent Implicit task is currently active ->
+        //    MUST mark `pending_requeue` on parent Implicit task.
+        let sub_task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Planner 子任务".into(),
+                    directive: "调研根因".into(),
+                    project_id: Some(proj_id.clone()),
+                    parent_task_id: Some(imp_task.snapshot.task_id.clone()),
+                    creator_id: Some(implicit_key.clone()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    subagent_role: Some(ha_types::SubagentRole::Planner),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        rt.write_state()
+            .active
+            .insert(imp_task.snapshot.task_id.clone());
+        rt.escalate_terminal_task_failure(
+            &sub_task.snapshot.task_id,
+            &sub_task.snapshot,
+            &implicit_key,
+            "codex-oauth",
+            "k1",
+            "gpt-6.2-sol",
+            "provider.502",
+            "Planner Provider 失败",
+            &[],
+            &tried,
+            None,
+        );
+        assert!(
+            rt.read_state()
+                .pending_requeue
+                .contains(&imp_task.snapshot.task_id),
+            "subagent provider failure while parent Implicit is active MUST mark pending_requeue"
+        );
+        rt.write_state()
+            .active
+            .remove(&imp_task.snapshot.task_id);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -1643,7 +1643,7 @@ impl KernelRuntime {
     /// 2. Wakes parent task (`parent_task_id`) with explicit 3-tier recovery instructions (backup provider -> role fallback -> self-execute).
     /// 3. Returns execution ownership to creator (`return_ownership_to_creator(..., "failed", ...)`).
     /// 4. Notifies `holder` and `creator_id` (and sends `comm` when top-level Implicit fails back to Explicit/CEO).
-    fn escalate_terminal_task_failure(
+    pub(crate) fn escalate_terminal_task_failure(
         self: &Arc<Self>,
         task_id: &str,
         snap: &ha_types::TaskSnapshot,
@@ -1781,41 +1781,84 @@ impl KernelRuntime {
             return;
         }
 
+        let mut woke_upstream = false;
         if let Some(ref parent_tid) = snap.parent_task_id {
-            let role_hint = match snap.subagent_role {
-                Some(ha_types::SubagentRole::Planner) => "Planner",
-                Some(ha_types::SubagentRole::Reviewer) => "Reviewer",
-                Some(ha_types::SubagentRole::Worker) => "Worker",
-                None => "子任务",
-            };
-            let escalate_msg = format!(
-                "[Provider 失败闭合上报 · {role_hint} 子任务 {task_id}]\n{err_summary}\n\n\
-                 主/备 Provider 均未能完成该请求（严禁将此错误作为人类审批上报）。请立即按三级兜底处理：\n\
-                 1) 关闭该失败子任务（task.close）；\n\
-                 2) 指定其他健康 providerId 重派，或若 {role_hint} 角色不可用则降级改派 Worker（规划/审查时设 writeScope=[]）替代；\n\
-                 3) 若子角色均不可用，由你直接接管完成，或将具体失败原因汇总上报给 Explicit/CEO。"
-            );
-            let mut pinp = BTreeMap::new();
-            pinp.insert("childTaskId".into(), Value::String(task_id.to_string()));
-            pinp.insert("role".into(), Value::String(role_hint.to_string()));
-            pinp.insert("text".into(), Value::String(escalate_msg));
-            if let Some(ref sp) = sample_path {
-                pinp.insert("errorSamplePath".into(), Value::String(sp.clone()));
+            let parent_live = self
+                .get_task(parent_tid)
+                .map(|p| !p.snapshot.archived && p.snapshot.stage != Some(ha_types::TaskStage::Closed))
+                .unwrap_or(false);
+            if parent_live {
+                let role_hint = match snap.subagent_role {
+                    Some(ha_types::SubagentRole::Planner) => "Planner",
+                    Some(ha_types::SubagentRole::Reviewer) => "Reviewer",
+                    Some(ha_types::SubagentRole::Worker) => "Worker",
+                    None => "子任务",
+                };
+                let escalate_msg = format!(
+                    "[Provider 失败闭合上报 · {role_hint} 子任务 {task_id}]\n{err_summary}\n\n\
+                     主/备 Provider 均未能完成该请求（严禁将此错误作为人类审批上报）。请立即按三级兜底处理：\n\
+                     1) 关闭该失败子任务（task.close）；\n\
+                     2) 指定其他健康 providerId 重派，或若 {role_hint} 角色不可用则降级改派 Worker（规划/审查时设 writeScope=[]）替代；\n\
+                     3) 若子角色均不可用，由你直接接管完成，或将具体失败原因汇总上报给 Explicit/CEO。"
+                );
+                let mut pinp = BTreeMap::new();
+                pinp.insert("childTaskId".into(), Value::String(task_id.to_string()));
+                pinp.insert("role".into(), Value::String(role_hint.to_string()));
+                pinp.insert("text".into(), Value::String(escalate_msg));
+                if let Some(ref sp) = sample_path {
+                    pinp.insert("errorSamplePath".into(), Value::String(sp.clone()));
+                }
+                let _ = self
+                    .store
+                    .append(&self.store.journal_path(parent_tid), "provider.escalation", pinp);
+                if let Some(rebuilt_p) = self.store.rebuild_task_snapshot(parent_tid) {
+                    self.write_state().tasks.insert(parent_tid.clone(), rebuilt_p);
+                }
+                let parent_active = {
+                    let mut st = self.write_state();
+                    if st.active.contains(parent_tid) {
+                        st.pending_requeue.insert(parent_tid.clone());
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if !parent_active {
+                    let _ = self.enqueue(parent_tid);
+                }
+                woke_upstream = true;
             }
-            let _ = self
-                .store
-                .append(&self.store.journal_path(parent_tid), "provider.escalation", pinp);
-            if let Some(rebuilt_p) = self.store.rebuild_task_snapshot(parent_tid) {
-                self.write_state().tasks.insert(parent_tid.clone(), rebuilt_p);
-            }
-            let _ = self.enqueue(parent_tid);
-        } else if let Some(creator) = snap.creator_id.as_deref() {
-            if creator != holder && creator != "user" {
+        }
+        if !woke_upstream {
+            // Top-level Implicit task (or orphan subagent whose parent is already closed) failed
+            // after retries & failover: ALWAYS wake the project's registered Explicit/CEO hub
+            // (reusing its Main Session + setting pending_requeue if busy) so there is ZERO dead-wait.
+            let hub = self.resolve_registered_explicit_hub(snap);
+            if hub != holder {
+                let fail_notice = format!(
+                    "[隐式执行 Provider 失败上报 · 任务 {task_id}（「{}」）]\n{err_summary}\n\n主/备 Provider 重试与切换均失败，框架已自动唤醒你（{hub}）。请立即处置：可指定其他健康 providerId 重派该任务，或将具体错误原因与恢复方案清晰告知用户。",
+                    snap.title
+                );
                 let _ = self.send_agent_comm(
                     holder,
-                    creator,
+                    &hub,
                     &format!("任务执行失败上报：{}", snap.title),
-                    &format!("{err_summary}\n\n主/备 Provider 均失败，已交回派发方处理（无需人类审批）。"),
+                    &fail_notice,
+                );
+                let _ = self.create_task(
+                    crate::TaskCreateInput {
+                        title: format!("Provider 失败处置：{}", snap.title),
+                        directive: fail_notice,
+                        project_id: snap.project_id.clone(),
+                        parent_task_id: None,
+                        ticket_id: snap.ticket_id.clone(),
+                        creator_id: Some("framework-monitor".into()),
+                        initial_owner: Some(hub.clone()),
+                        agent_key: Some(hub),
+                        workspace_cwd: snap.workspace_cwd.clone(),
+                        ..Default::default()
+                    },
+                    true,
                 );
             }
         }

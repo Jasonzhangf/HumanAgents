@@ -945,6 +945,34 @@ impl KernelRuntime {
                 return Ok(self.get_task(task_id).unwrap());
             }
 
+            // Restore execution ownership back to the task's executor (`agent_key`, e.g. `:implicit`)
+            // when approval was held by an upstream approver (`:explicit` / `:ceo`), so the resumed
+            // implicit task never stalls in the queue behind Explicit Agent's single-runtime lock.
+            if let Some(exec_key) = snap.agent_key.as_deref() {
+                let cur_owner = snap.current_owner.as_deref().unwrap_or("");
+                if !exec_key.trim().is_empty()
+                    && cur_owner != exec_key
+                    && ha_types::ConsoleAgentRole::from_agent_key(exec_key)
+                        == ha_types::ConsoleAgentRole::Implicit
+                {
+                    let cur_epoch = self
+                        .store
+                        .rebuild_task_snapshot(task_id)
+                        .map(|s| s.owner_epoch)
+                        .unwrap_or(snap.owner_epoch);
+                    let _ = ha_operators::task_ops::task_handoff_op(
+                        &self.store,
+                        task_id,
+                        if cur_owner.is_empty() { actor_label } else { cur_owner },
+                        exec_key,
+                        cur_epoch,
+                        ha_types::TaskStage::Executing,
+                        Some("approval_approved_return_to_executor"),
+                        Some(&approve_note),
+                    );
+                }
+            }
+
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
                 self.state
                     .write()
