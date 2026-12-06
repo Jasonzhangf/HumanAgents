@@ -190,7 +190,8 @@ impl KernelRuntime {
                 break;
             }
             // Managed AGY CLI Execution Branch (`base_url = "agy://<prompt_mode>?effort=<effort>"`):
-            // Spawns a fresh AGY process per Live Run so HumanAgent owns Checkpoint + Summary compression.
+            // Reuses the task's persisted `--conversation` ID with incremental user input so
+            // AGY prompt KV caches stay warm across turns, rotating cleanly at the token limit.
             if let Some((agy_prompt_mode, agy_effort)) =
                 crate::agy_backend::parse_agy_endpoint_marker(&endpoint.base_url)
             {
@@ -214,6 +215,11 @@ impl KernelRuntime {
                     .map(|m| m.content.as_str())
                     .collect::<Vec<_>>()
                     .join("\n\n");
+                let agy_incremental_user = messages
+                    .iter()
+                    .rev()
+                    .find(|m| m.role == MessageRole::User && !m.content.trim().is_empty())
+                    .map(|m| m.content.clone());
                 if let Some(ref csp) = custom_prompt_opt {
                     if agy_prompt_mode == "native" {
                         agy_user = format!("[深度客制化提示词]\n{csp}\n\n{agy_user}");
@@ -237,6 +243,7 @@ impl KernelRuntime {
                         let eff_c = agy_effort.clone();
                         let sys_c = agy_sys.clone();
                         let usr_c = agy_user.clone();
+                        let inc_c = agy_incremental_user.clone();
                         let mut rx_c = abort_rx.clone();
                         async move {
                             rt.run_agy_turn(
@@ -248,6 +255,7 @@ impl KernelRuntime {
                                 eff_c.as_deref(),
                                 &sys_c,
                                 &usr_c,
+                                inc_c.as_deref(),
                                 &mut rx_c,
                             )
                             .await

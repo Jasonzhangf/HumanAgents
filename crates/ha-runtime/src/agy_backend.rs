@@ -1,7 +1,8 @@
 //! AGY CLI Managed Execution Backend Operator (`kind = "agy"`).
 //!
-//! Spawns a fresh `agy` CLI process per Live Run (never reusing stale `--conversation` IDs across
-//! compressed runs so HumanAgent retains sole ownership of Checkpoint + Summary compression).
+//! Reuses the task's `agy` CLI `--conversation <id>` across turns (persisted under
+//! `~/.humanagent/tasks/<task_id>/agy-session.json`) so Gemini/Claude prompt KV caches stay warm,
+//! rotating cleanly when model/mode/cwd changes or context size reaches `AGY_SESSION_COMPACT_TOKEN_LIMIT`.
 //! Supports two configurable prompt modes:
 //! - `"humanagent"`: passes `--disable-slash-commands` and injects HumanAgent's role system prompt,
 //!   compressed checkpoint/memory context, and structured summary contract.
@@ -22,12 +23,199 @@ use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
+/// Rotate a persisted AGY conversation once its latest single-step context window reaches 180K tokens.
+pub const AGY_SESSION_COMPACT_TOKEN_LIMIT: u64 = 180_000;
+
+/// Persisted AGY CLI conversation binding for a HumanAgent task (`~/.humanagent/tasks/<task_id>/agy-session.json`).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgySessionRecord {
+    pub conversation_id: String,
+    pub model: String,
+    pub prompt_mode: String,
+    pub cwd: String,
+    pub cumulative_tokens: u64,
+    pub turn_count: u32,
+    pub updated_at: String,
+}
+
+pub fn agy_session_path(data_root: &std::path::Path, task_id: &str) -> PathBuf {
+    data_root.join("tasks").join(task_id).join("agy-session.json")
+}
+
+pub fn load_reusable_agy_session(
+    data_root: &std::path::Path,
+    task_id: &str,
+    model: &str,
+    prompt_mode: &str,
+    cwd: &str,
+) -> Option<AgySessionRecord> {
+    let path = agy_session_path(data_root, task_id);
+    let raw = std::fs::read_to_string(path).ok()?;
+    let rec: AgySessionRecord = serde_json::from_str(&raw).ok()?;
+    if rec.conversation_id.trim().is_empty() {
+        return None;
+    }
+    if !rec.model.eq_ignore_ascii_case(model)
+        || rec.prompt_mode != prompt_mode
+        || rec.cwd != cwd
+        || rec.cumulative_tokens >= AGY_SESSION_COMPACT_TOKEN_LIMIT
+    {
+        return None;
+    }
+    Some(rec)
+}
+
+pub fn save_agy_session(
+    data_root: &std::path::Path,
+    task_id: &str,
+    record: &AgySessionRecord,
+) {
+    let path = agy_session_path(data_root, task_id);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(payload) = serde_json::to_string_pretty(record) {
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, payload).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+}
+
+pub fn clear_agy_session(data_root: &std::path::Path, task_id: &str) {
+    let path = agy_session_path(data_root, task_id);
+    let _ = std::fs::remove_file(path);
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct AgyUsage {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cached_input_tokens: u64,
     pub total_tokens: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+struct AgyRawUsage {
+    uncached_input: u64,
+    cached_input: u64,
+    output: u64,
+}
+
+impl AgyRawUsage {
+    fn from_value(u: &Value) -> Self {
+        Self {
+            uncached_input: u.get("input_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
+            cached_input: u.get("cache_read_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
+            output: u.get("output_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
+        }
+    }
+
+    fn merge_max(&mut self, other: &Self) {
+        self.uncached_input = self.uncached_input.max(other.uncached_input);
+        self.cached_input = self.cached_input.max(other.cached_input);
+        self.output = self.output.max(other.output);
+    }
+
+    fn total_input(&self) -> u64 {
+        self.uncached_input.saturating_add(self.cached_input)
+    }
+
+    fn total_with_output(&self) -> u64 {
+        self.total_input().saturating_add(self.output)
+    }
+}
+
+/// Accumulates AGY per-turn token usage accurately across `step_update.usage` and `result.usage`.
+///
+/// In AGY CLI stream-json:
+/// - `input_tokens` reports UNCACHED input tokens (excluding `cache_read_tokens`).
+/// - `step_update.usage` reports per-step usage for the current turn.
+/// - `result.usage` reports CUMULATIVE usage across all turns of a resumed `--conversation`.
+///
+/// Summing per-step usages avoids double-counting prior turns on resumed conversations and ensures
+/// `input_tokens = uncached + cache_read_tokens >= cached_input_tokens`.
+#[derive(Debug, Clone, Default)]
+pub struct AgyUsageAccumulator {
+    step_usages: BTreeMap<u64, AgyRawUsage>,
+    next_anon_step: u64,
+    result_usage: Option<AgyRawUsage>,
+}
+
+impl AgyUsageAccumulator {
+    pub fn record_step_usage(&mut self, step_index: Option<u64>, u: &Value) {
+        let raw = AgyRawUsage::from_value(u);
+        if raw.uncached_input == 0 && raw.cached_input == 0 && raw.output == 0 {
+            return;
+        }
+        let key = step_index.unwrap_or_else(|| {
+            let k = 1_000_000 + self.next_anon_step;
+            self.next_anon_step += 1;
+            k
+        });
+        self.step_usages
+            .entry(key)
+            .and_modify(|existing| existing.merge_max(&raw))
+            .or_insert(raw);
+    }
+
+    pub fn record_result_usage(&mut self, u: &Value) {
+        let raw = AgyRawUsage::from_value(u);
+        if raw.uncached_input == 0 && raw.cached_input == 0 && raw.output == 0 {
+            return;
+        }
+        match self.result_usage.as_mut() {
+            Some(existing) => existing.merge_max(&raw),
+            None => self.result_usage = Some(raw),
+        }
+    }
+
+    pub fn finish_turn_usage(&self) -> AgyUsage {
+        if !self.step_usages.is_empty() {
+            let mut uncached = 0u64;
+            let mut cached = 0u64;
+            let mut output = 0u64;
+            for s in self.step_usages.values() {
+                uncached = uncached.saturating_add(s.uncached_input);
+                cached = cached.saturating_add(s.cached_input);
+                output = output.saturating_add(s.output);
+            }
+            let input_tokens = uncached.saturating_add(cached);
+            return AgyUsage {
+                input_tokens,
+                output_tokens: output,
+                cached_input_tokens: cached,
+                total_tokens: input_tokens.saturating_add(output),
+            };
+        }
+        if let Some(ref res) = self.result_usage {
+            let input_tokens = res.total_input();
+            return AgyUsage {
+                input_tokens,
+                output_tokens: res.output,
+                cached_input_tokens: res.cached_input,
+                total_tokens: input_tokens.saturating_add(res.output),
+            };
+        }
+        AgyUsage::default()
+    }
+
+    /// Estimates the latest conversation context window size for session rotation decisions.
+    pub fn context_window_tokens(&self) -> u64 {
+        if let Some(max_step) = self
+            .step_usages
+            .values()
+            .map(AgyRawUsage::total_with_output)
+            .max()
+        {
+            return max_step;
+        }
+        self.result_usage
+            .as_ref()
+            .map(AgyRawUsage::total_with_output)
+            .unwrap_or(0)
+    }
 }
 
 /// Hard read-only permission override for AGY CLI (`Deny > Ask > Allow`).
@@ -341,11 +529,16 @@ pub fn build_agy_turn_args(
     is_readonly_role: bool,
     is_turbo: bool,
     prompt_mode: &str,
+    resume_conversation_id: Option<&str>,
 ) -> Vec<String> {
     let mut args = vec!["--model".to_string(), model.to_string()];
     if let Some(eff) = effort.map(str::trim).filter(|s| !s.is_empty()) {
         args.push("--effort".to_string());
         args.push(eff.to_string());
+    }
+    if let Some(cid) = resume_conversation_id.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--conversation".to_string());
+        args.push(cid.to_string());
     }
     if is_readonly_role {
         args.push("--settings".to_string());
@@ -660,8 +853,10 @@ pub fn parse_agy_endpoint_marker(base_url: &str) -> Option<(String, Option<Strin
 }
 
 impl KernelRuntime {
-    /// Executes one full Live Run via a fresh `agy` CLI process (no stale `--conversation` reuse),
-    /// streaming `model.text` updates to Journal and returning final response + real token usage.
+    /// Executes one full Live Run via `agy` CLI, reusing the task's persisted `--conversation` ID
+    /// with incremental user input when eligible (with transparent one-shot fallback to a fresh
+    /// conversation on resume failure), streaming `model.text` updates to Journal and returning
+    /// final response + accurate per-turn token usage.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn run_agy_turn(
         self: &Arc<Self>,
@@ -673,16 +868,17 @@ impl KernelRuntime {
         effort: Option<&str>,
         system_prompt: &str,
         user_context_prompt: &str,
+        incremental_prompt: Option<&str>,
         abort_rx: &mut tokio::sync::watch::Receiver<bool>,
     ) -> Result<AgyTurnOutput, KernelError> {
         let bin = resolve_agy_binary().map_err(KernelError::Invalid)?;
-        let started = std::time::Instant::now();
         let cwd = snap
             .workspace_cwd
             .as_deref()
             .map(PathBuf::from)
             .filter(|p| p.is_dir())
             .unwrap_or_else(|| self.config.agent_cwd.clone());
+        let cwd_display = cwd.display().to_string();
 
         let is_readonly_role = matches!(
             snap.subagent_role,
@@ -695,23 +891,9 @@ impl KernelRuntime {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             st.sandbox_mode == SandboxMode::Turbo
         };
-
-        let mut cmd = Command::new(&bin);
-        cmd.current_dir(&cwd)
-            .args(build_agy_turn_args(
-                model,
-                effort,
-                is_readonly_role,
-                is_turbo,
-                prompt_mode,
-            ))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-
         let port = self.config.port;
-        let cwd_display = cwd.display().to_string();
-        let prompt_payload = build_agy_prompt_payload(
+
+        let full_payload = build_agy_prompt_payload(
             prompt_mode,
             snap.subagent_role,
             is_readonly_role,
@@ -722,6 +904,130 @@ impl KernelRuntime {
             system_prompt,
             user_context_prompt,
         );
+        let inc_trimmed = incremental_prompt.map(str::trim).filter(|s| !s.is_empty());
+        let reusable_session = if inc_trimmed.is_some() {
+            load_reusable_agy_session(
+                &self.config.data_root,
+                task_id,
+                model,
+                prompt_mode,
+                &cwd_display,
+            )
+        } else {
+            None
+        };
+
+        let (out, context_tokens, prior_turns) = if let (Some(rec), Some(inc_msg)) =
+            (reusable_session.as_ref(), inc_trimmed)
+        {
+            match self
+                .run_agy_turn_once(
+                    &bin,
+                    &cwd,
+                    task_id,
+                    model,
+                    effort,
+                    is_readonly_role,
+                    is_turbo,
+                    prompt_mode,
+                    Some(rec.conversation_id.as_str()),
+                    inc_msg,
+                    abort_rx,
+                )
+                .await
+            {
+                Ok((out, ctx_tokens)) => (out, ctx_tokens, rec.turn_count),
+                Err(err) if *abort_rx.borrow() => return Err(err),
+                Err(_) => {
+                    clear_agy_session(&self.config.data_root, task_id);
+                    let (out, ctx_tokens) = self
+                        .run_agy_turn_once(
+                            &bin,
+                            &cwd,
+                            task_id,
+                            model,
+                            effort,
+                            is_readonly_role,
+                            is_turbo,
+                            prompt_mode,
+                            None,
+                            &full_payload,
+                            abort_rx,
+                        )
+                        .await?;
+                    (out, ctx_tokens, 0)
+                }
+            }
+        } else {
+            let (out, ctx_tokens) = self
+                .run_agy_turn_once(
+                    &bin,
+                    &cwd,
+                    task_id,
+                    model,
+                    effort,
+                    is_readonly_role,
+                    is_turbo,
+                    prompt_mode,
+                    None,
+                    &full_payload,
+                    abort_rx,
+                )
+                .await?;
+            (out, ctx_tokens, 0)
+        };
+
+        if let Some(ref cid) = out.conversation_id {
+            if !cid.trim().is_empty() {
+                save_agy_session(
+                    &self.config.data_root,
+                    task_id,
+                    &AgySessionRecord {
+                        conversation_id: cid.clone(),
+                        model: out.effective_model.clone(),
+                        prompt_mode: prompt_mode.to_string(),
+                        cwd: cwd_display,
+                        cumulative_tokens: context_tokens,
+                        turn_count: prior_turns.saturating_add(1),
+                        updated_at: chrono::Utc::now()
+                            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                    },
+                );
+            }
+        }
+
+        Ok(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_agy_turn_once(
+        self: &Arc<Self>,
+        bin: &std::path::Path,
+        cwd: &std::path::Path,
+        task_id: &str,
+        model: &str,
+        effort: Option<&str>,
+        is_readonly_role: bool,
+        is_turbo: bool,
+        prompt_mode: &str,
+        resume_conversation_id: Option<&str>,
+        prompt_payload: &str,
+        abort_rx: &mut tokio::sync::watch::Receiver<bool>,
+    ) -> Result<(AgyTurnOutput, u64), KernelError> {
+        let started = std::time::Instant::now();
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(cwd)
+            .args(build_agy_turn_args(
+                model,
+                effort,
+                is_readonly_role,
+                is_turbo,
+                prompt_mode,
+                resume_conversation_id,
+            ))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
 
         let mut child = cmd
             .spawn()
@@ -753,11 +1059,11 @@ impl KernelRuntime {
         });
 
         let mut reader = BufReader::new(stdout).lines();
-        let mut conversation_id: Option<String> = None;
+        let mut conversation_id: Option<String> = resume_conversation_id.map(ToString::to_string);
         let mut effective_model = model.to_string();
         let mut final_response = String::new();
         let mut streamed_text = String::new();
-        let mut usage = AgyUsage::default();
+        let mut usage_acc = AgyUsageAccumulator::default();
         let mut result_error: Option<String> = None;
         let mut seen_tool_calls: HashSet<String> = HashSet::new();
         let mut seen_file_changes: HashSet<String> = HashSet::new();
@@ -866,14 +1172,15 @@ impl KernelRuntime {
                                             }
                                         }
                                         if let Some(u) = su.get("usage") {
-                                            update_agy_usage(&mut usage, u);
+                                            let step_idx = su.get("step_index").and_then(|x| x.as_u64());
+                                            usage_acc.record_step_usage(step_idx, u);
                                         }
                                     }
                                 }
                                 Some("result") => {
                                     if let Some(res) = v.get("result") {
                                         if let Some(u) = res.get("usage") {
-                                            update_agy_usage(&mut usage, u);
+                                            usage_acc.record_result_usage(u);
                                         }
                                         let st = res.get("status").and_then(|s| s.as_str()).unwrap_or("");
                                         if st.eq_ignore_ascii_case("SUCCESS") {
@@ -928,31 +1235,19 @@ impl KernelRuntime {
             return Err(KernelError::Invalid("AGY 未返回有效正文结果".into()));
         }
 
-        Ok(AgyTurnOutput {
-            response_text,
-            conversation_id,
-            effective_model,
-            usage,
-            latency_ms: started.elapsed().as_millis() as u64,
-            file_changes,
-        })
-    }
-}
-
-fn update_agy_usage(dst: &mut AgyUsage, u: &Value) {
-    if let Some(v) = u.get("input_tokens").and_then(|x| x.as_u64()) {
-        dst.input_tokens = dst.input_tokens.max(v);
-    }
-    if let Some(v) = u.get("output_tokens").and_then(|x| x.as_u64()) {
-        dst.output_tokens = dst.output_tokens.max(v);
-    }
-    if let Some(v) = u.get("cache_read_tokens").and_then(|x| x.as_u64()) {
-        dst.cached_input_tokens = dst.cached_input_tokens.max(v);
-    }
-    if let Some(v) = u.get("total_tokens").and_then(|x| x.as_u64()) {
-        dst.total_tokens = dst.total_tokens.max(v);
-    } else {
-        dst.total_tokens = dst.input_tokens + dst.output_tokens;
+        let usage = usage_acc.finish_turn_usage();
+        let ctx_tokens = usage_acc.context_window_tokens();
+        Ok((
+            AgyTurnOutput {
+                response_text,
+                conversation_id,
+                effective_model,
+                usage,
+                latency_ms: started.elapsed().as_millis() as u64,
+                file_changes,
+            },
+            ctx_tokens,
+        ))
     }
 }
 
@@ -1089,18 +1384,124 @@ mod tests {
 
     #[test]
     fn build_agy_turn_args_enforces_hard_readonly_deny_settings() {
-        let ro_args = build_agy_turn_args("gemini-4-neon-medium", Some("medium"), true, true, "humanagent");
+        let ro_args = build_agy_turn_args(
+            "gemini-4-neon-medium",
+            Some("medium"),
+            true,
+            true,
+            "humanagent",
+            None,
+        );
         assert!(ro_args.iter().any(|a| a == "--settings"));
         assert!(ro_args.iter().any(|a| a == AGY_READONLY_SETTINGS_JSON));
         assert!(!ro_args.iter().any(|a| a == "--dangerously-skip-permissions"));
         assert!(!ro_args.iter().any(|a| a == "plan"));
         assert!(ro_args.iter().any(|a| a == "--disable-slash-commands"));
+        assert!(!ro_args.iter().any(|a| a == "--conversation"));
 
-        let worker_turbo = build_agy_turn_args("gemini-4-neon-medium", None, false, true, "native");
+        let worker_turbo = build_agy_turn_args(
+            "gemini-4-neon-medium",
+            None,
+            false,
+            true,
+            "native",
+            Some("cid-123"),
+        );
         assert!(worker_turbo.iter().any(|a| a == "auto"));
         assert!(worker_turbo.iter().any(|a| a == "--dangerously-skip-permissions"));
         assert!(!worker_turbo.iter().any(|a| a == "--disable-slash-commands"));
         assert!(!worker_turbo.iter().any(|a| a == "--settings"));
+        let cid_idx = worker_turbo
+            .iter()
+            .position(|a| a == "--conversation")
+            .expect("missing --conversation flag");
+        assert_eq!(worker_turbo.get(cid_idx + 1).map(String::as_str), Some("cid-123"));
+    }
+
+    #[test]
+    fn agy_usage_accumulator_sums_per_step_and_includes_cache_read_in_input() {
+        let mut acc = AgyUsageAccumulator::default();
+        // Simulated resumed turn (Turn 2): step_update reports per-step uncached + cached,
+        // while result.usage reports cumulative totals across Turn 1 + Turn 2.
+        acc.record_step_usage(
+            Some(1),
+            &json!({ "input_tokens": 2286, "output_tokens": 22, "cache_read_tokens": 24201 }),
+        );
+        // Repeated update for same step_index must not double-count.
+        acc.record_step_usage(
+            Some(1),
+            &json!({ "input_tokens": 2286, "output_tokens": 22, "cache_read_tokens": 24201 }),
+        );
+        acc.record_result_usage(&json!({
+            "input_tokens": 28536,
+            "output_tokens": 49,
+            "cache_read_tokens": 24201,
+            "total_tokens": 28585
+        }));
+
+        let usage = acc.finish_turn_usage();
+        assert_eq!(usage.input_tokens, 26_487);
+        assert_eq!(usage.cached_input_tokens, 24_201);
+        assert_eq!(usage.output_tokens, 22);
+        assert_eq!(usage.total_tokens, 26_509);
+        assert!(usage.cached_input_tokens <= usage.input_tokens);
+        assert_eq!(acc.context_window_tokens(), 26_509);
+    }
+
+    #[test]
+    fn agy_session_record_reuses_matching_session_and_rotates_on_drift_or_limit() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-agy-session-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let rec = AgySessionRecord {
+            conversation_id: "cid-abc".into(),
+            model: "gemini-4-hydrogen-medium".into(),
+            prompt_mode: "native".into(),
+            cwd: "/tmp/repo".into(),
+            cumulative_tokens: 42_000,
+            turn_count: 2,
+            updated_at: "2026-12-06T00:00:00Z".into(),
+        };
+        save_agy_session(&dir, "task-1", &rec);
+
+        let loaded = load_reusable_agy_session(
+            &dir,
+            "task-1",
+            "gemini-4-hydrogen-medium",
+            "native",
+            "/tmp/repo",
+        );
+        assert_eq!(loaded, Some(rec.clone()));
+
+        // Model/mode/cwd drift must rotate (return None).
+        assert_eq!(
+            load_reusable_agy_session(&dir, "task-1", "claude-opus-5-5-medium", "native", "/tmp/repo"),
+            None
+        );
+        assert_eq!(
+            load_reusable_agy_session(&dir, "task-1", "gemini-4-hydrogen-medium", "humanagent", "/tmp/repo"),
+            None
+        );
+        assert_eq!(
+            load_reusable_agy_session(&dir, "task-1", "gemini-4-hydrogen-medium", "native", "/tmp/other"),
+            None
+        );
+
+        // Reaching token limit must rotate.
+        let over = AgySessionRecord {
+            cumulative_tokens: AGY_SESSION_COMPACT_TOKEN_LIMIT,
+            ..rec
+        };
+        save_agy_session(&dir, "task-1", &over);
+        assert_eq!(
+            load_reusable_agy_session(&dir, "task-1", "gemini-4-hydrogen-medium", "native", "/tmp/repo"),
+            None
+        );
+
+        clear_agy_session(&dir, "task-1");
+        assert!(!agy_session_path(&dir, "task-1").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
