@@ -1,0 +1,153 @@
+use crate::AppState;
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+#[derive(Deserialize)]
+pub struct TicketBody {
+    ticket: String,
+}
+
+pub async fn post_agent_ticket(
+    State(st): State<AppState>,
+    AxumPath(key): AxumPath<String>,
+    Json(body): Json<TicketBody>,
+) -> Json<Value> {
+    let proj_id = ha_types::project_id_from_agent_key(&key);
+    let target_proj = if proj_id.is_empty() {
+        ha_types::DEFAULT_GLOBAL_PROJECT_ID
+    } else {
+        proj_id
+    };
+    match st.runtime.create_structured_ticket(
+        target_proj,
+        "feature",
+        body.ticket.trim(),
+        body.ticket.trim(),
+        None,
+        &key,
+        None,
+    ) {
+        Ok(rec) => Json(json!({ "ok": true, "ticket": rec })),
+        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct BugsQuery {
+    #[serde(rename = "projectId")]
+    project_id: Option<String>,
+    q: Option<String>,
+    kind: Option<String>,
+    #[serde(rename = "includeClosed")]
+    include_closed: Option<bool>,
+}
+
+pub async fn get_bugs(
+    State(st): State<AppState>,
+    Query(q): Query<BugsQuery>,
+) -> Json<Value> {
+    let pid = q
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let kind = q
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ha_types::BugKind::parse_loose);
+    let include_closed = q.include_closed.unwrap_or(true);
+    let query = q.q.as_deref().unwrap_or("");
+    let bugs = st.runtime.search_bugs(pid, query, kind, include_closed);
+    Json(json!({ "ok": true, "count": bugs.len(), "bugs": bugs }))
+}
+
+pub async fn post_bug(
+    State(st): State<AppState>,
+    Json(body): Json<Value>,
+) -> Response {
+    let pid = body.get("projectId").and_then(|v| v.as_str());
+    let kind = body
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .map(ha_types::BugKind::parse_loose)
+        .unwrap_or(ha_types::BugKind::Bug);
+    let title = body.get("title").and_then(|v| v.as_str()).unwrap_or("");
+    let description = body.get("description").and_then(|v| v.as_str()).unwrap_or("");
+    let severity = body.get("severity").and_then(|v| v.as_str());
+    let source = body.get("source").and_then(|v| v.as_str()).or(Some("user"));
+    let tags: Vec<String> = body
+        .get("tags")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|x| x.as_str().map(ToString::to_string)).collect())
+        .unwrap_or_default();
+    let evidence: Vec<String> = body
+        .get("evidence")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|x| x.as_str().map(ToString::to_string)).collect())
+        .unwrap_or_default();
+    match st
+        .runtime
+        .create_bug(pid, kind, title, description, severity, source, tags, evidence, "user")
+    {
+        Ok(bug) => (StatusCode::OK, Json(json!({ "ok": true, "bug": bug }))).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn post_bug_reopen(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let reason = body
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or("问题复现，重新打开");
+    let evidence = body.get("evidence").and_then(|v| v.as_str());
+    let source = body.get("source").and_then(|v| v.as_str()).or(Some("user"));
+    match st.runtime.reopen_bug(&id, reason, evidence, source, "user") {
+        Ok(bug) => (StatusCode::OK, Json(json!({ "ok": true, "bug": bug }))).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn post_bug_update(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let status = body
+        .get("status")
+        .and_then(|v| v.as_str())
+        .and_then(ha_types::BugStatus::parse_loose);
+    let note = body.get("note").and_then(|v| v.as_str());
+    let evidence = body.get("evidence").and_then(|v| v.as_str());
+    let resolution = body.get("resolution").and_then(|v| v.as_str());
+    let linked = body.get("linkedTicketId").and_then(|v| v.as_str());
+    match st
+        .runtime
+        .update_bug(&id, status, note, evidence, resolution, linked, "user")
+    {
+        Ok(bug) => (StatusCode::OK, Json(json!({ "ok": true, "bug": bug }))).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+

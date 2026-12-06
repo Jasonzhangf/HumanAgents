@@ -1,0 +1,503 @@
+import { apiClient, setDaemonBaseUrl, setActiveRouteBaseUrl } from '../api/client.js';
+import { state } from '../state/store.js';
+import { openWorkspaceModal } from '../components/workspace-modal.js';
+import { pushNavSnapshot, restoreNavSnapshot } from '../views/session-view.js';
+
+
+function findWorkspaceById(wsId) {
+  return state.workspaces.find((w) => w.id === wsId) || null;
+}
+
+function findProjectById(projId) {
+  for (const p of state.globalProjects) {
+    if (p.id === projId) return p;
+  }
+  for (const ws of state.workspaces) {
+    const p = ws.projects.find((x) => x.id === projId);
+    if (p) return p;
+  }
+  return null;
+}
+
+export function registerSidebarEvents(ctx) {
+  const { els, nodePool, refreshAll, refreshRemoteNodeSnapshot, renderView, renderSidebar, closePanel } = ctx;
+  const { sidebarEl } = els;
+
+  const sidebarBackdrop = document.getElementById('sidebar-backdrop');
+  const isPhoneViewport = () => window.innerWidth <= 640 && (window.innerWidth / Math.max(window.innerHeight, 1)) <= (10 / 16);
+  const setSidebarOpen = (open) => {
+    if (!isPhoneViewport()) {
+      sidebarEl?.classList.remove('open');
+      sidebarBackdrop?.classList.add('hidden');
+      return;
+    }
+    sidebarEl?.classList.remove('collapsed');
+    sidebarEl?.classList.toggle('open', open);
+    sidebarBackdrop?.classList.toggle('hidden', !open);
+  };
+  document.getElementById('toggle-sidebar-btn')?.addEventListener('click', () => {
+    if (isPhoneViewport()) {
+      setSidebarOpen(!sidebarEl?.classList.contains('open'));
+    } else {
+      sidebarEl?.classList.remove('open');
+      sidebarBackdrop?.classList.add('hidden');
+      sidebarEl?.classList.toggle('collapsed');
+    }
+  });
+  sidebarBackdrop?.addEventListener('click', () => setSidebarOpen(false));
+  window.addEventListener('resize', () => {
+    if (isPhoneViewport()) {
+      sidebarEl?.classList.remove('collapsed');
+    } else {
+      sidebarEl?.classList.remove('open');
+      sidebarBackdrop?.classList.add('hidden');
+    }
+  });
+  sidebarEl?.addEventListener('click', (ev) => {
+    if (isPhoneViewport() && ev.target.closest('button[data-select-agent], button[data-select-remote-agent], button[data-open-approval-inbox], button[data-open-global-dashboard], button[data-open-usage-stats], button[data-open-remote-monitor], button[data-open-history], button[data-open-memory-approvals]')) {
+      setSidebarOpen(false);
+    }
+  });
+  sidebarEl?.addEventListener('click', async (ev) => {
+    const resetBtn = ev.target.closest('button[data-reset-daemon-node]');
+    if (resetBtn) {
+      state.activeNodeId = null;
+      setActiveRouteBaseUrl('');
+      setDaemonBaseUrl('');
+      state.agentKey = null;
+      state.projId = null;
+      await refreshAll();
+      return;
+    }
+
+    const toggleNodeBtn = ev.target.closest('button[data-toggle-remote-node]');
+    if (toggleNodeBtn && nodePool) {
+      const nodeId = toggleNodeBtn.getAttribute('data-toggle-remote-node');
+      if (!nodeId) return;
+      if (!state.collapsedRemoteNodes) state.collapsedRemoteNodes = new Set();
+      if (state.expandedRemoteNodes.has(nodeId)) {
+        state.expandedRemoteNodes.delete(nodeId);
+        state.collapsedRemoteNodes.add(nodeId);
+        renderSidebar();
+        return;
+      }
+      state.collapsedRemoteNodes.delete(nodeId);
+      state.expandedRemoteNodes.add(nodeId);
+      if (typeof refreshRemoteNodeSnapshot === 'function') {
+        await refreshRemoteNodeSnapshot(nodeId);
+      } else {
+        state.remoteNodeSnapshots[nodeId] = { loading: true };
+        renderSidebar();
+        try {
+          const wsRes = await nodePool.requestNode(nodeId, '/api/workspaces');
+          state.remoteNodeSnapshots[nodeId] = {
+            globalProjects: wsRes.globalProjects || [],
+            workspaces: wsRes.workspaces || [],
+            updatedAt: Date.now(),
+          };
+        } catch (err) {
+          state.remoteNodeSnapshots[nodeId] = { error: err?.message || '远端不可达' };
+        }
+        renderSidebar();
+      }
+      return;
+    }
+
+    const editNickBtn = ev.target.closest('button[data-edit-node-nickname]');
+    if (editNickBtn) {
+      const nodeId = editNickBtn.getAttribute('data-edit-node-nickname');
+      const cur = editNickBtn.getAttribute('data-current-nickname') || '';
+      const next = window.prompt(`为机器 ${nodeId} 设置别名（用于 machine.workspace 寻址，留空则恢复默认名）：`, cur);
+      if (next === null) return;
+      await apiClient.updateNodeNickname(nodeId, next.trim()).catch((e) => window.alert(`保存别名失败：${e?.message || e}`));
+      await refreshAll();
+      return;
+    }
+
+    const addRemoteWsBtn = ev.target.closest('button[data-add-remote-ws]');
+    if (addRemoteWsBtn && nodePool) {
+      const nodeId = addRemoteWsBtn.getAttribute('data-add-remote-ws');
+      if (!nodeId) return;
+      const transport = nodePool.resolveNodeTransport(nodeId);
+      state.activeNodeId = nodeId;
+      state.expandedRemoteNodes.add(nodeId);
+      setActiveRouteBaseUrl(transport.baseUrl);
+      openWorkspaceModal({
+        mode: 'create-ws',
+        onSaved: async () => {
+          await refreshAll();
+          if (typeof refreshRemoteNodeSnapshot === 'function') await refreshRemoteNodeSnapshot(nodeId);
+        },
+      });
+      return;
+    }
+
+    const addRemoteProjBtn = ev.target.closest('button[data-add-remote-proj]');
+    if (addRemoteProjBtn && nodePool) {
+      const nodeId = addRemoteProjBtn.getAttribute('data-remote-node-id');
+      const wsId = addRemoteProjBtn.getAttribute('data-add-remote-proj');
+      if (!nodeId || !wsId) return;
+      const transport = nodePool.resolveNodeTransport(nodeId);
+      state.activeNodeId = nodeId;
+      setActiveRouteBaseUrl(transport.baseUrl);
+      openWorkspaceModal({
+        mode: 'create-proj',
+        wsId,
+        onSaved: async () => {
+          await refreshAll();
+          if (typeof refreshRemoteNodeSnapshot === 'function') await refreshRemoteNodeSnapshot(nodeId);
+        },
+      });
+      return;
+    }
+
+    const toggleRemoteAgentBtn = ev.target.closest('button[data-toggle-remote-agent]');
+    if (toggleRemoteAgentBtn) {
+      const toggleKey = toggleRemoteAgentBtn.getAttribute('data-toggle-remote-agent');
+      if (!toggleKey) return;
+      if (!state.collapsedRemoteAgents) state.collapsedRemoteAgents = new Set();
+      if (state.collapsedRemoteAgents.has(toggleKey)) state.collapsedRemoteAgents.delete(toggleKey);
+      else state.collapsedRemoteAgents.add(toggleKey);
+      renderSidebar();
+      return;
+    }
+
+    const jumpRemoteTaskBtn = ev.target.closest('button[data-jump-remote-task]');
+    if (jumpRemoteTaskBtn && nodePool) {
+      const taskId = jumpRemoteTaskBtn.getAttribute('data-jump-remote-task');
+      const nodeId = jumpRemoteTaskBtn.getAttribute('data-remote-node-id');
+      const agentKey = jumpRemoteTaskBtn.getAttribute('data-agent-key') || null;
+      const projId = jumpRemoteTaskBtn.getAttribute('data-remote-proj-id') || null;
+      const scopeType = jumpRemoteTaskBtn.getAttribute('data-scope-type') || 'workspace';
+      if (!nodeId || !taskId) return;
+      const transport = nodePool.resolveNodeTransport(nodeId);
+      state.activeNodeId = nodeId;
+      state.expandedRemoteNodes.add(nodeId);
+      setActiveRouteBaseUrl(transport.baseUrl);
+      state.viewMode = 'agent';
+      state.scopeType = scopeType;
+      state.projId = projId;
+      state.agentKey = agentKey;
+      state.selectedTaskId = taskId;
+      await refreshAll();
+      return;
+    }
+
+    const remoteAgentBtn = ev.target.closest('button[data-select-remote-agent]');
+    if (remoteAgentBtn && nodePool) {
+      const nodeId = remoteAgentBtn.getAttribute('data-remote-node-id');
+      const agentKey = remoteAgentBtn.getAttribute('data-select-remote-agent') || null;
+      const projId = remoteAgentBtn.getAttribute('data-remote-proj-id') || null;
+      const scopeType = remoteAgentBtn.getAttribute('data-scope-type') || 'workspace';
+      if (!nodeId) return;
+      const transport = nodePool.resolveNodeTransport(nodeId);
+      state.activeNodeId = nodeId;
+      state.expandedRemoteNodes.add(nodeId);
+      setActiveRouteBaseUrl(transport.baseUrl);
+      state.viewMode = 'agent';
+      state.scopeType = scopeType;
+      state.projId = projId;
+      state.agentKey = agentKey;
+      state.selectedTaskId = null;
+      await refreshAll();
+      return;
+    }
+
+    // Clicking any local agent/project switches focus seamlessly back to local Daemon
+    const localSelect = ev.target.closest('[data-select-agent], [data-select-proj], [data-add-proj]');
+    if (localSelect && !localSelect.hasAttribute('data-remote-node-id') && state.activeNodeId) {
+      state.activeNodeId = null;
+      setActiveRouteBaseUrl('');
+    }
+  });
+  document.getElementById('add-global-proj-btn')?.addEventListener('click', () => {
+    openWorkspaceModal({
+      mode: 'create-proj',
+      wsId: 'global',
+      onSaved: async () => { await refreshAll(); },
+    });
+  });
+
+  document.getElementById('add-ws-btn')?.addEventListener('click', () => {
+    openWorkspaceModal({
+      mode: 'create-ws',
+      onSaved: async (data) => {
+        for (const p of (data?.workspace?.projects || [])) state.expandedProjIds.add(p.id);
+        await refreshAll();
+      },
+    });
+  });
+
+
+  async function navigation(e, next) {
+    if (e.target.closest('[data-promote-cluster-ceo]')) {
+      const btn = e.target.closest('[data-promote-cluster-ceo]');
+      if (!window.confirm('确认将本机切换为全局主节点？原主节点将自动降级为本地节点。')) return;
+      btn.disabled = true;
+      try {
+        await apiClient.promoteClusterCeo();
+        await refreshAll();
+      } catch (err) {
+        window.alert(`切换主节点失败：${err?.message || err}`);
+      } finally {
+        btn.disabled = false;
+      }
+      return;
+    }
+    if (e.target.closest('[data-open-global-dashboard]')) {
+      state.viewMode = 'global-dashboard';
+      state.selectedTaskId = null;
+      sidebarEl.classList.remove('open');
+      closePanel();
+      renderSidebar();
+      renderView();
+      return;
+    }
+    if (e.target.closest('[data-open-usage-stats]')) {
+      state.viewMode = 'usage-stats';
+      state.selectedTaskId = null;
+      sidebarEl.classList.remove('open');
+      closePanel();
+      renderSidebar();
+      renderView();
+      return;
+    }
+    if (e.target.closest('[data-open-remote-monitor]')) {
+      state.viewMode = 'remote-monitor';
+      state.selectedTaskId = null;
+      sidebarEl.classList.remove('open');
+      closePanel();
+      renderSidebar();
+      renderView();
+      return;
+    }
+    const openMemBtn = e.target.closest('[data-open-memory-approvals]');
+    if (openMemBtn) {
+      const scope = openMemBtn.getAttribute('data-open-memory-approvals');
+      state.viewMode = 'memory-approvals';
+      state.memoryApprovalProjId = scope === 'global' ? null : scope;
+      if (scope && scope !== 'global') state.projId = scope;
+      sidebarEl.classList.remove('open');
+      renderSidebar();
+      renderView();
+      return;
+    }
+    const openHistoryBtn = e.target.closest('[data-open-history]');
+    if (openHistoryBtn) {
+      const kind = openHistoryBtn.getAttribute('data-open-history');
+      const projId = openHistoryBtn.getAttribute('data-proj-id');
+      state.viewMode = 'history';
+      state.historyScope = { kind: kind === 'ceo' ? 'ceo' : 'project', projId };
+      if (projId) state.projId = projId;
+      sidebarEl.classList.remove('open');
+      renderSidebar();
+      renderView();
+      return;
+    }
+    if (e.target.closest('[data-back-to-session]')) {
+      state.viewMode = 'agent';
+      state.historyScope = null;
+      renderSidebar();
+      renderView();
+      return;
+    }
+    const editWsBtn = e.target.closest('[data-edit-ws]');
+    if (editWsBtn) {
+      e.stopPropagation();
+      const ws = findWorkspaceById(editWsBtn.getAttribute('data-edit-ws'));
+      if (ws) openWorkspaceModal({ mode: 'edit-ws', ws, onSaved: async () => { await refreshAll(); } });
+      return;
+    }
+    const deleteWsBtn = e.target.closest('[data-delete-ws]');
+    if (deleteWsBtn) {
+      e.stopPropagation();
+      const wsId = deleteWsBtn.getAttribute('data-delete-ws');
+      const ws = findWorkspaceById(wsId);
+      if (ws && window.confirm(`确定移除 Workspace「${ws.name}」及其下项目列表吗？（不会删除磁盘文件）`)) {
+        await apiClient.deleteWorkspace(wsId);
+        if (ws.projects.some((p) => p.id === state.projId)) {
+          state.projId = null;
+          state.agentKey = null;
+        }
+        await refreshAll();
+      }
+      return;
+    }
+    const editProjBtn = e.target.closest('[data-edit-proj]');
+    if (editProjBtn) {
+      e.stopPropagation();
+      const proj = findProjectById(editProjBtn.getAttribute('data-edit-proj'));
+      if (proj) openWorkspaceModal({ mode: 'edit-proj', proj, onSaved: async () => { await refreshAll(); } });
+      return;
+    }
+    const deleteProjBtn = e.target.closest('[data-delete-proj]');
+    if (deleteProjBtn) {
+      e.stopPropagation();
+      const projId = deleteProjBtn.getAttribute('data-delete-proj');
+      const proj = findProjectById(projId);
+      if (proj && window.confirm(`确定移除项目「${proj.name}」吗？（不会删除磁盘文件）`)) {
+        await apiClient.deleteProject(projId);
+        if (state.projId === projId) {
+          state.projId = null;
+          state.agentKey = null;
+        }
+        await refreshAll();
+      }
+      return;
+    }
+    return next?.(e);
+  }
+
+  async function project(e, next) {
+    const projBtn = e.target.closest('[data-select-proj]');
+    if (projBtn && !e.target.closest('[data-edit-proj], [data-delete-proj]')) {
+      const pid = projBtn.getAttribute('data-select-proj');
+      const scope = projBtn.getAttribute('data-scope-type') || 'workspace';
+      if (scope !== 'global') {
+        if (!state.collapsedProjIds) state.collapsedProjIds = new Set();
+        const currentlyExpanded = projBtn.getAttribute('data-is-expanded') === '1';
+        if (currentlyExpanded) {
+          state.expandedProjIds.delete(pid);
+          state.collapsedProjIds.add(pid);
+          renderSidebar();
+          return;
+        }
+        state.collapsedProjIds.delete(pid);
+        state.expandedProjIds.add(pid);
+      }
+      state.viewMode = 'project';
+      state.projId = pid;
+      state.scopeType = scope;
+      sidebarEl.classList.remove('open');
+      renderSidebar();
+      renderView();
+      return;
+    }
+    return next?.(e);
+  }
+
+  async function back(e, next) {
+    if (e.target.closest('button[data-nav-back]')) {
+      restoreNavSnapshot(undefined, { closePanel, refreshAll });
+      return;
+    }
+    const navCrumbBtn = e.target.closest('button[data-nav-index]');
+    if (navCrumbBtn) {
+      restoreNavSnapshot(Number(navCrumbBtn.getAttribute('data-nav-index')), { closePanel, refreshAll });
+      return;
+    }
+    return next?.(e);
+  }
+
+  async function agents(e, next) {
+    const enterTaskBtn = e.target.closest('[data-enter-task]');
+    if (enterTaskBtn && !e.target.closest('button:not([data-enter-task])')) {
+      const targetTaskId = enterTaskBtn.getAttribute('data-enter-task');
+      const targetAgentKey = enterTaskBtn.getAttribute('data-agent-key') || state.agentKey;
+      const targetProjId = enterTaskBtn.getAttribute('data-proj-id') || state.projId;
+      pushNavSnapshot();
+      state.viewMode = 'agent';
+      state.historyScope = null;
+      state.sessionStickToBottom = true;
+      state.debugStickToBottom = true;
+      if (targetAgentKey) state.agentKey = targetAgentKey;
+      if (targetProjId) {
+        state.projId = targetProjId;
+        state.expandedProjIds.add(targetProjId);
+      }
+      state.selectedTaskId = targetTaskId;
+      state.openPillTaskId = null;
+      state.debugLocked = false;
+      closePanel();
+      void refreshAll();
+      return;
+    }
+    const jumpImplicitBtn = e.target.closest('[data-jump-implicit-runtime]');
+    if (jumpImplicitBtn) {
+      pushNavSnapshot();
+      const targetTaskId = jumpImplicitBtn.getAttribute('data-jump-implicit-runtime');
+      const targetAgentKey = jumpImplicitBtn.getAttribute('data-agent-key');
+      let targetProjId = jumpImplicitBtn.getAttribute('data-proj-id') || '';
+      let targetScope = jumpImplicitBtn.getAttribute('data-scope-type') || 'workspace';
+      if (!targetProjId && targetAgentKey) {
+        for (const p of state.globalProjects) {
+          if (p.agents.some((a) => a.key === targetAgentKey)) {
+            targetProjId = p.id;
+            targetScope = 'global';
+          }
+        }
+        for (const ws of state.workspaces) {
+          for (const p of ws.projects) {
+            if (p.agents.some((a) => a.key === targetAgentKey)) {
+              targetProjId = p.id;
+              targetScope = 'workspace';
+            }
+          }
+        }
+      }
+      if (targetProjId) state.expandedProjIds.add(targetProjId);
+      state.viewMode = 'agent';
+      state.historyScope = null;
+      state.sessionStickToBottom = true;
+      state.debugStickToBottom = true;
+      if (targetAgentKey) state.agentKey = targetAgentKey;
+      if (targetProjId) state.projId = targetProjId;
+      state.scopeType = targetScope;
+      state.selectedTaskId = targetTaskId;
+      state.debugLocked = false;
+      state.selectedUserSeq = null;
+      state.selectedRequestId = null;
+      state.debugReqIndex = null;
+      sidebarEl.classList.remove('open');
+      closePanel();
+      void refreshAll();
+      return;
+    }
+    const agentBtn = e.target.closest('[data-select-agent]');
+    if (agentBtn) {
+      const fromSidebar = Boolean(agentBtn.closest('#sidebar'));
+      const nextAgentKey = agentBtn.getAttribute('data-select-agent');
+      const wantsNavPush = agentBtn.hasAttribute('data-nav-push');
+      if (!fromSidebar && (wantsNavPush || state.viewMode !== 'agent' || state.agentKey !== nextAgentKey)) {
+        pushNavSnapshot();
+      } else if (fromSidebar) {
+        state.navStack = [];
+      }
+      state.viewMode = 'agent';
+      state.historyScope = null;
+      state.sessionStickToBottom = true;
+      state.debugStickToBottom = true;
+      state.agentKey = nextAgentKey;
+      state.projId = agentBtn.getAttribute('data-proj-id');
+      state.scopeType = agentBtn.getAttribute('data-scope-type') || 'workspace';
+      if (state.projId) state.expandedProjIds.add(state.projId);
+      state.selectedTaskId = null;
+      state.debugSelectedAgentKey = nextAgentKey;
+      state.debugSelectedTaskId = null;
+      state.debugPaneMode = 'callchain';
+      state.debugLocked = false;
+      state.selectedUserSeq = null;
+      state.selectedRequestId = null;
+      state.debugReqIndex = null;
+      sidebarEl.classList.remove('open');
+      void refreshAll();
+      return;
+    }
+    const addProjBtn = e.target.closest('[data-add-proj]');
+    if (addProjBtn) {
+      const wsId = addProjBtn.getAttribute('data-add-proj');
+      openWorkspaceModal({
+        mode: 'create-proj',
+        wsId,
+        onSaved: async (data) => {
+          if (data?.id) state.expandedProjIds.add(data.id);
+          await refreshAll();
+        },
+      });
+      return;
+    }
+    return next?.(e);
+  }
+
+  return { navigation, project, back, agents };
+}

@@ -1,0 +1,713 @@
+use super::*;
+use std::path::PathBuf;
+use ha_types::DEFAULT_CEO_AGENT_KEY;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectedTask {
+    #[serde(flatten)]
+    pub snapshot: TaskSnapshot,
+    pub runtime_status: AgentRuntimeStatus,
+    pub semantic_stage: String,
+    #[serde(default)]
+    pub waiting_on_timer: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentNode {
+    pub key: String,
+    pub role: String,
+    pub name: String,
+    pub live: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_status: Option<AgentRuntimeStatus>,
+    #[serde(default)]
+    pub live_task_count: usize,
+    pub report_channel: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectNode {
+    pub id: String,
+    pub name: String,
+    pub cwd: String,
+    #[serde(default, rename = "nameLocked")]
+    pub name_locked: bool,
+    #[serde(default)]
+    pub live_task_count: usize,
+    #[serde(default = "default_true_bool")]
+    pub high_concurrency: bool,
+    #[serde(default = "default_proj_max")]
+    pub max_concurrency: usize,
+    #[serde(default)]
+    pub todos: Vec<String>,
+    #[serde(default)]
+    pub tickets: Vec<String>,
+    #[serde(default)]
+    pub bugs: Vec<String>,
+    #[serde(default)]
+    pub agents: Vec<AgentNode>,
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+fn default_proj_max() -> usize {
+    8
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceNode {
+    pub id: String,
+    pub name: String,
+    pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_name: Option<String>,
+    #[serde(default)]
+    pub projects: Vec<ProjectNode>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRegistry {
+    #[serde(default)]
+    pub global_projects: Vec<ProjectNode>,
+    #[serde(default)]
+    pub workspaces: Vec<WorkspaceNode>,
+}
+fn to_semantic_stage(status: TaskStatus, stage: Option<TaskStage>) -> &'static str {
+    if status == TaskStatus::ReadyForReview || stage == Some(TaskStage::ReadyForReview) {
+        return "待创建者验收";
+    }
+    match status {
+        TaskStatus::Created | TaskStatus::Queued => "已派发待执行",
+        TaskStatus::Running => "执行中",
+        TaskStatus::Waiting => "等待补充信息",
+        TaskStatus::Blocked => "受阻待协调",
+        TaskStatus::Stopped => "已收拢停止",
+        TaskStatus::Succeeded => "已完成",
+        TaskStatus::Failed => "执行失败",
+        TaskStatus::ReadyForReview => "待创建者验收",
+    }
+}
+
+impl KernelRuntime {
+    pub fn subscribe_events(&self) -> broadcast::Receiver<Value> {
+        self.event_tx.subscribe()
+    }
+
+    pub fn broadcast_update(&self, kind: &str, payload: Value) {
+        let _ = self.event_tx.send(json!({ "kind": kind, "data": payload }));
+    }
+
+    /// Startup self-check: compare persisted task states against live runtime state.
+    /// For any interrupted non-terminal task, record `task.startup_self_check` and notify
+    /// both its owner and dispatcher so the agent itself decides whether to resume, re-dispatch, or close.
+    /// Framework-authoritative task projection: `active` & `queue` override any stale journal state.
+    pub fn project_task(&self, snap: &TaskSnapshot) -> ProjectedTask {
+        let (is_active, is_queued) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let act = st.active.contains(&snap.task_id) && snap.status != TaskStatus::Waiting;
+            let q = st.queue.iter().any(|id| id == &snap.task_id) && !act;
+            (act, q)
+        };
+        let mut effective = snap.clone();
+        if is_active {
+            effective.status = TaskStatus::Running;
+        } else if is_queued {
+            effective.status = TaskStatus::Queued;
+        } else if effective.status == TaskStatus::Running {
+            effective.status = TaskStatus::Stopped;
+        }
+        if effective.status != TaskStatus::Waiting
+            && effective
+                .current_owner
+                .as_deref()
+                .map(|o| o.trim().is_empty() || o == "user")
+                .unwrap_or(true)
+        {
+            effective.current_owner = effective
+                .active_lease
+                .as_ref()
+                .map(|l| l.holder.clone())
+                .or_else(|| effective.agent_key.clone())
+                .or_else(|| effective.creator_id.clone())
+                .or_else(|| Some(ha_types::DEFAULT_CEO_AGENT_KEY.to_string()));
+        }
+        // Never synthesize a fake human permission approval for a provider/runtime error (`effective.error.is_some()`)
+        // OR for a rejected independent Reviewer subagent (review rejections bounce directly back to the
+        // parent Implicit Orchestrator for revision, never to the human Approval Inbox).
+        let is_provider_error_without_approval = effective.error.is_some()
+            && effective.waiting_question.is_none()
+            && effective.pending_ask.is_none();
+        let is_reviewer_rejection_without_ask = effective.subagent_role
+            == Some(ha_types::SubagentRole::Reviewer)
+            && effective.waiting_question.is_none()
+            && effective.pending_ask.is_none();
+        if effective.pending_approval.is_none()
+            && !is_provider_error_without_approval
+            && !is_reviewer_rejection_without_ask
+            && matches!(effective.status, TaskStatus::Blocked | TaskStatus::Waiting)
+        {
+            let kind = if effective.status == TaskStatus::Blocked {
+                ha_types::ApprovalKind::Permission
+            } else {
+                ha_types::ApprovalKind::Feedback
+            };
+            let req_by = effective
+                .current_owner
+                .clone()
+                .or_else(|| effective.agent_key.clone())
+                .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
+            let (chain, origin, approver, req_human) =
+                self.build_escalation_chain(&effective, &req_by, &kind);
+            let reason = effective
+                .waiting_question
+                .clone()
+                .or_else(|| effective.error.as_ref().map(|e| e.message.clone()))
+                .or_else(|| effective.checkpoint.as_ref().map(|c| c.summary.clone()))
+                .unwrap_or_else(|| "任务受阻或等待反馈，请审批或补充信息".to_string());
+            effective.pending_approval = Some(ha_types::PendingApproval {
+                approval_id: format!("apr-{}", effective.task_id),
+                kind,
+                reason,
+                requested_by: req_by,
+                origin_initiator: origin,
+                current_approver: approver,
+                escalation_chain: chain,
+                requires_human: req_human,
+                created_at: effective.updated_at.clone(),
+            });
+        }
+        let waiting_on_timer = !is_active
+            && self
+                .state
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .pending_timers
+                .values()
+                .any(|tmr| tmr.task_id.as_deref() == Some(effective.task_id.as_str()));
+        let runtime_status = if is_active {
+            AgentRuntimeStatus::Busy
+        } else if waiting_on_timer
+            || is_queued
+            || matches!(
+                effective.status,
+                TaskStatus::Waiting | TaskStatus::ReadyForReview | TaskStatus::Blocked
+            )
+        {
+            AgentRuntimeStatus::Idle
+        } else {
+            AgentRuntimeStatus::Offline
+        };
+        let semantic_stage = if waiting_on_timer {
+            "等待定时唤醒".to_string()
+        } else {
+            to_semantic_stage(effective.status, effective.stage).to_string()
+        };
+        ProjectedTask {
+            snapshot: effective,
+            runtime_status,
+            semantic_stage,
+            waiting_on_timer,
+        }
+    }
+
+    pub fn runtime_status(&self) -> Value {
+        let tasks = self.list_tasks(None);
+        let (active_count, queued_count) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            (st.active.len(), st.queue.len())
+        };
+        let def = &self.config.default_endpoint;
+        let (default_id, providers) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let def_id = st
+                .default_provider_id
+                .clone()
+                .map(|id| ha_config::canonical_provider_id(&id).to_string())
+                .filter(|id| st.provider_pool.get(id).map(|e| e.enabled).unwrap_or(false))
+                .unwrap_or_else(|| {
+                    if def.protocol == ha_types::ProviderProtocol::Anthropic {
+                        "rcc-anthropic".to_string()
+                    } else {
+                        "rcc-responses".to_string()
+                    }
+                });
+            let mut list: Vec<Value> = st
+                .provider_pool
+                .values()
+                .filter(|e| e.enabled)
+                .map(|e| {
+                    let oauth_authorized = if e.kind == "codex-oauth" {
+                        Some(self.codex_oauth_status(&e.id).authorized)
+                    } else {
+                        None
+                    };
+                    json!({
+                        "id": e.id,
+                        "kind": e.kind,
+                        "label": e.label,
+                        "model": e.model.clone().unwrap_or_else(|| {
+                            if e.kind == "http" { def.model.clone() } else { String::new() }
+                        }),
+                        "protocol": e.protocol,
+                        "oauthAuthorized": oauth_authorized,
+                        "isDefault": e.id == def_id,
+                    })
+                })
+                .collect();
+            list.sort_by(|a, b| {
+                let da = a.get("isDefault").and_then(|v| v.as_bool()).unwrap_or(false);
+                let db = b.get("isDefault").and_then(|v| v.as_bool()).unwrap_or(false);
+                db.cmp(&da).then_with(|| {
+                    let ia = a.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    let ib = b.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    ia.cmp(ib)
+                })
+            });
+            (def_id, list)
+        };
+        json!({
+            "ok": true,
+            "engine": "rust",
+            "uptimeMs": self.started_at.elapsed().as_millis() as u64,
+            "activeCount": active_count,
+            "queuedCount": queued_count,
+            "maxConcurrent": self.config.max_concurrent_tasks,
+            "maxConcurrentTasks": self.config.max_concurrent_tasks,
+            "contextWindowTokens": self.config.context_window_tokens,
+            "sandboxMode": self.config.sandbox.mode,
+            "saveSuccessLogs": self.save_success_logs_enabled(),
+            "busyInputMode": self.busy_input_mode(),
+            "defaultProvider": default_id,
+            "defaultModel": def.model,
+            "providers": providers,
+            "startupGate": self.get_startup_inference_gate(),
+            "tasks": tasks,
+        })
+    }
+    pub fn scope_status(&self, caller_agent_key: &str, project_id: Option<&str>) -> Value {
+        let tasks = self.list_tasks(project_id);
+        let proj_cfg = self.get_project_concurrency(project_id);
+        let (global_busy, active_snapshot, proj_meta, workspaces_snapshot) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let meta = project_id.and_then(|pid| {
+                st.workspaces
+                    .global_projects
+                    .iter()
+                    .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
+                    .find(|p| p.id == pid)
+                    .map(|p| json!({ "id": p.id, "name": p.name, "cwd": p.cwd }))
+            });
+            (st.active.len(), st.active.clone(), meta, st.workspaces.workspaces.clone())
+        };
+        let project_busy = tasks
+            .iter()
+            .filter(|t| t.runtime_status == AgentRuntimeStatus::Busy)
+            .count();
+        let global_free = self.config.max_concurrent_tasks.saturating_sub(global_busy);
+        let project_free = proj_cfg.max_concurrency.saturating_sub(project_busy);
+        let available_slots = global_free.min(project_free);
+        let blocked_count = tasks
+            .iter()
+            .filter(|t| matches!(t.snapshot.status, TaskStatus::Blocked | TaskStatus::Waiting))
+            .count();
+        let succeeded_count = tasks
+            .iter()
+            .filter(|t| t.snapshot.status == TaskStatus::Succeeded)
+            .count();
+        let failed_count = tasks
+            .iter()
+            .filter(|t| t.snapshot.status == TaskStatus::Failed)
+            .count();
+        let active_count = tasks
+            .iter()
+            .filter(|t| matches!(t.snapshot.status, TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created))
+            .count();
+        let (dag_summary, diagnosis) = {
+            let scoped: HashMap<String, TaskSnapshot> = tasks
+                .iter()
+                .map(|t| (t.snapshot.task_id.clone(), t.snapshot.clone()))
+                .collect();
+            let qset: HashSet<String> = self
+                .state
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .queue
+                .iter()
+                .cloned()
+                .collect();
+            (
+                ha_operators::dag_sched_op::summarize_dag_state(&scoped, &active_snapshot),
+                ha_operators::dag_sched_op::diagnose_manager_scope(
+                    &scoped,
+                    &active_snapshot,
+                    &qset,
+                    available_slots,
+                ),
+            )
+        };
+        let compact_tasks: Vec<Value> = tasks
+            .iter()
+            .take(30)
+            .map(|t| {
+                let s = &t.snapshot;
+                let brief: String = s
+                    .checkpoint
+                    .as_ref()
+                    .map(|c| c.summary.as_str())
+                    .filter(|v| !v.trim().is_empty())
+                    .unwrap_or(&s.title)
+                    .chars()
+                    .take(120)
+                    .collect();
+                json!({
+                    "taskId": s.task_id,
+                    "title": s.title,
+                    "status": s.status,
+                    "semanticStage": t.semantic_stage,
+                    "runtimeStatus": t.runtime_status,
+                    "agentKey": s.agent_key,
+                    "projectId": s.project_id,
+                    "currentOwner": s.current_owner,
+                    "parentTaskId": s.parent_task_id,
+                    "dependsOn": s.depends_on,
+                    "writeScope": s.write_scope,
+                    "createdAt": s.created_at,
+                    "updatedAt": s.updated_at,
+                    "summary": brief,
+                })
+            })
+            .collect();
+        let caller_proj_id = ha_types::project_id_from_agent_key(caller_agent_key);
+        let workspaces_summary: Vec<Value> = workspaces_snapshot
+            .iter()
+            .map(|w| {
+                let projs: Vec<Value> = w
+                    .projects
+                    .iter()
+                    .map(|p| {
+                        // Core encapsulation boundary: external callers only see `<project>:explicit`;
+                        // `<project>:implicit` is private to that project and only exposed to same-project callers.
+                        if !caller_proj_id.is_empty() && caller_proj_id == p.id {
+                            json!({
+                                "projectId": p.id,
+                                "name": p.name,
+                                "cwd": p.cwd,
+                                "explicitAgentKey": ha_types::agent_key_for_project(&p.id, ConsoleAgentRole::Explicit),
+                                "implicitAgentKey": ha_types::agent_key_for_project(&p.id, ConsoleAgentRole::Implicit),
+                            })
+                        } else {
+                            json!({
+                                "projectId": p.id,
+                                "name": p.name,
+                                "cwd": p.cwd,
+                                "explicitAgentKey": ha_types::agent_key_for_project(&p.id, ConsoleAgentRole::Explicit),
+                            })
+                        }
+                    })
+                    .collect();
+                json!({
+                    "workspaceId": w.id,
+                    "name": w.name,
+                    "cwd": w.cwd,
+                    "projects": projs,
+                })
+            })
+            .collect();
+        let downstream_runtimes: Vec<Value> = tasks
+            .iter()
+            .filter(|t| {
+                matches!(
+                    t.snapshot.status,
+                    TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created | TaskStatus::Waiting
+                )
+            })
+            .take(16)
+            .map(|t| {
+                let s = &t.snapshot;
+                json!({
+                    "taskId": s.task_id,
+                    "title": s.title,
+                    "status": s.status,
+                    "agentKey": s.agent_key,
+                    "subagentRole": s.subagent_role,
+                    "writeScope": s.write_scope,
+                    "dependsOn": s.depends_on,
+                    "editableInQueue": matches!(s.status, TaskStatus::Queued | TaskStatus::Created),
+                })
+            })
+            .collect();
+        json!({
+            "scope": project_id.unwrap_or("global"),
+            "callerAgentKey": caller_agent_key,
+            "project": proj_meta,
+            "workspaces": workspaces_summary,
+            "downstreamRuntimes": downstream_runtimes,
+            "dagSummary": dag_summary,
+            "diagnosis": diagnosis,
+            "stats": {
+                "total": tasks.len(),
+                "succeeded": succeeded_count,
+                "blocked": blocked_count,
+                "failed": failed_count,
+                "activeAgents": active_count,
+            },
+            "tasksSummary": {
+                "total": tasks.len(),
+                "running": tasks.iter().filter(|t| t.snapshot.status == TaskStatus::Running).count(),
+                "queued": tasks.iter().filter(|t| t.snapshot.status == TaskStatus::Queued).count(),
+                "succeeded": succeeded_count,
+                "blocked": blocked_count,
+                "stopped": tasks.iter().filter(|t| t.snapshot.status == TaskStatus::Stopped).count(),
+                "failed": failed_count,
+            },
+            "tasks": compact_tasks,
+            "resources": {
+                "globalMaxConcurrency": self.config.max_concurrent_tasks,
+                "projectMaxConcurrency": proj_cfg.max_concurrency,
+                "highConcurrency": proj_cfg.high_concurrency,
+                "globalBusyCount": global_busy,
+                "projectBusyCount": project_busy,
+                "availableSlots": available_slots,
+            },
+            "contextWindowTokens": self.config.context_window_tokens,
+        })
+    }
+
+    /// Single authoritative non-UI state projection entry/exit:
+    /// converges `scope_status`, structured `tickets.jsonl`, `tasks`, board lanes, and pending approvals
+    /// so `board.read`, `GET /api/agents/{key}/state`, and internal callers never drift.
+    pub fn unified_state_snapshot(&self, caller_agent_key: &str, project_id: Option<&str>) -> Value {
+        let scope = self.scope_status(caller_agent_key, project_id);
+        let tasks = self.list_tasks(project_id);
+        let tickets = self.list_structured_tickets(project_id);
+        let approvals = self.list_pending_approvals_for_agent(Some(caller_agent_key));
+        let mut lanes = serde_json::Map::new();
+        let lane = |pred: fn(TaskStatus) -> bool| -> Vec<Value> {
+            tasks
+                .iter()
+                .filter(|t| pred(t.snapshot.status))
+                .map(|t| {
+                    json!({
+                        "taskId": t.snapshot.task_id,
+                        "ticketId": t.snapshot.ticket_id,
+                        "title": t.snapshot.title,
+                        "status": t.snapshot.status,
+                        "semanticStage": t.semantic_stage,
+                        "agentKey": t.snapshot.agent_key,
+                        "currentOwner": t.snapshot.current_owner,
+                        "updatedAt": t.snapshot.updated_at,
+                    })
+                })
+                .collect()
+        };
+        lanes.insert("running".into(), json!(lane(|s| matches!(s, TaskStatus::Running | TaskStatus::Queued))));
+        lanes.insert("waiting".into(), json!(lane(|s| matches!(s, TaskStatus::Waiting | TaskStatus::Blocked))));
+        lanes.insert("readyForReview".into(), json!(lane(|s| s == TaskStatus::ReadyForReview)));
+        lanes.insert("completedRecent".into(), json!(lane(|s| matches!(s, TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Stopped)).into_iter().take(12).collect::<Vec<_>>()));
+
+        json!({
+            "projectId": project_id,
+            "agentKey": caller_agent_key,
+            "scope": scope,
+            "board": Value::Object(lanes),
+            "tickets": tickets,
+            "approvals": approvals,
+            "tasks": tasks,
+        })
+    }
+
+    /// Distinct session-metadata reader for `session.list` (decoupled from `board.read`):
+    /// reports session chat count, active tasks, and local error-slot title index.
+    pub fn list_agent_sessions_summary(&self, caller_agent_key: &str, project_id: Option<&str>) -> Value {
+        let chat_count = self.read_chat_history(Some(caller_agent_key)).len();
+        let error_slots = self.list_session_error_slot(caller_agent_key);
+        let agent_tasks = self.list_tasks_for_agent(Some(caller_agent_key));
+        let active_count = agent_tasks
+            .iter()
+            .filter(|t| matches!(t.snapshot.status, TaskStatus::Running | TaskStatus::Queued | TaskStatus::Waiting | TaskStatus::Blocked))
+            .count();
+        let sessions: Vec<Value> = agent_tasks
+            .iter()
+            .take(20)
+            .map(|t| {
+                json!({
+                    "taskId": t.snapshot.task_id,
+                    "ticketId": t.snapshot.ticket_id,
+                    "title": t.snapshot.title,
+                    "status": t.snapshot.status,
+                    "agentKey": t.snapshot.agent_key,
+                    "projectId": t.snapshot.project_id,
+                    "checkpointCount": t.snapshot.checkpoints.len(),
+                    "updatedAt": t.snapshot.updated_at,
+                })
+            })
+            .collect();
+        json!({
+            "agentKey": caller_agent_key,
+            "projectId": project_id,
+            "chatMessageCount": chat_count,
+            "activeSessionTasks": active_count,
+            "errorSlotCount": error_slots.len(),
+            "errorSlots": error_slots,
+            "sessions": sessions,
+            "tasks": agent_tasks,
+        })
+    }
+    pub(crate) fn chat_path(&self, agent_key: Option<&str>) -> PathBuf {
+        let key = agent_key.unwrap_or(DEFAULT_CEO_AGENT_KEY);
+        let safe: String = key
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        self.config.data_root.join("chat").join(format!("{safe}.jsonl"))
+    }
+
+    pub fn append_chat(
+        &self,
+        role: &str,
+        content: &str,
+        agent_key: Option<&str>,
+        task_id: Option<&str>,
+        images: &[ImageAttachment],
+    ) {
+        let mut m = BTreeMap::new();
+        m.insert("role".into(), Value::String(role.to_string()));
+        m.insert("content".into(), Value::String(content.to_string()));
+        if let Some(tid) = task_id {
+            m.insert("taskId".into(), Value::String(tid.to_string()));
+        }
+        if !images.is_empty() {
+            if let Ok(v) = serde_json::to_value(images) {
+                m.insert("images".into(), v);
+            }
+        }
+        let _ = self.store.append(&self.chat_path(agent_key), "chat.message", m);
+        self.broadcast_update(
+            "chat.message",
+            json!({ "role": role, "agentKey": agent_key, "taskId": task_id }),
+        );
+    }
+
+    /// Appends a structured human-facing event card (`audience: "human"`, `eventCard: {...}`)
+    /// into an Explicit/CEO session chat. Never includes internal agent tool instructions
+    /// (`checkpoint.read`, `plan.update`, `turn.end`, etc.).
+    pub fn append_human_event_chat(
+        &self,
+        agent_key: &str,
+        task_id: Option<&str>,
+        event_card: Value,
+        summary_text: &str,
+    ) {
+        if agent_key.trim().is_empty() {
+            return;
+        }
+        let mut m = BTreeMap::new();
+        m.insert("role".into(), Value::String("system".to_string()));
+        m.insert("audience".into(), Value::String("human".to_string()));
+        m.insert("content".into(), Value::String(summary_text.to_string()));
+        m.insert("eventCard".into(), event_card);
+        if let Some(tid) = task_id {
+            m.insert("taskId".into(), Value::String(tid.to_string()));
+        }
+        let _ = self.store.append(&self.chat_path(Some(agent_key)), "chat.message", m);
+        self.broadcast_update(
+            "chat.message",
+            json!({
+                "role": "system",
+                "audience": "human",
+                "agentKey": agent_key,
+                "taskId": task_id
+            }),
+        );
+    }
+
+    /// Idempotently appends a formal task conclusion summary (`isTaskConclusion: true`) into the
+    /// user-facing Explicit/CEO session chat so the session ALWAYS advances forward when a live
+    /// turn ends and the Live Zone clears.
+    pub fn append_task_conclusion_chat(
+        &self,
+        content: &str,
+        agent_key: &str,
+        task_id: &str,
+    ) {
+        let trimmed = content.trim();
+        if trimmed.is_empty() || agent_key.trim().is_empty() {
+            return;
+        }
+        let history = self.read_chat_history(Some(agent_key));
+        let already_recorded = history.iter().rev().take(24).any(|e| {
+            let same_task = e.data.get("taskId").and_then(|v| v.as_str()) == Some(task_id);
+            if !same_task {
+                return false;
+            }
+            let is_conclusion = e
+                .data
+                .get("isTaskConclusion")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let same_assistant_body = e.data.get("role").and_then(|v| v.as_str()) == Some("assistant")
+                && e.data
+                    .get("content")
+                    .and_then(|v| v.as_str())
+                    .map(|c| c.trim() == trimmed)
+                    .unwrap_or(false);
+            is_conclusion || same_assistant_body
+        });
+        if already_recorded {
+            return;
+        }
+        let mut m = BTreeMap::new();
+        m.insert("role".into(), Value::String("assistant".to_string()));
+        m.insert("content".into(), Value::String(trimmed.to_string()));
+        m.insert("taskId".into(), Value::String(task_id.to_string()));
+        m.insert("isTaskConclusion".into(), Value::Bool(true));
+        let _ = self.store.append(&self.chat_path(Some(agent_key)), "chat.message", m);
+        self.broadcast_update(
+            "chat.message",
+            json!({
+                "role": "assistant",
+                "agentKey": agent_key,
+                "taskId": task_id,
+                "isTaskConclusion": true
+            }),
+        );
+    }
+
+    pub fn read_chat_history(&self, agent_key: Option<&str>) -> Vec<ha_types::JournalEntry> {
+        self.store
+            .replay_tail(&self.chat_path(agent_key), 80, 512 * 1024)
+    }
+
+    fn rewrite_chat_journal_where<F>(&self, agent_key: &str, keep: F) -> bool
+    where
+        F: Fn(&ha_types::JournalEntry) -> bool,
+    {
+        let path = self.chat_path(Some(agent_key));
+        self.store
+            .update_atomic(&path, |entries| entries.into_iter().filter(keep).collect())
+            .is_ok()
+    }
+
+    pub fn remove_chat_seq(&self, agent_key: &str, seq: u64) -> bool {
+        self.rewrite_chat_journal_where(agent_key, |e| e.seq != seq)
+    }
+
+    pub fn fork_chat_from_seq(&self, agent_key: &str, seq: u64) -> bool {
+        self.rewrite_chat_journal_where(agent_key, |e| e.seq <= seq)
+    }
+
+}

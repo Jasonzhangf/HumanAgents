@@ -1,0 +1,674 @@
+use crate::AppState;
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use super::api::compact_projected_task;
+
+pub async fn health(State(st): State<AppState>) -> Json<Value> {
+    let cluster = st.runtime.cluster_status();
+    let node = crate::daemon::read_node_identity(&st.runtime.config.data_root);
+    Json(json!({
+        "ok": true,
+        "engine": "rust",
+        "tasks": st.runtime.list_tasks(None).len(),
+        "nodeId": node.as_ref().map(|n| n.node_id.clone()).unwrap_or(cluster.local_node_id),
+        "role": cluster.role,
+        "leaseEpoch": cluster.lease_epoch,
+        "activeCeoNodeId": cluster.active_ceo_node_id,
+    }))
+}
+
+pub async fn get_daemon_permissions(State(st): State<AppState>) -> Json<Value> {
+    let data_root = st.runtime.config.data_root.clone();
+    let res = tokio::task::spawn_blocking(move || crate::daemon::probe_daemon_permissions(&data_root))
+        .await
+        .unwrap_or_else(|_| json!({ "ok": false }));
+    Json(res)
+}
+
+#[derive(Deserialize)]
+pub struct ActivatePermissionReq {
+    pub id: String,
+}
+
+pub async fn post_daemon_permission_activate(
+    State(st): State<AppState>,
+    Json(req): Json<ActivatePermissionReq>,
+) -> Response {
+    match crate::daemon::activate_daemon_permission(&st.runtime.config.data_root, &req.id) {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
+    }
+}
+
+pub async fn post_daemon_permissions_complete(State(st): State<AppState>) -> Response {
+    match crate::daemon::complete_daemon_permissions_setup(&st.runtime.config.data_root) {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
+    }
+}
+
+pub async fn post_daemon_restart() -> Json<Value> {
+    Json(crate::daemon::trigger_daemon_self_restart())
+}
+
+pub async fn get_usage_stats(
+    State(st): State<AppState>,
+    Query(q): Query<ha_runtime::stats::UsageStatsQuery>,
+) -> Json<Value> {
+    let rt = std::sync::Arc::clone(&st.runtime);
+    let res = tokio::task::spawn_blocking(move || rt.query_usage_stats(&q))
+        .await
+        .unwrap_or_else(|_| json!({ "ok": false, "error": "usage stats worker failed" }));
+    Json(res)
+}
+
+#[derive(Deserialize)]
+pub struct ErrorSamplesQuery {
+    pub limit: Option<usize>,
+}
+
+pub async fn get_error_samples(
+    State(st): State<AppState>,
+    Query(q): Query<ErrorSamplesQuery>,
+) -> Json<Value> {
+    let limit = q.limit.unwrap_or(50).clamp(1, 200);
+    let items = ha_operators::error_sample_op::load_recent_error_samples(
+        &st.runtime.config.data_root,
+        limit,
+    );
+    Json(json!({
+        "ok": true,
+        "count": items.len(),
+        "items": items,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DispatchLogQuery {
+    pub root_task_id: Option<String>,
+    pub limit: Option<usize>,
+}
+
+pub async fn get_dispatch_logs(
+    State(st): State<AppState>,
+    Query(q): Query<DispatchLogQuery>,
+) -> Json<Value> {
+    let limit = q.limit.unwrap_or(100).clamp(1, 500);
+    let items = ha_operators::dispatch_log_op::load_dispatch_events(
+        &st.runtime.config.data_root,
+        q.root_task_id.as_deref(),
+        limit,
+    );
+    Json(json!({
+        "ok": true,
+        "count": items.len(),
+        "items": items,
+    }))
+}
+
+pub async fn liveness(State(st): State<AppState>) -> Json<Value> {
+    let mut v = st.runtime.runtime_status();
+    if let Some(obj) = v.as_object_mut() {
+        obj.remove("tasks");
+    }
+    Json(v)
+}
+
+pub async fn auth_session() -> Json<Value> {
+    Json(json!({ "authenticated": true, "local": true }))
+}
+
+pub async fn runtime_status(State(st): State<AppState>) -> Json<Value> {
+    let mut v = st.runtime.runtime_status();
+    if let Some(obj) = v.as_object_mut() {
+        let compact: Vec<Value> = st
+            .runtime
+            .list_tasks(None)
+            .into_iter()
+            .map(compact_projected_task)
+            .collect();
+        obj.insert("tasks".into(), Value::Array(compact));
+    }
+    Json(v)
+}
+
+pub async fn get_workspaces(State(st): State<AppState>) -> Json<Value> {
+    Json(json!(st.runtime.list_workspaces()))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateWorkspaceBody {
+    #[serde(default)]
+    name: String,
+    cwd: String,
+    #[serde(default)]
+    machine_id: Option<String>,
+    #[serde(default)]
+    machine_name: Option<String>,
+    #[serde(default)]
+    workspace_id: Option<String>,
+    #[serde(default)]
+    project_id: Option<String>,
+    #[serde(default)]
+    project_name: Option<String>,
+    #[serde(default)]
+    create_if_missing: bool,
+}
+
+pub async fn post_workspace(State(st): State<AppState>, Json(body): Json<CreateWorkspaceBody>) -> Response {
+    let cwd = body.cwd.trim();
+    if cwd.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "workspace cwd is required" })),
+        )
+            .into_response();
+    }
+    let has_sync_fields = body.workspace_id.is_some()
+        || body.project_id.is_some()
+        || body.project_name.is_some()
+        || body.create_if_missing;
+    if body.machine_id.is_none() && has_sync_fields {
+        match st.runtime.upsert_synced_workspace(
+            body.workspace_id.as_deref(),
+            &body.name,
+            cwd,
+            body.project_id.as_deref(),
+            body.project_name.as_deref(),
+            body.create_if_missing,
+        ) {
+            Ok(ws) => return Json(json!({ "workspace": ws })).into_response(),
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": e.to_string() })),
+                )
+                    .into_response();
+            }
+        }
+    }
+    let ws = st
+        .runtime
+        .create_workspace_with_machine(&body.name, cwd, body.machine_id, body.machine_name);
+    st.runtime.broadcast_update(
+        "workspaces.updated",
+        json!({ "workspaceId": ws.id, "machineId": ws.machine_id }),
+    );
+    Json(json!({ "workspace": ws })).into_response()
+}
+
+#[derive(Deserialize, Default)]
+pub struct ListDirsQuery {
+    path: Option<String>,
+}
+
+pub async fn get_fs_dirs(Query(q): Query<ListDirsQuery>) -> Json<Value> {
+    let fallback = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+    let requested = q
+        .path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&fallback);
+    let expanded = if let Some(rest) = requested.strip_prefix("~/") {
+        format!("{fallback}/{rest}")
+    } else if requested == "~" {
+        fallback.clone()
+    } else {
+        requested.to_string()
+    };
+    let cur = std::path::PathBuf::from(&expanded);
+    let exists = cur.is_dir();
+    let parent = cur.parent().map(|p| p.display().to_string());
+    let basename = ha_operators::intake_op::default_workspace_name_from_cwd(&expanded);
+    let mut dirs = Vec::new();
+    if exists {
+        if let Ok(rd) = std::fs::read_dir(&cur) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if !p.is_dir() {
+                    continue;
+                }
+                let name = ent.file_name().to_string_lossy().to_string();
+                if name.starts_with('.') {
+                    continue;
+                }
+                dirs.push(json!({
+                    "name": name,
+                    "path": p.display().to_string(),
+                }));
+            }
+        }
+        dirs.sort_by(|a, b| {
+            a["name"]
+                .as_str()
+                .unwrap_or("")
+                .to_lowercase()
+                .cmp(&b["name"].as_str().unwrap_or("").to_lowercase())
+        });
+        dirs.truncate(200);
+    }
+    Json(json!({
+        "current": cur.display().to_string(),
+        "parent": parent,
+        "basename": basename,
+        "exists": exists,
+        "dirs": dirs,
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct UpdateWorkspaceBody {
+    name: Option<String>,
+    cwd: Option<String>,
+}
+
+pub async fn patch_workspace(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<UpdateWorkspaceBody>,
+) -> Response {
+    match st
+        .runtime
+        .update_workspace(&id, body.name.as_deref(), body.cwd.as_deref())
+    {
+        Ok(ws) => Json(json!({ "workspace": ws })).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
+    }
+}
+
+pub async fn delete_workspace(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match st.runtime.delete_workspace(&id) {
+        Ok(()) => Json(json!({ "deleted": true, "id": id })).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub struct CreateProjectBody {
+    #[serde(default)]
+    name: String,
+}
+
+pub async fn post_workspace_project(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<CreateProjectBody>,
+) -> Response {
+    match st.runtime.create_project(&id, &body.name) {
+        Ok(p) => Json(json!(p)).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct UpdateProjectBody {
+    name: Option<String>,
+    cwd: Option<String>,
+}
+
+pub async fn patch_project(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<UpdateProjectBody>,
+) -> Response {
+    match st
+        .runtime
+        .update_project(&id, body.name.as_deref(), body.cwd.as_deref())
+    {
+        Ok(p) => Json(json!({ "project": p })).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
+    }
+}
+
+pub async fn delete_project(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match st.runtime.delete_project(&id) {
+        Ok(()) => Json(json!({ "deleted": true, "id": id })).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
+    }
+}
+
+pub async fn get_project_overview(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
+    let explicit_key = ha_types::default_explicit_agent_for_project(&id);
+    Json(st.runtime.scope_status(&explicit_key, Some(&id)))
+}
+
+#[derive(Deserialize)]
+pub struct ModeBody {
+    mode: ha_types::SandboxMode,
+}
+
+pub async fn set_runtime_mode(State(st): State<AppState>, Json(body): Json<ModeBody>) -> Json<Value> {
+    let mode = st.runtime.set_sandbox_mode(body.mode);
+    Json(json!({ "ok": true, "sandboxMode": mode }))
+}
+
+#[derive(Deserialize)]
+pub struct LoggingFlagBody {
+    #[serde(rename = "saveSuccessLogs")]
+    save_success_logs: bool,
+}
+
+pub async fn set_runtime_logging(
+    State(st): State<AppState>,
+    Json(body): Json<LoggingFlagBody>,
+) -> Json<Value> {
+    let enabled = st.runtime.set_save_success_logs(body.save_success_logs);
+    Json(json!({ "ok": true, "saveSuccessLogs": enabled }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BusyInputModeBody {
+    mode: ha_types::BusyInputMode,
+}
+
+pub async fn set_busy_input_mode(
+    State(st): State<AppState>,
+    Json(body): Json<BusyInputModeBody>,
+) -> Json<Value> {
+    let mode = st.runtime.set_busy_input_mode(body.mode);
+    Json(json!({ "ok": true, "busyInputMode": mode }))
+}
+
+pub async fn get_startup_gate(State(st): State<AppState>) -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "gate": st.runtime.get_startup_inference_gate()
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct StartupGateResolveBody {
+    #[serde(rename = "allowInference")]
+    allow_inference: bool,
+}
+
+pub async fn post_startup_gate_resolve(
+    State(st): State<AppState>,
+    Json(body): Json<StartupGateResolveBody>,
+) -> Json<Value> {
+    let gate = st.runtime.resolve_startup_inference_gate(body.allow_inference);
+    Json(json!({
+        "ok": true,
+        "allowInference": body.allow_inference,
+        "gate": gate
+    }))
+}
+
+fn resolve_doc_path_in_workspaces(
+    st: &AppState,
+    raw_path: &str,
+    hint_cwd: Option<&str>,
+) -> Option<std::path::PathBuf> {
+    let trimmed = raw_path
+        .trim()
+        .trim_matches('`')
+        .trim_matches('"')
+        .trim_matches('\'');
+    let trimmed = trimmed.strip_prefix("file://").unwrap_or(trimmed);
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Strip optional #L10-L20 anchor or :line / :line-line suffix (e.g. docs/foo.md:65 or foo.rs#L10-L20)
+    let without_hash = trimmed
+        .split_once('#')
+        .map(|(left, _)| left)
+        .unwrap_or(trimmed);
+    let clean = without_hash
+        .split_once(':')
+        .and_then(|(left, right)| {
+            if !left.is_empty()
+                && right
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || c == '-' || c == 'L' || c == '#')
+            {
+                Some(left)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(without_hash);
+    let expanded = if let Some(rest) = clean.strip_prefix("~/") {
+        std::env::var("HOME")
+            .map(|h| std::path::PathBuf::from(h).join(rest))
+            .unwrap_or_else(|_| std::path::PathBuf::from(clean))
+    } else {
+        std::path::PathBuf::from(clean)
+    };
+    if expanded.is_absolute() && expanded.is_file() {
+        return Some(expanded);
+    }
+    if let Some(cwd) = hint_cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        let cand = std::path::PathBuf::from(cwd).join(&expanded);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    let ws_snap = st.runtime.list_workspaces();
+    for w in &ws_snap.workspaces {
+        if !w.cwd.trim().is_empty() {
+            let cand = std::path::PathBuf::from(&w.cwd).join(&expanded);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+        for p in &w.projects {
+            if !p.cwd.trim().is_empty() {
+                let cand = std::path::PathBuf::from(&p.cwd).join(&expanded);
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    for p in &ws_snap.global_projects {
+        if !p.cwd.trim().is_empty() {
+            let cand = std::path::PathBuf::from(&p.cwd).join(&expanded);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+pub async fn get_file_read(
+    State(st): State<AppState>,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+) -> Json<Value> {
+    let raw_path = q.get("path").map(String::as_str).unwrap_or("");
+    let hint_cwd = q.get("cwd").map(String::as_str);
+    let Some(resolved) = resolve_doc_path_in_workspaces(&st, raw_path, hint_cwd) else {
+        return Json(json!({
+            "ok": false,
+            "error": format!("未找到文档：{raw_path}")
+        }));
+    };
+    match std::fs::read(&resolved) {
+        Ok(bytes) => {
+            const MAX_PREVIEW_BYTES: usize = 512 * 1024;
+            let truncated = bytes.len() > MAX_PREVIEW_BYTES;
+            let slice = if truncated {
+                &bytes[..MAX_PREVIEW_BYTES]
+            } else {
+                &bytes[..]
+            };
+            let content = String::from_utf8_lossy(slice).to_string();
+            let name = resolved
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| raw_path.to_string());
+            let ext = resolved
+                .extension()
+                .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            let is_markdown = matches!(ext.as_str(), "md" | "markdown" | "mdx");
+            Json(json!({
+                "ok": true,
+                "path": resolved.display().to_string(),
+                "name": name,
+                "isMarkdown": is_markdown,
+                "truncated": truncated,
+                "content": content,
+            }))
+        }
+        Err(err) => Json(json!({
+            "ok": false,
+            "error": format!("读取文档失败：{err}")
+        })),
+    }
+}
+
+pub async fn post_file_open(
+    State(st): State<AppState>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let raw_path = body.get("path").and_then(|v| v.as_str()).unwrap_or("");
+    let hint_cwd = body.get("cwd").and_then(|v| v.as_str());
+    let Some(resolved) = resolve_doc_path_in_workspaces(&st, raw_path, hint_cwd) else {
+        return Json(json!({
+            "ok": false,
+            "error": format!("未找到文档：{raw_path}")
+        }));
+    };
+    let status = if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg(&resolved).status()
+    } else {
+        std::process::Command::new("xdg-open").arg(&resolved).status()
+    };
+    match status {
+        Ok(s) if s.success() => Json(json!({
+            "ok": true,
+            "path": resolved.display().to_string()
+        })),
+        Ok(s) => Json(json!({
+            "ok": false,
+            "error": format!("系统打开返回退出码：{s}")
+        })),
+        Err(err) => Json(json!({
+            "ok": false,
+            "error": format!("无法调用系统程序打开：{err}")
+        })),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct PathBody {
+    path: String,
+}
+
+pub async fn post_agent_paths(
+    State(st): State<AppState>,
+    AxumPath(key): AxumPath<String>,
+    Json(body): Json<PathBody>,
+) -> Response {
+    match st.runtime.add_agent_allowed_path(&key, &body.path) {
+        Ok(paths) => Json(json!({ "ok": true, "allowedPaths": paths })).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConcurrencyBody {
+    high_concurrency: Option<bool>,
+    max_concurrency: Option<usize>,
+}
+
+pub async fn set_project_concurrency(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<ConcurrencyBody>,
+) -> Json<Value> {
+    let updated = st
+        .runtime
+        .set_project_concurrency(&id, body.high_concurrency, body.max_concurrency);
+    Json(json!({
+        "projectId": id,
+        "concurrency": updated,
+        "globalMaxConcurrency": st.runtime.config.max_concurrent_tasks,
+    }))
+}
+
+pub async fn get_safety_guard(State(st): State<AppState>) -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "config": st.runtime.get_safety_guard(),
+        "defaults": ha_types::SafetyGuardConfig::default(),
+    }))
+}
+
+pub async fn put_safety_guard(
+    State(st): State<AppState>,
+    Json(cfg): Json<ha_types::SafetyGuardConfig>,
+) -> Response {
+    match st.runtime.set_safety_guard(cfg) {
+        Ok(saved) => Json(json!({ "ok": true, "config": saved })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+pub async fn post_safety_guard_reset(State(st): State<AppState>) -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "config": st.runtime.reset_safety_guard(),
+    }))
+}
+
+pub async fn post_safety_guard_test(
+    State(st): State<AppState>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let cfg = st.runtime.get_safety_guard();
+    let cmd_reason = body
+        .get("command")
+        .and_then(|v| v.as_str())
+        .and_then(|c| ha_operators::tool_ops::detect_dangerous_shell_command_with_config(c, &cfg));
+    let path_reason = body
+        .get("path")
+        .and_then(|v| v.as_str())
+        .and_then(|p| ha_operators::tool_ops::detect_dangerous_file_write(std::path::Path::new(p), &cfg));
+    let reason = cmd_reason.or(path_reason);
+    Json(json!({
+        "ok": true,
+        "blocked": reason.is_some(),
+        "reason": reason,
+    }))
+}
+
+pub async fn get_system_metrics(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.get_system_metrics_report().await)
+}
+
+pub async fn put_system_power_mode(
+    State(st): State<AppState>,
+    Json(cfg): Json<ha_operators::system_metrics_op::PowerModeConfig>,
+) -> Response {
+    match st.runtime.update_power_mode(cfg) {
+        Ok((power_mode, throttle)) => Json(json!({
+            "ok": true,
+            "powerMode": power_mode,
+            "throttle": throttle,
+        }))
+        .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+

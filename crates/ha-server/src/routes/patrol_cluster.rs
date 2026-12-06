@@ -1,0 +1,486 @@
+use crate::AppState;
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+pub async fn get_cluster_status(State(st): State<AppState>) -> Json<Value> {
+    Json(json!(st.runtime.cluster_status()))
+}
+
+pub async fn post_cluster_promote(State(st): State<AppState>) -> Json<Value> {
+    let env = st.runtime.promote_local_to_active_ceo();
+    Json(json!({
+        "ok": true,
+        "cluster": st.runtime.cluster_status(),
+        "handover": env,
+    }))
+}
+
+pub async fn post_cluster_envelope(
+    State(st): State<AppState>,
+    Json(env): Json<ha_operators::cluster_op::ClusterEnvelope>,
+) -> Response {
+    match st.runtime.receive_cluster_envelope(env) {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClusterTicketDispatchReq {
+    pub target_node_id: String,
+    pub project_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub directive: String,
+    pub parent_ticket_id: Option<String>,
+    pub ticket_id: Option<String>,
+}
+
+pub async fn post_cluster_ticket_dispatch(
+    State(st): State<AppState>,
+    Json(req): Json<ClusterTicketDispatchReq>,
+) -> Response {
+    match st.runtime.dispatch_cross_machine_ticket(
+        &req.target_node_id,
+        &req.project_id,
+        &req.title,
+        &req.directive,
+        req.parent_ticket_id,
+        req.ticket_id,
+    ) {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+pub async fn post_cluster_ticket_receive(
+    State(st): State<AppState>,
+    Json(dispatch): Json<ha_operators::cluster_op::ClusterTicketDispatch>,
+) -> Response {
+    match st.runtime.receive_cross_machine_ticket_dispatch(dispatch) {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+pub async fn post_cluster_ticket_report(
+    State(st): State<AppState>,
+    Json(body): Json<Value>,
+) -> Response {
+    if body.get("outbound").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let ticket_id = body.get("ticketId").and_then(|v| v.as_str()).unwrap_or("");
+        let status = body.get("status").and_then(|v| v.as_str()).unwrap_or("completed");
+        let summary = body.get("summary").and_then(|v| v.as_str()).unwrap_or("");
+        let block_reason = body.get("blockReason").and_then(|v| v.as_str()).map(ToString::to_string);
+        return match st.runtime.send_cross_machine_ticket_report(ticket_id, status, summary, block_reason) {
+            Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+            Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+        };
+    }
+    match serde_json::from_value::<ha_operators::cluster_op::ClusterTicketReport>(body) {
+        Ok(report) => match st.runtime.receive_cross_machine_ticket_report(report) {
+            Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+            Err(e) => (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+        },
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+pub async fn post_cluster_provider_error(
+    State(st): State<AppState>,
+    Json(body): Json<Value>,
+) -> Response {
+    match serde_json::from_value::<ha_runtime::cluster::ProviderErrorReport>(body) {
+        Ok(report) => match st.runtime.receive_provider_error_report(report) {
+            Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+        },
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+pub async fn get_qqbot_status(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.qqbot_status().await)
+}
+
+pub async fn get_qqbot_targets(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.qqbot_list_targets())
+}
+
+pub async fn post_qqbot_qr_start(State(st): State<AppState>) -> Response {
+    match st.runtime.qqbot_start_qr_pair().await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
+    }
+}
+
+pub async fn post_qqbot_qr_cancel(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.qqbot_cancel_qr_pair())
+}
+
+pub async fn post_qqbot_pair_code(State(st): State<AppState>) -> Response {
+    let port = st.runtime.config.port;
+    let _ = st.runtime.qqbot_start_gateway(port).await;
+    match st.runtime.qqbot_generate_pair_code() {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e }))).into_response(),
+    }
+}
+
+pub async fn post_qqbot_gateway_start(State(st): State<AppState>) -> Response {
+    let port = st.runtime.config.port;
+    match st.runtime.qqbot_start_gateway(port).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
+    }
+}
+
+pub async fn post_qqbot_gateway_stop(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.qqbot_stop_gateway())
+}
+
+pub async fn post_qqbot_select_bot(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
+    let app_id = body.get("appId").and_then(|v| v.as_str()).unwrap_or("");
+    let port = st.runtime.config.port;
+    match st.runtime.qqbot_select_bot(app_id, port).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
+    }
+}
+
+pub async fn post_qqbot_remove_bot(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
+    let app_id = body.get("appId").and_then(|v| v.as_str()).unwrap_or("");
+    let port = st.runtime.config.port;
+    match st.runtime.qqbot_remove_bot(app_id, port).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
+    }
+}
+
+pub async fn post_qqbot_send(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
+    let text = body.get("text").and_then(|v| v.as_str());
+    let image_path = body.get("imagePath").and_then(|v| v.as_str());
+    let file_path = body.get("filePath").and_then(|v| v.as_str());
+    let file_name = body.get("fileName").and_then(|v| v.as_str());
+    match st.runtime.qqbot_send(text, image_path, file_path, file_name).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
+    }
+}
+
+pub async fn post_qqbot_inbound(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
+    match serde_json::from_value::<ha_runtime::qqbot::QqbotInboundPayload>(body) {
+        Ok(payload) => match st.runtime.qqbot_receive_inbound(payload).await {
+            Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+        },
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+pub async fn get_zterm_status(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.zterm_status().await)
+}
+
+pub async fn get_zterm_machines(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.zterm_list_machines().await)
+}
+
+pub async fn get_web_routes(State(st): State<AppState>) -> Json<Value> {
+    Json(
+        st.runtime
+            .execute_web_search("api-web-routes", ha_types::DEFAULT_GLOBAL_PROJECT_ID, &json!({ "inspectRoutes": true }))
+            .await,
+    )
+}
+
+pub async fn post_web_search(
+    State(st): State<AppState>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    Json(st.runtime.execute_web_search("api-web-search", ha_types::DEFAULT_GLOBAL_PROJECT_ID, &body).await)
+}
+
+pub async fn post_web_fetch(
+    State(st): State<AppState>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    Json(st.runtime.execute_web_fetch("api-web-fetch", ha_types::DEFAULT_GLOBAL_PROJECT_ID, &body).await)
+}
+
+pub async fn post_web_cleanup(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.cleanup_web_search_resources().await)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZTermLoginBody {
+    #[serde(default)]
+    relay_base_url: Option<String>,
+    username: String,
+    password: String,
+}
+
+pub async fn post_zterm_login(
+    State(st): State<AppState>,
+    Json(body): Json<ZTermLoginBody>,
+) -> Response {
+    match st
+        .runtime
+        .zterm_login(body.relay_base_url.as_deref(), &body.username, &body.password)
+        .await
+    {
+        Ok(val) => {
+            let _ = st.runtime.record_successful_request();
+            Json(val).into_response()
+        }
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": err.to_string() }))).into_response(),
+    }
+}
+
+pub async fn post_zterm_logout(State(st): State<AppState>) -> Response {
+    match st.runtime.zterm_logout().await {
+        Ok(val) => {
+            let _ = st.runtime.record_successful_request();
+            Json(val).into_response()
+        }
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": err.to_string() }))).into_response(),
+    }
+}
+
+pub async fn get_browser_nodes(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.browser_list_nodes().await)
+}
+
+pub async fn get_browser_sessions(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.browser_list_local_sessions())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserOpApiBody {
+    #[serde(default)]
+    device: Option<String>,
+    #[serde(flatten)]
+    req: ha_operators::browser_bridge_op::BrowserOpRequest,
+}
+
+pub async fn post_browser_op(
+    State(st): State<AppState>,
+    Json(body): Json<BrowserOpApiBody>,
+) -> Response {
+    match st.runtime.browser_exec(body.device.as_deref(), body.req).await {
+        Ok(resp) => Json(resp).into_response(),
+        Err(err) => (StatusCode::BAD_GATEWAY, Json(json!({ "ok": false, "error": err }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserTakeoverIntentApiBody {
+    #[serde(default)]
+    device: Option<String>,
+    #[serde(flatten)]
+    intent: ha_operators::browser_bridge_op::BrowserTakeoverIntentBody,
+}
+
+pub async fn post_browser_takeover_intent(
+    State(st): State<AppState>,
+    Json(body): Json<BrowserTakeoverIntentApiBody>,
+) -> Response {
+    match st
+        .runtime
+        .browser_send_takeover_intent(body.device.as_deref(), body.intent)
+        .await
+    {
+        Ok(val) => {
+            let _ = st.runtime.record_successful_request();
+            Json(val).into_response()
+        }
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserFrameQuery {
+    #[serde(default)]
+    device: Option<String>,
+    session_id: String,
+    #[serde(default)]
+    quality: Option<u8>,
+}
+
+pub async fn get_browser_frame(
+    State(st): State<AppState>,
+    Query(q): Query<BrowserFrameQuery>,
+) -> Response {
+    let req = ha_operators::browser_bridge_op::BrowserFrameRequest {
+        request_id: format!("bfrm-{}", uuid::Uuid::new_v4()),
+        session_id: q.session_id,
+        quality: q.quality,
+    };
+    match st.runtime.browser_capture_frame(q.device.as_deref(), req).await {
+        Ok(resp) => Json(resp).into_response(),
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserInputApiBody {
+    #[serde(default)]
+    device: Option<String>,
+    session_id: String,
+    event: ha_operators::browser_bridge_op::BrowserHumanInputEvent,
+}
+
+pub async fn post_browser_input(
+    State(st): State<AppState>,
+    Json(body): Json<BrowserInputApiBody>,
+) -> Response {
+    let req = ha_operators::browser_bridge_op::BrowserHumanInputRequest {
+        request_id: format!("binp-{}", uuid::Uuid::new_v4()),
+        session_id: body.session_id,
+        event: body.event,
+    };
+    match st
+        .runtime
+        .browser_dispatch_human_input(body.device.as_deref(), req)
+        .await
+    {
+        Ok(resp) if resp.locked => (StatusCode::LOCKED, Json(resp)).into_response(),
+        Ok(resp) => Json(resp).into_response(),
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatrolJobsQuery {
+    project_id: Option<String>,
+}
+
+pub async fn get_patrol_jobs(
+    State(st): State<AppState>,
+    Query(q): Query<PatrolJobsQuery>,
+) -> Json<Value> {
+    let jobs = st.runtime.list_patrol_jobs(q.project_id.as_deref());
+    Json(json!({ "ok": true, "jobs": jobs }))
+}
+
+pub async fn post_patrol_job(
+    State(st): State<AppState>,
+    Json(body): Json<Value>,
+) -> Response {
+    let title = body.get("title").and_then(|v| v.as_str()).unwrap_or("");
+    let description = body.get("description").and_then(|v| v.as_str()).unwrap_or("");
+    let check_prompt = body.get("checkPrompt").and_then(|v| v.as_str()).unwrap_or("");
+    let project_id = body
+        .get("projectId")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID)
+        .to_string();
+    let deliver_to = body
+        .get("deliverToAgentKey")
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string);
+    let created_by = body
+        .get("createdByAgent")
+        .and_then(|v| v.as_str())
+        .unwrap_or("user:console")
+        .to_string();
+    let enabled = body.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+    let schedule = match ha_runtime::patrol_jobs::parse_schedule_from_json(&body) {
+        Ok(s) => s,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    };
+    match st.runtime.create_patrol_job(ha_runtime::patrol_jobs::CreatePatrolJobParams {
+        project_id,
+        title: title.to_string(),
+        description: description.to_string(),
+        check_prompt: check_prompt.to_string(),
+        schedule,
+        deliver_to_agent_key: deliver_to,
+        created_by_agent: created_by,
+        enabled,
+    }) {
+        Ok(job) => Json(json!({ "ok": true, "job": job })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+pub async fn patch_patrol_job(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let has_schedule_field = body.get("scheduleKind").is_some()
+        || body.get("intervalMinutes").is_some()
+        || body.get("timeOfDay").is_some()
+        || body.get("weekdays").is_some()
+        || body.get("timezone").is_some()
+        || body.get("schedule").is_some();
+    let schedule_opt = if has_schedule_field {
+        match ha_runtime::patrol_jobs::parse_schedule_from_json(&body) {
+            Ok(s) => Some(s),
+            Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+        }
+    } else {
+        None
+    };
+    match st.runtime.update_patrol_job(
+        &id,
+        ha_runtime::patrol_jobs::UpdatePatrolJobParams {
+            title: body.get("title").and_then(|v| v.as_str()).map(ToString::to_string),
+            description: body.get("description").and_then(|v| v.as_str()).map(ToString::to_string),
+            check_prompt: body.get("checkPrompt").and_then(|v| v.as_str()).map(ToString::to_string),
+            schedule: schedule_opt,
+            deliver_to_agent_key: body.get("deliverToAgentKey").and_then(|v| v.as_str()).map(ToString::to_string),
+            enabled: body.get("enabled").and_then(|v| v.as_bool()),
+        },
+    ) {
+        Ok(job) => Json(json!({ "ok": true, "job": job })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+pub async fn delete_patrol_job(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match st.runtime.delete_patrol_job(&id) {
+        Ok(_) => Json(json!({ "ok": true, "deletedJobId": id })).into_response(),
+        Err(e) => (StatusCode::NOT_FOUND, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+pub async fn post_patrol_job_trigger(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match st.runtime.trigger_patrol_job(&id, true) {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
