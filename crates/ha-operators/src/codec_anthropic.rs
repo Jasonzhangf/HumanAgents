@@ -194,6 +194,13 @@ pub async fn anthropic_codec_op(
         if let Some(blocks) = data.get("content").and_then(|v| v.as_array()) {
             for b in blocks {
                 match b.get("type").and_then(|v| v.as_str()) {
+                    Some("thinking") => {
+                        if let Some(t) = b.get("thinking").and_then(|v| v.as_str()) {
+                            if !t.is_empty() {
+                                on_event(ModelEvent::ReasoningDelta { delta: t.to_string() });
+                            }
+                        }
+                    }
                     Some("text") => {
                         if let Some(t) = b.get("text").and_then(|v| v.as_str()) {
                             full_text.push_str(t);
@@ -280,6 +287,13 @@ pub async fn anthropic_codec_op(
                             on_event(ModelEvent::FirstToken);
                         }
                         match delta.get("type").and_then(|v| v.as_str()) {
+                            Some("thinking_delta") => {
+                                if let Some(t) = delta.get("thinking").and_then(|v| v.as_str()) {
+                                    if !t.is_empty() {
+                                        on_event(ModelEvent::ReasoningDelta { delta: t.to_string() });
+                                    }
+                                }
+                            }
                             Some("text_delta") => {
                                 if let Some(t) = delta.get("text").and_then(|v| v.as_str()) {
                                     full_text.push_str(t);

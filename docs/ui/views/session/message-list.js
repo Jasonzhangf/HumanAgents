@@ -438,9 +438,25 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       const lastTs = entries.length > 0 ? entries[entries.length - 1].ts : null;
       const lastAgoSec = lastTs ? Math.max(0, Math.round((Date.now() - Date.parse(lastTs)) / 1000)) : null;
       const agoLabel = lastAgoSec === null ? '无活动' : (lastAgoSec < 60 ? `${lastAgoSec}s 前` : `${Math.round(lastAgoSec / 60)}m 前`);
+      const compactToolBadge = (resolved, rawName) => {
+        if (!resolved?.isShell) return resolved?.displayName || rawName || 'tool';
+        const chain = Array.isArray(resolved.parsed?.chain) ? resolved.parsed.chain : [];
+        const meaningful = chain.filter((c) => !/^(echo|printf|true|false|for|do|done|if|then|fi|head|tail|wc|sort|uniq|cut|tr|xargs)$/i.test(String(c || '').trim()));
+        if (meaningful.length === 0) return chain[0] || 'shell';
+        if (meaningful.length === 1) return meaningful[0];
+        if (meaningful.length === 2) return `${meaningful[0]} · ${meaningful[1]}`;
+        return `${meaningful[0]} · ${meaningful[1]} (+${chain.length - 2})`;
+      };
       const rows = [];
       for (const e of entries) {
-        if (e.kind === 'model.text' && String(e.data?.text || '').trim()) {
+        if (e.kind === 'model.reasoning' && String(e.data?.text || '').trim()) {
+          const reasonText = String(e.data.text).trim();
+          const preview = reasonText.replace(/\s+/g, ' ').slice(0, 76);
+          rows.push(`<details class="live-stream-reasoning" data-fold-key="jreason:${esc(String(e.seq))}">
+            <summary><span class="live-reasoning-tag">思考</span><span class="live-reasoning-preview">${esc(preview)}${reasonText.length > 76 ? '…' : ''}</span></summary>
+            <div class="live-reasoning-body md-body">${renderMarkdown(reasonText)}</div>
+          </details>`);
+        } else if (e.kind === 'model.text' && String(e.data?.text || '').trim()) {
           const mtSummary = formatModelTimingSummary(e.data?.modelTiming);
           const mtHtml = mtSummary ? `<div class="live-stream-text-meta">${esc(mtSummary)}</div>` : '';
           rows.push(`<div class="live-stream-text">${mtHtml}<div class="md-body">${renderMarkdown(String(e.data.text))}</div></div>`);
@@ -461,15 +477,20 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
             readInfo: resEntry?.data?.readInfo || e.data?.readInfo,
             output: resEntry?.data?.output,
           });
-          const argsHint = resolved.argsPreview ? resolved.argsPreview.slice(0, 120) : '';
-          const purposeText = e.data?.arguments?.purpose ? String(e.data.arguments.purpose).slice(0, 48) : '';
-          const targetParts = [];
-          const primaryTarget = resolved.targetLabel || argsHint;
-          if (primaryTarget) targetParts.push(primaryTarget);
-          if (purposeText && !primaryTarget.includes(purposeText)) targetParts.push(purposeText);
-          const targetText = targetParts.join(' · ');
-          const targetHtml = targetText
-            ? `<span class="tool-target-label" title="${esc(resolved.filePath || targetText)}">${esc(targetText.slice(0, 110))}</span>`
+          const badgeLabel = compactToolBadge(resolved, e.data?.name);
+          const rawPurpose = String(
+            e.data?.arguments?.purpose
+            || e.data?.arguments?.title
+            || e.data?.arguments?.summary
+            || '',
+          ).trim();
+          const primaryTarget = String(resolved.targetLabel || (resolved.argsPreview ? resolved.argsPreview.slice(0, 96) : '') || '').trim();
+          const headlineText = rawPurpose || primaryTarget;
+          const secondaryTarget = rawPurpose && resolved.filePath
+            ? resolved.filePath
+            : (rawPurpose && !resolved.isShell && primaryTarget && !rawPurpose.includes(primaryTarget) ? primaryTarget.slice(0, 60) : '');
+          const targetHtml = headlineText
+            ? `<span class="live-tool-purpose" title="${esc(rawPurpose || primaryTarget)}">${esc(headlineText.slice(0, 96))}${headlineText.length > 96 ? '…' : ''}</span>${secondaryTarget ? `<span class="tool-target-label" title="${esc(secondaryTarget)}">${esc(secondaryTarget)}</span>` : ''}`
             : '';
           const diffStatHtml = resolved.fileChange
             ? `<span class="tool-diff-stats">${resolved.fileChange.added > 0 ? `<span class="diff-stat-add">+${resolved.fileChange.added}</span>` : ''}${resolved.fileChange.removed > 0 ? `<span class="diff-stat-del">-${resolved.fileChange.removed}</span>` : ''}</span>`
@@ -495,7 +516,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
             ? ` data-hover-diff-payload="${esc(encodeURIComponent(JSON.stringify(resolved.fileChange)))}"`
             : '';
           rows.push(`<details class="live-stream-tool ${statusCls}" data-fold-key="jcall:${esc(String(e.seq))}">
-            <summary${hoverDiffAttr}><span class="live-tool-dot ${statusCls}">${statusIcon}</span><code>${esc(resolved.displayName)}</code>${targetHtml}${diffStatHtml}${timingHtml}</summary>
+            <summary${hoverDiffAttr}><span class="live-tool-dot ${statusCls}">${statusIcon}</span><code class="live-tool-badge" title="${esc(resolved.displayName)}">${esc(badgeLabel)}</code>${targetHtml}${diffStatHtml}${timingHtml}</summary>
             <div class="live-tool-body">${bodyInnerHtml}</div>
           </details>`);
         } else if (e.kind === 'task.input' && (e.data?.isSteer || Number(e.seq || 0) > 2)) {
@@ -514,7 +535,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
         : (focusedTask?.status === 'running'
           ? '<div class="muted" style="font-size:11.5px;">等待模型与工具响应中…</div>'
           : '<div class="muted" style="font-size:11.5px;">暂无执行记录</div>');
-      const rowsHtml = rows.slice(-40).join('') || emptyFallback;
+      const rowsHtml = rows.slice(-60).join('') || emptyFallback;
       const metaText = `共 ${rows.length} 步 · 最近活动 ${agoLabel}`;
       const existingList = container.querySelector('.live-stream-list');
       const existingMeta = container.querySelector('.live-stream-meta');

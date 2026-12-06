@@ -404,6 +404,9 @@ pub struct ModelUsage {
 pub enum ModelEvent {
     /// Emitted once on the very first streamed output, reasoning, or tool-argument delta (for accurate TTFT).
     FirstToken,
+    ReasoningDelta {
+        delta: String,
+    },
     TextDelta {
         delta: String,
     },

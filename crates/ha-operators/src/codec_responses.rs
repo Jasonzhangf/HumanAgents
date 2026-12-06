@@ -414,6 +414,7 @@ pub async fn responses_codec_op(
     let mut sse_tail: std::collections::VecDeque<String> = std::collections::VecDeque::with_capacity(20);
     let mut tool_calls: Vec<ToolCall> = Vec::new();
     let mut emitted_first_token = false;
+    let mut emitted_reasoning_delta = false;
     let mut usage: Option<ModelUsage> = None;
     let mut buf = String::new();
     let mut stream = resp.bytes_stream();
@@ -454,6 +455,14 @@ pub async fn responses_codec_op(
                     if !emitted_first_token {
                         emitted_first_token = true;
                         on_event(ModelEvent::FirstToken);
+                    }
+                    if let Some(delta) = evt.get("delta").and_then(|v| v.as_str()) {
+                        if !delta.is_empty() {
+                            emitted_reasoning_delta = true;
+                            on_event(ModelEvent::ReasoningDelta {
+                                delta: delta.to_string(),
+                            });
+                        }
                     }
                 }
                 Some("response.output_item.added") => {
@@ -583,6 +592,19 @@ pub async fn responses_codec_op(
                                             if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
                                                 full_text.push_str(t);
                                                 on_event(ModelEvent::TextDelta { delta: t.to_string() });
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Some("reasoning") => {
+                                if !emitted_reasoning_delta {
+                                    if let Some(summary) = item.get("summary").and_then(|v| v.as_array()) {
+                                        for s in summary {
+                                            if let Some(t) = s.get("text").and_then(|v| v.as_str()) {
+                                                if !t.is_empty() {
+                                                    on_event(ModelEvent::ReasoningDelta { delta: t.to_string() });
+                                                }
                                             }
                                         }
                                     }

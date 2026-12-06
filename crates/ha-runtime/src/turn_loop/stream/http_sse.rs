@@ -128,10 +128,18 @@ impl KernelRuntime {
                         let attempt_started = std::time::Instant::now();
                         let mut first_token_ms: Option<u64> = None;
                         let mut text = String::new();
+                        let mut reasoning = String::new();
                         let mut calls: Vec<ToolCall> = Vec::new();
                         let mut usage: Option<ModelUsage> = None;
                         let mut err_opt: Option<RetryError> = None;
                         invoke_model_codec(&c, &r, |evt| match evt {
+                            ModelEvent::ReasoningDelta { delta } => {
+                                if first_token_ms.is_none() {
+                                    first_token_ms =
+                                        Some(attempt_started.elapsed().as_millis() as u64);
+                                }
+                                reasoning.push_str(&delta);
+                            }
                             ModelEvent::FirstToken
                             | ModelEvent::TextDelta { .. }
                             | ModelEvent::ToolCall { .. } => {
@@ -170,7 +178,7 @@ impl KernelRuntime {
                         if let Some(e) = err_opt {
                             Err(e)
                         } else {
-                            Ok((text, calls, usage, attempt_duration_ms, first_token_ms))
+                            Ok((text, reasoning, calls, usage, attempt_duration_ms, first_token_ms))
                         }
                     }
                 },
@@ -200,7 +208,7 @@ impl KernelRuntime {
             let stat_project_id = ha_types::project_id_from_agent_key(&holder).to_string();
 
             match res {
-                Ok((text, tool_calls, usage, model_duration_ms, first_token_ms)) => {
+                Ok((text, reasoning, tool_calls, usage, model_duration_ms, first_token_ms)) => {
                     self.clear_task_error_backoff(task_id);
                     let now_utc = chrono::Utc::now();
                     let u_in = usage.as_ref().and_then(|u| u.input_tokens).unwrap_or(0);
@@ -268,6 +276,17 @@ impl KernelRuntime {
                             json!({ "text": text, "toolCalls": tool_calls, "usage": usage, "cacheHitRate": cache_hit, "timing": round_model_timing }),
                         );
                         let _ = self.store.append(&debug_path, "debug.exchange", dbg_data);
+                    }
+
+                    if !reasoning.trim().is_empty() {
+                        let mut rm = BTreeMap::new();
+                        rm.insert("text".into(), Value::String(reasoning.clone()));
+                        rm.insert("modelTiming".into(), round_model_timing.clone());
+                        let _ = self.store.append(
+                            &self.store.journal_path(task_id),
+                            "model.reasoning",
+                            rm,
+                        );
                     }
 
                     if !text.is_empty() {
