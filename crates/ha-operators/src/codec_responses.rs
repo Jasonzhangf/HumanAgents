@@ -42,11 +42,19 @@ fn encode_codex_tool_name(name: &str) -> String {
     }
 }
 
-fn decode_codex_tool_name(wire: &str, wire_to_internal: &BTreeMap<String, String>) -> String {
+fn decode_wire_tool_name(
+    wire: &str,
+    is_codex: bool,
+    wire_to_internal: &BTreeMap<String, String>,
+) -> String {
     if let Some(orig) = wire_to_internal.get(wire) {
         return orig.clone();
     }
-    wire.replace("__", ".")
+    if is_codex {
+        wire.replace("__", ".")
+    } else {
+        wire.to_string()
+    }
 }
 
 /// Independent OpenAI Responses API (`/v1/responses`) and Codex OAuth Responses API (`/codex/responses`) codec.
@@ -57,13 +65,17 @@ pub async fn responses_codec_op(
 ) {
     let is_codex = req.endpoint.protocol == ProviderProtocol::CodexResponses;
     let mut wire_to_internal = BTreeMap::<String, String>::new();
-    if is_codex {
-        for t in &req.tools {
-            wire_to_internal.insert(encode_codex_tool_name(&t.name), t.name.clone());
+    for t in &req.tools {
+        wire_to_internal.insert(encode_codex_tool_name(&t.name), t.name.clone());
+        if t.name.contains('.') {
+            wire_to_internal.insert(t.name.replace('.', "_"), t.name.clone());
         }
-        for m in &req.messages {
-            for c in &m.tool_calls {
-                wire_to_internal.insert(encode_codex_tool_name(&c.name), c.name.clone());
+    }
+    for m in &req.messages {
+        for c in &m.tool_calls {
+            wire_to_internal.insert(encode_codex_tool_name(&c.name), c.name.clone());
+            if c.name.contains('.') {
+                wire_to_internal.insert(c.name.replace('.', "_"), c.name.clone());
             }
         }
     }
@@ -328,11 +340,7 @@ pub async fn responses_codec_op(
                             item.get("name").and_then(|v| v.as_str()),
                         ) {
                             let args_raw = item.get("arguments").and_then(|v| v.as_str()).unwrap_or("{}");
-                            let decoded_name = if is_codex {
-                                decode_codex_tool_name(name, &wire_to_internal)
-                            } else {
-                                name.to_string()
-                            };
+                            let decoded_name = decode_wire_tool_name(name, is_codex, &wire_to_internal);
                             let call = ToolCall {
                                 call_id: call_id.to_string(),
                                 name: decoded_name,
@@ -492,11 +500,7 @@ pub async fn responses_codec_op(
                                 .map(ToString::to_string)
                                 .or_else(|| entry.as_ref().map(|e| e.1.clone()))
                                 .unwrap_or_else(|| "unknown".to_string());
-                            let name = if is_codex {
-                                decode_codex_tool_name(&raw_name, &wire_to_internal)
-                            } else {
-                                raw_name
-                            };
+                            let name = decode_wire_tool_name(&raw_name, is_codex, &wire_to_internal);
                             let args_raw = evt
                                 .get("arguments")
                                 .and_then(|v| v.as_str())
@@ -528,11 +532,7 @@ pub async fn responses_codec_op(
                                             .get("name")
                                             .and_then(|v| v.as_str())
                                             .unwrap_or("unknown");
-                                        let name = if is_codex {
-                                            decode_codex_tool_name(raw_name, &wire_to_internal)
-                                        } else {
-                                            raw_name.to_string()
-                                        };
+                                        let name = decode_wire_tool_name(raw_name, is_codex, &wire_to_internal);
                                         let args_raw = item
                                             .get("arguments")
                                             .and_then(|v| v.as_str())
