@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-ui-version="2026.12.05.1">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -153,15 +153,48 @@
   <div id="ws-modal" class="changes-modal hidden" role="dialog" aria-modal="true" aria-label="工作区与项目管理"></div>
 
   <script>
-    window.addEventListener('error', function (e) {
-      var b = document.getElementById('liveness-badge');
-      if (b) b.textContent = 'JS错误: ' + (e.message || 'load failed');
-    });
-    window.addEventListener('unhandledrejection', function (e) {
-      var b = document.getElementById('liveness-badge');
-      if (b) b.textContent = '请求失败: ' + ((e.reason && e.reason.message) || String(e.reason || 'unknown'));
-    });
+    (function () {
+      function showBootBanner(msg) {
+        var existing = document.getElementById('ha-boot-guard-banner');
+        if (!existing) {
+          existing = document.createElement('div');
+          existing.id = 'ha-boot-guard-banner';
+          existing.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:99999;background:#7c2d12;color:#fef3c7;padding:10px 16px;font-size:13px;display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid #f59e0b;';
+          document.body.appendChild(existing);
+        }
+        existing.innerHTML = '<span></span><button type="button" style="background:#f59e0b;color:#111827;border:none;border-radius:6px;padding:5px 10px;font-weight:600;cursor:pointer;">强制刷新</button>';
+        existing.querySelector('span').textContent = msg;
+        existing.querySelector('button').onclick = function () {
+          location.replace('/?_v=' + Date.now());
+        };
+      }
+      window.addEventListener('error', function (e) {
+        var b = document.getElementById('liveness-badge');
+        if (b) b.textContent = 'JS错误: ' + (e.message || 'load failed');
+        if (!window.__HA_APP_BOOTED__) showBootBanner('前端启动脚本报错：' + (e.message || '模块加载失败'));
+      });
+      window.addEventListener('unhandledrejection', function (e) {
+        var b = document.getElementById('liveness-badge');
+        if (b) b.textContent = '请求失败: ' + ((e.reason && e.reason.message) || String(e.reason || 'unknown'));
+      });
+      var pageVer = document.documentElement.getAttribute('data-ui-version') || '';
+      fetch('/api/meta', { cache: 'no-store' })
+        .then(function (r) { return r.json(); })
+        .then(function (meta) {
+          if (meta && meta.uiVersion && pageVer && meta.uiVersion !== pageVer) {
+            showBootBanner('前端缓存版本（' + pageVer + '）与后端版本（' + meta.uiVersion + '）不匹配，请点击强制刷新');
+          } else if (meta && meta.uiBundle && meta.uiBundle.ok === false) {
+            showBootBanner('前端资源校验异常：' + (meta.uiBundle.reason || '资源不完整'));
+          }
+        })
+        .catch(function () {});
+      setTimeout(function () {
+        if (!window.__HA_APP_BOOTED__) {
+          showBootBanner('前端主模块未在 6 秒内完成启动（可能存在缺失的 JS 文件或旧缓存），请点击强制刷新');
+        }
+      }, 6000);
+    })();
   </script>
-  <script type="module" src="/app.js"></script>
+  <script type="module" src="/app.js?v=2026.12.05.1" onerror="window.dispatchEvent(new ErrorEvent('error',{message:'无法加载 /app.js'}))"></script>
 </body>
 </html>

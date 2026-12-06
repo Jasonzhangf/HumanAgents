@@ -50,6 +50,7 @@ pub fn build_daemon_meta(
         "ok": true,
         "service": "humanagent-daemon",
         "apiVersion": HA_API_VERSION,
+        "uiVersion": crate::routes::ui::EXPECTED_UI_VERSION,
         "daemonVersion": env!("CARGO_PKG_VERSION"),
         "mode": mode,
         "nodeId": cluster.local_node_id,
@@ -70,7 +71,12 @@ pub fn build_daemon_meta(
 
 pub async fn get_meta(State(st): State<AppState>) -> Json<Value> {
     let headless = st.ui_root.is_none();
-    Json(build_daemon_meta(&st.runtime, st.auth.as_ref(), headless))
+    let mut meta = build_daemon_meta(&st.runtime, st.auth.as_ref(), headless);
+    if let Some(ref ui_root) = st.ui_root {
+        meta["uiBundle"] = serde_json::to_value(crate::routes::ui::verify_ui_bundle(ui_root))
+            .unwrap_or(Value::Null);
+    }
+    Json(meta)
 }
 
 fn resolve_session_agent_key(params: &Value) -> String {

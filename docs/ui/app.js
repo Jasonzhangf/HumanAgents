@@ -17,6 +17,7 @@ import { registerDomEvents } from './dom-events.js';
 import { openSettingsModal } from './components/settings-modal.js';
 import { openVaultModal } from './components/vault-modal.js';
 
+window.__HA_APP_BOOTED__ = true;
 const $ = (id) => document.getElementById(id);
 const els = {
   sidebarEl: $('sidebar'), globalProjListEl: $('global-proj-list'), workspaceTreeEl: $('workspace-tree'),
