@@ -121,12 +121,13 @@ impl KernelRuntime {
                         "跨项目元任务递归拦截：禁止在业务执行线（implicit / subagent）内跨项目递归派发子任务。如遇其他项目或框架问题，请先用 bug.create 记录（非 P0/P1 不阻断主线）；确属 P0/P1 阻断时请直接上报 Explicit / CEO 裁决，严禁把旁支问题挂入当前业务任务树。".to_string(),
                     ));
                 }
-                // Subtask nesting depth circuit breaker (prevents unbounded .1.2.3.4.5 trees):
+                // Minimal-necessity cycle guard only (depth >= 8 prevents runaway recursion
+                // without ever blocking normal 3-5 layer CEO -> Explicit -> Implicit -> Subagent trees).
                 let ancestor_depth = self.task_ancestor_depth(snap);
-                if ancestor_depth >= ha_types::MAX_SUBTASK_DEPTH {
+                const SAFETY_MAX_RECURSION_DEPTH: usize = 8;
+                if ancestor_depth >= SAFETY_MAX_RECURSION_DEPTH {
                     return Some(err(format!(
-                        "子任务嵌套深度熔断（当前深度 {ancestor_depth} 已达上限 {}）：禁止继续向下递归拆分子任务。请遵循最小必要性直接在本层完成主线目标，或上报父级裁决。",
-                        ha_types::MAX_SUBTASK_DEPTH
+                        "递归深度安全熔断（当前深度 {ancestor_depth} 已达上限 {SAFETY_MAX_RECURSION_DEPTH}）：禁止继续无限向下递归拆分子任务。"
                     )));
                 }
                 let raw_subagent_role = call
@@ -136,7 +137,7 @@ impl KernelRuntime {
                     .and_then(|v| v.as_str())
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
-                let depends_on: Vec<String> = call
+                let mut depends_on: Vec<String> = call
                     .arguments
                     .get("dependsOn")
                     .and_then(|v| v.as_array())
@@ -146,7 +147,7 @@ impl KernelRuntime {
                             .collect()
                     })
                     .unwrap_or_default();
-                let write_scope: Vec<String> = call
+                let mut write_scope: Vec<String> = call
                     .arguments
                     .get("writeScope")
                     .and_then(|v| v.as_array())
@@ -156,45 +157,53 @@ impl KernelRuntime {
                             .collect()
                     })
                     .unwrap_or_default();
-                if matches!(
+                // Soft Role Normalization: strip subagent-only fields when Explicit/CEO dispatches
+                // locally to `:implicit` instead of hard-failing the tool call.
+                let is_explicit_local_dispatch = matches!(
                     caller_role,
                     ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
-                ) && !is_cross_project
-                {
-                    let implicit_key =
-                        ha_types::sibling_agent_key(holder, ha_types::ConsoleAgentRole::Implicit);
-                    if raw_subagent_role.is_some()
-                        || !depends_on.is_empty()
-                        || !write_scope.is_empty()
-                    {
-                        return Some(err(format!(
-                            "角色边界红线：显式 Agent / CEO 禁止直接派发 subagent（subagentRole）或自行拆解并发子任务（dependsOn/writeScope）。请将完整目标直接派发给本项目的隐式编排 Agent（{implicit_key}），由隐式 Agent 统一负责多并发拆派与子任务编排。"
-                        )));
-                    }
-                    // Explicit/CEO acts as a concurrent multi-request router: do NOT block
-                    // dispatching additional independent tasks to `:implicit` while earlier
-                    // tasks are still running (duplicate titles remain guarded below).
+                ) && !is_cross_project;
+                if is_explicit_local_dispatch {
+                    depends_on.clear();
+                    write_scope.clear();
                 }
-                let parsed_subagent_role: Option<ha_types::SubagentRole> = raw_subagent_role
-                    .and_then(|s| {
+                let mut parsed_subagent_role: Option<ha_types::SubagentRole> = if is_explicit_local_dispatch {
+                    None
+                } else {
+                    raw_subagent_role.and_then(|s| {
                         serde_json::from_value(serde_json::Value::String(s.to_lowercase())).ok()
-                    });
+                    })
+                };
+                // Default omitted `subagentRole` for Implicit local subtasks to `Worker` so
+                // dispatch never deadlocks on a missing enum field.
                 if caller_role == ha_types::ConsoleAgentRole::Implicit
                     && !is_cross_project
                     && parsed_subagent_role.is_none()
                 {
-                    return Some(err(
-                        "角色声明缺失：隐式编排 Agent 派发项目内子任务必须显式指定 subagentRole=\"planner\" | \"worker\" | \"reviewer\"（禁止创建无角色子任务，否则会丢失只读/审查身份并无法铸造 ReviewReceipt）。请补齐 subagentRole 后重新调用 task.create。".to_string(),
-                    ));
+                    parsed_subagent_role = Some(ha_types::SubagentRole::Worker);
                 }
-                // Single-Dispatch Forward-Completion Guard: never dispatch a duplicate live copy
-                // of the same logical task (same normalized title in the same project scope).
+                // Narrow Duplicate-Dispatch Guard: only prevent spawning an identical live sibling
+                // under the exact same parent task (never globally block follow-up phases).
                 let norm_title = title.trim().to_lowercase();
                 if !norm_title.is_empty() {
-                    let dup_existing = self.find_live_task_by_title(&target_proj_id, &norm_title);
-                    if let Some((dup_id, dup_title)) = dup_existing {
+                    let dup_same_parent = {
+                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                        st.tasks.values().find(|t| {
+                            !t.archived
+                                && t.stage != Some(TaskStage::Closed)
+                                && t.parent_task_id.as_deref() == Some(task_id)
+                                && matches!(
+                                    t.status,
+                                    ha_types::TaskStatus::Created
+                                        | ha_types::TaskStatus::Queued
+                                        | ha_types::TaskStatus::Running
+                                )
+                                && t.title.trim().to_lowercase() == norm_title
+                        }).map(|t| (t.task_id.clone(), t.title.clone()))
+                    };
+                    if let Some((dup_id, dup_title)) = dup_same_parent {
                         return Some(err(format!(
-                            "防重复派发拦截：相同目标的在途任务已存在（{dup_id}：「{dup_title}」）。一个任务严禁派发两次；即使原派发路径属于历史遗留，只要方向正确就让现有任务继续往前执行完毕，下一次再按新路径派发。"
+                            "同父任务重复派发拦截：当前任务下已存在相同标题的在途子任务（{dup_id}：「{dup_title}」），请等待其完成或使用不同标题。"
                         )));
                     }
                 }
@@ -248,71 +257,44 @@ impl KernelRuntime {
                         )));
                     }
                 }
-                // Hard Anti-Scope-Creep Subagent Budget Gate:
-                // Physically prevents a single task tree from spiraling into dozens of recursive
-                // Planner/Worker/Reviewer sub-tasks (especially on low-power routers/edge nodes).
-                if let Some(sub_role) = parsed_subagent_role {
-                    let (low_power, total_children, same_role_children) =
-                        self.subagent_child_counts(task_id, sub_role);
-                    let max_total = if low_power { 6 } else { 16 };
-                    let max_same_role = if matches!(sub_role, ha_types::SubagentRole::Reviewer) {
-                        2
-                    } else if low_power {
-                        2
-                    } else {
-                        4
+                // Minimal-Necessity Reviewer Anti-Spin Guard:
+                // Remove arbitrary total/role subagent count caps; only prevent concurrent duplicate
+                // reviewers on the same parent and cap review rejections at 2 rounds.
+                if matches!(parsed_subagent_role, Some(ha_types::SubagentRole::Reviewer)) {
+                    let (has_live_reviewer, rejected_count) = {
+                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                        let live_rev = st.tasks.values().any(|t| {
+                            !t.archived
+                                && t.parent_task_id.as_deref() == Some(task_id)
+                                && t.subagent_role == Some(ha_types::SubagentRole::Reviewer)
+                                && t.stage != Some(TaskStage::Closed)
+                                && matches!(
+                                    t.status,
+                                    ha_types::TaskStatus::Created
+                                        | ha_types::TaskStatus::Queued
+                                        | ha_types::TaskStatus::Running
+                                )
+                        });
+                        let rej_cnt = st
+                            .tasks
+                            .get(task_id)
+                            .map(|p| {
+                                p.review_receipts
+                                    .iter()
+                                    .filter(|r| r.verdict != "ok")
+                                    .count()
+                            })
+                            .unwrap_or(0);
+                        (live_rev, rej_cnt)
                     };
-                    if total_children >= max_total {
-                        return Some(err(format!(
-                            "范围膨胀熔断：当前任务树已派生 {total_children} 个子任务（上限 {max_total}，低功耗模式={low_power}），禁止继续拆分或重派新子任务。请立即基于已有产物与证据收口交付，或向上游回报真实边界。"
-                        )));
+                    if has_live_reviewer {
+                        return Some(err(
+                            "审查去重熔断：当前任务下已存在正在执行的 Reviewer，禁止并发重复派发第二个 Reviewer。请等待当前审查结束。".to_string(),
+                        ));
                     }
-                    if matches!(sub_role, ha_types::SubagentRole::Reviewer) {
-                        let (has_live_reviewer, rejected_count) = {
-                            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                            let live_rev = st.tasks.values().any(|t| {
-                                !t.archived
-                                    && t.parent_task_id.as_deref() == Some(task_id)
-                                    && t.subagent_role == Some(ha_types::SubagentRole::Reviewer)
-                                    && t.stage != Some(TaskStage::Closed)
-                                    && matches!(
-                                        t.status,
-                                        ha_types::TaskStatus::Created
-                                            | ha_types::TaskStatus::Queued
-                                            | ha_types::TaskStatus::Running
-                                    )
-                            });
-                            let rej_cnt = st
-                                .tasks
-                                .get(task_id)
-                                .map(|p| {
-                                    p.review_receipts
-                                        .iter()
-                                        .filter(|r| r.verdict != "ok")
-                                        .count()
-                                })
-                                .unwrap_or(0);
-                            (live_rev, rej_cnt)
-                        };
-                        if has_live_reviewer {
-                            return Some(err(
-                                "审查去重熔断：当前任务下已存在正在执行的 Reviewer，禁止并发重复派发第二个 Reviewer。请等待当前审查结束。".to_string(),
-                            ));
-                        }
-                        if rejected_count >= 2 {
-                            return Some(err(format!(
-                                "审查 2 轮熔断：当前任务已累计打回 {rejected_count} 轮（上限 2 轮），严禁继续原地重派 Reviewer。请立刻整理核心分歧与最小可行方案交回上一级（显式 Agent / CEO）裁决。"
-                            )));
-                        }
-                    }
-                    if matches!(
-                        sub_role,
-                        ha_types::SubagentRole::Planner | ha_types::SubagentRole::Reviewer
-                    ) && same_role_children >= max_same_role
-                    {
+                    if rejected_count >= 2 {
                         return Some(err(format!(
-                            "范围膨胀熔断：当前任务树已派发 {same_role_children} 次 {:?}（上限 {max_same_role}），禁止无限循环重派。请直接汇总现有结论并收口，或上报显式 Agent/CEO 裁决。",
-                            sub_role
+                            "审查 2 轮熔断：当前任务已累计打回 {rejected_count} 轮（上限 2 轮），严禁继续原地重派 Reviewer。请立刻整理核心分歧与最小可行方案交回上一级（显式 Agent / CEO）裁决。"
                         )));
                     }
                 }
@@ -379,17 +361,10 @@ impl KernelRuntime {
                     .map(|arr| {
                         arr.iter()
                             .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
-                            .filter(|s| !s.is_empty())
+                            .filter(|s| !s.is_empty() && self.get_bug(s).is_some())
                             .collect()
                     })
                     .unwrap_or_default();
-                for bid in &bug_ids {
-                    if self.get_bug(bid).is_none() {
-                        return Some(err(format!(
-                            "未知的 Bug/Feature ID：{bid}。请先调用 bug.search 核查或 bug.create 建单后再传入 bugIds。"
-                        )));
-                    }
-                }
                 if !bug_ids.is_empty() {
                     let bug_ctx = self.format_bugs_context_for_ticket(&bug_ids);
                     if !bug_ctx.is_empty() {

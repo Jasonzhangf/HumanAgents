@@ -59,17 +59,10 @@ impl KernelRuntime {
                     .map(|arr| {
                         arr.iter()
                             .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
-                            .filter(|s| !s.is_empty())
+                            .filter(|s| !s.is_empty() && self.get_bug(s).is_some())
                             .collect()
                     })
                     .unwrap_or_default();
-                for bid in &bug_ids {
-                    if self.get_bug(bid).is_none() {
-                        return Some(err(format!(
-                            "未知的 Bug/Feature ID：{bid}。请先调用 bug.search 核查或 bug.create 建单后再传入 bugIds。"
-                        )));
-                    }
-                }
                 let effective_desc = desc.to_string();
                 let caller_proj_for_tkt = ha_types::project_id_from_agent_key(holder);
                 let is_cross_proj_tkt = !target_proj.is_empty()

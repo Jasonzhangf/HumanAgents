@@ -74,27 +74,6 @@ impl KernelRuntime {
                 }
             }
             step_index += 1;
-            const MAX_TURN_STEPS: usize = 80;
-            if step_index > MAX_TURN_STEPS {
-                let loop_err = format!(
-                    "任务「{}」单轮步数已达到安全熔断上限（{} 步），为防止死循环已自动终止并上报派发方。",
-                    snap.title, MAX_TURN_STEPS
-                );
-                self.escalate_terminal_task_failure(
-                    task_id,
-                    &snap,
-                    &holder,
-                    &resolved_provider_id,
-                    &resolved_key_id,
-                    &endpoint.model,
-                    "runtime.max_steps_exceeded",
-                    &loop_err,
-                    &turn_file_changes,
-                    &tried_providers,
-                    None,
-                );
-                break;
-            }
             if step_index > 1 && last_clock_at.elapsed().as_secs() >= 600 {
                 let step_iso =
                     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
