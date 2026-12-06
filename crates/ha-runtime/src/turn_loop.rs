@@ -62,6 +62,7 @@ impl KernelRuntime {
             .map(PathBuf::from)
             .unwrap_or_else(|| self.config.agent_cwd.clone());
 
+        let mut live_turn_out: Option<crate::LiveTurnContext> = None;
         if self.config.provider_mode == "fake" {
             if snap.directive.contains("[block]") {
                 let _ = self.escalate_task_blocked(
@@ -128,60 +129,91 @@ impl KernelRuntime {
                 })
                 .collect();
 
-            let mem_ctx = self.build_memory_context_prompt(snap.project_id.as_deref());
-            let static_sys = ha_operators::context_op::assemble_static_system_prompt(
-                &role_system_prompt(role),
-                snap.workspace_cwd.as_deref(),
-            );
-            // Strictly order messages from most-static to most-dynamic (aligned with Codex/DSH
-            // KV-cache prefix discipline):
-            //   0. Frozen static system prompt (shared workspace AGENTS/skills -> role prompt)
-            //   1. Stable project memory reference (shared across tasks & turns in the project)
-            //   2. Stable task directive (never prefixed with dynamic wall-clock timestamps)
-            //   3. Append-only historical checkpoints (chronological, never rewrites earlier lines)
-            //   4+. Dynamic tail: followup inputs, active provider notices, unread inbox, scope diagnosis
-            let mut messages = vec![ModelMessage {
-                role: MessageRole::System,
-                content: static_sys,
-                images: Vec::new(),
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-            }];
-            if let Some(mem_ref) = ha_operators::context_op::build_memory_reference_message(&mem_ctx) {
-                messages.push(ModelMessage {
-                    role: MessageRole::User,
-                    content: mem_ref,
+            let journal_entries = self.store.replay(&self.store.journal_path(task_id));
+            let journal_len_at_start = journal_entries.len();
+            let saved_ctx = self.write_state().live_turn_contexts.remove(task_id);
+            let can_resume_live = saved_ctx.as_ref().map(|ctx| {
+                let est_tokens: usize = ctx
+                    .messages
+                    .iter()
+                    .map(|m| m.content.chars().count() / 3 + 16)
+                    .sum();
+                let last_is_unpaired_call = ctx
+                    .messages
+                    .last()
+                    .map(|m| m.role == MessageRole::Assistant && !m.tool_calls.is_empty())
+                    .unwrap_or(false);
+                !ctx.messages.is_empty()
+                    && !last_is_unpaired_call
+                    && ctx.holder == holder
+                    && ctx.role == role
+                    && ctx.workspace_cwd == snap.workspace_cwd
+                    && ctx.checkpoint_count == snap.checkpoints.len()
+                    && est_tokens <= (self.config.context_window_tokens * 3) / 4
+            }).unwrap_or(false);
+
+            let (mut messages, journal_scan_start, resumed_live) = if can_resume_live {
+                let ctx = saved_ctx.unwrap();
+                let start_idx = ctx.seen_journal_len.min(journal_len_at_start);
+                (ctx.messages, start_idx, true)
+            } else {
+                let mem_ctx = self.build_memory_context_prompt(snap.project_id.as_deref());
+                let static_sys = ha_operators::context_op::assemble_static_system_prompt(
+                    &role_system_prompt(role),
+                    snap.workspace_cwd.as_deref(),
+                );
+                // Strictly order messages from most-static to most-dynamic (aligned with Codex/DSH
+                // KV-cache prefix discipline):
+                //   0. Frozen static system prompt (global -> role -> project)
+                //   1. Stable project memory reference (shared across tasks & turns in the project)
+                //   2. Stable task directive (never prefixed with dynamic wall-clock timestamps)
+                //   3. Append-only historical checkpoints (chronological, never rewrites earlier lines)
+                //   4+. Dynamic tail: followup inputs, active provider notices, unread inbox, scope diagnosis
+                let mut fresh = vec![ModelMessage {
+                    role: MessageRole::System,
+                    content: static_sys,
                     images: Vec::new(),
                     tool_calls: Vec::new(),
                     tool_call_id: None,
-                });
-            }
-            messages.push(ModelMessage {
-                role: MessageRole::User,
-                content: snap.directive.clone(),
-                images: snap.images.clone(),
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-            });
-            if let Some(ckpt_ref) =
-                ha_operators::context_op::build_checkpoints_reference_message(&snap.checkpoints)
-            {
-                messages.push(ModelMessage {
+                }];
+                if let Some(mem_ref) = ha_operators::context_op::build_memory_reference_message(&mem_ctx) {
+                    fresh.push(ModelMessage {
+                        role: MessageRole::User,
+                        content: mem_ref,
+                        images: Vec::new(),
+                        tool_calls: Vec::new(),
+                        tool_call_id: None,
+                    });
+                }
+                fresh.push(ModelMessage {
                     role: MessageRole::User,
-                    content: ckpt_ref,
-                    images: Vec::new(),
+                    content: snap.directive.clone(),
+                    images: snap.images.clone(),
                     tool_calls: Vec::new(),
                     tool_call_id: None,
                 });
-            }
+                if let Some(ckpt_ref) =
+                    ha_operators::context_op::build_checkpoints_reference_message(&snap.checkpoints)
+                {
+                    fresh.push(ModelMessage {
+                        role: MessageRole::User,
+                        content: ckpt_ref,
+                        images: Vec::new(),
+                        tool_calls: Vec::new(),
+                        tool_call_id: None,
+                    });
+                }
+                (fresh, 0, false)
+            };
             // Inject subsequent `task.input` entries (e.g. human answers to `ask.user`,
             // approval resolutions, or coalesced Explicit/CEO messages) so resumed turns
             // ALWAYS see the user's latest decision and never re-ask an already-answered question.
-            let journal_entries = self.store.replay(&self.store.journal_path(task_id));
+            // When resuming an active (non-ended) turn, only append entries newly added since
+            // `journal_scan_start` so the entire prior KV-cache prefix stays byte-identical.
             let mut followup_inputs: Vec<String> = Vec::new();
             let mut followup_images: Vec<ha_types::ImageAttachment> = Vec::new();
             let mut active_provider_notices: Vec<String> = Vec::new();
-            for entry in &journal_entries {
+            for entry in &journal_entries[journal_scan_start..] {
                 if entry.kind == "task.input" {
                     if let Some(txt) = entry.data.get("text").and_then(|v| v.as_str()) {
                         let t = txt.trim();
@@ -276,7 +308,7 @@ impl KernelRuntime {
                     tool_call_id: None,
                 });
             }
-            if matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit) {
+            if !resumed_live && matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit) {
                 let diag = self.diagnose_project_scope(snap.project_id.as_deref());
                 if !diag.anomalies.is_empty()
                     || (snap.turn_count > 0 && !diag.prioritized_runnable.is_empty())
@@ -437,6 +469,7 @@ impl KernelRuntime {
                 snap.subagent_role,
                 "turn",
             ));
+            let session_id = Some(format!("ha-task-{task_id}"));
             let debug_path = self.agent_debug_trace_path(&holder);
             let mut turn_file_changes: Vec<FileChangeRecord> = Vec::new();
             let mut turn_tool_trace: Vec<String> = Vec::new();
@@ -647,6 +680,7 @@ impl KernelRuntime {
                         tools: tools.clone(),
                         stream: false,
                         cache_key: cache_key.clone(),
+                        session_id: session_id.clone(),
                     };
                     let c_client = self.client.clone();
                     let compacted_text = run_with_retry(
@@ -715,6 +749,7 @@ impl KernelRuntime {
                     tools: tools.clone(),
                     stream: true,
                     cache_key: cache_key.clone(),
+                    session_id: session_id.clone(),
                 };
                 let client = self.client.clone();
                 // Non-retryable errors (e.g. 400/401/403) halt immediately in `run_with_retry` and trigger
@@ -1576,6 +1611,14 @@ impl KernelRuntime {
                     }
                 }
             }
+            live_turn_out = Some(crate::LiveTurnContext {
+                holder: holder.clone(),
+                role,
+                workspace_cwd: snap.workspace_cwd.clone(),
+                checkpoint_count: snap.checkpoints.len(),
+                seen_journal_len: journal_len_at_start,
+                messages,
+            });
         }
 
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
@@ -1590,8 +1633,11 @@ impl KernelRuntime {
             } else {
                 None
             };
+            let rebuilt_ckpt_count = rebuilt.checkpoints.len();
             self.write_state().tasks.insert(task_id.to_string(), rebuilt);
             if let Some(out) = terminal_outcome {
+                // Task ended: reset live turn context so any future turn starts clean.
+                self.write_state().live_turn_contexts.remove(task_id);
                 self.ensure_terminal_checkpoint_and_summary(
                     task_id,
                     out,
@@ -1599,6 +1645,15 @@ impl KernelRuntime {
                     "Live Turn 结束收口",
                     &[],
                 );
+            } else if let Some(mut ctx) = live_turn_out {
+                // Task NOT ended (waiting/blocked/paused with new input or child delegations):
+                // preserve live messages so the next wakeup continues inference directly without
+                // resetting the KV-cache prefix.
+                ctx.checkpoint_count = rebuilt_ckpt_count;
+                ctx.seen_journal_len = self.store.replay(&self.store.journal_path(task_id)).len();
+                self.write_state()
+                    .live_turn_contexts
+                    .insert(task_id.to_string(), ctx);
             }
         }
         // Memory Agent post-task scan: record Layer 1 stream memory + queue pending approval candidate

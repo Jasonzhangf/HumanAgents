@@ -663,6 +663,7 @@ impl KernelRuntime {
                 None,
                 "intake",
             )),
+            session_id: None,
         };
         let client = self.client.clone();
         let intake_res = ha_operators::retry_op::run_with_retry(

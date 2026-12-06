@@ -671,6 +671,7 @@ impl KernelRuntime {
             tools: vec![],
             stream: true,
             cache_key: None,
+            session_id: None,
         };
 
         let mut reply = String::new();

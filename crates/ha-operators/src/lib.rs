@@ -123,6 +123,7 @@ mod tests {
                 tools: vec![],
                 stream: true,
                 cache_key: Some("k1".into()),
+                session_id: None,
             },
             |ev| resp_events.push(ev),
         )
@@ -163,6 +164,7 @@ mod tests {
                 tools: vec![],
                 stream: true,
                 cache_key: None,
+                session_id: None,
             },
             |ev| ant_events.push(ev),
         )
@@ -242,7 +244,8 @@ mod tests {
                     parameters: serde_json::json!({"type":"object","properties":{"path":{"type":"string"}}}),
                 }],
                 stream: true,
-                cache_key: Some("sess-1".into()),
+                cache_key: Some("ha-proj-shared-planner".into()),
+                session_id: Some("sess-1".into()),
             },
             |ev| codex_events.push(ev),
         )
@@ -254,7 +257,7 @@ mod tests {
         assert!(captured.to_ascii_lowercase().contains("session-id: sess-1"));
         assert!(captured.to_ascii_lowercase().contains("thread-id: sess-1"));
         assert!(captured.to_ascii_lowercase().contains("x-client-request-id: sess-1"));
-        assert!(captured.contains("\"prompt_cache_key\":\"sess-1\""));
+        assert!(captured.contains("\"prompt_cache_key\":\"ha-proj-shared-planner\""));
         assert!(captured.contains("\"store\":false"));
         assert!(captured.contains("\"instructions\":\"You are HumanAgent.\""));
         assert!(
@@ -286,7 +289,8 @@ mod tests {
                 }],
                 tools: vec![],
                 stream: true,
-                cache_key: Some("sess-1".into()),
+                cache_key: Some("ha-proj-shared-planner".into()),
+                session_id: Some("sess-1".into()),
             },
             |ev| codex_events_2.push(ev),
         )
@@ -294,7 +298,58 @@ mod tests {
         let captured2 = rx2.await.unwrap();
         assert!(
             captured2.to_ascii_lowercase().contains("x-codex-turn-state: sticky-tok-42"),
-            "second Codex request must echo sticky x-codex-turn-state, got:\n{captured2}"
+            "second Codex request with same session_id must echo sticky x-codex-turn-state, got:\n{captured2}"
+        );
+        assert!(captured2.contains("\"prompt_cache_key\":\"ha-proj-shared-planner\""));
+
+        // Third request with SAME shared cache_key but DIFFERENT session_id must NOT inherit sess-1's turn_state
+        let listener3 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr3 = listener3.local_addr().unwrap();
+        let (tx3, rx3) = tokio::sync::oneshot::channel::<String>();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener3.accept().await {
+                let mut buf = [0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let _ = tx3.send(String::from_utf8_lossy(&buf[..n]).to_string());
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{codex_sse}"
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        let mut codex_events_3 = Vec::new();
+        invoke_model_codec(
+            &client,
+            &ModelRequest {
+                endpoint: ModelEndpointConfig {
+                    protocol: ProviderProtocol::CodexResponses,
+                    base_url: format!("http://{addr3}"),
+                    api_key: Some("oauth-jwt-token".into()),
+                    model: "gpt-6.2-sol".into(),
+                    timeout_ms: Some(5_000),
+                    extra_headers: std::collections::BTreeMap::new(),
+                },
+                messages: vec![ModelMessage {
+                    role: MessageRole::User,
+                    content: "sibling task".into(),
+                    images: vec![],
+                    tool_calls: vec![],
+                    tool_call_id: None,
+                }],
+                tools: vec![],
+                stream: true,
+                cache_key: Some("ha-proj-shared-planner".into()),
+                session_id: Some("sess-2".into()),
+            },
+            |ev| codex_events_3.push(ev),
+        )
+        .await;
+        let captured3 = rx3.await.unwrap();
+        assert!(captured3.to_ascii_lowercase().contains("session-id: sess-2"));
+        assert!(captured3.contains("\"prompt_cache_key\":\"ha-proj-shared-planner\""));
+        assert!(
+            !captured3.to_ascii_lowercase().contains("x-codex-turn-state: sticky-tok-42"),
+            "distinct concurrent session_id must NOT inherit sibling's x-codex-turn-state, got:\n{captured3}"
         );
         let codex_calls: Vec<_> = codex_events
             .iter()

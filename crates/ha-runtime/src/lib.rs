@@ -157,6 +157,15 @@ pub struct StartupInferenceGateState {
 const STARTUP_STORM_WINDOW_SECS: i64 = 300; // 5 minutes
 const STARTUP_STORM_THRESHOLD: usize = 3;   // >= 3 starts within 5 minutes -> single global gate
 
+pub(crate) struct LiveTurnContext {
+    pub(crate) holder: String,
+    pub(crate) role: ConsoleAgentRole,
+    pub(crate) workspace_cwd: Option<String>,
+    pub(crate) checkpoint_count: usize,
+    pub(crate) seen_journal_len: usize,
+    pub(crate) messages: Vec<ha_types::ModelMessage>,
+}
+
 pub(crate) struct RuntimeState {
     pub(crate) tasks: HashMap<String, TaskSnapshot>,
     pub(crate) active: HashSet<String>,
@@ -164,6 +173,7 @@ pub(crate) struct RuntimeState {
     pub(crate) pending_requeue: HashSet<String>,
     pub(crate) abort_txs: HashMap<String, watch::Sender<bool>>,
     pub(crate) done_notifies: HashMap<String, Arc<Notify>>,
+    pub(crate) live_turn_contexts: HashMap<String, LiveTurnContext>,
     pub(crate) project_overrides: HashMap<String, ProjectConcurrencyConfig>,
     pub(crate) workspaces: WorkspaceRegistry,
     pub(crate) sandbox_mode: SandboxMode,
@@ -259,6 +269,7 @@ impl KernelRuntime {
                 pending_requeue: HashSet::new(),
                 abort_txs: HashMap::new(),
                 done_notifies: HashMap::new(),
+                live_turn_contexts: HashMap::new(),
                 project_overrides: saved_overrides,
                 workspaces,
                 sandbox_mode,
