@@ -262,20 +262,26 @@ pub fn ensure_default_control_layout(data_root: &Path, session_root: &Path, logs
 /// `~/.agents/skills/` (when running against the user's real HOME) so both HumanAgent
 /// agents and external host agents on the installed machine can immediately discover them.
 pub fn install_builtin_skills(data_root: &Path) {
-    let mut targets = vec![data_root.join("skills").join("humanagent-cli")];
+    let builtin_skills: &[(&str, &str)] = &[
+        ("humanagent-cli", BUILTIN_SKILL_HUMANAGENT_CLI),
+        ("web-search", BUILTIN_SKILL_WEB_SEARCH),
+    ];
     let home = user_home();
     let default_data_root = home.join(".humanagent");
-    if data_root == default_data_root {
-        targets.push(home.join(".agents").join("skills").join("humanagent-cli"));
-    }
-    for dir in targets {
-        if fs::create_dir_all(&dir).is_ok() {
-            let skill_path = dir.join("SKILL.md");
-            let needs_write = fs::read_to_string(&skill_path)
-                .map(|cur| cur != BUILTIN_SKILL_HUMANAGENT_CLI)
-                .unwrap_or(true);
-            if needs_write {
-                let _ = fs::write(skill_path, BUILTIN_SKILL_HUMANAGENT_CLI);
+    for (name, content) in builtin_skills {
+        let mut targets = vec![data_root.join("skills").join(name)];
+        if data_root == default_data_root {
+            targets.push(home.join(".agents").join("skills").join(name));
+        }
+        for dir in targets {
+            if fs::create_dir_all(&dir).is_ok() {
+                let skill_path = dir.join("SKILL.md");
+                let needs_write = fs::read_to_string(&skill_path)
+                    .map(|cur| cur != *content)
+                    .unwrap_or(true);
+                if needs_write {
+                    let _ = fs::write(skill_path, content);
+                }
             }
         }
     }
@@ -999,6 +1005,7 @@ const PROMPT_EXPLICIT: &str = include_str!("../prompts/explicit.md");
 const PROMPT_IMPLICIT: &str = include_str!("../prompts/implicit.md");
 const PROMPT_MEMORY: &str = include_str!("../prompts/memory.md");
 const BUILTIN_SKILL_HUMANAGENT_CLI: &str = include_str!("../skills/humanagent-cli/SKILL.md");
+const BUILTIN_SKILL_WEB_SEARCH: &str = include_str!("../skills/web-search/SKILL.md");
 
 pub fn role_system_prompt(role: ConsoleAgentRole) -> String {
     let base = PROMPT_BASE.trim();
@@ -1017,7 +1024,7 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
             "read_file", "exec_command",
             "file.read", "shell",
             "code.search", "code.symbols", "code.calls", "code.value_flow", "code.query",
-            "web.search", "workspace.create", "task.create", "task.update", "task.handoff", "task.close",
+            "web.search", "web.fetch", "workspace.create", "task.create", "task.update", "task.handoff", "task.close",
             "task.inspect", "task.resume", "comm.send", "comm.inbox", "board.read",
             "ticket.create", "ticket.list", "ticket.update", "ticket.resolve", "ticket.reject",
             "bug.search", "bug.create", "bug.reopen", "bug.update",
@@ -1032,7 +1039,7 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
             "read_file", "exec_command",
             "file.read", "shell",
             "code.search", "code.symbols", "code.calls", "code.value_flow", "code.query",
-            "web.search", "task.create", "task.update", "task.handoff", "task.close",
+            "web.search", "web.fetch", "task.create", "task.update", "task.handoff", "task.close",
             "task.inspect", "task.resume", "comm.send", "comm.inbox", "board.read",
             "ticket.create", "ticket.list", "ticket.update", "ticket.resolve", "ticket.reject",
             "bug.search", "bug.create", "bug.reopen", "bug.update",
@@ -1047,7 +1054,7 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
             "read_file", "write_file", "edit_file", "exec_command",
             "file.read", "file.write", "file.edit", "shell",
             "code.search", "code.symbols", "code.calls", "code.value_flow", "code.query",
-            "web.search", "task.create", "task.update", "task.handoff",
+            "web.search", "web.fetch", "task.create", "task.update", "task.handoff",
             "comm.send", "comm.inbox", "board.read", "ticket.create", "ticket.list", "ticket.update", "ticket.resolve", "ticket.reject",
             "bug.search", "bug.create", "bug.reopen", "bug.update",
             "scope.status", "checkpoint.read", "timer.schedule", "patrol.status", "patrol.subscribe", "patrol.unsubscribe", "patrol.list",

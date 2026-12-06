@@ -1230,6 +1230,36 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
             }),
         },
         ToolDefinition {
+            name: "web.search".into(),
+            description: "Multi-engine web search with OpenMinis intent-based fallback chains (Perplexity, Metaso AI, Google, Bing, Brave, DuckDuckGo, Baidu, Sogou), local ego-browser semantic extraction, automatic remote VPS failover for overseas/blocked sites, and persistent route memory (~/.humanagent/memory/search-routes.json). Set `inspectRoutes=true` to view learned overseas VPS capabilities and site routing memory.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Search query text (required unless inspectRoutes=true)" },
+                    "intent": { "type": "string", "enum": ["deep", "zh_deep", "web", "privacy", "general"], "description": "Optional search intent; auto-inferred from query if omitted" },
+                    "engines": { "type": "array", "items": { "type": "string" }, "description": "Optional explicit engine priority override (e.g. ['perplexity', 'google', 'bing'])" },
+                    "device": { "type": "string", "description": "Optional explicit remote ZTerm VPS deviceId to route through (e.g. 'hk-vps')" },
+                    "timeoutMs": { "type": "integer", "description": "Per-attempt timeout in ms (default 20000, range 5000..60000)" },
+                    "maxEngines": { "type": "integer", "description": "Max fallback engines to try (default 3, range 1..5)" },
+                    "inspectRoutes": { "type": "boolean", "description": "If true, return persisted site/VPS route memory and online remote nodes without running a search" }
+                }
+            }),
+        },
+        ToolDefinition {
+            name: "web.fetch".into(),
+            description: "Fetch clean readable Markdown/text from a URL using tiered routing: fast headless readers (defuddle.md -> r.jina.ai) -> local ego-browser -> remote overseas VPS failover via ZTerm, with persistent site/VPS route memory (~/.humanagent/memory/search-routes.json).".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string", "description": "Target webpage URL to fetch" },
+                    "useBrowser": { "type": "boolean", "description": "If true, skip HTTP readers and render directly with browser" },
+                    "device": { "type": "string", "description": "Optional explicit remote ZTerm VPS deviceId (e.g. 'hk-vps')" },
+                    "timeoutMs": { "type": "integer", "description": "Per-attempt timeout in ms (default 20000, range 5000..60000)" }
+                },
+                "required": ["url"]
+            }),
+        },
+        ToolDefinition {
             name: "remote.machines".into(),
             description: "Enumerate all connected ZTerm daemon machines and cluster peers with OS/arch, online state, silent-update capability, and whether local vault sudo credentials exist (passwords are never returned).".into(),
             parameters: json!({ "type": "object", "properties": { "purpose": { "type": "string" } } }),

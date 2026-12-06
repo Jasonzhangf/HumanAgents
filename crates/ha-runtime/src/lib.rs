@@ -13,6 +13,7 @@ mod storage;
 mod task_archive;
 mod tickets;
 mod turn_loop;
+mod web_search;
 mod workspace;
 mod zterm_bridge;
 

@@ -38,6 +38,34 @@ impl KernelRuntime {
             semantic: None,
         };
         match call.name.as_str() {
+            "web.search" => {
+                let pid = snap
+                    .project_id
+                    .as_deref()
+                    .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
+                let args_val = serde_json::to_value(&call.arguments).unwrap_or_default();
+                let res = self.execute_web_search(task_id, pid, &args_val).await;
+                let is_ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                if is_ok {
+                    Some(ok(res.to_string()))
+                } else {
+                    Some(err(res.to_string()))
+                }
+            }
+            "web.fetch" => {
+                let pid = snap
+                    .project_id
+                    .as_deref()
+                    .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
+                let args_val = serde_json::to_value(&call.arguments).unwrap_or_default();
+                let res = self.execute_web_fetch(task_id, pid, &args_val).await;
+                let is_ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                if is_ok {
+                    Some(ok(res.to_string()))
+                } else {
+                    Some(err(res.to_string()))
+                }
+            }
             "remote.machines" => {
                 let machines = self.zterm_list_machines().await;
                 let cluster = self.cluster_status();

@@ -1771,6 +1771,28 @@ pub async fn get_zterm_machines(State(st): State<AppState>) -> Json<Value> {
     Json(st.runtime.zterm_list_machines().await)
 }
 
+pub async fn get_web_routes(State(st): State<AppState>) -> Json<Value> {
+    Json(
+        st.runtime
+            .execute_web_search("api-web-routes", "gp-mvp", &json!({ "inspectRoutes": true }))
+            .await,
+    )
+}
+
+pub async fn post_web_search(
+    State(st): State<AppState>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    Json(st.runtime.execute_web_search("api-web-search", "gp-mvp", &body).await)
+}
+
+pub async fn post_web_fetch(
+    State(st): State<AppState>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    Json(st.runtime.execute_web_fetch("api-web-fetch", "gp-mvp", &body).await)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ZTermLoginBody {
