@@ -1,3 +1,8 @@
+use ha_operators::ota_op::{
+    evaluate_lkg_promotion, insert_lkg_backup_bounded, is_startup_crash_loop_disaster,
+    select_disaster_recovery_target, DisasterRollbackState, LkgBackupEntry,
+    DISASTER_CRASH_THRESHOLD, DISASTER_CRASH_WINDOW_SECS, LKG_MAX_BACKUPS,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -53,6 +58,14 @@ pub struct DaemonReleaseManifest {
     pub updated_at: Option<String>,
     #[serde(default)]
     pub history: Vec<DaemonReleaseEntry>,
+    /// Verified Last-Known-Good (LKG) backups promoted after >= 24h continuous uptime
+    /// or >= 1,000 successful requests (retains strictly the latest 2 versions).
+    #[serde(default)]
+    pub lkg_backups: Vec<LkgBackupEntry>,
+    /// Reversible rollback state recording the pre-rollback release so any disaster or
+    /// manual rollback can be cleanly undone/reversed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rollback_state: Option<DisasterRollbackState>,
 }
 
 fn read_release_manifest(data_root: &Path) -> DaemonReleaseManifest {
@@ -106,6 +119,23 @@ pub fn list_daemon_releases(data_root: &Path) -> Value {
     let previous_target = std::fs::read_link(dir.join("previous"))
         .ok()
         .map(|p| p.display().to_string());
+    let can_rollback_to_lkg = select_disaster_recovery_target(
+        manifest.current_release_id.as_deref(),
+        &manifest.lkg_backups,
+    )
+    .map(|e| Path::new(&e.binary_path).exists())
+    .unwrap_or(false);
+    let can_reverse_rollback = manifest
+        .rollback_state
+        .as_ref()
+        .map(|s| {
+            s.active
+                && s.from_binary_path
+                    .as_deref()
+                    .map(|p| Path::new(p).exists())
+                    .unwrap_or(false)
+        })
+        .unwrap_or(false);
     json!({
         "ok": true,
         "releasesDir": dir.display().to_string(),
@@ -114,7 +144,11 @@ pub fn list_daemon_releases(data_root: &Path) -> Value {
         "previousReleaseId": manifest.previous_release_id,
         "currentTarget": current_target,
         "previousTarget": previous_target,
-        "canRollback": previous_target.is_some(),
+        "canRollback": can_rollback_to_lkg || previous_target.is_some(),
+        "canRollbackToLkg": can_rollback_to_lkg,
+        "canReverseRollback": can_reverse_rollback,
+        "lkgBackups": manifest.lkg_backups,
+        "rollbackState": manifest.rollback_state,
         "updatedAt": manifest.updated_at,
         "history": manifest.history,
     })
@@ -190,13 +224,306 @@ pub fn stage_and_activate_release(
     }))
 }
 
-/// Atomically rolls `current` symlink back to `previous` (Last Known Good).
+/// Promotes the currently running release into the pinned Last-Known-Good (LKG) backup set
+/// under `<data_root>/releases/lkg/<release_id>/humanagent-rs`, retaining strictly the latest
+/// 2 verified LKG versions and removing evicted LKG directories.
+pub fn promote_current_to_lkg(
+    data_root: &Path,
+    reason: &str,
+    uptime_secs: u64,
+    ok_requests: u64,
+) -> Result<Value, String> {
+    let dir = releases_dir(data_root);
+    let current_link = dir.join("current");
+    let source_bin = std::fs::read_link(&current_link)
+        .ok()
+        .filter(|p| p.is_file())
+        .or_else(|| std::env::current_exe().ok().filter(|p| p.is_file()))
+        .ok_or_else(|| "unable to locate current daemon binary for LKG backup".to_string())?;
+
+    let mut manifest = read_release_manifest(data_root);
+    let ts = unix_now_string();
+    let release_id = manifest
+        .current_release_id
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("lkg-{}-{ts}", env!("CARGO_PKG_VERSION")));
+    let version = manifest
+        .history
+        .iter()
+        .find(|h| h.release_id == release_id)
+        .map(|h| h.version.clone())
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+
+    let lkg_dir = dir.join("lkg").join(&release_id);
+    std::fs::create_dir_all(&lkg_dir)
+        .map_err(|e| format!("failed to create LKG dir {}: {e}", lkg_dir.display()))?;
+    let dest_bin = lkg_dir.join("humanagent-rs");
+    if source_bin != dest_bin {
+        let tmp = lkg_dir.join(format!("humanagent-rs.tmp.{}", std::process::id()));
+        std::fs::copy(&source_bin, &tmp)
+            .map_err(|e| format!("failed to copy LKG binary: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755));
+        }
+        std::fs::rename(&tmp, &dest_bin)
+            .map_err(|e| format!("failed to commit LKG binary: {e}"))?;
+    }
+
+    let entry = LkgBackupEntry {
+        release_id: release_id.clone(),
+        version: version.clone(),
+        binary_path: dest_bin.display().to_string(),
+        promoted_at: ts.clone(),
+        reason: reason.to_string(),
+        uptime_secs,
+        ok_requests,
+    };
+    let evicted = insert_lkg_backup_bounded(&mut manifest.lkg_backups, entry.clone(), LKG_MAX_BACKUPS);
+    for old in &evicted {
+        if let Some(parent) = Path::new(&old.binary_path).parent() {
+            if parent.starts_with(dir.join("lkg")) {
+                let _ = std::fs::remove_dir_all(parent);
+            }
+        }
+    }
+    manifest.updated_at = Some(ts);
+    write_release_manifest(data_root, &manifest)?;
+
+    Ok(json!({
+        "ok": true,
+        "promoted": true,
+        "entry": entry,
+        "lkgCount": manifest.lkg_backups.len(),
+        "lkgBackups": manifest.lkg_backups,
+        "evicted": evicted,
+    }))
+}
+
+/// Evaluates whether the running release meets the 24h uptime OR 1,000 OK requests threshold
+/// and automatically promotes it to LKG when eligible.
+pub fn maybe_auto_promote_lkg(
+    data_root: &Path,
+    uptime_secs: u64,
+    ok_requests: u64,
+) -> Option<Value> {
+    let manifest = read_release_manifest(data_root);
+    let current_id = manifest
+        .current_release_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(env!("CARGO_PKG_VERSION"));
+    let elig = evaluate_lkg_promotion(uptime_secs, ok_requests, current_id, &manifest.lkg_backups);
+    if !elig.eligible {
+        return None;
+    }
+    let reason = elig.reason.unwrap_or("uptime_24h");
+    promote_current_to_lkg(data_root, reason, uptime_secs, ok_requests).ok()
+}
+
+/// Atomically rolls `current` back to a verified LKG backup (newest LKG differing from current,
+/// or an explicit `target_release_id`). Preserves `from_release_id` and `from_binary_path` in
+/// `rollback_state` so the rollback is 100% reversible via `reverse_rollback_release`.
+pub fn rollback_to_lkg_release(
+    data_root: &Path,
+    reason: &str,
+    target_release_id: Option<&str>,
+) -> Result<Value, String> {
+    let dir = releases_dir(data_root);
+    let current_link = dir.join("current");
+    let previous_link = dir.join("previous");
+    let mut manifest = read_release_manifest(data_root);
+
+    let target_entry = if let Some(tid) = target_release_id.map(str::trim).filter(|s| !s.is_empty()) {
+        manifest
+            .lkg_backups
+            .iter()
+            .find(|e| e.release_id == tid)
+            .cloned()
+            .ok_or_else(|| format!("LKG backup `{tid}` not found"))?
+    } else {
+        select_disaster_recovery_target(
+            manifest.current_release_id.as_deref(),
+            &manifest.lkg_backups,
+        )
+        .cloned()
+        .ok_or_else(|| "no verified LKG backup available for rollback".to_string())?
+    };
+
+    let target_path = PathBuf::from(&target_entry.binary_path);
+    if !target_path.exists() {
+        return Err(format!("LKG backup binary missing: {}", target_path.display()));
+    }
+
+    let old_current_target = std::fs::read_link(&current_link).ok();
+    let old_cur_id = manifest.current_release_id.clone();
+    atomic_replace_symlink(&current_link, &target_path)?;
+    if let Some(ref old_cur) = old_current_target {
+        let _ = atomic_replace_symlink(&previous_link, old_cur);
+    }
+
+    let ts = unix_now_string();
+    manifest.previous_release_id = old_cur_id.clone();
+    manifest.current_release_id = Some(target_entry.release_id.clone());
+    manifest.rollback_state = Some(DisasterRollbackState {
+        active: true,
+        rolled_back_at: Some(ts.clone()),
+        reason: Some(reason.to_string()),
+        from_release_id: old_cur_id.clone(),
+        from_binary_path: old_current_target.as_ref().map(|p| p.display().to_string()),
+        to_lkg_release_id: Some(target_entry.release_id.clone()),
+        to_lkg_binary_path: Some(target_entry.binary_path.clone()),
+    });
+    manifest.updated_at = Some(ts);
+    write_release_manifest(data_root, &manifest)?;
+
+    Ok(json!({
+        "ok": true,
+        "rolledBack": true,
+        "usedLkg": true,
+        "reversible": old_current_target.is_some(),
+        "reason": reason,
+        "currentReleaseId": target_entry.release_id,
+        "previousReleaseId": old_cur_id,
+        "currentTarget": target_entry.binary_path,
+        "rollbackState": manifest.rollback_state,
+    }))
+}
+
+/// Reverses an active rollback, restoring `current` back to the pre-rollback release recorded
+/// in `rollback_state.from_binary_path`.
+pub fn reverse_rollback_release(data_root: &Path) -> Result<Value, String> {
+    let dir = releases_dir(data_root);
+    let current_link = dir.join("current");
+    let previous_link = dir.join("previous");
+    let mut manifest = read_release_manifest(data_root);
+
+    let rb = manifest
+        .rollback_state
+        .clone()
+        .filter(|s| s.active)
+        .ok_or_else(|| "no active rollback to reverse".to_string())?;
+    let restore_path_str = rb
+        .from_binary_path
+        .clone()
+        .ok_or_else(|| "rollback state has no pre-rollback binary path to restore".to_string())?;
+    let restore_path = PathBuf::from(&restore_path_str);
+    if !restore_path.exists() {
+        return Err(format!(
+            "pre-rollback binary no longer exists: {}",
+            restore_path.display()
+        ));
+    }
+
+    let cur_lkg_target = std::fs::read_link(&current_link).ok();
+    atomic_replace_symlink(&current_link, &restore_path)?;
+    if let Some(ref lkg_t) = cur_lkg_target {
+        let _ = atomic_replace_symlink(&previous_link, lkg_t);
+    }
+
+    let ts = unix_now_string();
+    manifest.previous_release_id = manifest.current_release_id.clone();
+    manifest.current_release_id = rb.from_release_id.clone();
+    let mut next_rb = rb;
+    next_rb.active = false;
+    manifest.rollback_state = Some(next_rb.clone());
+    manifest.updated_at = Some(ts);
+    write_release_manifest(data_root, &manifest)?;
+
+    Ok(json!({
+        "ok": true,
+        "reversed": true,
+        "currentReleaseId": manifest.current_release_id,
+        "previousReleaseId": manifest.previous_release_id,
+        "currentTarget": restore_path_str,
+        "rollbackState": next_rb,
+    }))
+}
+
+/// Checks startup crash-loop history at daemon boot. If >= 3 starts occurred within 5 minutes
+/// (system-level disaster) and a verified LKG backup exists (and we haven't already rolled back),
+/// automatically rolls back to the verified LKG backup (reversibly!) so the supervisor boots
+/// the known-good version first.
+pub fn check_and_trigger_startup_disaster_recovery(data_root: &Path) -> Option<Value> {
+    let dir = releases_dir(data_root);
+    let _ = std::fs::create_dir_all(&dir);
+    let hist_path = dir.join("startup-history.json");
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let mut starts: Vec<u64> = std::fs::read_to_string(&hist_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Vec<u64>>(&raw).ok())
+        .unwrap_or_default();
+    let cutoff = now_secs.saturating_sub(DISASTER_CRASH_WINDOW_SECS);
+    starts.retain(|&ts| ts >= cutoff);
+    starts.push(now_secs);
+    if let Ok(body) = serde_json::to_string(&starts) {
+        let _ = std::fs::write(&hist_path, body);
+    }
+
+    if !is_startup_crash_loop_disaster(
+        &starts,
+        now_secs,
+        DISASTER_CRASH_WINDOW_SECS,
+        DISASTER_CRASH_THRESHOLD,
+    ) {
+        return None;
+    }
+
+    let manifest = read_release_manifest(data_root);
+    if manifest.rollback_state.as_ref().map(|s| s.active).unwrap_or(false) {
+        return None;
+    }
+    if select_disaster_recovery_target(manifest.current_release_id.as_deref(), &manifest.lkg_backups).is_none() {
+        return None;
+    }
+
+    match rollback_to_lkg_release(data_root, "system_disaster_crash_loop", None) {
+        Ok(res) => {
+            // Clear startup storm window so the recovered LKG binary boots cleanly
+            let _ = std::fs::write(&hist_path, "[]");
+            let log_line = format!(
+                "[{}] DISASTER AUTO-RECOVERY -> LKG: {}\n",
+                unix_now_string(),
+                res
+            );
+            let _ = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("disaster-recovery.log"))
+                .and_then(|mut f| {
+                    use std::io::Write;
+                    f.write_all(log_line.as_bytes())
+                });
+            Some(res)
+        }
+        Err(_) => None,
+    }
+}
+
+/// Atomically rolls `current` symlink back — prioritizing verified LKG backups first
+/// (reversibly!), and falling back to `previous` when no LKG backup exists yet.
 pub fn rollback_daemon_release(data_root: &Path) -> Result<Value, String> {
+    let manifest = read_release_manifest(data_root);
+    if let Some(target) = select_disaster_recovery_target(
+        manifest.current_release_id.as_deref(),
+        &manifest.lkg_backups,
+    ) {
+        if Path::new(&target.binary_path).exists() {
+            return rollback_to_lkg_release(data_root, "manual_lkg_rollback", Some(&target.release_id));
+        }
+    }
+
     let dir = releases_dir(data_root);
     let current_link = dir.join("current");
     let previous_link = dir.join("previous");
     let prev_target = std::fs::read_link(&previous_link)
-        .map_err(|_| "no previous release available for rollback".to_string())?;
+        .map_err(|_| "no previous release or LKG backup available for rollback".to_string())?;
     if !prev_target.exists() {
         return Err(format!("previous release target missing: {}", prev_target.display()));
     }
@@ -211,15 +538,28 @@ pub fn rollback_daemon_release(data_root: &Path) -> Result<Value, String> {
     let new_cur_id = manifest.previous_release_id.take();
     manifest.current_release_id = new_cur_id.clone();
     manifest.previous_release_id = old_cur_id.clone();
-    manifest.updated_at = Some(unix_now_string());
+    let ts = unix_now_string();
+    manifest.rollback_state = Some(DisasterRollbackState {
+        active: true,
+        rolled_back_at: Some(ts.clone()),
+        reason: Some("manual_previous_rollback".into()),
+        from_release_id: old_cur_id.clone(),
+        from_binary_path: old_current_target.as_ref().map(|p| p.display().to_string()),
+        to_lkg_release_id: new_cur_id.clone(),
+        to_lkg_binary_path: Some(prev_target.display().to_string()),
+    });
+    manifest.updated_at = Some(ts);
     write_release_manifest(data_root, &manifest)?;
 
     Ok(json!({
         "ok": true,
         "rolledBack": true,
+        "usedLkg": false,
+        "reversible": old_current_target.is_some(),
         "currentReleaseId": new_cur_id,
         "previousReleaseId": old_cur_id,
         "currentTarget": prev_target.display().to_string(),
+        "rollbackState": manifest.rollback_state,
     }))
 }
 
@@ -1381,6 +1721,66 @@ mod tests {
         assert_eq!(rb["rolledBack"], serde_json::json!(true));
         assert_eq!(rb["currentReleaseId"], r1["releaseId"]);
         assert_eq!(rb["previousReleaseId"], r2["releaseId"]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lkg_auto_backup_disaster_recovery_and_reversible_rollback() {
+        let dir = std::env::temp_dir().join(format!("ha-lkg-test-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let src_v1 = dir.join("bin-v1");
+        let src_v2 = dir.join("bin-v2");
+        let src_v3 = dir.join("bin-v3");
+        let src_v4 = dir.join("bin-v4-bad");
+        std::fs::write(&src_v1, b"#!/bin/sh\necho v1\n").unwrap();
+        std::fs::write(&src_v2, b"#!/bin/sh\necho v2\n").unwrap();
+        std::fs::write(&src_v3, b"#!/bin/sh\necho v3\n").unwrap();
+        std::fs::write(&src_v4, b"#!/bin/sh\necho v4-bad\n").unwrap();
+
+        // v1: not eligible below 24h & 1000 requests; eligible at 24h continuous uptime
+        let r1 = stage_and_activate_release(&dir, &src_v1, Some("1.0.0")).unwrap();
+        assert!(maybe_auto_promote_lkg(&dir, 3600, 100).is_none());
+        let p1 = maybe_auto_promote_lkg(&dir, 86_400, 50).unwrap();
+        assert_eq!(p1["entry"]["reason"], serde_json::json!("uptime_24h"));
+        assert_eq!(p1["lkgCount"], serde_json::json!(1));
+
+        // v2: promoted via 1,000 successful requests
+        let r2 = stage_and_activate_release(&dir, &src_v2, Some("2.0.0")).unwrap();
+        let p2 = maybe_auto_promote_lkg(&dir, 300, 1_000).unwrap();
+        assert_eq!(p2["entry"]["reason"], serde_json::json!("ok_requests_1000"));
+        assert_eq!(p2["lkgCount"], serde_json::json!(2));
+
+        // v3: promoted -> keeps strictly latest 2 (v3, v2), evicts v1 from LKG disk dir
+        let r3 = stage_and_activate_release(&dir, &src_v3, Some("3.0.0")).unwrap();
+        let p3 = maybe_auto_promote_lkg(&dir, 86_400, 1_500).unwrap();
+        assert_eq!(p3["lkgCount"], serde_json::json!(2));
+        let lkg_list = list_daemon_releases(&dir);
+        let backups = lkg_list["lkgBackups"].as_array().unwrap();
+        assert_eq!(backups.len(), 2);
+        assert_eq!(backups[0]["releaseId"], r3["releaseId"]);
+        assert_eq!(backups[1]["releaseId"], r2["releaseId"]);
+        assert!(!releases_dir(&dir).join("lkg").join(r1["releaseId"].as_str().unwrap()).exists());
+
+        // v4-bad deployed, then crashes 3 times within 5 minutes -> auto disaster recovery to v3!
+        let r4 = stage_and_activate_release(&dir, &src_v4, Some("4.0.0-bad")).unwrap();
+        assert!(check_and_trigger_startup_disaster_recovery(&dir).is_none());
+        assert!(check_and_trigger_startup_disaster_recovery(&dir).is_none());
+        let recovered = check_and_trigger_startup_disaster_recovery(&dir).unwrap();
+        assert_eq!(recovered["rolledBack"], serde_json::json!(true));
+        assert_eq!(recovered["usedLkg"], serde_json::json!(true));
+        assert_eq!(recovered["reversible"], serde_json::json!(true));
+        assert_eq!(recovered["currentReleaseId"], r3["releaseId"]);
+
+        let after_rb = list_daemon_releases(&dir);
+        assert_eq!(after_rb["canReverseRollback"], serde_json::json!(true));
+
+        // Reverse the rollback -> cleanly restores v4!
+        let reversed = reverse_rollback_release(&dir).unwrap();
+        assert_eq!(reversed["reversed"], serde_json::json!(true));
+        assert_eq!(reversed["currentReleaseId"], r4["releaseId"]);
+        assert_eq!(list_daemon_releases(&dir)["canReverseRollback"], serde_json::json!(false));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

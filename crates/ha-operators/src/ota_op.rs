@@ -192,6 +192,140 @@ start_service() {{
     )
 }
 
+/// Continuous uptime threshold (24 hours) for automatic Last-Known-Good (LKG) backup promotion.
+pub const LKG_MIN_UPTIME_SECS: u64 = 86_400;
+/// Successful request count threshold (1,000 OK requests) for automatic LKG backup promotion.
+pub const LKG_MIN_OK_REQUESTS: u64 = 1_000;
+/// Maximum number of verified LKG rollback versions retained on disk.
+pub const LKG_MAX_BACKUPS: usize = 2;
+/// Crash-loop disaster detection window (5 minutes) and threshold (3 starts within window).
+pub const DISASTER_CRASH_WINDOW_SECS: u64 = 300;
+pub const DISASTER_CRASH_THRESHOLD: usize = 3;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LkgBackupEntry {
+    pub release_id: String,
+    pub version: String,
+    pub binary_path: String,
+    pub promoted_at: String,
+    /// `"uptime_24h"` | `"ok_requests_1000"` | `"manual"`
+    pub reason: String,
+    pub uptime_secs: u64,
+    pub ok_requests: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DisasterRollbackState {
+    pub active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rolled_back_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_release_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_binary_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_lkg_release_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_lkg_binary_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LkgEligibility {
+    pub eligible: bool,
+    pub reason: Option<&'static str>,
+}
+
+/// Evaluates whether the currently running release qualifies for automatic LKG backup promotion
+/// (either >= 24h continuous uptime OR >= 1,000 successful requests, and not already the latest LKG).
+pub fn evaluate_lkg_promotion(
+    uptime_secs: u64,
+    ok_requests: u64,
+    current_release_id: &str,
+    existing_lkg: &[LkgBackupEntry],
+) -> LkgEligibility {
+    let cur = current_release_id.trim();
+    if cur.is_empty() {
+        return LkgEligibility {
+            eligible: false,
+            reason: None,
+        };
+    }
+    if existing_lkg.first().map(|e| e.release_id.as_str()) == Some(cur) {
+        return LkgEligibility {
+            eligible: false,
+            reason: None,
+        };
+    }
+    if uptime_secs >= LKG_MIN_UPTIME_SECS {
+        LkgEligibility {
+            eligible: true,
+            reason: Some("uptime_24h"),
+        }
+    } else if ok_requests >= LKG_MIN_OK_REQUESTS {
+        LkgEligibility {
+            eligible: true,
+            reason: Some("ok_requests_1000"),
+        }
+    } else {
+        LkgEligibility {
+            eligible: false,
+            reason: None,
+        }
+    }
+}
+
+/// Inserts a verified LKG backup at the front (newest first), deduplicates by `release_id`,
+/// keeps at most `max_backups` (default 2), and returns evicted entries for disk cleanup.
+pub fn insert_lkg_backup_bounded(
+    lkg: &mut Vec<LkgBackupEntry>,
+    entry: LkgBackupEntry,
+    max_backups: usize,
+) -> Vec<LkgBackupEntry> {
+    let cap = max_backups.max(1);
+    lkg.retain(|e| e.release_id != entry.release_id);
+    lkg.insert(0, entry);
+    if lkg.len() > cap {
+        lkg.split_off(cap)
+    } else {
+        Vec::new()
+    }
+}
+
+/// Selects the primary disaster-recovery LKG target: prefers the newest verified LKG version
+/// that differs from `current_release_id`; if `current_release_id` is already the newest LKG,
+/// falls back to the 2nd verified LKG version.
+pub fn select_disaster_recovery_target<'a>(
+    current_release_id: Option<&str>,
+    lkg: &'a [LkgBackupEntry],
+) -> Option<&'a LkgBackupEntry> {
+    let cur = current_release_id.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(c) = cur {
+        lkg.iter().find(|e| e.release_id != c).or_else(|| lkg.first())
+    } else {
+        lkg.first()
+    }
+}
+
+/// Evaluates whether recent startup timestamps within `window_secs` indicate a system-level
+/// crash-loop disaster (>= `threshold` starts within the window).
+pub fn is_startup_crash_loop_disaster(
+    recent_start_epochs_secs: &[u64],
+    now_secs: u64,
+    window_secs: u64,
+    threshold: usize,
+) -> bool {
+    let cutoff = now_secs.saturating_sub(window_secs);
+    let count = recent_start_epochs_secs
+        .iter()
+        .filter(|&&ts| ts >= cutoff)
+        .count();
+    count >= threshold
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,5 +397,59 @@ mod tests {
         assert!(script.contains("USE_PROCD=1"));
         assert!(script.contains("procd_set_param respawn"));
         assert!(script.contains("--port 10086"));
+    }
+
+    #[test]
+    fn lkg_promotes_after_24h_or_1000_ok_requests_and_retains_latest_2() {
+        let mut lkg = Vec::new();
+        assert!(!evaluate_lkg_promotion(3600, 500, "rel-1", &lkg).eligible);
+
+        let e_uptime = evaluate_lkg_promotion(86_400, 10, "rel-1", &lkg);
+        assert!(e_uptime.eligible);
+        assert_eq!(e_uptime.reason, Some("uptime_24h"));
+
+        let e_reqs = evaluate_lkg_promotion(120, 1_000, "rel-1", &lkg);
+        assert!(e_reqs.eligible);
+        assert_eq!(e_reqs.reason, Some("ok_requests_1000"));
+
+        let mk = |id: &str| LkgBackupEntry {
+            release_id: id.into(),
+            version: id.into(),
+            binary_path: format!("/tmp/lkg/{id}/humanagent-rs"),
+            promoted_at: "100".into(),
+            reason: "ok_requests_1000".into(),
+            uptime_secs: 600,
+            ok_requests: 1000,
+        };
+        assert!(insert_lkg_backup_bounded(&mut lkg, mk("rel-1"), LKG_MAX_BACKUPS).is_empty());
+        // Already newest LKG -> not re-promoted
+        assert!(!evaluate_lkg_promotion(90_000, 2000, "rel-1", &lkg).eligible);
+
+        assert!(insert_lkg_backup_bounded(&mut lkg, mk("rel-2"), LKG_MAX_BACKUPS).is_empty());
+        assert_eq!(lkg.len(), 2);
+        assert_eq!(lkg[0].release_id, "rel-2");
+        assert_eq!(lkg[1].release_id, "rel-1");
+
+        // Adding rel-3 evicts rel-1 and keeps strictly latest 2 (rel-3, rel-2)
+        let evicted = insert_lkg_backup_bounded(&mut lkg, mk("rel-3"), LKG_MAX_BACKUPS);
+        assert_eq!(evicted.len(), 1);
+        assert_eq!(evicted[0].release_id, "rel-1");
+        assert_eq!(lkg.len(), 2);
+        assert_eq!(lkg[0].release_id, "rel-3");
+        assert_eq!(lkg[1].release_id, "rel-2");
+
+        // Disaster recovery picks newest LKG when current is a newer broken release
+        assert_eq!(
+            select_disaster_recovery_target(Some("rel-4-broken"), &lkg).map(|e| e.release_id.as_str()),
+            Some("rel-3")
+        );
+        // When current IS rel-3, disaster recovery falls back to 2nd LKG (rel-2)
+        assert_eq!(
+            select_disaster_recovery_target(Some("rel-3"), &lkg).map(|e| e.release_id.as_str()),
+            Some("rel-2")
+        );
+
+        assert!(!is_startup_crash_loop_disaster(&[1000, 1050], 1100, DISASTER_CRASH_WINDOW_SECS, DISASTER_CRASH_THRESHOLD));
+        assert!(is_startup_crash_loop_disaster(&[1000, 1050, 1090], 1100, DISASTER_CRASH_WINDOW_SECS, DISASTER_CRASH_THRESHOLD));
     }
 }

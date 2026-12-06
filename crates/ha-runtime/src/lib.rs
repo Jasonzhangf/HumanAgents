@@ -284,6 +284,7 @@ pub struct KernelRuntime {
     pub(crate) active_sse_relays: std::sync::Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
     pub(crate) browser_bridge: browser_bridge::BrowserBridgeState,
     started_at: Instant,
+    pub(crate) successful_requests: std::sync::atomic::AtomicU64,
     pub(crate) rejection_reflection_gen: std::sync::atomic::AtomicU64,
 }
 
@@ -366,6 +367,7 @@ impl KernelRuntime {
             active_sse_relays: std::sync::Mutex::new(HashMap::new()),
             browser_bridge: browser_bridge::BrowserBridgeState::default(),
             started_at: Instant::now(),
+            successful_requests: std::sync::atomic::AtomicU64::new(0),
             rejection_reflection_gen: std::sync::atomic::AtomicU64::new(0),
         });
         runtime.load_and_recover(skip_recovery);
@@ -392,6 +394,21 @@ impl KernelRuntime {
 
     pub(crate) fn write_state(&self) -> std::sync::RwLockWriteGuard<'_, RuntimeState> {
         self.state.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn uptime_secs(&self) -> u64 {
+        self.started_at.elapsed().as_secs()
+    }
+
+    pub fn record_successful_request(&self) -> u64 {
+        self.successful_requests
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1
+    }
+
+    pub fn successful_requests_count(&self) -> u64 {
+        self.successful_requests
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Records a consecutive terminal error for `task_id` and returns the exponential backoff

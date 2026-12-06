@@ -1051,7 +1051,10 @@ pub async fn post_chat_queue_steer(
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
     match st.runtime.promote_queued_prompt_to_steer(&id).await {
-        Ok(val) => Json(val).into_response(),
+        Ok(val) => {
+            let _ = st.runtime.record_successful_request();
+            Json(val).into_response()
+        }
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
     }
 }
@@ -1648,7 +1651,10 @@ pub async fn post_session_rerun(
 ) -> Response {
     let _ = st.runtime.remove_chat_seq(&key, body.seq);
     match st.runtime.receive_chat(&body.input, Some(&key), None, Vec::new()).await {
-        Ok(val) => Json(val).into_response(),
+        Ok(val) => {
+            let _ = st.runtime.record_successful_request();
+            Json(val).into_response()
+        }
         Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
     }
 }
@@ -2014,14 +2020,20 @@ pub async fn post_zterm_login(
         .zterm_login(body.relay_base_url.as_deref(), &body.username, &body.password)
         .await
     {
-        Ok(val) => Json(val).into_response(),
+        Ok(val) => {
+            let _ = st.runtime.record_successful_request();
+            Json(val).into_response()
+        }
         Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": err.to_string() }))).into_response(),
     }
 }
 
 pub async fn post_zterm_logout(State(st): State<AppState>) -> Response {
     match st.runtime.zterm_logout().await {
-        Ok(val) => Json(val).into_response(),
+        Ok(val) => {
+            let _ = st.runtime.record_successful_request();
+            Json(val).into_response()
+        }
         Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": err.to_string() }))).into_response(),
     }
 }
@@ -2071,7 +2083,10 @@ pub async fn post_browser_takeover_intent(
         .browser_send_takeover_intent(body.device.as_deref(), body.intent)
         .await
     {
-        Ok(val) => Json(val).into_response(),
+        Ok(val) => {
+            let _ = st.runtime.record_successful_request();
+            Json(val).into_response()
+        }
         Err(err) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "ok": false, "error": err })),
@@ -2237,7 +2252,10 @@ pub async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -
         )
         .await
     {
-        Ok(val) => Json(val).into_response(),
+        Ok(val) => {
+            let _ = st.runtime.record_successful_request();
+            Json(val).into_response()
+        }
         Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
     }
 }

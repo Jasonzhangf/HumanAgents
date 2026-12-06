@@ -616,7 +616,20 @@ pub async fn proxy_to_node(
 }
 
 pub async fn get_daemon_releases(State(st): State<AppState>) -> Json<Value> {
-    Json(crate::daemon::list_daemon_releases(&st.runtime.config.data_root))
+    let mut info = crate::daemon::list_daemon_releases(&st.runtime.config.data_root);
+    if let Some(obj) = info.as_object_mut() {
+        obj.insert(
+            "lkgProgress".into(),
+            json!({
+                "uptimeSecs": st.runtime.uptime_secs(),
+                "targetUptimeSecs": ha_operators::ota_op::LKG_MIN_UPTIME_SECS,
+                "okRequests": st.runtime.successful_requests_count(),
+                "targetOkRequests": ha_operators::ota_op::LKG_MIN_OK_REQUESTS,
+                "maxBackups": ha_operators::ota_op::LKG_MAX_BACKUPS,
+            }),
+        );
+    }
+    Json(info)
 }
 
 fn sanitize_platform_seg(raw: &str) -> Option<String> {
@@ -1068,14 +1081,44 @@ pub async fn post_node_upgrade(
 pub struct DaemonRollbackBody {
     #[serde(default)]
     restart: bool,
+    #[serde(default)]
+    target_release_id: Option<String>,
+}
+
+pub async fn post_daemon_lkg_promote(State(st): State<AppState>) -> Response {
+    match crate::daemon::promote_current_to_lkg(
+        &st.runtime.config.data_root,
+        "manual",
+        st.runtime.uptime_secs(),
+        st.runtime.successful_requests_count(),
+    ) {
+        Ok(res) => Json(res).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
 }
 
 pub async fn post_daemon_rollback(
     State(st): State<AppState>,
     body: Option<Json<DaemonRollbackBody>>,
 ) -> Response {
-    let should_restart = body.map(|b| b.0.restart).unwrap_or(false);
-    match crate::daemon::rollback_daemon_release(&st.runtime.config.data_root) {
+    let (should_restart, target_id) = match body {
+        Some(Json(b)) => (b.restart, b.target_release_id),
+        None => (false, None),
+    };
+    let result = if target_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_some() {
+        crate::daemon::rollback_to_lkg_release(
+            &st.runtime.config.data_root,
+            "manual_lkg_rollback",
+            target_id.as_deref(),
+        )
+    } else {
+        crate::daemon::rollback_daemon_release(&st.runtime.config.data_root)
+    };
+    match result {
         Ok(res) => {
             if should_restart {
                 let data_root = st.runtime.config.data_root.clone();
@@ -1090,6 +1133,37 @@ pub async fn post_daemon_rollback(
                 "ok": true,
                 "restartScheduled": should_restart,
                 "rollback": res,
+            }))
+            .into_response()
+        }
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn post_daemon_rollback_reverse(
+    State(st): State<AppState>,
+    body: Option<Json<DaemonRollbackBody>>,
+) -> Response {
+    let should_restart = body.map(|b| b.0.restart).unwrap_or(false);
+    match crate::daemon::reverse_rollback_release(&st.runtime.config.data_root) {
+        Ok(res) => {
+            if should_restart {
+                let data_root = st.runtime.config.data_root.clone();
+                let ui_root = st.ui_root.clone().unwrap_or_else(|| data_root.join("ui"));
+                let port = st.runtime.config.port;
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                    let _ = crate::daemon::run_daemon_subcommand("restart", &data_root, &ui_root, port, None, None);
+                });
+            }
+            Json(json!({
+                "ok": true,
+                "restartScheduled": should_restart,
+                "reverse": res,
             }))
             .into_response()
         }

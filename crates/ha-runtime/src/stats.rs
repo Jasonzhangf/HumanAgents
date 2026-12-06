@@ -111,6 +111,9 @@ impl KernelRuntime {
     }
 
     pub fn record_model_usage(&self, rec: &UsageLedgerRecord) {
+        if rec.ok {
+            let _ = self.record_successful_request();
+        }
         let path = self.usage_ledger_path();
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);

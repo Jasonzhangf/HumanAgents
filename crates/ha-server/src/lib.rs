@@ -62,7 +62,9 @@ pub fn build_router_with_options(
         .route("/api/daemon/update/check", get(node_proxy::get_daemon_update_check))
         .route("/api/daemon/update/pull", post(node_proxy::post_daemon_update_pull))
         .route("/api/daemon/upgrade", post(node_proxy::post_daemon_upgrade))
+        .route("/api/daemon/lkg/promote", post(node_proxy::post_daemon_lkg_promote))
         .route("/api/daemon/rollback", post(node_proxy::post_daemon_rollback))
+        .route("/api/daemon/rollback/reverse", post(node_proxy::post_daemon_rollback_reverse))
         .route("/api/security/vault", get(node_proxy::get_security_vault))
         .route(
             "/api/security/vault/{device_key}",

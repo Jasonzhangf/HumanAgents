@@ -325,6 +325,30 @@ async fn main() {
         }
         let node_id_ov = read_arg(&args, "--node-id");
         let role_ov = read_arg(&args, "--role");
+        if sub == "rollback" && args.iter().any(|a| a == "--reverse") {
+            match ha_server::daemon::reverse_rollback_release(&cfg.data_root) {
+                Ok(v) => {
+                    println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+                    return;
+                }
+                Err(e) => {
+                    eprintln!("Daemon reverse rollback error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        if sub == "lkg-promote" {
+            match ha_server::daemon::promote_current_to_lkg(&cfg.data_root, "manual", 0, 0) {
+                Ok(v) => {
+                    println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+                    return;
+                }
+                Err(e) => {
+                    eprintln!("Daemon LKG promote error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         match ha_server::daemon::run_daemon_subcommand(
             sub,
             &cfg.data_root,
@@ -360,8 +384,40 @@ async fn main() {
         }
     };
 
+    // System-level disaster auto-recovery: if >= 3 rapid crashes occurred in 5 minutes and a
+    // verified LKG backup exists, immediately roll back to LKG (reversibly!) and restart.
+    if let Some(recovered) = ha_server::daemon::check_and_trigger_startup_disaster_recovery(&cfg.data_root) {
+        eprintln!("System disaster crash-loop detected; rolled back to LKG backup: {recovered}");
+        drop(_runtime_lock);
+        let _ = ha_server::daemon::run_daemon_subcommand(
+            "restart",
+            &cfg.data_root,
+            &ui_root,
+            cfg.port,
+            None,
+            None,
+        );
+        return;
+    }
+
     // Strictly ONE KernelRuntime instance per serve process.
     let runtime = KernelRuntime::new(cfg.clone(), false);
+    // Background LKG auto-backup watcher: promotes running version after 24h continuous uptime
+    // OR 1,000 successful requests, retaining strictly the latest 2 verified LKG versions.
+    {
+        let rt_lkg = Arc::clone(&runtime);
+        let lkg_data_root = cfg.data_root.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                let uptime = rt_lkg.uptime_secs();
+                let ok_reqs = rt_lkg.successful_requests_count();
+                if let Some(promoted) = ha_server::daemon::maybe_auto_promote_lkg(&lkg_data_root, uptime, ok_reqs) {
+                    rt_lkg.broadcast_update("daemon.lkg_promoted", promoted);
+                }
+            }
+        });
+    }
     let qqbot_rt = Arc::clone(&runtime);
     let qqbot_port = cfg.port;
     let effective_ui_root = if cfg.headless { None } else { Some(ui_root) };
