@@ -15,6 +15,7 @@ import { renderApprovalInboxView } from './views/approval-inbox.js';
 import { renderDebugPane } from './views/debug-pane.js';
 import { registerDomEvents } from './dom-events.js';
 import { openSettingsModal } from './components/settings-modal.js';
+import { openVaultModal } from './components/vault-modal.js';
 
 const els = {
   sidebarEl: document.getElementById('sidebar'),
@@ -312,7 +313,25 @@ registerDomEvents({
 
 const sse = new EventSource(buildDaemonUrl('/api/events'));
 sse.addEventListener('snapshot', () => { scheduleBackgroundRefresh(300); });
-sse.addEventListener('update', () => { scheduleBackgroundRefresh(500); });
+sse.addEventListener('update', (ev) => {
+  scheduleBackgroundRefresh(500);
+  if (!ev?.data) return;
+  try {
+    const parsed = JSON.parse(ev.data);
+    if (parsed?.kind === 'vault.credential_required' && parsed?.data) {
+      const payload = parsed.data;
+      void openVaultModal({
+        deviceKey: payload.deviceKey || '',
+        machineName: payload.machineName || '',
+        username: payload.username || '',
+        credentialKind: payload.credentialKind || 'sudo',
+        reason: payload.reason || '',
+        screenshotDataUrl: payload.screenshotDataUrl || '',
+        onSaved: () => { void refreshAll(); },
+      });
+    }
+  } catch { /* ignore non-JSON SSE update */ }
+});
 sse.onerror = () => { els.livenessBadgeEl.textContent = '重连中'; };
 const flushPendingRejectionsOnLeave = () => {
   if (!state.hasUnflushedMemoryRejections) return;

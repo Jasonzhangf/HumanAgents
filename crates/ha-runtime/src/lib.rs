@@ -375,7 +375,7 @@ impl KernelRuntime {
         self.event_tx.subscribe()
     }
 
-    pub(crate) fn broadcast_update(&self, kind: &str, payload: Value) {
+    pub fn broadcast_update(&self, kind: &str, payload: Value) {
         let _ = self.event_tx.send(json!({ "kind": kind, "data": payload }));
     }
 

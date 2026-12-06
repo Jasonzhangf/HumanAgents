@@ -9,6 +9,8 @@ pub struct MachineVaultEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sudo_password: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_password: Option<String>,
@@ -36,6 +38,7 @@ fn default_schema_version() -> u32 {
 pub struct RedactedMachineVaultEntry {
     pub device_key: String,
     pub label: Option<String>,
+    pub username: Option<String>,
     pub has_sudo_password: bool,
     pub has_ssh_password: bool,
     pub env_keys: Vec<String>,
@@ -84,6 +87,7 @@ pub fn list_vault_entries_redacted(store: &MachineVaultStore) -> Vec<RedactedMac
         .map(|entry| RedactedMachineVaultEntry {
             device_key: entry.device_key.clone(),
             label: entry.label.clone(),
+            username: entry.username.clone(),
             has_sudo_password: entry
                 .sudo_password
                 .as_deref()
@@ -156,6 +160,38 @@ pub fn redact_secrets_from_output(output: &str, secrets: &[&str]) -> String {
     scrubbed
 }
 
+/// Zero-dependency RFC 4648 standard base64 encoder for embedding screenshot context data URLs.
+pub fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    let mut chunks = input.chunks_exact(3);
+    for chunk in &mut chunks {
+        let n = ((chunk[0] as u32) << 16) | ((chunk[1] as u32) << 8) | (chunk[2] as u32);
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        out.push(TABLE[(n & 0x3f) as usize] as char);
+    }
+    match chunks.remainder() {
+        [a] => {
+            let n = (*a as u32) << 16;
+            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+            out.push('=');
+            out.push('=');
+        }
+        [a, b] => {
+            let n = ((*a as u32) << 16) | ((*b as u32) << 8);
+            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+            out.push('=');
+        }
+        _ => {}
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,6 +204,7 @@ mod tests {
             MachineVaultEntry {
                 device_key: "hk-vps".into(),
                 label: Some("HongKong VPS".into()),
+                username: Some("root".into()),
                 sudo_password: Some("s3cr3t'pw!".into()),
                 ssh_password: None,
                 env_secrets: BTreeMap::from([("API_TOKEN".into(), "tok-123".into())]),
@@ -191,5 +228,8 @@ mod tests {
         let cleaned = redact_secrets_from_output("error with s3cr3t'pw! in log", &[pw]);
         assert!(!cleaned.contains("s3cr3t'pw!"));
         assert!(cleaned.contains("[REDACTED_VAULT_SECRET]"));
+        assert_eq!(encode_base64(b"hello"), "aGVsbG8=");
+        assert_eq!(encode_base64(b"hi"), "aGk=");
+        assert_eq!(encode_base64(b"abc"), "YWJj");
     }
 }

@@ -89,8 +89,33 @@ impl KernelRuntime {
                             true,
                         )
                     } else {
+                        let purpose_hint = call
+                            .arguments
+                            .get("purpose")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string)
+                            .unwrap_or_else(|| format!("执行远端提权命令：{}", raw_cmd.chars().take(120).collect::<String>()));
+                        let screenshot_url = call
+                            .arguments
+                            .get("screenshotDataUrl")
+                            .and_then(|v| v.as_str())
+                            .map(ToString::to_string);
+                        self.broadcast_update(
+                            "vault.credential_required",
+                            json!({
+                                "deviceKey": device,
+                                "machineName": device,
+                                "username": call.arguments.get("username").and_then(|v| v.as_str()).unwrap_or("sudo"),
+                                "credentialKind": "sudo",
+                                "reason": purpose_hint,
+                                "taskId": task_id,
+                                "screenshotDataUrl": screenshot_url,
+                            }),
+                        );
                         return Some(err(format!(
-                            "no sudo password found in local machine vault (`~/.humanagent/security/machine-vault.json`) for `{device}`"
+                            "no sudo password found in local machine vault for `{device}`; UI password vault dialog has been triggered for user input"
                         )));
                     }
                 } else {
@@ -202,6 +227,95 @@ impl KernelRuntime {
                     }
                     Err(e) => Some(err(format!("node.upgrade request failed: {e}"))),
                 }
+            }
+            "vault.request_credential" => {
+                let device = call
+                    .arguments
+                    .get("device")
+                    .or_else(|| call.arguments.get("deviceKey"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("");
+                if device.is_empty() {
+                    return Some(err("vault.request_credential requires non-empty `device`".into()));
+                }
+                let machine_name = call
+                    .arguments
+                    .get("machineName")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(device);
+                let username = call
+                    .arguments
+                    .get("username")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("root");
+                let cred_kind = call
+                    .arguments
+                    .get("credentialKind")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("login");
+                let reason = call
+                    .arguments
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("需要填写该机器的账号与密码以继续执行");
+                let mut screenshot_data_url = call
+                    .arguments
+                    .get("screenshotDataUrl")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| s.starts_with("data:image/"))
+                    .map(ToString::to_string);
+                if screenshot_data_url.is_none() {
+                    if let Some(path_str) = call
+                        .arguments
+                        .get("screenshotPath")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        if let Ok(bytes) = std::fs::read(path_str) {
+                            if !bytes.is_empty() && bytes.len() <= 5 * 1024 * 1024 {
+                                let ext = std::path::Path::new(path_str)
+                                    .extension()
+                                    .and_then(|e| e.to_str())
+                                    .unwrap_or("png")
+                                    .to_ascii_lowercase();
+                                let mime = match ext.as_str() {
+                                    "jpg" | "jpeg" => "image/jpeg",
+                                    "webp" => "image/webp",
+                                    _ => "image/png",
+                                };
+                                let b64 = ha_operators::vault_op::encode_base64(&bytes);
+                                screenshot_data_url = Some(format!("data:{mime};base64,{b64}"));
+                            }
+                        }
+                    }
+                }
+                let payload = json!({
+                    "deviceKey": device,
+                    "machineName": machine_name,
+                    "username": username,
+                    "credentialKind": cred_kind,
+                    "reason": reason,
+                    "taskId": task_id,
+                    "screenshotDataUrl": screenshot_data_url,
+                });
+                self.broadcast_update("vault.credential_required", payload.clone());
+                Some(ok(json!({
+                    "ok": true,
+                    "prompted": true,
+                    "deviceKey": device,
+                    "machineName": machine_name,
+                    "username": username,
+                    "credentialKind": cred_kind,
+                    "hasScreenshot": screenshot_data_url.is_some(),
+                })
+                .to_string()))
             }
             "timer.schedule" => {
                 let delay_secs = call

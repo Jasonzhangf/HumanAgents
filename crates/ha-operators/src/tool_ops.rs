@@ -895,6 +895,23 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
             }),
         },
         ToolDefinition {
+            name: "vault.request_credential".into(),
+            description: "Pop up the local Password Vault dialog in the UI when a machine login, SSH, or sudo password is missing. Displays machine name, account/username, context reason, and optional screenshot preview so the user can enter and save the password locally for future automatic reuse.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "device": { "type": "string", "description": "Target machine deviceId / key" },
+                    "machineName": { "type": "string", "description": "Human-readable machine name" },
+                    "username": { "type": "string", "description": "Account/username requiring a password (e.g. root, ubuntu, admin)" },
+                    "credentialKind": { "type": "string", "enum": ["sudo", "ssh", "login"], "description": "Credential type (default login)" },
+                    "reason": { "type": "string", "description": "Context explaining why login/password is needed" },
+                    "screenshotPath": { "type": "string", "description": "Optional local image path (png/jpg/webp) to display as visual context in the dialog" },
+                    "screenshotDataUrl": { "type": "string", "description": "Optional data:image/... URL to display as visual context" }
+                },
+                "required": ["device"]
+            }),
+        },
+        ToolDefinition {
             name: "turn.end".into(),
             description: "Commit a 3-layer checkpoint and finish the current turn with a non-empty summary. Use turn.end for: (1) any subagent (planner/worker/reviewer) returning results to its parent task (automatically mints ReviewReceipt for reviewer; do NOT call task.handoff); (2) Implicit returning results to Explicit/CEO (coding/debug requires a completed reviewer ReviewReceipt first); (3) Explicit/CEO yielding to IDLE while delegated children/tickets are running. For a completed user-facing Explicit/CEO task with no running children, call task.close instead.".into(),
             parameters: json!({ "type": "object", "properties": { "outcome": { "type": "string", "enum": ["succeeded", "failed", "stopped"] }, "title": { "type": "string" }, "summary": { "type": "string", "description": "Mandatory non-empty summary returned to the issuer." }, "detail": { "type": "string" }, "purpose": { "type": "string" }, "process": { "type": "string" }, "result": { "type": "string" }, "userSummary": { "type": "string" } }, "required": ["outcome", "summary"] }),

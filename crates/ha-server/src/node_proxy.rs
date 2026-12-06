@@ -1266,11 +1266,22 @@ pub async fn post_node_exec(
                 true,
             )
         } else {
+            st.runtime.broadcast_update(
+                "vault.credential_required",
+                json!({
+                    "deviceKey": target_device,
+                    "machineName": node_id,
+                    "username": "sudo",
+                    "credentialKind": "sudo",
+                    "reason": format!("远端执行需要 sudo 密码：{}", raw_cmd.chars().take(120).collect::<String>()),
+                }),
+            );
             return (
                 StatusCode::BAD_REQUEST,
                 Json(json!({
                     "ok": false,
-                    "error": format!("no sudo password found in local machine vault for `{target_device}`"),
+                    "credentialPrompted": true,
+                    "error": format!("no sudo password found in local machine vault for `{target_device}`; UI password vault dialog has been triggered"),
                 })),
             )
                 .into_response();
@@ -1348,6 +1359,8 @@ pub struct PutVaultEntryBody {
     #[serde(default)]
     pub label: Option<String>,
     #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
     pub sudo_password: Option<String>,
     #[serde(default)]
     pub ssh_password: Option<String>,
@@ -1373,6 +1386,7 @@ pub async fn put_security_vault_entry(
     let entry = ha_operators::vault_op::MachineVaultEntry {
         device_key: key.clone(),
         label: body.label.or(existing.label),
+        username: body.username.or(existing.username),
         sudo_password: body.sudo_password.or(existing.sudo_password),
         ssh_password: body.ssh_password.or(existing.ssh_password),
         env_secrets: if body.env_secrets.is_empty() {

@@ -1,5 +1,6 @@
 import { apiClient } from '../api/client.js';
 import { esc } from '../operators/task-tree.js';
+import { openVaultModal } from './vault-modal.js';
 
 export function closeAccountModal() {
   const modal = document.getElementById('ws-modal');
@@ -81,7 +82,10 @@ export async function openAccountModal({ onChanged } = {}) {
           ${authSectionHtml}
           <div class="acct-section-head">
             <span>同账号机器列表（${machines.length}）</span>
-            <button type="button" class="subtle-btn" id="acct-refresh-btn">刷新</button>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="subtle-btn" id="acct-vault-btn">密码保险箱</button>
+              <button type="button" class="subtle-btn" id="acct-refresh-btn">刷新</button>
+            </div>
           </div>
           <div class="acct-machines-list">${machinesHtml}</div>
         </div>
@@ -91,6 +95,7 @@ export async function openAccountModal({ onChanged } = {}) {
 
     modal.querySelectorAll('[data-close-acct-modal]').forEach((b) => b.addEventListener('click', closeAccountModal));
     document.getElementById('acct-refresh-btn')?.addEventListener('click', () => { void renderModal(); });
+    document.getElementById('acct-vault-btn')?.addEventListener('click', () => { void openVaultModal(); });
     document.getElementById('acct-logout-btn')?.addEventListener('click', async () => {
       try {
         await apiClient.ztermLogout();
