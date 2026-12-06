@@ -35,6 +35,18 @@ impl KernelRuntime {
                 effective_sandbox.extra_allowed_paths.push(p.clone());
             }
         }
+        for p in self.list_project_allowed_paths(snap.project_id.as_deref()) {
+            if !effective_sandbox.extra_allowed_paths.iter().any(|x| x == &p) {
+                effective_sandbox.extra_allowed_paths.push(p);
+            }
+        }
+        if let Some(ak) = snap.agent_key.as_deref() {
+            for p in self.list_agent_allowed_paths(ak) {
+                if !effective_sandbox.extra_allowed_paths.iter().any(|x| x == &p) {
+                    effective_sandbox.extra_allowed_paths.push(p);
+                }
+            }
+        }
         // Planner/Reviewer follow soft read-only guidance in prompts rather than hard
         // SandboxMode::ReadOnly interception, so they can run verification commands or
         // write review/plan docs when needed while still guarded by safety_guard.

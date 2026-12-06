@@ -570,12 +570,41 @@ pub struct PathBody {
     path: String,
 }
 
+pub async fn get_agent_paths(
+    State(st): State<AppState>,
+    AxumPath(key): AxumPath<String>,
+) -> Json<Value> {
+    let pid = ha_types::project_id_from_agent_key(&key);
+    let primary_path = if !pid.is_empty() && !ha_types::is_global_project(pid) {
+        st.runtime.find_project_cwd(pid)
+    } else {
+        None
+    };
+    let paths = st.runtime.list_agent_allowed_paths(&key);
+    Json(json!({
+        "ok": true,
+        "primaryPath": primary_path,
+        "allowedPaths": paths,
+    }))
+}
+
 pub async fn post_agent_paths(
     State(st): State<AppState>,
     AxumPath(key): AxumPath<String>,
     Json(body): Json<PathBody>,
 ) -> Response {
     match st.runtime.add_agent_allowed_path(&key, &body.path) {
+        Ok(paths) => Json(json!({ "ok": true, "allowedPaths": paths })).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
+    }
+}
+
+pub async fn post_agent_paths_remove(
+    State(st): State<AppState>,
+    AxumPath(key): AxumPath<String>,
+    Json(body): Json<PathBody>,
+) -> Response {
+    match st.runtime.remove_agent_allowed_path(&key, &body.path) {
         Ok(paths) => Json(json!({ "ok": true, "allowedPaths": paths })).into_response(),
         Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
     }

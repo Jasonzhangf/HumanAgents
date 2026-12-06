@@ -575,7 +575,10 @@ export function registerSidebarEvents(ctx) {
       state.selectedUserSeq = null;
       state.selectedRequestId = null;
       state.debugReqIndex = null;
+      const dbgSummary = document.getElementById('debug-summary');
+      if (dbgSummary) dbgSummary.textContent = '上下文';
       sidebarEl.classList.remove('open');
+      window.dispatchEvent(new CustomEvent('ha:agent-changed', { detail: { agentKey: nextAgentKey } }));
       void refreshAll();
       return;
     }

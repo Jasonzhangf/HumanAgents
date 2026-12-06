@@ -254,6 +254,10 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     if (item.role === 'system') return 2;
     return 3;
   };
+  const latestTimelineMsgMs = visibleMessages.reduce((acc, m) => {
+    const ts = Date.parse(m.ts || '') || 0;
+    return ts > acc ? ts : acc;
+  }, 0);
   const timeline = [
     ...visibleMessages.map((m, idx) => {
       const sortMs = Date.parse(m.ts || '') || 0;
@@ -275,9 +279,9 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     ...liveTasks.map((t, idx) => ({
       kind: 'task',
       role: 'task',
-      // Keep live tasks chronologically anchored at creation time so mid-turn user steer inputs
-      // render in real time order relative to when the task started (never sinking live cards below later turns).
-      sortMs: Date.parse(t.createdAt || t.updatedAt || '') || 0,
+      // Always anchor live running/waiting/blocked task cards at the bottom of the active session
+      // (after the latest message), so long-running tasks are NEVER buried hours up in scrollback.
+      sortMs: Math.max(latestTimelineMsgMs + 1, Date.parse(t.updatedAt || t.createdAt || '') || Date.now()),
       order: stableTasks.length + idx,
       html: `<div class="live-timeline-card"><div class="live-zone-head"><span class="pulse-dot"></span><span>${esc(isAttentionTaskStatus(t.status) ? '待审批' : '进行中')}</span></div>${renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: true, allowUserAction: isUserFacingAgent })}</div>`,
     })),

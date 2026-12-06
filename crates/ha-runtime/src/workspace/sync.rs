@@ -282,12 +282,44 @@ impl KernelRuntime {
             .collect()
     }
 
+    fn canonical_path_owner_key(agent_key: &str) -> String {
+        let pid = ha_types::project_id_from_agent_key(agent_key);
+        if pid.is_empty() || ha_types::is_global_project(pid) {
+            agent_key.to_string()
+        } else {
+            ha_types::agent_key_for_project(pid, ha_types::ConsoleAgentRole::Explicit)
+        }
+    }
+
     pub fn list_agent_allowed_paths(&self, agent_key: &str) -> Vec<String> {
-        let p = self.agent_safe_dir(agent_key).join("allowed-paths.json");
-        std::fs::read_to_string(&p)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
-            .unwrap_or_default()
+        let owner = Self::canonical_path_owner_key(agent_key);
+        let mut out = Vec::new();
+        for key in [owner.as_str(), agent_key] {
+            let p = self.agent_safe_dir(key).join("allowed-paths.json");
+            if let Some(items) = std::fs::read_to_string(&p)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+            {
+                for item in items {
+                    if !item.trim().is_empty() && !out.iter().any(|x| x == &item) {
+                        out.push(item);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn list_project_allowed_paths(&self, project_id: Option<&str>) -> Vec<String> {
+        let Some(pid) = project_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !ha_types::is_global_project(s))
+        else {
+            return Vec::new();
+        };
+        let explicit_key =
+            ha_types::agent_key_for_project(pid, ha_types::ConsoleAgentRole::Explicit);
+        self.list_agent_allowed_paths(&explicit_key)
     }
 
     pub fn add_agent_allowed_path(
@@ -299,13 +331,32 @@ impl KernelRuntime {
         if trimmed.is_empty() {
             return Err(KernelError::Invalid("path is required".into()));
         }
-        let dir = self.agent_safe_dir(agent_key);
+        let owner = Self::canonical_path_owner_key(agent_key);
+        let dir = self.agent_safe_dir(&owner);
         let _ = std::fs::create_dir_all(&dir);
         let p = dir.join("allowed-paths.json");
-        let mut list = self.list_agent_allowed_paths(agent_key);
+        let mut list = self.list_agent_allowed_paths(&owner);
         if !list.iter().any(|x| x == trimmed) {
             list.push(trimmed.to_string());
         }
+        if let Ok(raw) = serde_json::to_string_pretty(&list) {
+            let _ = write_file_atomic(&p, &raw);
+        }
+        Ok(list)
+    }
+
+    pub fn remove_agent_allowed_path(
+        &self,
+        agent_key: &str,
+        path_val: &str,
+    ) -> Result<Vec<String>, KernelError> {
+        let trimmed = path_val.trim();
+        let owner = Self::canonical_path_owner_key(agent_key);
+        let dir = self.agent_safe_dir(&owner);
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("allowed-paths.json");
+        let mut list = self.list_agent_allowed_paths(&owner);
+        list.retain(|x| x != trimmed);
         if let Ok(raw) = serde_json::to_string_pretty(&list) {
             let _ = write_file_atomic(&p, &raw);
         }

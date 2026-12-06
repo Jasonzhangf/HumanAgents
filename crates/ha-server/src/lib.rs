@@ -153,7 +153,14 @@ pub fn build_router_with_options(
         .route("/api/agents/{key}/board", post(routes::api::post_agent_board))
         .route("/api/agents/{key}/tickets", post(routes::api::post_agent_ticket))
         .route("/api/agents/{key}/comm", post(routes::api::post_agent_comm))
-        .route("/api/agents/{key}/paths", post(routes::api::post_agent_paths))
+        .route(
+            "/api/agents/{key}/paths",
+            get(routes::api::get_agent_paths).post(routes::api::post_agent_paths),
+        )
+        .route(
+            "/api/agents/{key}/paths/remove",
+            post(routes::api::post_agent_paths_remove),
+        )
         .route("/api/agents/{key}/session/remove", post(routes::api::post_session_remove))
         .route("/api/agents/{key}/session/fork", post(routes::api::post_session_fork))
         .route("/api/agents/{key}/session/rerun", post(routes::api::post_session_rerun))

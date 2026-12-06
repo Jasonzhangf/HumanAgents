@@ -176,7 +176,206 @@ export function createComposerEvents(ctx) {
     return collected;
   }
 
-  attachImageBtn?.addEventListener('click', () => imageFileInput?.click());
+  const plusMenuEl = document.getElementById('composer-plus-menu');
+  const plusMenuImageBtn = document.getElementById('plus-menu-image');
+  const plusMenuPathsBtn = document.getElementById('plus-menu-paths');
+  const pathsBarEl = document.getElementById('composer-paths-bar');
+  const pathsModalEl = document.getElementById('project-paths-modal');
+  const pathsModalTitleEl = document.getElementById('project-paths-title');
+  const pathsListEl = document.getElementById('project-paths-list');
+  const pathsAddForm = document.getElementById('project-paths-add-form');
+  const pathsInputEl = document.getElementById('project-paths-input');
+  const pathsQuickPicksEl = document.getElementById('project-paths-quick-picks');
+  const closePathsModalBtn = document.getElementById('close-project-paths-modal');
+
+  let cachedPathsAgentKey = null;
+  let cachedPathsData = { primaryPath: null, allowedPaths: [] };
+
+  function shortFolderName(p) {
+    const clean = String(p || '').replace(/\/+$/, '');
+    const parts = clean.split('/').filter(Boolean);
+    return parts.length > 0 ? parts[parts.length - 1] : clean;
+  }
+
+  function renderPathsBar() {
+    if (!pathsBarEl) return;
+    const { agent, proj } = findCurrentSelection();
+    if (!agent || (agent.role !== 'explicit' && agent.role !== 'ceo')) {
+      pathsBarEl.classList.add('hidden');
+      pathsBarEl.innerHTML = '';
+      return;
+    }
+    const primary = cachedPathsData.primaryPath || proj?.cwd || '';
+    const extras = Array.isArray(cachedPathsData.allowedPaths) ? cachedPathsData.allowedPaths : [];
+    const chips = [];
+    if (primary) {
+      chips.push(`<span class="composer-path-chip is-primary" title="${esc(primary)}">📁 ${esc(shortFolderName(primary))} <em>主目录</em></span>`);
+    }
+    for (const p of extras) {
+      chips.push(`<span class="composer-path-chip" title="${esc(p)}">📁 ${esc(shortFolderName(p))}<button type="button" class="composer-path-rm" data-quick-remove-path="${esc(p)}" title="移除授权目录">×</button></span>`);
+    }
+    chips.push('<button type="button" class="composer-path-add-btn" data-open-paths-modal="true" title="添加本项目免审批访问目录">+ 授权目录</button>');
+    pathsBarEl.innerHTML = chips.join('');
+    pathsBarEl.classList.remove('hidden');
+  }
+
+  function renderPathsModal() {
+    if (!pathsListEl) return;
+    const { proj } = findCurrentSelection();
+    const projName = proj?.name ? String(proj.name).replace(/\s*项目$/, '') : '当前项目';
+    if (pathsModalTitleEl) pathsModalTitleEl.textContent = `授权目录 · ${projName}`;
+    const primary = cachedPathsData.primaryPath || proj?.cwd || '';
+    const extras = Array.isArray(cachedPathsData.allowedPaths) ? cachedPathsData.allowedPaths : [];
+    const rows = [];
+    if (primary) {
+      rows.push(`
+        <div class="project-path-row is-primary">
+          <div class="project-path-info">
+            <span class="project-path-name">📁 ${esc(shortFolderName(primary))}</span>
+            <span class="project-path-full">${esc(primary)}</span>
+          </div>
+          <span class="project-path-primary-badge">Primary</span>
+        </div>
+      `);
+    }
+    for (const p of extras) {
+      rows.push(`
+        <div class="project-path-row">
+          <div class="project-path-info">
+            <span class="project-path-name">📁 ${esc(shortFolderName(p))}</span>
+            <span class="project-path-full">${esc(p)}</span>
+          </div>
+          <button type="button" class="subtle-btn project-path-del-btn" data-modal-remove-path="${esc(p)}" title="移除该目录">×</button>
+        </div>
+      `);
+    }
+    if (rows.length === 0) {
+      rows.push('<div class="muted" style="font-size:12px;padding:6px 2px;">暂无已配置目录</div>');
+    }
+    pathsListEl.innerHTML = rows.join('');
+
+    if (pathsQuickPicksEl) {
+      const existingSet = new Set([primary, ...extras].filter(Boolean));
+      const candidates = [];
+      for (const w of (state.workspaces || [])) {
+        for (const pr of (w.projects || [])) {
+          if (pr.cwd && !existingSet.has(pr.cwd)) {
+            candidates.push({ name: String(pr.name || shortFolderName(pr.cwd)).replace(/\s*项目$/, ''), cwd: pr.cwd });
+          }
+        }
+      }
+      pathsQuickPicksEl.innerHTML = candidates.length > 0
+        ? `<div class="project-paths-quick-label">快速添加已有工作区目录：</div><div class="project-paths-quick-list">${candidates.slice(0, 8).map((c) => `<button type="button" class="subtle-btn" data-quick-add-path="${esc(c.cwd)}" title="${esc(c.cwd)}">+ ${esc(c.name)}</button>`).join('')}</div>`
+        : '';
+    }
+  }
+
+  async function refreshProjectPaths(force = false) {
+    const { agent } = findCurrentSelection();
+    if (!agent || (agent.role !== 'explicit' && agent.role !== 'ceo')) {
+      cachedPathsAgentKey = null;
+      cachedPathsData = { primaryPath: null, allowedPaths: [] };
+      renderPathsBar();
+      return;
+    }
+    if (!force && cachedPathsAgentKey === agent.key) {
+      renderPathsBar();
+      return;
+    }
+    cachedPathsAgentKey = agent.key;
+    const res = await apiClient.getAgentPaths(agent.key);
+    if (cachedPathsAgentKey !== agent.key) return;
+    cachedPathsData = {
+      primaryPath: res?.primaryPath || null,
+      allowedPaths: Array.isArray(res?.allowedPaths) ? res.allowedPaths : [],
+    };
+    renderPathsBar();
+    if (pathsModalEl && !pathsModalEl.classList.contains('hidden')) {
+      renderPathsModal();
+    }
+  }
+
+  async function openPathsModal() {
+    plusMenuEl?.classList.add('hidden');
+    await refreshProjectPaths(true);
+    renderPathsModal();
+    pathsModalEl?.classList.remove('hidden');
+    pathsInputEl?.focus();
+  }
+
+  attachImageBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    plusMenuEl?.classList.toggle('hidden');
+  });
+  plusMenuImageBtn?.addEventListener('click', () => {
+    plusMenuEl?.classList.add('hidden');
+    imageFileInput?.click();
+  });
+  plusMenuPathsBtn?.addEventListener('click', () => {
+    void openPathsModal();
+  });
+  document.addEventListener('click', (e) => {
+    if (plusMenuEl && !plusMenuEl.classList.contains('hidden') && !e.target.closest('#composer-plus-wrap')) {
+      plusMenuEl.classList.add('hidden');
+    }
+  });
+  pathsBarEl?.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-open-paths-modal]')) {
+      void openPathsModal();
+      return;
+    }
+    const rmBtn = e.target.closest('[data-quick-remove-path]');
+    if (rmBtn) {
+      const p = rmBtn.getAttribute('data-quick-remove-path');
+      const { agent } = findCurrentSelection();
+      if (p && agent) {
+        await apiClient.removeAgentPath(agent.key, p).catch(() => {});
+        await refreshProjectPaths(true);
+      }
+    }
+  });
+  closePathsModalBtn?.addEventListener('click', () => pathsModalEl?.classList.add('hidden'));
+  pathsModalEl?.addEventListener('click', async (e) => {
+    if (e.target === pathsModalEl) {
+      pathsModalEl.classList.add('hidden');
+      return;
+    }
+    const rmBtn = e.target.closest('[data-modal-remove-path]');
+    if (rmBtn) {
+      const p = rmBtn.getAttribute('data-modal-remove-path');
+      const { agent } = findCurrentSelection();
+      if (p && agent) {
+        await apiClient.removeAgentPath(agent.key, p).catch(() => {});
+        await refreshProjectPaths(true);
+        renderPathsModal();
+      }
+      return;
+    }
+    const addPickBtn = e.target.closest('[data-quick-add-path]');
+    if (addPickBtn) {
+      const p = addPickBtn.getAttribute('data-quick-add-path');
+      const { agent } = findCurrentSelection();
+      if (p && agent) {
+        await apiClient.addAgentPath(agent.key, p).catch(() => {});
+        await refreshProjectPaths(true);
+        renderPathsModal();
+      }
+    }
+  });
+  pathsAddForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const p = String(pathsInputEl?.value || '').trim();
+    const { agent } = findCurrentSelection();
+    if (!p || !agent) return;
+    pathsInputEl.value = '';
+    await apiClient.addAgentPath(agent.key, p).catch(() => {});
+    await refreshProjectPaths(true);
+    renderPathsModal();
+  });
+  window.addEventListener('ha:agent-changed', () => {
+    void refreshProjectPaths(true);
+  });
+  setTimeout(() => void refreshProjectPaths(true), 400);
   imageFileInput?.addEventListener('change', async (e) => {
     const target = e.target;
     if (target?.files?.length) {
