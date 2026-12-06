@@ -891,7 +891,14 @@ impl KernelRuntime {
             (found, resolved_model)
         };
 
-        let Some(entry) = entry_opt else {
+        let Some(mut entry) = entry_opt else {
+            if let Some(routable_default) = self.resolve_first_routable_default_provider() {
+                let mut alt_snap = snap.clone();
+                alt_snap.subagent_role = None;
+                alt_snap.provider_id = Some(routable_default.id);
+                alt_snap.model_override = None;
+                return Box::pin(self.resolve_live_endpoint_for_task(&alt_snap)).await;
+            }
             return Ok(snap
                 .provider_id
                 .as_deref()
@@ -904,6 +911,20 @@ impl KernelRuntime {
                 .cloned()
                 .unwrap_or_else(|| self.config.default_endpoint.clone()));
         };
+
+        let mut chosen_model = chosen_model;
+        if !self.is_provider_auth_and_probe_routable(&entry.id) {
+            if let Some(routable_default) = self.resolve_first_routable_default_provider() {
+                if routable_default.id != entry.id {
+                    entry = routable_default;
+                    chosen_model = entry
+                        .model
+                        .clone()
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| entry.models.first().cloned());
+                }
+            }
+        }
 
         if !entry.enabled {
             return Err(format!("Provider '{}' 已被停用，请在系统设置中启用或切换默认 Provider。", entry.id));

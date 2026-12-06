@@ -110,6 +110,20 @@ pub async fn post_provider_defaults(
     State(st): State<AppState>,
     Json(req): Json<ProviderDefaultsReq>,
 ) -> Response {
+    if let Err(e) = st
+        .runtime
+        .validate_provider_routing_with_probe(
+            req.default_provider.as_deref(),
+            &req.subagent_defaults,
+        )
+        .await
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response();
+    }
     match st
         .runtime
         .update_provider_defaults(req.default_provider, req.default_model, req.subagent_defaults)

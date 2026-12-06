@@ -72,6 +72,140 @@ impl KernelRuntime {
             .unwrap_or(false)
     }
 
+    /// Returns `true` iff the provider exists, is enabled, has valid credentials
+    /// (specifically blocking unauthenticated `codex-oauth` / ChatGPT providers),
+    /// and has not failed probe / opened its circuit breaker.
+    pub fn is_provider_auth_and_probe_routable(&self, provider_id: &str) -> bool {
+        let canon = canonical_provider_id(provider_id);
+        let (entry_opt, health_opt) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            (
+                st.provider_pool.get(canon).cloned(),
+                st.provider_health.get(canon).cloned(),
+            )
+        };
+        let Some(entry) = entry_opt else {
+            return false;
+        };
+        if !entry.enabled {
+            return false;
+        }
+        if entry.kind == "codex-oauth" && self.load_codex_oauth_token(&entry.id).is_none() {
+            return false;
+        }
+        if self.config.provider_mode != "fake" {
+            if let Some(h) = health_opt {
+                let now = now_epoch_ms();
+                if !is_provider_routable(&h, now) {
+                    return false;
+                }
+                if h.total_probes > 0 && h.last_success_at_ms.is_none() {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Picks the best currently routable default provider (preferring configured default,
+    /// then `rcc-responses`, then any enabled routable HTTP/RCC provider).
+    pub fn resolve_first_routable_default_provider(&self) -> Option<ha_config::ProviderPoolEntry> {
+        let (default_pid, pool_entries): (Option<String>, Vec<ha_config::ProviderPoolEntry>) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            (
+                st.default_provider_id.clone(),
+                st.provider_pool.values().cloned().collect(),
+            )
+        };
+        if let Some(dp) = default_pid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let canon = canonical_provider_id(dp);
+            if self.is_provider_auth_and_probe_routable(canon) {
+                if let Some(e) = pool_entries.iter().find(|e| e.id == canon) {
+                    return Some(e.clone());
+                }
+            }
+        }
+        if self.is_provider_auth_and_probe_routable("rcc-responses") {
+            if let Some(e) = pool_entries.iter().find(|e| e.id == "rcc-responses") {
+                return Some(e.clone());
+            }
+        }
+        if let Some(e) = pool_entries
+            .iter()
+            .find(|e| e.kind == "http" && self.is_provider_auth_and_probe_routable(&e.id))
+        {
+            return Some(e.clone());
+        }
+        pool_entries
+            .into_iter()
+            .find(|e| self.is_provider_auth_and_probe_routable(&e.id))
+    }
+
+    /// Enforces the Probe-Pass & Auth Gate before any routing config (`defaultProvider` /
+    /// `subagentDefaults`) is allowed to take effect. Unspecified roles remain empty and
+    /// automatically inherit the system default provider/model.
+    pub async fn validate_provider_routing_with_probe(
+        self: &Arc<Self>,
+        default_provider: Option<&str>,
+        subagent_defaults: &BTreeMap<String, ha_config::SubagentDefaultConfig>,
+    ) -> Result<(), crate::KernelError> {
+        let mut target_pids: Vec<String> = Vec::new();
+        let mut push_pid = |raw: Option<&str>| {
+            if let Some(p) = raw.map(str::trim).filter(|s| !s.is_empty()) {
+                let canon = canonical_provider_id(p).to_string();
+                if !target_pids.contains(&canon) {
+                    target_pids.push(canon);
+                }
+            }
+        };
+        push_pid(default_provider);
+        for cfg in subagent_defaults.values() {
+            push_pid(cfg.provider.as_deref());
+            push_pid(cfg.fallback_provider.as_deref());
+            for fb in &cfg.fallback_providers {
+                push_pid(Some(fb.as_str()));
+            }
+        }
+
+        for pid in target_pids {
+            let entry = {
+                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                st.provider_pool.get(&pid).cloned()
+            }
+            .ok_or_else(|| {
+                crate::KernelError::Invalid(format!(
+                    "路由 Provider `{pid}` 不在当前节点的 Provider Pool 中，无法生效。"
+                ))
+            })?;
+            if !entry.enabled {
+                return Err(crate::KernelError::Invalid(format!(
+                    "路由 Provider `{pid}` 已停用，请先启用并通过 Probe 后再设为路由目标。"
+                )));
+            }
+            if entry.kind == "codex-oauth" && self.load_codex_oauth_token(&entry.id).is_none() {
+                return Err(crate::KernelError::Invalid(format!(
+                    "路由 Provider `{pid}` (Codex OAuth / ChatGPT) 尚未完成认证，禁止生效；请先完成 OAuth 授权或改用 RCC。"
+                )));
+            }
+            if self.config.provider_mode != "fake" {
+                let health = self
+                    .probe_provider_health_now(&pid)
+                    .await
+                    .map_err(crate::KernelError::Invalid)?;
+                if health.last_success_at_ms.is_none() || health.consecutive_failures > 0 {
+                    let err_detail = health
+                        .last_error
+                        .as_deref()
+                        .unwrap_or("probe failed");
+                    return Err(crate::KernelError::Invalid(format!(
+                        "路由 Provider `{pid}` 未通过 Probe 检测（{err_detail}），路由配置已拦截且未生效。"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Executes a real minimal 1-message prompt probe (`"Reply with OK only."`) against
     /// a configured provider in `provider_pool` and updates its circuit-breaker state.
     pub async fn probe_provider_health_now(
@@ -157,7 +291,15 @@ impl KernelRuntime {
                 .cloned()
                 .unwrap_or_else(|| ProviderHealthState::new(pid));
             let eff_circuit = effective_circuit_state(&h, now);
-            let routable = eff_circuit != CircuitState::Open;
+            let oauth_unauthed =
+                entry.kind == "codex-oauth" && self.load_codex_oauth_token(&entry.id).is_none();
+            let probe_never_passed = self.config.provider_mode != "fake"
+                && h.total_probes > 0
+                && h.last_success_at_ms.is_none();
+            let routable = entry.enabled
+                && !oauth_unauthed
+                && !probe_never_passed
+                && eff_circuit != CircuitState::Open;
             providers_out.push(json!({
                 "providerId": pid,
                 "label": entry.label.as_deref().unwrap_or(pid),
@@ -240,6 +382,9 @@ impl KernelRuntime {
             )
         };
         for (fb_provider, fb_model) in chain {
+            if !self.is_provider_auth_and_probe_routable(&fb_provider) {
+                continue;
+            }
             let mut alt_snap = snap.clone();
             alt_snap.subagent_role = None;
             alt_snap.provider_id = Some(fb_provider.clone());

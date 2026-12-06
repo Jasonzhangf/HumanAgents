@@ -2092,46 +2092,55 @@ impl KernelRuntime {
     /// for any task in a hierarchy so Planner, Reviewer, and `task.update` always align
     /// against the original user intent without scope drift.
     pub fn resolve_origin_anchor_for_task(&self, task_id: &str) -> Option<String> {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        let mut cur_id = task_id.to_string();
-        let mut seen = HashSet::new();
-        let mut root_snap = st.tasks.get(&cur_id)?;
-        for _ in 0..12 {
-            if !seen.insert(cur_id.clone()) {
-                break;
+        let (root_task_id, root_project_id, root_title, root_directive, ticket_id) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let mut cur_id = task_id.to_string();
+            let mut seen = HashSet::new();
+            let mut root_snap = st.tasks.get(&cur_id)?;
+            for _ in 0..12 {
+                if !seen.insert(cur_id.clone()) {
+                    break;
+                }
+                let Some(parent_id) = root_snap.parent_task_id.as_deref() else {
+                    break;
+                };
+                if let Some(parent_snap) = st.tasks.get(parent_id) {
+                    cur_id = parent_id.to_string();
+                    root_snap = parent_snap;
+                } else {
+                    break;
+                }
             }
-            let Some(parent_id) = root_snap.parent_task_id.as_deref() else {
-                break;
-            };
-            if let Some(parent_snap) = st.tasks.get(parent_id) {
-                cur_id = parent_id.to_string();
-                root_snap = parent_snap;
-            } else {
-                break;
-            }
-        }
-        let ticket_id = root_snap
-            .ticket_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let (anchor_title, anchor_body) = if let Some(tid) = ticket_id {
-            if let Some(tkt) = st.tickets.get(tid) {
+            let tid = root_snap
+                .ticket_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            (
+                root_snap.task_id.clone(),
+                root_snap.project_id.clone(),
+                root_snap.title.trim().to_string(),
+                root_snap.directive.trim().to_string(),
+                tid,
+            )
+        };
+        let (anchor_title, anchor_body) = if let Some(ref tid) = ticket_id {
+            if let Some(tkt) = self
+                .list_structured_tickets(root_project_id.as_deref())
+                .into_iter()
+                .chain(self.list_structured_tickets(None))
+                .find(|t| t.ticket_id == *tid)
+            {
                 (
                     tkt.title.trim().to_string(),
                     tkt.description.trim().to_string(),
                 )
             } else {
-                (
-                    root_snap.title.trim().to_string(),
-                    root_snap.directive.trim().to_string(),
-                )
+                (root_title, root_directive)
             }
         } else {
-            (
-                root_snap.title.trim().to_string(),
-                root_snap.directive.trim().to_string(),
-            )
+            (root_title, root_directive)
         };
         if anchor_title.is_empty() && anchor_body.is_empty() {
             return None;
@@ -2139,8 +2148,8 @@ impl KernelRuntime {
         let body_clipped: String = anchor_body.chars().take(600).collect();
         Some(format!(
             "[原始需求锚点 · Origin Anchor | rootTask={} | ticket={}]\n原始标题：{}\n原始需求：{}",
-            root_snap.task_id,
-            ticket_id.unwrap_or("无"),
+            root_task_id,
+            ticket_id.as_deref().unwrap_or("无"),
             anchor_title,
             body_clipped,
         ))
@@ -6331,6 +6340,137 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(3))
             .expect("detect_stalled_active_tasks_at must not deadlock on self.state RwLock");
         assert!(alerted.contains(&tid));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_origin_anchor_walks_parent_chain_to_root_task() {
+        let dir = std::env::temp_dir().join(format!("ha-origin-anchor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg = ha_config::resolve_kernel_config(None);
+        cfg.data_root = dir.clone();
+        cfg.provider_mode = "fake".into();
+        let rt = KernelRuntime::new(cfg, true);
+
+        let root = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "简单巡检脚本".into(),
+                    directive: "只写一个轻量自检脚本，发现异常上报".into(),
+                    project_id: Some("gp-mvp".into()),
+                    creator_id: Some("gp-mvp:ceo".into()),
+                    initial_owner: Some("gp-mvp:explicit".into()),
+                    agent_key: Some("gp-mvp:explicit".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let child = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Planner 拆解".into(),
+                    directive: "制定最小执行计划".into(),
+                    project_id: Some("gp-mvp".into()),
+                    parent_task_id: Some(root.snapshot.task_id.clone()),
+                    creator_id: Some("gp-mvp:explicit".into()),
+                    initial_owner: Some("gp-mvp:implicit".into()),
+                    agent_key: Some("gp-mvp:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let anchor = rt
+            .resolve_origin_anchor_for_task(&child.snapshot.task_id)
+            .expect("must resolve root origin anchor");
+        assert!(anchor.contains(&root.snapshot.task_id));
+        assert!(anchor.contains("简单巡检脚本"));
+        assert!(anchor.contains("只写一个轻量自检脚本"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_codex_oauth_is_not_routable_and_falls_back_to_rcc_default() {
+        let dir = std::env::temp_dir().join(format!("ha-provider-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg = ha_config::resolve_kernel_config(None);
+        cfg.data_root = dir.clone();
+        cfg.provider_mode = "fake".into();
+        let rt = KernelRuntime::new(cfg, true);
+
+        {
+            let mut st = rt.write_state();
+            st.provider_pool.insert(
+                "codex-oauth".into(),
+                ha_config::ProviderPoolEntry {
+                    id: "codex-oauth".into(),
+                    kind: "codex-oauth".into(),
+                    label: Some("Unauthed Codex".into()),
+                    protocol: Some("codex-responses".into()),
+                    base_url: Some("https://chatgpt.com/backend-api".into()),
+                    api_key: None,
+                    model: Some("gpt-5.4".into()),
+                    models: vec!["gpt-5.4".into()],
+                    headers: BTreeMap::new(),
+                    timeout_ms: None,
+                    effort: None,
+                    prompt_mode: None,
+                    profile: None,
+                    enabled: true,
+                },
+            );
+            st.provider_pool.insert(
+                "rcc-responses".into(),
+                ha_config::ProviderPoolEntry {
+                    id: "rcc-responses".into(),
+                    kind: "http".into(),
+                    label: Some("RCC Responses".into()),
+                    protocol: Some("responses".into()),
+                    base_url: Some("http://100.66.1.82:4444".into()),
+                    api_key: None,
+                    model: Some("deepseek-v4.1-flash".into()),
+                    models: vec!["deepseek-v4.1-flash".into()],
+                    headers: BTreeMap::new(),
+                    timeout_ms: Some(120000),
+                    effort: None,
+                    prompt_mode: None,
+                    profile: None,
+                    enabled: true,
+                },
+            );
+            st.default_provider_id = Some("rcc-responses".into());
+            st.default_model_id = Some("deepseek-v4.1-flash".into());
+        }
+
+        assert!(!rt.is_provider_auth_and_probe_routable("codex-oauth"));
+        assert!(rt.is_provider_auth_and_probe_routable("rcc-responses"));
+
+        // Setting unauthenticated codex-oauth as default must be rejected
+        let reject = rt
+            .validate_provider_routing_with_probe(Some("codex-oauth"), &BTreeMap::new())
+            .await;
+        assert!(reject.is_err(), "unauthenticated codex-oauth must be rejected");
+
+        // Unauthenticated codex-oauth task automatically falls back to default (rcc-responses)
+        let mut snap = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "probe gate test".into(),
+                    directive: "check fallback".into(),
+                    project_id: Some("gp-mvp".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap()
+            .snapshot;
+        snap.provider_id = Some("codex-oauth".into());
+        let ep = rt.resolve_live_endpoint_for_task(&snap).await.unwrap();
+        assert_eq!(ep.base_url, "http://100.66.1.82:4444");
+        assert_eq!(ep.model, "deepseek-v4.1-flash");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
