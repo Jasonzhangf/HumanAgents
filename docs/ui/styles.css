@@ -4228,3 +4228,152 @@ body.is-col-resizing {
   font-size: 11px;
   padding: 2px 8px;
 }
+
+/* === Clear Visual Separation: Interactive Controls vs. Content Prose === */
+.subtle-btn,
+#open-context-btn {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: #e4e4e7;
+  background: rgba(255, 255, 255, 0.065);
+  border: 1px solid rgba(255, 255, 255, 0.17);
+  border-radius: 6px;
+  padding: 3px 9px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.subtle-btn:hover,
+#open-context-btn:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.13);
+  border-color: rgba(255, 255, 255, 0.34);
+}
+.subtle-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.tool-tab {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  color: #d4d4d8;
+  font-weight: 500;
+}
+.tool-tab:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.08);
+}
+.tool-tab.active {
+  color: #111113;
+  background: #f4f4f5;
+  font-weight: 600;
+}
+
+/* Sticky Session Entry / Back Breadcrumb Bar: elevated chrome distinct from chat prose */
+.nav-breadcrumb-bar.is-sticky {
+  background: #18181b;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+  padding: 7px 10px;
+  margin: 0 0 12px;
+}
+.nav-back-btn {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 6px;
+  padding: 4px 11px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.nav-back-btn:hover {
+  background: rgba(255, 255, 255, 0.2);
+  border-color: rgba(255, 255, 255, 0.45);
+}
+.nav-crumb {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  color: #d4d4d8;
+  font-weight: 500;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  padding: 2px 7px;
+  border-radius: 5px;
+}
+.nav-crumb:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.26);
+}
+.nav-crumb.current {
+  color: #ffffff;
+  background: transparent;
+  border-color: transparent;
+  font-weight: 600;
+}
+.nav-home-btn {
+  color: #f4f4f5;
+  background: rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  font-weight: 600;
+  padding: 4px 10px;
+}
+
+/* Right Pane Controls: clear interactive entries (never dim disabled gray) */
+.debug-mode-tab {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  color: #d4d4d8;
+  font-weight: 500;
+}
+.debug-mode-tab:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.08);
+}
+.debug-mode-tab.active {
+  background: rgba(255, 255, 255, 0.15);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  font-weight: 600;
+}
+.debug-folder-drawer,
+.debug-req-drawer {
+  border-bottom: none;
+  padding: 3px 0;
+}
+.debug-folder-drawer > summary,
+.debug-req-drawer > summary {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  color: #e4e4e7;
+  font-weight: 500;
+  font-size: 11.5px;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  padding: 5px 8px;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.debug-folder-drawer > summary:hover,
+.debug-req-drawer > summary:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+.reg-chain-actions {
+  opacity: 0.9;
+}
+.reg-chain-act {
+  color: #e4e4e7;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 4px;
+  padding: 0 5px;
+}
+.reg-chain-act:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.34);
+}
