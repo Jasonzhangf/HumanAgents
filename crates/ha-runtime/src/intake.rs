@@ -217,6 +217,79 @@ impl KernelRuntime {
         }))
     }
 
+    pub fn is_agent_busy_for_user_input(&self, agent_key: &str) -> bool {
+        let st = self.read_state();
+        st.active.iter().any(|aid| {
+            st.tasks
+                .get(aid)
+                .map(|t| {
+                    t.agent_key.as_deref() == Some(agent_key)
+                        || t.current_owner.as_deref() == Some(agent_key)
+                })
+                .unwrap_or(false)
+        })
+    }
+
+    pub async fn promote_queued_prompt_to_steer(
+        self: &Arc<Self>,
+        id: &str,
+    ) -> Result<Value, KernelError> {
+        let Some(item) = self.take_queued_prompt_by_id(id) else {
+            return Err(KernelError::Invalid(format!("queued prompt not found: {id}")));
+        };
+        self.receive_chat_with_provider(
+            &item.text,
+            Some(&item.agent_key),
+            item.task_id.as_deref(),
+            item.images,
+            item.provider_id.as_deref(),
+            Some("steer"),
+        )
+        .await
+    }
+
+    /// When an Explicit/CEO agent finishes its active turn and has queued user prompts,
+    /// drains them and merges multiple queued prompts into one combined dispatch.
+    pub async fn flush_queued_prompts_if_agent_idle(self: &Arc<Self>, agent_key: &str) {
+        if self.is_agent_busy_for_user_input(agent_key) {
+            return;
+        }
+        let items = self.drain_queued_prompts_for_agent(agent_key);
+        if items.is_empty() {
+            return;
+        }
+        let (combined_text, combined_images, provider_id, task_id) = if items.len() == 1 {
+            let it = items.into_iter().next().unwrap();
+            (it.text, it.images, it.provider_id, it.task_id)
+        } else {
+            let text = items
+                .iter()
+                .enumerate()
+                .map(|(idx, it)| format!("{}. {}", idx + 1, it.text.trim()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mut imgs = Vec::new();
+            let mut pid = None;
+            for it in &items {
+                imgs.extend(it.images.clone());
+                if it.provider_id.is_some() {
+                    pid = it.provider_id.clone();
+                }
+            }
+            (text, imgs, pid, None)
+        };
+        let _ = self
+            .receive_chat_with_provider(
+                &combined_text,
+                Some(agent_key),
+                task_id.as_deref(),
+                combined_images,
+                provider_id.as_deref(),
+                Some("flush"),
+            )
+            .await;
+    }
+
     pub async fn receive_chat(
         self: &Arc<Self>,
         text: &str,
@@ -303,7 +376,33 @@ impl KernelRuntime {
         let explicit_steer_mode = mode
             .map(|m| m.trim().eq_ignore_ascii_case("steer"))
             .unwrap_or(false);
-        let resolved_steer_tid = if explicit_steer_mode {
+        let explicit_queue_mode = mode
+            .map(|m| m.trim().eq_ignore_ascii_case("queue"))
+            .unwrap_or(false);
+        let is_flush_mode = mode
+            .map(|m| m.trim().eq_ignore_ascii_case("flush"))
+            .unwrap_or(false);
+        let agent_busy = self.is_agent_busy_for_user_input(eff_agent);
+        let default_mode = self.busy_input_mode();
+
+        // When Explicit/CEO agent is currently busy and effective input mode is Queue,
+        // store the prompt in the editable/mergeable composer queue instead of interrupting or
+        // scattering out-of-order chat bubbles.
+        if !is_flush_mode
+            && !explicit_steer_mode
+            && agent_busy
+            && (explicit_queue_mode || default_mode == ha_types::BusyInputMode::Queue)
+        {
+            let item = self.enqueue_user_prompt(eff_agent, text, images, provider_id, task_id);
+            return Ok(json!({
+                "decision": { "kind": "queued", "queuedItem": item },
+                "queuedItem": item
+            }));
+        }
+
+        let effective_steer = explicit_steer_mode
+            || (!is_flush_mode && agent_busy && default_mode == ha_types::BusyInputMode::Steer);
+        let resolved_steer_tid = if effective_steer {
             task_id.map(ToString::to_string).or_else(|| {
                 self.list_tasks_for_agent(Some(eff_agent))
                     .into_iter()

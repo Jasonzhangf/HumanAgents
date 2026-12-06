@@ -11,6 +11,47 @@ pub enum AgentRuntimeStatus {
     Offline,
 }
 
+/// How user input sent to a busy Explicit/CEO agent is handled by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BusyInputMode {
+    /// Queue below the composer (editable, mergeable, cancellable, promotable to steer).
+    #[default]
+    Queue,
+    /// Immediately preempt & steer the active task with plan update.
+    Steer,
+}
+
+/// Unified inter-agent dispatch delivery mode (`parallel` | `queue` | `steer`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryMode {
+    /// Launch a concurrent runtime when slots & writeScope permit.
+    #[default]
+    Parallel,
+    /// Queue behind the target task/agent (editable in-place before execution starts).
+    Queue,
+    /// Preempt & steer the target running task immediately.
+    Steer,
+}
+
+/// Persisted user prompt waiting in an Explicit/CEO agent's composer queue.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedPromptItem {
+    pub id: String,
+    pub agent_key: String,
+    pub text: String,
+    #[serde(default)]
+    pub images: Vec<ImageAttachment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
 pub const DEFAULT_GLOBAL_PROJECT_ID: &str = "global";
 pub const DEFAULT_GLOBAL_PROJECT_NAME: &str = "全局总控处理中心";
 pub const DEFAULT_CEO_AGENT_KEY: &str = "global:ceo";

@@ -456,6 +456,28 @@ export const apiClient = {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(payload),
   }),
+  setBusyInputMode: (mode) => requestJson('/api/settings/busy-input-mode', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ mode }),
+  }),
+  getChatQueue: (agentKey) => requestJson(`/api/chat/queue${agentKey ? `?agentKey=${encodeURIComponent(agentKey)}` : ''}`),
+  editChatQueueItem: (id, text) => requestJson(`/api/chat/queue/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text }),
+  }),
+  deleteChatQueueItem: (id) => requestJson(`/api/chat/queue/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  }),
+  mergeChatQueueItems: (agentKey, ids = [], text = null) => requestJson('/api/chat/queue/merge', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ agentKey, ids, ...(text ? { text } : {}) }),
+  }),
+  steerChatQueueItem: (id) => requestJson(`/api/chat/queue/${encodeURIComponent(id)}/steer`, {
+    method: 'POST',
+  }),
   listPatrolJobs: (projectId) => requestJson(`/api/patrol-jobs${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
   createPatrolJob: (payload) => requestJson('/api/patrol-jobs', {
     method: 'POST',

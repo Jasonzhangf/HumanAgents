@@ -639,12 +639,12 @@ impl KernelRuntime {
     }
 
     pub fn set_sandbox_mode(&self, mode: SandboxMode) -> SandboxMode {
-        let (overrides, save_logs) = {
+        let (overrides, save_logs, busy_input_mode) = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             st.sandbox_mode = mode;
-            (st.project_overrides.clone(), st.save_success_logs)
+            (st.project_overrides.clone(), st.save_success_logs, st.busy_input_mode)
         };
-        save_runtime_settings(&self.config.data_root, mode, &overrides, save_logs);
+        save_runtime_settings(&self.config.data_root, mode, &overrides, save_logs, busy_input_mode);
         mode
     }
 
@@ -658,13 +658,214 @@ impl KernelRuntime {
     }
 
     pub fn set_save_success_logs(&self, enabled: bool) -> bool {
-        let (mode, overrides) = {
+        let (mode, overrides, busy_input_mode) = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             st.save_success_logs = enabled;
-            (st.sandbox_mode, st.project_overrides.clone())
+            (st.sandbox_mode, st.project_overrides.clone(), st.busy_input_mode)
         };
-        save_runtime_settings(&self.config.data_root, mode, &overrides, enabled);
+        save_runtime_settings(&self.config.data_root, mode, &overrides, enabled, busy_input_mode);
         enabled
+    }
+
+    pub fn busy_input_mode(&self) -> ha_types::BusyInputMode {
+        self.state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .busy_input_mode
+    }
+
+    pub fn set_busy_input_mode(&self, input_mode: ha_types::BusyInputMode) -> ha_types::BusyInputMode {
+        let (mode, overrides, save_logs) = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            st.busy_input_mode = input_mode;
+            (st.sandbox_mode, st.project_overrides.clone(), st.save_success_logs)
+        };
+        save_runtime_settings(&self.config.data_root, mode, &overrides, save_logs, input_mode);
+        self.broadcast_update("settings.updated", serde_json::json!({ "busyInputMode": input_mode }));
+        input_mode
+    }
+
+    pub fn list_queued_prompts(&self, agent_key: Option<&str>) -> Vec<ha_types::QueuedPromptItem> {
+        let st = self.read_state();
+        st.queued_prompts
+            .iter()
+            .filter(|it| agent_key.map(|ak| it.agent_key == ak).unwrap_or(true))
+            .cloned()
+            .collect()
+    }
+
+    pub fn enqueue_user_prompt(
+        &self,
+        agent_key: &str,
+        text: &str,
+        images: Vec<ha_types::ImageAttachment>,
+        provider_id: Option<&str>,
+        task_id: Option<&str>,
+    ) -> ha_types::QueuedPromptItem {
+        let now = chrono::Utc::now().to_rfc3339();
+        let item = ha_types::QueuedPromptItem {
+            id: format!("q-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+            agent_key: agent_key.to_string(),
+            text: text.to_string(),
+            images,
+            provider_id: provider_id.map(ToString::to_string),
+            task_id: task_id.map(ToString::to_string),
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        let snapshot = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            st.queued_prompts.push(item.clone());
+            st.queued_prompts.clone()
+        };
+        save_queued_prompts(&self.config.data_root, &snapshot);
+        self.broadcast_update("chat.queue.updated", serde_json::json!({ "agentKey": agent_key }));
+        item
+    }
+
+    pub fn edit_queued_prompt(
+        &self,
+        id: &str,
+        new_text: &str,
+    ) -> Result<ha_types::QueuedPromptItem, KernelError> {
+        let trimmed = new_text.trim();
+        if trimmed.is_empty() {
+            return Err(KernelError::Invalid("queued prompt text cannot be empty".into()));
+        }
+        let (updated, snapshot, agent_key) = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let Some(it) = st.queued_prompts.iter_mut().find(|q| q.id == id) else {
+                return Err(KernelError::Invalid(format!("queued prompt not found: {id}")));
+            };
+            it.text = trimmed.to_string();
+            it.updated_at = chrono::Utc::now().to_rfc3339();
+            let u = it.clone();
+            let ak = u.agent_key.clone();
+            (u, st.queued_prompts.clone(), ak)
+        };
+        save_queued_prompts(&self.config.data_root, &snapshot);
+        self.broadcast_update("chat.queue.updated", serde_json::json!({ "agentKey": agent_key }));
+        Ok(updated)
+    }
+
+    pub fn delete_queued_prompt(&self, id: &str) -> Result<bool, KernelError> {
+        let (removed_agent, snapshot) = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let Some(pos) = st.queued_prompts.iter().position(|q| q.id == id) else {
+                return Ok(false);
+            };
+            let ak = st.queued_prompts.remove(pos).agent_key;
+            (ak, st.queued_prompts.clone())
+        };
+        save_queued_prompts(&self.config.data_root, &snapshot);
+        self.broadcast_update("chat.queue.updated", serde_json::json!({ "agentKey": removed_agent }));
+        Ok(true)
+    }
+
+    pub fn merge_queued_prompts(
+        &self,
+        agent_key: &str,
+        ids: &[String],
+        custom_text: Option<&str>,
+    ) -> Result<ha_types::QueuedPromptItem, KernelError> {
+        let (merged_item, snapshot) = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let targets: Vec<ha_types::QueuedPromptItem> = st
+                .queued_prompts
+                .iter()
+                .filter(|q| {
+                    q.agent_key == agent_key
+                        && (ids.is_empty() || ids.iter().any(|id| id == &q.id))
+                })
+                .cloned()
+                .collect();
+            if targets.len() < 2 {
+                return Err(KernelError::Invalid("至少需要 2 条排队消息才能合并".into()));
+            }
+            let first_pos = st
+                .queued_prompts
+                .iter()
+                .position(|q| q.id == targets[0].id)
+                .unwrap_or(0);
+            let target_ids: std::collections::HashSet<&str> =
+                targets.iter().map(|t| t.id.as_str()).collect();
+            let merged_text = custom_text
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| {
+                    targets
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, it)| format!("{}. {}", idx + 1, it.text.trim()))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                });
+            let mut merged_images = Vec::new();
+            let mut provider_id = None;
+            let mut task_id = None;
+            for it in &targets {
+                merged_images.extend(it.images.clone());
+                if it.provider_id.is_some() {
+                    provider_id = it.provider_id.clone();
+                }
+                if it.task_id.is_some() {
+                    task_id = it.task_id.clone();
+                }
+            }
+            let now = chrono::Utc::now().to_rfc3339();
+            let item = ha_types::QueuedPromptItem {
+                id: targets[0].id.clone(),
+                agent_key: agent_key.to_string(),
+                text: merged_text,
+                images: merged_images,
+                provider_id,
+                task_id,
+                created_at: targets[0].created_at.clone(),
+                updated_at: now,
+            };
+            st.queued_prompts.retain(|q| !target_ids.contains(q.id.as_str()));
+            let insert_at = first_pos.min(st.queued_prompts.len());
+            st.queued_prompts.insert(insert_at, item.clone());
+            (item, st.queued_prompts.clone())
+        };
+        save_queued_prompts(&self.config.data_root, &snapshot);
+        self.broadcast_update("chat.queue.updated", serde_json::json!({ "agentKey": agent_key }));
+        Ok(merged_item)
+    }
+
+    pub(crate) fn take_queued_prompt_by_id(&self, id: &str) -> Option<ha_types::QueuedPromptItem> {
+        let (taken, snapshot) = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let pos = st.queued_prompts.iter().position(|q| q.id == id)?;
+            let item = st.queued_prompts.remove(pos);
+            (item, st.queued_prompts.clone())
+        };
+        save_queued_prompts(&self.config.data_root, &snapshot);
+        self.broadcast_update("chat.queue.updated", serde_json::json!({ "agentKey": taken.agent_key }));
+        Some(taken)
+    }
+
+    pub(crate) fn drain_queued_prompts_for_agent(&self, agent_key: &str) -> Vec<ha_types::QueuedPromptItem> {
+        let (drained, snapshot) = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut out = Vec::new();
+            let mut keep = Vec::with_capacity(st.queued_prompts.len());
+            for item in st.queued_prompts.drain(..) {
+                if item.agent_key == agent_key {
+                    out.push(item);
+                } else {
+                    keep.push(item);
+                }
+            }
+            st.queued_prompts = keep;
+            (out, st.queued_prompts.clone())
+        };
+        if !drained.is_empty() {
+            save_queued_prompts(&self.config.data_root, &snapshot);
+            self.broadcast_update("chat.queue.updated", serde_json::json!({ "agentKey": agent_key }));
+        }
+        drained
     }
 
     pub(crate) fn find_project_cwd(&self, project_id: &str) -> Option<String> {
@@ -756,7 +957,7 @@ impl KernelRuntime {
         if let Some(m) = max_concurrency {
             cur.max_concurrency = m.clamp(1, self.config.max_concurrent_tasks.max(1));
         }
-        let (mode, overrides, save_logs) = {
+        let (mode, overrides, save_logs, busy_input_mode) = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             st.project_overrides
                 .insert(project_id.to_string(), cur.clone());
@@ -764,9 +965,10 @@ impl KernelRuntime {
                 st.sandbox_mode,
                 st.project_overrides.clone(),
                 st.save_success_logs,
+                st.busy_input_mode,
             )
         };
-        save_runtime_settings(&self.config.data_root, mode, &overrides, save_logs);
+        save_runtime_settings(&self.config.data_root, mode, &overrides, save_logs, busy_input_mode);
         cur
     }
 }
@@ -971,13 +1173,14 @@ pub(crate) fn load_runtime_settings(
     Option<SandboxMode>,
     std::collections::HashMap<String, ProjectConcurrencyConfig>,
     bool,
+    ha_types::BusyInputMode,
 ) {
     let path = data_root.join("runtime-settings.json");
     let Ok(raw) = std::fs::read_to_string(&path) else {
-        return (None, std::collections::HashMap::new(), false);
+        return (None, std::collections::HashMap::new(), false, ha_types::BusyInputMode::Queue);
     };
     let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return (None, std::collections::HashMap::new(), false);
+        return (None, std::collections::HashMap::new(), false, ha_types::BusyInputMode::Queue);
     };
     let mode = val
         .get("sandboxMode")
@@ -990,7 +1193,11 @@ pub(crate) fn load_runtime_settings(
         .get("saveSuccessLogs")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    (mode, overrides, save_success_logs)
+    let busy_input_mode = val
+        .get("busyInputMode")
+        .and_then(|v| serde_json::from_value::<ha_types::BusyInputMode>(v.clone()).ok())
+        .unwrap_or(ha_types::BusyInputMode::Queue);
+    (mode, overrides, save_success_logs, busy_input_mode)
 }
 
 pub(crate) fn save_runtime_settings(
@@ -998,14 +1205,33 @@ pub(crate) fn save_runtime_settings(
     mode: SandboxMode,
     overrides: &std::collections::HashMap<String, ProjectConcurrencyConfig>,
     save_success_logs: bool,
+    busy_input_mode: ha_types::BusyInputMode,
 ) {
     let payload = serde_json::json!({
         "sandboxMode": mode,
         "projectOverrides": overrides,
         "saveSuccessLogs": save_success_logs,
+        "busyInputMode": busy_input_mode,
     });
     if let Ok(json) = serde_json::to_string_pretty(&payload) {
         let _ = write_file_atomic(&data_root.join("runtime-settings.json"), &json);
+    }
+}
+
+pub(crate) fn load_queued_prompts(data_root: &std::path::Path) -> Vec<ha_types::QueuedPromptItem> {
+    let path = data_root.join("queued-prompts.json");
+    std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Vec<ha_types::QueuedPromptItem>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+pub(crate) fn save_queued_prompts(
+    data_root: &std::path::Path,
+    items: &[ha_types::QueuedPromptItem],
+) {
+    if let Ok(json) = serde_json::to_string_pretty(items) {
+        let _ = write_file_atomic(&data_root.join("queued-prompts.json"), &json);
     }
 }
 

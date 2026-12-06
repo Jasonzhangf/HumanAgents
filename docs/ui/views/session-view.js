@@ -924,9 +924,49 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     }).catch(() => {});
   }
   if (activeTasksEl) activeTasksEl.innerHTML = '';
+  renderComposerQueueBar(agent);
   if (scrollEl && !chatFocus && (nearBottom || state.pendingIntakeStartedAt)) {
     scrollEl.scrollTop = scrollEl.scrollHeight;
   }
+}
+
+export function renderComposerQueueBar(agent) {
+  const bar = document.getElementById('composer-queue-bar');
+  if (!bar) return;
+  const isUserFacing = Boolean(agent && (agent.role === 'ceo' || agent.role === 'explicit'));
+  const items = isUserFacing
+    ? (state.queuedPrompts || []).filter((q) => !q.agentKey || q.agentKey === agent.key)
+    : [];
+  if (items.length === 0) {
+    bar.classList.add('hidden');
+    bar.innerHTML = '';
+    return;
+  }
+  bar.classList.remove('hidden');
+  const mergeBtnHtml = items.length >= 2
+    ? `<span class="queue-merge-hint">空槽时将自动合并发送</span><button type="button" class="subtle-btn" data-queue-merge="${esc(agent.key)}">合并为一条编辑</button>`
+    : '';
+  const rowsHtml = items.map((item, idx) => {
+    if (state.editingQueueId === item.id) {
+      return `<form class="queue-edit-form" data-queue-edit-form="${esc(item.id)}">
+        <textarea class="queue-edit-input" name="text" rows="2">${esc(item.text)}</textarea>
+        <div class="queue-item-actions">
+          <button type="submit" class="subtle-btn primary-mini">保存</button>
+          <button type="button" class="subtle-btn" data-queue-cancel-edit="1">取消</button>
+        </div>
+      </form>`;
+    }
+    return `<div class="queue-item-row" data-queue-id="${esc(item.id)}">
+      <span class="queue-item-idx">#${idx + 1}</span>
+      <span class="queue-item-text" title="${esc(item.text)}">${esc(item.text)}</span>
+      <div class="queue-item-actions">
+        <button type="button" class="subtle-btn" data-queue-edit="${esc(item.id)}">编辑</button>
+        <button type="button" class="subtle-btn steer-mini" data-queue-steer="${esc(item.id)}" title="立即转为 Steer 抢占当前任务">立即 Steer</button>
+        <button type="button" class="subtle-btn danger-mini" data-queue-delete="${esc(item.id)}">取消</button>
+      </div>
+    </div>`;
+  }).join('');
+  bar.innerHTML = `<div class="queue-bar-head"><span>待派发队列（${items.length}）</span><div class="queue-bar-head-actions">${mergeBtnHtml}</div></div><div class="queue-bar-list">${rowsHtml}</div>`;
 }
 
 export function renderTaskPills(taskPillBarEl) {

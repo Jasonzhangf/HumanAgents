@@ -895,6 +895,97 @@ pub async fn set_runtime_logging(
     Json(json!({ "ok": true, "saveSuccessLogs": enabled }))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BusyInputModeBody {
+    mode: ha_types::BusyInputMode,
+}
+
+pub async fn set_busy_input_mode(
+    State(st): State<AppState>,
+    Json(body): Json<BusyInputModeBody>,
+) -> Json<Value> {
+    let mode = st.runtime.set_busy_input_mode(body.mode);
+    Json(json!({ "ok": true, "busyInputMode": mode }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatQueueQuery {
+    agent_key: Option<String>,
+}
+
+pub async fn get_chat_queue(
+    State(st): State<AppState>,
+    Query(q): Query<ChatQueueQuery>,
+) -> Json<Value> {
+    let items = st.runtime.list_queued_prompts(q.agent_key.as_deref());
+    Json(json!({
+        "ok": true,
+        "busyInputMode": st.runtime.busy_input_mode(),
+        "items": items
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditQueuePromptBody {
+    text: String,
+}
+
+pub async fn patch_chat_queue_item(
+    State(st): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<EditQueuePromptBody>,
+) -> Response {
+    match st.runtime.edit_queued_prompt(&id, &body.text) {
+        Ok(item) => Json(json!({ "ok": true, "item": item })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+pub async fn delete_chat_queue_item(
+    State(st): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    match st.runtime.delete_queued_prompt(&id) {
+        Ok(removed) => Json(json!({ "ok": true, "removed": removed })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeQueuePromptsBody {
+    agent_key: String,
+    #[serde(default)]
+    ids: Vec<String>,
+    text: Option<String>,
+}
+
+pub async fn post_chat_queue_merge(
+    State(st): State<AppState>,
+    Json(body): Json<MergeQueuePromptsBody>,
+) -> Response {
+    match st
+        .runtime
+        .merge_queued_prompts(&body.agent_key, &body.ids, body.text.as_deref())
+    {
+        Ok(item) => Json(json!({ "ok": true, "item": item })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+pub async fn post_chat_queue_steer(
+    State(st): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    match st.runtime.promote_queued_prompt_to_steer(&id).await {
+        Ok(val) => Json(val).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
 pub async fn get_startup_gate(State(st): State<AppState>) -> Json<Value> {
     Json(json!({
         "ok": true,

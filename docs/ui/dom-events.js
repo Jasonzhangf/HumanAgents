@@ -556,6 +556,71 @@ export function registerDomEvents(ctx) {
   }
   chatInput?.addEventListener('input', autoGrowChatInput);
 
+  document.getElementById('busy-input-mode-btn')?.addEventListener('click', async () => {
+    const nextMode = state.busyInputMode === 'steer' ? 'queue' : 'steer';
+    const res = await apiClient.setBusyInputMode(nextMode);
+    if (res?.busyInputMode) state.busyInputMode = res.busyInputMode;
+    else state.busyInputMode = nextMode;
+    renderView();
+  });
+
+  const composerQueueBar = document.getElementById('composer-queue-bar');
+  composerQueueBar?.addEventListener('click', async (e) => {
+    const editBtn = e.target.closest('button[data-queue-edit]');
+    if (editBtn) {
+      state.editingQueueId = editBtn.getAttribute('data-queue-edit');
+      const { agent } = findCurrentSelection();
+      renderChat(agent);
+      return;
+    }
+    if (e.target.closest('button[data-queue-cancel-edit]')) {
+      state.editingQueueId = null;
+      const { agent } = findCurrentSelection();
+      renderChat(agent);
+      return;
+    }
+    const delBtn = e.target.closest('button[data-queue-delete]');
+    if (delBtn) {
+      const id = delBtn.getAttribute('data-queue-delete');
+      if (id) {
+        if (state.editingQueueId === id) state.editingQueueId = null;
+        await apiClient.deleteChatQueueItem(id);
+        await refreshAll();
+      }
+      return;
+    }
+    const steerItemBtn = e.target.closest('button[data-queue-steer]');
+    if (steerItemBtn) {
+      const id = steerItemBtn.getAttribute('data-queue-steer');
+      if (id) {
+        if (state.editingQueueId === id) state.editingQueueId = null;
+        await apiClient.steerChatQueueItem(id);
+        await refreshAll();
+      }
+      return;
+    }
+    const mergeBtn = e.target.closest('button[data-queue-merge]');
+    if (mergeBtn) {
+      const agentKey = mergeBtn.getAttribute('data-queue-merge');
+      if (agentKey) {
+        const res = await apiClient.mergeChatQueueItems(agentKey, []);
+        if (res?.item?.id) state.editingQueueId = res.item.id;
+        await refreshAll();
+      }
+    }
+  });
+  composerQueueBar?.addEventListener('submit', async (e) => {
+    const form = e.target.closest('form[data-queue-edit-form]');
+    if (!form) return;
+    e.preventDefault();
+    const id = form.getAttribute('data-queue-edit-form');
+    const text = String(form.querySelector('textarea[name="text"]')?.value || '').trim();
+    if (!id || !text) return;
+    await apiClient.editChatQueueItem(id, text);
+    state.editingQueueId = null;
+    await refreshAll();
+  });
+
   document.getElementById('steer-btn')?.addEventListener('click', async () => {
     const input = chatInput.value.trim();
     if (!input) return;
@@ -730,16 +795,18 @@ export function registerDomEvents(ctx) {
       const focusedLiveTask = state.selectedTaskId
         ? (state.tasks.find((t) => t.taskId === state.selectedTaskId) || state.allTasks.find((t) => t.taskId === state.selectedTaskId))
         : null;
-      const shouldSteerFocused = Boolean(
+      const isFocusedLive = Boolean(
         focusedLiveTask
         && focusedLiveTask.agentKey === agent.key
         && ['created', 'queued', 'running', 'waiting', 'blocked'].includes(focusedLiveTask.status),
       );
+      const effectiveMode = state.busyInputMode === 'steer' ? 'steer' : 'queue';
       await apiClient.sendChat({
         input,
         ...(imagesToSend.length > 0 ? { images: imagesToSend } : {}),
         agentKey: agent.key,
-        ...(shouldSteerFocused ? { taskId: focusedLiveTask.taskId, mode: 'steer' } : {}),
+        mode: effectiveMode,
+        ...(isFocusedLive ? { taskId: focusedLiveTask.taskId } : {}),
         ...(selectedProvider ? { providerId: selectedProvider } : {}),
       });
       await refreshAll();

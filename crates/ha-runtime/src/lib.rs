@@ -184,6 +184,8 @@ pub(crate) struct RuntimeState {
     pub(crate) workspaces: WorkspaceRegistry,
     pub(crate) sandbox_mode: SandboxMode,
     pub(crate) save_success_logs: bool,
+    pub(crate) busy_input_mode: ha_types::BusyInputMode,
+    pub(crate) queued_prompts: Vec<ha_types::QueuedPromptItem>,
     pub(crate) patrol_woken_parents: HashMap<String, String>,
     pub(crate) patrol_subscriptions: HashMap<String, PatrolSubscription>,
     pub(crate) patrol_jobs: HashMap<String, ha_types::PatrolJob>,
@@ -207,23 +209,57 @@ struct ActiveTaskGuard {
 
 impl Drop for ActiveTaskGuard {
     fn drop(&mut self) {
-        let requeued = {
+        let (requeued, idle_agent_with_queue) = {
             let mut st = self.rt.state.write().unwrap_or_else(|e| e.into_inner());
             st.active.remove(&self.task_id);
             st.abort_txs.remove(&self.task_id);
             st.done_notifies.remove(&self.task_id);
-            if st.pending_requeue.remove(&self.task_id) {
+            let agent_key_opt = st
+                .tasks
+                .get(&self.task_id)
+                .and_then(|t| t.agent_key.clone());
+            let requeued = if st.pending_requeue.remove(&self.task_id) {
                 if !st.queue.iter().any(|id| id == &self.task_id) {
                     st.queue.push_back(self.task_id.clone());
                 }
                 true
             } else {
                 false
-            }
+            };
+            let idle_agent = if let Some(ak) = agent_key_opt {
+                let role = ha_types::ConsoleAgentRole::from_agent_key(&ak);
+                let is_user_facing = matches!(
+                    role,
+                    ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
+                );
+                let still_active = st.active.iter().any(|aid| {
+                    st.tasks
+                        .get(aid)
+                        .and_then(|t| t.agent_key.as_deref())
+                        == Some(ak.as_str())
+                });
+                let has_queued = st.queued_prompts.iter().any(|q| q.agent_key == ak);
+                if is_user_facing && !still_active && has_queued && !requeued {
+                    Some(ak)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            (requeued, idle_agent)
         };
         self.done.notify_waiters();
         if requeued {
             self.rt.drain_queue();
+        }
+        if let Some(ak) = idle_agent_with_queue {
+            if tokio::runtime::Handle::try_current().is_ok() {
+                let rt = Arc::clone(&self.rt);
+                tokio::spawn(async move {
+                    rt.flush_queued_prompts_if_agent_idle(&ak).await;
+                });
+            }
         }
     }
 }
@@ -250,8 +286,9 @@ impl KernelRuntime {
         let (event_tx, _) = broadcast::channel(512);
         let (sse_tunnel_tx, _) = broadcast::channel(512);
         let workspaces = load_or_init_workspaces(&config);
-        let (saved_sandbox, saved_overrides, saved_save_success_logs) =
+        let (saved_sandbox, saved_overrides, saved_save_success_logs, saved_busy_input_mode) =
             load_runtime_settings(&config.data_root);
+        let initial_queued_prompts = workspace::load_queued_prompts(&config.data_root);
         let save_success_logs = std::env::var("HA_SAVE_SUCCESS_LOGS")
             .ok()
             .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
@@ -287,6 +324,8 @@ impl KernelRuntime {
                 workspaces,
                 sandbox_mode,
                 save_success_logs,
+                busy_input_mode: saved_busy_input_mode,
+                queued_prompts: initial_queued_prompts,
                 patrol_woken_parents: HashMap::new(),
                 patrol_subscriptions: HashMap::new(),
                 patrol_jobs: HashMap::new(),
@@ -4216,6 +4255,7 @@ impl KernelRuntime {
             "contextWindowTokens": self.config.context_window_tokens,
             "sandboxMode": self.config.sandbox.mode,
             "saveSuccessLogs": self.save_success_logs_enabled(),
+            "busyInputMode": self.busy_input_mode(),
             "defaultProvider": default_id,
             "defaultModel": def.model,
             "providers": providers,
@@ -4566,11 +4606,35 @@ impl KernelRuntime {
                 })
             })
             .collect();
+        let downstream_runtimes: Vec<Value> = tasks
+            .iter()
+            .filter(|t| {
+                matches!(
+                    t.snapshot.status,
+                    TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created | TaskStatus::Waiting
+                )
+            })
+            .take(16)
+            .map(|t| {
+                let s = &t.snapshot;
+                json!({
+                    "taskId": s.task_id,
+                    "title": s.title,
+                    "status": s.status,
+                    "agentKey": s.agent_key,
+                    "subagentRole": s.subagent_role,
+                    "writeScope": s.write_scope,
+                    "dependsOn": s.depends_on,
+                    "editableInQueue": matches!(s.status, TaskStatus::Queued | TaskStatus::Created),
+                })
+            })
+            .collect();
         json!({
             "scope": project_id.unwrap_or("global"),
             "callerAgentKey": caller_agent_key,
             "project": proj_meta,
             "workspaces": workspaces_summary,
+            "downstreamRuntimes": downstream_runtimes,
             "dagSummary": dag_summary,
             "diagnosis": diagnosis,
             "stats": {
@@ -5808,24 +5872,25 @@ mod tests {
         assert_ne!(t1, running_imp.snapshot.task_id, "must not hijack running implicit task");
 
         // Simulate Explicit Main Session currently active (busy processing request #1),
-        // then user sends request #2 -> MUST record input AND mark `pending_requeue` so
-        // Explicit immediately runs again to handle request #2 once request #1 finishes.
+        // then user sends request #2 -> under default Queue mode, MUST enqueue into editable
+        // composer queue (never hijacking running implicit), and auto-flush once idle.
         rt.write_state().active.insert(t1.clone());
         let r2 = rt
             .receive_chat("顺便检查缓存命中率统计接口", Some(&explicit_key), None, vec![])
             .await
-            .expect("second concurrent request must also be accepted");
-        let t2 = r2["task"]["taskId"]
-            .as_str()
-            .or_else(|| r2["task"]["snapshot"]["taskId"].as_str())
-            .expect("r2 taskId")
-            .to_string();
-        assert_ne!(t2, running_imp.snapshot.task_id, "must not hijack running implicit task");
-        assert!(
-            rt.read_state().pending_requeue.contains(&t1),
-            "busy Explicit Main Session receiving a 2nd request MUST mark pending_requeue so it processes request #2 immediately after request #1"
-        );
+            .expect("second concurrent request must be queued cleanly");
+        assert_eq!(r2["decision"]["kind"].as_str(), Some("queued"));
+        let qid = r2["queuedItem"]["id"].as_str().expect("queued item id").to_string();
+        let edited = rt
+            .edit_queued_prompt(&qid, "顺便检查缓存命中率与延迟统计接口")
+            .expect("queued prompt must be editable before flush");
+        assert!(edited.text.contains("延迟统计"));
         rt.write_state().active.remove(&t1);
+        rt.flush_queued_prompts_if_agent_idle(&explicit_key).await;
+        assert!(
+            rt.list_queued_prompts(Some(&explicit_key)).is_empty(),
+            "queued prompts must drain automatically once Explicit agent becomes idle"
+        );
 
         // Explicit Agent (as router) MUST be allowed to dispatch multiple independent tasks
         // concurrently to `:implicit` via `task.create` even while an earlier child is live.

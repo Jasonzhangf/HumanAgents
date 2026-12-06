@@ -207,6 +207,15 @@ pub fn build_router_with_options(
         .route("/api/tasks/{id}/trace", get(routes::api::get_trace))
         .route("/api/chat", post(routes::api::post_chat))
         .route("/api/chat/history", get(routes::api::get_chat_history))
+        .route("/api/chat/queue", get(routes::api::get_chat_queue))
+        .route("/api/chat/queue/merge", post(routes::api::post_chat_queue_merge))
+        .route(
+            "/api/chat/queue/{id}",
+            axum::routing::patch(routes::api::patch_chat_queue_item)
+                .delete(routes::api::delete_chat_queue_item),
+        )
+        .route("/api/chat/queue/{id}/steer", post(routes::api::post_chat_queue_steer))
+        .route("/api/settings/busy-input-mode", post(routes::api::set_busy_input_mode))
         .route("/", get(routes::ui::serve_index))
         .route("/app.js", get(routes::ui::serve_app_js))
         .route("/styles.css", get(routes::ui::serve_styles_css))

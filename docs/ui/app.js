@@ -125,6 +125,8 @@ function renderView() {
   const hasRunning = isUserInputAllowed && state.tasks.some((t) => ['created', 'queued', 'running', 'waiting'].includes(t.status));
   const steerBtn = document.getElementById('steer-btn');
   if (steerBtn) steerBtn.classList.toggle('hidden', !hasRunning);
+  const busyBtn = document.getElementById('busy-input-mode-btn');
+  if (busyBtn) { const st = state.busyInputMode === 'steer'; busyBtn.textContent = st ? '直转 Steer' : '排队 Q'; busyBtn.classList.toggle('active-mode', st); }
   els.chatForm?.classList.toggle('hidden', !isUserInputAllowed);
   const roBar = document.getElementById('non-explicit-readonly-bar');
   if (roBar) roBar.classList.toggle('hidden', isUserInputAllowed || !agent);
@@ -212,7 +214,7 @@ async function refreshAll() {
     const sel = findCurrentSelection();
     if (!state.agentKey && sel.agent) state.agentKey = sel.agent.key;
     if (!state.projId && sel.proj) state.projId = sel.proj.id;
-    const [chatRes, liveRes, allTasksRes, rtStatusRes, ztermRes, clusterRes, memPendingRes, clusterNodes] = await Promise.all([
+    const [chatRes, liveRes, allTasksRes, rtStatusRes, ztermRes, clusterRes, memPendingRes, clusterNodes, queueRes] = await Promise.all([
       apiClient.getChatHistory(state.agentKey),
       apiClient.getLiveness(),
       apiClient.getTasks(),
@@ -221,12 +223,10 @@ async function refreshAll() {
       apiClient.getClusterStatus().catch(() => null),
       apiClient.getMemoryPending().catch(() => null),
       nodePool.discoverNodes().catch(() => []),
+      apiClient.getChatQueue(state.agentKey).catch(() => null),
     ]);
-    const memItems = Array.isArray(memPendingRes?.items)
-      ? memPendingRes.items
-      : (Array.isArray(memPendingRes?.grouped)
-        ? memPendingRes.grouped.flatMap((g) => (Array.isArray(g.items) ? g.items : []))
-        : []);
+    if (queueRes) { state.queuedPrompts = Array.isArray(queueRes.items) ? queueRes.items : []; if (queueRes.busyInputMode) state.busyInputMode = queueRes.busyInputMode; }
+    const memItems = Array.isArray(memPendingRes?.items) ? memPendingRes.items : (Array.isArray(memPendingRes?.grouped) ? memPendingRes.grouped.flatMap((g) => (Array.isArray(g.items) ? g.items : [])) : []);
     const defaultGlobalProjId = state.globalProjects?.[0]?.id || 'global';
     const memByProj = new Map();
     let globalMemCount = 0;
@@ -234,16 +234,7 @@ async function refreshAll() {
       if (item?.scope !== 'project_memory' || !item?.projectId || item.projectId === defaultGlobalProjId) globalMemCount += 1;
       else memByProj.set(item.projectId, (memByProj.get(item.projectId) || 0) + 1);
     }
-    state.clusterNodes = Array.isArray(clusterNodes) ? clusterNodes : [];
-    state.pendingMemoryTotal = globalMemCount;
-    state.pendingMemoryByProject = memByProj;
-    state.ztermInfo = ztermRes;
-    state.clusterStatus = clusterRes;
-    state.messages = chatRes.messages || [];
-    state.tasks = chatRes.tasks || [];
-    state.allTasks = Array.isArray(allTasksRes.tasks) ? allTasksRes.tasks : [];
-    state.liveness = liveRes;
-    state.runtimeMode = liveRes.mode || 'turbo';
+    Object.assign(state, { clusterNodes: Array.isArray(clusterNodes) ? clusterNodes : [], pendingMemoryTotal: globalMemCount, pendingMemoryByProject: memByProj, ztermInfo: ztermRes, clusterStatus: clusterRes, messages: chatRes.messages || [], tasks: chatRes.tasks || [], allTasks: Array.isArray(allTasksRes.tasks) ? allTasksRes.tasks : [], liveness: liveRes, runtimeMode: liveRes.mode || 'turbo' });
     syncStartupGateModal(liveRes?.startupGate);
     syncProviderSelector(rtStatusRes);
     if (els.turboModeBtn) {

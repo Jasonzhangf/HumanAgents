@@ -1133,6 +1133,71 @@ impl KernelRuntime {
                         effective_directive = format!("{effective_directive}{bug_ctx}");
                     }
                 }
+                let delivery_mode = call
+                    .arguments
+                    .get("deliveryMode")
+                    .or_else(|| call.arguments.get("delivery_mode"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .unwrap_or_else(|| "parallel".to_string());
+                let steer_target_tid = call
+                    .arguments
+                    .get("targetTaskId")
+                    .or_else(|| call.arguments.get("target_task_id"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let after_task_id = call
+                    .arguments
+                    .get("afterTaskId")
+                    .or_else(|| call.arguments.get("after_task_id"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if delivery_mode == "steer" {
+                    let resolved_target = steer_target_tid.map(ToString::to_string).or_else(|| {
+                        to_agent.as_deref().and_then(|ak| {
+                            self.list_tasks_for_agent(Some(ak))
+                                .into_iter()
+                                .find(|t| matches!(t.snapshot.status, ha_types::TaskStatus::Running | ha_types::TaskStatus::Waiting))
+                                .map(|t| t.snapshot.task_id)
+                        })
+                    });
+                    if let Some(target_tid) = resolved_target {
+                        return match self.steer_task(&target_tid, &effective_directive, Vec::new()).await {
+                            Ok(steered) => Some(ok(json!({
+                                "steered": true,
+                                "deliveryMode": "steer",
+                                "taskId": target_tid,
+                                "task": steered,
+                            })
+                            .to_string())),
+                            Err(e) => Some(err(e.to_string())),
+                        };
+                    }
+                }
+                let mut depends_on = depends_on;
+                if delivery_mode == "queue" {
+                    let queue_after = after_task_id.map(ToString::to_string).or_else(|| {
+                        to_agent.as_deref().and_then(|ak| {
+                            self.list_tasks_for_agent(Some(ak))
+                                .into_iter()
+                                .find(|t| {
+                                    t.snapshot.task_id != task_id
+                                        && matches!(
+                                            t.snapshot.status,
+                                            ha_types::TaskStatus::Running | ha_types::TaskStatus::Queued | ha_types::TaskStatus::Created
+                                        )
+                                })
+                                .map(|t| t.snapshot.task_id)
+                        })
+                    });
+                    if let Some(prev_tid) = queue_after {
+                        if !depends_on.iter().any(|d| d == &prev_tid) {
+                            depends_on.push(prev_tid);
+                        }
+                    }
+                }
                 let minted_ticket_id = self
                     .mint_dispatch_ticket_with_bugs(
                         dispatch_proj,
@@ -1314,14 +1379,97 @@ impl KernelRuntime {
                     .get("taskId")
                     .and_then(|v| v.as_str())
                     .unwrap_or(task_id);
-                if self.get_task(tid).is_none() {
+                let Some(existing_task) = self.get_task(tid) else {
                     return Some(err(format!("unknown task: {tid}")));
+                };
+                let new_directive = call
+                    .arguments
+                    .get("directive")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let update_mode = call
+                    .arguments
+                    .get("deliveryMode")
+                    .or_else(|| call.arguments.get("delivery_mode"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_ascii_lowercase());
+                let is_currently_running = matches!(
+                    existing_task.snapshot.status,
+                    ha_types::TaskStatus::Running | ha_types::TaskStatus::Waiting
+                );
+                // If target is Running and caller provides a new directive:
+                // - deliveryMode="queue": append a follow-up queued task behind `tid` without interrupting;
+                // - deliveryMode="steer" (or default): actually preempt & steer `tid` immediately!
+                if is_currently_running && tid != task_id {
+                    if let Some(dir_text) = new_directive {
+                        if update_mode.as_deref() == Some("queue") {
+                            let follow_title = call
+                                .arguments
+                                .get("title")
+                                .and_then(|v| v.as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(ToString::to_string)
+                                .unwrap_or_else(|| format!("后续排队：{}", dir_text.chars().take(48).collect::<String>()));
+                            match self.create_task(
+                                TaskCreateInput {
+                                    title: follow_title,
+                                    directive: dir_text.to_string(),
+                                    project_id: existing_task.snapshot.project_id.clone(),
+                                    parent_task_id: existing_task.snapshot.parent_task_id.clone(),
+                                    ticket_id: existing_task.snapshot.ticket_id.clone(),
+                                    creator_id: Some(holder.to_string()),
+                                    initial_owner: existing_task.snapshot.agent_key.clone(),
+                                    agent_key: existing_task.snapshot.agent_key.clone(),
+                                    workspace_cwd: existing_task.snapshot.workspace_cwd.clone(),
+                                    subagent_role: existing_task.snapshot.subagent_role,
+                                    task_kind: existing_task.snapshot.task_kind,
+                                    depends_on: vec![tid.to_string()],
+                                    write_scope: existing_task.snapshot.write_scope.clone(),
+                                    ..Default::default()
+                                },
+                                true,
+                            ) {
+                                Ok(created) => {
+                                    return Some(ok(json!({
+                                        "updated": true,
+                                        "deliveryMode": "queue",
+                                        "queuedAfterTaskId": tid,
+                                        "taskId": created.snapshot.task_id,
+                                        "editableInQueue": true,
+                                    })
+                                    .to_string()));
+                                }
+                                Err(e) => return Some(err(e.to_string())),
+                            }
+                        } else {
+                            return match self.steer_task(tid, dir_text, Vec::new()).await {
+                                Ok(steered) => Some(ok(json!({
+                                    "updated": true,
+                                    "steered": true,
+                                    "deliveryMode": "steer",
+                                    "taskId": tid,
+                                    "task": steered,
+                                })
+                                .to_string())),
+                                Err(e) => Some(err(e.to_string())),
+                            };
+                        }
+                    }
                 }
+                let edited_in_queue = matches!(
+                    existing_task.snapshot.status,
+                    ha_types::TaskStatus::Queued | ha_types::TaskStatus::Created
+                );
                 let mut upd = std::collections::BTreeMap::new();
+                if let Some(t) = call.arguments.get("title").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+                    upd.insert("title".into(), serde_json::Value::String(t.to_string()));
+                }
                 if let Some(n) = call.arguments.get("progressNote").and_then(|v| v.as_str()) {
                     upd.insert("progressNote".into(), serde_json::Value::String(n.to_string()));
                 }
-                if let Some(d) = call.arguments.get("directive").and_then(|v| v.as_str()) {
+                if let Some(d) = new_directive {
                     upd.insert("directive".into(), serde_json::Value::String(d.to_string()));
                 }
                 if let Some(s) = call.arguments.get("stage").and_then(|v| v.as_str()) {
@@ -1340,7 +1488,12 @@ impl KernelRuntime {
                         .insert(tid.to_string(), r);
                 }
                 self.broadcast_update("task.updated", json!({ "taskId": tid }));
-                Some(ok(json!({ "updated": true, "taskId": tid }).to_string()))
+                Some(ok(json!({
+                    "updated": true,
+                    "editedInQueue": edited_in_queue,
+                    "taskId": tid
+                })
+                .to_string()))
             }
             "task.close" => {
                 let tid = call
