@@ -6,7 +6,7 @@ pub mod qqbot;
 pub mod codex_oauth;
 mod escalation;
 mod intake;
-mod kernel_tool_dispatch;
+mod dispatch;
 mod memory;
 pub mod patrol_jobs;
 pub mod provider_health;

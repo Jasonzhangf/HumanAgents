@@ -1,0 +1,312 @@
+use crate::KernelRuntime;
+use ha_types::{TaskSnapshot, ToolCall, DEFAULT_GLOBAL_PROJECT_ID};
+use serde_json::json;
+use std::sync::Arc;
+
+impl KernelRuntime {
+    pub(super) async fn handle_context_memory_tool(
+        self: &Arc<Self>,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        holder: &str,
+        call: &ToolCall,
+    ) -> Option<ha_types::ToolResult> {
+        let ok = |out: String| ha_types::ToolResult {
+            call_id: call.call_id.clone(),
+            name: call.name.clone(),
+            ok: true,
+            output: out,
+            semantic: None,
+        };
+        let err = |msg: String| ha_types::ToolResult {
+            call_id: call.call_id.clone(),
+            name: call.name.clone(),
+            ok: false,
+            output: msg,
+            semantic: None,
+        };
+        match call.name.as_str() {
+            "scope.status" => {
+                let pid = call
+                    .arguments
+                    .get("projectId")
+                    .and_then(|v| v.as_str())
+                    .or(snap.project_id.as_deref());
+                Some(ok(self.scope_status(holder, pid).to_string()))
+            }
+            "board.read" => {
+                let pid = call
+                    .arguments
+                    .get("projectId")
+                    .and_then(|v| v.as_str())
+                    .or(snap.project_id.as_deref());
+                Some(ok(self.unified_state_snapshot(holder, pid).to_string()))
+            }
+            "session.list" => {
+                let pid = call
+                    .arguments
+                    .get("projectId")
+                    .and_then(|v| v.as_str())
+                    .or(snap.project_id.as_deref());
+                Some(ok(self.list_agent_sessions_summary(holder, pid).to_string()))
+            }
+            "checkpoint.search" => {
+                let kw = call.arguments.get("keyword").and_then(|v| v.as_str());
+                let before = call.arguments.get("before").and_then(|v| v.as_str());
+                let on_date = call.arguments.get("onDate").and_then(|v| v.as_str());
+                let sort_asc = call.arguments.get("sort").and_then(|v| v.as_str()) == Some("asc");
+                let results = self.search_checkpoints(Some(holder), kw, before, on_date, sort_asc);
+                Some(ok(json!({ "count": results.len(), "checkpoints": results }).to_string()))
+            }
+            "checkpoint.edit" => {
+                let tid = call.arguments.get("taskId").and_then(|v| v.as_str()).unwrap_or(task_id);
+                let cid = call.arguments.get("checkpointId").and_then(|v| v.as_str()).unwrap_or("");
+                let title = call.arguments.get("title").and_then(|v| v.as_str());
+                let summary = call.arguments.get("summary").and_then(|v| v.as_str());
+                let detail = call.arguments.get("detail").and_then(|v| v.as_str());
+                match self.edit_checkpoint(tid, cid, title, summary, detail) {
+                    Ok(t) => Some(ok(json!({ "edited": true, "taskId": t.snapshot.task_id }).to_string())),
+                    Err(e) => Some(err(e.to_string())),
+                }
+            }
+            "checkpoint.prune" => {
+                let ids: Vec<String> = call
+                    .arguments
+                    .get("checkpointIds")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(ToString::to_string)).collect())
+                    .unwrap_or_default();
+                let kw = call.arguments.get("keyword").and_then(|v| v.as_str());
+                let before = call.arguments.get("before").and_then(|v| v.as_str());
+                let on_date = call.arguments.get("onDate").and_then(|v| v.as_str());
+                let dry_run = call.arguments.get("dryRun").and_then(|v| v.as_bool()).unwrap_or(false);
+                let res = self.prune_checkpoints(Some(holder), &ids, kw, before, on_date, dry_run);
+                Some(ok(res.to_string()))
+            }
+            "checkpoint.read" => {
+                let tid = call
+                    .arguments
+                    .get("taskId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(task_id);
+                let layers = self.store.get_checkpoint_index_layers(tid);
+                let ckpts = self
+                    .get_task(tid)
+                    .map(|t| t.snapshot.checkpoints)
+                    .unwrap_or_default();
+                Some(ok(
+                    json!({ "taskId": tid, "indexLayers": layers, "checkpoints": ckpts }).to_string(),
+                ))
+            }
+            "workspace.create" => {
+                if ha_types::ConsoleAgentRole::from_agent_key(holder) != ha_types::ConsoleAgentRole::Ceo {
+                    return Some(err(format!(
+                        "角色边界拒绝：仅本地 CEO（{}）有权调用 workspace.create 创建工作区。",
+                        ha_types::DEFAULT_CEO_AGENT_KEY
+                    )));
+                }
+                let raw_cwd = call
+                    .arguments
+                    .get("cwd")
+                    .or_else(|| call.arguments.get("rootPath"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if raw_cwd.is_empty() {
+                    return Some(err("workspace.create 必须提供非空 cwd 目录路径。".to_string()));
+                }
+                let name = call
+                    .arguments
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let project_name = call
+                    .arguments
+                    .get("projectName")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let create_if_missing = call
+                    .arguments
+                    .get("createIfMissing")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let machine_id = call
+                    .arguments
+                    .get("machineId")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != "local")
+                    .map(ToString::to_string);
+                let machine_name = call
+                    .arguments
+                    .get("machineName")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+
+                if machine_id.is_none() {
+                    let path = std::path::Path::new(raw_cwd);
+                    if !path.exists() {
+                        if create_if_missing {
+                            if let Err(e) = std::fs::create_dir_all(path) {
+                                return Some(err(format!(
+                                    "创建本地目录失败（{raw_cwd}）：{e}"
+                                )));
+                            }
+                        } else {
+                            return Some(err(format!(
+                                "本地目录不存在：{raw_cwd}（如需自动建目录，请传 createIfMissing=true）"
+                            )));
+                        }
+                    } else if !path.is_dir() {
+                        return Some(err(format!("指定路径不是目录：{raw_cwd}")));
+                    }
+                }
+
+                // Idempotent lookup: if a workspace with the exact same (cwd, machineId) already exists, return it.
+                let existing = {
+                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                    st.workspaces
+                        .workspaces
+                        .iter()
+                        .find(|w| w.cwd.trim() == raw_cwd && w.machine_id == machine_id)
+                        .cloned()
+                };
+                if let Some(ws) = existing {
+                    let remote_sync = if let Some(ref remote_id) = ws.machine_id {
+                        Some(
+                            self.sync_workspace_to_remote_node(remote_id, &ws, create_if_missing)
+                                .await,
+                        )
+                    } else {
+                        None
+                    };
+                    let proj_id = ws.projects.first().map(|p| p.id.clone());
+                    let explicit_key = proj_id
+                        .as_deref()
+                        .map(|pid| ha_types::agent_key_for_project(&pid, ha_types::ConsoleAgentRole::Explicit));
+                    return Some(ok(json!({
+                        "ok": true,
+                        "alreadyExists": true,
+                        "workspace": ws,
+                        "projectId": proj_id,
+                        "explicitAgentKey": explicit_key,
+                        "remoteSync": remote_sync,
+                    })
+                    .to_string()));
+                }
+
+                let mut ws = self.create_workspace_with_machine(
+                    name,
+                    raw_cwd,
+                    machine_id.clone(),
+                    machine_name,
+                );
+                if let (Some(pname), Some(first_proj)) = (project_name, ws.projects.first()) {
+                    if let Ok(updated_proj) = self.update_project(&first_proj.id, Some(pname), None) {
+                        if let Some(p0) = ws.projects.first_mut() {
+                            *p0 = updated_proj;
+                        }
+                    }
+                }
+                let remote_sync = if let Some(ref remote_id) = machine_id {
+                    Some(
+                        self.sync_workspace_to_remote_node(remote_id, &ws, create_if_missing)
+                            .await,
+                    )
+                } else {
+                    None
+                };
+                let proj_id = ws.projects.first().map(|p| p.id.clone());
+                let explicit_key = proj_id
+                    .as_deref()
+                    .map(|pid| ha_types::agent_key_for_project(&pid, ha_types::ConsoleAgentRole::Explicit));
+                self.broadcast_update(
+                    "workspaces.updated",
+                    json!({ "workspaceId": ws.id, "machineId": ws.machine_id }),
+                );
+                self.record_dispatch_event(
+                    task_id,
+                    None,
+                    None,
+                    holder,
+                    explicit_key.as_deref(),
+                    None,
+                    None,
+                    "workspace.create",
+                    "created",
+                    None,
+                    Some(&format!("{} ({})", ws.name, ws.cwd)),
+                );
+                Some(ok(json!({
+                    "ok": true,
+                    "alreadyExists": false,
+                    "workspace": ws,
+                    "projectId": proj_id,
+                    "explicitAgentKey": explicit_key,
+                    "remoteSync": remote_sync,
+                })
+                .to_string()))
+            }
+            "memory.commit_default" => {
+                let pid = call
+                    .arguments
+                    .get("projectId")
+                    .and_then(|v| v.as_str())
+                    .or(snap.project_id.as_deref())
+                    .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
+                let title = call
+                    .arguments
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&snap.title);
+                let content = call
+                    .arguments
+                    .get("content")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                self.record_checkpoint_to_stream_memory(pid, task_id, &format!("mem-stream-{task_id}"), title, content);
+                Some(ok(json!({ "committed": true, "projectId": pid, "layer": "stream" }).to_string()))
+            }
+            "memory.propose_approval" => {
+                let scope_str = call
+                    .arguments
+                    .get("scope")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("project_memory");
+                let scope = match scope_str {
+                    "user_preference" => ha_types::MemoryTargetScope::UserPreference,
+                    "global_memory" => ha_types::MemoryTargetScope::GlobalMemory,
+                    _ => ha_types::MemoryTargetScope::ProjectMemory,
+                };
+                let pid = call
+                    .arguments
+                    .get("projectId")
+                    .and_then(|v| v.as_str())
+                    .or(snap.project_id.as_deref());
+                let title = call
+                    .arguments
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("语义与记忆待审提案");
+                let content = call
+                    .arguments
+                    .get("content")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let conflict = call.arguments.get("conflict").and_then(|v| v.as_str());
+                let full_content = if let Some(c) = conflict {
+                    format!("{content}\n[冲突说明] {c}")
+                } else {
+                    content.to_string()
+                };
+                let entry = self.propose_memory_for_approval(scope, pid, Some(task_id), title, &full_content);
+                Some(ok(json!({ "proposed": true, "entry": entry }).to_string()))
+            }
+            _ => None,
+        }
+    }
+}
