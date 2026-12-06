@@ -1261,7 +1261,7 @@ mod tests {
     #[test]
     fn builtin_skills_have_valid_frontmatter_and_no_legacy_gp_mvp() {
         let entries = builtin_skill_entries();
-        assert_eq!(entries.len(), 9);
+        assert_eq!(entries.len(), 10);
         for (name, content) in entries {
             assert!(
                 content.starts_with("---\n"),
