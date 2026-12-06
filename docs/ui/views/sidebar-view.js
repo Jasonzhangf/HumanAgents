@@ -23,11 +23,25 @@ export function taskBelongsToProject(t, p, isGlobal) {
   return false;
 }
 
-export function renderProjectCard(scopeType, p, statusSnap) {
+function getPinnedWorkspaceSet() {
+  if (!state.pinnedWorkspaceIds) {
+    try {
+      const raw = JSON.parse(localStorage.getItem('ha.pinnedWorkspaces') || '[]');
+      state.pinnedWorkspaceIds = new Set(Array.isArray(raw) ? raw : []);
+    } catch {
+      state.pinnedWorkspaceIds = new Set();
+    }
+  }
+  return state.pinnedWorkspaceIds;
+}
+
+export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
   const isProjSel = state.viewMode === 'project' && state.projId === p.id;
   const isGlobal = scopeType === 'global';
   if (!state.collapsedProjIds) state.collapsedProjIds = new Set();
-  if (!state.prevBusyProjIds) state.prevBusyProjIds = new Set();
+  const pinnedSet = getPinnedWorkspaceSet();
+  const pinKey = wsMeta?.id || p.id;
+  const isPinned = !isGlobal && pinnedSet.has(pinKey);
   const isHistorySel = state.viewMode === 'history' && ((isGlobal && state.historyScope?.kind === 'ceo') || (!isGlobal && state.historyScope?.kind === 'project' && state.historyScope?.projId === p.id));
   const isMemSel = state.viewMode === 'memory-approvals' && ((isGlobal && state.memoryApprovalProjId === null) || (!isGlobal && state.memoryApprovalProjId === p.id));
   const snap = statusSnap || computeStatusSnapshot(state.allTasks, state.globalProjects, state.workspaces);
@@ -35,17 +49,10 @@ export function renderProjectCard(scopeType, p, statusSnap) {
   const projLiveCount = projStatus.liveCount;
   const projWaitingCount = projStatus.waitingCount;
   const isBusyProj = projStatus.isBusy;
-  // Auto-expand whenever a project transitions into busy state; idle projects stay collapsible/collapsed.
-  if (!isGlobal) {
-    if (isBusyProj && !state.prevBusyProjIds.has(p.id)) {
-      state.collapsedProjIds.delete(p.id);
-    }
-    if (isBusyProj) state.prevBusyProjIds.add(p.id);
-    else state.prevBusyProjIds.delete(p.id);
-  }
+  // Default collapsed for ALL workspaces (including busy ones) unless explicitly expanded or pinned.
   const isExpanded = isGlobal
-    || (isBusyProj && !state.collapsedProjIds.has(p.id))
-    || state.expandedProjIds.has(p.id);
+    || state.expandedProjIds.has(p.id)
+    || (isPinned && !state.collapsedProjIds.has(p.id));
   const memCount = isGlobal
     ? Number(state.pendingMemoryTotal || 0)
     : Number(state.pendingMemoryByProject?.get?.(p.id) || 0);
@@ -65,21 +72,31 @@ export function renderProjectCard(scopeType, p, statusSnap) {
       : (projWaitingCount > 0
         ? `<span class="proj-busy-badge waiting" title="待审批 ${esc(projWaitingCount)}">${esc(projWaitingCount)}</span>`
         : '<span class="idle-dot" title="空闲"></span>'));
+  const displayName = isGlobal
+    ? p.name
+    : (wsMeta?.name || String(p.name || p.id).replace(/\s*项目$/, ''));
+  const machineTag = (!isGlobal && wsMeta?.machineId)
+    ? `<span class="muted" style="font-size:10px;" title="跨机器 Workspace">@${esc(wsMeta.machineName || wsMeta.machineId)}</span>`
+    : '';
   const projActionsHtml = !isGlobal
     ? `<span class="proj-row-right">
         <span class="proj-icon-actions">
-          <button type="button" class="icon-mini-btn" data-edit-proj="${esc(p.id)}" title="编辑项目" aria-label="编辑项目">✎</button>
-          <button type="button" class="icon-mini-btn" data-delete-proj="${esc(p.id)}" title="移除项目" aria-label="移除项目">×</button>
+          <button type="button" class="icon-mini-btn ws-pin-btn${isPinned ? ' is-pinned' : ''}" data-pin-workspace="${esc(pinKey)}" title="${isPinned ? '取消收藏置顶' : '收藏并置顶'}" aria-label="${isPinned ? '取消收藏置顶' : '收藏并置顶'}">${isPinned ? '★' : '☆'}</button>
+          ${wsMeta?.id ? `<button type="button" class="icon-mini-btn" data-edit-ws="${esc(wsMeta.id)}" title="编辑 Workspace" aria-label="编辑 Workspace">✎</button><button type="button" class="icon-mini-btn" data-delete-ws="${esc(wsMeta.id)}" title="移除 Workspace" aria-label="移除 Workspace">×</button>` : ''}
         </span>
         ${projStatusPill}
       </span>`
     : projStatusPill;
+  const cwdHint = (!isGlobal && isExpanded && (wsMeta?.cwd || p.cwd))
+    ? `<div class="ws-cwd-inline" title="${esc(wsMeta?.cwd || p.cwd)}">${esc(wsMeta?.cwd || p.cwd)}</div>`
+    : '';
   return `
-    <div class="proj-node ${isProjSel ? 'selected-proj' : ''} ${isBusyProj ? 'is-busy' : ''} ${isExpanded ? 'expanded' : 'collapsed'}">
-      <div class="proj-row" data-select-proj="${esc(p.id)}" data-scope-type="${scopeType}" data-is-expanded="${isExpanded ? '1' : '0'}">
-        <span class="proj-row-title">${isGlobal ? '' : `<span class="proj-caret">${isExpanded ? '▾' : '▸'}</span>`}<span>${esc(p.name)}</span></span>
+    <div class="proj-node ${isProjSel ? 'selected-proj' : ''} ${isBusyProj ? 'is-busy' : ''} ${isPinned ? 'is-pinned' : ''} ${isExpanded ? 'expanded' : 'collapsed'}">
+      <div class="proj-row" data-select-proj="${esc(p.id)}" data-scope-type="${scopeType}" data-is-expanded="${isExpanded ? '1' : '0'}" title="${esc(wsMeta?.cwd || p.cwd || displayName)}">
+        <span class="proj-row-title">${isGlobal ? '' : `<span class="proj-caret">${isExpanded ? '▾' : '▸'}</span>`}<span class="proj-row-name">${esc(displayName)}</span>${machineTag}</span>
         ${projActionsHtml}
       </div>
+      ${cwdHint}
       ${isExpanded ? `
       <div class="agent-stack">
         ${p.agents.map((a) => {
@@ -231,25 +248,45 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
   const visibleLocalWorkspaces = localWorkspaces.filter(
     (ws) => !ws.machineId || !remoteNodeIds.has(ws.machineId),
   );
-  const localWsHtml = visibleLocalWorkspaces.map((ws) => `
-    <div class="ws-block">
-      <div class="ws-head">
-        <span class="ws-name">${esc(ws.name)}${ws.machineId ? ` <span class="subtle-btn" style="font-size:10px;padding:0 5px;" title="跨机器 Workspace（${esc(ws.machineId)}）">@${esc(ws.machineName || ws.machineId)}</span>` : ''}</span>
-        <span style="display:inline-flex;align-items:center;gap:4px;">
-          <button type="button" class="subtle-btn" data-add-proj="${esc(ws.id)}">+ 项目</button>
-          <button type="button" class="subtle-btn" data-edit-ws="${esc(ws.id)}" title="编辑 Workspace">编辑</button>
-          <button type="button" class="subtle-btn" data-delete-ws="${esc(ws.id)}" title="移除 Workspace">移除</button>
-        </span>
-      </div>
-      <div class="ws-cwd">${esc(ws.cwd)}</div>
-      <div class="proj-list">
-        ${ws.projects.map((p) => renderProjectCard('workspace', p, statusSnap)).join('')}
-      </div>
-    </div>
-  `).join('');
+  const pinnedSet = getPinnedWorkspaceSet();
+  const flatWorkspaceItems = [];
+  for (const ws of visibleLocalWorkspaces) {
+    const projs = Array.isArray(ws.projects) ? ws.projects : [];
+    for (let idx = 0; idx < projs.length; idx += 1) {
+      const p = projs[idx];
+      const st = selectProjectStatus(statusSnap, p.id);
+      const pinKey = idx === 0 ? ws.id : p.id;
+      const isPinned = pinnedSet.has(pinKey);
+      const activeScore = (st.liveCount || 0) * 10 + (st.waitingCount || 0);
+      const hasTasks = activeScore > 0;
+      flatWorkspaceItems.push({
+        ws,
+        p,
+        pinKey,
+        isPinned,
+        hasTasks,
+        activeScore,
+        displayName: idx === 0 ? ws.name : String(p.name || p.id).replace(/\s*项目$/, ''),
+      });
+    }
+  }
+  flatWorkspaceItems.sort((a, b) => {
+    if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+    if (a.hasTasks !== b.hasTasks) return a.hasTasks ? -1 : 1;
+    if (a.activeScore !== b.activeScore) return b.activeScore - a.activeScore;
+    return String(a.displayName || '').localeCompare(String(b.displayName || ''));
+  });
+  const localWsHtml = `<div class="proj-list ws-flat-list">
+    ${flatWorkspaceItems.map((it) => renderProjectCard('workspace', it.p, statusSnap, {
+      id: it.ws.id,
+      name: it.displayName,
+      cwd: it.ws.cwd,
+      machineId: it.ws.machineId,
+      machineName: it.ws.machineName,
+    })).join('')}
+  </div>`;
 
   if (!state.collapsedRemoteNodes) state.collapsedRemoteNodes = new Set();
-  if (!state.prevBusyRemoteNodes) state.prevBusyRemoteNodes = new Set();
 
   const remoteNodesHtml = remoteNodes.map((n) => {
     const snap = state.remoteNodeSnapshots?.[n.nodeId] || null;
@@ -268,16 +305,9 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
     }).length;
     const remoteLiveCount = Math.max(Number(n.liveTasks || 0), snapLiveCount);
     const remoteWaitingCount = Math.max(Number(n.waitingTasks || 0), snapWaitCount);
-    const isBusyRemote = n.online && (remoteLiveCount > 0 || remoteWaitingCount > 0);
-    if (isBusyRemote && !state.prevBusyRemoteNodes.has(n.nodeId)) {
-      state.collapsedRemoteNodes.delete(n.nodeId);
-      state.expandedRemoteNodes?.add(n.nodeId);
-    }
-    if (isBusyRemote) state.prevBusyRemoteNodes.add(n.nodeId);
-    else state.prevBusyRemoteNodes.delete(n.nodeId);
 
+    // Default collapsed unless active or explicitly expanded by user
     const isExp = state.activeNodeId === n.nodeId
-      || (isBusyRemote && !state.collapsedRemoteNodes.has(n.nodeId))
       || state.expandedRemoteNodes?.has(n.nodeId);
     const isActiveNode = state.activeNodeId === n.nodeId;
     const rawLabel = n.nickname || n.displayName || n.nodeId;

@@ -92,7 +92,8 @@ function renderView() {
     return;
   }
   if (state.viewMode === 'memory-approvals') {
-    els.headerTitleEl.textContent = state.memoryApprovalProjId ? `${proj?.name || '项目'} / 记忆审批` : '全局总控处理中心 / 记忆审批';
+    const wsLabel = ws?.name || String(proj?.name || 'Workspace').replace(/\s*项目$/, '');
+    els.headerTitleEl.textContent = state.memoryApprovalProjId ? `${wsLabel} / 记忆审批` : '全局总控处理中心 / 记忆审批';
     els.livenessBadgeEl.textContent = '记忆审批';
     els.headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
     showOverviewShell(true);
@@ -101,8 +102,9 @@ function renderView() {
   }
   if (state.viewMode === 'history') {
     const isCeoHistory = state.historyScope?.kind === 'ceo';
-    els.headerTitleEl.textContent = isCeoHistory ? '全局总控处理中心 / CEO 任务历史' : `${ws ? `${ws.name} / ` : ''}${proj?.name || '项目'} / 任务历史`;
-    els.livenessBadgeEl.textContent = isCeoHistory ? '总控进行中与历史任务' : '项目进行中与历史任务';
+    const wsLabel = ws?.name || String(proj?.name || 'Workspace').replace(/\s*项目$/, '');
+    els.headerTitleEl.textContent = isCeoHistory ? '全局总控处理中心 / CEO 任务历史' : `${wsLabel} / 任务历史`;
+    els.livenessBadgeEl.textContent = isCeoHistory ? '总控进行中与历史任务' : 'Workspace 进行中与历史任务';
     els.headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
     showOverviewShell(true);
     void renderTaskHistoryView(els.projectOverviewEl, state.historyScope);
@@ -113,9 +115,10 @@ function renderView() {
   els.toggleRuntimeBtn.classList.remove('hidden');
 
   if (state.viewMode === 'project' && proj) {
-    els.headerTitleEl.textContent = `${ws ? `${ws.name} / ` : ''}${proj.name}`;
+    const wsLabel = ws?.name || String(proj.name || '').replace(/\s*项目$/, '');
+    els.headerTitleEl.textContent = wsLabel;
     els.headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
-    els.livenessBadgeEl.textContent = '项目总览';
+    els.livenessBadgeEl.textContent = 'Workspace 总览';
     els.toggleRuntimeBtn.textContent = '进入显式 Agent';
     showOverviewShell(false);
     void renderProjectOverview(els.projectOverviewEl, proj, refreshAll);
@@ -141,8 +144,10 @@ function renderView() {
   if (roBar) roBar.classList.toggle('hidden', isUserInputAllowed || !agent);
 
   if (agent) {
-    const scopePrefix = state.scopeType === 'global' ? '全局' : (ws?.name || 'Workspace');
-    els.headerTitleEl.textContent = `${scopePrefix} / ${proj?.name || ''} / ${agent.name}`;
+    const scopeLabel = state.scopeType === 'global'
+      ? (proj?.name || '全局总控处理中心')
+      : (ws?.name || String(proj?.name || 'Workspace').replace(/\s*项目$/, ''));
+    els.headerTitleEl.textContent = `${scopeLabel} / ${agent.name}`;
     els.headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
     const statusSnap = computeStatusSnapshot(state.allTasks, state.globalProjects, state.workspaces);
     const agentStatus = selectAgentStatus(statusSnap, agent);

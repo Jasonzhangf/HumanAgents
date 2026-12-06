@@ -24,6 +24,70 @@ export function registerSidebarEvents(ctx) {
   const { sidebarEl } = els;
 
   const sidebarBackdrop = document.getElementById('sidebar-backdrop');
+  const debugPaneEl = document.getElementById('debug-pane');
+
+  // === Draggable Column Resizers (Left Sidebar & Right Debug Pane) ===
+  const bindHorizontalResizer = ({ handleEl, targetEl, side, minW, maxW, defaultW, storageKey }) => {
+    if (!handleEl || !targetEl || handleEl.dataset.resizerBound === '1') return;
+    handleEl.dataset.resizerBound = '1';
+    try {
+      const saved = Number(localStorage.getItem(storageKey));
+      if (Number.isFinite(saved) && saved >= minW && saved <= maxW) {
+        targetEl.style.width = `${saved}px`;
+      }
+    } catch {}
+    handleEl.addEventListener('dblclick', () => {
+      targetEl.style.width = `${defaultW}px`;
+      try { localStorage.setItem(storageKey, String(defaultW)); } catch {}
+    });
+    handleEl.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      const startX = ev.clientX;
+      const startW = targetEl.getBoundingClientRect().width || defaultW;
+      handleEl.classList.add('is-dragging');
+      document.body.classList.add('is-col-resizing');
+      targetEl.style.transition = 'none';
+      let lastW = startW;
+      const onMove = (mv) => {
+        const delta = side === 'left' ? (mv.clientX - startX) : (startX - mv.clientX);
+        const nextW = Math.round(Math.max(minW, Math.min(maxW, startW + delta)));
+        lastW = nextW;
+        targetEl.style.width = `${nextW}px`;
+      };
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+        handleEl.classList.remove('is-dragging');
+        document.body.classList.remove('is-col-resizing');
+        targetEl.style.transition = '';
+        try { localStorage.setItem(storageKey, String(lastW)); } catch {}
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    });
+  };
+
+  bindHorizontalResizer({
+    handleEl: document.getElementById('sidebar-resizer'),
+    targetEl: sidebarEl,
+    side: 'left',
+    minW: 190,
+    maxW: 520,
+    defaultW: 268,
+    storageKey: 'ha.sidebarWidth',
+  });
+  bindHorizontalResizer({
+    handleEl: document.getElementById('debug-resizer'),
+    targetEl: debugPaneEl,
+    side: 'right',
+    minW: 240,
+    maxW: 680,
+    defaultW: 380,
+    storageKey: 'ha.debugWidth',
+  });
   const isPhoneViewport = () => window.innerWidth <= 640 && (window.innerWidth / Math.max(window.innerHeight, 1)) <= (10 / 16);
   const setSidebarOpen = (open) => {
     if (!isPhoneViewport()) {
@@ -59,6 +123,33 @@ export function registerSidebarEvents(ctx) {
     }
   });
   sidebarEl?.addEventListener('click', async (ev) => {
+    const pinWsBtn = ev.target.closest('button[data-pin-workspace]');
+    if (pinWsBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const pinKey = pinWsBtn.getAttribute('data-pin-workspace');
+      if (pinKey) {
+        if (!state.pinnedWorkspaceIds) {
+          try {
+            const raw = JSON.parse(localStorage.getItem('ha.pinnedWorkspaces') || '[]');
+            state.pinnedWorkspaceIds = new Set(Array.isArray(raw) ? raw : []);
+          } catch {
+            state.pinnedWorkspaceIds = new Set();
+          }
+        }
+        if (state.pinnedWorkspaceIds.has(pinKey)) {
+          state.pinnedWorkspaceIds.delete(pinKey);
+        } else {
+          state.pinnedWorkspaceIds.add(pinKey);
+        }
+        try {
+          localStorage.setItem('ha.pinnedWorkspaces', JSON.stringify(Array.from(state.pinnedWorkspaceIds)));
+        } catch {}
+        renderSidebar();
+      }
+      return;
+    }
+
     const resetBtn = ev.target.closest('button[data-reset-daemon-node]');
     if (resetBtn) {
       state.activeNodeId = null;

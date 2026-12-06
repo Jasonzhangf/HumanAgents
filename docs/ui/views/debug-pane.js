@@ -104,7 +104,7 @@ function buildTopFolderTreeHtml(selectedAgentKey, selectedTaskId) {
       ${projects.map(({ groupLabel, proj, isGlobal }) => {
         const agents = normalizeProjectAgents(proj);
         const projHasSel = agents.some((a) => a.key === selectedAgentKey);
-        const projTitle = isGlobal ? (proj.name || '全局总控处理中心') : (groupLabel ? `${groupLabel} / ${proj.name || proj.id}` : (proj.name || proj.id));
+        const projTitle = isGlobal ? (proj.name || '全局总控处理中心') : (groupLabel || (proj.name || proj.id).replace(/\s*项目$/, ''));
         const agentsHtml = agents.map((a) => {
           const aTasks = tasksForAgent(a, proj.id, isGlobal);
           const isAgentOnlySel = selectedAgentKey === a.key && !selectedTaskId;
@@ -158,7 +158,8 @@ function formatProvenanceLabel(agentKeyOrUser) {
   const addr = resolveAgentAddress(key, state);
   const parts = String(addr || '').split('.');
   if (parts.length >= 3) {
-    return `${parts[1]} · ${parts.slice(2).join('.')}`;
+    const wsClean = parts[1].replace(/\s*项目$/, '');
+    return `${wsClean} · ${parts.slice(2).join('.')}`;
   }
   return formatOwnerLabel(key);
 }
@@ -180,7 +181,7 @@ function buildCallChainPaneHtml(centerTaskId, activeAgentKey) {
     cur = agentTasks.find((t) => ['running', 'queued', 'waiting', 'blocked'].includes(t.status)) || agentTasks[0] || null;
   }
   if (!cur) {
-    return '<div class="debug-chain-empty muted">当前会话暂无活跃或历史调用链，可在左侧选择任务或从上方目录点选。</div>';
+    return '<div class="muted" style="font-size:11px;padding:8px 4px;">暂无调用链</div>';
   }
 
   const ancestors = [];
@@ -192,112 +193,113 @@ function buildCallChainPaneHtml(centerTaskId, activeAgentKey) {
     seenUp.add(p.taskId);
     walk = p;
   }
-  const upDeps = (Array.isArray(cur.dependsOn) ? cur.dependsOn : [])
-    .map((id) => pool.get(id))
-    .filter(Boolean);
 
   const sortChrono = (list) => [...list].sort(
     (a, b) => (Date.parse(a.createdAt || '') || 0) - (Date.parse(b.createdAt || '') || 0),
   );
   const directChildren = (pid) => sortChrono(allList.filter((t) => t.parentTaskId === pid));
-  const downDeps = sortChrono(allList.filter((t) => Array.isArray(t.dependsOn) && t.dependsOn.includes(cur.taskId)));
+  const downDeps = (pid) => sortChrono(allList.filter((t) => Array.isArray(t.dependsOn) && t.dependsOn.includes(pid)));
+  const crossSpawns = (tk, seen) => {
+    if (!tk?.agentKey) return [];
+    const curMs = Date.parse(tk.createdAt || '') || 0;
+    return sortChrono(allList.filter((t) => {
+      if (t.taskId === tk.taskId || t.parentTaskId === tk.taskId) return false;
+      if (seen.has(t.taskId)) return false;
+      if (t.creatorId !== tk.agentKey) return false;
+      if (t.projectId && tk.projectId && t.projectId === tk.projectId) return false;
+      const tMs = Date.parse(t.createdAt || '') || 0;
+      return tMs >= curMs - 5000;
+    }));
+  };
 
-  // Cross-project comm/ticket spawns initiated by this agent after this task started
-  const curCreatedMs = Date.parse(cur.createdAt || '') || 0;
-  const crossProjectSpawns = cur.agentKey
-    ? sortChrono(allList.filter((t) => {
-        if (t.taskId === cur.taskId || t.parentTaskId === cur.taskId) return false;
-        if (seenUp.has(t.taskId)) return false;
-        if (t.creatorId !== cur.agentKey) return false;
-        if (t.projectId && cur.projectId && t.projectId === cur.projectId) return false;
-        const tMs = Date.parse(t.createdAt || '') || 0;
-        return tMs >= curCreatedMs - 5000;
-      }))
-    : [];
+  const shortStatus = (st) => {
+    if (st === 'running') return '运行';
+    if (st === 'queued' || st === 'created') return '排队';
+    if (st === 'waiting' || st === 'blocked') return '待审';
+    if (st === 'succeeded') return '完成';
+    if (st === 'failed') return '失败';
+    if (st === 'stopped') return '已停';
+    return st || '';
+  };
 
-  const renderChainNode = (tk, opts = {}) => {
+  const renderRegTaskRow = (tk, opts = {}) => {
     const isCurrent = Boolean(opts.isCurrent);
-    const dirLabel = opts.dirLabel || '';
     const tag = opts.tag || '';
     const roleText = tk.subagentRole || formatProvenanceLabel(tk.currentOwner || tk.agentKey || '');
-    const fromText = tk.parentTaskId
-      ? `来自上级 ${tk.parentTaskId}`
-      : (tk.creatorId ? `来自 ${formatProvenanceLabel(tk.creatorId)}` : '');
+    const titleRaw = String(tk.title || tk.taskId || '').trim();
+    const titleShort = titleRaw.length > 36 ? `${titleRaw.slice(0, 35)}…` : titleRaw;
     const tsText = formatTimelineTime(tk.createdAt || tk.updatedAt);
-    const childCount = directChildren(tk.taskId).length;
-    const statusCls = ['running', 'queued'].includes(tk.status)
-      ? 'live'
-      : (['failed', 'blocked'].includes(tk.status) ? 'fail' : (tk.status === 'succeeded' ? 'done' : ''));
-    return `
-      <div class="debug-chain-node ${statusCls}${isCurrent ? ' is-current' : ''}">
-        <div class="debug-chain-node-head">
-          <span class="debug-chain-tags">
-            ${tag ? `<span class="board-count-pill">${esc(tag)}</span>` : ''}
-            <span class="board-role-pill">${esc(roleText)}</span>
-          </span>
-          ${formatTaskTrackingBadge(tk)}
-        </div>
-        <div class="debug-chain-node-title" title="${esc(tk.title || tk.taskId)}">${esc(tk.title || tk.taskId)}</div>
-        <div class="debug-chain-node-meta">
-          ${fromText ? `<span>${esc(fromText)}</span>` : ''}
-          ${tsText ? `<span>${esc(tsText)}</span>` : ''}
-          ${childCount > 0 ? `<span>下级 ${childCount}</span>` : ''}
-        </div>
-        <div class="debug-chain-node-actions">
-          <button type="button" class="subtle-btn" data-jump-callchain-task="${esc(tk.taskId)}">${isCurrent ? '定位会话' : (dirLabel === 'up' ? '↑ 跳到上游会话' : '↓ 进入会话')}</button>
-          ${!isCurrent ? `<button type="button" class="subtle-btn" data-open-callchain-task="${esc(tk.taskId)}">展开此层</button>` : ''}
-        </div>
-      </div>
-    `;
+    const stText = shortStatus(tk.status);
+    return `<span class="reg-chain-row${isCurrent ? ' is-current' : ''}" title="${esc(`${titleRaw}\n状态: ${stText}${tsText ? ` · ${tsText}` : ''}`)}">
+      <span class="debug-dot ${statusDotClass(tk.status)}"></span>
+      ${tag ? `<span class="reg-chain-tag">${esc(tag)}</span>` : ''}
+      <span class="reg-chain-role">${esc(roleText)}</span>
+      <span class="reg-chain-title">${esc(titleShort)}</span>
+      <span class="reg-chain-meta">${esc(stText)}</span>
+      <span class="reg-chain-actions">
+        ${!isCurrent ? `<button type="button" class="reg-chain-act" data-open-callchain-task="${esc(tk.taskId)}" title="设为中心">◎</button>` : ''}
+        <button type="button" class="reg-chain-act" data-jump-callchain-task="${esc(tk.taskId)}" title="进入会话">→</button>
+      </span>
+    </span>`;
   };
 
-  const renderDownTree = (pid, depth = 0, seen = new Set([cur.taskId])) => {
-    if (depth >= 4) return '';
-    const kids = directChildren(pid).filter((k) => !seen.has(k.taskId));
-    if (kids.length === 0) return '';
-    return `<div class="debug-chain-children" style="margin-left:${depth > 0 ? 10 : 0}px;">
-      ${kids.map((k) => {
-        const nextSeen = new Set(seen);
-        nextSeen.add(k.taskId);
-        const subHtml = renderDownTree(k.taskId, depth + 1, nextSeen);
-        return `<div class="debug-chain-branch">${renderChainNode(k, { tag: depth === 0 ? '子任务' : `L${depth + 1}`, dirLabel: 'down' })}${subHtml}</div>`;
-      }).join('')}
-    </div>`;
+  const renderSubtree = (tk, depth = 0, seen = new Set()) => {
+    if (depth > 5 || seen.has(tk.taskId)) return '';
+    const nextSeen = new Set(seen);
+    nextSeen.add(tk.taskId);
+    const isCurrent = tk.taskId === cur.taskId;
+    const kids = directChildren(tk.taskId).filter((k) => !nextSeen.has(k.taskId));
+    const deps = isCurrent ? downDeps(tk.taskId).filter((k) => !nextSeen.has(k.taskId) && !kids.some((c) => c.taskId === k.taskId)) : [];
+    const crosses = isCurrent ? crossSpawns(tk, nextSeen).filter((k) => !kids.some((c) => c.taskId === k.taskId)) : [];
+    const allKids = [
+      ...kids.map((k) => ({ task: k, tag: '' })),
+      ...crosses.map((k) => ({ task: k, tag: '派发' })),
+      ...deps.map((k) => ({ task: k, tag: '下游' })),
+    ];
+    const rowHtml = renderRegTaskRow(tk, { isCurrent, tag: isCurrent ? '当前' : '' });
+    if (allKids.length === 0) {
+      return `<div class="reg-row reg-chain-leaf">${rowHtml}</div>`;
+    }
+    const childrenHtml = allKids.map(({ task: child, tag }) => {
+      const childKids = directChildren(child.taskId);
+      if (childKids.length > 0 && depth < 4) {
+        return renderSubtree(child, depth + 1, nextSeen);
+      }
+      return `<div class="reg-row reg-chain-leaf">${renderRegTaskRow(child, { tag })}</div>`;
+    }).join('');
+    return `<details class="reg-node" data-fold-key="rchain:${esc(tk.taskId)}" open>
+      <summary>${rowHtml}</summary>
+      <div class="reg-children">${childrenHtml}</div>
+    </details>`;
   };
+
+  // Nest ancestors from root down to current node (true regedit hierarchy)
+  let treeHtml = renderSubtree(cur, 0, new Set(ancestors.map((a) => a.taskId)));
+  for (let i = ancestors.length - 1; i >= 0; i -= 1) {
+    const anc = ancestors[i];
+    treeHtml = `<details class="reg-node" data-fold-key="rchain:${esc(anc.taskId)}" open>
+      <summary>${renderRegTaskRow(anc, { tag: '上游' })}</summary>
+      <div class="reg-children">${treeHtml}</div>
+    </details>`;
+  }
 
   const rootTask = ancestors[0] || cur;
-  const originHtml = rootTask.creatorId
-    ? `<div class="debug-chain-origin">
-        <span class="board-role-pill">来源入口</span>
-        <span class="debug-chain-origin-label">${esc(formatProvenanceLabel(rootTask.creatorId))}</span>
-        ${rootTask.creatorId !== 'user' ? `<button type="button" class="subtle-btn" data-jump-callchain-agent="${esc(rootTask.creatorId)}">↑ 发起会话</button>` : ''}
-      </div>`
+  const originLabel = formatProvenanceLabel(rootTask.creatorId || 'user');
+  const originAction = rootTask.creatorId && rootTask.creatorId !== 'user'
+    ? `<button type="button" class="reg-chain-act" data-jump-callchain-agent="${esc(rootTask.creatorId)}" title="跳到发起会话">↑</button>`
     : '';
-  const upHtml = [
-    ...ancestors.map((a) => `<div class="debug-chain-arrow">↓ 派发</div>${renderChainNode(a, { tag: '上游任务', dirLabel: 'up' })}`),
-    ...(upDeps.length > 0
-      ? [`<div class="debug-chain-section-label">前置依赖（${upDeps.length}）</div>`, ...upDeps.map((d) => renderChainNode(d, { tag: '前置', dirLabel: 'up' }))]
-      : []),
-  ].join('');
-  const downTreeHtml = renderDownTree(cur.taskId);
-  const crossHtml = crossProjectSpawns.length > 0
-    ? `<div class="debug-chain-section-label">跨项目派发 / 广播（${crossProjectSpawns.length}）</div>
-       <div class="debug-chain-children">${crossProjectSpawns.map((k) => renderChainNode(k, { tag: '跨项目', dirLabel: 'down' })).join('')}</div>`
-    : '';
-  const downDepsHtml = downDeps.length > 0
-    ? `<div class="debug-chain-section-label">DAG 下游依赖（${downDeps.length}）</div>
-       <div class="debug-chain-children">${downDeps.map((d) => renderChainNode(d, { tag: '下游', dirLabel: 'down' })).join('')}</div>`
-    : '';
-
   return `
-    <div class="debug-chain-pane">
-      ${originHtml}
-      ${upHtml}
-      <div class="debug-chain-arrow">↓ 当前焦点</div>
-      ${renderChainNode(cur, { isCurrent: true, tag: '当前层' })}
-      ${downTreeHtml ? `<div class="debug-chain-section-label">下级执行链（按时间顺序）</div>${downTreeHtml}` : ''}
-      ${crossHtml}
-      ${downDepsHtml}
+    <div class="debug-chain-pane reg-tree" aria-label="调用链注册表树">
+      <details class="reg-node" data-fold-key="rchain-root" open>
+        <summary>
+          <span class="reg-chain-row">
+            <span class="reg-chain-tag">来源</span>
+            <span class="reg-chain-title">${esc(originLabel)}</span>
+            <span class="reg-chain-actions">${originAction}</span>
+          </span>
+        </summary>
+        <div class="reg-children">${treeHtml}</div>
+      </details>
     </div>
   `;
 }
