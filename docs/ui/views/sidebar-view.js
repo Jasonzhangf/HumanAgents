@@ -161,7 +161,19 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
 export function renderSidebar(globalProjListEl, workspaceTreeEl) {
   const statusSnap = computeStatusSnapshot(state.allTasks, state.globalProjects, state.workspaces);
   const globalLiveCount = statusSnap.globalLiveCount;
-  const activeProjectCount = statusSnap.activeProjectCount ?? 0;
+  const remoteNodes = (Array.isArray(state.clusterNodes) ? state.clusterNodes : [])
+    .filter((n) => !n.isSelf && (n.hasHumanAgent === true || Boolean(n.daemonVersion)));
+  let remoteActiveProjects = 0;
+  for (const rn of remoteNodes) {
+    const rProjs = Array.isArray(rn.projects) ? rn.projects : [];
+    const busyProjs = rProjs.filter((rp) => Number(rp?.liveTasks || 0) > 0).length;
+    if (busyProjs > 0) {
+      remoteActiveProjects += busyProjs;
+    } else if (Number(rn.liveTasks || 0) > 0) {
+      remoteActiveProjects += 1;
+    }
+  }
+  const activeProjectCount = (statusSnap.activeProjectCount ?? 0) + remoteActiveProjects;
   const globalBlockedCount = statusSnap.globalWaitingCount;
   const isDashSel = state.viewMode === 'global-dashboard';
   const isStatsSel = state.viewMode === 'usage-stats';
@@ -217,14 +229,14 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
       const s = t?.snapshot || {};
       return !s.archived && s.stage !== 'closed' && s.status === 'stopped';
     }).length;
-  const brakePanel = (globalLiveCount > 0 || globalStoppedCount > 0)
+  const brakePanel = (activeProjectCount > 0 || globalLiveCount > 0 || globalStoppedCount > 0)
     ? `
-      <div class="agent-stop-panel ${globalLiveCount > 0 ? 'has-live' : ''}">
+      <div class="agent-stop-panel ${activeProjectCount > 0 ? 'has-live' : ''}">
         <div class="agent-stop-panel-meta" style="gap:6px;flex-wrap:wrap;">
-          <span class="agent-stop-title" title="按项目去重统计：含显式、隐式、巡检与记忆活跃推理">${activeProjectCount > 0 ? `<span class="pulse-dot"></span>活跃推理 ${activeProjectCount} 项目` : `已暂停推理 ${globalStoppedCount}`}</span>
+          <span class="agent-stop-title" title="按项目去重统计（含本机与远端节点的显式、隐式、巡检与记忆活跃推理）">${activeProjectCount > 0 ? `<span class="pulse-dot"></span>活跃推理 ${activeProjectCount} 项目` : `已暂停推理 ${globalStoppedCount}`}</span>
           <div style="display:flex;align-items:center;gap:4px;">
             ${globalStoppedCount > 0 ? `<button type="button" class="subtle-btn" data-resume-all="1" title="从上次暂停位置原地恢复全部推理" style="font-size:11px;padding:2px 7px;color:#34d399;border-color:rgba(52,211,153,0.45);">▶ 全部恢复</button>` : ''}
-            ${globalLiveCount > 0 ? `<button type="button" class="brake-all-btn compact hot" data-emergency-stop-all="1" title="立即暂停全部推理（保留现场，可原地恢复）">■ 全部停止</button>` : ''}
+            ${(activeProjectCount > 0 || globalLiveCount > 0) ? `<button type="button" class="brake-all-btn compact hot" data-emergency-stop-all="1" title="立即暂停全部推理（保留现场，可原地恢复）">■ 全部停止</button>` : ''}
           </div>
         </div>
       </div>
@@ -236,8 +248,6 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
   const localWorkspaces = (state.activeNodeId && Array.isArray(state.localWorkspaces))
     ? state.localWorkspaces
     : state.workspaces;
-  const remoteNodes = (Array.isArray(state.clusterNodes) ? state.clusterNodes : [])
-    .filter((n) => !n.isSelf && (n.hasHumanAgent === true || Boolean(n.daemonVersion)));
   const activeRemoteBase = getDaemonBaseUrl();
   const activeRemoteBanner = (state.activeNodeId || activeRemoteBase)
     ? `<div class="proj-node" style="margin-top:6px;padding:5px 8px;display:flex;align-items:center;justify-content:space-between;gap:6px;">

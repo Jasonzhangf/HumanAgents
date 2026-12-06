@@ -180,10 +180,25 @@ export function computeStatusSnapshot(allTasks = [], globalProjects = [], worksp
     }
   }
 
-  let activeProjectCount = 0;
-  for (const cnt of projectLive.values()) {
-    if (cnt > 0) activeProjectCount += 1;
+  const activeProjectIds = new Set();
+  for (const [pid, cnt] of projectLive.entries()) {
+    if (cnt > 0) activeProjectIds.add(pid);
   }
+  // Also include any project whose Explicit, Implicit, Patrol, or Memory agent reports
+  // runtimeStatus === 'busy' so sidebar badges and top active-project count always agree.
+  for (const p of globalProjects || []) {
+    if (p?.id && (p.agents || []).some((a) => a?.runtimeStatus === 'busy')) {
+      activeProjectIds.add(p.id);
+    }
+  }
+  for (const w of workspaces || []) {
+    for (const p of w?.projects || []) {
+      if (p?.id && (p.agents || []).some((a) => a?.runtimeStatus === 'busy')) {
+        activeProjectIds.add(p.id);
+      }
+    }
+  }
+  const activeProjectCount = activeProjectIds.size;
 
   return {
     globalLiveCount,
