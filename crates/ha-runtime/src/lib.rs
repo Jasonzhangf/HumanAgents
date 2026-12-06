@@ -739,13 +739,19 @@ impl KernelRuntime {
                 .or_else(|| effective.creator_id.clone())
                 .or_else(|| Some(ha_types::DEFAULT_CEO_AGENT_KEY.to_string()));
         }
-        // Never synthesize a fake human permission approval for a provider/runtime error (`effective.error.is_some()`).
-        // Provider errors must stay errors (triggering failover or reporting back to the parent/issuer), not masquerade as approvals.
+        // Never synthesize a fake human permission approval for a provider/runtime error (`effective.error.is_some()`)
+        // OR for a rejected independent Reviewer subagent (review rejections bounce directly back to the
+        // parent Implicit Orchestrator for revision, never to the human Approval Inbox).
         let is_provider_error_without_approval = effective.error.is_some()
+            && effective.waiting_question.is_none()
+            && effective.pending_ask.is_none();
+        let is_reviewer_rejection_without_ask = effective.subagent_role
+            == Some(ha_types::SubagentRole::Reviewer)
             && effective.waiting_question.is_none()
             && effective.pending_ask.is_none();
         if effective.pending_approval.is_none()
             && !is_provider_error_without_approval
+            && !is_reviewer_rejection_without_ask
             && matches!(effective.status, TaskStatus::Blocked | TaskStatus::Waiting)
         {
             let kind = if effective.status == TaskStatus::Blocked {
@@ -3293,11 +3299,15 @@ impl KernelRuntime {
         if target.trim().is_empty() || (target == holder && !is_same_agent_subagent) {
             return None;
         }
+        // Independent Reviewer rejection MUST bounce directly back to the parent orchestrator
+        // (`ReadyForReview`), NEVER entering `BlockedEscalated` / Human Approval Inbox.
+        let is_reviewer_subagent = snap.subagent_role == Some(ha_types::SubagentRole::Reviewer);
         let target_stage = match outcome {
-            "failed" => TaskStage::BlockedEscalated,
+            "failed" if !is_reviewer_subagent => TaskStage::BlockedEscalated,
             _ => TaskStage::ReadyForReview,
         };
         let reason = match outcome {
+            "failed" if is_reviewer_subagent => "reviewer_rejected_return_to_parent",
             "failed" => "execution_failed_return_to_creator",
             "stopped" => "execution_stopped_return_to_creator",
             _ => "execution_completed_return_to_creator",
@@ -4952,13 +4962,45 @@ mod tests {
         assert!(!blocked_end.ok, "turn.end without completed reviewer must be rejected");
         assert!(blocked_end.output.contains("reviewer"));
 
-        // 3) Complete the reviewer directly via `turn.end` (even with same holder/creator `gp-mvp:implicit`) ->
-        //    MUST succeed on first try and automatically mint runtime `ReviewReceipt` on parent!
+        // 3) Reviewer rejection (`outcome="failed"`) MUST bounce directly back to parent
+        //    WITHOUT creating a human PendingApproval (never enters Approval Inbox), and MUST NOT pass gate!
         let rev_snap = rt.get_task(&rev_tid).unwrap().snapshot;
-        let rev_end = rt
+        let rev_rej = rt
             .handle_kernel_tool(
                 &rev_tid,
                 &rev_snap,
+                "gp-mvp:implicit",
+                &ha_types::ToolCall {
+                    call_id: "c-rev-reject".into(),
+                    name: "turn.end".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "failed",
+                        "summary": "发现阻断项，审查不通过，退回修订",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(rev_rej.ok, "reviewer rejection turn.end must succeed: {}", rev_rej.output);
+        let rev_after_rej = rt.get_task(&rev_tid).unwrap();
+        assert!(
+            rev_after_rej.snapshot.pending_approval.is_none(),
+            "rejected reviewer MUST NOT create a human approval in Approval Inbox"
+        );
+        assert_ne!(
+            rev_after_rej.snapshot.status,
+            TaskStatus::Blocked,
+            "rejected reviewer MUST bounce back to parent, not block on human approval"
+        );
+
+        // 4) Complete the reviewer with ok via `turn.end` ->
+        //    MUST succeed on first try and automatically mint runtime `ReviewReceipt(ok)` on parent!
+        let rev_snap2 = rt.get_task(&rev_tid).unwrap().snapshot;
+        let rev_end = rt
+            .handle_kernel_tool(
+                &rev_tid,
+                &rev_snap2,
                 "gp-mvp:implicit",
                 &ha_types::ToolCall {
                     call_id: "c-rev-end".into(),
