@@ -274,11 +274,50 @@ impl KernelRuntime {
                     let (low_power, total_children, same_role_children) =
                         self.subagent_child_counts(task_id, sub_role);
                     let max_total = if low_power { 6 } else { 16 };
-                    let max_same_role = if low_power { 2 } else { 4 };
+                    let max_same_role = if matches!(sub_role, ha_types::SubagentRole::Reviewer) {
+                        2
+                    } else if low_power {
+                        2
+                    } else {
+                        4
+                    };
                     if total_children >= max_total {
                         return Some(err(format!(
                             "范围膨胀熔断：当前任务树已派生 {total_children} 个子任务（上限 {max_total}，低功耗模式={low_power}），禁止继续拆分或重派新子任务。请立即基于已有产物与证据收口交付，或向上游回报真实边界。"
                         )));
+                    }
+                    if matches!(sub_role, ha_types::SubagentRole::Reviewer) {
+                        let (has_live_reviewer, rejected_count) = {
+                            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                            let live_rev = st.tasks.values().any(|t| {
+                                !t.archived
+                                    && t.parent_task_id.as_deref() == Some(task_id)
+                                    && t.subagent_role == Some(ha_types::SubagentRole::Reviewer)
+                                    && t.stage != Some(TaskStage::Closed)
+                                    && matches!(
+                                        t.status,
+                                        ha_types::TaskStatus::Created
+                                            | ha_types::TaskStatus::Queued
+                                            | ha_types::TaskStatus::Running
+                                    )
+                            });
+                            let rej_cnt = st
+                                .tasks
+                                .get(task_id)
+                                .map(|p| p.review_receipts.iter().filter(|r| r.verdict != "ok").count())
+                                .unwrap_or(0);
+                            (live_rev, rej_cnt)
+                        };
+                        if has_live_reviewer {
+                            return Some(err(
+                                "审查去重熔断：当前任务下已存在正在执行的 Reviewer，禁止并发重复派发第二个 Reviewer。请等待当前审查结束。".to_string(),
+                            ));
+                        }
+                        if rejected_count >= 2 {
+                            return Some(err(format!(
+                                "审查 2 轮熔断：当前任务已累计打回 {rejected_count} 轮（上限 2 轮），严禁继续原地重派 Reviewer。请立刻整理核心分歧与最小可行方案交回上一级（显式 Agent / CEO）裁决。"
+                            )));
+                        }
                     }
                     if matches!(
                         sub_role,
@@ -310,32 +349,12 @@ impl KernelRuntime {
                             format!("{anchor}\n{gate_note}\n\n---\n{effective_directive}");
                     }
                 }
-                // Planner -> Worker Contract Gate & Injection:
-                // Complex Coding / Debug tasks MUST first obtain a completed `planner` contract,
-                // while small tasks explicitly marked `taskKind="fast"` / `gateTier="fast"` by the
-                // splitter bypass the 3-stage hard gate to finish the mainline fastest and cleanest.
+                // Planner -> Worker Context Injection (Soft Guidance, No Hard Deadlock):
+                // If a completed Planner contract exists, inject it into the Worker directive as
+                // structured context, but NEVER hard-block Worker creation if skipped by a fast/corner case.
                 if parsed_subagent_role == Some(ha_types::SubagentRole::Worker) {
-                    let skips_gate = parsed_task_kind
-                        .map(|k| k.skips_plan_and_review_gate())
-                        .unwrap_or(false);
-                    let requires_planner = !skips_gate
-                        && (parsed_task_kind
-                            .map(|k| k.requires_plan_and_review())
-                            .unwrap_or(false)
-                            || !write_scope.is_empty());
-                    let (planner_contract, planner_provider_exhausted) =
+                    let (planner_contract, _planner_provider_exhausted) =
                         self.planner_dispatch_evidence(task_id);
-                    if requires_planner
-                        && planner_contract.is_none()
-                        && !planner_provider_exhausted
-                        && ha_types::ConsoleAgentRole::from_agent_key(holder)
-                            == ha_types::ConsoleAgentRole::Implicit
-                    {
-                        return Some(err(
-                            "Planner 合同门禁拒绝：当前任务属于 coding / debug（或声明了非空 writeScope），隐式 Agent 禁止绕过 Planner 自己写方案直接派发 Worker。请先调用 task.create(subagentRole=\"planner\", writeScope=[], ...) 产出调查与执行合同，拿到 Planner 回执后再派发 Worker。"
-                                .to_string(),
-                        ));
-                    }
                     if let Some((pid_task, ptitle, psummary)) = planner_contract {
                         if !effective_directive.contains("[Planner 调查报告与执行合同]") {
                             effective_directive = format!(

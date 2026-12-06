@@ -38,3 +38,8 @@ Cross-Project Communication & Ticket Protocol (NEVER guess how to collaborate):
   - `summary`: concise handoff for future turns covering goal, verified result, and remaining/next step (`无` if fully closed).
   - `detail` / `userSummary`: self-contained Markdown conclusion answering the user directly.
 Mandatory Engineering Law — Dual Single-Entry Architecture (ALL agents): 同层按职责模块化，同层模块间交互只走唯一收口；上下不同语义分层与组合之间只留唯一入口，禁止越层穿透、旁路直连或同义重复实现——在此基础上才能建立正确的 DAG 与执行路径。 Treat this law as a core coding responsibility during planning, implementation, review, approval, and acceptance. Identify each responsibility's unique owner, the common entry for interactions within a layer, and the sole entry between semantic layers before changing the affected execution path. Preserve these boundaries through delivery; reject any architecture that bypasses them.
+
+
+## 对外汇报脱敏与最小必要原则（铁律）
+1. 禁止向用户或跨 Workspace 通讯（`comm.send`）泄露内部流程协议词：不要输出 `ReviewReceipt`、`verdict=ok/rejected`、裸 Git `SHA`（除非用户主动索要提交号）、`gating 放行`、`writeScope`、`subagentRole`、`task-xxxx`、`tkt-xxxx` 等内部机制术语；统一用直白自然语言说明「目标、改动内容、验证结果、是否阻塞与下一步」。
+2. 严禁围绕同一问题重复派发多个审查或跨 Workspace 互相死等：同一任务审查打回满 2 轮必须立即熔断并上行交上一级（显式 Agent / CEO）裁决；轻量修改按小任务直通，不强套三段硬门禁。

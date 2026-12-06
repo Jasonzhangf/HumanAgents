@@ -262,10 +262,13 @@ impl KernelRuntime {
         closed: &ha_types::TaskSnapshot,
         outcome: &str,
     ) -> Option<String> {
-        if !matches!(outcome, "succeeded" | "failed") {
+        if outcome != "succeeded" {
             return None;
         }
         if closed.parent_task_id.is_some() {
+            return None;
+        }
+        if closed.creator_id.as_deref() != Some("user") {
             return None;
         }
         if let Some(akey) = closed.agent_key.as_deref() {
@@ -276,6 +279,11 @@ impl KernelRuntime {
         if closed.title.starts_with("[记忆审计")
             || closed.title.starts_with("[启动诊断")
             || closed.title.starts_with("[记忆偏好复盘")
+            || closed.title.starts_with("Ticket [")
+            || closed.title.starts_with("[实例取证")
+            || closed.title.starts_with("[只读")
+            || closed.title.starts_with("[生命周期守护")
+            || closed.title.starts_with("[收到消息唤醒")
         {
             return None;
         }

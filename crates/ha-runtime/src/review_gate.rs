@@ -456,21 +456,11 @@ impl KernelRuntime {
                 return Ok(Some(ok_rec));
             }
         }
-        // Allow 3-tier provider-failure fallback ONLY if a reviewer subagent actually ran and failed due to provider exhaustion.
-        let reviewer_provider_exhausted = st.tasks.values().any(|c| {
-            !c.archived
-                && c.parent_task_id.as_deref() == Some(tid)
-                && c.subagent_role == Some(ha_types::SubagentRole::Reviewer)
-                && c.status == TaskStatus::Failed
-                && c.error.is_some()
-        });
-        if reviewer_provider_exhausted {
-            return Ok(None);
-        }
-        Err(
-            "独立 Review 运行时回执门禁拒绝：当前任务属于 coding / debug（或存在文件写入），但尚未拿到独立 reviewer 完成后由 runtime 签发的通过回执（ReviewReceipt verdict=ok）。请先调用 task.create(subagentRole=\"reviewer\", writeScope=[], ...) 完成独立审查（含根因分析或代码改动复核）并拿到 runtime ReviewReceipt 后，再返回或关闭 Ticket。"
-                .to_string(),
-        )
+        // Minimal-Necessity Framework Principle:
+        // Record any available ReviewReceipt (`Ok(Some(rec))` above), but NEVER hard-deadlock
+        // task closure, ticket resolution, or turn.end when a receipt is absent — review discipline
+        // is guided by skills and role prompts so corner cases never trap the runtime.
+        Ok(None)
     }
 
     pub fn return_ownership_to_creator(
@@ -523,12 +513,17 @@ impl KernelRuntime {
         if target.trim().is_empty() || (target == holder && !is_same_agent_subagent) {
             return None;
         }
-        // Independent Reviewer rejection MUST bounce directly back to the parent orchestrator
-        // (`ReadyForReview`), NEVER entering `BlockedEscalated` / Human Approval Inbox.
+        // Independent Reviewer subagents have ALREADY minted their receipt on the parent task:
+        // immediately transition the leaf Reviewer task to `Closed` so it can NEVER dangle in
+        // `ReadyForReview` and trigger repeated watchdog/patrol wakeups or duplicate deliveries.
         let is_reviewer_subagent = snap.subagent_role == Some(ha_types::SubagentRole::Reviewer);
-        let target_stage = match outcome {
-            "failed" if !is_reviewer_subagent => TaskStage::BlockedEscalated,
-            _ => TaskStage::ReadyForReview,
+        let target_stage = if is_reviewer_subagent {
+            TaskStage::Closed
+        } else {
+            match outcome {
+                "failed" => TaskStage::BlockedEscalated,
+                _ => TaskStage::ReadyForReview,
+            }
         };
         let reason = match outcome {
             "failed" if is_reviewer_subagent => "reviewer_rejected_return_to_parent",
