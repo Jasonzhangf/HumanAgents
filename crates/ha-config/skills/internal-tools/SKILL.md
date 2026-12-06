@@ -31,3 +31,51 @@ description: HumanAgent 全量内置内核工具速查与零探路规范（覆�
 - `comm.send` / `comm.inbox`：显式 Agent 间消息通信。
 - `permission.request` / `approval.approve` / `approval.reject` / `approval.escalate` / `ask.user` / `ask.agent`：审批与人机交互。
 - `plan.update` / `timer.schedule` / `turn.end({ outcome, summary })`：计划清单、定时器与轮次收口。
+
+
+## 4. `task.inspect` 主动观测与受阻/无响应子任务处置指南
+
+当派发出去的子任务（如 `planner`、`worker`、`reviewer` 或跨 Workspace 任务）出现受阻（`blocked` / `waiting`）或较长时间无回执时，派发者应主动调用 `task.inspect({ taskId })` 观测实况并自主决策，不要被动干等。
+
+### 返回的 `liveObservation` 关键字段
+- `isActivelyRunning` / `isQueued` / `isBlocked`：子任务当前真实调度态（是否在跑、是否在排队、是否受阻）。
+- `idleSeconds`：距最近一次有效活动已经静默的秒数。
+- `blockedReason`：若受阻，直接给出精确阻塞原因（权限拒绝路径、等待问题或错误消息）。
+- `recentSteps`：最近 8 条工具调用、模型输出或报错摘要，一眼看清卡在哪一步。
+- `children`：该任务下所有直接子任务的 `taskId`、`subagentRole`、`status`、`idleSeconds` 与 `blockedReason`（查父任务即可一次看清整棵树里哪个子节点卡住）。
+- `availableActions`：当前可直接执行的处置动作列表。
+
+### 使用案例
+
+#### 案例 A：子任务因权限或审批受阻（`isBlocked: true`）
+```json
+// 1. 主动观测受阻的子任务（或直接观测当前父任务查看 children）
+task.inspect({ "taskId": "task-3a671dcb" })
+```
+读取 `liveObservation.blockedReason` 与 `liveObservation.recentSteps`：
+- 若属于项目内常规操作（读本机工具输出、跑构建/测试、正常代码修改）：直接放行继续：
+  ```json
+  approval.approve({ "taskId": "task-3a671dcb", "note": "常规只读核验，批准继续" })
+  ```
+- 若子任务方向偏离、属于多余旁支或已无必要：直接退回或关闭：
+  ```json
+  approval.reject({ "taskId": "task-3a671dcb", "note": "超出最小必要范围，终止该分支" })
+  ```
+- 若属于高危破坏性操作或需人类业务拍板：升级交上一级/人类裁决（`approval.escalate` / `ask.user`）。
+
+#### 案例 B：子任务长时间无回执（`idleSeconds` 持续增长）
+```json
+// 1. 观测父任务或具体子任务，确认是否真卡住还是正在跑大命令
+task.inspect({ "taskId": "task-d060aec7" })
+```
+根据 `liveObservation` 决策：
+- `isActivelyRunning: true` 且 `recentSteps` 刚发起构建/测试且 `idleSeconds < 300`：正常执行中，继续等待即可。
+- `isActivelyRunning: true` 但反复失败或偏航：直接纠偏转向：
+  ```json
+  task.steer({ "taskId": "task-d060aec7", "directive": "不要重跑全量测试，只验证当前修改文件并立即交回结论" })
+  ```
+- `isQueued: true` 或已停滞：检查 `children` 是否有上游阻塞；若已无阻塞，直接 `task.resume({ "taskId": "..." })` 或 `task.stop` 后重新派发最小子任务。
+
+## 5. 任务间直转（Steer）与人类排队（Q）边界
+- `Q`（待派发队列）仅供人类在浏览器控制台手动排队编辑使用。
+- 任务间通讯、CLI（`humanagent-rs send`）与定时巡检触发消息在目标 Agent 忙碌时一律直接走 `steer` 注入，不再积压到人类排队队列。
