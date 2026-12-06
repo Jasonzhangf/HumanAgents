@@ -3772,6 +3772,7 @@ impl KernelRuntime {
         });
         let kind_str = task_kind.map(|k| match k {
             ha_types::TaskKind::Simple => "simple".to_string(),
+            ha_types::TaskKind::Fast => "fast".to_string(),
             ha_types::TaskKind::Search => "search".to_string(),
             ha_types::TaskKind::Coding => "coding".to_string(),
             ha_types::TaskKind::Debug => "debug".to_string(),
@@ -3853,6 +3854,9 @@ impl KernelRuntime {
             return false;
         };
         if let Some(kind) = task.task_kind {
+            if kind.skips_plan_and_review_gate() {
+                return false;
+            }
             if kind.requires_plan_and_review() {
                 return true;
             }
@@ -6516,6 +6520,261 @@ mod tests {
             task_err.is_err(),
             "unconfigured global provider must return explicit error on task turn"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn min_necessity_fast_tier_depth_reject_and_bug_severity_guards() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-min-nec-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let proj_dir = dir.join("proj-a");
+        let other_dir = dir.join("proj-b");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        std::fs::create_dir_all(&other_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("proj-a", &proj_dir.display().to_string());
+        let other_ws = rt.create_workspace("proj-b", &other_dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+        let other_proj_id = other_ws.projects[0].id.clone();
+        let implicit_key = format!("{proj_id}:implicit");
+        let other_explicit = format!("{other_proj_id}:explicit");
+
+        let fast_parent = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "小改动直通任务".into(),
+                    directive: "只改单文件配置".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(format!("{proj_id}:explicit")),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    task_kind: Some(ha_types::TaskKind::Fast),
+                    write_scope: vec!["src/main.rs".into()],
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        assert!(!rt.task_requires_plan_and_review(&fast_parent.snapshot.task_id));
+        let fast_worker_res = rt
+            .handle_kernel_tool(
+                &fast_parent.snapshot.task_id,
+                &fast_parent.snapshot,
+                &implicit_key,
+                &ha_types::ToolCall {
+                    call_id: "tc-fast-worker".into(),
+                    name: "task.create".into(),
+                    arguments: serde_json::from_value(serde_json::json!({
+                        "title": "小修单文件 Worker",
+                        "directive": "修改 3 行代码",
+                        "subagentRole": "worker",
+                        "gateTier": "fast",
+                        "writeScope": ["src/main.rs"]
+                    })).unwrap(),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(fast_worker_res.ok, "{}", fast_worker_res.output);
+
+        let complex_parent = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "复杂架构改造".into(),
+                    directive: "跨模块改造".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(format!("{proj_id}:explicit")),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    task_kind: Some(ha_types::TaskKind::Coding),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        assert!(rt.task_requires_plan_and_review(&complex_parent.snapshot.task_id));
+        let blocked_worker = rt
+            .handle_kernel_tool(
+                &complex_parent.snapshot.task_id,
+                &complex_parent.snapshot,
+                &implicit_key,
+                &ha_types::ToolCall {
+                    call_id: "tc-complex-worker".into(),
+                    name: "task.create".into(),
+                    arguments: serde_json::from_value(serde_json::json!({
+                        "title": "未规划直接写代码",
+                        "directive": "直接改",
+                        "subagentRole": "worker",
+                        "writeScope": ["src/a.rs", "src/b.rs"]
+                    })).unwrap(),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!blocked_worker.ok && blocked_worker.output.contains("Planner 合同门禁拒绝"));
+
+        let cross_res = rt
+            .handle_kernel_tool(
+                &complex_parent.snapshot.task_id,
+                &complex_parent.snapshot,
+                &implicit_key,
+                &ha_types::ToolCall {
+                    call_id: "tc-cross-proj".into(),
+                    name: "task.create".into(),
+                    arguments: serde_json::from_value(serde_json::json!({
+                        "title": "跨项目修沙箱",
+                        "directive": "修其他项目",
+                        "toAgentKey": other_explicit,
+                    })).unwrap(),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!cross_res.ok && cross_res.output.contains("跨项目元任务递归拦截"));
+
+        let lvl1 = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "L1".into(),
+                    directive: "L1".into(),
+                    project_id: Some(proj_id.clone()),
+                    parent_task_id: Some(complex_parent.snapshot.task_id.clone()),
+                    creator_id: Some(implicit_key.clone()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    subagent_role: Some(ha_types::SubagentRole::Planner),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let lvl2 = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "L2".into(),
+                    directive: "L2".into(),
+                    project_id: Some(proj_id.clone()),
+                    parent_task_id: Some(lvl1.snapshot.task_id.clone()),
+                    creator_id: Some(implicit_key.clone()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    subagent_role: Some(ha_types::SubagentRole::Worker),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let depth_blocked = rt
+            .handle_kernel_tool(
+                &lvl2.snapshot.task_id,
+                &lvl2.snapshot,
+                &implicit_key,
+                &ha_types::ToolCall {
+                    call_id: "tc-depth-3".into(),
+                    name: "task.create".into(),
+                    arguments: serde_json::from_value(serde_json::json!({
+                        "title": "L3 过深嵌套",
+                        "directive": "继续拆",
+                        "subagentRole": "planner"
+                    })).unwrap(),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!depth_blocked.ok && depth_blocked.output.contains("子任务嵌套深度熔断"));
+
+        let p2_bug = rt
+            .handle_kernel_tool(
+                &complex_parent.snapshot.task_id,
+                &complex_parent.snapshot,
+                &implicit_key,
+                &ha_types::ToolCall {
+                    call_id: "tc-p2-bug".into(),
+                    name: "bug.create".into(),
+                    arguments: serde_json::from_value(serde_json::json!({
+                        "title": "旁支注释措辞小问题",
+                        "description": "不影响主线",
+                        "severity": "P2",
+                        "source": "reviewer"
+                    })).unwrap(),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(p2_bug.ok);
+        let p2_val: serde_json::Value = serde_json::from_str(&p2_bug.output).unwrap();
+        assert_eq!(p2_val["severity"], "P2");
+        assert_eq!(p2_val["blocking"], false);
+
+        let p1_bug = rt
+            .handle_kernel_tool(
+                &complex_parent.snapshot.task_id,
+                &complex_parent.snapshot,
+                &implicit_key,
+                &ha_types::ToolCall {
+                    call_id: "tc-p1-bug".into(),
+                    name: "bug.create".into(),
+                    arguments: serde_json::from_value(serde_json::json!({
+                        "title": "主线核心崩溃",
+                        "description": "阻断交付",
+                        "severity": "P1",
+                        "source": "test"
+                    })).unwrap(),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(p1_bug.ok);
+        let p1_val: serde_json::Value = serde_json::from_str(&p1_bug.output).unwrap();
+        assert_eq!(p1_val["severity"], "P1");
+        assert_eq!(p1_val["blocking"], true);
+
+        let mut rejected_snap = complex_parent.snapshot.clone();
+        for idx in 1..=2 {
+            rejected_snap.review_receipts.push(ha_types::ReviewReceipt {
+                receipt_id: format!("rev-rej-{idx}"),
+                reviewer_task_id: format!("task-rev-{idx}"),
+                reviewer_agent_key: implicit_key.clone(),
+                reviewer_provider: None,
+                reviewer_model: None,
+                verdict: "rejected".into(),
+                summary: "rejected".into(),
+                issued_at: chrono::Utc::now().to_rfc3339(),
+            });
+        }
+        let spin_blocked = rt
+            .handle_kernel_tool(
+                &rejected_snap.task_id,
+                &rejected_snap,
+                &implicit_key,
+                &ha_types::ToolCall {
+                    call_id: "tc-spin-3".into(),
+                    name: "task.create".into(),
+                    arguments: serde_json::from_value(serde_json::json!({
+                        "title": "第3轮自旋规划",
+                        "directive": "继续重规划",
+                        "subagentRole": "planner"
+                    })).unwrap(),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!spin_blocked.ok && spin_blocked.output.contains("审查打回次数熔断"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

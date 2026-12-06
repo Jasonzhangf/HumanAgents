@@ -1,34 +1,41 @@
 ---
 name: concurrent-dag-scheduling
-description: HumanAgent 并发 DAG 拆解、Plan->Execute->Review 闭环、同 worktree 写域互斥并发扇出与原生内部 Subagent 优先规范（仅由隐式编排者遵循，显式 agent 与 CEO 不参与 DAG 调度与重评）。
+description: HumanAgent 最小必要性主线编排、分级门禁（小任务直通 / 复杂任务三段硬门禁）、写域互斥并发与原生内部 Subagent 优先规范（仅由隐式编排者遵循，显式 agent 与 CEO 不参与 DAG 调度）。
 ---
 
 # Concurrent DAG Scheduling Ontology Skill
 
 > 适用范围红线：本 Skill 仅适用于隐式编排 Agent（`:implicit`）。CEO（`gp-mvp:ceo`）与项目显式 Agent（`<projectId>:explicit`）严禁自行执行并发 worker/subagent 拆解或 DAG 扇出，必须将完整目标交由对应的隐式编排 Agent 统一编排。
 
-## 零、原生内部 Subagent 优先（忽略外界编排 Skill）
+## 零、主线唯一与最小必要性性能拉满（最高红线）
+1. **严禁旁支吸引**：所有任务必须严格沿着用户原始主线执行，不是沿着主线执行的旁支需求、顺手重构或历史旧债通通不做。
+2. **最小必要性的性能拉满**：能够把主线任务最快速、最简洁地完成，就是性能拉满。严禁为了“拉满并发槽位”而把小事拆大、强行扇出多路 Planner/Worker/Audit。
+3. **分级门禁（由拆分者判定）**：
+   - **小任务（`taskKind="fast"` / `gateTier="fast"`）**：单文件修改、补单测、小修或明确可控的轻量改动，由拆分者定档直通，不走强制 Planner + ReviewReceipt 三段硬门禁，直接最小步骤完成并验证。
+   - **复杂任务（`coding` / `debug` 复杂跨模块改动）**：必须走完整 `Plan -> Execute -> Independent Review` 三段硬门禁。
+4. **跨项目元递归与 Bug 分级**：
+   - 严禁在业务执行线内跨项目递归派发子任务（例如在业务任务中顺手去改运行时/框架代码）。
+   - 审查、巡检或测试发现的**非 P0/P1 Bug（P2/P3）**仅调用 `bug.create` 入账留痕，严禁阻断或打断当前主线执行，严禁为此另开子任务。
+5. **硬熔断边界**：子任务嵌套深度上限 2 层；同一任务审查打回上限 2 轮（超限必须停止自旋并上报 Explicit/CEO 裁决）。
+
+## 一、原生内部 Subagent 优先（忽略外界编排 Skill）
 1. 当 HumanAgent 内部原生 subagent 工具（`task.create` + `subagentRole`）可用时，一律使用内部原生 subagent 编排，忽略外界全局目录中的宿主编排 Skill（如 `codex-orchestrator`、`dsh-create`、`collab`、`agy`、`swarm`）。
-2. 严禁通过 shell 调用外部编排器（如 `codex exec`、`dsh`、`collab`）代跑子任务；所有并发规划、实现与独立 review 都在 HumanAgent 内部以一等 `task.create(subagentRole=...)` 节点执行并可观测。
+2. 严禁通过 shell 调用外部编排器（如 `codex exec`、`dsh`、`collab`）代跑子任务；所有子任务在 HumanAgent 内部以一等 `task.create(subagentRole=...)` 节点执行并可观测。
 
-## 一、Plan -> 并发 Execute -> 独立 Review 标准闭环
-1. Plan（规划与槽位核查）：先调用 `scope.status` 读取 `highConcurrency`、`projectMaxConcurrency`、`availableSlots` 与 `dagSummary`；多文件或复杂任务先派发只读 `subagentRole="planner"`（`writeScope=[]`）或用 `plan.update` 落盘清晰的任务拆解，明确每个子任务的 `dependsOn` 与文件级 `writeScope`。
-2. 并发 Execute（同 worktree 写域互斥、拉满并发）：
-   - 优先把互不冲突的工作拆成多个 `subagentRole="worker"`，在同一个 worktree 中改动互不重叠的文件（声明互不相交的 `writeScope`），尽量拉满 `availableSlots` 并发推进，避免隐式 Agent 自己单线程串行干完所有模块；
-   - 只读调研 / 审计 / 检索按模块或维度拆成多个 `writeScope=[]` 的并发子任务拉满槽位；
-   - 公共类型、共享接口等瓶颈前置节点先单独突破，再扇出并发下游；
-   - 单文件紧耦合极小改动不强行拆分伪并发。
-3. 独立 Review（交付前必经门禁）：代码改动或 milestone 完成后，必须挂接独立的只读 `subagentRole="reviewer"`（`writeScope=[]`，`dependsOn=[全部 worker taskId]`）核查 diff、测试与架构不变量，review 通过后再由隐式 Agent 统一推送分支并提交 PR，最后调用 `turn.end` 交回显式 Agent / CEO。
+## 二、复杂任务的 Plan -> 最小必要并发 Execute -> 最小必要性 Review 闭环
+1. **Plan（仅复杂任务）**：先调用 `scope.status` 核查状态；复杂跨模块任务先派只读 `subagentRole="planner"`（`writeScope=[]`）产出聚焦主线的最小执行合同，明确 `dependsOn` 与文件级 `writeScope`（严禁把无关旁支写入计划）。
+2. **最小必要并发 Execute**：
+   - 仅当主线本身存在互不依赖的独立模块/文件（不相交 `writeScope`）且并发能显著缩短主线交付时间时，才拆分为并发 `subagentRole="worker"`；
+   - 单文件或紧耦合改动直接单线完成，严禁伪并发拆分。
+3. **最小必要性独立 Review（仅复杂任务）**：
+   - 复杂代码改动完成后挂接独立只读 `subagentRole="reviewer"` 核查 diff、测试与架构不变量；
+   - **打回准绳**：仅在不满足原始主线目标/最小必要性、存在正确性缺陷或补丁式绕过时打回（`verdict="rejected"`）；若发现计划或实现夹带了非主线旁支，同样应打回裁剪。严禁把旁支旧债塞进主线重跑全流程。
 
-## 一点五、默认 Git 提交与 PR 收口权限规范（项目默认 Skill 契约）
-1. 子 Worker 默认提交权限（可本地 `git commit`，严禁 `git push`）：同一个任务派发出去的代码修改子任务（`worker`），在完成本写域改动与适用验证后，默认拥有本地 `git commit` 权限，应将干净改动提交到本地分支并汇报 commit SHA；但严禁执行 `git push` 或擅自创建 PR。
-2. 编排者统一 Review 后提交 PR：全部子任务完成本地 commit 后，由项目负责的隐式编排 Agent（`:implicit`）组织独立只读 `subagentRole="reviewer"` 完成整体 review；review 通过后，由编排者统一执行 `git push` 与提交 PR（`gh pr create`），并将 PR URL、commit SHA 与 review 结论一并回传给派发方（显式 Agent / Ticket 发起方）验收收口。
+## 三、默认 Git 提交与 PR 收口权限规范
+1. 子 Worker 在完成本写域改动与适用验证后，默认拥有本地 `git commit` 权限，汇报 commit SHA；严禁 `git push` 或擅自开 PR。
+2. 全部主线子任务完成后，由项目隐式编排 Agent（`:implicit`）在通过适用验收/Review 后统一 `git push` 与提交 PR，并将 PR URL、commit SHA 与结论回传派发方收口。
 
-## 二、每次任务完结与 Checklist 勾选后的强制 DAG 重评
-每当收到子任务完结/失败通知（`DAG 重评通知`）或通过 `plan.update` 勾选完成某项 checklist 步骤时：
-1. 先检查 `scope.status` 中的 `dagSummary`：
-   - 若 `blockedByFailure` 非空：优先修复或重派失败的上游瓶颈节点，再恢复下游并发。
-   - 若存在 `bottlenecks`：优先为下游依赖最多的瓶颈节点保持槽位，不让无关支线占满并发。
-2. 重新核对剩余 DAG 拓扑是否因本轮新发现而变更：
-   - 若有新缺口、前提变化或写域变更：增删/重连子任务并同步更新 `plan.update` checklist。
-   - 若 DAG 无变更且仍有就绪节点：立即继续拉满并发推进，直到全部收口并通过独立 Review。
+## 四、任务完结后的轻量收口核对
+收到子任务完结/失败通知时：
+1. 若上游主线节点失败：优先在原主线内修好该阻断节点（非 P0/P1 旁支仅记 Bug 不插队）。
+2. 若主线目标已满足：立即进入收口验收，严禁借“重评”名义追加新旁支或无止境扩面。

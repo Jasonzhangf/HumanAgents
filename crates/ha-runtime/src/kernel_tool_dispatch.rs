@@ -936,6 +936,40 @@ impl KernelRuntime {
                     (holder.to_string(), Some(eff_agent))
                 };
                 let caller_role = ha_types::ConsoleAgentRole::from_agent_key(holder);
+                if is_cross_project
+                    && ((caller_role == ha_types::ConsoleAgentRole::Implicit
+                        && !ha_types::is_global_project(caller_proj))
+                        || snap.subagent_role.is_some())
+                {
+                    return Some(err(
+                        "跨项目元任务递归拦截：禁止在业务执行线（implicit / subagent）内跨项目递归派发子任务。如遇其他项目或框架问题，请先用 bug.create 记录（非 P0/P1 不阻断主线）；确属 P0/P1 阻断时请直接上报 Explicit / CEO 裁决，严禁把旁支问题挂入当前业务任务树。".to_string(),
+                    ));
+                }
+                // Subtask nesting depth circuit breaker (prevents unbounded .1.2.3.4.5 trees):
+                let ancestor_depth = {
+                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                    let mut depth = 0usize;
+                    let mut cur = snap.parent_task_id.as_deref();
+                    let mut guard = 0usize;
+                    while let Some(pid) = cur {
+                        depth += 1;
+                        guard += 1;
+                        if guard > 16 {
+                            break;
+                        }
+                        cur = st
+                            .tasks
+                            .get(pid)
+                            .and_then(|t| t.parent_task_id.as_deref());
+                    }
+                    depth
+                };
+                if ancestor_depth >= ha_types::MAX_SUBTASK_DEPTH {
+                    return Some(err(format!(
+                        "子任务嵌套深度熔断（当前深度 {ancestor_depth} 已达上限 {}）：禁止继续向下递归拆分子任务。请遵循最小必要性直接在本层完成主线目标，或上报父级裁决。",
+                        ha_types::MAX_SUBTASK_DEPTH
+                    )));
+                }
                 let raw_subagent_role = call
                     .arguments
                     .get("subagentRole")
@@ -1026,12 +1060,45 @@ impl KernelRuntime {
                     .as_deref()
                     .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
                 let mut effective_directive = directive;
-                let parsed_task_kind = call
+                let raw_gate_tier = call
                     .arguments
-                    .get("taskKind")
+                    .get("gateTier")
+                    .or_else(|| call.arguments.get("taskTier"))
+                    .or_else(|| call.arguments.get("complexity"))
                     .and_then(|v| v.as_str())
-                    .and_then(ha_types::TaskKind::parse_loose)
-                    .or(snap.task_kind);
+                    .map(|s| s.trim().to_ascii_lowercase());
+                let splitter_marked_fast = matches!(
+                    raw_gate_tier.as_deref(),
+                    Some("fast") | Some("simple") | Some("small") | Some("minor") | Some("light")
+                );
+                let parsed_task_kind = if splitter_marked_fast {
+                    Some(ha_types::TaskKind::Fast)
+                } else {
+                    call.arguments
+                        .get("taskKind")
+                        .and_then(|v| v.as_str())
+                        .and_then(ha_types::TaskKind::parse_loose)
+                        .or(snap.task_kind)
+                };
+                // Reviewer rejection loop circuit breaker: stop spinning after MAX_REVIEW_REJECT_ROUNDS.
+                if caller_role == ha_types::ConsoleAgentRole::Implicit
+                    && matches!(
+                        parsed_subagent_role,
+                        Some(ha_types::SubagentRole::Planner) | Some(ha_types::SubagentRole::Worker)
+                    )
+                {
+                    let rejected_rounds = snap
+                        .review_receipts
+                        .iter()
+                        .filter(|r| r.verdict == "rejected")
+                        .count();
+                    if rejected_rounds >= ha_types::MAX_REVIEW_REJECT_ROUNDS {
+                        return Some(err(format!(
+                            "审查打回次数熔断（已达 {} 轮上限）：禁止继续自动重规划或重写自旋。请立即收口并向 Explicit / CEO 上报当前最小必要性缺口，严禁把旁支问题塞进主线反复重跑全流程。",
+                            ha_types::MAX_REVIEW_REJECT_ROUNDS
+                        )));
+                    }
+                }
                 // Hard Anti-Scope-Creep Subagent Budget Gate:
                 // Physically prevents a single task tree from spiraling into dozens of recursive
                 // Planner/Worker/Reviewer sub-tasks (especially on low-power routers/edge nodes).
@@ -1086,14 +1153,18 @@ impl KernelRuntime {
                     }
                 }
                 // Planner -> Worker Contract Gate & Injection:
-                // For Coding / Debug tasks (or any Worker declaring non-empty `writeScope`),
-                // an Implicit Orchestrator MUST first obtain a completed `planner` contract
-                // (unless a `planner` child already exhausted all providers in 3-tier fallback).
+                // Complex Coding / Debug tasks MUST first obtain a completed `planner` contract,
+                // while small tasks explicitly marked `taskKind="fast"` / `gateTier="fast"` by the
+                // splitter bypass the 3-stage hard gate to finish the mainline fastest and cleanest.
                 if parsed_subagent_role == Some(ha_types::SubagentRole::Worker) {
-                    let requires_planner = parsed_task_kind
-                        .map(|k| k.requires_plan_and_review())
-                        .unwrap_or(false)
-                        || !write_scope.is_empty();
+                    let skips_gate = parsed_task_kind
+                        .map(|k| k.skips_plan_and_review_gate())
+                        .unwrap_or(false);
+                    let requires_planner = !skips_gate
+                        && (parsed_task_kind
+                            .map(|k| k.requires_plan_and_review())
+                            .unwrap_or(false)
+                            || !write_scope.is_empty());
                     let (planner_contract, planner_provider_exhausted) = {
                         let st = self.state.read().unwrap_or_else(|e| e.into_inner());
                         let contract = st
@@ -1859,12 +1930,23 @@ impl KernelRuntime {
                     }
                 }
                 let effective_desc = desc.to_string();
+                let caller_proj_for_tkt = ha_types::project_id_from_agent_key(holder);
+                let is_cross_proj_tkt = !target_proj.is_empty()
+                    && ha_types::canonical_project_id(target_proj) != caller_proj_for_tkt;
+                let parent_tkt_for_remote = if is_cross_proj_tkt
+                    && ha_types::ConsoleAgentRole::from_agent_key(holder)
+                        != ha_types::ConsoleAgentRole::Ceo
+                {
+                    None
+                } else {
+                    snap.ticket_id.as_deref()
+                };
                 if let Some((remote_dev_id, remote_dev_name)) = self.remote_machine_for_project(target_proj) {
                     let bug_ctx = self.format_bugs_context_for_ticket(&bug_ids);
                     let local_origin_tkt = self
                         .mint_dispatch_ticket_with_bugs(
                             target_proj,
-                            snap.ticket_id.as_deref(),
+                            parent_tkt_for_remote,
                             title,
                             &effective_desc,
                             holder,
@@ -2000,7 +2082,9 @@ impl KernelRuntime {
                     .get("description")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                let severity = call.arguments.get("severity").and_then(|v| v.as_str());
+                let raw_severity = call.arguments.get("severity").and_then(|v| v.as_str());
+                let norm_severity = ha_types::normalize_bug_severity(raw_severity);
+                let is_blocking_bug = ha_types::is_blocking_bug_severity(Some(&norm_severity));
                 let source = call.arguments.get("source").and_then(|v| v.as_str());
                 let tags: Vec<String> = call
                     .arguments
@@ -2027,13 +2111,27 @@ impl KernelRuntime {
                     kind,
                     title,
                     description,
-                    severity,
+                    Some(&norm_severity),
                     source,
                     tags,
                     evidence,
                     holder,
                 ) {
-                    Ok(rec) => Some(ok(json!({ "created": true, "bug": rec }).to_string())),
+                    Ok(rec) => {
+                        let hint = if is_blocking_bug {
+                            "该 Bug 为 P0/P1 阻断级，已入账。仅当其直接阻断当前主线交付时才处理或上报裁决。"
+                        } else {
+                            "该 Bug 为非 P0/P1（不阻断主线），已入账留痕；请立即继续当前主线任务，严禁为该旁支 Bug 中断主线或另开修复子任务。"
+                        };
+                        Some(ok(json!({
+                            "created": true,
+                            "severity": norm_severity,
+                            "blocking": is_blocking_bug,
+                            "bug": rec,
+                            "nextActionHint": hint,
+                        })
+                        .to_string()))
+                    }
                     Err(e) => Some(err(e.to_string())),
                 }
             }

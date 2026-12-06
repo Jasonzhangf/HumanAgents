@@ -1026,10 +1026,29 @@ pub struct FailedAttempt {
     pub created_at: String,
 }
 
+pub const MAX_SUBTASK_DEPTH: usize = 2;
+pub const MAX_REVIEW_REJECT_ROUNDS: usize = 2;
+
+pub fn normalize_bug_severity(raw: Option<&str>) -> String {
+    match raw.map(|s| s.trim().to_ascii_uppercase()).as_deref() {
+        Some("P0") | Some("CRITICAL") | Some("S0") => "P0".to_string(),
+        Some("P1") | Some("HIGH") | Some("S1") => "P1".to_string(),
+        Some("P2") | Some("MEDIUM") | Some("S2") => "P2".to_string(),
+        Some("P3") | Some("LOW") | Some("S3") => "P3".to_string(),
+        _ => "P2".to_string(),
+    }
+}
+
+pub fn is_blocking_bug_severity(severity: Option<&str>) -> bool {
+    matches!(normalize_bug_severity(severity).as_str(), "P0" | "P1")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskKind {
     Simple,
+    #[serde(alias = "small", alias = "minor", alias = "quick")]
+    Fast,
     #[serde(alias = "research")]
     Search,
     Coding,
@@ -1040,6 +1059,7 @@ impl TaskKind {
     pub fn parse_loose(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "simple" => Some(Self::Simple),
+            "fast" | "small" | "minor" | "quick" => Some(Self::Fast),
             "search" | "research" | "readonly" | "audit" => Some(Self::Search),
             "coding" | "code" | "implement" | "refactor" | "feature" => Some(Self::Coding),
             "debug" | "fix" | "bugfix" => Some(Self::Debug),
@@ -1049,6 +1069,10 @@ impl TaskKind {
 
     pub fn requires_plan_and_review(self) -> bool {
         matches!(self, Self::Coding | Self::Debug)
+    }
+
+    pub fn skips_plan_and_review_gate(self) -> bool {
+        matches!(self, Self::Simple | Self::Fast)
     }
 }
 

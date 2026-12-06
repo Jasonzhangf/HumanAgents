@@ -374,6 +374,7 @@ impl KernelRuntime {
         let derived_task_kind = match kind.trim().to_ascii_lowercase().as_str() {
             "bug" => Some(ha_types::TaskKind::Debug),
             "feature" | "task" => Some(ha_types::TaskKind::Coding),
+            "fast" | "small" | "minor" | "simple" => Some(ha_types::TaskKind::Fast),
             "discussion" => Some(ha_types::TaskKind::Search),
             _ => None,
         };
@@ -386,14 +387,22 @@ impl KernelRuntime {
             )));
         }
 
+        // Prevent cross-project meta-task recursion from nesting inside an active business ticket tree.
+        let effective_parent_ticket = if is_cross_project
+            && ConsoleAgentRole::from_agent_key(from_agent_key) != ConsoleAgentRole::Ceo
+        {
+            None
+        } else {
+            inherited_parent_ticket
+        };
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let ticket_id = match inherited_parent_ticket.as_deref() {
+        let ticket_id = match effective_parent_ticket.as_deref() {
             Some(pt) if !pt.trim().is_empty() => self.next_sub_ticket_id(pt),
             _ => self.next_root_ticket_id(from_agent_key),
         };
         let mut rec = TicketRecord {
             ticket_id: ticket_id.clone(),
-            parent_ticket_id: inherited_parent_ticket,
+            parent_ticket_id: effective_parent_ticket,
             project_id: target_proj.to_string(),
             kind: kind.to_string(),
             title: title.to_string(),
