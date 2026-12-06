@@ -93,6 +93,8 @@ pub fn build_router_with_options(
         .route("/api/qqbot/pair/code", post(routes::api::post_qqbot_pair_code))
         .route("/api/qqbot/gateway/start", post(routes::api::post_qqbot_gateway_start))
         .route("/api/qqbot/gateway/stop", post(routes::api::post_qqbot_gateway_stop))
+        .route("/api/qqbot/bots/select", post(routes::api::post_qqbot_select_bot))
+        .route("/api/qqbot/bots/remove", post(routes::api::post_qqbot_remove_bot))
         .route("/api/qqbot/send", post(routes::api::post_qqbot_send))
         .route("/api/qqbot/inbound", post(routes::api::post_qqbot_inbound))
         .route("/api/liveness", get(routes::api::liveness))

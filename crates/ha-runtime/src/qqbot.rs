@@ -290,6 +290,67 @@ impl KernelRuntime {
         json!({ "ok": true, "stopped": true })
     }
 
+    pub async fn qqbot_select_bot(&self, app_id: &str, daemon_port: u16) -> Result<Value, String> {
+        let app_id = app_id.trim();
+        if app_id.is_empty() {
+            return Err("appId is required".to_string());
+        }
+        let script = self.ensure_qqbot_bridge_script();
+        let state_dir = self.qqbot_state_dir();
+        let node = resolve_node_bin();
+        let out = tokio::process::Command::new(&node)
+            .arg(&script)
+            .arg("select-bot")
+            .arg("--state-dir")
+            .arg(&state_dir)
+            .arg("--app-id")
+            .arg(app_id)
+            .output()
+            .await
+            .map_err(|e| format!("failed to run select-bot: {e}"))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if err.is_empty() { "select-bot failed".into() } else { err });
+        }
+        let selected = serde_json::from_slice::<Value>(&out.stdout).unwrap_or_else(|_| json!({ "ok": true }));
+        let _ = self.qqbot_start_gateway(daemon_port).await;
+        let status = self.qqbot_status().await;
+        Ok(json!({ "ok": true, "selected": selected, "status": status }))
+    }
+
+    pub async fn qqbot_remove_bot(&self, app_id: &str, daemon_port: u16) -> Result<Value, String> {
+        let app_id = app_id.trim();
+        if app_id.is_empty() {
+            return Err("appId is required".to_string());
+        }
+        let script = self.ensure_qqbot_bridge_script();
+        let state_dir = self.qqbot_state_dir();
+        let node = resolve_node_bin();
+        let out = tokio::process::Command::new(&node)
+            .arg(&script)
+            .arg("remove-bot")
+            .arg("--state-dir")
+            .arg(&state_dir)
+            .arg("--app-id")
+            .arg(app_id)
+            .output()
+            .await
+            .map_err(|e| format!("failed to run remove-bot: {e}"))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if err.is_empty() { "remove-bot failed".into() } else { err });
+        }
+        let removed = serde_json::from_slice::<Value>(&out.stdout).unwrap_or_else(|_| json!({ "ok": true }));
+        let remaining = removed.get("remainingCount").and_then(|v| v.as_u64()).unwrap_or(0);
+        if remaining > 0 {
+            let _ = self.qqbot_start_gateway(daemon_port).await;
+        } else {
+            let _ = self.qqbot_stop_gateway();
+        }
+        let status = self.qqbot_status().await;
+        Ok(json!({ "ok": true, "removed": removed, "status": status }))
+    }
+
     pub async fn qqbot_send(
         &self,
         text: Option<&str>,

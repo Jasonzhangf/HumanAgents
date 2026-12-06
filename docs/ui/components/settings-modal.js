@@ -783,19 +783,41 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
     const st = await apiClient.getQqbotStatus().catch((e) => ({ ok: false, error: e?.message || String(e) }));
     const qr = st?.qrSession || null;
     const qrWaiting = qr?.status === 'waiting_scan' && qr?.qrDataUrl;
+    const bots = Array.isArray(st?.bots) ? st.bots : [];
+    const activeBotLabel = st?.botName
+      ? `${st.botName} (${st.appIdMasked || ''})`
+      : (st?.hasCredentials ? `已配对 (${st.appIdMasked || ''})` : '未配对');
+    const avatarHtml = st?.botAvatar
+      ? `<img src="${esc(st.botAvatar)}" alt="" style="width:20px;height:20px;border-radius:50%;vertical-align:middle;margin-right:6px;" />`
+      : '';
+    const botSelectorHtml = bots.length > 0
+      ? `
+        <div class="acct-machine-row" style="gap:8px;flex-wrap:wrap;">
+          <span>选择绑定机器人（共 ${bots.length} 个）</span>
+          <span style="display:inline-flex;align-items:center;gap:6px;">
+            <select id="qqbot-bot-select" class="ws-input" style="min-width:210px;padding:4px 8px;font-size:12px;">
+              ${bots.map((b) => `<option value="${esc(b.appId)}" ${b.isActive ? 'selected' : ''}>${esc(b.botName)} (${esc(b.appIdMasked)})${b.isActive ? ' · 当前' : ''}</option>`).join('')}
+            </select>
+            <button type="button" class="subtle-btn" id="qqbot-bot-switch-btn">切换绑定</button>
+            <button type="button" class="subtle-btn" id="qqbot-bot-remove-btn" style="color:#f87171;">移除</button>
+          </span>
+        </div>
+      `
+      : '';
     const bodyHtml = `
       <div class="muted" style="font-size:12px;line-height:1.5;">
-        原生集成官方 QQ Bot 双向通道（无需 Collab）：支持手机 QQ 扫码配对、配对码绑定、30 秒文字/图片合并收发，消息直达全局 CEO。
+        原生集成官方 QQ Bot 双向通道（无需 Collab）：支持手机 QQ 扫码绑定多个机器人并自由切换、配对码绑定、30 秒文字/图片合并收发，消息直达全局 CEO。
       </div>
       ${feedbackText ? `<div class="perm-feedback-box" style="padding:8px 10px;border-radius:8px;background:rgba(56,189,248,0.12);font-size:12px;">${esc(feedbackText)}</div>` : ''}
       <div class="acct-machines-list">
         <div class="acct-machine-row"><span>官方 SDK 状态</span><strong>${st?.sdkInstalled ? '已就绪' : '未安装'}</strong></div>
-        <div class="acct-machine-row"><span>机器人凭据</span><strong>${st?.hasCredentials ? `已配对 (${esc(st.appIdMasked || '')})` : '未配对'}</strong></div>
+        <div class="acct-machine-row"><span>当前机器人</span><strong style="display:inline-flex;align-items:center;">${avatarHtml}${esc(activeBotLabel)}</strong></div>
+        ${botSelectorHtml}
         <div class="acct-machine-row"><span>绑定 QQ 对象</span><strong>${st?.targetBound ? `已绑定 (${esc(st.targetMasked || '')})` : '未绑定'}</strong></div>
         <div class="acct-machine-row"><span>网关实时状态</span><strong style="color:${st?.gatewayConnected ? '#34d399' : '#fbbf24'};">${st?.gatewayConnected ? `在线 (PID ${esc(st.gatewayPid)})` : esc(st?.gatewayEvent || '未连接')}</strong></div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">
-        <button type="button" class="send-btn" id="qqbot-qr-start-btn">${qrWaiting ? '刷新扫码二维码' : '手机 QQ 扫码配对'}</button>
+        <button type="button" class="send-btn" id="qqbot-qr-start-btn">${qrWaiting ? '刷新扫码二维码' : (bots.length > 0 ? '扫码新增/绑定机器人' : '手机 QQ 扫码配对')}</button>
         ${qrWaiting ? '<button type="button" class="subtle-btn" id="qqbot-qr-cancel-btn">取消扫码</button>' : ''}
         <button type="button" class="subtle-btn" id="qqbot-pair-code-btn">生成配对码</button>
         <button type="button" class="subtle-btn" id="qqbot-gw-start-btn">${st?.gatewayConnected ? '重启网关' : '启动网关'}</button>
@@ -1466,6 +1488,34 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
         }
       }, 2000);
     } else if (activeTab === 'qqbot') {
+      document.getElementById('qqbot-bot-switch-btn')?.addEventListener('click', async () => {
+        const sel = document.getElementById('qqbot-bot-select');
+        const appId = sel?.value;
+        if (!appId) return;
+        feedbackText = '正在切换绑定机器人并重启网关...';
+        await renderModal(null);
+        try {
+          const res = await apiClient.selectQqbot(appId);
+          const name = res?.selected?.botName || res?.status?.botName || appId;
+          feedbackText = res?.ok ? `已切换到机器人：${name}` : `切换失败：${res?.error || ''}`;
+        } catch (err) {
+          feedbackText = `切换失败：${err?.message || err}`;
+        }
+        await renderModal(null);
+      });
+      document.getElementById('qqbot-bot-remove-btn')?.addEventListener('click', async () => {
+        const sel = document.getElementById('qqbot-bot-select');
+        const appId = sel?.value;
+        if (!appId) return;
+        if (!window.confirm('确认移除所选 QQ 机器人凭据？')) return;
+        try {
+          const res = await apiClient.removeQqbot(appId);
+          feedbackText = res?.ok ? '已移除所选机器人。' : `移除失败：${res?.error || ''}`;
+        } catch (err) {
+          feedbackText = `移除失败：${err?.message || err}`;
+        }
+        await renderModal(null);
+      });
       document.getElementById('qqbot-qr-start-btn')?.addEventListener('click', async () => {
         feedbackText = '正在向腾讯官方接口申请配对二维码...';
         await renderModal(null);

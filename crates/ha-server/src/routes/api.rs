@@ -373,6 +373,24 @@ pub async fn post_qqbot_gateway_stop(State(st): State<AppState>) -> Json<Value> 
     Json(st.runtime.qqbot_stop_gateway())
 }
 
+pub async fn post_qqbot_select_bot(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
+    let app_id = body.get("appId").and_then(|v| v.as_str()).unwrap_or("");
+    let port = st.runtime.config.port;
+    match st.runtime.qqbot_select_bot(app_id, port).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
+    }
+}
+
+pub async fn post_qqbot_remove_bot(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
+    let app_id = body.get("appId").and_then(|v| v.as_str()).unwrap_or("");
+    let port = st.runtime.config.port;
+    match st.runtime.qqbot_remove_bot(app_id, port).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
+    }
+}
+
 pub async fn post_qqbot_send(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
     let text = body.get("text").and_then(|v| v.as_str());
     let image_path = body.get("imagePath").and_then(|v| v.as_str());

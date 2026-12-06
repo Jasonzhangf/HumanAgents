@@ -27,6 +27,8 @@ const DEFAULT_STATE_DIR = path.join(HOME, ".humanagent", "qqbot", "state");
 const LEGACY_STATE_DIR = path.join(HOME, ".local", "share", "qqbot-channel", "state");
 
 const CREDENTIALS_FILE = "credentials.json";
+const ACTIVE_BOT_FILE = "active-bot.json";
+const BOT_PROFILES_FILE = "bot-profiles.json";
 const TARGET_FILE = "target.json";
 const PAIRING_FILE = "pairing.json";
 const QR_SESSION_FILE = "qr-session.json";
@@ -164,17 +166,85 @@ async function maybeMigrateLegacyState(stateDir) {
   }
 }
 
-async function loadCredentials(stateDir) {
+async function loadAllCredentials(stateDir) {
   const parsed = await readJsonSafe(path.join(stateDir, CREDENTIALS_FILE));
-  if (!parsed) throw new Error("credentials missing");
-  let entry = Array.isArray(parsed) ? parsed[0] : parsed;
-  if (entry && typeof entry === "object" && !("appSecret" in entry) && "credentials" in entry) {
-    entry = Array.isArray(entry.credentials) ? entry.credentials[0] : entry.credentials;
+  if (!parsed) return [];
+  let list = Array.isArray(parsed) ? parsed : [parsed];
+  const out = [];
+  const seen = new Set();
+  for (let entry of list) {
+    if (entry && typeof entry === "object" && !("appSecret" in entry) && "credentials" in entry) {
+      const inner = Array.isArray(entry.credentials) ? entry.credentials : [entry.credentials];
+      list = list.concat(inner);
+      continue;
+    }
+    if (entry?.appId && entry?.appSecret) {
+      const appId = String(entry.appId).trim();
+      if (appId && !seen.has(appId)) {
+        seen.add(appId);
+        out.push({ appId, appSecret: String(entry.appSecret) });
+      }
+    }
   }
-  if (!entry?.appId || !entry?.appSecret) {
-    throw new Error("credentials.json missing appId/appSecret");
+  return out;
+}
+
+async function readActiveAppId(stateDir) {
+  const obj = await readJsonSafe(path.join(stateDir, ACTIVE_BOT_FILE));
+  return obj?.appId ? String(obj.appId).trim() : null;
+}
+
+async function writeActiveAppId(stateDir, appId) {
+  if (!appId) {
+    await fsp.rm(path.join(stateDir, ACTIVE_BOT_FILE), { force: true }).catch(() => {});
+    return;
   }
-  return { appId: String(entry.appId), appSecret: String(entry.appSecret) };
+  await writeJson0600(path.join(stateDir, ACTIVE_BOT_FILE), {
+    appId: String(appId).trim(),
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+async function loadCredentials(stateDir) {
+  const all = await loadAllCredentials(stateDir);
+  if (all.length === 0) throw new Error("credentials missing");
+  const activeId = await readActiveAppId(stateDir);
+  if (activeId) {
+    const found = all.find((c) => c.appId === activeId);
+    if (found) return found;
+  }
+  return all[0];
+}
+
+async function resolveBotProfile(qqbotNode, creds, stateDir, forceRefresh = false) {
+  const profilesFile = path.join(stateDir, BOT_PROFILES_FILE);
+  const profiles = (await readJsonSafe(profilesFile)) || {};
+  const cached = profiles[creds.appId];
+  if (cached?.botName && !forceRefresh) return cached;
+  if (!qqbotNode?.QQBot) return cached || null;
+  try {
+    const bot = new qqbotNode.QQBot({ appId: creds.appId, appSecret: creds.appSecret });
+    const me = await Promise.race([
+      bot.api.get("/users/@me"),
+      new Promise((_, rej) => setTimeout(() => rej(new Error("profile timeout")), 5000)),
+    ]);
+    if (me && (me.username || me.id)) {
+      const next = {
+        appId: creds.appId,
+        botId: me.id ? String(me.id) : null,
+        botName: me.username ? String(me.username) : null,
+        avatar: me.avatar ? String(me.avatar) : null,
+        shareUrl: me.share_url ? String(me.share_url) : null,
+        updatedAt: new Date().toISOString(),
+      };
+      profiles[creds.appId] = next;
+      await writeJson0600(profilesFile, profiles).catch(() => {});
+      return next;
+    }
+  } catch {
+    // Keep cached profile if live lookup fails
+  }
+  return cached || null;
 }
 
 async function readTarget(stateDir) {
@@ -377,19 +447,35 @@ async function cmdStatus(stateDir) {
   await maybeMigrateLegacyState(stateDir);
   let sdkInstalled = false;
   let sdkRoot = null;
+  let qqbotNode = null;
   try {
     const sdk = await loadSdkModules();
     sdkInstalled = true;
     sdkRoot = sdk.resolvedFrom;
+    qqbotNode = sdk.qqbotNode;
   } catch {
     sdkInstalled = false;
   }
+  const allCreds = await loadAllCredentials(stateDir);
   let creds = null;
   try {
     creds = await loadCredentials(stateDir);
   } catch {
     creds = null;
   }
+  const bots = [];
+  for (const c of allCreds) {
+    const prof = await resolveBotProfile(qqbotNode, c, stateDir, false);
+    bots.push({
+      appId: c.appId,
+      appIdMasked: maskId(c.appId),
+      botName: prof?.botName || `QQ Bot (${maskId(c.appId)})`,
+      avatar: prof?.avatar || null,
+      shareUrl: prof?.shareUrl || null,
+      isActive: Boolean(creds && c.appId === creds.appId),
+    });
+  }
+  const activeBot = bots.find((b) => b.isActive) || bots[0] || null;
   const target = await readTarget(stateDir);
   const gw = await readJsonSafe(path.join(stateDir, GATEWAY_STATUS_FILE));
   const qr = await readJsonSafe(path.join(stateDir, QR_SESSION_FILE));
@@ -401,7 +487,12 @@ async function cmdStatus(stateDir) {
     sdkRoot,
     stateDir,
     hasCredentials: Boolean(creds),
-    appIdMasked: creds ? maskId(creds.appId) : null,
+    activeAppId: activeBot?.appId || null,
+    appIdMasked: activeBot?.appIdMasked || null,
+    botName: activeBot?.botName || null,
+    botAvatar: activeBot?.avatar || null,
+    botShareUrl: activeBot?.shareUrl || null,
+    bots,
     targetBound: Boolean(target),
     targetScope: target?.scope || null,
     targetMasked: target ? maskId(target.targetId) : null,
@@ -424,6 +515,40 @@ async function cmdStatus(stateDir) {
       : null,
   };
   process.stdout.write(`${JSON.stringify(result)}\n`);
+}
+
+async function cmdSelectBot(stateDir, flags) {
+  await maybeMigrateLegacyState(stateDir);
+  const appId = String(flags["app-id"] || "").trim();
+  if (!appId) throw new Error("--app-id is required");
+  const all = await loadAllCredentials(stateDir);
+  const found = all.find((c) => c.appId === appId);
+  if (!found) throw new Error(`bot appId not found: ${maskId(appId)}`);
+  await writeActiveAppId(stateDir, found.appId);
+  let qqbotNode = null;
+  try {
+    qqbotNode = (await loadSdkModules()).qqbotNode;
+  } catch {}
+  const prof = await resolveBotProfile(qqbotNode, found, stateDir, true);
+  process.stdout.write(
+    `${JSON.stringify({ ok: true, activeAppId: found.appId, appIdMasked: maskId(found.appId), botName: prof?.botName || null })}\n`,
+  );
+}
+
+async function cmdRemoveBot(stateDir, flags) {
+  await maybeMigrateLegacyState(stateDir);
+  const appId = String(flags["app-id"] || "").trim();
+  if (!appId) throw new Error("--app-id is required");
+  const all = await loadAllCredentials(stateDir);
+  const remaining = all.filter((c) => c.appId !== appId);
+  await writeJson0600(path.join(stateDir, CREDENTIALS_FILE), remaining);
+  const activeId = await readActiveAppId(stateDir);
+  if (activeId === appId) {
+    await writeActiveAppId(stateDir, remaining[0]?.appId || null);
+  }
+  process.stdout.write(
+    `${JSON.stringify({ ok: true, removedAppId: maskId(appId), remainingCount: remaining.length, activeAppId: remaining[0]?.appId || null })}\n`,
+  );
 }
 
 async function cmdQrPair(stateDir) {
@@ -476,9 +601,26 @@ async function cmdQrPair(stateDir) {
         },
         onSuccess: async (credentials) => {
           try {
-            const arr = Array.isArray(credentials) ? credentials : [credentials];
-            const first = arr[0] || {};
-            await writeJson0600(path.join(stateDir, CREDENTIALS_FILE), arr);
+            const incoming = (Array.isArray(credentials) ? credentials : [credentials]).filter(
+              (c) => c?.appId && c?.appSecret,
+            );
+            const existing = await loadAllCredentials(stateDir);
+            const mergedMap = new Map();
+            for (const c of existing) mergedMap.set(c.appId, c);
+            for (const c of incoming) {
+              mergedMap.set(String(c.appId).trim(), {
+                appId: String(c.appId).trim(),
+                appSecret: String(c.appSecret),
+              });
+            }
+            const merged = [...mergedMap.values()];
+            const first = incoming[0] || merged[0] || {};
+            await writeJson0600(path.join(stateDir, CREDENTIALS_FILE), merged);
+            if (first.appId) {
+              await writeActiveAppId(stateDir, first.appId);
+              const sdk = await loadSdkModules().catch(() => null);
+              await resolveBotProfile(sdk?.qqbotNode, first, stateDir, true).catch(() => null);
+            }
             if (first.userOpenid) {
               await writeJson0600(path.join(stateDir, TARGET_FILE), {
                 scope: "c2c",
@@ -776,6 +918,10 @@ const stateDir = typeof flags["state-dir"] === "string" && flags["state-dir"].tr
     await cmdStatus(stateDir);
   } else if (command === "qr-pair") {
     await cmdQrPair(stateDir);
+  } else if (command === "select-bot") {
+    await cmdSelectBot(stateDir, flags);
+  } else if (command === "remove-bot") {
+    await cmdRemoveBot(stateDir, flags);
   } else if (command === "send") {
     await cmdSend(stateDir, flags);
   } else if (command === "gateway") {
