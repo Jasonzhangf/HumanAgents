@@ -4220,8 +4220,30 @@ body.is-col-resizing {
 .nav-breadcrumb-bar.is-sticky .nav-crumb-trail {
   flex: 1;
   min-width: 0;
+  flex-wrap: nowrap;
   overflow-x: auto;
   white-space: nowrap;
+  scrollbar-width: none;
+}
+.nav-breadcrumb-bar.is-sticky .nav-crumb-trail::-webkit-scrollbar {
+  display: none;
+}
+.nav-breadcrumb-bar.is-sticky .nav-crumb {
+  flex-shrink: 0;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nav-breadcrumb-bar.is-sticky .nav-back-btn {
+  flex-shrink: 0;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nav-breadcrumb-bar.is-sticky .nav-sep {
+  flex-shrink: 0;
 }
 .nav-home-btn {
   flex-shrink: 0;

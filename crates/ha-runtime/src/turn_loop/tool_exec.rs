@@ -30,12 +30,9 @@ impl KernelRuntime {
         let save_success_logs = self.save_success_logs_enabled();
         let mut effective_sandbox = self.config.sandbox.clone();
         effective_sandbox.safety_guard = self.get_safety_guard();
-        if matches!(
-            snap.subagent_role,
-            Some(ha_types::SubagentRole::Planner | ha_types::SubagentRole::Reviewer)
-        ) {
-            effective_sandbox.mode = ha_types::SandboxMode::ReadOnly;
-        }
+        // Planner/Reviewer follow soft read-only guidance in prompts rather than hard
+        // SandboxMode::ReadOnly interception, so they can run verification commands or
+        // write review/plan docs when needed while still guarded by safety_guard.
         let tctx = ToolContext {
             task_id,
             agent_key: snap.agent_key.as_deref(),
@@ -173,7 +170,7 @@ impl KernelRuntime {
                         }
                         kernel_tr
                     } else {
-                        let mut res = tokio::select! {
+                        let res = tokio::select! {
                             _ = abort_rx.changed() => {
                                 if *abort_rx.borrow() {
                                     turn_ended = true;
@@ -187,21 +184,7 @@ impl KernelRuntime {
                         {
                             turn_file_changes.push(fc);
                         }
-                        let is_role_readonly_refusal = matches!(
-                            snap.subagent_role,
-                            Some(
-                                ha_types::SubagentRole::Planner | ha_types::SubagentRole::Reviewer
-                            )
-                        ) && res
-                            .output
-                            .starts_with("sandbox: read-only mode forbids");
-                        if !res.ok && is_role_readonly_refusal {
-                            // Planner/Reviewer ReadOnly sandbox refusals are self-correctable tool errors,
-                            // NEVER escalate them to human Approval Inbox.
-                            res.output.push_str(
-                            "\n（Planner/Reviewer 处于只读沙箱，请直接改用 read_file / code.search / code.symbols 或纯只读白名单命令继续，不要等待人工审批）",
-                        );
-                        } else if !res.ok && is_permission_block_error(&res) {
+                        if !res.ok && is_permission_block_error(&res) {
                             let blocked_label = parsed_shell_call
                                 .as_ref()
                                 .map(|sh| sh.display_name.as_str())

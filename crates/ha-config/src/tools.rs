@@ -212,9 +212,15 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
 
 pub fn read_only_subagent_tools(role: SubagentRole) -> Option<&'static [&'static str]> {
     match role {
+        // Planner/Reviewer are logically read-only by prompt guidance, NOT hard-blocked
+        // from writing docs/reports or running verification shell commands.
         SubagentRole::Planner | SubagentRole::Reviewer => Some(&[
             "read_file",
+            "write_file",
+            "edit_file",
             "file.read",
+            "file.write",
+            "file.edit",
             "exec_command",
             "shell",
             "code.search",
