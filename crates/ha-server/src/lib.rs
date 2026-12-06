@@ -88,6 +88,7 @@ pub fn build_router_with_options(
         .route("/api/cluster/ticket/report", post(routes::api::post_cluster_ticket_report))
         .route("/api/cluster/provider-error", post(routes::api::post_cluster_provider_error))
         .route("/api/qqbot/status", get(routes::api::get_qqbot_status))
+        .route("/api/qqbot/targets", get(routes::api::get_qqbot_targets))
         .route("/api/qqbot/qr/start", post(routes::api::post_qqbot_qr_start))
         .route("/api/qqbot/qr/cancel", post(routes::api::post_qqbot_qr_cancel))
         .route("/api/qqbot/pair/code", post(routes::api::post_qqbot_pair_code))

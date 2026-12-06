@@ -374,6 +374,31 @@ impl KernelRuntime {
                     let _ = self.receive_cross_machine_ticket_report(report);
                 }
             }
+            "qqbot.send" => {
+                let text = body.get("text").and_then(|v| v.as_str()).map(ToString::to_string);
+                let image_path = body.get("imagePath").and_then(|v| v.as_str()).map(ToString::to_string);
+                let file_path = body.get("filePath").and_then(|v| v.as_str()).map(ToString::to_string);
+                let file_name = body.get("fileName").and_then(|v| v.as_str()).map(ToString::to_string);
+                let rt = Arc::clone(self);
+                tokio::spawn(async move {
+                    let _ = rt
+                        .qqbot_send(
+                            text.as_deref(),
+                            image_path.as_deref(),
+                            file_path.as_deref(),
+                            file_name.as_deref(),
+                        )
+                        .await;
+                });
+            }
+            "qqbot.inbound" => {
+                if let Ok(payload) = serde_json::from_value::<crate::qqbot::QqbotInboundPayload>(body.clone()) {
+                    let rt = Arc::clone(self);
+                    tokio::spawn(async move {
+                        let _ = rt.qqbot_receive_inbound(payload).await;
+                    });
+                }
+            }
             "provider.error" => {
                 if let Ok(mut report) = serde_json::from_value::<
                     crate::cluster::ProviderErrorReport,

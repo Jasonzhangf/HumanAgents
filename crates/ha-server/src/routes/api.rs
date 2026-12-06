@@ -341,6 +341,10 @@ pub async fn get_qqbot_status(State(st): State<AppState>) -> Json<Value> {
     Json(st.runtime.qqbot_status().await)
 }
 
+pub async fn get_qqbot_targets(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.qqbot_list_targets())
+}
+
 pub async fn post_qqbot_qr_start(State(st): State<AppState>) -> Response {
     match st.runtime.qqbot_start_qr_pair().await {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),

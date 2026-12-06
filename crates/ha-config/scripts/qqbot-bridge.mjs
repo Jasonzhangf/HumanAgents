@@ -35,6 +35,7 @@ const QR_SESSION_FILE = "qr-session.json";
 const GATEWAY_STATUS_FILE = "gateway-status.json";
 const INBOX_FILE = "inbox.jsonl";
 const SEND_RECEIPTS_FILE = "send-receipts.jsonl";
+const REF_INDEX_FILE = "ref-index.json";
 
 const MAX_INBOUND_ATTACHMENT_BYTES = 110 * 1024 * 1024;
 const INBOUND_DOWNLOAD_TIMEOUT_MS = 30_000;
@@ -658,6 +659,145 @@ async function cmdQrPair(stateDir) {
   });
 }
 
+function parseLeadingHeader(text) {
+  const trimmed = String(text ?? "").trimStart();
+  if (!trimmed.startsWith("[")) return null;
+  const close = trimmed.indexOf("]");
+  if (close <= 1) return null;
+  const addr = trimmed.slice(1, close).trim();
+  if (!addr) return null;
+  return { address: addr, header: `[${addr}]`, body: trimmed.slice(close + 1).trimStart() };
+}
+
+async function recordRefIndex(stateDir, { refIdx, messageId, text }) {
+  const keys = [refIdx, messageId].map((k) => String(k || "").trim()).filter(Boolean);
+  if (keys.length === 0) return;
+  const parsed = parseLeadingHeader(text);
+  const file = path.join(stateDir, REF_INDEX_FILE);
+  const map = (await readJsonSafe(file)) || {};
+  const entry = {
+    address: parsed?.address || "ceo",
+    header: parsed?.header || "[CEO]",
+    preview: String(text || "").slice(0, 240),
+    sentAt: new Date().toISOString(),
+  };
+  for (const k of keys) map[k] = entry;
+  const allKeys = Object.keys(map);
+  if (allKeys.length > 500) {
+    for (const oldKey of allKeys.slice(0, allKeys.length - 500)) {
+      delete map[oldKey];
+    }
+  }
+  await writeJson0600(file, map).catch(() => {});
+}
+
+async function extractQuoteInfo(stateDir, msg) {
+  let refMsgIdx = String(msg?.refMsgIdx || msg?.ref_msg_idx || "").trim();
+  if (!refMsgIdx && Array.isArray(msg?.raw?.message_scene?.ext)) {
+    for (const kv of msg.raw.message_scene.ext) {
+      if (typeof kv === "string" && kv.startsWith("ref_msg_idx=")) {
+        refMsgIdx = kv.slice("ref_msg_idx=".length).trim();
+        break;
+      }
+    }
+  }
+  let quotedText = "";
+  const rawEls = msg?.refElements || msg?.raw?.msg_elements;
+  if (Array.isArray(rawEls)) {
+    for (const el of rawEls) {
+      if (!refMsgIdx && el?.msg_idx) refMsgIdx = String(el.msg_idx).trim();
+      const t = el?.text_element?.content || el?.content || el?.text || "";
+      if (typeof t === "string" && t.trim()) {
+        quotedText = quotedText ? `${quotedText}\n${t.trim()}` : t.trim();
+      }
+    }
+  }
+  if (!quotedText && typeof msg?.quotedText === "string") {
+    quotedText = msg.quotedText.trim();
+  }
+  const refId = String(msg?.messageReference?.message_id || msg?.raw?.message_reference?.message_id || "").trim();
+  const isQuoteReply = Boolean(refMsgIdx || refId || quotedText);
+  if (!isQuoteReply) {
+    return { isQuoteReply: false, refMsgIdx: null, quotedText: "", quotedAddress: null };
+  }
+  let quotedAddress = parseLeadingHeader(quotedText)?.address || null;
+  if (!quotedAddress || !quotedText) {
+    const map = (await readJsonSafe(path.join(stateDir, REF_INDEX_FILE))) || {};
+    const hit = (refMsgIdx && map[refMsgIdx]) || (refId && map[refId]) || null;
+    if (hit) {
+      if (!quotedAddress && hit.address) quotedAddress = hit.address;
+      if (!quotedText && hit.preview) quotedText = hit.preview;
+    }
+  }
+  return {
+    isQuoteReply: true,
+    refMsgIdx: refMsgIdx || refId || null,
+    quotedText,
+    quotedAddress,
+  };
+}
+
+async function handleSlashCommand({ content, bot, replyTarget, daemonUrl }) {
+  const trimmed = String(content || "").trim();
+  if (!trimmed.startsWith("/")) return false;
+  const cmd = trimmed.split(/\s+/)[0].toLowerCase();
+  if (cmd === "/list" || cmd === "/ls" || cmd === "/targets") {
+    try {
+      const resp = await fetch(`${daemonUrl}/api/qqbot/targets`, {
+        signal: AbortSignal.timeout(8000),
+      });
+      const data = await resp.json();
+      const lines = ["[CEO] 可用投递目标列表："];
+      for (const t of data?.targets || []) {
+        const badge = t.busy ? `忙碌(${t.liveCount || 1})` : (t.online === false ? "离线" : "空闲");
+        const scope = t.remote ? `远端 ${t.machineId}` : "本机";
+        lines.push(`- [${t.address}] ${t.label} (${scope} · ${badge})`);
+      }
+      lines.push("", "用法：直接发消息默认给 CEO；加前缀 [project] 或 [machine.project] 指定项目；引用机器人消息回复自动路由给原发件方。");
+      await bot.sendText(replyTarget, lines.join("\n"));
+    } catch (e) {
+      await bot.sendText(replyTarget, `[CEO] 获取目标列表失败：${e?.message || e}`).catch(() => {});
+    }
+    return true;
+  }
+  if (cmd === "/status") {
+    try {
+      const [hResp, qResp] = await Promise.all([
+        fetch(`${daemonUrl}/api/health`, { signal: AbortSignal.timeout(5000) }),
+        fetch(`${daemonUrl}/api/qqbot/status`, { signal: AbortSignal.timeout(5000) }),
+      ]);
+      const h = await hResp.json().catch(() => ({}));
+      const q = await qResp.json().catch(() => ({}));
+      const msg = [
+        "[CEO] HumanAgent 状态",
+        `- 节点：${h?.nodeId || "local"} (${h?.role || "active_ceo"})`,
+        `- 当前机器人：${q?.botName || q?.appIdMasked || "已绑定"}`,
+        `- 网关状态：${q?.gatewayConnected ? `在线 (PID ${q.gatewayPid})` : "连接中"}`,
+        `- 活跃任务数：${h?.tasks ?? "-"}`,
+      ].join("\n");
+      await bot.sendText(replyTarget, msg);
+    } catch (e) {
+      await bot.sendText(replyTarget, `[CEO] 状态查询失败：${e?.message || e}`).catch(() => {});
+    }
+    return true;
+  }
+  if (cmd === "/help") {
+    const help = [
+      "[CEO] QQ Bot 使用说明（哪里入哪里出）",
+      "- 直接发消息：默认发给全局 CEO",
+      "- [project] 内容：发给本机对应项目显式 Agent",
+      "- [machine.project] 内容：发给指定机器的项目显式 Agent（如 [homewrt.net-patrol]）",
+      "- 引用回复：自动解析被引用消息首行 [xxx] 发回对应 Agent（不并入前一条 30 秒队列）",
+      "- 30 秒合并：上一条发出后 30 秒内的连续文字/图片自动合并投递",
+      "- /list：列出所有可投递对象",
+      "- /status：查看节点与网关状态",
+    ].join("\n");
+    await bot.sendText(replyTarget, help).catch(() => {});
+    return true;
+  }
+  return false;
+}
+
 async function cmdSend(stateDir, flags) {
   await maybeMigrateLegacyState(stateDir);
   const { qqbotNode } = await loadSdkModules();
@@ -692,6 +832,7 @@ async function cmdSend(stateDir, flags) {
       ...out,
       bytes: textContent.length,
     });
+    await recordRefIndex(stateDir, { refIdx: out.refIdx, messageId: out.messageId, text: textContent });
     process.stdout.write(`${JSON.stringify(out)}\n`);
     return;
   }
@@ -728,6 +869,7 @@ async function cmdSend(stateDir, flags) {
     ...out,
     bytes: stat.size,
   });
+  await recordRefIndex(stateDir, { refIdx: null, messageId: out.messageId, text: caption || fileName });
   process.stdout.write(`${JSON.stringify(out)}\n`);
 }
 
@@ -853,6 +995,63 @@ async function cmdGateway(stateDir, flags) {
       await bot.sendText({ scope: "c2c", targetId: senderId }, "[CEO] 重新配对成功！已绑定到当前 QQ 账号。").catch(() => {});
       return;
     } else if (senderId !== (target.senderId || target.targetId)) {
+      return;
+    }
+
+    if (await handleSlashCommand({ content, bot, replyTarget: { scope: "c2c", targetId: senderId }, daemonUrl })) {
+      return;
+    }
+
+    const quoteInfo = await extractQuoteInfo(stateDir, msg);
+
+    if (quoteInfo.isQuoteReply) {
+      // Quote-reply bypasses the previous pending 30s batch and routes immediately by quoted header.
+      const saved = [];
+      const failed = [];
+      const rawAtts = Array.isArray(msg?.attachments) ? msg.attachments : [];
+      for (let i = 0; i < rawAtts.length; i += 1) {
+        const res = await downloadInboundAttachment({
+          att: rawAtts[i],
+          stateDir,
+          conversationId: senderId,
+          messageId: msgId,
+          index: i + 1,
+        });
+        if (res.ok) saved.push(res);
+        else failed.push(res);
+      }
+      await appendJsonl(path.join(stateDir, INBOX_FILE), {
+        receivedAt: new Date().toISOString(),
+        messageId: msgId,
+        senderId,
+        content,
+        attachments: saved,
+        failedAttachments: failed,
+        quoteInfo,
+      });
+      try {
+        await fetch(`${daemonUrl}/api/qqbot/inbound`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            batchId: `ha-qq-quote-${Date.now()}`,
+            senderId,
+            targetScope: "c2c",
+            targetId: senderId,
+            text: content,
+            attachments: saved,
+            failedAttachments: failed,
+            messageIds: [msgId],
+            newlyBound,
+            isQuoteReply: true,
+            quotedAddress: quoteInfo.quotedAddress,
+            quotedText: quoteInfo.quotedText,
+          }),
+          signal: AbortSignal.timeout(15_000),
+        });
+      } catch (e) {
+        process.stderr.write(`[qqbot-gateway] quote inbound post failed: ${e?.message || e}\n`);
+      }
       return;
     }
 
