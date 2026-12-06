@@ -1167,11 +1167,22 @@ impl KernelRuntime {
         //            unresolved ticket).
         //    Step 3: Only open a new Implicit session if Steps 1 & 2 miss.
         if auto_dispatch {
-            let target_key = input
+            let raw_target_key = input
                 .agent_key
                 .as_deref()
                 .or(input.initial_owner.as_deref())
                 .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
+            let canonical_target_owned = if raw_target_key.starts_with("remote:") {
+                input
+                    .project_id
+                    .as_deref()
+                    .filter(|p| !p.trim().is_empty() && *p != ha_types::DEFAULT_GLOBAL_PROJECT_ID)
+                    .map(|pid| ha_types::default_explicit_agent_for_project(pid))
+                    .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string())
+            } else {
+                raw_target_key.to_string()
+            };
+            let target_key = canonical_target_owned.as_str();
             let target_role = ConsoleAgentRole::from_agent_key(target_key);
             if matches!(target_role, ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo) {
                 let existing_main = {
@@ -2135,8 +2146,45 @@ impl KernelRuntime {
         let rt = Arc::clone(self);
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(wait_secs)).await;
+            // If this timer was replaced/cancelled by a newer schedule_timer call, exit cleanly.
+            let still_registered = rt
+                .state
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .pending_timers
+                .contains_key(&rec.timer_id);
+            if !still_registered {
+                return;
+            }
+            // If the bound task is already closed/archived, retire the timer without spurious wakeup.
+            if let Some(ref tid) = rec.task_id {
+                let already_done = {
+                    let st = rt.state.read().unwrap_or_else(|e| e.into_inner());
+                    st.tasks
+                        .get(tid)
+                        .map(|t| t.archived || t.stage == Some(TaskStage::Closed))
+                        .unwrap_or(true)
+                };
+                if already_done {
+                    {
+                        let mut st = rt.state.write().unwrap_or_else(|e| e.into_inner());
+                        st.pending_timers.remove(&rec.timer_id);
+                    }
+                    rt.save_pending_timers();
+                    return;
+                }
+            }
             while rt.is_agent_busy(&rec.holder_agent) {
                 tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                let still_alive = rt
+                    .state
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .pending_timers
+                    .contains_key(&rec.timer_id);
+                if !still_alive {
+                    return;
+                }
             }
             let notice = format!(
                 "[内置定时器唤醒 {}] 定时等待（{} 秒）已到期。等待原因：{}。请立即继续推进任务。",
@@ -2160,8 +2208,11 @@ impl KernelRuntime {
                 }
                 .unwrap_or(false);
                 if should_wake {
+                    // Append wake notice as `task.input` — NEVER overwrite the task's original `directive`.
+                    let mut inp = BTreeMap::new();
+                    inp.insert("text".into(), Value::String(notice.clone()));
+                    let _ = rt.store.append(&rt.store.journal_path(tid), "task.input", inp);
                     let mut upd = BTreeMap::new();
-                    upd.insert("directive".into(), Value::String(notice.clone()));
                     upd.insert(
                         "progressNote".into(),
                         Value::String(format!("内置定时器 {} 到期唤醒", rec.timer_id)),
@@ -2211,13 +2262,18 @@ impl KernelRuntime {
         let rec = TimerScheduleRecord {
             timer_id: timer_id.clone(),
             holder_agent: holder_agent.to_string(),
-            task_id,
+            task_id: task_id.clone(),
             delay_secs: clamped_secs,
             reason: reason.to_string(),
             fire_at,
         };
         {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            // Deduplicate: replace any older pending timer for the same (holder_agent, task_id)
+            // so timers never stack up and fight with task dispatch.
+            st.pending_timers.retain(|_, existing| {
+                !(existing.holder_agent == holder_agent && existing.task_id == task_id)
+            });
             st.pending_timers.insert(timer_id, rec.clone());
         }
         self.save_pending_timers();
@@ -2485,16 +2541,28 @@ impl KernelRuntime {
         project_id: Option<&str>,
         notice: &str,
     ) {
+        // Canonicalize `hub_agent`: NEVER spawn a local task keyed by `remote:...`.
+        let canonical_hub = if hub_agent.starts_with("remote:") {
+            project_id
+                .filter(|p| !p.trim().is_empty() && *p != ha_types::DEFAULT_GLOBAL_PROJECT_ID)
+                .map(ha_types::default_explicit_agent_for_project)
+                .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string())
+        } else {
+            hub_agent.to_string()
+        };
         let existing_main = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             let found = st
                 .tasks
                 .values()
-                .filter(|t| !t.archived && t.agent_key.as_deref() == Some(hub_agent))
+                .filter(|t| !t.archived && t.agent_key.as_deref() == Some(canonical_hub.as_str()))
                 .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
                 .map(|t| t.task_id.clone());
             if let Some(ref tid) = found {
                 if st.active.contains(tid) {
+                    let mut inp = BTreeMap::new();
+                    inp.insert("text".into(), Value::String(format!("[生命周期守护唤醒]\n{notice}")));
+                    let _ = self.store.append(&self.store.journal_path(tid), "task.input", inp);
                     st.pending_requeue.insert(tid.clone());
                     return;
                 }
@@ -2502,8 +2570,10 @@ impl KernelRuntime {
             found
         };
         if let Some(tid) = existing_main {
+            let mut inp = BTreeMap::new();
+            inp.insert("text".into(), Value::String(format!("[生命周期守护唤醒]\n{notice}")));
+            let _ = self.store.append(&self.store.journal_path(&tid), "task.input", inp);
             let mut upd = BTreeMap::new();
-            upd.insert("directive".into(), Value::String(notice.to_string()));
             upd.insert("stage".into(), Value::String("executing".into()));
             upd.insert("progressNote".into(), Value::String("框架生命周期守护唤醒责任人".into()));
             let _ = self.store.append(&self.store.journal_path(&tid), "task.updated", upd);
@@ -2521,8 +2591,8 @@ impl KernelRuntime {
                     title: "[生命周期守护唤醒]".into(),
                     directive: notice.to_string(),
                     project_id: project_id.map(ToString::to_string),
-                    agent_key: Some(hub_agent.to_string()),
-                    initial_owner: Some(hub_agent.to_string()),
+                    agent_key: Some(canonical_hub.clone()),
+                    initial_owner: Some(canonical_hub),
                     creator_id: Some("framework-monitor".into()),
                     ..TaskCreateInput::default()
                 },

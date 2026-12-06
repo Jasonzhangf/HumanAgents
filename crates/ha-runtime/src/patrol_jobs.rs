@@ -216,6 +216,57 @@ impl KernelRuntime {
 
     pub fn trigger_patrol_job(self: &Arc<Self>, id: &str, manual: bool) -> Result<Value, KernelError> {
         let now = Utc::now();
+        // Prevent overlapping patrol runs from fighting with an in-flight patrol task.
+        let prev_in_flight = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.patrol_jobs
+                .get(id)
+                .and_then(|j| j.last_task_id.as_deref())
+                .and_then(|tid| st.tasks.get(tid))
+                .and_then(|t| {
+                    let is_open = !t.archived
+                        && t.stage != Some(ha_types::TaskStage::Closed)
+                        && matches!(
+                            t.status,
+                            ha_types::TaskStatus::Created
+                                | ha_types::TaskStatus::Queued
+                                | ha_types::TaskStatus::Running
+                                | ha_types::TaskStatus::Waiting
+                                | ha_types::TaskStatus::Blocked
+                        );
+                    if is_open {
+                        Some(t.task_id.clone())
+                    } else {
+                        None
+                    }
+                })
+        };
+        if let Some(active_tid) = prev_in_flight {
+            if !manual {
+                {
+                    let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                    if let Some(j) = st.patrol_jobs.get_mut(id) {
+                        j.last_summary = Some(format!(
+                            "上一轮巡检仍在执行（{active_tid}），本轮跳过重复触发"
+                        ));
+                        if j.enabled {
+                            if let Ok(next) = compute_next_run_at(&j.schedule, now) {
+                                j.next_run_at = Some(next.to_rfc3339());
+                            }
+                        }
+                        j.updated_at = now.to_rfc3339();
+                    }
+                }
+                self.save_patrol_jobs();
+                return Ok(json!({
+                    "ok": true,
+                    "skipped": true,
+                    "reason": "previous_patrol_still_running",
+                    "activeTaskId": active_tid,
+                    "job": self.get_patrol_job(id),
+                }));
+            }
+        }
         let job = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             let j = st

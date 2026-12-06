@@ -210,7 +210,9 @@ async function refreshAll() {
       state.localGlobalProjects = state.globalProjects;
       state.localWorkspaces = state.workspaces;
     } else {
+      const prevSnap = state.remoteNodeSnapshots[state.activeNodeId] || {};
       state.remoteNodeSnapshots[state.activeNodeId] = {
+        ...prevSnap,
         globalProjects: state.globalProjects,
         workspaces: state.workspaces,
       };
@@ -244,6 +246,14 @@ async function refreshAll() {
       else memByProj.set(item.projectId, (memByProj.get(item.projectId) || 0) + 1);
     }
     Object.assign(state, { clusterNodes: Array.isArray(clusterNodes) ? clusterNodes : [], pendingMemoryTotal: globalMemCount, pendingMemoryByProject: memByProj, ztermInfo: ztermRes, clusterStatus: clusterRes, messages: chatRes.messages || [], tasks: chatRes.tasks || [], allTasks: Array.isArray(allTasksRes.tasks) ? allTasksRes.tasks : [], liveness: liveRes, runtimeMode: liveRes.mode || 'turbo' });
+    if (state.activeNodeId) {
+      state.remoteNodeSnapshots[state.activeNodeId] = {
+        globalProjects: state.globalProjects,
+        workspaces: state.workspaces,
+        tasks: state.allTasks,
+        updatedAt: Date.now(),
+      };
+    }
     syncStartupGateModal(liveRes?.startupGate);
     syncProviderSelector(rtStatusRes);
     if (els.turboModeBtn) {
