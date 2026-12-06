@@ -819,33 +819,8 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       const lastAgoSec = lastTs ? Math.max(0, Math.round((Date.now() - Date.parse(lastTs)) / 1000)) : null;
       const agoLabel = lastAgoSec === null ? '无活动' : (lastAgoSec < 60 ? `${lastAgoSec}s 前` : `${Math.round(lastAgoSec / 60)}m 前`);
       const rows = [];
-      const fmtTsShort = (ts) => {
-        if (!ts) return '';
-        try {
-          return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-        } catch {
-          return String(ts).slice(11, 19);
-        }
-      };
       for (const e of entries) {
-        const tsBadge = e.ts ? `<span class="muted" style="font-size:10.5px;margin-left:auto;">${esc(fmtTsShort(e.ts))}</span>` : '';
-        if (e.kind === 'task.created') {
-          const fromWho = e.data?.creatorId ? formatOwnerLabel(e.data.creatorId) : '系统';
-          rows.push(`<div class="live-stream-milestone"><span class="live-tool-dot ok">●</span><span>任务已创建 · 来自 ${esc(fromWho)}</span>${tsBadge}</div>`);
-        } else if (e.kind === 'task.queued') {
-          const stillQueued = focusedTask?.status === 'queued';
-          const waitTag = stillQueued && e.ts ? `（已等待 ${formatElapsed(e.ts)}，等待可用槽位或前序任务收口）` : '';
-          rows.push(`<div class="live-stream-milestone${stillQueued ? ' is-waiting' : ''}"><span class="live-tool-dot ${stillQueued ? 'running' : 'ok'}">◷</span><span>已入队等待调度${esc(waitTag)}</span>${tsBadge}</div>`);
-        } else if (e.kind === 'task.started') {
-          rows.push(`<div class="live-stream-milestone"><span class="live-tool-dot ok">▶</span><span>开始执行轮次</span>${tsBadge}</div>`);
-        } else if (e.kind === 'model.request') {
-          const mName = e.data?.model || '默认模型';
-          const mCnt = typeof e.data?.messageCount === 'number' ? ` · 上下文 ${e.data.messageCount} 条` : '';
-          rows.push(`<div class="live-stream-milestone"><span class="live-tool-dot running">⋯</span><span>发出模型请求 · ${esc(mName)}${esc(mCnt)}</span>${tsBadge}</div>`);
-        } else if (e.kind === 'checkpoint.saved') {
-          const ckTitle = e.data?.checkpoint?.title || e.data?.title || '已保存阶段检查点';
-          rows.push(`<div class="live-stream-milestone"><span class="live-tool-dot ok">✓</span><span>检查点 · ${esc(String(ckTitle).slice(0, 72))}</span>${tsBadge}</div>`);
-        } else if (e.kind === 'model.text' && String(e.data?.text || '').trim()) {
+        if (e.kind === 'model.text' && String(e.data?.text || '').trim()) {
           const mtSummary = formatModelTimingSummary(e.data?.modelTiming);
           const mtHtml = mtSummary ? `<div class="live-stream-text-meta">${esc(mtSummary)}</div>` : '';
           rows.push(`<div class="live-stream-text">${mtHtml}<div class="md-body">${renderMarkdown(String(e.data.text))}</div></div>`);
@@ -914,7 +889,12 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
           rows.push(`<div class="live-stream-alert">${esc(e.kind)}：${esc(String(msg))}</div>`);
         }
       }
-      const rowsHtml = rows.slice(-40).join('') || '<div class="muted" style="font-size:11.5px;">暂无执行记录</div>';
+      const emptyFallback = focusedTask?.status === 'queued'
+        ? `<div class="muted" style="font-size:11.5px;">排队待执行${focusedTask.updatedAt ? `（已等待 ${esc(formatElapsed(focusedTask.updatedAt))}）` : ''}</div>`
+        : (focusedTask?.status === 'running'
+          ? '<div class="muted" style="font-size:11.5px;">等待模型与工具响应中…</div>'
+          : '<div class="muted" style="font-size:11.5px;">暂无执行记录</div>');
+      const rowsHtml = rows.slice(-40).join('') || emptyFallback;
       const metaText = `共 ${rows.length} 步 · 最近活动 ${agoLabel}`;
       const existingList = container.querySelector('.live-stream-list');
       const existingMeta = container.querySelector('.live-stream-meta');
