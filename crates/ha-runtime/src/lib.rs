@@ -11,6 +11,7 @@ pub mod patrol_jobs;
 pub mod stats;
 mod storage;
 mod task_archive;
+mod browser_bridge;
 mod tickets;
 mod turn_loop;
 mod web_search;
@@ -238,6 +239,7 @@ pub struct KernelRuntime {
     >,
     pub(crate) sse_tunnel_tx: broadcast::Sender<ha_operators::zterm_bridge_op::ZTermSseTunnelEvent>,
     pub(crate) active_sse_relays: std::sync::Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
+    pub(crate) browser_bridge: browser_bridge::BrowserBridgeState,
     started_at: Instant,
     pub(crate) rejection_reflection_gen: std::sync::atomic::AtomicU64,
 }
@@ -303,6 +305,7 @@ impl KernelRuntime {
             pending_http_tunnels: std::sync::Mutex::new(HashMap::new()),
             sse_tunnel_tx,
             active_sse_relays: std::sync::Mutex::new(HashMap::new()),
+            browser_bridge: browser_bridge::BrowserBridgeState::default(),
             started_at: Instant::now(),
             rejection_reflection_gen: std::sync::atomic::AtomicU64::new(0),
         });
@@ -314,6 +317,7 @@ impl KernelRuntime {
             runtime.restore_pending_timers();
             runtime.spawn_midnight_memory_consolidator();
             runtime.spawn_zterm_bridge_loop();
+            runtime.spawn_browser_bridge_loop();
             runtime.spawn_cluster_infra_loop();
             runtime.spawn_subagent_stall_watchdog();
             runtime.spawn_storage_retention_loop();

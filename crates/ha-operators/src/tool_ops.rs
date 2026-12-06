@@ -1315,6 +1315,46 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
             }),
         },
         ToolDefinition {
+            name: "browser.nodes".into(),
+            description: "List local and remote ZTerm machines with `browser-bridge` capability, active browser sessions, and bound remote-window targets.".into(),
+            parameters: json!({ "type": "object", "properties": { "purpose": { "type": "string" } } }),
+        },
+        ToolDefinition {
+            name: "browser.op".into(),
+            description: "Execute an atomic browser operation (`open`, `navigate`, `snapshot`, `click`, `fill`, `extract`, `screenshot`, `wait`, `close`, `status`) on the local or a remote machine via `zterm-daemon`. Automatically locks the remote window input gate to `observe_only` during automation.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "device": { "type": "string", "description": "Target machine deviceId (omit or 'local' for local browser)" },
+                    "sessionId": { "type": "string", "description": "Stable browser session identifier (e.g. 'search-1')" },
+                    "op": { "type": "string", "enum": ["open", "navigate", "snapshot", "click", "fill", "extract", "screenshot", "wait", "close", "status"] },
+                    "url": { "type": "string", "description": "URL for open/navigate/wait" },
+                    "selector": { "type": "string", "description": "Target selector or ref for click/fill/wait" },
+                    "text": { "type": "string", "description": "Input text for fill" },
+                    "script": { "type": "string", "description": "Optional JS expression/function for extract" },
+                    "timeoutMs": { "type": "integer", "description": "Timeout in ms (default 15000)" },
+                    "spaceName": { "type": "string", "description": "Optional ego-browser TaskSpace name" },
+                    "cdpPort": { "type": "integer", "description": "Optional Chrome CDP port fallback (default 9222)" }
+                },
+                "required": ["sessionId", "op"]
+            }),
+        },
+        ToolDefinition {
+            name: "browser.takeover".into(),
+            description: "Hand over a local or remote browser session to human control via ZTerm's dedicated takeover page (unlocks the window input gate to `open` and sends `browser.takeover.request.v1`). Set `waitForResume=true` to wait until the human clicks '完成并交还 Agent' and receive the updated URL, title, and page snapshot.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "device": { "type": "string", "description": "Target machine deviceId (omit or 'local' for local browser)" },
+                    "sessionId": { "type": "string", "description": "Browser session identifier" },
+                    "reason": { "type": "string", "description": "Human-readable reason why takeover is needed (e.g. '请扫码登录' or '需要完成验证码')" },
+                    "waitForResume": { "type": "boolean", "description": "If true, wait for human to click release_to_agent and return fresh page state (default true)" },
+                    "timeoutSec": { "type": "integer", "description": "Max wait seconds when waitForResume=true (default 300, max 1800)" }
+                },
+                "required": ["sessionId", "reason"]
+            }),
+        },
+        ToolDefinition {
             name: "turn.end".into(),
             description: "Commit a 3-layer checkpoint and finish the current turn with a non-empty summary. Use turn.end for: (1) any subagent (planner/worker/reviewer) returning results to its parent task (automatically mints ReviewReceipt for reviewer; do NOT call task.handoff); (2) Implicit returning results to Explicit/CEO (coding/debug requires a completed reviewer ReviewReceipt first); (3) Explicit/CEO yielding to IDLE while delegated children/tickets are running. For a completed user-facing Explicit/CEO task with no running children, call task.close instead.".into(),
             parameters: json!({ "type": "object", "properties": { "outcome": { "type": "string", "enum": ["succeeded", "failed", "stopped"] }, "verdict": { "type": "string", "enum": ["ok", "rejected"], "description": "Required for independent Reviewer subagents: explicitly declare 'ok' (approved) or 'rejected' (blocking defects found)." }, "title": { "type": "string" }, "summary": { "type": "string", "description": "Mandatory non-empty summary returned to the issuer." }, "detail": { "type": "string" }, "purpose": { "type": "string" }, "process": { "type": "string" }, "result": { "type": "string" }, "userSummary": { "type": "string" } }, "required": ["outcome", "summary"] }),

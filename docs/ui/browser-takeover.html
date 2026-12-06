@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>远程浏览器人工接管</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --panel: #171a22;
+      --border: #2a2f3d;
+      --text: #e6e9f2;
+      --muted: #8f98ad;
+      --accent: #3b82f6;
+      --warn: #f59e0b;
+      --ok: #10b981;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      overflow: hidden;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 14px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    .badge {
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: #232837;
+      color: var(--muted);
+    }
+    .badge.agent { background: rgba(59,130,246,0.18); color: #93c5fd; }
+    .badge.pending { background: rgba(245,158,11,0.18); color: #fcd34d; }
+    .badge.human { background: rgba(16,185,129,0.2); color: #6ee7b7; }
+    input, select, button {
+      background: #0d1016;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 13px;
+    }
+    input.url { flex: 1; min-width: 240px; }
+    button { cursor: pointer; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+    button.release { background: var(--ok); border-color: var(--ok); color: #052e16; font-weight: 600; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    main {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      overflow: hidden;
+      padding: 12px;
+    }
+    #stage {
+      max-width: 100%;
+      max-height: 100%;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #000;
+      user-select: none;
+      outline: none;
+    }
+    #stage.locked { cursor: not-allowed; opacity: 0.94; }
+    #stage.interactive { cursor: pointer; box-shadow: 0 0 0 2px rgba(16,185,129,0.45); }
+    .hint {
+      position: absolute;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(15,17,23,0.88);
+      border: 1px solid var(--border);
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      color: var(--muted);
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <select id="deviceSelect" title="目标设备"></select>
+    <input id="sessionInput" placeholder="sessionId" style="width:150px" />
+    <button id="backBtn" title="后退">←</button>
+    <button id="reloadBtn" title="刷新">↻</button>
+    <input id="urlInput" class="url" placeholder="当前页面地址" />
+    <span id="modeBadge" class="badge">连接中</span>
+    <span id="reasonText" style="font-size:12px;color:var(--warn)"></span>
+    <button id="actionBtn" class="primary">请求接管</button>
+  </header>
+  <main>
+    <img id="stage" class="locked" tabindex="0" alt="远程浏览器实时画面" />
+    <div id="hint" class="hint">正在拉取远程浏览器画面...</div>
+  </main>
+  <script>
+    const params = new URLSearchParams(location.search);
+    const deviceSelect = document.getElementById('deviceSelect');
+    const sessionInput = document.getElementById('sessionInput');
+    const urlInput = document.getElementById('urlInput');
+    const modeBadge = document.getElementById('modeBadge');
+    const reasonText = document.getElementById('reasonText');
+    const actionBtn = document.getElementById('actionBtn');
+    const backBtn = document.getElementById('backBtn');
+    const reloadBtn = document.getElementById('reloadBtn');
+    const stage = document.getElementById('stage');
+    const hint = document.getElementById('hint');
+
+    sessionInput.value = params.get('sessionId') || 'default';
+    let state = {
+      controlMode: 'agent_active',
+      width: 1280,
+      height: 800,
+      leaseRevision: 0,
+      busy: false,
+    };
+
+    async function loadNodes() {
+      try {
+        const res = await fetch('/api/browser/nodes');
+        const data = await res.json();
+        const nodes = data.nodes || [];
+        const preferred = params.get('device') || data.localDeviceId || 'local';
+        deviceSelect.innerHTML = '';
+        for (const n of nodes) {
+          const opt = document.createElement('option');
+          opt.value = n.deviceId;
+          opt.textContent = n.isLocal ? `${n.deviceId} (本机)` : n.deviceId;
+          if (n.deviceId === preferred) opt.selected = true;
+          deviceSelect.appendChild(opt);
+        }
+        if (!deviceSelect.value && preferred) {
+          const opt = document.createElement('option');
+          opt.value = preferred;
+          opt.textContent = preferred;
+          opt.selected = true;
+          deviceSelect.appendChild(opt);
+        }
+      } catch (e) {
+        hint.textContent = '节点列表加载失败: ' + e.message;
+      }
+    }
+
+    function renderMode(mode, reason) {
+      state.controlMode = mode;
+      reasonText.textContent = reason || '';
+      const isHuman = mode === 'human_control';
+      const isPending = mode === 'takeover_pending';
+      stage.className = isHuman ? 'interactive' : 'locked';
+      backBtn.disabled = !isHuman;
+      reloadBtn.disabled = !isHuman;
+      urlInput.readOnly = !isHuman;
+      if (isHuman) {
+        modeBadge.textContent = '人工接管中';
+        modeBadge.className = 'badge human';
+        actionBtn.textContent = '完成并交还 Agent';
+        actionBtn.className = 'release';
+        actionBtn.disabled = false;
+        hint.textContent = '你可以直接点击、滚动或输入键盘；完成后点击右上角「完成并交还 Agent」';
+      } else if (isPending) {
+        modeBadge.textContent = '等待当前操作完成';
+        modeBadge.className = 'badge pending';
+        actionBtn.textContent = '等待接管...';
+        actionBtn.className = 'primary';
+        actionBtn.disabled = true;
+        hint.textContent = 'Agent 正在收尾当前单步操作，完成后自动开放人工输入';
+      } else {
+        modeBadge.textContent = '观察模式 (Agent 控制)';
+        modeBadge.className = 'badge agent';
+        actionBtn.textContent = '请求接管';
+        actionBtn.className = 'primary';
+        actionBtn.disabled = false;
+        hint.textContent = '观察模式：实时观看远端画面，点击「请求接管」后可人工操作';
+      }
+    }
+
+    async function sendInput(event) {
+      if (state.controlMode !== 'human_control') return;
+      await fetch('/api/browser/input', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          device: deviceSelect.value,
+          sessionId: sessionInput.value.trim(),
+          event,
+        }),
+      });
+    }
+
+    stage.addEventListener('click', (e) => {
+      if (state.controlMode !== 'human_control') return;
+      stage.focus();
+      const rect = stage.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const x = ((e.clientX - rect.left) / rect.width) * state.width;
+      const y = ((e.clientY - rect.top) / rect.height) * state.height;
+      sendInput({ kind: 'click', x, y, button: 'left', clickCount: 1 });
+    });
+
+    stage.addEventListener('wheel', (e) => {
+      if (state.controlMode !== 'human_control') return;
+      e.preventDefault();
+      const rect = stage.getBoundingClientRect();
+      const x = ((e.clientX - rect.left) / Math.max(rect.width, 1)) * state.width;
+      const y = ((e.clientY - rect.top) / Math.max(rect.height, 1)) * state.height;
+      sendInput({ kind: 'wheel', x, y, deltaX: e.deltaX, deltaY: e.deltaY });
+    }, { passive: false });
+
+    stage.addEventListener('keydown', (e) => {
+      if (state.controlMode !== 'human_control') return;
+      e.preventDefault();
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        sendInput({ kind: 'insert_text', text: e.key });
+      } else {
+        sendInput({ kind: 'key', key: e.key, code: e.code, keyCode: e.keyCode });
+      }
+    });
+
+    urlInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && state.controlMode === 'human_control') {
+        const u = urlInput.value.trim();
+        if (u) sendInput({ kind: 'navigate', url: u });
+      }
+    });
+
+    backBtn.addEventListener('click', () => sendInput({ kind: 'back' }));
+    reloadBtn.addEventListener('click', () => sendInput({ kind: 'reload' }));
+
+    actionBtn.addEventListener('click', async () => {
+      const action = state.controlMode === 'human_control' ? 'release_to_agent' : 'request_takeover';
+      actionBtn.disabled = true;
+      try {
+        await fetch('/api/browser/takeover-intent', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            device: deviceSelect.value,
+            action,
+            sessionId: sessionInput.value.trim(),
+            streamTargetId: '',
+            leaseRevision: state.leaseRevision,
+          }),
+        });
+      } finally {
+        actionBtn.disabled = false;
+      }
+    });
+
+    async function pollFrame() {
+      const dev = deviceSelect.value;
+      const sid = sessionInput.value.trim();
+      if (dev && sid) {
+        try {
+          const res = await fetch(`/api/browser/frame?device=${encodeURIComponent(dev)}&sessionId=${encodeURIComponent(sid)}&quality=65`);
+          const data = await res.json();
+          if (data.controlMode) renderMode(data.controlMode, data.reason);
+          if (data.leaseRevision !== undefined) state.leaseRevision = data.leaseRevision;
+          if (data.ok && data.dataBase64) {
+            state.width = data.width || 1280;
+            state.height = data.height || 800;
+            stage.src = `data:${data.mimeType || 'image/jpeg'};base64,${data.dataBase64}`;
+            if (document.activeElement !== urlInput && data.url) {
+              urlInput.value = data.url;
+            }
+            document.title = data.title ? `${data.title} · 远程接管` : '远程浏览器人工接管';
+          } else if (data.error) {
+            hint.textContent = data.error;
+          }
+        } catch (e) {
+          hint.textContent = '画面拉取失败: ' + e.message;
+        }
+      }
+      setTimeout(pollFrame, 600);
+    }
+
+    loadNodes().then(pollFrame);
+  </script>
+</body>
+</html>

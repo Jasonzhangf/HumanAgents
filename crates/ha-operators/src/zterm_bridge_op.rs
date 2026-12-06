@@ -79,10 +79,12 @@ fn default_proto_ver() -> u32 {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ZTermEnvelope {
+    #[serde(default)]
     pub message_id: String,
     pub source_app_id: String,
     pub target_app_id: String,
     pub topic: String,
+    #[serde(default)]
     pub content_type: String,
     pub body: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -324,7 +326,7 @@ pub async fn zterm_send_message(
     client
         .post(&url)
         .bearer_auth(&rt.local_token)
-        .timeout(std::time::Duration::from_secs(12))
+        .timeout(std::time::Duration::from_secs(35))
         .json(&payload)
         .send()
         .await
@@ -404,5 +406,23 @@ mod tests {
         let sv = serde_json::to_value(&sub).unwrap();
         assert_eq!(sv["streamId"], "sse-1");
         assert_eq!(sv["active"], true);
+
+        // Regression test: daemon-lite SSE MessageRecord omits messageId inside envelope
+        let inbound: ZTermInboundRecord = serde_json::from_value(json!({
+            "messageId": "msg-lite-1",
+            "senderDeviceId": "mac-studio",
+            "envelope": {
+                "sourceAppId": "browser-bridge",
+                "targetAppId": "browser-bridge",
+                "topic": "browser.op.req.v1",
+                "contentType": "application/json",
+                "body": { "op": "open" },
+                "deliveryMode": "fail_fast"
+            }
+        }))
+        .unwrap();
+        assert_eq!(inbound.message_id, "msg-lite-1");
+        assert_eq!(inbound.sender_device_id, "mac-studio");
+        assert_eq!(inbound.envelope.topic, "browser.op.req.v1");
     }
 }

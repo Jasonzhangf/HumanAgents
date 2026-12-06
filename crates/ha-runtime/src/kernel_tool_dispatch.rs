@@ -79,6 +79,127 @@ impl KernelRuntime {
                 })
                 .to_string()))
             }
+            "browser.nodes" => {
+                let nodes = self.browser_list_nodes().await;
+                Some(ok(nodes.to_string()))
+            }
+            "browser.op" => {
+                let device = call
+                    .arguments
+                    .get("device")
+                    .or_else(|| call.arguments.get("deviceId"))
+                    .and_then(|v| v.as_str());
+                let session_id = call
+                    .arguments
+                    .get("sessionId")
+                    .or_else(|| call.arguments.get("session_id"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("");
+                if session_id.is_empty() {
+                    return Some(err("browser.op requires non-empty `sessionId`".into()));
+                }
+                let op_val = call.arguments.get("op").cloned().unwrap_or(serde_json::Value::Null);
+                let op: ha_operators::browser_bridge_op::BrowserOpKind = match serde_json::from_value(op_val) {
+                    Ok(o) => o,
+                    Err(e) => return Some(err(format!("invalid browser.op `op`: {e}"))),
+                };
+                let req = ha_operators::browser_bridge_op::BrowserOpRequest {
+                    request_id: format!("bop-{}", uuid::Uuid::new_v4()),
+                    session_id: session_id.to_string(),
+                    op,
+                    url: call.arguments.get("url").and_then(|v| v.as_str()).map(String::from),
+                    selector: call.arguments.get("selector").and_then(|v| v.as_str()).map(String::from),
+                    text: call.arguments.get("text").and_then(|v| v.as_str()).map(String::from),
+                    script: call.arguments.get("script").and_then(|v| v.as_str()).map(String::from),
+                    timeout_ms: call.arguments.get("timeoutMs").and_then(|v| v.as_u64()),
+                    reason: call.arguments.get("reason").and_then(|v| v.as_str()).map(String::from),
+                    space_name: call.arguments.get("spaceName").and_then(|v| v.as_str()).map(String::from),
+                    cdp_port: call.arguments.get("cdpPort").and_then(|v| v.as_u64()).map(|p| p as u16),
+                    requester_device_id: None,
+                };
+                match self.browser_exec(device, req).await {
+                    Ok(resp) => {
+                        let out = serde_json::to_string(&resp).unwrap_or_else(|_| "{}".into());
+                        if resp.ok {
+                            Some(ok(out))
+                        } else {
+                            Some(err(out))
+                        }
+                    }
+                    Err(msg) => Some(err(msg)),
+                }
+            }
+            "browser.takeover" => {
+                let device = call
+                    .arguments
+                    .get("device")
+                    .or_else(|| call.arguments.get("deviceId"))
+                    .and_then(|v| v.as_str());
+                let session_id = call
+                    .arguments
+                    .get("sessionId")
+                    .or_else(|| call.arguments.get("session_id"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("");
+                let reason = call
+                    .arguments
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("需要人工接管操作");
+                if session_id.is_empty() {
+                    return Some(err("browser.takeover requires non-empty `sessionId`".into()));
+                }
+                let wait_for_resume = call
+                    .arguments
+                    .get("waitForResume")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let timeout_sec = call
+                    .arguments
+                    .get("timeoutSec")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(300);
+                let req = ha_operators::browser_bridge_op::BrowserOpRequest {
+                    request_id: format!("btk-{}", uuid::Uuid::new_v4()),
+                    session_id: session_id.to_string(),
+                    op: ha_operators::browser_bridge_op::BrowserOpKind::RequestTakeover,
+                    url: None,
+                    selector: None,
+                    text: None,
+                    script: None,
+                    timeout_ms: None,
+                    reason: Some(reason.to_string()),
+                    space_name: None,
+                    cdp_port: None,
+                    requester_device_id: None,
+                };
+                let takeover_resp = match self.browser_exec(device, req).await {
+                    Ok(r) => r,
+                    Err(msg) => return Some(err(msg)),
+                };
+                if !wait_for_resume {
+                    return Some(ok(serde_json::to_string(&takeover_resp).unwrap_or_else(|_| "{}".into())));
+                }
+                match self.browser_wait_takeover_resume(session_id, timeout_sec).await {
+                    Ok(resumed) => Some(ok(json!({
+                        "ok": true,
+                        "status": "resumed_from_human_takeover",
+                        "takeover": takeover_resp,
+                        "resumed": resumed,
+                    })
+                    .to_string())),
+                    Err(msg) => Some(err(json!({
+                        "ok": false,
+                        "status": "takeover_wait_timeout",
+                        "takeover": takeover_resp,
+                        "error": msg,
+                    })
+                    .to_string())),
+                }
+            }
             "remote.exec" => {
                 let device = call
                     .arguments

@@ -1826,6 +1826,122 @@ pub async fn post_zterm_logout(State(st): State<AppState>) -> Response {
     }
 }
 
+pub async fn get_browser_nodes(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.browser_list_nodes().await)
+}
+
+pub async fn get_browser_sessions(State(st): State<AppState>) -> Json<Value> {
+    Json(st.runtime.browser_list_local_sessions())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserOpApiBody {
+    #[serde(default)]
+    device: Option<String>,
+    #[serde(flatten)]
+    req: ha_operators::browser_bridge_op::BrowserOpRequest,
+}
+
+pub async fn post_browser_op(
+    State(st): State<AppState>,
+    Json(body): Json<BrowserOpApiBody>,
+) -> Response {
+    match st.runtime.browser_exec(body.device.as_deref(), body.req).await {
+        Ok(resp) => Json(resp).into_response(),
+        Err(err) => (StatusCode::BAD_GATEWAY, Json(json!({ "ok": false, "error": err }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserTakeoverIntentApiBody {
+    #[serde(default)]
+    device: Option<String>,
+    #[serde(flatten)]
+    intent: ha_operators::browser_bridge_op::BrowserTakeoverIntentBody,
+}
+
+pub async fn post_browser_takeover_intent(
+    State(st): State<AppState>,
+    Json(body): Json<BrowserTakeoverIntentApiBody>,
+) -> Response {
+    match st
+        .runtime
+        .browser_send_takeover_intent(body.device.as_deref(), body.intent)
+        .await
+    {
+        Ok(val) => Json(val).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserFrameQuery {
+    #[serde(default)]
+    device: Option<String>,
+    session_id: String,
+    #[serde(default)]
+    quality: Option<u8>,
+}
+
+pub async fn get_browser_frame(
+    State(st): State<AppState>,
+    Query(q): Query<BrowserFrameQuery>,
+) -> Response {
+    let req = ha_operators::browser_bridge_op::BrowserFrameRequest {
+        request_id: format!("bfrm-{}", uuid::Uuid::new_v4()),
+        session_id: q.session_id,
+        quality: q.quality,
+    };
+    match st.runtime.browser_capture_frame(q.device.as_deref(), req).await {
+        Ok(resp) => Json(resp).into_response(),
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserInputApiBody {
+    #[serde(default)]
+    device: Option<String>,
+    session_id: String,
+    event: ha_operators::browser_bridge_op::BrowserHumanInputEvent,
+}
+
+pub async fn post_browser_input(
+    State(st): State<AppState>,
+    Json(body): Json<BrowserInputApiBody>,
+) -> Response {
+    let req = ha_operators::browser_bridge_op::BrowserHumanInputRequest {
+        request_id: format!("binp-{}", uuid::Uuid::new_v4()),
+        session_id: body.session_id,
+        event: body.event,
+    };
+    match st
+        .runtime
+        .browser_dispatch_human_input(body.device.as_deref(), req)
+        .await
+    {
+        Ok(resp) if resp.locked => (StatusCode::LOCKED, Json(resp)).into_response(),
+        Ok(resp) => Json(resp).into_response(),
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
 #[derive(Deserialize)]
 pub struct SteerBody {
     directive: String,

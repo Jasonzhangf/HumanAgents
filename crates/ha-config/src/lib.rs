@@ -1033,7 +1033,7 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
             "timer.schedule", "patrol.status", "patrol.subscribe", "patrol.unsubscribe",
             "patrol.create", "patrol.list", "patrol.update", "patrol.delete", "patrol.trigger",
             "permission.request", "approval.approve",
-            "approval.reject", "approval.escalate", "plan.update", "ask.user", "remote.machines", "remote.exec", "node.upgrade", "vault.request_credential", "turn.end",
+            "approval.reject", "approval.escalate", "plan.update", "ask.user", "remote.machines", "remote.exec", "browser.nodes", "browser.op", "browser.takeover", "node.upgrade", "vault.request_credential", "turn.end",
         ],
         ConsoleAgentRole::Explicit => &[
             "read_file", "exec_command",
@@ -1048,7 +1048,7 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
             "timer.schedule", "patrol.status", "patrol.subscribe", "patrol.unsubscribe",
             "patrol.create", "patrol.list", "patrol.update", "patrol.delete", "patrol.trigger",
             "permission.request", "approval.approve",
-            "approval.reject", "approval.escalate", "plan.update", "ask.user", "remote.machines", "remote.exec", "node.upgrade", "vault.request_credential", "turn.end",
+            "approval.reject", "approval.escalate", "plan.update", "ask.user", "remote.machines", "remote.exec", "browser.nodes", "browser.op", "browser.takeover", "node.upgrade", "vault.request_credential", "turn.end",
         ],
         ConsoleAgentRole::Implicit => &[
             "read_file", "write_file", "edit_file", "exec_command",
@@ -1058,7 +1058,7 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
             "comm.send", "comm.inbox", "board.read", "ticket.create", "ticket.list", "ticket.update", "ticket.resolve", "ticket.reject",
             "bug.search", "bug.create", "bug.reopen", "bug.update",
             "scope.status", "checkpoint.read", "timer.schedule", "patrol.status", "patrol.subscribe", "patrol.unsubscribe", "patrol.list",
-            "permission.request", "ask.agent", "plan.update", "remote.machines", "remote.exec", "vault.request_credential", "turn.end",
+            "permission.request", "ask.agent", "plan.update", "remote.machines", "remote.exec", "browser.nodes", "browser.op", "browser.takeover", "vault.request_credential", "turn.end",
         ],
         ConsoleAgentRole::Memory => &[
             "read_file", "file.read", "code.search", "code.symbols", "code.calls", "code.query",
