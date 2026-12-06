@@ -3277,7 +3277,20 @@ impl KernelRuntime {
             }
             creator.to_string()
         };
-        if target.trim().is_empty() || target == holder {
+        // Runtime-Minted ReviewReceipt Law: ONLY when an independent `reviewer` subagent
+        // completes its turn does the runtime mint an unforgeable `review.receipt` event on
+        // the parent task's journal — even when both reviewer and parent share `proj:implicit`.
+        if snap.subagent_role == Some(ha_types::SubagentRole::Reviewer) {
+            let _ = self.mint_review_receipt_for_parent(snap, holder, outcome, summary_note);
+        }
+        let is_same_agent_subagent = target == holder
+            && (snap
+                .parent_task_id
+                .as_deref()
+                .map(|p| !p.trim().is_empty())
+                .unwrap_or(false)
+                || snap.subagent_role.is_some());
+        if target.trim().is_empty() || (target == holder && !is_same_agent_subagent) {
             return None;
         }
         let target_stage = match outcome {
@@ -3314,12 +3327,6 @@ impl KernelRuntime {
             false
         };
 
-        // Runtime-Minted ReviewReceipt Law: ONLY when an independent `reviewer` subagent
-        // completes its turn does the runtime mint an unforgeable `review.receipt` event on
-        // the parent task's journal. Agents cannot forge this marker via text or parameters.
-        if snap.subagent_role == Some(ha_types::SubagentRole::Reviewer) {
-            let _ = self.mint_review_receipt_for_parent(snap, holder, outcome, summary_note);
-        }
         self.record_dispatch_event(
             task_id,
             snap.parent_task_id.as_deref(),
@@ -4945,9 +4952,27 @@ mod tests {
         assert!(!blocked_end.ok, "turn.end without completed reviewer must be rejected");
         assert!(blocked_end.output.contains("reviewer"));
 
-        // 3) Complete the reviewer (mints runtime ReviewReceipt) -> `turn.end(succeeded)` now succeeds!
+        // 3) Complete the reviewer directly via `turn.end` (even with same holder/creator `gp-mvp:implicit`) ->
+        //    MUST succeed on first try and automatically mint runtime `ReviewReceipt` on parent!
         let rev_snap = rt.get_task(&rev_tid).unwrap().snapshot;
-        let _ = rt.mint_review_receipt_for_parent(&rev_snap, "gp-mvp:implicit", "succeeded", "独立复核通过");
+        let rev_end = rt
+            .handle_kernel_tool(
+                &rev_tid,
+                &rev_snap,
+                "gp-mvp:implicit",
+                &ha_types::ToolCall {
+                    call_id: "c-rev-end".into(),
+                    name: "turn.end".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "summary": "独立复核通过",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(rev_end.ok, "reviewer subagent turn.end must succeed on first try: {}", rev_end.output);
         let _ = rt.close_task_by_actor(&rev_tid, "gp-mvp:implicit", Some("独立复核通过"));
         let allowed_end = rt
             .handle_kernel_tool(

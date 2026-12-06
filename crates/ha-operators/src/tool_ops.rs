@@ -564,12 +564,12 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
         },
         ToolDefinition {
             name: "task.handoff".into(),
-            description: "Atomically transfer task ownership via CAS ownerEpoch.".into(),
+            description: "Atomically transfer task ownership to another agent via CAS ownerEpoch. Do NOT use task.handoff to finish a subagent turn — subagents (planner/worker/reviewer) MUST finish via turn.end(outcome, summary).".into(),
             parameters: json!({ "type": "object", "properties": { "taskId": { "type": "string" }, "toOwner": { "type": "string" }, "stage": { "type": "string" }, "reason": { "type": "string" } }, "required": ["toOwner", "stage"] }),
         },
         ToolDefinition {
             name: "task.close".into(),
-            description: "Close a task with a mandatory final summary (permitted only for creator/manager/admin; Explicit/CEO MUST present the final synthesized summary to the user upon closing).".into(),
+            description: "Close a task with a mandatory final summary (creator/manager/admin only; Explicit/CEO uses task.close when a user-facing task is fully complete with no in-flight children/tickets; subagents MUST NOT self-close and must finish via turn.end).".into(),
             parameters: json!({ "type": "object", "properties": { "taskId": { "type": "string" }, "outcome": { "type": "string" }, "summary": { "type": "string", "description": "Mandatory final summary of results and evidence." } }, "required": ["taskId", "summary"] }),
         },
         ToolDefinition {
@@ -860,7 +860,7 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
         },
         ToolDefinition {
             name: "turn.end".into(),
-            description: "Commit a 3-layer checkpoint and return the ticket/sub-ticket with a mandatory non-empty summary back to its issuer (only Explicit/CEO presents summaries directly to the user).".into(),
+            description: "Commit a 3-layer checkpoint and finish the current turn with a non-empty summary. Use turn.end for: (1) any subagent (planner/worker/reviewer) returning results to its parent task (automatically mints ReviewReceipt for reviewer; do NOT call task.handoff); (2) Implicit returning results to Explicit/CEO (coding/debug requires a completed reviewer ReviewReceipt first); (3) Explicit/CEO yielding to IDLE while delegated children/tickets are running. For a completed user-facing Explicit/CEO task with no running children, call task.close instead.".into(),
             parameters: json!({ "type": "object", "properties": { "outcome": { "type": "string", "enum": ["succeeded", "failed", "stopped"] }, "title": { "type": "string" }, "summary": { "type": "string", "description": "Mandatory non-empty summary returned to the issuer." }, "detail": { "type": "string" }, "purpose": { "type": "string" }, "process": { "type": "string" }, "result": { "type": "string" }, "userSummary": { "type": "string" } }, "required": ["outcome", "summary"] }),
         },
     ]

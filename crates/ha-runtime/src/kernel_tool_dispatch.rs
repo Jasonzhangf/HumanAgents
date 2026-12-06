@@ -1606,8 +1606,15 @@ impl KernelRuntime {
                     .as_deref()
                     .map(|c| !c.trim().is_empty() && c != holder && c != "user")
                     .unwrap_or(false);
+                let has_parent_task = snap
+                    .parent_task_id
+                    .as_deref()
+                    .map(|p| !p.trim().is_empty())
+                    .unwrap_or(false)
+                    || snap.subagent_role.is_some();
                 if !should_rollback
                     && !has_agent_creator
+                    && !has_parent_task
                     && snap.stage != Some(TaskStage::Closed)
                     && !self.has_inflight_delegations(task_id)
                 {
