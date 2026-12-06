@@ -1094,7 +1094,7 @@ impl KernelRuntime {
                         .count();
                     if rejected_rounds >= ha_types::MAX_REVIEW_REJECT_ROUNDS {
                         return Some(err(format!(
-                            "审查打回次数熔断（已达 {} 轮上限）：禁止继续自动重规划或重写自旋。请立即收口并向 Explicit / CEO 上报当前最小必要性缺口，严禁把旁支问题塞进主线反复重跑全流程。",
+                            "审查打回次数熔断（已达 {} 轮上限）：禁止继续自动重规划或重写自旋。请立即停止并按分级上行链交由上一级处理（Implicit 满 2 轮 -> Explicit -> CEO；CEO 满 2 轮仍不行 -> 交人类裁决 ask.user），严禁把旁支问题塞进主线反复重跑全流程。",
                             ha_types::MAX_REVIEW_REJECT_ROUNDS
                         )));
                     }
