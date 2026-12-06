@@ -1636,6 +1636,10 @@ pub async fn post_runtime_stop_all(
     Json(st.runtime.stop_all_reasoning(&reason).await).into_response()
 }
 
+pub async fn post_runtime_resume_all(State(st): State<AppState>) -> Response {
+    Json(st.runtime.resume_all_reasoning().await).into_response()
+}
+
 pub async fn post_runtime_stop_agent(
     State(st): State<AppState>,
     Json(body): Json<StopAgentBody>,

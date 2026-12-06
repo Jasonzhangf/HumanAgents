@@ -157,6 +157,8 @@ pub struct StartupInferenceGateState {
 const STARTUP_STORM_WINDOW_SECS: i64 = 300; // 5 minutes
 const STARTUP_STORM_THRESHOLD: usize = 3;   // >= 3 starts within 5 minutes -> single global gate
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct LiveTurnContext {
     pub(crate) holder: String,
     pub(crate) role: ConsoleAgentRole,
@@ -1421,6 +1423,15 @@ impl KernelRuntime {
             ids.into_iter().collect()
         };
         let stopped = self.stop_task_set_internal(&all_live_ids, reason, true).await;
+        if !stopped.is_empty() {
+            let p = self.paused_tasks_path();
+            if let Ok(raw) = serde_json::to_string_pretty(&stopped) {
+                let tmp = p.with_extension("json.tmp");
+                if std::fs::write(&tmp, raw).is_ok() {
+                    let _ = std::fs::rename(&tmp, &p);
+                }
+            }
+        }
         self.broadcast_update(
             "runtime.emergency_stop",
             json!({ "stoppedTaskIds": stopped, "reason": reason }),
@@ -1429,6 +1440,115 @@ impl KernelRuntime {
             "ok": true,
             "stoppedTaskIds": stopped,
             "count": stopped.len(),
+        })
+    }
+
+    pub(crate) fn paused_tasks_path(&self) -> std::path::PathBuf {
+        self.config.data_root.join("paused-tasks.json")
+    }
+
+    pub(crate) fn live_turn_context_path(&self, task_id: &str) -> std::path::PathBuf {
+        self.config
+            .data_root
+            .join("tasks")
+            .join(task_id)
+            .join("live-turn-context.json")
+    }
+
+    /// Persists a task's live turn message history both in memory and atomically on disk
+    /// (`~/.humanagent/tasks/<task_id>/live-turn-context.json`) so pause/stop/restart all
+    /// resume in-place without rebuilding a fresh live turn or invalidating KV cache.
+    pub(crate) fn save_live_turn_context(&self, task_id: &str, mut ctx: LiveTurnContext) {
+        while ctx
+            .messages
+            .last()
+            .map(|m| m.role == ha_types::MessageRole::Assistant && !m.tool_calls.is_empty())
+            .unwrap_or(false)
+        {
+            ctx.messages.pop();
+        }
+        if ctx.messages.is_empty() {
+            return;
+        }
+        let path = self.live_turn_context_path(task_id);
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(raw) = serde_json::to_string(&ctx) {
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, raw).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+        self.write_state()
+            .live_turn_contexts
+            .insert(task_id.to_string(), ctx);
+    }
+
+    /// Loads a saved live turn context from memory first, falling back to disk after a daemon restart.
+    pub(crate) fn take_live_turn_context(&self, task_id: &str) -> Option<LiveTurnContext> {
+        if let Some(ctx) = self.write_state().live_turn_contexts.remove(task_id) {
+            return Some(ctx);
+        }
+        let path = self.live_turn_context_path(task_id);
+        let raw = std::fs::read_to_string(&path).ok()?;
+        serde_json::from_str::<LiveTurnContext>(&raw).ok()
+    }
+
+    /// Clears persisted live turn context (called ONLY when a task ends terminally: Closed/Succeeded/Failed).
+    pub(crate) fn clear_live_turn_context(&self, task_id: &str) {
+        self.write_state().live_turn_contexts.remove(task_id);
+        let _ = std::fs::remove_file(self.live_turn_context_path(task_id));
+    }
+
+    /// Global resume: restarts all tasks frozen by `stop_all_reasoning` (or any remaining
+    /// non-archived, non-closed `Stopped` tasks) in-place using their persisted `LiveTurnContext`.
+    pub async fn resume_all_reasoning(self: &Arc<Self>) -> Value {
+        let p = self.paused_tasks_path();
+        let saved_ids: Vec<String> = std::fs::read_to_string(&p)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+            .unwrap_or_default();
+        let mut target_ids: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        {
+            let st = self.read_state();
+            for tid in saved_ids {
+                if let Some(t) = st.tasks.get(&tid) {
+                    if !t.archived
+                        && t.stage != Some(TaskStage::Closed)
+                        && matches!(t.status, TaskStatus::Stopped | TaskStatus::Waiting | TaskStatus::Queued)
+                        && seen.insert(tid.clone())
+                    {
+                        target_ids.push(tid);
+                    }
+                }
+            }
+            for t in st.tasks.values() {
+                if !t.archived
+                    && t.stage != Some(TaskStage::Closed)
+                    && t.status == TaskStatus::Stopped
+                    && seen.insert(t.task_id.clone())
+                {
+                    target_ids.push(t.task_id.clone());
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&p);
+        let mut resumed: Vec<String> = Vec::new();
+        for tid in target_ids {
+            if self.enqueue(&tid).is_ok() {
+                resumed.push(tid);
+            }
+        }
+        self.broadcast_update(
+            "runtime.resumed_all",
+            json!({ "resumedTaskIds": resumed }),
+        );
+        json!({
+            "ok": true,
+            "resumedTaskIds": resumed,
+            "count": resumed.len(),
         })
     }
 
@@ -5417,6 +5537,71 @@ mod tests {
         rt.write_state()
             .active
             .remove(&imp_task.snapshot.task_id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn live_turn_context_persists_across_restart_and_clears_on_terminal() {
+        let dir = std::env::temp_dir().join(format!("ha-live-ctx-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg = ha_config::resolve_kernel_config(None);
+        cfg.data_root = dir.clone();
+        cfg.provider_mode = "fake".into();
+        let rt = KernelRuntime::new(cfg, true);
+
+        let tid = "task-restart-resume-1";
+        let ctx = LiveTurnContext {
+            holder: "proj-x:implicit".into(),
+            role: ConsoleAgentRole::Implicit,
+            workspace_cwd: Some("/tmp/ws".into()),
+            checkpoint_count: 1,
+            seen_journal_len: 4,
+            messages: vec![
+                ha_types::ModelMessage {
+                    role: ha_types::MessageRole::System,
+                    content: "SYS_PREFIX".into(),
+                    images: vec![],
+                    tool_calls: vec![],
+                    tool_call_id: None,
+                },
+                ha_types::ModelMessage {
+                    role: ha_types::MessageRole::User,
+                    content: "directive".into(),
+                    images: vec![],
+                    tool_calls: vec![],
+                    tool_call_id: None,
+                },
+                // Trailing unpaired assistant tool call must be stripped on save
+                ha_types::ModelMessage {
+                    role: ha_types::MessageRole::Assistant,
+                    content: String::new(),
+                    images: vec![],
+                    tool_calls: vec![ha_types::ToolCall {
+                        call_id: "c-unpaired".into(),
+                        name: "shell".into(),
+                        arguments: BTreeMap::new(),
+                    }],
+                    tool_call_id: None,
+                },
+            ],
+        };
+        rt.save_live_turn_context(tid, ctx);
+        assert!(rt.live_turn_context_path(tid).is_file());
+
+        // Simulate daemon restart by clearing in-memory map
+        rt.write_state().live_turn_contexts.clear();
+        let restored = rt
+            .take_live_turn_context(tid)
+            .expect("must restore persisted LiveTurnContext from disk after restart");
+        assert_eq!(restored.messages.len(), 2, "unpaired trailing tool_call must be stripped");
+        assert_eq!(restored.messages[0].content, "SYS_PREFIX");
+        assert_eq!(restored.seen_journal_len, 4);
+
+        // Terminal clear removes both memory and disk file
+        rt.clear_live_turn_context(tid);
+        assert!(!rt.live_turn_context_path(tid).exists());
+        assert!(rt.take_live_turn_context(tid).is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

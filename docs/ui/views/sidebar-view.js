@@ -181,12 +181,20 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
       <button type="button" class="subtle-btn" data-open-settings-modal="account" style="white-space:nowrap;">${ztLoggedIn ? '账号' : '登录'}</button>
     </div>
   `;
-  const brakePanel = globalLiveCount > 0
+  const globalStoppedCount = (Array.isArray(state.tasks) ? state.tasks : [])
+    .filter((t) => {
+      const s = t?.snapshot || {};
+      return !s.archived && s.stage !== 'closed' && s.status === 'stopped';
+    }).length;
+  const brakePanel = (globalLiveCount > 0 || globalStoppedCount > 0)
     ? `
-      <div class="agent-stop-panel has-live">
-        <div class="agent-stop-panel-meta">
-          <span class="agent-stop-title"><span class="pulse-dot"></span>活跃推理 ${globalLiveCount}</span>
-          <button type="button" class="brake-all-btn compact hot" data-emergency-stop-all="1" title="立即停止全部推理">■ 全部停止</button>
+      <div class="agent-stop-panel ${globalLiveCount > 0 ? 'has-live' : ''}">
+        <div class="agent-stop-panel-meta" style="gap:6px;flex-wrap:wrap;">
+          <span class="agent-stop-title">${globalLiveCount > 0 ? `<span class="pulse-dot"></span>活跃推理 ${globalLiveCount}` : `已暂停推理 ${globalStoppedCount}`}</span>
+          <div style="display:flex;align-items:center;gap:4px;">
+            ${globalStoppedCount > 0 ? `<button type="button" class="subtle-btn" data-resume-all="1" title="从上次暂停位置原地恢复全部推理" style="font-size:11px;padding:2px 7px;color:#34d399;border-color:rgba(52,211,153,0.45);">▶ 全部恢复</button>` : ''}
+            ${globalLiveCount > 0 ? `<button type="button" class="brake-all-btn compact hot" data-emergency-stop-all="1" title="立即暂停全部推理（保留现场，可原地恢复）">■ 全部停止</button>` : ''}
+          </div>
         </div>
       </div>
     `

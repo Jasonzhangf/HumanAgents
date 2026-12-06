@@ -1399,6 +1399,19 @@ export function registerDomEvents(ctx) {
       }
       return;
     }
+    const resumeAllBtn = e.target.closest('button[data-resume-all]');
+    if (resumeAllBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      resumeAllBtn.disabled = true;
+      resumeAllBtn.textContent = '正在恢复…';
+      try {
+        await apiClient.resumeAllReasoning();
+      } finally {
+        await refreshAll();
+      }
+      return;
+    }
     const stopAgentBtn = e.target.closest('button[data-stop-agent]');
     if (stopAgentBtn) {
       e.preventDefault();

@@ -131,7 +131,7 @@ impl KernelRuntime {
 
             let journal_entries = self.store.replay(&self.store.journal_path(task_id));
             let journal_len_at_start = journal_entries.len();
-            let saved_ctx = self.write_state().live_turn_contexts.remove(task_id);
+            let saved_ctx = self.take_live_turn_context(task_id);
             let can_resume_live = saved_ctx.as_ref().map(|ctx| {
                 let est_tokens: usize = ctx
                     .messages
@@ -148,7 +148,8 @@ impl KernelRuntime {
                     && ctx.holder == holder
                     && ctx.role == role
                     && ctx.workspace_cwd == snap.workspace_cwd
-                    && ctx.checkpoint_count == snap.checkpoints.len()
+                    && snap.stage != Some(ha_types::TaskStage::Closed)
+                    && !matches!(snap.status, ha_types::TaskStatus::Succeeded | ha_types::TaskStatus::Failed)
                     && est_tokens <= (self.config.context_window_tokens * 3) / 4
             }).unwrap_or(false);
 
@@ -1478,6 +1479,19 @@ impl KernelRuntime {
                                 tool_call_id: None,
                             });
                         }
+                        // Persist live turn messages after every completed tool round so sudden
+                        // daemon restarts or emergency stops can resume in-place with KV cache intact.
+                        self.save_live_turn_context(
+                            task_id,
+                            crate::LiveTurnContext {
+                                holder: holder.clone(),
+                                role,
+                                workspace_cwd: snap.workspace_cwd.clone(),
+                                checkpoint_count: snap.checkpoints.len(),
+                                seen_journal_len: self.store.replay(&self.store.journal_path(task_id)).len(),
+                                messages: messages.clone(),
+                            },
+                        );
                         if turn_ended {
                             break;
                         }
@@ -1622,6 +1636,11 @@ impl KernelRuntime {
         }
 
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+            let ended_terminally = rebuilt.stage == Some(ha_types::TaskStage::Closed)
+                || matches!(
+                    rebuilt.status,
+                    ha_types::TaskStatus::Succeeded | ha_types::TaskStatus::Failed
+                );
             let terminal_outcome = if rebuilt.stage == Some(ha_types::TaskStage::Closed)
                 || matches!(rebuilt.status, ha_types::TaskStatus::Succeeded)
             {
@@ -1635,9 +1654,18 @@ impl KernelRuntime {
             };
             let rebuilt_ckpt_count = rebuilt.checkpoints.len();
             self.write_state().tasks.insert(task_id.to_string(), rebuilt);
+            if ended_terminally {
+                // Task ended terminally (Closed/Succeeded/Failed): clear live turn context so
+                // any future turn starts fresh.
+                self.clear_live_turn_context(task_id);
+            } else if let Some(mut ctx) = live_turn_out {
+                // Task NOT ended (Stopped/Paused/Waiting/Blocked/Queued): persist live messages
+                // to disk + memory so resume/restart continues in-place without rebuilding live turn.
+                ctx.checkpoint_count = rebuilt_ckpt_count;
+                ctx.seen_journal_len = self.store.replay(&self.store.journal_path(task_id)).len();
+                self.save_live_turn_context(task_id, ctx);
+            }
             if let Some(out) = terminal_outcome {
-                // Task ended: reset live turn context so any future turn starts clean.
-                self.write_state().live_turn_contexts.remove(task_id);
                 self.ensure_terminal_checkpoint_and_summary(
                     task_id,
                     out,
@@ -1645,15 +1673,6 @@ impl KernelRuntime {
                     "Live Turn 结束收口",
                     &[],
                 );
-            } else if let Some(mut ctx) = live_turn_out {
-                // Task NOT ended (waiting/blocked/paused with new input or child delegations):
-                // preserve live messages so the next wakeup continues inference directly without
-                // resetting the KV-cache prefix.
-                ctx.checkpoint_count = rebuilt_ckpt_count;
-                ctx.seen_journal_len = self.store.replay(&self.store.journal_path(task_id)).len();
-                self.write_state()
-                    .live_turn_contexts
-                    .insert(task_id.to_string(), ctx);
             }
         }
         // Memory Agent post-task scan: record Layer 1 stream memory + queue pending approval candidate

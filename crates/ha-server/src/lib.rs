@@ -172,6 +172,7 @@ pub fn build_router_with_options(
         .route("/api/tasks/{id}/escalate", post(routes::api::post_task_escalate))
         .route("/api/tasks/{id}/stop", post(routes::api::stop_task))
         .route("/api/runtime/stop-all", post(routes::api::post_runtime_stop_all))
+        .route("/api/runtime/resume-all", post(routes::api::post_runtime_resume_all))
         .route("/api/runtime/stop-agent", post(routes::api::post_runtime_stop_agent))
         .route("/api/zterm/status", get(routes::api::get_zterm_status))
         .route("/api/zterm/machines", get(routes::api::get_zterm_machines))

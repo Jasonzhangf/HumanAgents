@@ -360,6 +360,7 @@ export const apiClient = {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ reason }),
   }),
+  resumeAllReasoning: () => requestJson('/api/runtime/resume-all', { method: 'POST' }),
   stopAgent: (agentKey, reason = 'agent-cascade-stop') => requestJson('/api/runtime/stop-agent', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
