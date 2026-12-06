@@ -288,6 +288,11 @@ export const apiClient = {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ comment }),
   }),
+  reviewMemory: (id, autoReject = false) => requestJson(`/api/memory/${encodeURIComponent(id)}/review`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ autoReject: Boolean(autoReject) }),
+  }),
   readFile: (path, cwd = '') => {
     const qs = new URLSearchParams({ path });
     if (cwd) qs.set('cwd', cwd);

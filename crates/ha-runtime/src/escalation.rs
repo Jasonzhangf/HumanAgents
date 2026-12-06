@@ -884,6 +884,7 @@ impl KernelRuntime {
         let is_ceo = ha_types::is_ceo_agent(key);
         let proj_prefix = ha_types::project_id_from_agent_key(key);
         all.into_iter()
+            .filter(|t| t.snapshot.subagent_role != Some(ha_types::SubagentRole::Reviewer))
             .filter(|t| matches!(t.snapshot.status, TaskStatus::Blocked | TaskStatus::Waiting))
             .filter(|t| {
                 if is_ceo {
@@ -928,6 +929,7 @@ impl KernelRuntime {
                     || t.snapshot.creator_id.as_deref() == Some("framework-memory-auditor");
                 !is_mem
             })
+            .filter(|t| t.snapshot.subagent_role != Some(ha_types::SubagentRole::Reviewer))
             .filter(|t| matches!(t.snapshot.status, TaskStatus::Blocked | TaskStatus::Waiting))
             // Provider/runtime errors without an explicit approval or question are errors,
             // NEVER human approvals (they trigger failover or escalate as errors to parent/issuer).

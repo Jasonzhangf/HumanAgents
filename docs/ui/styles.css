@@ -2678,6 +2678,74 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
   display: flex;
   gap: 8px;
   align-items: center;
+  flex-wrap: wrap;
+}
+.mem-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mem-auto-toggle.is-on {
+  border-color: rgba(251, 191, 36, 0.45);
+  background: rgba(251, 191, 36, 0.14);
+  color: #fde68a;
+}
+.mem-review-advice {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.03);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mem-review-advice.is-running {
+  border-color: rgba(96, 165, 250, 0.35);
+  background: rgba(96, 165, 250, 0.08);
+}
+.mem-review-advice.is-approve {
+  border-color: rgba(74, 222, 128, 0.38);
+  background: rgba(74, 222, 128, 0.08);
+}
+.mem-review-advice.is-reject {
+  border-color: rgba(248, 113, 113, 0.38);
+  background: rgba(248, 113, 113, 0.08);
+}
+.mem-review-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mem-review-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #e5e7eb;
+}
+.mem-review-advice.is-approve .mem-review-badge { color: #86efac; }
+.mem-review-advice.is-reject .mem-review-badge { color: #fca5a5; }
+.mem-review-advice.is-running .mem-review-badge { color: #bfdbfe; }
+.mem-review-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #60a5fa;
+  display: inline-block;
+  animation: ha-attention-flash 1.1s ease-in-out infinite;
+}
+.mem-review-body {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #d1d5db;
+}
+.mem-review-body p {
+  margin: 0 0 4px;
+}
+.mem-review-body p:last-child {
+  margin-bottom: 0;
 }
 
 /* Dashboard Project Atomic Markdown Block */

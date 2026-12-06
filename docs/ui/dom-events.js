@@ -1026,6 +1026,55 @@ export function registerDomEvents(ctx) {
       }
       return;
     }
+    const toggleMemAutoBtn = e.target.closest('button[data-toggle-mem-auto-review]');
+    if (toggleMemAutoBtn) {
+      let next = true;
+      try {
+        next = localStorage.getItem('ha_mem_auto_reject') !== '1';
+        localStorage.setItem('ha_mem_auto_reject', next ? '1' : '0');
+      } catch {}
+      if (state.viewMode === 'memory-approvals') {
+        await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId);
+      }
+      return;
+    }
+    const reviewAllMemBtn = e.target.closest('button[data-review-all-mem]');
+    if (reviewAllMemBtn) {
+      let autoReject = false;
+      try { autoReject = localStorage.getItem('ha_mem_auto_reject') === '1'; } catch {}
+      const btns = Array.from(projectOverviewEl.querySelectorAll('button[data-review-mem]:not([disabled])'));
+      reviewAllMemBtn.disabled = true;
+      reviewAllMemBtn.textContent = '派发审计中...';
+      for (const b of btns) {
+        const cid = b.getAttribute('data-review-mem');
+        if (cid) {
+          b.disabled = true;
+          b.textContent = '审计中...';
+          await apiClient.reviewMemory(cid, autoReject).catch(() => {});
+        }
+      }
+      if (state.viewMode === 'memory-approvals') {
+        await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId);
+      }
+      await refreshAll();
+      return;
+    }
+    const reviewMemBtn = e.target.closest('button[data-review-mem]');
+    if (reviewMemBtn) {
+      const cid = reviewMemBtn.getAttribute('data-review-mem');
+      if (cid) {
+        let autoReject = false;
+        try { autoReject = localStorage.getItem('ha_mem_auto_reject') === '1'; } catch {}
+        reviewMemBtn.disabled = true;
+        reviewMemBtn.textContent = '审计中...';
+        await apiClient.reviewMemory(cid, autoReject).catch(() => {});
+        if (state.viewMode === 'memory-approvals') {
+          await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId);
+        }
+        await refreshAll();
+      }
+      return;
+    }
     const approveMemBtn = e.target.closest('button[data-approve-mem]');
     if (approveMemBtn) {
       const cid = approveMemBtn.getAttribute('data-approve-mem');

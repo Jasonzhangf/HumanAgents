@@ -3254,6 +3254,11 @@ impl KernelRuntime {
         outcome: &str,
         summary_note: &str,
     ) -> Option<String> {
+        // Memory Approval independent Reviewer callback: record advice, auto-reject only on
+        // REJECT when auto mode is enabled (APPROVE always requires human confirmation), and self-close.
+        if self.complete_memory_independent_review(snap, outcome, summary_note) {
+            return None;
+        }
         let holder_role = ConsoleAgentRole::from_agent_key(holder);
         let is_non_explicit = matches!(
             holder_role,

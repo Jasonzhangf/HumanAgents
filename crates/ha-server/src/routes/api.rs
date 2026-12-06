@@ -908,6 +908,30 @@ pub async fn post_memory_remove(State(st): State<AppState>, AxumPath(id): AxumPa
     Json(json!({ "ok": ok, "id": id, "status": "removed" }))
 }
 
+pub async fn post_memory_review(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let auto_reject = body
+        .get("autoReject")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    match st.runtime.request_memory_independent_review(&id, auto_reject) {
+        Ok(Some(res)) => (StatusCode::OK, Json(res)).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": format!("pending memory not found: {id}") })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 pub async fn post_memory_revise(
     State(st): State<AppState>,
     AxumPath(id): AxumPath<String>,

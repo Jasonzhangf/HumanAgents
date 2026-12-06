@@ -199,6 +199,7 @@ impl KernelRuntime {
             status: MemoryApprovalStatus::Pending,
             approved: false,
             created_at: chrono::Utc::now().to_rfc3339(),
+            review_advice: None,
         };
         let pending_path = self.config.data_root.join("memory").join("pending.jsonl");
         if let Ok(Value::Object(map)) = serde_json::to_value(&entry) {
@@ -382,6 +383,8 @@ impl KernelRuntime {
         let entries = self.store.replay_tail(&path, 500, 1024 * 1024);
         let mut approved_ids = HashSet::new();
         let mut removed_ids = HashSet::new();
+        let mut review_by_id: std::collections::HashMap<String, ha_types::MemoryReviewAdvice> =
+            std::collections::HashMap::new();
         let mut raw_entries: Vec<MemoryEntry> = Vec::new();
         for e in entries {
             match e.kind.as_str() {
@@ -393,6 +396,19 @@ impl KernelRuntime {
                 "memory.removed" => {
                     if let Some(id) = e.data.get("id").and_then(|v| v.as_str()) {
                         removed_ids.insert(id.to_string());
+                    }
+                }
+                "memory.reviewed" => {
+                    if let Some(id) = e.data.get("id").and_then(|v| v.as_str()) {
+                        if let Some(advice_val) = e.data.get("reviewAdvice") {
+                            if let Ok(advice) =
+                                serde_json::from_value::<ha_types::MemoryReviewAdvice>(
+                                    advice_val.clone(),
+                                )
+                            {
+                                review_by_id.insert(id.to_string(), advice);
+                            }
+                        }
                     }
                 }
                 "memory.pending" => {
@@ -415,6 +431,9 @@ impl KernelRuntime {
                 if approved_ids.contains(&m.id) {
                     m.approved = true;
                     m.status = MemoryApprovalStatus::Approved;
+                }
+                if let Some(advice) = review_by_id.get(&m.id) {
+                    m.review_advice = Some(advice.clone());
                 }
                 m
             })
@@ -564,6 +583,174 @@ impl KernelRuntime {
             true,
         )?;
         Ok(Some(created.snapshot.task_id))
+    }
+
+    pub fn record_memory_review_advice(
+        &self,
+        id: &str,
+        advice: ha_types::MemoryReviewAdvice,
+    ) -> bool {
+        let path = self.config.data_root.join("memory").join("pending.jsonl");
+        let mut m = BTreeMap::new();
+        m.insert("id".into(), Value::String(id.to_string()));
+        m.insert("reviewAdvice".into(), json!(advice));
+        self.store.append(&path, "memory.reviewed", m).is_ok()
+    }
+
+    /// Spawn a read-only independent `SubagentRole::Reviewer` task inside the proposal's
+    /// target project to audit facts, scope, and durability against the codebase & existing memory.
+    /// Auto policy: when `auto_reject == true` and Reviewer returns `REJECT`, the proposal is
+    /// automatically rejected; `APPROVE` NEVER auto-approves and always waits for human confirmation.
+    pub fn request_memory_independent_review(
+        self: &std::sync::Arc<Self>,
+        id: &str,
+        auto_reject: bool,
+    ) -> Result<Option<Value>, crate::KernelError> {
+        let entry_opt = self
+            .list_active_memories(None)
+            .into_iter()
+            .find(|m| m.id == id && !m.approved && m.status == MemoryApprovalStatus::Pending);
+        let Some(entry) = entry_opt else {
+            return Ok(None);
+        };
+        let pid = entry
+            .project_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID)
+            .to_string();
+        let cwd = self.find_project_cwd(&pid);
+        let implicit_key = ha_types::agent_key_for_project(&pid, ha_types::ConsoleAgentRole::Implicit);
+        let scope_label = match entry.scope {
+            MemoryTargetScope::UserPreference => "用户偏好 (user_preference)",
+            MemoryTargetScope::GlobalMemory => "全局记忆 (global_memory)",
+            MemoryTargetScope::ProjectMemory => "项目记忆 (project_memory)",
+        };
+        let auto_flag = if auto_reject { "auto" } else { "manual" };
+        let creator_tag = format!("framework-memory-reviewer:{id}:{auto_flag}");
+        let directive = format!(
+            "[记忆提案独立审计 · 只读 Reviewer]\n\
+            你是当前项目（{pid}）的独立只读 Reviewer。请核查下面这条待审批记忆提案是否值得入库：\n\
+            - 提案 ID：{id}\n\
+            - 归属：{scope_label}\n\
+            - 标题：{}\n\
+            - 内容：\n{}\n\n\
+            请执行只读核查：\n\
+            1. 核对提案中的文件路径、符号、架构约束或规则是否与当前代码库事实一致，有无虚构或过时信息；\n\
+            2. 核对是否属于高价值、可复用的项目级规则/方法/抽象（而非单次任务流水账、状态播报或与现有记忆重复的冗余条目）；\n\
+            3. 核对归属范围是否正确（特定项目细节不得混入全局记忆）；\n\
+            4. 不要修改任何文件，不要调用 ask.user / permission.request；核查完成后立即调用 `turn.end(outcome=\"succeeded\", summary=\"...\")`。\n\
+            5. `summary` 第一行必须严格以 `VERDICT: APPROVE` 或 `VERDICT: REJECT` 开头，随后换行给出 2–4 句简洁、带代码/记忆证据的审计建议。",
+            entry.title, entry.content
+        );
+        let created = self.create_task(
+            crate::TaskCreateInput {
+                title: format!("[记忆独立审计] {}", entry.title),
+                directive,
+                workspace_cwd: cwd,
+                project_id: Some(pid.clone()),
+                agent_key: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key),
+                creator_id: Some(creator_tag),
+                subagent_role: Some(ha_types::SubagentRole::Reviewer),
+                task_kind: Some(ha_types::TaskKind::Search),
+                write_scope: Vec::new(),
+                ..Default::default()
+            },
+            true,
+        )?;
+        let reviewer_tid = created.snapshot.task_id.clone();
+        let advice = ha_types::MemoryReviewAdvice {
+            status: "running".to_string(),
+            verdict: "pending".to_string(),
+            reason: format!(
+                "已派发项目 {pid} 独立 Reviewer 审计{}...",
+                if auto_reject { "（开启自动拒绝）" } else { "" }
+            ),
+            auto_rejected: false,
+            reviewer_task_id: Some(reviewer_tid.clone()),
+            updated_at: chrono::Utc::now().to_rfc3339(),
+        };
+        self.record_memory_review_advice(id, advice.clone());
+        Ok(Some(json!({
+            "ok": true,
+            "id": id,
+            "projectId": pid,
+            "autoReject": auto_reject,
+            "reviewerTaskId": reviewer_tid,
+            "reviewAdvice": advice,
+        })))
+    }
+
+    /// Callback invoked when a `framework-memory-reviewer:<mem_id>:<auto|manual>` Reviewer task finishes.
+    /// Returns `true` if `snap` was a memory independent review task (handled & self-closed).
+    pub(crate) fn complete_memory_independent_review(
+        &self,
+        snap: &ha_types::TaskSnapshot,
+        outcome: &str,
+        summary_note: &str,
+    ) -> bool {
+        let Some(creator) = snap.creator_id.as_deref() else {
+            return false;
+        };
+        let Some(rest) = creator.strip_prefix("framework-memory-reviewer:") else {
+            return false;
+        };
+        let mut parts = rest.splitn(2, ':');
+        let mem_id = parts.next().unwrap_or("").trim();
+        let auto_reject = parts.next().unwrap_or("manual").trim() == "auto";
+        if mem_id.is_empty() {
+            return false;
+        }
+
+        let trimmed = summary_note.trim();
+        let upper = trimmed.to_ascii_uppercase();
+        let first_line = trimmed.lines().next().unwrap_or("").trim().to_ascii_uppercase();
+        let is_reject = outcome.eq_ignore_ascii_case("failed")
+            || first_line.contains("VERDICT: REJECT")
+            || first_line.starts_with("REJECT")
+            || (upper.contains("VERDICT: REJECT") && !upper.contains("VERDICT: APPROVE"));
+
+        let verdict = if is_reject { "reject" } else { "approve" };
+        let status = if is_reject {
+            if auto_reject {
+                "auto_rejected"
+            } else {
+                "recommend_reject"
+            }
+        } else {
+            // APPROVE NEVER auto-approves — always requires human confirmation.
+            "recommend_approve"
+        };
+        let reason = if trimmed.is_empty() {
+            if is_reject {
+                "独立审计建议拒绝该提案。".to_string()
+            } else {
+                "独立审计建议通过，待人工确认入库。".to_string()
+            }
+        } else {
+            trimmed.to_string()
+        };
+
+        let auto_rejected = is_reject && auto_reject && self.resolve_pending_memory(mem_id, false);
+        let advice = ha_types::MemoryReviewAdvice {
+            status: status.to_string(),
+            verdict: verdict.to_string(),
+            reason,
+            auto_rejected,
+            reviewer_task_id: Some(snap.task_id.clone()),
+            updated_at: chrono::Utc::now().to_rfc3339(),
+        };
+        self.record_memory_review_advice(mem_id, advice);
+
+        let mut close_map = BTreeMap::new();
+        close_map.insert("outcome".into(), Value::String(outcome.to_string()));
+        close_map.insert("summary".into(), Value::String(trimmed.to_string()));
+        close_map.insert("closedBy".into(), Value::String("framework-memory-reviewer".into()));
+        let _ = self
+            .store
+            .append(&self.store.journal_path(&snap.task_id), "task.closed", close_map);
+        true
     }
 
     pub fn resolve_pending_memory(&self, id: &str, approved: bool) -> bool {
@@ -1239,6 +1426,85 @@ mod tests {
             global_entry.project_id.as_deref(),
             Some(DEFAULT_GLOBAL_PROJECT_ID)
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn memory_independent_review_auto_rejects_reject_and_holds_approve_for_human() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-mem-ind-review-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let proj_dir = dir.join("routecodex");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("routecodex", &proj_dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+
+        // 1) Auto-reject mode + REJECT verdict => automatically rejected & removed from pending queue
+        let bad = rt.propose_memory_for_approval(
+            MemoryTargetScope::ProjectMemory,
+            Some(&proj_id),
+            None,
+            "单次测试日志流水账",
+            "今天跑了 cargo test 通过了。",
+        );
+        let res_bad = rt
+            .request_memory_independent_review(&bad.id, true)
+            .unwrap()
+            .expect("should spawn reviewer task");
+        let bad_tid = res_bad["reviewerTaskId"].as_str().unwrap().to_string();
+        let bad_snap = rt.get_task(&bad_tid).unwrap().snapshot;
+        assert_eq!(bad_snap.subagent_role, Some(ha_types::SubagentRole::Reviewer));
+        assert_eq!(bad_snap.project_id.as_deref(), Some(proj_id.as_str()));
+        assert!(rt.complete_memory_independent_review(
+            &bad_snap,
+            "succeeded",
+            "VERDICT: REJECT\n属于单次过程流水账，无长期复用价值。"
+        ));
+        assert!(
+            rt.list_pending_memories()
+                .iter()
+                .all(|m| m.get("id").and_then(|v| v.as_str()) != Some(bad.id.as_str())),
+            "auto_reject=true with REJECT verdict must auto-reject and remove from pending"
+        );
+
+        // 2) Auto-reject mode + APPROVE verdict => NEVER auto-approves; stays Pending with recommend_approve
+        let good = rt.propose_memory_for_approval(
+            MemoryTargetScope::ProjectMemory,
+            Some(&proj_id),
+            None,
+            "唯一真源状态机规则",
+            "状态迁移仅通过 Organ Journal 追加事件驱动。",
+        );
+        let res_good = rt
+            .request_memory_independent_review(&good.id, true)
+            .unwrap()
+            .expect("should spawn reviewer task");
+        let good_tid = res_good["reviewerTaskId"].as_str().unwrap().to_string();
+        let good_snap = rt.get_task(&good_tid).unwrap().snapshot;
+        assert!(rt.complete_memory_independent_review(
+            &good_snap,
+            "succeeded",
+            "VERDICT: APPROVE\n与代码库架构一致，建议人工确认后入库。"
+        ));
+        let pending_good = rt
+            .list_active_memories(Some(&proj_id))
+            .into_iter()
+            .find(|m| m.id == good.id)
+            .expect("APPROVE verdict must stay pending for human confirmation");
+        assert!(!pending_good.approved);
+        assert_eq!(pending_good.status, MemoryApprovalStatus::Pending);
+        let advice = pending_good.review_advice.expect("reviewAdvice should be recorded");
+        assert_eq!(advice.status, "recommend_approve");
+        assert_eq!(advice.verdict, "approve");
+        assert!(!advice.auto_rejected);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

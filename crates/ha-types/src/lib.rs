@@ -524,6 +524,19 @@ pub enum MemoryApprovalStatus {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MemoryReviewAdvice {
+    pub status: String,
+    pub verdict: String,
+    pub reason: String,
+    #[serde(default)]
+    pub auto_rejected: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_task_id: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MemoryEntry {
     pub id: String,
     pub scope: MemoryTargetScope,
@@ -539,6 +552,8 @@ pub struct MemoryEntry {
     pub status: MemoryApprovalStatus,
     pub approved: bool,
     pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_advice: Option<MemoryReviewAdvice>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
