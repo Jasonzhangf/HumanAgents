@@ -200,11 +200,13 @@ pub fn evaluate_power_throttle(
     }
 
     let throttled = !reasons.is_empty();
+    // Never drop concurrency below min_floor (2) or hard-pause new tasks on soft limits,
+    // otherwise an idle process whose RSS sits above memory_soft_limit_mb deadlocks forever.
     ThrottleDecision {
         low_power_enabled: true,
         throttled,
-        pause_new_tasks: throttled,
-        effective_max_concurrency: if throttled { 0 } else { capped },
+        pause_new_tasks: false,
+        effective_max_concurrency: if throttled { min_floor } else { capped },
         keep_alive_preserved: true,
         reasons,
     }
@@ -726,8 +728,8 @@ mod tests {
         };
         let d_high = evaluate_power_throttle(&cfg, 32, Some(&high_metrics));
         assert!(d_high.throttled);
-        assert!(d_high.pause_new_tasks);
-        assert_eq!(d_high.effective_max_concurrency, 0);
+        assert!(!d_high.pause_new_tasks);
+        assert_eq!(d_high.effective_max_concurrency, 2);
         assert!(d_high.keep_alive_preserved);
         assert_eq!(d_high.reasons.len(), 3);
     }

@@ -119,10 +119,20 @@ export function renderMessageHtml(m) {
   const formalClass = isFormalReport ? ' formal-report' : '';
   const chMeta = resolveMessageChannelMeta(m, role);
   const sideClass = chMeta.side === 'right' ? ' msg-side-right' : ' msg-side-left';
+  const rawTs = m.ts || m.data?.createdAt || m.data?.timestamp || '';
+  const tsDate = rawTs ? new Date(rawTs) : null;
+  const formattedTs = (tsDate && !Number.isNaN(tsDate.getTime()))
+    ? `${String(tsDate.getMonth() + 1).padStart(2, '0')}-${String(tsDate.getDate()).padStart(2, '0')} ${String(tsDate.getHours()).padStart(2, '0')}:${String(tsDate.getMinutes()).padStart(2, '0')}:${String(tsDate.getSeconds()).padStart(2, '0')}`
+    : '';
+  const tsPrefix = chMeta.side === 'right' ? '请求' : '响应';
+  const tsHtml = formattedTs
+    ? `<span class="msg-channel-time" title="${esc(rawTs)}">${tsPrefix} ${esc(formattedTs)}</span>`
+    : '';
   const channelHeaderHtml = (role === 'user' || role === 'assistant' || isFormalReport)
     ? `<div class="msg-channel-bar ${chMeta.side === 'right' ? 'is-right' : 'is-left'}">
         <span class="msg-channel-pill${chMeta.side === 'left' ? ' is-self' : ''}">${esc(chMeta.side === 'left' ? chMeta.actor : chMeta.channel)}</span>
         ${chMeta.side === 'left' ? `<span class="msg-channel-sub">${esc(chMeta.channel)}</span>` : ''}
+        ${tsHtml}
       </div>`
     : '';
   return `<div class="msg ${esc(role)}${formalClass}${sideClass}${focusClass}"${taskAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${channelHeaderHtml}${conclusionBadge}${imagesHtml}<div class="md-body">${renderMarkdown(content)}</div>${actionsHtml}</div>`;

@@ -81,27 +81,37 @@ impl KernelRuntime {
             return;
         }
         loop {
-            let effective_max = self.effective_max_concurrency();
+            // Minimum worker concurrency floor is ALWAYS 2 (never 0 or 1), so nodes never deadlock.
+            let effective_max = self.effective_max_concurrency().max(2);
             let (next_task_id, failed_dep_blocks) = {
                 let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
                 let is_control_plane_role = |r: ha_types::ConsoleAgentRole| {
                     matches!(r, ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit)
                 };
-                // Control-plane orchestrators (CEO & Project Explicit) NEVER queue behind worker
-                // concurrency caps (`effective_max` / low-power throttle). Only count non-control-plane
-                // workers (Implicit / Memory) against `effective_max`.
+                // Control-plane orchestrators (CEO & Project Explicit) NEVER count toward worker
+                // concurrency caps and NEVER queue behind workers. Only count genuinely BUSY
+                // (`TaskStatus::Running`) non-control-plane tasks (never idle/waiting/blocked).
                 let worker_active_count = st
                     .active
                     .iter()
                     .filter(|aid| {
                         st.tasks
                             .get(*aid)
-                            .and_then(|t| t.agent_key.as_deref())
-                            .map(|ak| !is_control_plane_role(ha_types::ConsoleAgentRole::from_agent_key(ak)))
-                            .unwrap_or(true)
+                            .map(|t| {
+                                t.status == TaskStatus::Running
+                                    && t.agent_key
+                                        .as_deref()
+                                        .map(|ak| {
+                                            !is_control_plane_role(
+                                                ha_types::ConsoleAgentRole::from_agent_key(ak),
+                                            )
+                                        })
+                                        .unwrap_or(true)
+                            })
+                            .unwrap_or(false)
                     })
                     .count();
-                let at_worker_cap = effective_max == 0 || worker_active_count >= effective_max;
+                let at_worker_cap = worker_active_count >= effective_max;
                 if st.queue.is_empty() {
                     (None, Vec::new())
                 } else {

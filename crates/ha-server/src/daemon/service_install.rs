@@ -553,14 +553,25 @@ pub fn trigger_daemon_self_restart() -> Value {
         return json!({ "ok": true, "restarting": true, "platform": "macos-launchd" });
     }
     if cfg!(target_os = "linux") {
-        if is_openwrt_host() && Path::new("/etc/init.d/humanagent").exists() {
-            std::thread::spawn(|| {
-                std::thread::sleep(std::time::Duration::from_millis(250));
-                let _ = Command::new("/etc/init.d/humanagent")
-                    .arg("restart")
-                    .output();
-            });
-            return json!({ "ok": true, "restarting": true, "platform": "openwrt-procd" });
+        let openwrt_init = if Path::new("/etc/init.d/humanagent-rs").exists() {
+            Some("/etc/init.d/humanagent-rs")
+        } else if Path::new("/etc/init.d/humanagent").exists() {
+            Some("/etc/init.d/humanagent")
+        } else {
+            None
+        };
+        if is_openwrt_host() {
+            if let Some(init_script) = openwrt_init {
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    // OpenWrt procd ignores `restart` when the command symlink path is unchanged;
+                    // explicit `stop` + `start` guarantees the new binary replaces the old PID.
+                    let _ = Command::new(init_script).arg("stop").output();
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    let _ = Command::new(init_script).arg("start").output();
+                });
+                return json!({ "ok": true, "restarting": true, "platform": "openwrt-procd" });
+            }
         }
         let is_root = linux_is_root();
         std::thread::spawn(move || {

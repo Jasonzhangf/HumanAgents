@@ -498,11 +498,21 @@ pub fn run_daemon_subcommand(
                 }))
             } else if cfg!(target_os = "linux") {
                 let _ = reconcile_auto_permissions(data_root);
-                if is_openwrt_host() && Path::new("/etc/init.d/humanagent").exists() {
-                    let out = Command::new("/etc/init.d/humanagent")
-                        .arg("restart")
+                let openwrt_init = if Path::new("/etc/init.d/humanagent-rs").exists() {
+                    Some("/etc/init.d/humanagent-rs")
+                } else if Path::new("/etc/init.d/humanagent").exists() {
+                    Some("/etc/init.d/humanagent")
+                } else {
+                    None
+                };
+                if is_openwrt_host() && openwrt_init.is_some() {
+                    let init_script = openwrt_init.unwrap();
+                    let _ = Command::new(init_script).arg("stop").output();
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    let out = Command::new(init_script)
+                        .arg("start")
                         .output()
-                        .map_err(|e| format!("openwrt init restart failed: {e}"))?;
+                        .map_err(|e| format!("openwrt init start failed: {e}"))?;
                     std::thread::sleep(std::time::Duration::from_millis(1200));
                     Ok(json!({
                         "ok": out.status.success(),
