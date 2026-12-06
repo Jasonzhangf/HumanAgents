@@ -218,23 +218,26 @@ impl KernelRuntime {
     }
 
     pub fn get_task_detail(&self, task_id: &str, detail_id: &str) -> Option<Value> {
-        let trace = self.store.replay(&self.store.trace_path(task_id));
-        for entry in trace.into_iter().rev() {
-            if entry.kind == "turn.detail" {
-                let id_match = entry
-                    .data
-                    .get("detailId")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s == detail_id)
-                    .unwrap_or(false)
-                    || entry
+        let path = self.store.trace_path(task_id);
+        for (max_entries, max_bytes) in [(200usize, 4 * 1024 * 1024u64), (600, 16 * 1024 * 1024)] {
+            let trace = self.store.replay_tail(&path, max_entries, max_bytes);
+            for entry in trace.into_iter().rev() {
+                if entry.kind == "turn.detail" {
+                    let id_match = entry
                         .data
-                        .get("checkpointId")
+                        .get("detailId")
                         .and_then(|v| v.as_str())
                         .map(|s| s == detail_id)
-                        .unwrap_or(false);
-                if id_match {
-                    return Some(serde_json::to_value(&entry.data).unwrap_or(Value::Null));
+                        .unwrap_or(false)
+                        || entry
+                            .data
+                            .get("checkpointId")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s == detail_id)
+                            .unwrap_or(false);
+                    if id_match {
+                        return Some(serde_json::to_value(&entry.data).unwrap_or(Value::Null));
+                    }
                 }
             }
         }
@@ -351,7 +354,7 @@ impl KernelRuntime {
                 let st = self.read_state();
                 st.tasks
                     .values()
-                    .filter(|t| !t.archived && is_terminal_task_status(&t.status))
+                    .filter(|t| !t.archived && t.status.is_terminal())
                     .filter(|t| {
                         chrono::DateTime::parse_from_rfc3339(&t.updated_at)
                             .map(|dt| dt.with_timezone(&chrono::Utc) <= cutoff)
@@ -418,7 +421,7 @@ impl KernelRuntime {
                         .collect();
                     st.tasks
                         .values()
-                        .filter(|t| is_terminal_task_status(&t.status))
+                        .filter(|t| t.status.is_terminal())
                         .filter(|t| !parents_with_children.contains(t.task_id.as_str()))
                         .map(|t| (!t.archived, t.updated_at.clone(), t.task_id.clone()))
                         .collect()
@@ -449,7 +452,7 @@ impl KernelRuntime {
                     let Some(snap) = snap_opt else {
                         continue;
                     };
-                    if !is_terminal_task_status(&snap.status) {
+                    if !snap.status.is_terminal() {
                         continue;
                     }
                     let task_bytes = dir_size_bytes(&self.store.task_dir(&tid));
@@ -517,13 +520,6 @@ impl KernelRuntime {
             }
         });
     }
-}
-
-fn is_terminal_task_status(st: &ha_types::TaskStatus) -> bool {
-    matches!(
-        st,
-        ha_types::TaskStatus::Succeeded | ha_types::TaskStatus::Failed | ha_types::TaskStatus::Stopped
-    )
 }
 
 fn dir_size_bytes(path: &std::path::Path) -> u64 {

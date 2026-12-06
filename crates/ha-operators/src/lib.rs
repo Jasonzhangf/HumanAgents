@@ -1,4 +1,5 @@
 pub mod acp_op;
+pub mod bug_op;
 pub mod checkpoint_op;
 pub mod cluster_op;
 pub mod codec_anthropic;
@@ -28,6 +29,7 @@ pub mod zterm_bridge_op;
 /// Pure deterministic operators with zero filesystem or network side effects.
 pub mod pure {
     pub use crate::acp_op;
+    pub use crate::bug_op;
     pub use crate::context_op;
     pub use crate::escalation_op;
     pub use crate::intake_op;

@@ -415,7 +415,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
       ${approvalCardHtml}
       ${waitingHtml}
       <div class="task-actions">
-        ${canEnterDirect ? `<button type="button" class="send-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">${showApprovalCard || t.status === 'waiting' ? '进入审批 / 反馈 →' : (isLiveTask ? '查看隐式执行 →' : '进入任务会话 →')}</button>` : ''}
+        ${canEnterDirect ? `<button type="button" class="send-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">${showApprovalCard || t.status === 'waiting' ? '进入审批 / 反馈 →' : (isLiveTask ? (t.subagentRole ? '查看子任务执行 →' : '查看执行详情 →') : '进入任务会话 →')}</button>` : ''}
         <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
         <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">只读观测</button>
         <button type="button" class="subtle-btn" data-ckpt-task="${esc(t.taskId)}">Checkpoint</button>

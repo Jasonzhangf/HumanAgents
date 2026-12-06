@@ -483,8 +483,6 @@ impl KernelRuntime {
             }
         }
 
-        let summary_line = format!("[{ticket_id}][{kind}] {title} — {description} (from {from_agent_key})");
-        let _ = self.add_project_board_item(&assignee, &summary_line, true);
         let notice = format!(
             "收到新 Ticket {ticket_id} [{kind}]：{title}（发起人：{from_agent_key}）\n{description}"
         );

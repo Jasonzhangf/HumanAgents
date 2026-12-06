@@ -118,9 +118,14 @@ impl KernelRuntime {
 
     pub fn cluster_status(&self) -> ClusterState {
         let now = now_epoch_ms();
-        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-        refresh_peer_liveness(&mut st.cluster, now, DEFAULT_CEO_LEASE_TTL_MS);
-        st.cluster.clone()
+        let mut snapshot = self
+            .state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .cluster
+            .clone();
+        refresh_peer_liveness(&mut snapshot, now, DEFAULT_CEO_LEASE_TTL_MS);
+        snapshot
     }
 
     pub fn node_nicknames_path(&self) -> PathBuf {

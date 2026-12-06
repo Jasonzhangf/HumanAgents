@@ -99,9 +99,12 @@ impl KernelRuntime {
             machine_name: norm_machine_name,
             projects: vec![make_project(&proj_id, "新项目", cwd.trim(), false)],
         };
-        let mut st = self.write_state();
-        st.workspaces.workspaces.push(ws.clone());
-        save_workspaces(&self.config.data_root, &st.workspaces);
+        let ws_snap = {
+            let mut st = self.write_state();
+            st.workspaces.workspaces.push(ws.clone());
+            st.workspaces.clone()
+        };
+        save_workspaces(&self.config.data_root, &ws_snap);
         ws
     }
 
@@ -123,7 +126,9 @@ impl KernelRuntime {
             );
             p.name_locked = true;
             st.workspaces.global_projects.push(p.clone());
-            save_workspaces(&self.config.data_root, &st.workspaces);
+            let ws_snap = st.workspaces.clone();
+            drop(st);
+            save_workspaces(&self.config.data_root, &ws_snap);
             return Ok(p);
         }
         let ws = st
@@ -135,7 +140,9 @@ impl KernelRuntime {
         let mut p = make_project(&proj_id, final_name, &ws.cwd, false);
         p.name_locked = locked;
         ws.projects.push(p.clone());
-        save_workspaces(&self.config.data_root, &st.workspaces);
+        let ws_snap = st.workspaces.clone();
+        drop(st);
+        save_workspaces(&self.config.data_root, &ws_snap);
         Ok(p)
     }
 
@@ -165,7 +172,9 @@ impl KernelRuntime {
             }
         }
         let updated = ws.clone();
-        save_workspaces(&self.config.data_root, &st.workspaces);
+        let ws_snap = st.workspaces.clone();
+        drop(st);
+        save_workspaces(&self.config.data_root, &ws_snap);
         Ok(updated)
     }
 
@@ -192,7 +201,9 @@ impl KernelRuntime {
             )));
         }
         st.workspaces.workspaces.retain(|w| w.id != ws_id);
-        save_workspaces(&self.config.data_root, &st.workspaces);
+        let ws_snap = st.workspaces.clone();
+        drop(st);
+        save_workspaces(&self.config.data_root, &ws_snap);
         Ok(())
     }
 
@@ -234,7 +245,9 @@ impl KernelRuntime {
             }
         }
         let updated = found.ok_or_else(|| KernelError::Invalid(format!("unknown project: {proj_id}")))?;
-        save_workspaces(&self.config.data_root, &st.workspaces);
+        let ws_snap = st.workspaces.clone();
+        drop(st);
+        save_workspaces(&self.config.data_root, &ws_snap);
         Ok(updated)
     }
 
@@ -262,8 +275,10 @@ impl KernelRuntime {
                     }
                 }
             }
-            if changed {
-                save_workspaces(&self.config.data_root, &st.workspaces);
+            let ws_snap = if changed { Some(st.workspaces.clone()) } else { None };
+            drop(st);
+            if let Some(snap) = ws_snap {
+                save_workspaces(&self.config.data_root, &snap);
             }
         }
         if changed {
@@ -301,7 +316,9 @@ impl KernelRuntime {
         if !removed {
             return Err(KernelError::Invalid(format!("unknown project: {proj_id}")));
         }
-        save_workspaces(&self.config.data_root, &st.workspaces);
+        let ws_snap = st.workspaces.clone();
+        drop(st);
+        save_workspaces(&self.config.data_root, &ws_snap);
         Ok(())
     }
 
@@ -422,8 +439,10 @@ impl KernelRuntime {
                 }
             }
         }
-        if changed {
-            save_workspaces(&self.config.data_root, &st.workspaces);
+        let ws_snap = if changed { Some(st.workspaces.clone()) } else { None };
+        drop(st);
+        if let Some(snap) = ws_snap {
+            save_workspaces(&self.config.data_root, &snap);
         }
         changed
     }
@@ -507,8 +526,10 @@ impl KernelRuntime {
                 }
             }
         }
-        if changed {
-            save_workspaces(&self.config.data_root, &st.workspaces);
+        let ws_snap = if changed { Some(st.workspaces.clone()) } else { None };
+        drop(st);
+        if let Some(snap) = ws_snap {
+            save_workspaces(&self.config.data_root, &snap);
         }
         changed
     }

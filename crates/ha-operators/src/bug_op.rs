@@ -1,0 +1,195 @@
+use ha_types::{BugKind, BugRecord, BugStatus, JournalEntry};
+use serde_json::Value;
+use std::collections::HashMap;
+
+pub fn project_bug_slug(project_id: &str) -> String {
+    if project_id.trim().is_empty() || ha_types::is_global_project(project_id) {
+        return "global".to_string();
+    }
+    let cleaned: String = project_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(18)
+        .collect();
+    if cleaned.is_empty() {
+        "proj".to_string()
+    } else {
+        cleaned
+    }
+}
+
+pub fn next_bug_id(existing: &[BugRecord], project_id: &str, kind: &BugKind) -> String {
+    let prefix_kind = match kind {
+        BugKind::Bug => "BUG",
+        BugKind::Feature => "FEAT",
+    };
+    let slug = project_bug_slug(project_id);
+    let prefix = format!("{prefix_kind}-{slug}-");
+    let mut max_seq: usize = 0;
+    for b in existing {
+        if let Some(rest) = b.bug_id.strip_prefix(&prefix) {
+            if let Ok(n) = rest.parse::<usize>() {
+                if n > max_seq {
+                    max_seq = n;
+                }
+            }
+        }
+    }
+    format!("{prefix}{:04}", max_seq + 1)
+}
+
+pub fn fold_bug_journal(
+    entries: Vec<JournalEntry>,
+    project_id: Option<&str>,
+    kind: Option<BugKind>,
+    include_closed: bool,
+) -> Vec<BugRecord> {
+    let mut by_id: HashMap<String, BugRecord> = HashMap::new();
+    for e in entries {
+        let d = &e.data;
+        let str_f = |k: &str| d.get(k).and_then(|v| v.as_str()).map(ToString::to_string);
+        match e.kind.as_str() {
+            "bug.created" => {
+                let obj = Value::Object(d.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+                if let Ok(rec) = serde_json::from_value::<BugRecord>(obj) {
+                    by_id.insert(rec.bug_id.clone(), rec);
+                }
+            }
+            "bug.reopened" => {
+                if let Some(bid) = str_f("bugId") {
+                    if let Some(rec) = by_id.get_mut(&bid) {
+                        rec.status = BugStatus::Reopened;
+                        rec.reopen_count = rec.reopen_count.saturating_add(1);
+                        if let Some(reason) = str_f("reason").filter(|s| !s.trim().is_empty()) {
+                            rec.evidence
+                                .push(format!("[Reopen #{}] {}", rec.reopen_count, reason.trim()));
+                        }
+                        if let Some(ev) = str_f("evidence").filter(|s| !s.trim().is_empty()) {
+                            rec.evidence.push(ev.trim().to_string());
+                        }
+                        rec.updated_at = e.ts;
+                    }
+                }
+            }
+            "bug.updated" => {
+                if let Some(bid) = str_f("bugId") {
+                    if let Some(rec) = by_id.get_mut(&bid) {
+                        if let Some(st) = d
+                            .get("status")
+                            .and_then(|v| serde_json::from_value::<BugStatus>(v.clone()).ok())
+                        {
+                            rec.status = st;
+                        }
+                        if let Some(res) = str_f("resolution").filter(|s| !s.trim().is_empty()) {
+                            rec.resolution = Some(res.trim().to_string());
+                        }
+                        if let Some(note) = str_f("note").filter(|s| !s.trim().is_empty()) {
+                            rec.evidence.push(note.trim().to_string());
+                        }
+                        if let Some(ev) = str_f("evidence").filter(|s| !s.trim().is_empty()) {
+                            rec.evidence.push(ev.trim().to_string());
+                        }
+                        if let Some(tid) = str_f("linkedTicketId").filter(|s| !s.trim().is_empty()) {
+                            if !rec.linked_ticket_ids.iter().any(|x| x == tid.trim()) {
+                                rec.linked_ticket_ids.push(tid.trim().to_string());
+                            }
+                        }
+                        rec.updated_at = e.ts;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out: Vec<BugRecord> = by_id
+        .into_values()
+        .filter(|b| project_id.map(|p| b.project_id == p).unwrap_or(true))
+        .filter(|b| kind.as_ref().map(|k| &b.kind == k).unwrap_or(true))
+        .filter(|b| include_closed || !b.status.is_closed_like())
+        .collect();
+    out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    out
+}
+
+pub fn search_bugs_scored(all: Vec<BugRecord>, query: &str) -> Vec<BugRecord> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return all;
+    }
+    let tokens: Vec<&str> = q
+        .split(|c: char| {
+            c.is_whitespace() || matches!(c, ',' | ';' | '/' | ':' | '|' | '，' | '。' | '、')
+        })
+        .filter(|s| s.chars().count() >= 2)
+        .collect();
+
+    let mut scored: Vec<(usize, BugRecord)> = Vec::new();
+    for b in all {
+        let haystack = format!(
+            "{} {} {} {} {}",
+            b.bug_id.to_lowercase(),
+            b.title.to_lowercase(),
+            b.description.to_lowercase(),
+            b.tags.join(" ").to_lowercase(),
+            b.evidence.join(" ").to_lowercase(),
+        );
+        let mut score = 0usize;
+        if b.bug_id.to_lowercase() == q {
+            score += 100;
+        } else if b.title.to_lowercase().contains(&q) {
+            score += 40;
+        } else if haystack.contains(&q) {
+            score += 20;
+        }
+        for tok in &tokens {
+            if b.title.to_lowercase().contains(tok) {
+                score += 8;
+            } else if haystack.contains(tok) {
+                score += 3;
+            }
+        }
+        if score > 0 {
+            scored.push((score, b));
+        }
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.updated_at.cmp(&a.1.updated_at)));
+    scored.into_iter().map(|(_, b)| b).collect()
+}
+
+pub fn format_bugs_context(bugs: &[BugRecord]) -> String {
+    let mut sections = Vec::new();
+    for b in bugs {
+        let kind_label = match b.kind {
+            BugKind::Bug => "Bug",
+            BugKind::Feature => "Feature",
+        };
+        let mut lines = vec![format!(
+            "- [{} | {} | {:?}{}] {}",
+            b.bug_id,
+            kind_label,
+            b.status,
+            if b.reopen_count > 0 {
+                format!(" | 重开 {} 次", b.reopen_count)
+            } else {
+                String::new()
+            },
+            b.title
+        )];
+        if !b.description.trim().is_empty() && b.description.trim() != b.title.trim() {
+            lines.push(format!("  描述：{}", b.description.trim()));
+        }
+        if let Some(res) = b.resolution.as_deref().filter(|s| !s.trim().is_empty()) {
+            lines.push(format!("  上次结案记录：{}", res.trim()));
+        }
+        if !b.evidence.is_empty() {
+            let tail: Vec<String> = b.evidence.iter().rev().take(3).rev().cloned().collect();
+            lines.push(format!("  最近证据/记录：{}", tail.join(" ; ")));
+        }
+        sections.push(lines.join("\n"));
+    }
+    if sections.is_empty() {
+        String::new()
+    } else {
+        format!("\n\n[关联 Bug/Feature 真源]\n{}", sections.join("\n"))
+    }
+}

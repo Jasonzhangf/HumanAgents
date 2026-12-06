@@ -2056,30 +2056,4 @@ impl KernelRuntime {
 
 }
 
-fn is_pure_readonly_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "read_file"
-            | "file.read"
-            | "code.query"
-            | "code.symbols"
-            | "code.calls"
-            | "code.value_flow"
-            | "code.search"
-            | "list_dir"
-            | "find_by_name"
-            | "grep_search"
-    )
-}
-
-fn is_permission_block_error(res: &ha_types::ToolResult) -> bool {
-    if res.semantic.as_ref().map(|s| s.permission_blocked).unwrap_or(false) {
-        return true;
-    }
-    let lower = res.output.to_ascii_lowercase();
-    lower.starts_with("sandbox:")
-        || lower.starts_with("safety guard")
-        || lower.starts_with("turbo safety guard")
-        || lower.contains("permission denied (os error 13)")
-        || lower.contains("eacces")
-}
+use ha_operators::tool_ops::{is_permission_block_error, is_pure_readonly_tool};

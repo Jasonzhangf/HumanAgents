@@ -689,13 +689,12 @@ pub async fn get_agent_debug_context(
         .map(|t| t.snapshot.checkpoints.clone())
         .unwrap_or_default();
     let ckpt_count = ckpts.len();
-    // Read the complete request history with ZERO artificial cap; return a lightweight
-    // index of every historical request plus full detail only for the single requested
-    // index (and its predecessor for Diff), so users can browse #1..#N freely without limits.
+    // Read a bounded recent tail (up to 120 requests / 4MB) so periodic UI refreshes never
+    // load an unbounded multi-hundred-MB debug trace file into RAM on Tokio worker threads.
     let all_reqs_raw = st
         .runtime
         .store
-        .replay(&st.runtime.agent_debug_trace_path(&key));
+        .replay_tail(&st.runtime.agent_debug_trace_path(&key), 120, 4 * 1024 * 1024);
     let filtered_reqs_raw: Vec<_> = if let Some(tid) = q.task_id.as_deref().filter(|s| !s.trim().is_empty()) {
         all_reqs_raw
             .into_iter()
@@ -1774,7 +1773,7 @@ pub async fn get_zterm_machines(State(st): State<AppState>) -> Json<Value> {
 pub async fn get_web_routes(State(st): State<AppState>) -> Json<Value> {
     Json(
         st.runtime
-            .execute_web_search("api-web-routes", "gp-mvp", &json!({ "inspectRoutes": true }))
+            .execute_web_search("api-web-routes", ha_types::DEFAULT_GLOBAL_PROJECT_ID, &json!({ "inspectRoutes": true }))
             .await,
     )
 }
@@ -1783,14 +1782,14 @@ pub async fn post_web_search(
     State(st): State<AppState>,
     Json(body): Json<Value>,
 ) -> Json<Value> {
-    Json(st.runtime.execute_web_search("api-web-search", "gp-mvp", &body).await)
+    Json(st.runtime.execute_web_search("api-web-search", ha_types::DEFAULT_GLOBAL_PROJECT_ID, &body).await)
 }
 
 pub async fn post_web_fetch(
     State(st): State<AppState>,
     Json(body): Json<Value>,
 ) -> Json<Value> {
-    Json(st.runtime.execute_web_fetch("api-web-fetch", "gp-mvp", &body).await)
+    Json(st.runtime.execute_web_fetch("api-web-fetch", ha_types::DEFAULT_GLOBAL_PROJECT_ID, &body).await)
 }
 
 #[derive(Deserialize)]

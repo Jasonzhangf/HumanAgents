@@ -187,6 +187,12 @@ impl KernelRuntime {
         let (effective_scope, effective_proj) =
             self.resolve_memory_scope_and_project(scope, project_id, task_id, title, content);
         let target_path = self.memory_target_file(&effective_scope, Some(&effective_proj));
+        let is_meta_reflection = task_id
+            .and_then(|tid| self.get_task(tid))
+            .map(|t| t.snapshot.creator_id.as_deref() == Some("framework-memory-auditor"))
+            .unwrap_or(false)
+            || title.starts_with("用户对记忆 Agent")
+            || title.starts_with("用户记忆筛选偏好");
         let entry = MemoryEntry {
             id: format!("mem-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
             scope: effective_scope,
@@ -200,6 +206,7 @@ impl KernelRuntime {
             approved: false,
             created_at: chrono::Utc::now().to_rfc3339(),
             review_advice: None,
+            is_meta_reflection,
         };
         let pending_path = self.config.data_root.join("memory").join("pending.jsonl");
         if let Ok(Value::Object(map)) = serde_json::to_value(&entry) {
@@ -207,7 +214,9 @@ impl KernelRuntime {
             for (k, v) in map {
                 m.insert(k, v);
             }
-            let _ = self.store.append(&pending_path, "memory.pending", m);
+            if let Err(e) = self.store.append(&pending_path, "memory.pending", m) {
+                eprintln!("[ha-runtime] failed to persist memory.pending {}: {e}", entry.id);
+            }
         }
         entry
     }
@@ -767,7 +776,8 @@ impl KernelRuntime {
             let is_meta_reflection = entry_opt
                 .as_ref()
                 .map(|e| {
-                    e.title.starts_with("用户对记忆 Agent")
+                    e.is_meta_reflection
+                        || e.title.starts_with("用户对记忆 Agent")
                         || e.title.starts_with("用户记忆筛选偏好")
                 })
                 .unwrap_or(false);
@@ -776,13 +786,16 @@ impl KernelRuntime {
             }
             "memory.removed"
         };
-        let ok = self.store.append(&path, kind, m).is_ok();
+        let mut ok = match self.store.append(&path, kind, m) {
+            Ok(_) => true,
+            Err(e) => {
+                eprintln!("[ha-runtime] resolve_pending_memory append failed for {id}: {e}");
+                false
+            }
+        };
         if let Some(entry) = entry_opt {
             let target = PathBuf::from(&entry.target_file);
             if approved {
-                if let Some(parent) = target.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
                 let marker = format!("<!-- mem:{} -->", entry.id);
                 let existing = std::fs::read_to_string(&target).unwrap_or_default();
                 if !existing.contains(&marker) {
@@ -790,7 +803,10 @@ impl KernelRuntime {
                         "\n{marker}\n- [已审批] {}: {}\n<!-- /mem:{} -->\n",
                         entry.title, entry.content, entry.id
                     );
-                    let _ = std::fs::write(&target, format!("{existing}{block}"));
+                    if let Err(e) = crate::workspace::write_file_atomic(&target, &format!("{existing}{block}")) {
+                        eprintln!("[ha-runtime] failed to write approved memory {}: {e}", target.display());
+                        ok = false;
+                    }
                 }
             } else if let Ok(existing) = std::fs::read_to_string(&target) {
                 let start_tag = format!("<!-- mem:{} -->", entry.id);
@@ -799,7 +815,10 @@ impl KernelRuntime {
                     let mut cleaned = String::new();
                     cleaned.push_str(&existing[..s]);
                     cleaned.push_str(&existing[e + end_tag.len()..]);
-                    let _ = std::fs::write(&target, cleaned);
+                    if let Err(err) = crate::workspace::write_file_atomic(&target, &cleaned) {
+                        eprintln!("[ha-runtime] failed to clean removed memory {}: {err}", target.display());
+                        ok = false;
+                    }
                 }
             }
         }

@@ -19,46 +19,6 @@ function classifyBugSeverity(text, status = '') {
   return 'P2';
 }
 
-export function extractProjectBugs(proj, tasks = []) {
-  const out = [];
-  const seen = new Set();
-  for (const raw of (Array.isArray(proj?.bugs) ? proj.bugs : [])) {
-    const text = cleanOneLine(raw, 140);
-    if (!text || text === '暂无' || seen.has(text)) continue;
-    seen.add(text);
-    out.push({
-      severity: classifyBugSeverity(text),
-      title: text,
-      source: 'project',
-      taskId: null,
-      status: null,
-    });
-  }
-  for (const tk of (Array.isArray(tasks) ? tasks : [])) {
-    if (!tk || tk.archived) continue;
-    const title = String(tk.title || '');
-    const isFailed = tk.status === 'failed';
-    const isBugLike = /\bP0\b|\bP1\b|\bbug\b|修复|故障|崩溃|异常/i.test(title);
-    if (!isFailed && !isBugLike) continue;
-    const label = cleanOneLine(title, 120);
-    if (!label || seen.has(label)) continue;
-    seen.add(label);
-    const sev = classifyBugSeverity(`${title} ${tk.error?.message || ''}`, tk.status);
-    out.push({
-      severity: sev,
-      title: label,
-      source: 'task',
-      taskId: tk.taskId,
-      agentKey: tk.agentKey,
-      status: tk.status,
-      detail: cleanOneLine(tk.error?.message || tk.pendingApproval?.reason || '', 120),
-    });
-  }
-  const rank = { P0: 0, P1: 1, P2: 2 };
-  out.sort((a, b) => (rank[a.severity] ?? 9) - (rank[b.severity] ?? 9));
-  return out;
-}
-
 export async function renderProjectOverview(containerEl, proj) {
   containerEl.innerHTML = '<div class="msg system">加载项目总览...</div>';
   const [ov, bugsRes] = await Promise.all([

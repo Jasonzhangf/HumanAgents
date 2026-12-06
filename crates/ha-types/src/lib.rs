@@ -358,6 +358,13 @@ impl TaskStatus {
         matches!(self, Self::Succeeded | Self::Stopped | Self::Failed)
     }
 
+    pub fn is_inflight_child(self) -> bool {
+        matches!(
+            self,
+            Self::Created | Self::Queued | Self::Running | Self::Waiting | Self::Blocked
+        )
+    }
+
     pub fn is_live(self) -> bool {
         matches!(
             self,
@@ -737,6 +744,8 @@ pub struct MemoryEntry {
     pub created_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_advice: Option<MemoryReviewAdvice>,
+    #[serde(default)]
+    pub is_meta_reflection: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
