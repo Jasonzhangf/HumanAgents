@@ -1032,6 +1032,41 @@ impl KernelRuntime {
                     .and_then(|v| v.as_str())
                     .and_then(ha_types::TaskKind::parse_loose)
                     .or(snap.task_kind);
+                // Hard Anti-Scope-Creep Subagent Budget Gate:
+                // Physically prevents a single task tree from spiraling into dozens of recursive
+                // Planner/Worker/Reviewer sub-tasks (especially on low-power routers/edge nodes).
+                if let Some(sub_role) = parsed_subagent_role {
+                    let (low_power, total_children, same_role_children) = {
+                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                        let lp = st.power_mode.enabled;
+                        let mut total = 0usize;
+                        let mut same = 0usize;
+                        for t in st.tasks.values() {
+                            if !t.archived && t.parent_task_id.as_deref() == Some(task_id) && t.subagent_role.is_some() {
+                                total += 1;
+                                if t.subagent_role == Some(sub_role) {
+                                    same += 1;
+                                }
+                            }
+                        }
+                        (lp, total, same)
+                    };
+                    let max_total = if low_power { 6 } else { 16 };
+                    let max_same_role = if low_power { 2 } else { 4 };
+                    if total_children >= max_total {
+                        return Some(err(format!(
+                            "范围膨胀熔断：当前任务树已派生 {total_children} 个子任务（上限 {max_total}，低功耗模式={low_power}），禁止继续拆分或重派新子任务。请立即基于已有产物与证据收口交付，或向上游回报真实边界。"
+                        )));
+                    }
+                    if matches!(sub_role, ha_types::SubagentRole::Planner | ha_types::SubagentRole::Reviewer)
+                        && same_role_children >= max_same_role
+                    {
+                        return Some(err(format!(
+                            "范围膨胀熔断：当前任务树已派发 {same_role_children} 次 {:?}（上限 {max_same_role}），禁止无限循环重派。请直接汇总现有结论并收口，或上报显式 Agent/CEO 裁决。",
+                            sub_role
+                        )));
+                    }
+                }
                 // Planner -> Worker Contract Gate & Injection:
                 // For Coding / Debug tasks (or any Worker declaring non-empty `writeScope`),
                 // an Implicit Orchestrator MUST first obtain a completed `planner` contract

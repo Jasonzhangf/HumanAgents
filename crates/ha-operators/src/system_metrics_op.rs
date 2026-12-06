@@ -123,8 +123,8 @@ impl Default for PowerModeConfig {
 
 impl PowerModeConfig {
     pub fn sanitized(mut self) -> Self {
-        // Keep a floor of 2 so Explicit <-> Implicit handoff never deadlocks in low-power mode.
-        self.max_concurrent_tasks = self.max_concurrent_tasks.clamp(2, 32);
+        // Low-power mode strictly bounds concurrency to 2..=4 (never 1 which deadlocks Explicit<->Implicit, never >4).
+        self.max_concurrent_tasks = self.max_concurrent_tasks.clamp(2, 4);
         self.memory_soft_limit_mb = self.memory_soft_limit_mb.clamp(64, 65_536);
         self.cpu_soft_limit_pct = self.cpu_soft_limit_pct.clamp(10.0, 100.0);
         self.gpu_soft_limit_pct = self.gpu_soft_limit_pct.clamp(10.0, 100.0);
@@ -166,8 +166,9 @@ pub fn evaluate_power_throttle(
         };
     }
 
-    let min_floor = normal.min(2).max(1);
-    let capped = power.max_concurrent_tasks.clamp(min_floor, normal);
+    let cap_ceil = normal.min(4).max(1);
+    let min_floor = cap_ceil.min(2).max(1);
+    let capped = power.max_concurrent_tasks.clamp(min_floor, cap_ceil);
     let mut reasons = Vec::new();
 
     if let Some(m) = metrics {
