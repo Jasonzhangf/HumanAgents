@@ -347,8 +347,8 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
     let mut default_project_max_concurrency = DEFAULT_PROJECT_MAX_CONCURRENCY;
     let mut project_concurrency = BTreeMap::<String, ProjectConcurrencyConfig>::new();
     let mut sandbox = SandboxConfig::default();
-    let mut rcc_base_url = "http://127.0.0.1:4444".to_string();
-    let mut model = "gpt-5.4".to_string();
+    let mut rcc_base_url = String::new();
+    let mut model = String::new();
     let mut protocol = ProviderProtocol::Responses;
     let mut timeout_ms: u64 = 120_000;
     let mut provider_mode = "rcc".to_string();
@@ -835,39 +835,52 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         providers.insert(k, v);
     }
 
-    // Ensure built-in RCC entries appear in provider_pool with distinct unique IDs
-    provider_pool.entry("rcc-anthropic".to_string()).or_insert_with(|| ProviderPoolEntry {
-        id: "rcc-anthropic".into(),
-        kind: "http".into(),
-        label: Some("RCC Anthropic".into()),
-        enabled: true,
-        protocol: Some("anthropic".into()),
-        base_url: Some(default_endpoint.base_url.clone()),
-        api_key: None,
-        profile: None,
-        model: Some(default_endpoint.model.clone()),
-        models: vec![default_endpoint.model.clone()],
-        headers: BTreeMap::new(),
-        effort: None,
-        prompt_mode: None,
-        timeout_ms: default_endpoint.timeout_ms,
-    });
-    provider_pool.entry("rcc-responses".to_string()).or_insert_with(|| ProviderPoolEntry {
-        id: "rcc-responses".into(),
-        kind: "http".into(),
-        label: Some("RCC Responses".into()),
-        enabled: true,
-        protocol: Some("responses".into()),
-        base_url: Some(default_endpoint.base_url.clone()),
-        api_key: None,
-        profile: None,
-        model: Some(default_endpoint.model.clone()),
-        models: vec![default_endpoint.model.clone()],
-        headers: BTreeMap::new(),
-        effort: None,
-        prompt_mode: None,
-        timeout_ms: default_endpoint.timeout_ms,
-    });
+    // Only seed built-in RCC entries into provider_pool when an explicit RCC base_url was configured
+    // via config.toml or environment variable — NEVER inject hardcoded localhost fallback addresses.
+    if !default_endpoint.base_url.trim().is_empty() {
+        let seeded_models = if default_endpoint.model.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![default_endpoint.model.clone()]
+        };
+        let seeded_model = if default_endpoint.model.trim().is_empty() {
+            None
+        } else {
+            Some(default_endpoint.model.clone())
+        };
+        provider_pool.entry("rcc-anthropic".to_string()).or_insert_with(|| ProviderPoolEntry {
+            id: "rcc-anthropic".into(),
+            kind: "http".into(),
+            label: Some("RCC Anthropic".into()),
+            enabled: true,
+            protocol: Some("anthropic".into()),
+            base_url: Some(default_endpoint.base_url.clone()),
+            api_key: None,
+            profile: None,
+            model: seeded_model.clone(),
+            models: seeded_models.clone(),
+            headers: BTreeMap::new(),
+            effort: None,
+            prompt_mode: None,
+            timeout_ms: default_endpoint.timeout_ms,
+        });
+        provider_pool.entry("rcc-responses".to_string()).or_insert_with(|| ProviderPoolEntry {
+            id: "rcc-responses".into(),
+            kind: "http".into(),
+            label: Some("RCC Responses".into()),
+            enabled: true,
+            protocol: Some("responses".into()),
+            base_url: Some(default_endpoint.base_url.clone()),
+            api_key: None,
+            profile: None,
+            model: seeded_model,
+            models: seeded_models,
+            headers: BTreeMap::new(),
+            effort: None,
+            prompt_mode: None,
+            timeout_ms: default_endpoint.timeout_ms,
+        });
+    }
 
     let mut endpoints = BTreeMap::new();
     for role in [BrainRole::Interaction, BrainRole::Orchestration, BrainRole::Execution] {
@@ -1436,8 +1449,8 @@ model = "claude-sonnet-4-6"
             data_root: Some(dir.clone()),
             ..Default::default()
         }));
-        assert!(reloaded.provider_pool.contains_key("rcc-anthropic"));
-        assert!(reloaded.provider_pool.contains_key("rcc-responses"));
+        assert!(!reloaded.provider_pool.contains_key("rcc-anthropic"));
+        assert!(!reloaded.provider_pool.contains_key("rcc-responses"));
         assert_eq!(reloaded.default_provider_id.as_deref(), Some("codex-oauth-main"));
         assert_eq!(reloaded.default_model_id.as_deref(), Some("gpt-5.4"));
         let codex = reloaded.provider_pool.get("codex-oauth-main").unwrap();

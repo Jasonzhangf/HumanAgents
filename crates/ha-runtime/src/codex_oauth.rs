@@ -773,7 +773,7 @@ impl KernelRuntime {
     pub async fn resolve_live_intake_endpoint_with_meta(
         &self,
         agent_key: &str,
-    ) -> (ModelEndpointConfig, String, String) {
+    ) -> Result<(ModelEndpointConfig, String, String), String> {
         let role_key = if ha_types::ConsoleAgentRole::from_agent_key(agent_key)
             == ha_types::ConsoleAgentRole::Ceo
         {
@@ -843,6 +843,12 @@ impl KernelRuntime {
                     .clone()
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| self.config.default_endpoint.base_url.clone());
+                if base_url.trim().is_empty() && self.config.provider_mode != "fake" {
+                    return Err(format!(
+                        "全局默认 Provider '{}' 未配置有效 baseUrl，请在系统设置中填写地址并通过 Probe 检测。",
+                        entry.id
+                    ));
+                }
                 let model = model_opt
                     .or_else(|| entry.model.clone().filter(|s| !s.trim().is_empty()))
                     .or_else(|| entry.models.first().cloned())
@@ -852,7 +858,7 @@ impl KernelRuntime {
                     entry.api_key.as_deref(),
                     None,
                 );
-                return (
+                return Ok((
                     ModelEndpointConfig {
                         protocol,
                         base_url,
@@ -863,7 +869,7 @@ impl KernelRuntime {
                     },
                     entry.id,
                     key_id,
-                );
+                ));
             }
             if entry.kind == "codex-oauth" {
                 if let Ok(token) = self.get_fresh_codex_oauth_token(&entry.id).await {
@@ -884,7 +890,7 @@ impl KernelRuntime {
                             None,
                             Some(&account_id),
                         );
-                        return (
+                        return Ok((
                             ModelEndpointConfig {
                                 protocol: ProviderProtocol::CodexResponses,
                                 base_url,
@@ -897,24 +903,28 @@ impl KernelRuntime {
                             },
                             entry.id,
                             key_id,
-                        );
+                        ));
                     }
                 }
             }
         }
 
-        let fallback_pid = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .default_provider_id
-            .clone()
-            .unwrap_or_else(|| "default".into());
-        (
-            self.config.default_endpoint.clone(),
-            fallback_pid,
-            "no-key".to_string(),
-        )
+        if self.config.provider_mode == "fake" || !self.config.default_endpoint.base_url.trim().is_empty() {
+            let fallback_pid = self
+                .state
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .default_provider_id
+                .clone()
+                .unwrap_or_else(|| "default".into());
+            return Ok((
+                self.config.default_endpoint.clone(),
+                fallback_pid,
+                "no-key".to_string(),
+            ));
+        }
+
+        Err("未配置全局默认 Provider（或当前配置未通过 Probe 检测），请在系统设置中配置全局默认 Provider 并完成 Probe 验证。".to_string())
     }
 
     /// Single authoritative live endpoint resolver returning `(ModelEndpointConfig, provider_id, redacted_key_id)`.
@@ -1049,6 +1059,11 @@ impl KernelRuntime {
                 alt_snap.model_override = None;
                 return Box::pin(self.resolve_live_endpoint_for_task(&alt_snap)).await;
             }
+            if self.config.provider_mode != "fake"
+                && self.config.default_endpoint.base_url.trim().is_empty()
+            {
+                return Err("未配置全局默认 Provider（或当前配置未通过 Probe 检测），请在系统设置中配置全局默认 Provider 并完成 Probe 验证。".to_string());
+            }
             return Ok(snap
                 .provider_id
                 .as_deref()
@@ -1147,6 +1162,12 @@ impl KernelRuntime {
             .clone()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| self.config.default_endpoint.base_url.clone());
+        if base_url.trim().is_empty() && self.config.provider_mode != "fake" {
+            return Err(format!(
+                "Provider '{}' 未配置有效 baseUrl，请在系统设置中填写地址并通过 Probe 检测。",
+                entry.id
+            ));
+        }
         let model = chosen_model
             .or_else(|| entry.model.clone().filter(|s| !s.trim().is_empty()))
             .or_else(|| entry.models.first().cloned())

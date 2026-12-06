@@ -6474,4 +6474,49 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn unconfigured_global_provider_returns_explicit_error_without_hardcoded_url() {
+        let dir = std::env::temp_dir().join(format!("ha-no-hardcode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        cfg.provider_mode = "rcc".into();
+        assert!(
+            cfg.default_endpoint.base_url.is_empty(),
+            "unconfigured config must NOT hardcode 127.0.0.1:4444"
+        );
+        assert!(
+            cfg.provider_pool.is_empty(),
+            "unconfigured config must NOT seed phantom providers"
+        );
+        let rt = KernelRuntime::new(cfg, true);
+
+        let intake_err = rt.resolve_live_intake_endpoint_with_meta("global:ceo").await;
+        assert!(
+            intake_err.is_err(),
+            "unconfigured global provider must return explicit error on intake"
+        );
+        let snap = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "no provider test".into(),
+                    directive: "must fail cleanly".into(),
+                    project_id: Some("gp-mvp".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap()
+            .snapshot;
+        let task_err = rt.resolve_live_endpoint_for_task(&snap).await;
+        assert!(
+            task_err.is_err(),
+            "unconfigured global provider must return explicit error on task turn"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

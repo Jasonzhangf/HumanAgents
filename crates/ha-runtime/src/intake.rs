@@ -755,7 +755,15 @@ impl KernelRuntime {
         );
         let dynamic_ref = self.build_intake_context_reference(agent_key);
         let (live_endpoint, live_provider_id, live_key_id) =
-            self.resolve_live_intake_endpoint_with_meta(agent_key).await;
+            match self.resolve_live_intake_endpoint_with_meta(agent_key).await {
+                Ok(tuple) => tuple,
+                Err(err_msg) => {
+                    return ha_operators::intake_op::IntakeParseResult {
+                        decision: ExplicitIntakeDecision::Answer { answer: err_msg },
+                        session_title: None,
+                    };
+                }
+            };
         let req = ModelRequest {
             endpoint: live_endpoint.clone(),
             messages: vec![
