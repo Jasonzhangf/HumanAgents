@@ -92,13 +92,21 @@ pub fn build_escalation_chain_for_origin(
             ApprovalKind::Feedback => (origin.to_string(), true),
         }
     } else {
-        let manager_target = if ConsoleAgentRole::from_agent_key(origin)
-            == ConsoleAgentRole::Explicit
+        // Project-local Implicit/Memory requesters MUST route first to their OWN project's
+        // Explicit Manager (never to a foreign project's origin initiator that lacks authority
+        // over this workspace). Only global-scoped requesters fall back to origin / CEO.
+        let requester_proj = project_id
+            .filter(|p| !p.trim().is_empty() && !is_global_project(p))
+            .or_else(|| {
+                let p = ha_types::project_id_from_agent_key(requested_by);
+                (!p.is_empty() && !is_global_project(p)).then_some(p)
+            });
+        let manager_target = if let Some(proj) = requester_proj {
+            default_explicit_agent_for_project(proj)
+        } else if ConsoleAgentRole::from_agent_key(origin) == ConsoleAgentRole::Explicit
             || origin == DEFAULT_CEO_AGENT_KEY
         {
             origin.to_string()
-        } else if ConsoleAgentRole::from_agent_key(requested_by) == ConsoleAgentRole::Implicit {
-            sibling_agent_key(requested_by, ConsoleAgentRole::Explicit)
         } else {
             DEFAULT_CEO_AGENT_KEY.to_string()
         };

@@ -238,39 +238,10 @@ impl KernelRuntime {
             .cloned()
             .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
 
-        // Single-Role-Per-Chain Approval Invariant:
-        // On the same Ticket / task lineage chain, two different roles are NEVER allowed to
-        // hold concurrent pending approval requests. Multiple approval items in the same ticket
-        // must come from the same requester role.
-        let (my_root_key, _) = self.resolve_lineage_root_key(&snap);
         let my_role = ha_types::ConsoleAgentRole::from_agent_key(requested_by);
-        let active_others: Vec<TaskSnapshot> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            st.tasks
-                .values()
-                .filter(|t| {
-                    !t.archived
-                        && t.task_id != task_id
-                        && matches!(t.status, TaskStatus::Waiting | TaskStatus::Blocked)
-                })
-                .cloned()
-                .collect()
-        };
-        for other in active_others {
-            let (other_root_key, _) = self.resolve_lineage_root_key(&other);
-            if other_root_key == my_root_key {
-                if let Some(existing_ap) = other.pending_approval.as_ref() {
-                    let existing_role =
-                        ha_types::ConsoleAgentRole::from_agent_key(&existing_ap.requested_by);
-                    if existing_role != my_role || existing_ap.requested_by != requested_by {
-                        return Err(KernelError::Invalid(format!(
-                            "单链单审批红线：同一 Ticket/任务链条（{}）上已有来自 {} 的待审批请求，同一链条不允许不同角色或跨作用域重复发起审批。",
-                            my_root_key, existing_ap.requested_by
-                        )));
-                    }
-                }
-            }
-        }
+        // Do NOT block a new task's escalation just because another (possibly stale/expired)
+        // task in the same lineage still holds a pending approval. Each task escalates cleanly
+        // to its own authoritative approver without deadlocking sibling/new tasks.
 
         let (chain, origin_initiator, current_approver, raw_requires_human) =
             self.build_escalation_chain(&snap, requested_by, &kind);

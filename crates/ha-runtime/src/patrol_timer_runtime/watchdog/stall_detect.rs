@@ -56,12 +56,10 @@ impl KernelRuntime {
             st.tasks
                 .values()
                 .filter_map(|t| {
-                    if t.archived || t.stage == Some(TaskStage::Closed) {
-                        return None;
-                    }
-                    let is_active_running =
-                        st.active.contains(&t.task_id) || t.status == TaskStatus::Running;
-                    if !is_active_running {
+                    if t.archived
+                        || t.stage == Some(TaskStage::Closed)
+                        || t.status != TaskStatus::Running
+                    {
                         return None;
                     }
                     let waiting_on_timer = !st.active.contains(&t.task_id)
@@ -130,6 +128,19 @@ impl KernelRuntime {
             let escalated_key = format!("stall-escalated:{tid}:{updated_at}");
             let attempt: u32 = {
                 let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                let still_running = st
+                    .tasks
+                    .get(&tid)
+                    .map(|t| {
+                        !t.archived
+                            && t.stage != Some(TaskStage::Closed)
+                            && t.status == TaskStatus::Running
+                    })
+                    .unwrap_or(false);
+                if !still_running {
+                    st.patrol_woken_parents.remove(&count_key);
+                    continue;
+                }
                 if st.patrol_woken_parents.get(&escalated_key).is_some() {
                     continue;
                 }
