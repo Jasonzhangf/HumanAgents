@@ -30,6 +30,11 @@ impl KernelRuntime {
         let save_success_logs = self.save_success_logs_enabled();
         let mut effective_sandbox = self.config.sandbox.clone();
         effective_sandbox.safety_guard = self.get_safety_guard();
+        // Memory Agent is read-only / non-destructive by tool whitelist; never block it on
+        // cross-workspace path sandbox checks or require human path approval.
+        if role == ConsoleAgentRole::Memory {
+            effective_sandbox.mode = ha_types::SandboxMode::Unrestricted;
+        }
         for p in &snap.approved_extra_paths {
             if !effective_sandbox.extra_allowed_paths.iter().any(|x| x == p) {
                 effective_sandbox.extra_allowed_paths.push(p.clone());

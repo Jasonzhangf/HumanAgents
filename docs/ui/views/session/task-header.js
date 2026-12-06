@@ -17,7 +17,7 @@ import { captureWaitingInputFocus, restoreWaitingInputFocus } from './composer-b
 export function currentNavLabel() {
   if (state.viewMode === 'global-dashboard') return '全局 Dashboard';
   if (state.viewMode === 'approval-inbox') return '审批收件箱';
-  if (state.viewMode === 'memory-approvals') return '记忆审批';
+  if (state.viewMode === 'memory-approvals') return '记忆中心';
   if (state.viewMode === 'history') return '任务历史';
   const { proj, agent } = findCurrentSelection();
   if (state.selectedTaskId) {

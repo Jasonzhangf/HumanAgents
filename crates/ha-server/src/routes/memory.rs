@@ -20,6 +20,18 @@ pub async fn get_memory_pending(
     Json(st.runtime.list_pending_memories_grouped(q.project_id.as_deref()))
 }
 
+pub async fn get_memory_stored(
+    State(st): State<AppState>,
+    Query(q): Query<MemoryPendingQuery>,
+) -> Json<Value> {
+    let rt = st.runtime.clone();
+    let pid = q.project_id.clone();
+    let res = tokio::task::spawn_blocking(move || rt.list_stored_memories(pid.as_deref()))
+        .await
+        .unwrap_or_else(|_| json!({ "ok": false, "total": 0, "items": [] }));
+    Json(res)
+}
+
 pub async fn post_memory_approve(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
     let ok = st.runtime.resolve_pending_memory(&id, true);
     Json(json!({ "ok": ok, "id": id, "status": "approved" }))

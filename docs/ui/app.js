@@ -98,8 +98,8 @@ function renderView() {
   }
   if (state.viewMode === 'memory-approvals') {
     const wsLabel = ws?.name || String(proj?.name || 'Workspace').replace(/\s*项目$/, '');
-    els.headerTitleEl.textContent = state.memoryApprovalProjId ? `${wsLabel} / 记忆审批` : '全局总控处理中心 / 记忆审批';
-    els.livenessBadgeEl.textContent = '记忆审批';
+    els.headerTitleEl.textContent = state.memoryApprovalProjId ? `${wsLabel} / 记忆中心` : '全局总控处理中心 / 记忆中心';
+    els.livenessBadgeEl.textContent = '记忆中心';
     els.headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
     showOverviewShell(true);
     void renderMemoryApprovalsView(els.projectOverviewEl, state.memoryApprovalProjId);

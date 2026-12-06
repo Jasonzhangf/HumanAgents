@@ -165,6 +165,7 @@ pub fn build_router_with_options(
         .route("/api/agents/{key}/session/fork", post(routes::api::post_session_fork))
         .route("/api/agents/{key}/session/rerun", post(routes::api::post_session_rerun))
         .route("/api/memory/pending", get(routes::api::get_memory_pending))
+        .route("/api/memory/stored", get(routes::api::get_memory_stored))
         .route("/api/memory/{id}/approve", post(routes::api::post_memory_approve))
         .route("/api/memory/{id}/remove", post(routes::api::post_memory_remove))
         .route("/api/memory/{id}/revise", post(routes::api::post_memory_revise))

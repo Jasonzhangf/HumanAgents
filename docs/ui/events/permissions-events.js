@@ -24,6 +24,73 @@ export function registerPermissionsEvents(ctx) {
       renderView();
       return;
     }
+    const inboxCatBtn = e.target.closest('[data-inbox-cat]');
+    if (inboxCatBtn) {
+      const cat = inboxCatBtn.getAttribute('data-inbox-cat') || 'all';
+      state.inboxCategoryFilter = cat;
+      if (state.viewMode === 'approval-inbox') {
+        void renderApprovalInboxView(projectOverviewEl, true);
+      }
+      return;
+    }
+    const inboxQuickBtn = e.target.closest('[data-inbox-quick-action]');
+    if (inboxQuickBtn) {
+      const action = inboxQuickBtn.getAttribute('data-inbox-quick-action');
+      const tid = inboxQuickBtn.getAttribute('data-task-id');
+      if (tid && action) {
+        const noteEl = projectOverviewEl.querySelector(`input[data-inbox-item-note="${CSS.escape(tid)}"]`);
+        const customNote = noteEl ? noteEl.value.trim() : '';
+        const draft = state.inboxDrafts?.get(tid) || { decision: 'approve', selectedOption: '', note: '' };
+        let decision = action === 'reject' ? 'reject' : 'approve';
+        let finalNote = customNote || undefined;
+        if (action === 'approve-option') {
+          const chosenOpt = (draft.selectedOption || '').trim();
+          if (!chosenOpt && !customNote) {
+            window.alert('请先在上方选择一个方案，或在输入框填写自定义说明后再提交。');
+            return;
+          }
+          if (/其他|自定义|other/i.test(chosenOpt) && !customNote) {
+            window.alert(`已选择「${chosenOpt}」，请先在下方输入框填写具体说明。`);
+            if (noteEl) noteEl.focus();
+            return;
+          }
+          finalNote = (/其他|自定义|other/i.test(chosenOpt) && customNote)
+            ? customNote
+            : (chosenOpt && customNote ? `${chosenOpt}\n补充说明：${customNote}` : (chosenOpt || customNote));
+        }
+        const origText = inboxQuickBtn.textContent;
+        inboxQuickBtn.disabled = true;
+        inboxQuickBtn.textContent = decision === 'reject' ? '拒绝中...' : '传导生效中...';
+        try {
+          if (action === 'approve-remember') {
+            const grantPath = inboxQuickBtn.getAttribute('data-grant-path') || '';
+            const grantProj = inboxQuickBtn.getAttribute('data-grant-project') || '';
+            if (grantPath && grantProj) {
+              await apiClient.addProjectAllowedPath(grantProj, grantPath).catch(() => {});
+            }
+          }
+          const res = await apiClient.resolveApprovalInbox([{ taskId: tid, decision, note: finalNote }], 'human');
+          if (res && res.ok === false) {
+            const firstErr = (res.results || []).find((r) => !r.ok)?.error || '审批提交失败';
+            window.alert(`审批提交失败：${firstErr}`);
+          } else {
+            state.inboxDrafts?.delete(tid);
+          }
+          await refreshAll();
+          if (state.viewMode === 'approval-inbox') {
+            await renderApprovalInboxView(projectOverviewEl, true);
+          }
+        } catch (err) {
+          window.alert(`审批提交失败：${err?.message || err}`);
+        } finally {
+          if (document.body.contains(inboxQuickBtn)) {
+            inboxQuickBtn.disabled = false;
+            inboxQuickBtn.textContent = origText;
+          }
+        }
+      }
+      return;
+    }
     const inboxSelectBtn = e.target.closest('[data-inbox-select-ticket]');
     if (inboxSelectBtn) {
       state.selectedInboxTicketKey = inboxSelectBtn.getAttribute('data-inbox-select-ticket');

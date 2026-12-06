@@ -73,6 +73,148 @@ pub(crate) fn format_two_tier_memory_doc(
     Some(out)
 }
 
+fn parse_stored_memory_entries(
+    raw: &str,
+    scope: &str,
+    project_id: Option<&str>,
+    source_file: &str,
+) -> Vec<Value> {
+    let mut items = Vec::new();
+    let mut rest = raw;
+    while let Some(start_idx) = rest.find("<!-- mem:") {
+        let after_open = &rest[start_idx + "<!-- mem:".len()..];
+        let Some(end_tag_idx) = after_open.find("-->") else {
+            break;
+        };
+        let mem_id = after_open[..end_tag_idx].trim();
+        let body_start = &after_open[end_tag_idx + "-->".len()..];
+        let close_marker = format!("<!-- /mem:{mem_id} -->");
+        let (block, next_rest) = if let Some(close_idx) = body_start.find(&close_marker) {
+            (&body_start[..close_idx], &body_start[close_idx + close_marker.len()..])
+        } else {
+            (body_start, "")
+        };
+        let block_trimmed = block.trim();
+        if !block_trimmed.is_empty() {
+            let stripped = block_trimmed
+                .strip_prefix("- [已审批]")
+                .or_else(|| block_trimmed.strip_prefix("- "))
+                .unwrap_or(block_trimmed)
+                .trim();
+            let (title, content) = if let Some((t, c)) = stripped.split_once(": ") {
+                (t.trim().to_string(), c.trim().to_string())
+            } else if let Some((t, c)) = stripped.split_once('\n') {
+                (t.trim().to_string(), c.trim().to_string())
+            } else {
+                (stripped.chars().take(60).collect(), stripped.to_string())
+            };
+            items.push(json!({
+                "id": mem_id,
+                "scope": scope,
+                "projectId": project_id,
+                "title": title,
+                "content": content,
+                "sourceFile": source_file,
+                "status": "approved",
+            }));
+        }
+        rest = next_rest;
+    }
+    if items.is_empty() && !raw.trim().is_empty() {
+        let fallback_title = match scope {
+            "user_preference" => "用户偏好与习惯画像",
+            "global_memory" => "全局架构与工程记忆",
+            _ => "项目语义记忆文档",
+        };
+        items.push(json!({
+            "id": format!("doc-{}", source_file.replace(['/', '.'], "-")),
+            "scope": scope,
+            "projectId": project_id,
+            "title": fallback_title,
+            "content": raw.trim(),
+            "sourceFile": source_file,
+            "status": "approved",
+        }));
+    }
+    items
+}
+
+impl KernelRuntime {
+    /// Lists all already-committed (stored) memory entries from `<data_root>/memory/`.
+    /// When `project_id` is provided, filters to that project's stored memories; otherwise
+    /// returns global memory, user preferences, and all project stored memories.
+    pub fn list_stored_memories(&self, project_id: Option<&str>) -> Value {
+        let mem_dir = self.config.data_root.join("memory");
+        let mut items: Vec<Value> = Vec::new();
+        let proj_filter = project_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !ha_types::is_global_project(s));
+
+        if proj_filter.is_none() {
+            let global_path = mem_dir.join("global-memory.md");
+            if let Ok(raw) = std::fs::read_to_string(&global_path) {
+                items.extend(parse_stored_memory_entries(
+                    &raw,
+                    "global_memory",
+                    None,
+                    "memory/global-memory.md",
+                ));
+            }
+            let pref_path = mem_dir.join("user-preferences.md");
+            if let Ok(raw) = std::fs::read_to_string(&pref_path) {
+                items.extend(parse_stored_memory_entries(
+                    &raw,
+                    "user_preference",
+                    None,
+                    "memory/user-preferences.md",
+                ));
+            }
+        }
+
+        let proj_dir = mem_dir.join("projects");
+        if let Ok(rd) = std::fs::read_dir(&proj_dir) {
+            let mut paths: Vec<PathBuf> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("md"))
+                .collect();
+            paths.sort();
+            for p in paths {
+                let stem = p
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                if stem.is_empty() {
+                    continue;
+                }
+                if let Some(target) = proj_filter {
+                    if stem != target {
+                        continue;
+                    }
+                }
+                if let Ok(raw) = std::fs::read_to_string(&p) {
+                    let rel = format!("memory/projects/{stem}.md");
+                    items.extend(parse_stored_memory_entries(
+                        &raw,
+                        "project_memory",
+                        Some(&stem),
+                        &rel,
+                    ));
+                }
+            }
+        }
+
+        // Show newest appended entries first so recently committed memories appear at the top.
+        items.reverse();
+        json!({
+            "ok": true,
+            "total": items.len(),
+            "items": items,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

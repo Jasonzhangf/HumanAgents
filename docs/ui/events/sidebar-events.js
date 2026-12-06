@@ -93,7 +93,7 @@ export function registerSidebarEvents(ctx) {
     defaultW: 380,
     storageKey: 'ha.debugWidth',
   });
-  const isPhoneViewport = () => window.innerWidth <= 640 && (window.innerWidth / Math.max(window.innerHeight, 1)) <= (10 / 16);
+  const isPhoneViewport = () => window.innerWidth <= 759;
   const setSidebarOpen = (open) => {
     if (!isPhoneViewport()) {
       sidebarEl?.classList.remove('open');
@@ -104,7 +104,7 @@ export function registerSidebarEvents(ctx) {
     sidebarEl?.classList.toggle('open', open);
     sidebarBackdrop?.classList.toggle('hidden', !open);
   };
-  document.getElementById('toggle-sidebar-btn')?.addEventListener('click', () => {
+  const toggleSidebarAction = () => {
     if (isPhoneViewport()) {
       setSidebarOpen(!sidebarEl?.classList.contains('open'));
     } else {
@@ -112,6 +112,47 @@ export function registerSidebarEvents(ctx) {
       sidebarBackdrop?.classList.add('hidden');
       sidebarEl?.classList.toggle('collapsed');
     }
+  };
+  document.getElementById('toggle-sidebar-btn')?.addEventListener('click', toggleSidebarAction);
+  document.getElementById('header-title')?.addEventListener('click', () => {
+    if (isPhoneViewport()) toggleSidebarAction();
+  });
+
+  // UI font-size / tablet-compact density toggle (normal -> compact -> tablet)
+  const DENSITY_ORDER = ['normal', 'compact', 'tablet'];
+  const DENSITY_LABELS = { normal: '字号·标准', compact: '字号·小', tablet: '字号·极小' };
+  const densityBtn = document.getElementById('ui-density-btn');
+  const applyUiDensity = (mode, persist = true) => {
+    const valid = DENSITY_ORDER.includes(mode) ? mode : 'normal';
+    if (valid === 'normal') {
+      document.documentElement.removeAttribute('data-ui-density');
+    } else {
+      document.documentElement.setAttribute('data-ui-density', valid);
+    }
+    if (densityBtn) {
+      densityBtn.textContent = DENSITY_LABELS[valid];
+      densityBtn.classList.toggle('active', valid !== 'normal');
+    }
+    if (persist) {
+      try { localStorage.setItem('ha.uiDensity', valid); } catch {}
+    }
+  };
+  let initialDensity = 'normal';
+  try {
+    const saved = localStorage.getItem('ha.uiDensity');
+    if (saved && DENSITY_ORDER.includes(saved)) {
+      initialDensity = saved;
+    } else if (isPhoneViewport()) {
+      initialDensity = 'compact';
+    }
+  } catch {
+    if (isPhoneViewport()) initialDensity = 'compact';
+  }
+  applyUiDensity(initialDensity, false);
+  densityBtn?.addEventListener('click', () => {
+    const cur = document.documentElement.getAttribute('data-ui-density') || 'normal';
+    const next = DENSITY_ORDER[(DENSITY_ORDER.indexOf(cur) + 1) % DENSITY_ORDER.length];
+    applyUiDensity(next, true);
   });
   sidebarBackdrop?.addEventListener('click', () => setSidebarOpen(false));
   window.addEventListener('resize', () => {

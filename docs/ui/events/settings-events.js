@@ -24,6 +24,19 @@ export function registerSettingsEvents(ctx) {
     if (pid) void refreshComposerQuotaPill(pid, true);
   });
 
+  let memSearchTimer = null;
+  projectOverviewEl?.addEventListener('input', (e) => {
+    const searchInp = e.target.closest?.('input[data-mem-search]');
+    if (!searchInp) return;
+    state.memoryCenterSearch = searchInp.value || '';
+    if (memSearchTimer) clearTimeout(memSearchTimer);
+    memSearchTimer = setTimeout(() => {
+      if (state.viewMode === 'memory-approvals') {
+        void renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId, true);
+      }
+    }, 120);
+  });
+
 
   async function memory(e, next) {
     const copyMemBtn = e.target.closest('button[data-copy-mem]');
@@ -51,6 +64,44 @@ export function registerSettingsEvents(ctx) {
         }
         copyMemBtn.textContent = copied ? '已复制' : '复制失败';
         setTimeout(() => { copyMemBtn.textContent = '复制'; }, 1600);
+      }
+      return;
+    }
+    const memTabBtn = e.target.closest('button[data-mem-tab]');
+    if (memTabBtn) {
+      const tab = memTabBtn.getAttribute('data-mem-tab');
+      if (tab === 'pending' || tab === 'stored') {
+        state.memoryCenterTab = tab;
+        if (state.viewMode === 'memory-approvals') {
+          await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId, true);
+        }
+      }
+      return;
+    }
+    const memSelectBtn = e.target.closest('button[data-mem-select]');
+    if (memSelectBtn) {
+      const mid = memSelectBtn.getAttribute('data-mem-select');
+      if (mid) {
+        const keyField = state.memoryCenterTab === 'stored' ? 'selectedStoredMemoryId' : 'selectedPendingMemoryId';
+        state[keyField] = mid;
+        if (state.viewMode === 'memory-approvals') {
+          await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId, true);
+        }
+      }
+      return;
+    }
+    const memStepBtn = e.target.closest('button[data-mem-step]');
+    if (memStepBtn) {
+      const delta = Number(memStepBtn.getAttribute('data-mem-step') || 0);
+      const ids = Array.isArray(state.lastMemoryCenterFlatIds) ? state.lastMemoryCenterFlatIds : [];
+      if (delta && ids.length > 0) {
+        const keyField = state.memoryCenterTab === 'stored' ? 'selectedStoredMemoryId' : 'selectedPendingMemoryId';
+        const curIdx = Math.max(0, ids.indexOf(state[keyField]));
+        const nextIdx = Math.max(0, Math.min(ids.length - 1, curIdx + delta));
+        state[keyField] = ids[nextIdx];
+        if (state.viewMode === 'memory-approvals') {
+          await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId, true);
+        }
       }
       return;
     }

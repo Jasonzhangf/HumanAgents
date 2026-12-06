@@ -68,8 +68,8 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
     ? `<span class="proj-busy-badge waiting needs-attention" title="${memCount} 条待审批记忆">${memCount}</span>`
     : '';
   const memApprovalBtn = isGlobal
-    ? `<button type="button" class="history-row ${isMemSel ? 'active' : ''} ${memCount > 0 ? 'needs-attention' : ''}" data-open-memory-approvals="global"><span>记忆审批</span>${memBadge}</button>`
-    : `<button type="button" class="history-row ${isMemSel ? 'active' : ''} ${memCount > 0 ? 'needs-attention' : ''}" data-open-memory-approvals="${esc(p.id)}"><span>记忆审批</span>${memBadge}</button>`;
+    ? `<button type="button" class="history-row ${isMemSel ? 'active' : ''} ${memCount > 0 ? 'needs-attention' : ''}" data-open-memory-approvals="global"><span>记忆中心</span>${memBadge}</button>`
+    : `<button type="button" class="history-row ${isMemSel ? 'active' : ''} ${memCount > 0 ? 'needs-attention' : ''}" data-open-memory-approvals="${esc(p.id)}"><span>记忆中心</span>${memBadge}</button>`;
   const projStatusPill = projLiveCount > 0 && projWaitingCount > 0
     ? `<span class="proj-busy-badge" title="运行中 ${esc(projLiveCount)} · 待审 ${esc(projWaitingCount)}"><span class="pulse-dot"></span>${esc(projLiveCount)} · ${esc(projWaitingCount)}</span>`
     : (projLiveCount > 0
