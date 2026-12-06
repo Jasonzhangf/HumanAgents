@@ -70,11 +70,17 @@ impl KernelRuntime {
             system_prompt,
             user_context_prompt,
         );
+        let session_scope = resolve_agy_session_scope(
+            holder,
+            task_id,
+            snap.parent_task_id.is_some(),
+            snap.subagent_role,
+        );
         let inc_trimmed = incremental_prompt.map(str::trim).filter(|s| !s.is_empty());
         let reusable_session = if inc_trimmed.is_some() {
             load_reusable_agy_session(
                 &self.config.data_root,
-                task_id,
+                session_scope,
                 model,
                 prompt_mode,
                 &cwd_display,
@@ -86,6 +92,17 @@ impl KernelRuntime {
         let (out, context_tokens, prior_turns) = if let (Some(rec), Some(inc_msg)) =
             (reusable_session.as_ref(), inc_trimmed)
         {
+            let resumed_payload = if rec.last_task_id.as_deref() != Some(task_id) {
+                if prompt_mode == "native" && !is_readonly_role && snap.subagent_role.is_none() {
+                    format!(
+                        "[当前任务 ID: {task_id}，kernel-tool 端点：http://127.0.0.1:{port}/api/tasks/{task_id}/kernel-tool]\n{inc_msg}"
+                    )
+                } else {
+                    format!("[当前任务 ID: {task_id}]\n{inc_msg}")
+                }
+            } else {
+                inc_msg.to_string()
+            };
             match self
                 .run_agy_turn_once(
                     &bin,
@@ -97,7 +114,7 @@ impl KernelRuntime {
                     is_turbo,
                     prompt_mode,
                     Some(rec.conversation_id.as_str()),
-                    inc_msg,
+                    &resumed_payload,
                     abort_rx,
                 )
                 .await
@@ -105,7 +122,7 @@ impl KernelRuntime {
                 Ok((out, ctx_tokens)) => (out, ctx_tokens, rec.turn_count),
                 Err(err) if *abort_rx.borrow() => return Err(err),
                 Err(_) => {
-                    clear_agy_session(&self.config.data_root, task_id);
+                    clear_agy_session(&self.config.data_root, session_scope);
                     let (out, ctx_tokens) = self
                         .run_agy_turn_once(
                             &bin,
@@ -147,7 +164,7 @@ impl KernelRuntime {
             if !cid.trim().is_empty() {
                 save_agy_session(
                     &self.config.data_root,
-                    task_id,
+                    session_scope,
                     &AgySessionRecord {
                         conversation_id: cid.clone(),
                         model: out.effective_model.clone(),
@@ -157,6 +174,7 @@ impl KernelRuntime {
                         turn_count: prior_turns.saturating_add(1),
                         updated_at: chrono::Utc::now()
                             .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                        last_task_id: Some(task_id.to_string()),
                     },
                 );
             }
@@ -623,6 +641,21 @@ mod tests {
             "ha-agy-session-test-{}",
             uuid::Uuid::new_v4().simple()
         ));
+        let ceo_scope = resolve_agy_session_scope("global:ceo", "task-1", false, None);
+        assert_eq!(ceo_scope, AgySessionScope::Agent("global:ceo"));
+        assert_eq!(
+            resolve_agy_session_scope("proj-a:explicit", "task-2", false, None),
+            AgySessionScope::Agent("proj-a:explicit")
+        );
+        assert_eq!(
+            resolve_agy_session_scope("proj-a:implicit", "task-3", false, None),
+            AgySessionScope::Task("task-3")
+        );
+        assert_eq!(
+            resolve_agy_session_scope("proj-a:explicit", "task-4", true, Some(SubagentRole::Worker)),
+            AgySessionScope::Task("task-4")
+        );
+
         let rec = AgySessionRecord {
             conversation_id: "cid-abc".into(),
             model: "gemini-4-hydrogen-medium".into(),
@@ -631,12 +664,15 @@ mod tests {
             cumulative_tokens: 42_000,
             turn_count: 2,
             updated_at: "2026-12-06T00:00:00Z".into(),
+            last_task_id: Some("task-1".into()),
         };
-        save_agy_session(&dir, "task-1", &rec);
+        save_agy_session(&dir, ceo_scope, &rec);
 
+        // Next task on the same CEO agent resolves to the same persistent Agent scope and reuses cid-abc.
+        let ceo_next_task_scope = resolve_agy_session_scope("global:ceo", "task-2", false, None);
         let loaded = load_reusable_agy_session(
             &dir,
-            "task-1",
+            ceo_next_task_scope,
             "gemini-4-hydrogen-medium",
             "native",
             "/tmp/repo",
@@ -645,15 +681,15 @@ mod tests {
 
         // Model/mode/cwd drift must rotate (return None).
         assert_eq!(
-            load_reusable_agy_session(&dir, "task-1", "claude-opus-5-5-medium", "native", "/tmp/repo"),
+            load_reusable_agy_session(&dir, ceo_scope, "claude-opus-5-5-medium", "native", "/tmp/repo"),
             None
         );
         assert_eq!(
-            load_reusable_agy_session(&dir, "task-1", "gemini-4-hydrogen-medium", "humanagent", "/tmp/repo"),
+            load_reusable_agy_session(&dir, ceo_scope, "gemini-4-hydrogen-medium", "humanagent", "/tmp/repo"),
             None
         );
         assert_eq!(
-            load_reusable_agy_session(&dir, "task-1", "gemini-4-hydrogen-medium", "native", "/tmp/other"),
+            load_reusable_agy_session(&dir, ceo_scope, "gemini-4-hydrogen-medium", "native", "/tmp/other"),
             None
         );
 
@@ -662,14 +698,14 @@ mod tests {
             cumulative_tokens: AGY_SESSION_COMPACT_TOKEN_LIMIT,
             ..rec
         };
-        save_agy_session(&dir, "task-1", &over);
+        save_agy_session(&dir, ceo_scope, &over);
         assert_eq!(
-            load_reusable_agy_session(&dir, "task-1", "gemini-4-hydrogen-medium", "native", "/tmp/repo"),
+            load_reusable_agy_session(&dir, ceo_scope, "gemini-4-hydrogen-medium", "native", "/tmp/repo"),
             None
         );
 
-        clear_agy_session(&dir, "task-1");
-        assert!(!agy_session_path(&dir, "task-1").exists());
+        clear_agy_session(&dir, ceo_scope);
+        assert!(!agy_session_path(&dir, ceo_scope).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

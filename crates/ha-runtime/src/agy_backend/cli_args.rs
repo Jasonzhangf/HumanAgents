@@ -1,12 +1,61 @@
 use super::stream_parse::AgyUsage;
-use ha_types::{FileChangeRecord, SubagentRole};
+use ha_types::{ConsoleAgentRole, FileChangeRecord, SubagentRole};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::process::Command;
 pub const AGY_SESSION_COMPACT_TOKEN_LIMIT: u64 = 180_000;
 
-/// Persisted AGY CLI conversation binding for a HumanAgent task (`~/.humanagent/tasks/<task_id>/agy-session.json`).
+/// Persistence scope for AGY CLI `--conversation` reuse:
+/// - CEO and Project Explicit agents share ONE persistent conversational session per `agent_key`
+///   across consecutive tasks (`~/.humanagent/agents/<sanitized_agent_key>/agy-session.json`).
+/// - Implicit and Subagent tasks stay isolated per `task_id` (`~/.humanagent/tasks/<task_id>/agy-session.json`)
+///   so parallel workers never collide on each other's conversation state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgySessionScope<'a> {
+    Agent(&'a str),
+    Task(&'a str),
+}
+
+pub fn resolve_agy_session_scope<'a>(
+    holder: &'a str,
+    task_id: &'a str,
+    has_parent_task: bool,
+    subagent_role: Option<SubagentRole>,
+) -> AgySessionScope<'a> {
+    if !has_parent_task
+        && subagent_role.is_none()
+        && matches!(
+            ConsoleAgentRole::from_agent_key(holder),
+            ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
+        )
+    {
+        AgySessionScope::Agent(holder)
+    } else {
+        AgySessionScope::Task(task_id)
+    }
+}
+
+fn sanitize_agent_dir_key(agent_key: &str) -> String {
+    let cleaned: String = agent_key
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "default".to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// Persisted AGY CLI conversation binding (`agy-session.json`).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgySessionRecord {
@@ -17,20 +66,30 @@ pub struct AgySessionRecord {
     pub cumulative_tokens: u64,
     pub turn_count: u32,
     pub updated_at: String,
+    #[serde(default)]
+    pub last_task_id: Option<String>,
 }
 
-pub fn agy_session_path(data_root: &std::path::Path, task_id: &str) -> PathBuf {
-    data_root.join("tasks").join(task_id).join("agy-session.json")
+pub fn agy_session_path(data_root: &std::path::Path, scope: AgySessionScope<'_>) -> PathBuf {
+    match scope {
+        AgySessionScope::Agent(agent_key) => data_root
+            .join("agents")
+            .join(sanitize_agent_dir_key(agent_key))
+            .join("agy-session.json"),
+        AgySessionScope::Task(task_id) => {
+            data_root.join("tasks").join(task_id).join("agy-session.json")
+        }
+    }
 }
 
 pub fn load_reusable_agy_session(
     data_root: &std::path::Path,
-    task_id: &str,
+    scope: AgySessionScope<'_>,
     model: &str,
     prompt_mode: &str,
     cwd: &str,
 ) -> Option<AgySessionRecord> {
-    let path = agy_session_path(data_root, task_id);
+    let path = agy_session_path(data_root, scope);
     let raw = std::fs::read_to_string(path).ok()?;
     let rec: AgySessionRecord = serde_json::from_str(&raw).ok()?;
     if rec.conversation_id.trim().is_empty() {
@@ -48,10 +107,10 @@ pub fn load_reusable_agy_session(
 
 pub fn save_agy_session(
     data_root: &std::path::Path,
-    task_id: &str,
+    scope: AgySessionScope<'_>,
     record: &AgySessionRecord,
 ) {
-    let path = agy_session_path(data_root, task_id);
+    let path = agy_session_path(data_root, scope);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -63,8 +122,8 @@ pub fn save_agy_session(
     }
 }
 
-pub fn clear_agy_session(data_root: &std::path::Path, task_id: &str) {
-    let path = agy_session_path(data_root, task_id);
+pub fn clear_agy_session(data_root: &std::path::Path, scope: AgySessionScope<'_>) {
+    let path = agy_session_path(data_root, scope);
     let _ = std::fs::remove_file(path);
 }
 
