@@ -264,6 +264,7 @@ pub fn ensure_default_control_layout(data_root: &Path, session_root: &Path, logs
 pub fn install_builtin_skills(data_root: &Path) {
     let builtin_skills: &[(&str, &str)] = &[
         ("humanagent-cli", BUILTIN_SKILL_HUMANAGENT_CLI),
+        ("multi-machine-ota", BUILTIN_SKILL_MULTI_MACHINE_OTA),
         ("web-search", BUILTIN_SKILL_WEB_SEARCH),
     ];
     let home = user_home();
@@ -1005,6 +1006,7 @@ const PROMPT_EXPLICIT: &str = include_str!("../prompts/explicit.md");
 const PROMPT_IMPLICIT: &str = include_str!("../prompts/implicit.md");
 const PROMPT_MEMORY: &str = include_str!("../prompts/memory.md");
 const BUILTIN_SKILL_HUMANAGENT_CLI: &str = include_str!("../skills/humanagent-cli/SKILL.md");
+const BUILTIN_SKILL_MULTI_MACHINE_OTA: &str = include_str!("../skills/multi-machine-ota/SKILL.md");
 const BUILTIN_SKILL_WEB_SEARCH: &str = include_str!("../skills/web-search/SKILL.md");
 
 pub fn role_system_prompt(role: ConsoleAgentRole) -> String {
