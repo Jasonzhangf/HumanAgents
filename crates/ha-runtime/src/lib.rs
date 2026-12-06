@@ -1,4 +1,6 @@
 mod agy_backend;
+pub mod gateway;
+pub use gateway::OrchestrationGateway;
 mod bugs;
 mod checkpoint_mgmt;
 pub mod cluster;

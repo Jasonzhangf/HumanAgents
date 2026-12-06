@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::KernelRuntime;
+use crate::{KernelRuntime, OrchestrationGateway};
 
 struct ManagedChildren {
     gateway: Option<tokio::process::Child>,
@@ -122,7 +122,7 @@ pub enum QqbotRouteTarget {
 
 impl KernelRuntime {
     pub fn qqbot_dir(&self) -> PathBuf {
-        self.config.data_root.join("qqbot")
+        self.data_root().join("qqbot")
     }
 
     pub fn qqbot_state_dir(&self) -> PathBuf {
@@ -389,15 +389,12 @@ impl KernelRuntime {
         // Explicit Agents across the cluster can reverse-deliver messages, images, and attachments.
         if !has_local_creds && !self.is_active_ceo_node() {
             let (ceo_id, ceo_http) = {
-                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                let cid = st.cluster.active_ceo_node_id.clone();
-                let url = self
-                    .config
-                    .ceo_url
-                    .clone()
+                let cluster = self.read_cluster();
+                let cid = cluster.active_ceo_node_id.clone();
+                let url = self.configured_ceo_url()
                     .or_else(|| {
                         cid.as_deref()
-                            .and_then(|id| st.cluster.peers.get(id).and_then(|p| p.endpoint_url.clone()))
+                            .and_then(|id| cluster.peers.get(id).and_then(|p| p.endpoint_url.clone()))
                     })
                     .map(|u| u.trim().trim_end_matches('/').to_string())
                     .filter(|u| !u.is_empty());
@@ -486,16 +483,14 @@ impl KernelRuntime {
     /// for `/list` slash command.
     pub fn qqbot_list_targets(&self) -> Value {
         let local_node = self.local_node_id();
-        let reg = self.list_workspaces();
+        let reg = self.gateway_workspaces();
         let (active_tasks, peers) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let tasks: Vec<ha_types::TaskSnapshot> = st
-                .tasks
-                .values()
+            let (tasks, cluster) = self.task_and_cluster_snapshot();
+            let tasks: Vec<ha_types::TaskSnapshot> = tasks
+                .into_iter()
                 .filter(|t| !t.archived && t.stage != Some(ha_types::TaskStage::Closed))
-                .cloned()
                 .collect();
-            let peers = st.cluster.peers.clone();
+            let peers = cluster.peers;
             (tasks, peers)
         };
 
@@ -609,7 +604,7 @@ impl KernelRuntime {
         }
 
         let local_node = self.local_node_id();
-        let reg = self.list_workspaces();
+        let reg = self.gateway_workspaces();
 
         // Check `[machine.project]` form first.
         if let Some((mach_raw, proj_raw)) = addr.split_once('.') {
@@ -638,8 +633,8 @@ impl KernelRuntime {
                 } else {
                     // Remote machine workspace registered locally OR known cluster peer.
                     let peer_match = {
-                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                        st.cluster.peers.keys().find(|k| k.eq_ignore_ascii_case(mach)).cloned()
+                        let cluster = self.read_cluster();
+                        cluster.peers.keys().find(|k| k.eq_ignore_ascii_case(mach)).cloned()
                     };
                     let ws_match = reg.workspaces.iter().find(|w| {
                         w.machine_id
@@ -732,8 +727,8 @@ impl KernelRuntime {
                 let mut fwd = payload.clone();
                 fwd.text = format!("[{project_address}] {body}");
                 let endpoint = {
-                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                    st.cluster
+                    let cluster = self.read_cluster();
+                    cluster
                         .peers
                         .get(&machine_id)
                         .and_then(|p| p.endpoint_url.clone())
@@ -822,7 +817,7 @@ impl KernelRuntime {
                 let res = self
                     .receive_chat(&full_prompt, Some(&agent_key), None, images)
                     .await?;
-                self.broadcast_update(
+                self.gateway_broadcast(
                     "qqbot.inbound",
                     json!({
                         "batchId": payload.batch_id,

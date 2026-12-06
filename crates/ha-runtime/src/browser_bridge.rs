@@ -1,4 +1,4 @@
-use crate::KernelRuntime;
+use crate::{KernelRuntime, OrchestrationGateway};
 use ha_operators::chrome_cdp_op::{
     chrome_cdp_capture_frame_op, chrome_cdp_dispatch_input_op, chrome_cdp_exec_op,
 };
@@ -384,7 +384,7 @@ impl KernelRuntime {
         json!({
             "sessions": sessions,
             "egoBrowserAvailable": ego_browser_available(),
-            "port": self.config.port,
+            "port": self.gateway_port(),
         })
     }
 
@@ -823,7 +823,7 @@ impl KernelRuntime {
 
         // Prepare screenshot path if requested
         let shot_path = if req.op == BrowserOpKind::Screenshot {
-            let dir = self.config.data_root.join("artifacts").join("browser");
+            let dir = self.data_root().join("artifacts").join("browser");
             let _ = std::fs::create_dir_all(&dir);
             Some(
                 dir.join(format!("{}-{}.png", req.session_id, Uuid::new_v4()))

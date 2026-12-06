@@ -1,15 +1,15 @@
 use crate::workspace::write_file_atomic;
-use crate::KernelRuntime;
+use crate::{KernelRuntime, OrchestrationGateway};
 use ha_operators::cluster_op::{
     apply_cluster_envelope, apply_ticket_report, drain_outbox_for_peer, enqueue_outbox_item,
     evaluate_lease_timeout, promote_to_active_ceo, record_incoming_ticket_dispatch,
     refresh_peer_liveness, ClusterEnvelope, ClusterEnvelopeKind, ClusterNodeRole, ClusterState,
     ClusterTicketDispatch, ClusterTicketReport, CrossMachineTicketRecord, CrossMachineTicketStatus,
-    EnvelopeApplyOutcome, LeaseCheckOutcome, PendingClusterOutboxItem, RemoteProjectSummary,
+    EnvelopeApplyOutcome, LeaseCheckOutcome, PendingClusterOutboxItem,
     CLUSTER_PROTOCOL_VERSION, CLUSTER_TICKET_DISPATCH_PROTOCOL, CLUSTER_TICKET_REPORT_PROTOCOL,
     DEFAULT_CEO_LEASE_TTL_MS, DEFAULT_HEARTBEAT_INTERVAL_MS,
 };
-use ha_types::{KernelError, TaskStatus};
+use ha_types::KernelError;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -89,14 +89,13 @@ pub(crate) fn load_initial_cluster_state(data_root: &Path) -> ClusterState {
 impl KernelRuntime {
     pub(crate) fn persist_cluster_state(&self) {
         let snap = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            st.cluster.clone()
+            self.read_cluster().clone()
         };
         if let Ok(body) = serde_json::to_string_pretty(&snap) {
-            let _ = write_file_atomic(&cluster_state_path(&self.config.data_root), &body);
+            let _ = write_file_atomic(&cluster_state_path(self.data_root()), &body);
         }
         // Keep node.json role & leaseEpoch in sync when present so /api/health always reflects live state
-        let node_path = self.config.data_root.join("node.json");
+        let node_path = self.data_root().join("node.json");
         if let Ok(raw) = std::fs::read_to_string(&node_path) {
             if let Ok(mut v) = serde_json::from_str::<Value>(&raw) {
                 if let Some(obj) = v.as_object_mut() {
@@ -118,18 +117,13 @@ impl KernelRuntime {
 
     pub fn cluster_status(&self) -> ClusterState {
         let now = now_epoch_ms();
-        let mut snapshot = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .cluster
-            .clone();
+        let mut snapshot = self.read_cluster().clone();
         refresh_peer_liveness(&mut snapshot, now, DEFAULT_CEO_LEASE_TTL_MS);
         snapshot
     }
 
     pub fn node_nicknames_path(&self) -> PathBuf {
-        self.config.data_root.join("node-nicknames.json")
+        self.data_root().join("node-nicknames.json")
     }
 
     pub fn load_node_nicknames(&self) -> BTreeMap<String, String> {
@@ -236,62 +230,10 @@ impl KernelRuntime {
             })
             .count();
 
-        let (local_node_id, account_id, role, lease_epoch, sync_version, live_tasks, waiting_tasks, projects) = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            st.cluster.sync_version = st.cluster.sync_version.saturating_add(1);
-            let mut proj_map: BTreeMap<String, RemoteProjectSummary> = BTreeMap::new();
-            for w in &st.workspaces.workspaces {
-                for p in &w.projects {
-                    proj_map.insert(
-                        p.id.clone(),
-                        RemoteProjectSummary {
-                            project_id: p.id.clone(),
-                            name: p.name.clone(),
-                            cwd: Some(w.cwd.clone()),
-                            live_tasks: 0,
-                            waiting_tasks: 0,
-                            total_tasks: 0,
-                        },
-                    );
-                }
-            }
-            let mut live_total = 0usize;
-            let mut wait_total = 0usize;
-            for t in st.tasks.values() {
-                if t.archived {
-                    continue;
-                }
-                let is_live = matches!(t.status, TaskStatus::Running | TaskStatus::Queued);
-                let is_wait = matches!(t.status, TaskStatus::Waiting | TaskStatus::Blocked);
-                if is_live {
-                    live_total += 1;
-                }
-                if is_wait {
-                    wait_total += 1;
-                }
-                if let Some(pid) = t.project_id.as_deref() {
-                    if let Some(ps) = proj_map.get_mut(pid) {
-                        ps.total_tasks += 1;
-                        if is_live {
-                            ps.live_tasks += 1;
-                        }
-                        if is_wait {
-                            ps.waiting_tasks += 1;
-                        }
-                    }
-                }
-            }
-            (
-                st.cluster.local_node_id.clone(),
-                st.cluster.account_id.clone(),
-                st.cluster.role,
-                st.cluster.lease_epoch,
-                st.cluster.sync_version,
-                live_total,
-                wait_total,
-                proj_map.into_values().collect::<Vec<_>>(),
-            )
-        };
+        let crate::gateway::LocalInfraState {
+            local_node_id, account_id, role, lease_epoch, sync_version,
+            live_tasks, waiting_tasks, projects,
+        } = self.local_infra_state();
 
         let system_metrics = self.latest_system_metrics();
         let power_mode = Some(self.power_mode_config());
@@ -311,7 +253,7 @@ impl KernelRuntime {
             role: Some(role),
             os: Some(std::env::consts::OS.to_string()),
             arch: Some(std::env::consts::ARCH.to_string()),
-            endpoint_url: self.config.advertise_url.clone(),
+            endpoint_url: self.advertised_endpoint(),
             daemon_version: Some(env!("CARGO_PKG_VERSION").to_string()),
             live_tasks,
             waiting_tasks,
@@ -328,12 +270,12 @@ impl KernelRuntime {
     pub fn promote_local_to_active_ceo(self: &Arc<Self>) -> ClusterEnvelope {
         let now = now_epoch_ms();
         {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            promote_to_active_ceo(&mut st.cluster, now);
+            let mut cluster = self.write_cluster();
+            promote_to_active_ceo(&mut cluster, now);
         }
         self.persist_cluster_state();
         let env = self.build_local_infra_envelope(ClusterEnvelopeKind::CeoHandover, None);
-        self.broadcast_update("cluster.updated", json!({ "cluster": self.cluster_status() }));
+        self.gateway_broadcast("cluster.updated", json!({ "cluster": self.cluster_status() }));
         let rt = Arc::clone(self);
         let env_clone = env.clone();
         if tokio::runtime::Handle::try_current().is_ok() {
@@ -351,8 +293,8 @@ impl KernelRuntime {
         let now = now_epoch_ms();
         let peer_id = env.from_node_id.clone();
         let outcome = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            apply_cluster_envelope(&mut st.cluster, &env, now)
+            let mut cluster = self.write_cluster();
+            apply_cluster_envelope(&mut cluster, &env, now)
         };
         match outcome {
             EnvelopeApplyOutcome::RejectedStaleEpoch {
@@ -378,7 +320,7 @@ impl KernelRuntime {
                         rt.flush_cluster_outbox_for_peer(&pid).await;
                     });
                 }
-                self.broadcast_update("cluster.updated", json!({ "cluster": status }));
+                self.gateway_broadcast("cluster.updated", json!({ "cluster": status }));
                 Ok(json!({
                     "ok": true,
                     "accepted": true,
@@ -415,8 +357,8 @@ impl KernelRuntime {
         }
 
         let (dispatch, peer_online) = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            if st.cluster.role != ClusterNodeRole::ActiveCeo {
+            let mut cluster = self.write_cluster();
+            if cluster.role != ClusterNodeRole::ActiveCeo {
                 return Err(KernelError::Invalid(
                     "only active_ceo can originate cross-machine ticket dispatch".into(),
                 ));
@@ -426,14 +368,12 @@ impl KernelRuntime {
                 .unwrap_or_else(|| {
                     format!("tkt-ceo-{}", &uuid::Uuid::new_v4().simple().to_string()[..8])
                 });
-            let project_name = st
-                .cluster
+            let project_name = cluster
                 .peers
                 .get(target)
                 .and_then(|p| p.projects.iter().find(|pr| pr.project_id == pid))
                 .map(|pr| pr.name.clone());
-            let peer_online = st
-                .cluster
+            let peer_online = cluster
                 .peers
                 .get(target)
                 .map(|p| p.online)
@@ -442,10 +382,10 @@ impl KernelRuntime {
             let dispatch = ClusterTicketDispatch {
                 protocol: CLUSTER_TICKET_DISPATCH_PROTOCOL.to_string(),
                 message_id: msg_id.clone(),
-                idempotency_key: format!("dispatch:{ticket_id}:{}", st.cluster.lease_epoch),
+                idempotency_key: format!("dispatch:{ticket_id}:{}", cluster.lease_epoch),
                 ticket_id: ticket_id.clone(),
                 parent_ticket_id: parent_ticket_id.clone(),
-                issuer_node_id: st.cluster.local_node_id.clone(),
+                issuer_node_id: cluster.local_node_id.clone(),
                 target_node_id: target.to_string(),
                 project_id: pid.to_string(),
                 project_name: project_name.clone(),
@@ -455,10 +395,10 @@ impl KernelRuntime {
                 } else {
                     clean_dir.to_string()
                 },
-                lease_epoch: st.cluster.lease_epoch,
+                lease_epoch: cluster.lease_epoch,
                 sent_at_ms: now,
             };
-            st.cluster.remote_tickets.insert(
+            cluster.remote_tickets.insert(
                 ticket_id.clone(),
                 CrossMachineTicketRecord {
                     ticket_id,
@@ -480,7 +420,7 @@ impl KernelRuntime {
             let payload = serde_json::to_value(&dispatch).unwrap_or_else(|_| json!({}));
             if !peer_online {
                 enqueue_outbox_item(
-                    &mut st.cluster,
+                    &mut cluster,
                     PendingClusterOutboxItem {
                         id: msg_id,
                         target_node_id: target.to_string(),
@@ -494,7 +434,7 @@ impl KernelRuntime {
         };
 
         self.persist_cluster_state();
-        self.broadcast_update("cluster.updated", json!({ "cluster": self.cluster_status() }));
+        self.gateway_broadcast("cluster.updated", json!({ "cluster": self.cluster_status() }));
 
         if peer_online && tokio::runtime::Handle::try_current().is_ok() {
             let rt = Arc::clone(self);
@@ -512,9 +452,9 @@ impl KernelRuntime {
                     .await
                     .is_err()
                 {
-                    let mut st = rt.state.write().unwrap_or_else(|e| e.into_inner());
+                    let mut cluster = rt.write_cluster();
                     enqueue_outbox_item(
-                        &mut st.cluster,
+                        &mut cluster,
                         PendingClusterOutboxItem {
                             id: dispatch_c.message_id.clone(),
                             target_node_id: target_s,
@@ -523,7 +463,7 @@ impl KernelRuntime {
                             created_at_ms: now_epoch_ms(),
                         },
                     );
-                    drop(st);
+                    drop(cluster);
                     rt.persist_cluster_state();
                 }
             });
@@ -570,9 +510,9 @@ impl KernelRuntime {
         };
 
         let newly_accepted = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut cluster = self.write_cluster();
             record_incoming_ticket_dispatch(
-                &mut st.cluster,
+                &mut cluster,
                 &dispatch,
                 created_local_ticket_id.clone(),
                 now,
@@ -580,7 +520,7 @@ impl KernelRuntime {
             .map_err(KernelError::Invalid)?
         };
         self.persist_cluster_state();
-        self.broadcast_update("cluster.updated", json!({ "cluster": self.cluster_status() }));
+        self.gateway_broadcast("cluster.updated", json!({ "cluster": self.cluster_status() }));
         Ok(json!({
             "ok": true,
             "accepted": newly_accepted,
@@ -601,9 +541,8 @@ impl KernelRuntime {
     ) -> Result<Value, KernelError> {
         let now = now_epoch_ms();
         let (report, origin_online) = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            let rec = st
-                .cluster
+            let mut cluster = self.write_cluster();
+            let rec = cluster
                 .remote_tickets
                 .get(ticket_id)
                 .cloned()
@@ -612,20 +551,19 @@ impl KernelRuntime {
             let report = ClusterTicketReport {
                 protocol: CLUSTER_TICKET_REPORT_PROTOCOL.to_string(),
                 message_id: msg_id.clone(),
-                idempotency_key: format!("report:{ticket_id}:{status}:{}", st.cluster.lease_epoch),
+                idempotency_key: format!("report:{ticket_id}:{status}:{}", cluster.lease_epoch),
                 ticket_id: ticket_id.to_string(),
                 origin_node_id: rec.issuer_node_id.clone(),
-                executor_node_id: st.cluster.local_node_id.clone(),
+                executor_node_id: cluster.local_node_id.clone(),
                 project_id: rec.project_id.clone(),
                 status: status.to_string(),
                 summary: summary.to_string(),
                 block_reason: block_reason.clone(),
-                lease_epoch: st.cluster.lease_epoch,
+                lease_epoch: cluster.lease_epoch,
                 sent_at_ms: now,
             };
-            apply_ticket_report(&mut st.cluster, &report, now).map_err(KernelError::Invalid)?;
-            let origin_online = st
-                .cluster
+            apply_ticket_report(&mut cluster, &report, now).map_err(KernelError::Invalid)?;
+            let origin_online = cluster
                 .peers
                 .get(&rec.issuer_node_id)
                 .map(|p| p.online)
@@ -633,7 +571,7 @@ impl KernelRuntime {
             if !origin_online {
                 let payload = serde_json::to_value(&report).unwrap_or_else(|_| json!({}));
                 enqueue_outbox_item(
-                    &mut st.cluster,
+                    &mut cluster,
                     PendingClusterOutboxItem {
                         id: msg_id,
                         target_node_id: rec.issuer_node_id.clone(),
@@ -646,7 +584,7 @@ impl KernelRuntime {
             (report, origin_online)
         };
         self.persist_cluster_state();
-        self.broadcast_update("cluster.updated", json!({ "cluster": self.cluster_status() }));
+        self.gateway_broadcast("cluster.updated", json!({ "cluster": self.cluster_status() }));
 
         if origin_online && tokio::runtime::Handle::try_current().is_ok() {
             let rt = Arc::clone(self);
@@ -663,9 +601,9 @@ impl KernelRuntime {
                     .await
                     .is_err()
                 {
-                    let mut st = rt.state.write().unwrap_or_else(|e| e.into_inner());
+                    let mut cluster = rt.write_cluster();
                     enqueue_outbox_item(
-                        &mut st.cluster,
+                        &mut cluster,
                         PendingClusterOutboxItem {
                             id: report_c.message_id.clone(),
                             target_node_id: report_c.origin_node_id.clone(),
@@ -674,7 +612,7 @@ impl KernelRuntime {
                             created_at_ms: now_epoch_ms(),
                         },
                     );
-                    drop(st);
+                    drop(cluster);
                     rt.persist_cluster_state();
                 }
             });
@@ -694,8 +632,8 @@ impl KernelRuntime {
     ) -> Result<Value, KernelError> {
         let now = now_epoch_ms();
         let next_status = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            apply_ticket_report(&mut st.cluster, &report, now).map_err(KernelError::Invalid)?
+            let mut cluster = self.write_cluster();
+            apply_ticket_report(&mut cluster, &report, now).map_err(KernelError::Invalid)?
         };
         self.persist_cluster_state();
         let status_label = match next_status {
@@ -717,7 +655,7 @@ impl KernelRuntime {
             report.summary,
             reason_line
         );
-        self.append_chat(
+        self.gateway_append_chat(
             "system",
             &report_msg,
             Some(ha_types::DEFAULT_CEO_AGENT_KEY),
@@ -730,7 +668,7 @@ impl KernelRuntime {
             &format!("跨机器 Ticket {} {}", report.ticket_id, status_label),
             &report_msg,
         );
-        self.broadcast_update("cluster.updated", json!({ "cluster": self.cluster_status() }));
+        self.gateway_broadcast("cluster.updated", json!({ "cluster": self.cluster_status() }));
         Ok(json!({
             "ok": true,
             "ticketId": report.ticket_id,
@@ -741,8 +679,8 @@ impl KernelRuntime {
     /// Flushes queued `pending_outbox` items for a peer once it reconnects.
     pub(crate) async fn flush_cluster_outbox_for_peer(&self, peer_node_id: &str) {
         let items = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            drain_outbox_for_peer(&mut st.cluster, peer_node_id)
+            let mut cluster = self.write_cluster();
+            drain_outbox_for_peer(&mut cluster, peer_node_id)
         };
         if items.is_empty() {
             return;
@@ -758,9 +696,9 @@ impl KernelRuntime {
             }
         }
         if !failed.is_empty() {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let mut cluster = self.write_cluster();
             for item in failed {
-                enqueue_outbox_item(&mut st.cluster, item);
+                enqueue_outbox_item(&mut cluster, item);
             }
         }
         self.persist_cluster_state();
@@ -770,11 +708,11 @@ impl KernelRuntime {
         let targets: Vec<String> = if let Some(ref to) = env.to_node_id {
             vec![to.clone()]
         } else {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            st.cluster
+            let cluster = self.read_cluster();
+            cluster
                 .peers
                 .values()
-                .filter(|p| p.online && p.node_id != st.cluster.local_node_id)
+                .filter(|p| p.online && p.node_id != cluster.local_node_id)
                 .map(|p| p.node_id.clone())
                 .collect()
         };
@@ -811,15 +749,15 @@ impl KernelRuntime {
         let body = resp.json::<Value>().await.unwrap_or_else(|_| json!({ "ok": true }));
         let now = now_epoch_ms();
         {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            st.cluster.last_ceo_heartbeat_ms = now;
+            let mut cluster = self.write_cluster();
+            cluster.last_ceo_heartbeat_ms = now;
             if let Some(ceo_id) = body
                 .get("activeCeoNodeId")
                 .or_else(|| body.get("localNodeId"))
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
             {
-                st.cluster.active_ceo_node_id = Some(ceo_id.to_string());
+                cluster.active_ceo_node_id = Some(ceo_id.to_string());
             }
         }
         Ok(body)
@@ -841,24 +779,24 @@ impl KernelRuntime {
             ));
             loop {
                 interval.tick().await;
-                if let Some(ref ceo_url) = rt.config.ceo_url {
+                if let Some(ref ceo_url) = rt.configured_ceo_url() {
                     let _ = rt.sync_with_ceo_url(ceo_url).await;
                 }
                 let now = now_epoch_ms();
                 let (role, active_ceo, should_elect) = {
-                    let mut st = rt.state.write().unwrap_or_else(|e| e.into_inner());
-                    refresh_peer_liveness(&mut st.cluster, now, DEFAULT_CEO_LEASE_TTL_MS);
+                    let mut cluster = rt.write_cluster();
+                    refresh_peer_liveness(&mut cluster, now, DEFAULT_CEO_LEASE_TTL_MS);
                     let elect = matches!(
-                        evaluate_lease_timeout(&st.cluster, now, DEFAULT_CEO_LEASE_TTL_MS),
+                        evaluate_lease_timeout(&cluster, now, DEFAULT_CEO_LEASE_TTL_MS),
                         LeaseCheckOutcome::ShouldElect { .. }
                     );
                     (
-                        st.cluster.role,
-                        st.cluster.active_ceo_node_id.clone(),
+                        cluster.role,
+                        cluster.active_ceo_node_id.clone(),
                         elect,
                     )
                 };
-                if role == ClusterNodeRole::LocalPresident && should_elect && rt.config.ceo_url.is_none() {
+                if role == ClusterNodeRole::LocalPresident && should_elect && rt.configured_ceo_url().is_none() {
                     let _ = rt.promote_local_to_active_ceo();
                     continue;
                 }
@@ -882,13 +820,13 @@ impl KernelRuntime {
     }
 
     pub fn is_active_ceo_node(&self) -> bool {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        st.cluster.role == ClusterNodeRole::ActiveCeo
+        let cluster = self.read_cluster();
+        cluster.role == ClusterNodeRole::ActiveCeo
     }
 
     pub fn local_node_id(&self) -> String {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        st.cluster.local_node_id.clone()
+        let cluster = self.read_cluster();
+        cluster.local_node_id.clone()
     }
 
     /// Receives a structured provider error report (from a local project agent or a remote
@@ -906,8 +844,8 @@ impl KernelRuntime {
             report.code.trim()
         );
         let existing_open_tid = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            st.tasks.values().find_map(|t| {
+            let (tasks, _) = self.task_and_cluster_snapshot();
+            tasks.iter().find_map(|t| {
                 let is_open = !t.archived && t.stage != Some(ha_types::TaskStage::Closed);
                 let is_ceo = t.agent_key.as_deref() == Some(ha_types::DEFAULT_CEO_AGENT_KEY)
                     || t.current_owner.as_deref() == Some(ha_types::DEFAULT_CEO_AGENT_KEY);
@@ -920,7 +858,7 @@ impl KernelRuntime {
             })
         };
         if let Some(existing_tid) = existing_open_tid {
-            self.broadcast_update(
+            self.gateway_broadcast(
                 "provider.error_reported",
                 json!({
                     "deduplicated": true,
@@ -984,7 +922,7 @@ impl KernelRuntime {
             &title,
             &directive,
         );
-        let created = self.create_task(
+        let created = self.gateway_create_task(
             crate::TaskCreateInput {
                 title,
                 directive,
@@ -999,7 +937,7 @@ impl KernelRuntime {
             },
             true,
         )?;
-        self.broadcast_update(
+        self.gateway_broadcast(
             "provider.error_reported",
             json!({
                 "deduplicated": false,
@@ -1023,16 +961,13 @@ impl KernelRuntime {
     ///   with durable ZTerm `provider.error` envelope fallback.
     pub fn report_provider_error_to_active_ceo(self: &Arc<Self>, report: ProviderErrorReport) {
         let (is_ceo, active_ceo_id, ceo_http_url) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let is_ceo = st.cluster.role == ClusterNodeRole::ActiveCeo;
-            let ceo_id = st.cluster.active_ceo_node_id.clone();
-            let http_url = self
-                .config
-                .ceo_url
-                .clone()
+            let cluster = self.read_cluster();
+            let is_ceo = cluster.role == ClusterNodeRole::ActiveCeo;
+            let ceo_id = cluster.active_ceo_node_id.clone();
+            let http_url = self.configured_ceo_url()
                 .or_else(|| {
                     ceo_id.as_deref().and_then(|id| {
-                        st.cluster
+                        cluster
                             .peers
                             .get(id)
                             .and_then(|p| p.endpoint_url.clone())
