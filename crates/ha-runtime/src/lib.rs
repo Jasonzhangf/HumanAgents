@@ -3879,6 +3879,7 @@ impl KernelRuntime {
                     "models": e.models,
                     "headers": e.headers,
                     "effort": e.effort,
+                    "promptMode": e.prompt_mode,
                     "timeoutMs": e.timeout_ms,
                     "oauthStatus": oauth_status,
                 })

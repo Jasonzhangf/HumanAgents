@@ -9,7 +9,7 @@
 //!   orchestration and context tools via the local `/api/tasks/{id}/kernel-tool` bridge endpoint.
 
 use crate::KernelRuntime;
-use ha_types::{ConsoleAgentRole, KernelError, SandboxMode, SubagentRole, TaskSnapshot};
+use ha_types::{ConsoleAgentRole, KernelError, SandboxMode, SubagentRole, TaskSnapshot, TaskStatus};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -104,31 +104,71 @@ pub async fn list_agy_models() -> Result<Vec<String>, String> {
     Ok(models)
 }
 
+/// Builds CLI arguments for minimal single-turn `agy` probe.
+pub(crate) fn build_agy_probe_args(model: &str, effort: Option<&str>) -> Vec<String> {
+    let mut args = vec!["--model".to_string(), model.to_string()];
+    if let Some(eff) = effort.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--effort".to_string());
+        args.push(eff.to_string());
+    }
+    args.extend(
+        [
+            "--mode",
+            "plan",
+            "--dangerously-skip-permissions",
+            "--disable-slash-commands",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--print-timeout",
+            "30s",
+            "--print=",
+        ]
+        .into_iter()
+        .map(ToString::to_string),
+    );
+    args
+}
+
+/// Determines whether `turn_loop` should auto-close / return ownership after a single AGY turn.
+/// Returns `false` if the task already transitioned via `kernel-tool` (e.g. `task.close`,
+/// `task.handoff`, `ask.user`, `permission.request`, or spawned live child tasks).
+pub fn should_auto_close_after_agy_turn(
+    latest_snap: &TaskSnapshot,
+    holder: &str,
+    has_live_children: bool,
+) -> bool {
+    if latest_snap.status.is_terminal() {
+        return false;
+    }
+    if matches!(
+        latest_snap.status,
+        TaskStatus::Waiting | TaskStatus::Blocked | TaskStatus::ReadyForReview
+    ) {
+        return false;
+    }
+    if latest_snap
+        .current_owner
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|owner| owner != holder)
+    {
+        return false;
+    }
+    !has_live_children
+}
+
 /// Minimal single-turn probe against `agy` CLI verifying `init.model` and `result.status == SUCCESS`.
 pub async fn probe_agy_model(model: &str, effort: Option<&str>) -> Result<(String, u64), String> {
     let bin = resolve_agy_binary()?;
     let started = std::time::Instant::now();
     let mut cmd = Command::new(&bin);
-    cmd.arg("--model").arg(model);
-    if let Some(eff) = effort.map(str::trim).filter(|s| !s.is_empty()) {
-        cmd.arg("--effort").arg(eff);
-    }
-    cmd.args([
-        "--mode",
-        "plan",
-        "--dangerously-skip-permissions",
-        "--disable-slash-commands",
-        "--input-format",
-        "stream-json",
-        "--output-format",
-        "stream-json",
-        "--print-timeout",
-        "30",
-        "--print=",
-    ])
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
+    cmd.args(build_agy_probe_args(model, effort))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
     let mut child = cmd.spawn().map_err(|e| format!("启动 agy 探针失败：{e}"))?;
     if let Some(mut stdin) = child.stdin.take() {
@@ -470,5 +510,136 @@ fn update_agy_usage(dst: &mut AgyUsage, u: &Value) {
         dst.total_tokens = dst.total_tokens.max(v);
     } else {
         dst.total_tokens = dst.input_tokens + dst.output_tokens;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides, ProviderPoolEntry};
+    use ha_operators::task_ops::TaskCreateInput;
+
+    #[test]
+    fn build_agy_probe_args_uses_duration_unit_for_print_timeout() {
+        let args = build_agy_probe_args("gemini-4-neon-medium", Some("medium"));
+        let idx = args
+            .iter()
+            .position(|a| a == "--print-timeout")
+            .expect("missing --print-timeout flag");
+        assert_eq!(args.get(idx + 1).map(String::as_str), Some("30s"));
+        assert!(args.iter().any(|a| a == "--effort"));
+        assert!(args.iter().any(|a| a == "medium"));
+    }
+
+    #[test]
+    fn parse_agy_endpoint_marker_distinguishes_modes_and_effort() {
+        assert_eq!(
+            parse_agy_endpoint_marker("agy://native?effort=high"),
+            Some(("native".to_string(), Some("high".to_string())))
+        );
+        assert_eq!(
+            parse_agy_endpoint_marker("agy://humanagent?effort=medium"),
+            Some(("humanagent".to_string(), Some("medium".to_string())))
+        );
+        assert_eq!(
+            parse_agy_endpoint_marker("agy://other"),
+            Some(("humanagent".to_string(), None))
+        );
+        assert_eq!(parse_agy_endpoint_marker("http://127.0.0.1:4444"), None);
+    }
+
+    #[test]
+    fn should_auto_close_respects_kernel_tool_transitions_and_live_children() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-agy-close-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let created = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "AGY close check".into(),
+                    directive: "Check auto close rules".into(),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let mut snap = created.snapshot;
+        snap.status = TaskStatus::Running;
+        snap.current_owner = Some("gp-mvp:ceo".to_string());
+
+        assert!(should_auto_close_after_agy_turn(&snap, "gp-mvp:ceo", false));
+        assert!(!should_auto_close_after_agy_turn(&snap, "gp-mvp:ceo", true));
+
+        let mut handed_off = snap.clone();
+        handed_off.current_owner = Some("proj-a:explicit".to_string());
+        assert!(!should_auto_close_after_agy_turn(&handed_off, "gp-mvp:ceo", false));
+
+        for non_closing_status in [
+            TaskStatus::Waiting,
+            TaskStatus::Blocked,
+            TaskStatus::ReadyForReview,
+            TaskStatus::Succeeded,
+            TaskStatus::Stopped,
+            TaskStatus::Failed,
+        ] {
+            let mut s = snap.clone();
+            s.status = non_closing_status;
+            assert!(!should_auto_close_after_agy_turn(&s, "gp-mvp:ceo", false));
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn provider_pool_config_exposes_agy_prompt_mode() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-agy-pool-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let view = rt
+            .upsert_provider_pool_entry(ProviderPoolEntry {
+                id: "agy-native-test".into(),
+                kind: "agy".into(),
+                label: Some("AGY Native".into()),
+                enabled: true,
+                protocol: None,
+                base_url: None,
+                api_key: None,
+                profile: None,
+                model: Some("gemini-4-neon-medium".into()),
+                models: vec!["gemini-4-neon-medium".into()],
+                headers: BTreeMap::new(),
+                effort: Some("medium".into()),
+                prompt_mode: Some("native".into()),
+                timeout_ms: None,
+            })
+            .unwrap();
+        let pool = view
+            .get("pool")
+            .and_then(|v| v.as_array())
+            .expect("pool array");
+        let entry = pool
+            .iter()
+            .find(|e| e.get("id").and_then(|v| v.as_str()) == Some("agy-native-test"))
+            .expect("agy-native-test entry");
+        assert_eq!(
+            entry.get("promptMode").and_then(|v| v.as_str()),
+            Some("native")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -542,36 +542,54 @@ impl KernelRuntime {
                                 total_tokens: agy_out.usage.total_tokens,
                                 latency_ms: agy_out.latency_ms,
                             });
-                            let is_sub_or_implicit = snap.parent_task_id.is_some()
-                                || ConsoleAgentRole::from_agent_key(&holder) == ConsoleAgentRole::Implicit;
-                            if is_sub_or_implicit {
-                                let _ = self.return_ownership_to_creator(
-                                    task_id,
-                                    &snap,
-                                    &holder,
-                                    "succeeded",
-                                    &agy_out.response_text,
-                                );
-                            } else {
-                                self.ensure_terminal_checkpoint_and_summary(
-                                    task_id,
-                                    "succeeded",
-                                    Some(&agy_out.response_text),
-                                    &format!("AGY ({agy_prompt_mode}) 单轮执行完成并收口"),
-                                    &[],
-                                );
-                                let _ = ha_operators::task_ops::task_close_op(
-                                    &self.store,
-                                    task_id,
-                                    &holder,
-                                    &[],
-                                    "succeeded",
-                                    Some(&agy_out.response_text),
-                                );
+                            let latest_snap = self
+                                .store
+                                .rebuild_task_snapshot(task_id)
+                                .unwrap_or_else(|| snap.clone());
+                            let has_live_children = self
+                                .read_state()
+                                .tasks
+                                .values()
+                                .any(|t| t.parent_task_id.as_deref() == Some(task_id) && t.status.is_live());
+                            if crate::agy_backend::should_auto_close_after_agy_turn(
+                                &latest_snap,
+                                &holder,
+                                has_live_children,
+                            ) {
+                                let is_sub_or_implicit = latest_snap.parent_task_id.is_some()
+                                    || ConsoleAgentRole::from_agent_key(&holder) == ConsoleAgentRole::Implicit;
+                                if is_sub_or_implicit {
+                                    let _ = self.return_ownership_to_creator(
+                                        task_id,
+                                        &latest_snap,
+                                        &holder,
+                                        "succeeded",
+                                        &agy_out.response_text,
+                                    );
+                                } else {
+                                    self.ensure_terminal_checkpoint_and_summary(
+                                        task_id,
+                                        "succeeded",
+                                        Some(&agy_out.response_text),
+                                        &format!("AGY ({agy_prompt_mode}) 单轮执行完成并收口"),
+                                        &[],
+                                    );
+                                    let _ = ha_operators::task_ops::task_close_op(
+                                        &self.store,
+                                        task_id,
+                                        &holder,
+                                        &[],
+                                        "succeeded",
+                                        Some(&agy_out.response_text),
+                                    );
+                                }
                             }
                             break;
                         }
                         Err(e) => {
+                            if *abort_rx.borrow() {
+                                break;
+                            }
                             if !used_failover {
                                 if let Ok(Some((fb_ep, fb_pid, fb_key))) = self
                                     .resolve_fallback_endpoint_with_meta_for_task(
