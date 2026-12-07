@@ -2,13 +2,22 @@ use ha_config::{canonical_provider_id, ProviderPoolEntry, SubagentDefaultConfig}
 use ha_types::{ConsoleAgentRole, SubagentRole, TaskSnapshot, DEFAULT_CEO_AGENT_KEY};
 use std::collections::{BTreeMap, HashSet};
 
-/// Maps a task snapshot to its canonical role routing key (`planner`, `reviewer`, `worker`,
-/// `ceo`, `explicit`, `implicit`, or `memory`).
+/// Maps a task snapshot to its canonical role routing key (`planner`, `task_review`,
+/// `memory_review`, `worker`, `ceo`, `explicit`, `implicit`, `memory`, or `patrol`).
 pub fn role_routing_key_for_task(snap: &TaskSnapshot) -> &'static str {
     if let Some(sub) = snap.subagent_role {
         return match sub {
             SubagentRole::Planner => "planner",
-            SubagentRole::Reviewer => "reviewer",
+            SubagentRole::Reviewer => {
+                let creator = snap.creator_id.as_deref().unwrap_or("");
+                if creator.starts_with("framework-memory-reviewer:")
+                    || creator.starts_with("framework-memory-reconcile:")
+                {
+                    "memory_review"
+                } else {
+                    "task_review"
+                }
+            }
             SubagentRole::Worker => "worker",
             SubagentRole::Auditor => "auditor",
         };
@@ -28,6 +37,24 @@ pub fn role_routing_key_for_task(snap: &TaskSnapshot) -> &'static str {
     }
 }
 
+/// Resolves the effective `SubagentDefaultConfig` for `role_key`, preserving backward
+/// compatibility with legacy `[subagents.reviewer]` when `task_review` or `memory_review`
+/// is not explicitly configured.
+pub fn resolve_role_default_config<'a>(
+    role_key: &str,
+    subagent_defaults: &'a BTreeMap<String, SubagentDefaultConfig>,
+) -> Option<&'a SubagentDefaultConfig> {
+    match role_key {
+        "task_review" => subagent_defaults
+            .get("task_review")
+            .or_else(|| subagent_defaults.get("reviewer")),
+        "memory_review" => subagent_defaults
+            .get("memory_review")
+            .or_else(|| subagent_defaults.get("reviewer")),
+        other => subagent_defaults.get(other),
+    }
+}
+
 /// Resolves the next untried backup `(provider_id, optional_model)` for a task role when
 /// the primary (or previous fallback) provider fails.
 ///
@@ -44,7 +71,7 @@ pub fn resolve_next_fallback_provider_spec(
     default_model_id: Option<&str>,
 ) -> Option<(String, Option<String>)> {
     let is_ceo = role_key == "ceo";
-    let role_cfg = subagent_defaults.get(role_key);
+    let role_cfg = resolve_role_default_config(role_key, subagent_defaults);
     let strategy = role_cfg
         .and_then(|c| c.failover_strategy.as_deref())
         .map(str::trim)
@@ -101,7 +128,15 @@ pub fn resolve_next_fallback_provider_spec(
     // 3. CEO Emergency All-Provider Failover: walk all role-configured providers (explicit/implicit/
     //    planner/reviewer/worker), then every remaining enabled provider in `provider_pool`.
     if is_ceo {
-        for other_role in ["explicit", "implicit", "planner", "reviewer", "worker"] {
+        for other_role in [
+            "explicit",
+            "implicit",
+            "planner",
+            "task_review",
+            "memory_review",
+            "reviewer",
+            "worker",
+        ] {
             if let Some(rcfg) = subagent_defaults.get(other_role) {
                 for cand in [
                     (rcfg.provider.as_deref(), rcfg.model.as_deref()),
@@ -230,6 +265,82 @@ pub fn resolve_model_for_provider_entry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn splits_task_review_and_memory_review_routing_keys_with_legacy_reviewer_fallback() {
+        let mk_rev = |creator: &str| -> TaskSnapshot {
+            serde_json::from_value(serde_json::json!({
+                "taskId": "t-rev",
+                "title": "rev",
+                "directive": "rev",
+                "ownerEpoch": 1,
+                "status": "queued",
+                "turnCount": 1,
+                "createdAt": "2026-12-07T00:00:00Z",
+                "updatedAt": "2026-12-07T00:00:00Z",
+                "subagentRole": "reviewer",
+                "creatorId": creator,
+            }))
+            .expect("valid TaskSnapshot")
+        };
+
+        let task_rev = mk_rev("proj-demo:implicit");
+        assert_eq!(role_routing_key_for_task(&task_rev), "task_review");
+
+        let mem_rev = mk_rev("framework-memory-reviewer:mem-1:manual");
+        assert_eq!(role_routing_key_for_task(&mem_rev), "memory_review");
+
+        let reconcile_rev = mk_rev("framework-memory-reconcile:run-1");
+        assert_eq!(role_routing_key_for_task(&reconcile_rev), "memory_review");
+
+        let mut defaults = BTreeMap::new();
+        defaults.insert(
+            "reviewer".to_string(),
+            SubagentDefaultConfig {
+                provider: Some("legacy-rev".into()),
+                ..Default::default()
+            },
+        );
+        // Legacy fallback works when split keys are absent
+        assert_eq!(
+            resolve_role_default_config("task_review", &defaults)
+                .and_then(|c| c.provider.as_deref()),
+            Some("legacy-rev")
+        );
+        assert_eq!(
+            resolve_role_default_config("memory_review", &defaults)
+                .and_then(|c| c.provider.as_deref()),
+            Some("legacy-rev")
+        );
+
+        // Explicit task_review & memory_review override legacy reviewer independently
+        defaults.insert(
+            "task_review".to_string(),
+            SubagentDefaultConfig {
+                provider: Some("agy-default".into()),
+                model: Some("claude-sonnet-4".into()),
+                ..Default::default()
+            },
+        );
+        defaults.insert(
+            "memory_review".to_string(),
+            SubagentDefaultConfig {
+                provider: Some("rcc-responses".into()),
+                model: Some("gpt-5.4-mini".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            resolve_role_default_config("task_review", &defaults)
+                .and_then(|c| c.provider.as_deref()),
+            Some("agy-default")
+        );
+        assert_eq!(
+            resolve_role_default_config("memory_review", &defaults)
+                .and_then(|c| c.provider.as_deref()),
+            Some("rcc-responses")
+        );
+    }
 
     fn make_entry(id: &str, kind: &str, model: Option<&str>, models: &[&str]) -> ProviderPoolEntry {
         ProviderPoolEntry {

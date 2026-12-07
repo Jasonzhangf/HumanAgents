@@ -191,8 +191,12 @@ export async function openProvidersModal({ onChanged = null } = {}) {
                 <select id="prov-def-planner" class="ws-modal-input">${providerSelectOptions(subDefaults.planner?.provider || '')}</select>
               </label>
               <label class="ws-modal-field">
-                <span>Reviewer 子 Agent 默认 Provider</span>
-                <select id="prov-def-reviewer" class="ws-modal-input">${providerSelectOptions(subDefaults.reviewer?.provider || '')}</select>
+                <span>Task Review（任务审查）Provider</span>
+                <select id="prov-def-task-review" class="ws-modal-input">${providerSelectOptions(subDefaults.task_review?.provider || subDefaults.reviewer?.provider || '')}</select>
+              </label>
+              <label class="ws-modal-field">
+                <span>Memory Review（记忆审查）Provider</span>
+                <select id="prov-def-memory-review" class="ws-modal-input">${providerSelectOptions(subDefaults.memory_review?.provider || '')}</select>
               </label>
             </div>
             <div class="ws-modal-footer" style="margin-top:2px;">
@@ -293,7 +297,8 @@ export async function openProvidersModal({ onChanged = null } = {}) {
           subagentDefaults: {
             worker: mkSub('prov-def-worker'),
             planner: mkSub('prov-def-planner'),
-            reviewer: mkSub('prov-def-reviewer'),
+            task_review: mkSub('prov-def-task-review'),
+            memory_review: mkSub('prov-def-memory-review'),
           },
         });
         feedbackText = '已更新默认 Provider 与子 Agent 角色路由并写入 config.toml。';

@@ -88,8 +88,8 @@ function formatRelativeTime(iso) {
   return `${Math.floor(diffSec / 86400)} 天前`;
 }
 
-function computeMemoryRenderSignature(scopeKey, activeTab, selectedId, searchQuery, pendingGroups, storedGroups, autoReject, reconcileData) {
-  const parts = [scopeKey, `tab:${activeTab}`, `sel:${selectedId || ''}`, `q:${searchQuery || ''}`, autoReject ? 'auto:1' : 'auto:0'];
+function computeMemoryRenderSignature(scopeKey, activeTab, selectedId, searchQuery, pendingGroups, storedGroups, autoReject, reconcileData, checkedIds = []) {
+  const parts = [scopeKey, `tab:${activeTab}`, `sel:${selectedId || ''}`, `chk:${checkedIds.join(',')}`, `q:${searchQuery || ''}`, autoReject ? 'auto:1' : 'auto:0'];
   const run = reconcileData?.latestRun || null;
   if (run) {
     parts.push([
@@ -259,14 +259,24 @@ function renderMemoryReconcileSectionHtml(reconcileData) {
   `;
 }
 
-function renderMemoryListPaneHtml(groups, selectedId, activeTab, searchQuery) {
+function renderMemoryListPaneHtml(groups, selectedId, activeTab, searchQuery, checkedSet = new Set()) {
   const searchBar = activeTab === 'stored'
     ? `
       <div class="mem-search-wrap">
         <input type="search" class="mem-comment-input mem-search-input" data-mem-search="true" placeholder="筛选已入库记忆（标题 / 正文 / 项目）..." value="${esc(searchQuery || '')}" />
       </div>
     `
-    : '';
+    : (groups.length > 0
+      ? `
+        <div class="mem-search-wrap" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-bottom:1px solid rgba(255,255,255,0.08);">
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
+            <input type="checkbox" data-mem-select-all="true" ${checkedSet.size > 0 && checkedSet.size === groups.reduce((acc, g) => acc + (g.items?.length || 0), 0) ? 'checked' : ''} />
+            <span>批量选择 (${checkedSet.size})</span>
+          </label>
+          <span class="muted" style="font-size:11px;">每条独立并发审计</span>
+        </div>
+      `
+      : '');
 
   if (!groups.length) {
     const emptyText = activeTab === 'pending'
@@ -286,6 +296,7 @@ function renderMemoryListPaneHtml(groups, selectedId, activeTab, searchQuery) {
         ${(g.items || []).map((item) => {
           const itemId = item.id || item.candidateId || '';
           const isSel = itemId && itemId === selectedId;
+          const isChecked = activeTab === 'pending' && itemId && checkedSet.has(itemId);
           const titleText = String(item.title || '未命名记忆').trim();
           const metaRight = activeTab === 'pending'
             ? formatRelativeTime(item.createdAt)
@@ -296,8 +307,9 @@ function renderMemoryListPaneHtml(groups, selectedId, activeTab, searchQuery) {
             : '';
           const snippet = String(item.content || '').replace(/\s+/g, ' ').trim().slice(0, 72);
           return `
-            <button type="button" class="mem-list-row ${isSel ? 'active' : ''}" data-mem-select="${esc(itemId)}">
+            <div class="mem-list-row ${isSel ? 'active' : ''}" data-mem-select="${esc(itemId)}" role="button" tabindex="0">
               <div class="mem-list-row-top">
+                ${activeTab === 'pending' ? `<input type="checkbox" data-mem-check="${esc(itemId)}" ${isChecked ? 'checked' : ''} style="margin-right:6px;flex-shrink:0;" aria-label="选择记忆 ${esc(titleText)}" />` : ''}
                 <span class="mem-list-row-title">${esc(titleText)}</span>
                 ${adviceTag}
               </div>
@@ -306,7 +318,7 @@ function renderMemoryListPaneHtml(groups, selectedId, activeTab, searchQuery) {
                 <span>${esc(scopeLabel(item.scope))}</span>
                 <span>${esc(metaRight)}</span>
               </div>
-            </button>
+            </div>
           `;
         }).join('')}
       </div>
@@ -459,6 +471,15 @@ export async function renderMemoryApprovalsView(containerEl, projectId, forceRed
   const selectedIdx = activeFlat.findIndex((it) => (it.id || it.candidateId) === selectedId);
   state.lastMemoryCenterFlatIds = activeFlat.map((it) => it.id || it.candidateId || '').filter(Boolean);
 
+  if (!(state.selectedMemoryReviewIds instanceof Set)) {
+    state.selectedMemoryReviewIds = new Set();
+  }
+  const pendingIdSet = new Set(pendingFlat.map((it) => it.id || it.candidateId || '').filter(Boolean));
+  for (const oldId of Array.from(state.selectedMemoryReviewIds)) {
+    if (!pendingIdSet.has(oldId)) state.selectedMemoryReviewIds.delete(oldId);
+  }
+  const checkedIds = Array.from(state.selectedMemoryReviewIds).sort();
+
   const autoReject = isMemoryAutoRejectEnabled();
   const nextSig = computeMemoryRenderSignature(
     scopeKey,
@@ -469,6 +490,7 @@ export async function renderMemoryApprovalsView(containerEl, projectId, forceRed
     storedGroups,
     autoReject,
     reconcileData,
+    checkedIds,
   );
   const stillSameScope = Boolean(containerEl.querySelector('.mem-approvals-root'))
     && containerEl.dataset.memViewScope === scopeKey;
@@ -494,7 +516,8 @@ export async function renderMemoryApprovalsView(containerEl, projectId, forceRed
       <div class="mem-head-actions">
         <button type="button" class="subtle-btn" data-run-memory-reconcile="true" ${isReconciling ? 'disabled' : ''} title="将已入库的 Ontology 与记忆规则和当前代码现状逐条比对，列出冲突交由人工裁决">${isReconciling ? '记忆核对中...' : '记忆核对'}</button>
         <button type="button" class="subtle-btn mem-auto-toggle ${autoReject ? 'is-on' : ''}" data-toggle-mem-auto-review="true" title="开启后：独立审计判定拒绝将自动拒绝；判定通过仍保留待人工确认入库">Auto 拒绝：${autoReject ? '开' : '关'}</button>
-        ${activeTab === 'pending' && pendingTotal > 0 ? '<button type="button" class="subtle-btn" data-review-all-mem="true" title="对当前列表全部待审记忆发起独立 Reviewer 审计">全部独立审计</button>' : ''}
+        ${activeTab === 'pending' && checkedIds.length > 0 ? `<button type="button" class="send-btn" data-review-selected-mem="true" title="并发派发独立 Memory Review 审计已勾选的 ${checkedIds.length} 条记忆">并发审计已选 (${checkedIds.length})</button>` : ''}
+        ${activeTab === 'pending' && pendingTotal > 0 ? '<button type="button" class="subtle-btn" data-review-all-mem="true" title="对当前列表全部待审记忆并发发起独立 Memory Review 审计">全部并发审计</button>' : ''}
         <button type="button" class="subtle-btn" data-back-to-session="true">返回会话</button>
       </div>
     </div>
@@ -512,7 +535,7 @@ export async function renderMemoryApprovalsView(containerEl, projectId, forceRed
   const splitHtml = `
     <div class="mem-center-split">
       <aside class="mem-center-list" aria-label="记忆列表">
-        ${renderMemoryListPaneHtml(activeGroups, selectedId, activeTab, searchQuery)}
+        ${renderMemoryListPaneHtml(activeGroups, selectedId, activeTab, searchQuery, state.selectedMemoryReviewIds)}
       </aside>
       <section class="mem-center-preview" aria-label="记忆详情预览">
         ${renderMemoryPreviewPaneHtml(activeFlat, selectedIdx, activeTab)}

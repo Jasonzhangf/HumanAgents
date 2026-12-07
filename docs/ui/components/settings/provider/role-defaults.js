@@ -207,7 +207,8 @@ export function createRoleDefaultsBinder(state) {
             implicit: cleanSlot(state.routingDraft.implicit),
             worker: cleanSlot(state.routingDraft.worker),
             planner: cleanSlot(state.routingDraft.planner),
-            reviewer: cleanSlot(state.routingDraft.reviewer),
+            task_review: cleanSlot(state.routingDraft.task_review),
+            memory_review: cleanSlot(state.routingDraft.memory_review),
             auditor: cleanSlot(state.routingDraft.auditor),
           },
         });

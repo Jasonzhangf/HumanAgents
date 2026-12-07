@@ -431,7 +431,9 @@ export async function renderUsageStatsView(containerEl) {
           <option value="">全部工作角色</option>
           <option value="planner" ${uiState.workRole === 'planner' ? 'selected' : ''}>Planner（规划）</option>
           <option value="worker" ${uiState.workRole === 'worker' ? 'selected' : ''}>Worker（执行）</option>
-          <option value="reviewer" ${uiState.workRole === 'reviewer' ? 'selected' : ''}>Reviewer（审查）</option>
+          <option value="task_review" ${uiState.workRole === 'task_review' ? 'selected' : ''}>Task Review（任务审查）</option>
+          <option value="memory_review" ${uiState.workRole === 'memory_review' ? 'selected' : ''}>Memory Review（记忆审查）</option>
+          <option value="reviewer" ${uiState.workRole === 'reviewer' ? 'selected' : ''}>Reviewer（历史审查）</option>
           <option value="orchestration" ${uiState.workRole === 'orchestration' ? 'selected' : ''}>隐式编排</option>
           <option value="interaction" ${uiState.workRole === 'interaction' ? 'selected' : ''}>显式对话 / 总控</option>
           <option value="memory" ${uiState.workRole === 'memory' ? 'selected' : ''}>记忆整理</option>

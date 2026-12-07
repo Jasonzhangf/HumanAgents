@@ -78,7 +78,9 @@ export function registerSettingsEvents(ctx) {
       }
       return;
     }
-    const memSelectBtn = e.target.closest('button[data-mem-select]');
+    const memSelectBtn = !e.target.closest('input[data-mem-check]')
+      ? e.target.closest('[data-mem-select]')
+      : null;
     if (memSelectBtn) {
       const mid = memSelectBtn.getAttribute('data-mem-select');
       if (mid) {
@@ -148,23 +150,66 @@ export function registerSettingsEvents(ctx) {
       }
       return;
     }
+    const memCheckInput = e.target.closest('input[data-mem-check]');
+    if (memCheckInput) {
+      e.stopPropagation();
+      const cid = memCheckInput.getAttribute('data-mem-check');
+      if (!(state.selectedMemoryReviewIds instanceof Set)) {
+        state.selectedMemoryReviewIds = new Set();
+      }
+      if (cid) {
+        if (memCheckInput.checked) state.selectedMemoryReviewIds.add(cid);
+        else state.selectedMemoryReviewIds.delete(cid);
+      }
+      if (state.viewMode === 'memory-approvals') {
+        await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId, true);
+      }
+      return;
+    }
+    const memSelectAllInput = e.target.closest('input[data-mem-select-all]');
+    if (memSelectAllInput) {
+      e.stopPropagation();
+      if (!(state.selectedMemoryReviewIds instanceof Set)) {
+        state.selectedMemoryReviewIds = new Set();
+      }
+      state.selectedMemoryReviewIds.clear();
+      if (memSelectAllInput.checked) {
+        for (const id of (state.lastMemoryCenterFlatIds || [])) {
+          if (id) state.selectedMemoryReviewIds.add(id);
+        }
+      }
+      if (state.viewMode === 'memory-approvals') {
+        await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId, true);
+      }
+      return;
+    }
+    const reviewSelectedMemBtn = e.target.closest('button[data-review-selected-mem]');
+    if (reviewSelectedMemBtn) {
+      let autoReject = false;
+      try { autoReject = localStorage.getItem('ha_mem_auto_reject') === '1'; } catch {}
+      const ids = Array.from(state.selectedMemoryReviewIds instanceof Set ? state.selectedMemoryReviewIds : []).filter(Boolean);
+      if (ids.length > 0) {
+        reviewSelectedMemBtn.disabled = true;
+        reviewSelectedMemBtn.textContent = `并发派发中 (${ids.length})...`;
+        await Promise.allSettled(ids.map((cid) => apiClient.reviewMemory(cid, autoReject)));
+        if (state.selectedMemoryReviewIds instanceof Set) state.selectedMemoryReviewIds.clear();
+      }
+      if (state.viewMode === 'memory-approvals') {
+        await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId, true);
+      }
+      await refreshAll();
+      return;
+    }
     const reviewAllMemBtn = e.target.closest('button[data-review-all-mem]');
     if (reviewAllMemBtn) {
       let autoReject = false;
       try { autoReject = localStorage.getItem('ha_mem_auto_reject') === '1'; } catch {}
-      const btns = Array.from(projectOverviewEl.querySelectorAll('button[data-review-mem]:not([disabled])'));
+      const ids = Array.isArray(state.lastMemoryCenterFlatIds) ? state.lastMemoryCenterFlatIds.filter(Boolean) : [];
       reviewAllMemBtn.disabled = true;
-      reviewAllMemBtn.textContent = '派发审计中...';
-      for (const b of btns) {
-        const cid = b.getAttribute('data-review-mem');
-        if (cid) {
-          b.disabled = true;
-          b.textContent = '审计中...';
-          await apiClient.reviewMemory(cid, autoReject).catch(() => {});
-        }
-      }
+      reviewAllMemBtn.textContent = `并发派发中 (${ids.length})...`;
+      await Promise.allSettled(ids.map((cid) => apiClient.reviewMemory(cid, autoReject)));
       if (state.viewMode === 'memory-approvals') {
-        await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId);
+        await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId, true);
       }
       await refreshAll();
       return;
