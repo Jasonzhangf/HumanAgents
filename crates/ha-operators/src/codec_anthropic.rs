@@ -240,10 +240,41 @@ pub async fn anthropic_codec_op(
     let mut current_tool: Option<(String, String, String)> = None;
     let mut usage: Option<ModelUsage> = None;
     let mut buf = String::new();
+    let chunk_idle_timeout = Duration::from_millis(
+        req.endpoint
+            .timeout_ms
+            .unwrap_or(90_000)
+            .clamp(50, 120_000),
+    );
     let mut stream = resp.bytes_stream();
 
-    while let Some(chunk) = stream.next().await {
-        let Ok(bytes) = chunk else { continue };
+    loop {
+        let next_chunk = match tokio::time::timeout(chunk_idle_timeout, stream.next()).await {
+            Ok(Some(res)) => res,
+            Ok(None) => break,
+            Err(_) => {
+                on_event(ModelEvent::Error {
+                    code: "provider.stream_idle_timeout".into(),
+                    message: format!(
+                        "Anthropic SSE stream idle timeout after {}s with no bytes received",
+                        chunk_idle_timeout.as_secs()
+                    ),
+                    retryable: true,
+                });
+                return;
+            }
+        };
+        let bytes = match next_chunk {
+            Ok(b) => b,
+            Err(err) => {
+                on_event(ModelEvent::Error {
+                    code: "provider.stream_error".into(),
+                    message: format!("Anthropic SSE stream read error: {err}"),
+                    retryable: true,
+                });
+                return;
+            }
+        };
         buf.push_str(&String::from_utf8_lossy(&bytes));
         while let Some(pos) = buf.find('\n') {
             let line = buf[..pos].trim().to_string();
