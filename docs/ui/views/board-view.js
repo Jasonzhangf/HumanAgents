@@ -85,7 +85,7 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     return historyWindow === '7d' ? ts >= weekStartMs : ts >= todayStartMs;
   });
 
-  const renderBoardTreeNode = (t, depth = 0, visited = new Set()) => {
+  const renderBoardTreeNode = (t, depth = 0, visited = new Set(), opts = {}) => {
     if (visited.has(t.taskId)) return '';
     const nextVisited = new Set(visited);
     nextVisited.add(t.taskId);
@@ -93,19 +93,20 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     const brief = String(t.checkpoint?.title || t.checkpoint?.summary || t.directive || '').replace(/\s+/g, ' ').trim();
     const targetImplicitKey = t.agentKey || resolveProjectAgentKey(t.projectId, 'implicit') || agent.key;
     const isLiveNode = isLiveTaskStatus(t);
+    const openNode = opts.defaultOpen !== undefined ? Boolean(opts.defaultOpen) : isLiveNode;
     const timeLabel = formatTimelineTime(t.updatedAt || t.createdAt);
-    const childrenHtml = children.map((c) => renderBoardTreeNode(c, depth + 1, nextVisited)).join('');
+    const childrenHtml = children.map((c) => renderBoardTreeNode(c, depth + 1, nextVisited, opts)).join('');
 
     if (depth > 0) {
       const roleLabel = t.subagentRole || formatOwnerLabel(t.currentOwner || t.agentKey, t.ownerDisplayName);
       const modelBadge = t.providerId || t.modelOverride ? ` · ${t.providerId || 'default'}${t.modelOverride ? `/${t.modelOverride}` : ''}` : '';
       const headHtml = `
-        <span style="display:inline-flex;align-items:center;gap:6px;flex:1;min-width:0;">
+        <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1;min-width:0;">
           <span class="board-role-pill">${esc(roleLabel)}</span>
-          <strong style="overflow:hidden;text-overflow:ellipsis;">${esc(t.title)}</strong>
+          <strong style="word-break:break-word;min-width:120px;flex:1;">${esc(t.title)}</strong>
           ${modelBadge ? `<span class="muted" style="font-size:10.5px;">${esc(modelBadge)}</span>` : ''}
         </span>
-        <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
+        <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;flex-shrink:0;">
           ${timeLabel ? `<span class="timeline-time-pill">${esc(timeLabel)}</span>` : ''}
           ${formatTaskTrackingBadge(t)}
           <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
@@ -118,7 +119,7 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
         ${brief ? `<div class="muted" style="font-size:11px;padding-left:22px;">${esc(brief.slice(0, 88))}${brief.length > 88 ? '…' : ''}</div>` : ''}
         ${renderPlanChecklistHtml(t.planSteps, isLiveTaskStatus(t.status), t.status)}
       `;
-      return renderWinTreeNode({ cardClass: 'board-tree-child', headHtml, bodyHtml, childrenHtml, open: true });
+      return renderWinTreeNode({ cardClass: 'board-tree-child', headHtml, bodyHtml, childrenHtml, open: openNode });
     }
 
     const ownerRole = formatOwnerLabel(t.currentOwner || t.agentKey, t.ownerDisplayName);
@@ -159,21 +160,45 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
       </div>
       ${renderPlanChecklistHtml(t.planSteps, isLiveNode, t.status)}
     `;
-    return renderWinTreeNode({ cardClass: 'sub-card board-chain-card', headHtml: rootHead, bodyHtml: rootBody, childrenHtml, open: true });
+    return renderWinTreeNode({ cardClass: 'sub-card board-chain-card', headHtml: rootHead, bodyHtml: rootBody, childrenHtml, open: openNode });
+  };
+
+  const renderCompletedGroupedHtml = () => {
+    const sliced = completedTasks.slice(0, 40);
+    if (sliced.length === 0) {
+      return `<div class="muted">${historyWindow === 'today' ? '今日暂无已完成任务（可切换「近 7 天」或「全部历史」查看）' : '该时间范围内暂无已完成任务'}</div>`;
+    }
+    if (!isGlobalCeoBoard) {
+      return `<ul class="win-tree timeline-list">${sliced.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: false })).join('')}</ul>`;
+    }
+    const groups = new Map();
+    for (const t of sliced) {
+      const pid = t.projectId || 'global';
+      if (!groups.has(pid)) groups.set(pid, []);
+      groups.get(pid).push(t);
+    }
+    return Array.from(groups.entries()).map(([pid, list]) => {
+      const pname = resolveProjectName(pid);
+      return `<details class="sub-card" style="margin-bottom:8px;">
+        <summary style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600;font-size:13px;">
+          <span>${esc(pname)}</span>
+          <span class="board-count-pill">${list.length} 项已完成</span>
+        </summary>
+        <ul class="win-tree timeline-list" style="margin-top:8px;">${list.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: false })).join('')}</ul>
+      </details>`;
+    }).join('');
   };
 
   const historyBoardHtml = `
     <div class="debug-section-title" style="margin-top:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-      <span>二、已完成与历史任务（可深度审计 · ${completedTasks.length}）</span>
+      <span>二、已完成与历史任务（按项目分组 · 默认折叠 · ${completedTasks.length}）</span>
       <span class="dash-seg-toggle" role="tablist" aria-label="已完成时间范围">
         <button type="button" class="dash-seg-btn${historyWindow === 'today' ? ' is-active' : ''}" data-board-history-window="today">今日 (${todayCompletedCount})</button>
         <button type="button" class="dash-seg-btn${historyWindow === '7d' ? ' is-active' : ''}" data-board-history-window="7d">近 7 天 (${weekCompletedCount})</button>
         <button type="button" class="dash-seg-btn${historyWindow === 'all' ? ' is-active' : ''}" data-board-history-window="all">全部历史 (${allCompletedPool.length})</button>
       </span>
     </div>
-    ${completedTasks.length > 0
-      ? `<ul class="win-tree timeline-list">${completedTasks.slice(0, 30).map((t) => renderBoardTreeNode(t, 0)).join('')}</ul>`
-      : `<div class="muted">${historyWindow === 'today' ? '今日暂无已完成任务（可切换「近 7 天」或「全部历史」查看）' : '该时间范围内暂无已完成任务'}</div>`}
+    ${renderCompletedGroupedHtml()}
     <div class="debug-section-title" style="margin-top:10px;">搜索已归档任务（恢复）</div>
     <form class="waiting-form archive-search-form" data-archive-search-form="board">
       <input type="search" class="archive-search-input" placeholder="输入关键词搜索已归档任务..." />
@@ -282,10 +307,10 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
   const nextBoardHtml = [
     sessionHeader,
     ...approvalsSectionHtml,
-    `<div class="debug-section-title">一、在线任务 · 进行中的任务树（${inProgressTasks.length}）</div>`,
-    inProgressTasks.length > 0 ? `<ul class="win-tree">${inProgressTasks.map((t) => renderBoardTreeNode(t, 0)).join('')}</ul>` : '<div class="muted">暂无进行中的任务</div>',
-    `<div class="debug-section-title">待进行 / 待验收任务（${pendingTasks.length}）</div>`,
-    pendingTasks.length > 0 ? `<ul class="win-tree">${pendingTasks.map((t) => renderBoardTreeNode(t, 0)).join('')}</ul>` : '<div class="muted">暂无待进行任务</div>',
+    `<div class="debug-section-title">一、在线运行中（${inProgressTasks.length}）</div>`,
+    inProgressTasks.length > 0 ? `<ul class="win-tree">${inProgressTasks.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: true })).join('')}</ul>` : '<div class="muted">暂无进行中的任务</div>',
+    `<div class="debug-section-title">待进行 / 待 Agent 验收（${pendingTasks.length}）</div>`,
+    pendingTasks.length > 0 ? `<ul class="win-tree">${pendingTasks.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: false })).join('')}</ul>` : '<div class="muted">暂无待进行任务</div>',
     historyBoardHtml,
     `<div class="debug-section-title">Board 待办清单</div>`,
     `<form class="waiting-form" id="panel-board-form"><input type="text" placeholder="新增待办事项..." required /><button type="submit" class="send-btn">添加</button></form>`,
