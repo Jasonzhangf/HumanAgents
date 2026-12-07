@@ -507,6 +507,251 @@ impl KernelRuntime {
             crate::CreateTrustLevel::Internal,
         )
     }
+
+    /// Spawn an independent read-only Deep Audit (`SubagentRole::Auditor`) for a completed Task.
+    pub fn create_task_audit(
+        self: &std::sync::Arc<Self>,
+        task_id: &str,
+        focus: Option<&str>,
+    ) -> Result<crate::ProjectedTask, KernelError> {
+        let Some(target) = self.get_task(task_id) else {
+            return Err(KernelError::Invalid(format!("未找到目标任务 {task_id}")));
+        };
+        let snap = &target.snapshot;
+        let project_id = snap.project_id.clone();
+        let audit_agent_key = project_id
+            .as_deref()
+            .filter(|pid| !pid.is_empty() && *pid != DEFAULT_GLOBAL_PROJECT_ID)
+            .map(|pid| format!("{pid}:auditor"))
+            .unwrap_or_else(|| "global:auditor".to_string());
+        let summary_text = snap
+            .checkpoint
+            .as_ref()
+            .map(|c| c.summary.as_str())
+            .or_else(|| (!snap.output.trim().is_empty()).then_some(snap.output.as_str()))
+            .unwrap_or("（无交付摘要）");
+        let changed_files: Vec<String> = snap
+            .checkpoint
+            .as_ref()
+            .and_then(|c| c.compressed.as_ref())
+            .map(|comp| {
+                comp.file_changes
+                    .iter()
+                    .map(|f| f.path.clone())
+                    .take(24)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let files_block = if changed_files.is_empty() {
+            "（Checkpoint 未列出具体变更文件，请结合 git log / git diff / task.inspect 自行核查）".to_string()
+        } else {
+            changed_files
+                .iter()
+                .map(|p| format!("- {p}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let extra_focus = focus
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("\n\n## 用户补充审计关注点\n{s}"))
+            .unwrap_or_default();
+        let clean_title: String = snap.title.chars().take(72).collect();
+        let audit_title = format!("[深度审计] {clean_title}");
+        let directive = format!(
+            "你是独立的只读深度审计 Agent（Auditor），请使用独立视角对已完成任务进行严格、基于真实代码与运行证据的深度审查（严禁修改生产代码）。\n\n\
+## 被审计任务信息\n\
+- 任务 ID：{task_id}\n\
+- 标题：{title}\n\
+- 项目 ID：{proj}\n\
+- 工作目录：{cwd}\n\
+- 原始任务描述：\n{orig_directive}\n\n\
+- 交付摘要：\n{summary}\n\n\
+- 记录的变更文件：\n{files_block}{extra_focus}\n\n\
+## 必查审计维度（逐项给出真实文件:行号或命令实测证据）\n\
+1. 架构符合度：是否符合本项目的架构边界、唯一 owner、分层收口与「骨架 + 算子 + 配置」原则。\n\
+2. 硬编码与补丁排查：是否存在硬编码、魔法字符串、临时兜底、静默吞错或绕过式补丁。\n\
+3. 真实完成度核验：对照原始任务描述与源码/git 证据核实是否真实完成。\n\
+4. 潜在风险评估：给出明确结论（通过 / 有风险需关注 / 必须返工）与最小修复建议。\n\n\
+完成后直接通过 `turn.end(outcome=\"succeeded\", summary=\"...\")` 输出结构化中文审计报告。",
+            task_id = snap.task_id,
+            title = snap.title,
+            proj = project_id.as_deref().unwrap_or(DEFAULT_GLOBAL_PROJECT_ID),
+            cwd = snap.workspace_cwd.as_deref().unwrap_or("（未指定）"),
+            orig_directive = snap.directive.chars().take(2400).collect::<String>(),
+            summary = summary_text.chars().take(1600).collect::<String>(),
+            files_block = files_block,
+            extra_focus = extra_focus,
+        );
+        let audit_task_id = format!("audit-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        self.create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                task_id: Some(audit_task_id),
+                title: audit_title,
+                directive,
+                project_id,
+                parent_task_id: None,
+                ticket_id: None,
+                agent_key: Some(audit_agent_key),
+                workspace_cwd: snap.workspace_cwd.clone(),
+                creator_id: Some("user".to_string()),
+                subagent_role: Some(ha_types::SubagentRole::Auditor),
+                task_kind: Some(ha_types::TaskKind::Search),
+                ..Default::default()
+            },
+            true,
+            crate::CreateTrustLevel::Internal,
+        )
+    }
+
+    /// Spawn an independent read-only Deep Audit (`SubagentRole::Auditor`) for a Ticket.
+    pub fn create_ticket_audit(
+        self: &std::sync::Arc<Self>,
+        ticket_id: &str,
+        focus: Option<&str>,
+    ) -> Result<crate::ProjectedTask, KernelError> {
+        let Some(ticket) = self
+            .list_structured_tickets(None)
+            .into_iter()
+            .find(|t| t.ticket_id == ticket_id)
+        else {
+            return Err(KernelError::Invalid(format!("未找到目标 Ticket {ticket_id}")));
+        };
+        if let Some(existing) = self
+            .list_tasks(None)
+            .into_iter()
+            .find(|t| t.snapshot.ticket_id.as_deref() == Some(ticket_id))
+        {
+            return self.create_task_audit(&existing.snapshot.task_id, focus);
+        }
+        let project_id = ticket.project_id.clone();
+        let workspace_cwd = if !project_id.trim().is_empty() {
+            self.find_project_cwd(&project_id)
+        } else {
+            None
+        };
+        let audit_agent_key =
+            if !project_id.is_empty() && project_id != DEFAULT_GLOBAL_PROJECT_ID {
+                format!("{project_id}:auditor")
+            } else {
+                "global:auditor".to_string()
+            };
+        let extra_focus = focus
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("\n\n## 用户补充审计关注点\n{s}"))
+            .unwrap_or_default();
+        let clean_title: String = ticket.title.chars().take(72).collect();
+        let audit_title = format!("[深度审计] [{ticket_id}] {clean_title}");
+        let directive = format!(
+            "你是独立的只读深度审计 Agent（Auditor），请使用独立视角对已结案协作单及其代码交付进行严格审查（严禁修改生产代码）。\n\n\
+## 被审计 Ticket 信息\n\
+- Ticket ID：{ticket_id}\n\
+- 标题：{title}\n\
+- 状态：{status}\n\
+- 项目 ID：{proj}\n\
+- 工作目录：{cwd}\n\
+- 原始需求描述：\n{desc}\n\n\
+- 结案 / 交付摘要：\n{resolution}{extra_focus}\n\n\
+完成后直接通过 `turn.end(outcome=\"succeeded\", summary=\"...\")` 输出结构化中文审计报告。",
+            ticket_id = ticket.ticket_id,
+            title = ticket.title,
+            status = format!("{:?}", ticket.status),
+            proj = if project_id.is_empty() {
+                DEFAULT_GLOBAL_PROJECT_ID
+            } else {
+                project_id.as_str()
+            },
+            cwd = workspace_cwd.as_deref().unwrap_or("（未指定）"),
+            desc = ticket.description.chars().take(2400).collect::<String>(),
+            resolution = ticket
+                .resolution
+                .as_deref()
+                .unwrap_or("（无结案摘要）")
+                .chars()
+                .take(2000)
+                .collect::<String>(),
+            extra_focus = extra_focus,
+        );
+        let audit_task_id = format!("audit-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        self.create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                task_id: Some(audit_task_id),
+                title: audit_title,
+                directive,
+                project_id: (!project_id.is_empty()).then_some(project_id),
+                parent_task_id: None,
+                ticket_id: Some(ticket.ticket_id.clone()),
+                agent_key: Some(audit_agent_key),
+                workspace_cwd,
+                creator_id: Some("user".to_string()),
+                subagent_role: Some(ha_types::SubagentRole::Auditor),
+                task_kind: Some(ha_types::TaskKind::Search),
+                ..Default::default()
+            },
+            true,
+            crate::CreateTrustLevel::Internal,
+        )
+    }
+
+    /// Bounce a completed Audit task back to its project's Explicit Agent / CEO for rework.
+    pub fn create_audit_rework_task(
+        self: &std::sync::Arc<Self>,
+        audit_task_id: &str,
+        note: Option<&str>,
+    ) -> Result<crate::ProjectedTask, KernelError> {
+        let Some(audit_task) = self.get_task(audit_task_id) else {
+            return Err(KernelError::Invalid(format!("未找到审计任务 {audit_task_id}")));
+        };
+        let snap = &audit_task.snapshot;
+        let project_id = snap.project_id.clone();
+        let owner_agent_key = project_id
+            .as_deref()
+            .filter(|pid| !pid.is_empty() && *pid != DEFAULT_GLOBAL_PROJECT_ID)
+            .map(|pid| format!("{pid}:explicit"))
+            .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
+        let audit_report = snap
+            .checkpoint
+            .as_ref()
+            .map(|c| c.summary.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| (!snap.output.trim().is_empty()).then_some(snap.output.as_str()))
+            .unwrap_or("（审计任务未生成摘要，请查看原审计会话详情）");
+        let user_note = note
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("\n\n## 用户补充打回意见\n{s}"))
+            .unwrap_or_default();
+        let clean_title: String = snap.title.chars().take(68).collect();
+        let rework_title = format!("[审计打回整改] {clean_title}");
+        let directive = format!(
+            "用户已审阅独立深度审计报告（审计任务 `{audit_id}`），决定将任务打回项目负责人继续整改。\n\n\
+## 原审计任务标题\n{orig_title}\n\n\
+## 独立深度审计结论与意见\n{report}{user_note}\n\n\
+## 整改要求\n\
+1. 作为项目负责人，请立即逐条核查上述审计发现；\n\
+2. 派发具体修复任务给隐式编排与 worker，在独占 worktree 中完成根因修复与真实入口验证；\n\
+3. 通过独立复核并按项目标准流程完成 commit / push 后，再回报用户并关闭本整改任务。",
+            audit_id = snap.task_id,
+            orig_title = snap.title,
+            report = audit_report.chars().take(4000).collect::<String>(),
+            user_note = user_note,
+        );
+        self.create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: rework_title,
+                directive,
+                project_id,
+                agent_key: Some(owner_agent_key),
+                workspace_cwd: snap.workspace_cwd.clone(),
+                creator_id: Some("user".to_string()),
+                task_kind: Some(ha_types::TaskKind::Coding),
+                ..Default::default()
+            },
+            true,
+            crate::CreateTrustLevel::Internal,
+        )
+    }
 }
 
 #[cfg(test)]

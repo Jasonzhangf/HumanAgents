@@ -172,7 +172,9 @@ pub fn check_and_trigger_startup_disaster_recovery_with_mode(
     starts.retain(|&ts| ts >= cutoff);
     starts.push(now_secs);
     if let Ok(body) = serde_json::to_string(&starts) {
-        let _ = std::fs::write(&hist_path, body);
+        if let Err(e) = std::fs::write(&hist_path, &body) {
+            eprintln!("lkg_rollback warning: failed to write startup history {}: {e}", hist_path.display());
+        }
     }
 
     if !is_startup_crash_loop_disaster(
@@ -211,7 +213,9 @@ pub fn check_and_trigger_startup_disaster_recovery_with_mode(
             "wouldRollbackToReleaseId": target.release_id,
             "wouldRollbackToBinaryPath": target.binary_path,
         });
-        let _ = std::fs::write(&hist_path, "[]");
+        if let Err(e) = std::fs::write(&hist_path, "[]") {
+            eprintln!("lkg_rollback warning: failed to reset startup history {}: {e}", hist_path.display());
+        }
         let log_line = format!(
             "[{}] [DRY-RUN] DISASTER DETECTED (no overwrite; set HUMANAGENT_AUTO_ROLLBACK_EXECUTE=1 to auto-rollback): {}\n",
             unix_now_string(),
@@ -233,7 +237,9 @@ pub fn check_and_trigger_startup_disaster_recovery_with_mode(
             if let Some(obj) = res.as_object_mut() {
                 obj.insert("dryRun".into(), Value::Bool(false));
             }
-            let _ = std::fs::write(&hist_path, "[]");
+            if let Err(e) = std::fs::write(&hist_path, "[]") {
+            eprintln!("lkg_rollback warning: failed to reset startup history {}: {e}", hist_path.display());
+        }
             let log_line = format!(
                 "[{}] DISASTER AUTO-RECOVERY -> LKG: {}\n",
                 unix_now_string(),
