@@ -106,6 +106,21 @@ impl KernelRuntime {
         let journal_entries = self.store.replay(&self.store.journal_path(task_id));
         let journal_len_at_start = journal_entries.len();
         let saved_ctx = self.take_live_turn_context(task_id);
+        // Captured BEFORE `saved_ctx` is consumed: this is the newest user message already
+        // inside the reused context. `snap.directive` is rebuilt to the NEW directive before
+        // this turn assembles, so comparing `task.updated` against it would filter out the
+        // very update the resumed turn must consume (`BUG-0040`). The fresh path already
+        // carries `snap.directive`, so it dedups against that instead.
+        let resumed_latest_directive: String = saved_ctx
+            .as_ref()
+            .and_then(|ctx| {
+                ctx.messages
+                    .iter()
+                    .rev()
+                    .find(|m| m.role == MessageRole::User)
+                    .map(|m| m.content.trim().to_string())
+            })
+            .unwrap_or_default();
         let can_resume_live = saved_ctx
             .as_ref()
             .map(|ctx| {
@@ -200,20 +215,32 @@ impl KernelRuntime {
             }
             (fresh, 0, false)
         };
-        // Inject subsequent `task.input` entries (e.g. human answers to `ask.user`,
-        // approval resolutions, or coalesced Explicit/CEO messages) so resumed turns
-        // ALWAYS see the user's latest decision and never re-ask an already-answered question.
+        // Inject subsequent user decisions and plain directive updates so resumed turns
+        // ALWAYS see the latest instruction and never re-ask an already-answered question.
+        // `task.updated` carrying a non-empty `directive` is the single committed update fact
+        // (`BUG-0040`): it reaches here through the same append-only Journal window, keeps the
+        // retained live prefix byte-identical, and does not clear any approval/waiting state.
         // When resuming an active (non-ended) turn, only append entries newly added since
         // `journal_scan_start` so the entire prior KV-cache prefix stays byte-identical.
         let mut followup_inputs: Vec<String> = Vec::new();
         let mut followup_images: Vec<ha_types::ImageAttachment> = Vec::new();
         let mut active_provider_notices: Vec<String> = Vec::new();
+        // Dedup baseline: the retained live path compares against the newest user message already
+        // inside the reused context (captured above, before `saved_ctx` was consumed); the fresh
+        // path already carries `snap.directive`, so it dedups against that.
+        let snap_directive = snap.directive.trim();
+        let resumed_latest_directive = resumed_latest_directive.trim().to_string();
+        let directive_baseline = if resumed_live {
+            resumed_latest_directive.as_str()
+        } else {
+            snap_directive
+        };
         for entry in &journal_entries[journal_scan_start..] {
             if entry.kind == "task.input" {
                 if let Some(txt) = entry.data.get("text").and_then(|v| v.as_str()) {
                     let t = txt.trim();
                     if !t.is_empty()
-                        && t != snap.directive.trim()
+                        && t != directive_baseline
                         && !t.starts_with("[Provider 失败闭合上报")
                     {
                         followup_inputs.push(format!("[最新回复/输入 @ {}]\n{}", entry.ts, t));
@@ -224,6 +251,16 @@ impl KernelRuntime {
                         serde_json::from_value::<Vec<ha_types::ImageAttachment>>(imgs_val.clone())
                     {
                         followup_images.extend(imgs);
+                    }
+                }
+            } else if entry.kind == "task.updated" {
+                if let Some(d) = entry.data.get("directive").and_then(|v| v.as_str()) {
+                    let t = d.trim();
+                    if !t.is_empty() && t != directive_baseline {
+                        followup_inputs.push(format!(
+                            "[任务指令更新 @ {}]\n{}",
+                            entry.ts, t
+                        ));
                     }
                 }
             } else if entry.kind == "provider.escalation" {

@@ -379,23 +379,13 @@ impl KernelRuntime {
                 if let Err(e) = self.persist_task_update(tid, upd) {
                     return Some(err(e.to_string()));
                 }
-                if new_directive.is_some() && edited_in_queue {
-                    // A retained live turn context resumes its own message prefix and only
-                    // consumes newly appended `task.input` entries; without this delivery the
-                    // next turn would keep running the previous directive. Reuse the existing
-                    // coalesced `task.input` channel instead of clearing that context
-                    // (`BUG-0040`).
-                    let coalesced = format!(
-                        "[任务指令更新 · {}]\n{}",
-                        existing_task.snapshot.title,
-                        new_directive.unwrap().trim()
-                    );
-                    let mut inp = std::collections::BTreeMap::new();
-                    inp.insert("text".into(), serde_json::Value::String(coalesced));
-                    if let Err(e) = self.store.append(&self.store.journal_path(tid), "task.input", inp) {
-                        return Some(err(e.to_string()));
-                    }
-                }
+
+                // The update is already committed and broadcast through the single
+                // `task.updated` fact above. A retained live turn resumes its own message
+                // prefix and consumes this event through the sole context consumption owner
+                // (`turn_loop::context::assemble_turn_context`), so re-appending a coalesced
+                // `task.input` here would only replay the directive as a user decision AND
+                // clear approval/waiting state (`BUG-0040`).
 
                 self.broadcast_update("task.updated", json!({ "taskId": tid }));
                 Some(ok(json!({
@@ -1062,8 +1052,18 @@ mod tests {
         assert_eq!(f.evidence("target-b"), peer, "the dependent must not change");
         let persisted = f.rt.store.rebuild_task_snapshot("target-a").expect("replay target");
         assert!(persisted.directive.ends_with("new directive"), "{}", persisted.directive);
+        let journal_tail = f.rt.read_task_journal_tail("target-a", 100);
+        let kinds: Vec<&str> = journal_tail.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(
+            kinds.iter().filter(|k| **k == "task.updated").count(), 1,
+            "the update must produce exactly one task.updated event: {kinds:?}"
+        );
+        assert!(
+            !kinds.iter().any(|k| *k == "task.input"),
+            "a plain directive update must not replay as a user decision: {kinds:?}"
+        );
         // ONE real assembly: it takes the retained live context and must both keep the old
-        // prefix byte-identical AND surface the update through the appended `task.input`.
+        // prefix byte-identical AND surface the new directive from the `task.updated` event.
         let (messages, _) = f.rt.assemble_turn_context(
             "target-a",
             &f.rt.get_task("target-a").unwrap().snapshot,
@@ -1080,6 +1080,103 @@ mod tests {
         );
         assert!(!f.rt.read_state().live_turn_contexts.contains_key("target-a"),
             "the assembly consumed the in-memory live context");
+    }
+
+    #[tokio::test]
+    async fn task_update_tool_bug_0040_queued_directive_update_keeps_control_fields() {
+        let f = Bug0040Runtime::new();
+        f.install("target-a", TaskStatus::Queued, &[]);
+        f.install("target-b", TaskStatus::Queued, &["target-a"]);
+        f.append("target-a", "task.blocked", json!({
+            "reason": "awaiting approval",
+            "proxyAgent": "p-bug-0040:explicit",
+            "approval": {
+                "approvalId": "bug-0040-approval",
+                "kind": "permission",
+                "reason": "awaiting approval",
+                "requestedBy": "p-bug-0040:implicit",
+                "originInitiator": "p-bug-0040:explicit",
+                "currentApprover": "p-bug-0040:explicit",
+                "requiresHuman": false,
+                "createdAt": "2026-12-07T14:28:19Z"
+            }
+        }));
+        let before = f.rt.store.rebuild_task_snapshot("target-a").expect("control snapshot");
+        assert_eq!(before.status, TaskStatus::Blocked, "fixture must reach a blocked control state");
+        assert!(before.pending_approval.is_some(), "fixture must carry pending_approval");
+        assert!(before.waiting_question.is_some(), "fixture must carry waiting_question");
+
+        let peer = f.evidence("target-b");
+        let peer_owner = f.rt.get_task("target-b").unwrap().snapshot.current_owner;
+        let res = f.update("target-a", json!({"deliveryMode": "queue", "directive": "directive while blocked"})).await;
+        assert!(!res.ok && res.output.contains("target-a"),
+            "a blocked task cannot take an in-place directive update: {}", res.output);
+
+        let after = f.rt.store.rebuild_task_snapshot("target-a").expect("control snapshot");
+        assert_eq!(after.pending_approval, before.pending_approval, "pending_approval must not be cleared");
+        assert_eq!(after.pending_ask, before.pending_ask);
+        assert_eq!(after.waiting_question, before.waiting_question);
+        assert_eq!(after.executor_notice, before.executor_notice);
+        assert_eq!(after.current_owner, before.current_owner);
+        assert_eq!(after.directive, before.directive);
+        assert_eq!(f.evidence("target-b"), peer);
+        assert_eq!(f.rt.get_task("target-b").unwrap().snapshot.current_owner, peer_owner);
+    }
+
+    #[tokio::test]
+    async fn task_update_tool_bug_0040_interleaved_update_reaches_deterministic_resume() {
+        let f = Bug0040Runtime::new();
+        f.install("target-a", TaskStatus::Queued, &[]);
+        f.install("target-b", TaskStatus::Queued, &["target-a"]);
+        let target = f.rt.get_task("target-a").unwrap().snapshot;
+        let journal_len = f.rt.store.replay(&f.rt.store.journal_path("target-a")).len();
+        let ctx = crate::LiveTurnContext {
+            holder: "p-bug-0040:implicit".into(),
+            role: ha_types::ConsoleAgentRole::Implicit,
+            workspace_cwd: target.workspace_cwd.clone(),
+            checkpoint_count: 0,
+            seen_journal_len: journal_len,
+            messages: vec![ha_types::ModelMessage {
+                role: ha_types::MessageRole::User,
+                content: "original directive for target-a".into(),
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            }],
+        };
+        f.rt.save_live_turn_context("target-a", ctx);
+
+        // Interleaving: the update commits and publishes BEFORE the resumed turn captures its
+        // journal window and task snapshot. The next assembly must see the latest directive.
+        let res = f.update("target-a", json!({"deliveryMode": "queue", "directive": "interleaved directive"})).await;
+        assert!(res.ok, "{}", res.output);
+        let post_update = f.rt.store.rebuild_task_snapshot("target-a").expect("post-update snapshot");
+        assert!(post_update.directive.ends_with("interleaved directive"));
+        let journal_tail = f.rt.read_task_journal_tail("target-a", 100);
+        let kinds: Vec<&str> = journal_tail.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(
+            kinds.iter().filter(|k| **k == "task.updated").count(), 1,
+            "the update must commit exactly one task.updated event: {kinds:?}"
+        );
+        assert!(
+            !kinds.iter().any(|k| *k == "task.input"),
+            "a plain directive update must not replay as a user decision: {kinds:?}"
+        );
+        let post_update_len = f.rt.store.replay(&f.rt.store.journal_path("target-a")).len();
+        let peer = f.evidence("target-b");
+
+        let (messages, reported_len) = f.rt.assemble_turn_context(
+            "target-a",
+            &post_update,
+            &"p-bug-0040:implicit".to_string(),
+            ha_types::ConsoleAgentRole::Implicit,
+        );
+        assert_eq!(reported_len, post_update_len);
+        assert_eq!(messages[0].content, "original directive for target-a",
+            "the retained live prefix must stay byte-identical: {messages:?}");
+        let new_hits = messages.iter().filter(|m| m.content.contains("interleaved directive")).count();
+        assert_eq!(new_hits, 1, "the resumed turn must see the latest directive exactly once: {messages:?}");
+        assert_eq!(f.evidence("target-b"), peer);
     }
 
     #[tokio::test]
