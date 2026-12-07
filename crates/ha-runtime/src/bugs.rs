@@ -9,8 +9,18 @@ impl KernelRuntime {
         self.config.data_root.join("bugs.jsonl")
     }
 
+    fn list_bugs_raw(
+        &self,
+        project_id: Option<&str>,
+        kind: Option<BugKind>,
+        include_closed: bool,
+    ) -> Vec<BugRecord> {
+        let entries = self.store.replay(&self.bugs_journal_path());
+        ha_operators::bug_op::fold_bug_journal(entries, project_id, kind, include_closed)
+    }
+
     fn next_bug_id(&self, project_id: &str, kind: &BugKind) -> String {
-        let existing = self.list_bugs(None, None, true);
+        let existing = self.list_bugs_raw(None, None, true);
         ha_operators::bug_op::next_bug_id(&existing, project_id, kind)
     }
 
@@ -20,8 +30,58 @@ impl KernelRuntime {
         kind: Option<BugKind>,
         include_closed: bool,
     ) -> Vec<BugRecord> {
-        let entries = self.store.replay(&self.bugs_journal_path());
-        ha_operators::bug_op::fold_bug_journal(entries, project_id, kind, include_closed)
+        let mut bugs = self.list_bugs_raw(project_id, kind, include_closed);
+        // Reconcile orphaned `in_progress` bugs: only report `in_progress` when an active
+        // Ticket or live Task is actually handling the bug; otherwise fall back to `open`/`reopened`.
+        let has_any_in_progress = bugs.iter().any(|b| b.status == BugStatus::InProgress);
+        if has_any_in_progress {
+            let active_ticket_ids: std::collections::HashSet<String> = self
+                .list_structured_tickets(None)
+                .into_iter()
+                .filter(|t| {
+                    matches!(
+                        t.status,
+                        ha_types::TicketStatus::Open
+                            | ha_types::TicketStatus::Triaged
+                            | ha_types::TicketStatus::InProgress
+                    )
+                })
+                .map(|t| t.ticket_id)
+                .collect();
+            let live_task_texts: Vec<String> = self
+                .list_tasks(None)
+                .into_iter()
+                .filter(|t| {
+                    matches!(
+                        t.snapshot.status,
+                        ha_types::TaskStatus::Created
+                            | ha_types::TaskStatus::Queued
+                            | ha_types::TaskStatus::Running
+                            | ha_types::TaskStatus::Waiting
+                            | ha_types::TaskStatus::Blocked
+                    )
+                })
+                .map(|t| format!("{} {}", t.snapshot.title, t.snapshot.directive).to_lowercase())
+                .collect();
+            for b in &mut bugs {
+                if b.status == BugStatus::InProgress {
+                    let has_active_ticket = b
+                        .linked_ticket_ids
+                        .iter()
+                        .any(|tid| active_ticket_ids.contains(tid));
+                    let needle = b.bug_id.to_lowercase();
+                    let has_live_task = live_task_texts.iter().any(|txt| txt.contains(&needle));
+                    if !has_active_ticket && !has_live_task {
+                        b.status = if b.reopen_count > 0 {
+                            BugStatus::Reopened
+                        } else {
+                            BugStatus::Open
+                        };
+                    }
+                }
+            }
+        }
+        bugs
     }
 
     pub fn get_bug(&self, bug_id: &str) -> Option<BugRecord> {
@@ -218,6 +278,89 @@ impl KernelRuntime {
             .filter_map(|bid| all.iter().find(|b| b.bug_id.eq_ignore_ascii_case(bid.trim())).cloned())
             .collect();
         ha_operators::bug_op::format_bugs_context(&matched)
+    }
+
+    /// Dispatch 1..N bugs from the Bug Center to their owning project's Explicit Agent.
+    /// Creates an independent canonical Ticket per bug (auto-linking and marking `in_progress`),
+    /// waking `<projectId>:explicit` to assign each bug to an independent Implicit Agent concurrently.
+    pub fn dispatch_bugs_to_explicit(
+        self: &std::sync::Arc<Self>,
+        bug_ids: &[String],
+        actor: &str,
+    ) -> Result<Value, KernelError> {
+        let mut unique_ids: Vec<String> = Vec::new();
+        for raw in bug_ids {
+            let clean = raw.trim().to_string();
+            if !clean.is_empty() && !unique_ids.iter().any(|x| x.eq_ignore_ascii_case(&clean)) {
+                unique_ids.push(clean);
+            }
+        }
+        if unique_ids.is_empty() {
+            return Err(KernelError::Invalid("bugIds must not be empty".into()));
+        }
+
+        let mut dispatched = Vec::new();
+        let mut errors = Vec::new();
+        let batch_hint = if unique_ids.len() > 1 {
+            format!("（本次批量共派发 {} 个独立 Bug/需求，请为每个单据分别分配独立的隐式 Agent 并发处理，避免串行阻塞）", unique_ids.len())
+        } else {
+            "（若当前已有其他并发 Bug/需求在处理中，请为其分配独立的隐式 Agent 并发推进，避免相互阻塞）".to_string()
+        };
+
+        for bid in &unique_ids {
+            let Some(bug) = self.get_bug(bid) else {
+                errors.push(json!({ "bugId": bid, "error": format!("未找到 Bug：{bid}") }));
+                continue;
+            };
+            if matches!(bug.status, BugStatus::Closed | BugStatus::Resolved) {
+                errors.push(json!({ "bugId": bug.bug_id, "error": "该单据已关闭/解决，请先重新打开后再派发" }));
+                continue;
+            }
+            let target_proj = bug.project_id.clone();
+            let explicit_key = ha_types::default_explicit_agent_for_project(&target_proj);
+            let kind_str = if bug.kind == BugKind::Feature {
+                "feature"
+            } else {
+                "bug"
+            };
+            let ticket_title = format!("[{}] {}", bug.bug_id, bug.title);
+            let ticket_desc = format!(
+                "来自 Bug 中心人工派发处理（{}）。{}\n\n要求：\n1. 请作为项目显式 Agent 立即接单，独立派发给一个空闲或新建的隐式 Agent 执行根因修复与真实入口验证；\n2. 完成后调用 bug.update 更新状态并关闭本 Ticket。\n\n原始描述：\n{}",
+                actor,
+                batch_hint,
+                bug.description
+            );
+            match self.create_structured_ticket_with_bugs(
+                &target_proj,
+                kind_str,
+                &ticket_title,
+                &ticket_desc,
+                Some(&explicit_key),
+                actor,
+                None,
+                &[bug.bug_id.clone()],
+            ) {
+                Ok(tkt) => {
+                    dispatched.push(json!({
+                        "bugId": bug.bug_id,
+                        "ticketId": tkt.ticket_id,
+                        "projectId": target_proj,
+                        "explicitAgent": explicit_key,
+                    }));
+                }
+                Err(e) => {
+                    errors.push(json!({ "bugId": bug.bug_id, "error": e.to_string() }));
+                }
+            }
+        }
+
+        Ok(json!({
+            "ok": !dispatched.is_empty(),
+            "dispatchedCount": dispatched.len(),
+            "errorCount": errors.len(),
+            "dispatched": dispatched,
+            "errors": errors,
+        }))
     }
 }
 

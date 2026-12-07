@@ -178,6 +178,7 @@ pub fn build_router_with_options(
             post(routes::api::post_memory_reconcile_resolve),
         )
         .route("/api/bugs", get(routes::api::get_bugs).post(routes::api::post_bug))
+        .route("/api/bugs/dispatch", post(routes::api::post_bugs_dispatch))
         .route("/api/bugs/{id}/reopen", post(routes::api::post_bug_reopen))
         .route("/api/bugs/{id}/update", post(routes::api::post_bug_update))
         .route("/api/files/read", get(routes::api::get_file_read))

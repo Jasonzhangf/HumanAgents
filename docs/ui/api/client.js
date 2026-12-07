@@ -384,6 +384,11 @@ export const apiClient = {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(payload || {}),
   }),
+  dispatchBugs: (bugIds) => requestJson('/api/bugs/dispatch', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ bugIds: Array.isArray(bugIds) ? bugIds : [bugIds] }),
+  }),
   readFile: (path, cwd = '') => {
     const qs = new URLSearchParams({ path });
     if (cwd) qs.set('cwd', cwd);

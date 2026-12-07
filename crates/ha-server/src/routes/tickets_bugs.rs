@@ -151,3 +151,39 @@ pub async fn post_bug_update(
     }
 }
 
+pub async fn post_bugs_dispatch(
+    State(st): State<AppState>,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut bug_ids: Vec<String> = body
+        .get("bugIds")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if bug_ids.is_empty() {
+        if let Some(single) = body.get("bugId").and_then(|v| v.as_str()).map(str::trim) {
+            if !single.is_empty() {
+                bug_ids.push(single.to_string());
+            }
+        }
+    }
+    let actor = body
+        .get("actor")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("user");
+    match st.runtime.dispatch_bugs_to_explicit(&bug_ids, actor) {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+

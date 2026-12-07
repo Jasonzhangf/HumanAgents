@@ -553,10 +553,26 @@ export async function openPanel(kind, taskId, els) {
       resolved: '已解决',
       closed: '已关闭',
     };
+    const dispatchableBugs = ledgerBugs.filter((b) => !['resolved', 'closed'].includes(b.status));
+    const batchBarHtml = dispatchableBugs.length > 0
+      ? `
+        <div class="bug-batch-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 10px;margin-bottom:8px;border-radius:8px;background:var(--surface);border:1px solid var(--divider);">
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;color:var(--text);">
+            <input type="checkbox" id="bug-select-all-chk" />
+            <span>全选可派发（${dispatchableBugs.length} 项）</span>
+          </label>
+          <div style="display:inline-flex;align-items:center;gap:8px;">
+            <span class="task-meta" id="bug-selected-count">已选 0 项</span>
+            <button type="button" class="send-btn" id="bug-batch-dispatch-btn" disabled>批量派发处理</button>
+          </div>
+        </div>
+      `
+      : '';
     const listHtml = ledgerBugs.length === 0
       ? '<div class="msg system">当前范围暂无匹配的 Bug / Feature 记录。</div>'
-      : `<div class="bug-ledger-list">${ledgerBugs.map((b) => {
+      : `${batchBarHtml}<div class="bug-ledger-list">${ledgerBugs.map((b) => {
           const isClosed = ['resolved', 'closed'].includes(b.status);
+          const isInProgress = b.status === 'in_progress';
           const kindBadge = b.kind === 'feature'
             ? '<span class="bug-kind-pill is-feat">FEAT</span>'
             : '<span class="bug-kind-pill is-bug">BUG</span>';
@@ -568,20 +584,27 @@ export async function openPanel(kind, taskId, els) {
           const lastEvidence = Array.isArray(b.evidence) && b.evidence.length > 0
             ? `<div class="bug-evidence-line">最近记录：${esc(b.evidence[b.evidence.length - 1])}</div>`
             : '';
+          const selectChk = !isClosed
+            ? `<input type="checkbox" class="bug-select-chk" data-bug-chk="${esc(b.bugId)}" aria-label="选择 ${esc(b.bugId)}" style="margin-right:4px;cursor:pointer;" />`
+            : '';
           return `
             <article class="bug-ledger-card ${isClosed ? 'is-closed' : ''}">
               <div class="bug-card-head">
                 <div class="bug-card-left">
+                  ${selectChk}
                   ${kindBadge}
                   <code class="bug-id-code">${esc(b.bugId)}</code>
                   ${stBadge}
                   ${reopenPill}
                   <strong class="bug-card-title">${esc(b.title)}</strong>
                 </div>
-                <div class="bug-card-actions">
+                <div class="bug-card-actions" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
                   ${isClosed
                     ? `<button type="button" class="subtle-btn" data-bug-reopen="${esc(b.bugId)}">重新打开</button>`
-                    : `<button type="button" class="subtle-btn" data-bug-close="${esc(b.bugId)}">关闭</button>`}
+                    : `
+                      <button type="button" class="${isInProgress ? 'subtle-btn' : 'send-btn'}" data-bug-dispatch="${esc(b.bugId)}" title="派发给本项目显式 Agent，并分配独立隐式 Agent 执行修复">${isInProgress ? '再次派发' : '派发处理'}</button>
+                      <button type="button" class="subtle-btn" data-bug-close="${esc(b.bugId)}">关闭</button>
+                    `}
                 </div>
               </div>
               ${b.description && b.description !== b.title ? `<div class="bug-card-desc">${esc(b.description)}</div>` : ''}
@@ -593,6 +616,76 @@ export async function openPanel(kind, taskId, els) {
         }).join('')}</div>`;
 
     targetContentEl.innerHTML = toolbarHtml + listHtml;
+
+    const syncBatchSelectionUi = () => {
+      const chks = Array.from(targetContentEl.querySelectorAll('input.bug-select-chk'));
+      const checkedIds = chks.filter((c) => c.checked).map((c) => c.getAttribute('data-bug-chk')).filter(Boolean);
+      const countEl = document.getElementById('bug-selected-count');
+      const batchBtn = document.getElementById('bug-batch-dispatch-btn');
+      const allChk = document.getElementById('bug-select-all-chk');
+      if (countEl) countEl.textContent = `已选 ${checkedIds.length} 项`;
+      if (batchBtn) {
+        batchBtn.disabled = checkedIds.length === 0;
+        batchBtn.textContent = checkedIds.length > 0 ? `批量派发处理（${checkedIds.length} 项）` : '批量派发处理';
+      }
+      if (allChk) {
+        allChk.checked = chks.length > 0 && checkedIds.length === chks.length;
+        allChk.indeterminate = checkedIds.length > 0 && checkedIds.length < chks.length;
+      }
+      return checkedIds;
+    };
+
+    document.getElementById('bug-select-all-chk')?.addEventListener('change', (ev) => {
+      const checked = Boolean(ev.target?.checked);
+      targetContentEl.querySelectorAll('input.bug-select-chk').forEach((c) => { c.checked = checked; });
+      syncBatchSelectionUi();
+    });
+    targetContentEl.querySelectorAll('input.bug-select-chk').forEach((chk) => {
+      chk.addEventListener('change', syncBatchSelectionUi);
+    });
+    document.getElementById('bug-batch-dispatch-btn')?.addEventListener('click', async () => {
+      const ids = syncBatchSelectionUi();
+      if (ids.length === 0) return;
+      const batchBtn = document.getElementById('bug-batch-dispatch-btn');
+      if (batchBtn) {
+        batchBtn.disabled = true;
+        batchBtn.textContent = `派发中（${ids.length} 项）...`;
+      }
+      try {
+        const res = await apiClient.dispatchBugs(ids);
+        if (res && res.errorCount > 0 && res.dispatchedCount === 0) {
+          window.alert(`派发失败：${(res.errors || []).map((e) => `${e.bugId}: ${e.error}`).join('\n')}`);
+        }
+      } catch (err) {
+        window.alert(`批量派发失败：${err?.message || err}`);
+      }
+      await openPanel('bugs', taskId, els);
+    });
+    targetContentEl.querySelectorAll('button[data-bug-dispatch]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const bid = btn.getAttribute('data-bug-dispatch');
+        if (!bid) return;
+        const orig = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = '派发中...';
+        try {
+          const res = await apiClient.dispatchBugs([bid]);
+          if (res && res.errorCount > 0 && res.dispatchedCount === 0) {
+            const firstErr = res.errors?.[0]?.error || '派发失败';
+            window.alert(`派发失败：${firstErr}`);
+            btn.disabled = false;
+            btn.textContent = orig;
+            return;
+          }
+        } catch (err) {
+          window.alert(`派发失败：${err?.message || err}`);
+          btn.disabled = false;
+          btn.textContent = orig;
+          return;
+        }
+        await openPanel('bugs', taskId, els);
+      });
+    });
 
     targetContentEl.querySelectorAll('button[data-bug-filter-kind]').forEach((btn) => {
       btn.addEventListener('click', async () => {
