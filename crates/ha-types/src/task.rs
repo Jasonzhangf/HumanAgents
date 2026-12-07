@@ -448,6 +448,12 @@ pub struct TaskSnapshot {
     pub error: Option<TaskErrorInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_question: Option<String>,
+    /// BUG-0033: notice handed to the EXECUTOR when an approver cannot grant the capability the
+    /// guard refused. Projected from the `task.blocked` event and cleared by `task.input` /
+    /// `task.approval_resolved`, so it is authoritative snapshot state rather than a journal
+    /// window a later `seen_journal_len` write can silently skip. Never the task's `directive`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executor_notice: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_ask: Option<PendingAsk>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

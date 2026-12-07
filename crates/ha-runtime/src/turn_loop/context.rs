@@ -179,25 +179,7 @@ impl KernelRuntime {
         let mut followup_inputs: Vec<String> = Vec::new();
         let mut followup_images: Vec<ha_types::ImageAttachment> = Vec::new();
         let mut active_provider_notices: Vec<String> = Vec::new();
-        // BUG-0033: a refused capability approval hands the executor a directive in a `task.blocked`
-        // event. It never becomes `snap.directive` (that slot is the task's original instruction),
-        // so this loop is the ONLY channel that carries it into the next turn — for a fresh turn
-        // AND for a live-resume turn (`can_resume_live`), whose reused messages predate the refusal.
-        let mut executor_notices: Vec<String> = Vec::new();
         for entry in &journal_entries[journal_scan_start..] {
-            if entry.kind == "task.blocked" {
-                if let Some(txt) = entry.data.get("executorDirective").and_then(|v| v.as_str()) {
-                    let t = txt.trim();
-                    if !t.is_empty() && t != snap.directive.trim() {
-                        executor_notices.push(format!("[运行时阻断通知 @ {}]\n{t}", entry.ts));
-                    }
-                }
-            }
-            // A later human/approver input supersedes the notice: re-injecting it would tell a
-            // task that already moved on "人类尚未处理", which is no longer true.
-            if entry.kind == "task.input" || entry.kind == "task.approval_resolved" {
-                executor_notices.clear();
-            }
             if entry.kind == "task.input" {
                 if let Some(txt) = entry.data.get("text").and_then(|v| v.as_str()) {
                     let t = txt.trim();
@@ -239,6 +221,24 @@ impl KernelRuntime {
                 }
             }
         }
+        // BUG-0033: a refused capability approval hands the executor a notice when no agent layer
+        // can grant what the guard refused. It never becomes `snap.directive` (that slot is the
+        // task's original instruction), so this is the channel that carries it into the next turn.
+        //
+        // It reads the SNAPSHOT field, not a journal window: the refusal is appended by the approver
+        // while this task holds no live turn, so every live context persisted around it brackets the
+        // event, and a `journal_scan_start`-based scan would begin one entry past it and lose the
+        // notice exactly on the real path. The snapshot projection also clears the field on
+        // `task.input` / `task.approval_resolved`, so a decided request is never replayed as
+        // "人类尚未处理". Reading snapshot state keeps this path identical for a fresh turn AND for a
+        // live-resume turn (`can_resume_live`), whose reused messages predate the refusal.
+        let executor_notices: Vec<String> = snap
+            .executor_notice
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && *t != snap.directive.trim())
+            .map(|t| vec![format!("[运行时阻断通知]\n{t}")])
+            .unwrap_or_default();
         if !followup_inputs.is_empty() {
             let tail_start = followup_inputs.len().saturating_sub(8);
             let recent_inputs = followup_inputs[tail_start..].join("\n\n");
@@ -259,7 +259,7 @@ impl KernelRuntime {
             messages.push(ModelMessage {
                 role: MessageRole::User,
                 content: format!(
-                    "<runtime-executor-notice count=\"{}\">\n以下为运行时因权限/能力受阻下发给你的阻断通知（来自 journal 中的 `task.blocked` 事件，不属于用户输入）。请严格按通知执行：不要再重试被拒的命令，其余工作继续推进，受阻项在收口中登记为待处理。\n\n{}\n</runtime-executor-notice>",
+                    "<runtime-executor-notice count=\"{}\">\n以下为运行时因权限/能力受阻下发给你的阻断通知（来自任务受阻状态，不属于用户输入）。请严格按通知执行：不要再重试被拒的命令，其余工作继续推进，受阻项在收口中登记为待处理。\n\n{}\n</runtime-executor-notice>",
                     executor_notices.len(),
                     recent_notices
                 ),

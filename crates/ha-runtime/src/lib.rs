@@ -1484,10 +1484,17 @@ mod tests {
     }
 
     /// BUG-0033: the executor MUST read the refusal notice on the real resume path, and that path
-    /// must not cost the task its original instruction. The notice travels as a `task.blocked`
-    /// journal entry and is injected by `turn_loop/context.rs` into BOTH context shapes:
-    /// a fresh turn (no saved live context) and a live-resume turn (`can_resume_live == true`,
-    /// whose reused messages were captured before the refusal ever happened).
+    /// must not cost the task its original instruction.
+    ///
+    /// The notice is captured as snapshot state by the `task.blocked` projection and injected by
+    /// `turn_loop/context.rs` into BOTH context shapes: a fresh turn (no saved live context) and a
+    /// live-resume turn (`can_resume_live == true`, whose reused messages predate the refusal).
+    ///
+    /// This test reproduces the REAL ordering, which is what round 4 missed: `approval.approve` runs
+    /// inside the approver's own tool round, so the refused task has no live turn at that moment and
+    /// the live context persisted afterwards (`finalize` for a Blocked task, `tool_exec` per tool
+    /// round) carries a `seen_journal_len` that already brackets the refusal entry. A journal-window
+    /// reader starts one entry too late and loses the notice silently.
     #[tokio::test]
     async fn refused_capability_notice_reaches_executor_without_polluting_directive() {
         use ha_types::BlockedCapability;
@@ -1565,6 +1572,11 @@ mod tests {
             "a refused approval must never rewrite the task's original directive"
         );
         assert_eq!(snap.waiting_question.as_deref(), Some(notice.as_str()));
+        assert_eq!(
+            snap.executor_notice.as_deref(),
+            Some(notice.as_str()),
+            "the refusal notice must be stable snapshot state, not a journal window"
+        );
         let anchor = rt.resolve_origin_anchor_for_task(&tid).expect("origin anchor");
         assert!(anchor.contains(original), "the origin requirement must stay original: {anchor}");
         assert!(
@@ -1588,53 +1600,84 @@ mod tests {
             "the fresh turn still starts from the original directive"
         );
 
-        // (b2) Live-resume turn: the saved context predates the refusal, so the reused messages
-        //      cannot contain the notice. The injection must still deliver it.
-        rt.save_live_turn_context(
-            &tid,
-            LiveTurnContext {
-                holder: holder.clone(),
-                role,
-                workspace_cwd: snap.workspace_cwd.clone(),
-                checkpoint_count: snap.checkpoints.len(),
-                seen_journal_len: live_seen,
-                messages: vec![
-                    ha_types::ModelMessage {
-                        role: MessageRole::System,
-                        content: "SYS_PREFIX".into(),
-                        images: vec![],
-                        tool_calls: vec![],
-                        tool_call_id: None,
-                    },
-                    ha_types::ModelMessage {
-                        role: MessageRole::User,
-                        content: original.into(),
-                        images: vec![],
-                        tool_calls: vec![],
-                        tool_call_id: None,
-                    },
-                ],
+        // (b2) Live-resume turn whose persisted window starts BEFORE the refusal.
+        let live_messages = vec![
+            ha_types::ModelMessage {
+                role: MessageRole::System,
+                content: "SYS_PREFIX".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
             },
-        );
+            ha_types::ModelMessage {
+                role: MessageRole::User,
+                content: original.into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+        ];
+        let save_live = |seen: usize| {
+            rt.save_live_turn_context(
+                &tid,
+                LiveTurnContext {
+                    holder: holder.clone(),
+                    role,
+                    workspace_cwd: snap.workspace_cwd.clone(),
+                    checkpoint_count: snap.checkpoints.len(),
+                    seen_journal_len: seen,
+                    messages: live_messages.clone(),
+                },
+            );
+        };
+        save_live(live_seen);
         let (resumed_msgs, _) = rt.assemble_turn_context(&tid, &snap, &holder, role);
         assert!(
             resumed_msgs.iter().any(|m| m.content == "SYS_PREFIX"),
             "the live-resume path must be the one exercised here"
         );
-        let resumed = joined(&resumed_msgs);
-        assert!(
-            resumed.contains(notice.as_str()),
-            "a live-resume turn must read the notice even though its messages predate it: {resumed}"
-        );
         assert_eq!(
             resumed_msgs[0].content, "SYS_PREFIX",
             "the reused KV-cache prefix stays byte-identical"
+        );
+        let resumed = joined(&resumed_msgs);
+        assert!(
+            resumed.contains(notice.as_str()),
+            "a live-resume turn must read the notice: {resumed}"
+        );
+
+        // (b3) THE REAL ORDERING this fix exists for. `approval.approve` runs inside the APPROVER's
+        //      own tool round, so the refused task holds no live turn when its `task.blocked` entry
+        //      is appended; it is already Blocked (`tool_exec.rs` ends the turn on escalation). The
+        //      context persisted afterwards (`finalize.rs` for a non-terminal task, `tool_exec.rs`
+        //      per tool round) records `seen_journal_len` = the CURRENT journal length, i.e. one
+        //      entry PAST the refusal. A journal-window reader starts scanning there and drops the
+        //      notice with no observable failure. The snapshot field must not depend on it.
+        let seen_after_refusal = rt.store.replay(&rt.store.journal_path(&tid)).len();
+        assert!(
+            seen_after_refusal > live_seen,
+            "the refusal must really be appended before the live context is saved"
+        );
+        save_live(seen_after_refusal);
+        let (late_msgs, _) = rt.assemble_turn_context(&tid, &snap, &holder, role);
+        assert_eq!(
+            late_msgs[0].content, "SYS_PREFIX",
+            "the real-ordering case must still be the live-resume path"
+        );
+        let late = joined(&late_msgs);
+        assert!(
+            late.contains(notice.as_str()),
+            "the notice must not depend on the journal scan window: a refusal appended while the \
+             task held no live turn is skipped once seen_journal_len brackets it: {late}"
         );
         rt.clear_live_turn_context(&tid);
 
         // (c) A later approval decision must disarm the notice: re-injecting it would claim
         //     "人类尚未处理" to a task that already received the decision. The approval path writes
-        //     `task.approval_resolved` + `task.input`; append that same pair, then re-assemble.
+        //     `task.approval_resolved` + `task.input`, and the snapshot projection clears the field
+        //     on both. Production assembles each turn from the snapshot rebuilt off the journal
+        //     (`run_task` reads `state.tasks`, which `approval.rs` refreshes through
+        //     `commit_task_state_and_broadcast`), so this phase reads it the same way.
         let mut resolved = std::collections::BTreeMap::new();
         resolved.insert("decision".to_string(), json!("approved"));
         resolved.insert("actor".to_string(), json!("human"));
@@ -1649,7 +1692,15 @@ mod tests {
         rt.store
             .append(&rt.store.journal_path(&tid), "task.input", decision)
             .expect("append approval decision input");
-        let (after_msgs, _) = rt.assemble_turn_context(&tid, &snap, &holder, role);
+        let decided = rt
+            .store
+            .rebuild_task_snapshot(&tid)
+            .expect("the journal still describes the task");
+        assert_eq!(
+            decided.executor_notice, None,
+            "a decided request must clear the notice at the snapshot level"
+        );
+        let (after_msgs, _) = rt.assemble_turn_context(&tid, &decided, &holder, role);
         let after = joined(&after_msgs);
         assert!(
             !after.contains("[系统 · 审批能力拒绝通知]"),
@@ -1660,6 +1711,11 @@ mod tests {
             "the actual human decision must reach the executor instead: {after}"
         );
         rt.clear_live_turn_context(&tid);
+
+        // (d) The persisted state after the decision must also be clean for a restarted daemon, and
+        //     the original instruction stays untouched through every step above.
+        assert_eq!(decided.directive, original);
+        assert_eq!(snap.directive, original);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
