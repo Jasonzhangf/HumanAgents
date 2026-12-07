@@ -55,7 +55,9 @@ impl KernelRuntime {
         let role_prompt = match subagent_role {
             Some(ha_types::SubagentRole::Auditor) => ha_config::auditor_system_prompt(),
             Some(ha_types::SubagentRole::Planner) => ha_config::planner_system_prompt(),
-            _ => role_system_prompt(role),
+            Some(ha_types::SubagentRole::Worker) => ha_config::worker_system_prompt(),
+            Some(ha_types::SubagentRole::Reviewer) => ha_config::reviewer_system_prompt(),
+            None => role_system_prompt(role),
         };
         ha_operators::context_op::assemble_static_system_prompt(&role_prompt, workspace_cwd)
     }
@@ -75,7 +77,9 @@ impl KernelRuntime {
         let role_prompt = match subagent_role {
             Some(ha_types::SubagentRole::Auditor) => ha_config::auditor_system_prompt(),
             Some(ha_types::SubagentRole::Planner) => ha_config::planner_system_prompt(),
-            _ => role_system_prompt(role),
+            Some(ha_types::SubagentRole::Worker) => ha_config::worker_system_prompt(),
+            Some(ha_types::SubagentRole::Reviewer) => ha_config::reviewer_system_prompt(),
+            None => role_system_prompt(role),
         };
         let system_prompt = Self::assemble_static_prompt_for_role(
             role,

@@ -119,6 +119,16 @@ mod tests {
     }
 
     #[test]
+    fn subagent_prompts_are_dedicated_and_enforce_plan_execute_review_loop() {
+        let planner = planner_system_prompt();
+        assert!(planner.contains("mechanical") && planner.contains("writeScope"));
+        let worker = worker_system_prompt();
+        assert!(worker.contains("Strict Mechanical Execution") && !worker.contains("Swarm Scheduler"));
+        let reviewer = reviewer_system_prompt();
+        assert!(reviewer.contains("Result Correctness") && reviewer.contains("Plan Conformance") && reviewer.contains("verdict=\"rejected\""));
+    }
+
+    #[test]
     fn resolves_256k_and_per_project_concurrency_from_toml() {
         let dir = std::env::temp_dir().join(format!("ha-cfg-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
