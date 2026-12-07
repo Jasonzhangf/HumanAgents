@@ -984,6 +984,87 @@ pub async fn post_task_audit(
 }
 
 #[derive(Deserialize, Default)]
+pub struct AuditReworkBody {
+    note: Option<String>,
+}
+
+pub async fn post_task_audit_rework(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<AuditReworkBody>>,
+) -> Response {
+    let Some(audit_task) = st.runtime.get_task(&id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": format!("未找到审计任务 {id}") })),
+        )
+            .into_response();
+    };
+    let snap = &audit_task.snapshot;
+    let project_id = snap.project_id.clone();
+    let owner_agent_key = project_id
+        .as_deref()
+        .filter(|pid| !pid.is_empty() && *pid != ha_types::DEFAULT_GLOBAL_PROJECT_ID)
+        .map(|pid| format!("{pid}:explicit"))
+        .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
+    let audit_report = snap
+        .checkpoint
+        .as_ref()
+        .map(|c| c.summary.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| (!snap.output.trim().is_empty()).then_some(snap.output.as_str()))
+        .unwrap_or("（审计任务未生成摘要，请查看原审计会话详情）");
+    let user_note = body
+        .and_then(|b| b.0.note)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("\n\n## 用户补充打回意见\n{s}"))
+        .unwrap_or_default();
+    let base_title = snap
+        .title
+        .trim_start_matches("[深度审计]")
+        .trim();
+    let rework_title = format!(
+        "[审计打回整改] {}",
+        base_title.chars().take(68).collect::<String>()
+    );
+    let directive = format!(
+        "用户已审阅独立深度审计报告（审计任务 `{audit_id}`），决定将任务打回项目负责人继续整改。\n\n\
+## 原审计任务标题\n{orig_title}\n\n\
+## 独立深度审计结论与意见\n{report}{user_note}\n\n\
+## 整改要求\n\
+1. 作为项目负责人，请立即逐条核查上述审计发现（架构漂移、硬编码/补丁、未真正完成项或风险点）；\n\
+2. 派发具体修复任务给隐式编排与 worker，在独占 worktree 中完成根因修复与真实入口验证；\n\
+3. 通过独立复核并按项目标准流程完成 commit / push PR 后，再回报用户并关闭本整改任务。",
+        audit_id = snap.task_id,
+        orig_title = snap.title,
+        report = audit_report.chars().take(4000).collect::<String>(),
+        user_note = user_note,
+    );
+
+    match st.runtime.create_task(
+        ha_operators::task_ops::TaskCreateInput {
+            title: rework_title,
+            directive,
+            project_id,
+            agent_key: Some(owner_agent_key),
+            workspace_cwd: snap.workspace_cwd.clone(),
+            creator_id: Some("user".to_string()),
+            task_kind: Some(ha_types::TaskKind::Coding),
+            ..Default::default()
+        },
+        true,
+    ) {
+        Ok(task) => (StatusCode::CREATED, Json(json!({ "ok": true, "task": task }))).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
 pub struct StopBody {
     reason: Option<String>,
 }

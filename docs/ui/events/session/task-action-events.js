@@ -507,6 +507,25 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       await refreshAll();
       return;
     }
+    const auditReworkBtn = e.target.closest('button[data-audit-rework-task]');
+    if (auditReworkBtn) {
+      const tid = auditReworkBtn.getAttribute('data-audit-rework-task');
+      if (!tid) return;
+      const note = window.prompt('可选：补充你的打回整改说明（直接点确定则按完整审计意见打回项目负责人）：', '') ?? null;
+      if (note === null) return;
+      auditReworkBtn.disabled = true;
+      const origLabel = auditReworkBtn.textContent;
+      auditReworkBtn.textContent = '打回派发中...';
+      try {
+        await apiClient.reworkFromAudit(tid, note.trim());
+        await refreshAll();
+      } catch (err) {
+        auditReworkBtn.disabled = false;
+        auditReworkBtn.textContent = origLabel;
+        alert(`打回整改失败：${err?.message || err}`);
+      }
+      return;
+    }
     const auditTaskBtn = e.target.closest('button[data-audit-task]');
     if (auditTaskBtn) {
       const tid = auditTaskBtn.getAttribute('data-audit-task');

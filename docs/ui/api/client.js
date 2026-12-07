@@ -531,6 +531,11 @@ export const apiClient = {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(focus ? { focus } : {}),
   }),
+  reworkFromAudit: (auditTaskId, note = '') => requestJson(`/api/tasks/${encodeURIComponent(auditTaskId)}/audit-rework`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(note ? { note } : {}),
+  }),
   unarchiveTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/unarchive`, { method: 'POST' }),
   removeTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/remove`, { method: 'POST' }),
   closeTask: (taskId, actor, note) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/close`, {

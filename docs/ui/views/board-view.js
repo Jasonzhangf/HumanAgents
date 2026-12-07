@@ -61,9 +61,24 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
   const pendingTasks = sortNewestFirst(
     rootTasks.filter((t) => !inProgressTasks.includes(t) && ['queued', 'created', 'ready_for_review'].includes(t.status)),
   );
-  const completedTasks = sortNewestFirst(
-    rootTasks.filter((t) => !inProgressTasks.includes(t) && !pendingTasks.includes(t)),
+  const historyWindow = targetContentEl.dataset.boardHistoryWindow || 'today';
+  const nowDate = new Date();
+  const todayStartMs = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
+  const weekStartMs = nowDate.getTime() - (7 * 24 * 60 * 60 * 1000);
+  const parseTsMs = (iso) => {
+    const ms = Date.parse(String(iso || ''));
+    return Number.isFinite(ms) ? ms : 0;
+  };
+  const allCompletedPool = sortNewestFirst(
+    scopedTasks.filter((t) => !t.archived && ['succeeded', 'failed', 'stopped'].includes(t.status)),
   );
+  const todayCompletedCount = allCompletedPool.filter((t) => Math.max(parseTsMs(t.updatedAt), parseTsMs(t.createdAt)) >= todayStartMs).length;
+  const weekCompletedCount = allCompletedPool.filter((t) => Math.max(parseTsMs(t.updatedAt), parseTsMs(t.createdAt)) >= weekStartMs).length;
+  const completedTasks = allCompletedPool.filter((t) => {
+    if (historyWindow === 'all') return true;
+    const ts = Math.max(parseTsMs(t.updatedAt), parseTsMs(t.createdAt));
+    return historyWindow === '7d' ? ts >= weekStartMs : ts >= todayStartMs;
+  });
 
   const renderBoardTreeNode = (t, depth = 0, visited = new Set()) => {
     if (visited.has(t.taskId)) return '';
@@ -90,6 +105,8 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
           ${formatTaskTrackingBadge(t)}
           <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
           <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">${isLiveNode ? '进入 Runtime →' : '查看'}</button>
+          ${(!isLiveNode && t.status === 'succeeded' && t.subagentRole !== 'auditor') ? `<button type="button" class="subtle-btn" data-audit-task="${esc(t.taskId)}">深度审计</button>` : ''}
+          ${(!isLiveNode && t.status === 'succeeded' && t.subagentRole === 'auditor') ? `<button type="button" class="subtle-btn danger-btn" data-audit-rework-task="${esc(t.taskId)}">打回整改</button>` : ''}
         </span>
       `;
       const bodyHtml = `
@@ -118,6 +135,7 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
         <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
         <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">${isLiveNode ? '进入 Runtime →' : '查看会话 →'}</button>
         ${(!isLiveNode && t.status === 'succeeded' && t.subagentRole !== 'auditor') ? `<button type="button" class="subtle-btn" data-audit-task="${esc(t.taskId)}" title="启动独立深度审计 Agent（使用系统设置中配置的 Auditor 模型）">深度审计</button>` : ''}
+        ${(!isLiveNode && t.status === 'succeeded' && t.subagentRole === 'auditor') ? `<button type="button" class="subtle-btn danger-btn" data-audit-rework-task="${esc(t.taskId)}" title="按本次审计意见打回项目负责人继续整改">按审计意见打回整改</button>` : ''}
         ${!isLiveNode ? `<button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>` : ''}
       </div>
       ${renderPlanChecklistHtml(t.planSteps, isLiveNode, t.status)}
@@ -126,10 +144,17 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
   };
 
   const historyBoardHtml = `
-    <div class="debug-section-title" style="margin-top:12px;">二、历史时间线（最新在上 → 历史在下 · ${completedTasks.length}）</div>
+    <div class="debug-section-title" style="margin-top:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+      <span>二、已完成与历史任务（可深度审计 · ${completedTasks.length}）</span>
+      <span class="dash-seg-toggle" role="tablist" aria-label="已完成时间范围">
+        <button type="button" class="dash-seg-btn${historyWindow === 'today' ? ' is-active' : ''}" data-board-history-window="today">今日 (${todayCompletedCount})</button>
+        <button type="button" class="dash-seg-btn${historyWindow === '7d' ? ' is-active' : ''}" data-board-history-window="7d">近 7 天 (${weekCompletedCount})</button>
+        <button type="button" class="dash-seg-btn${historyWindow === 'all' ? ' is-active' : ''}" data-board-history-window="all">全部历史 (${allCompletedPool.length})</button>
+      </span>
+    </div>
     ${completedTasks.length > 0
-      ? `<ul class="win-tree timeline-list">${completedTasks.slice(0, 20).map((t) => renderBoardTreeNode(t, 0)).join('')}</ul>`
-      : '<div class="muted">暂无未归档历史记录</div>'}
+      ? `<ul class="win-tree timeline-list">${completedTasks.slice(0, 30).map((t) => renderBoardTreeNode(t, 0)).join('')}</ul>`
+      : `<div class="muted">${historyWindow === 'today' ? '今日暂无已完成任务（可切换「近 7 天」或「全部历史」查看）' : '该时间范围内暂无已完成任务'}</div>`}
     <div class="debug-section-title" style="margin-top:10px;">搜索已归档任务（恢复）</div>
     <form class="waiting-form archive-search-form" data-archive-search-form="board">
       <input type="search" class="archive-search-input" placeholder="输入关键词搜索已归档任务..." />
@@ -249,6 +274,16 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
   targetContentEl.innerHTML = nextBoardHtml;
   targetContentEl.dataset.lastBoardHtml = nextBoardHtml;
   targetContentEl.scrollTop = prevBoardScroll;
+
+  targetContentEl.querySelectorAll('[data-board-history-window]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextWin = btn.getAttribute('data-board-history-window') || 'today';
+      if (targetContentEl.dataset.boardHistoryWindow === nextWin) return;
+      targetContentEl.dataset.boardHistoryWindow = nextWin;
+      delete targetContentEl.dataset.lastBoardHtml;
+      renderBoardView({ targetTitleEl, targetContentEl, agent, agentState, sessionHeader, openPanel });
+    });
+  });
 
   document.getElementById('panel-board-form')?.addEventListener('submit', async (ev) => {
     ev.preventDefault();
