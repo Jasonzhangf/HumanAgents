@@ -433,6 +433,7 @@ export function registerSidebarEvents(ctx) {
       state.memoryApprovalProjId = scope === 'global' ? null : scope;
       if (scope && scope !== 'global') state.projId = scope;
       setSidebarOpen(false);
+      closePanel();
       renderSidebar();
       renderView();
       return;
@@ -445,6 +446,7 @@ export function registerSidebarEvents(ctx) {
       state.historyScope = { kind: kind === 'ceo' ? 'ceo' : 'project', projId };
       if (projId) state.projId = projId;
       setSidebarOpen(false);
+      closePanel();
       renderSidebar();
       renderView();
       return;
@@ -452,6 +454,7 @@ export function registerSidebarEvents(ctx) {
     if (e.target.closest('[data-back-to-session]')) {
       state.viewMode = 'agent';
       state.historyScope = null;
+      closePanel();
       renderSidebar();
       renderView();
       return;
@@ -644,6 +647,7 @@ export function registerSidebarEvents(ctx) {
       const dbgSummary = document.getElementById('debug-summary');
       if (dbgSummary) dbgSummary.textContent = '上下文';
       setSidebarOpen(false);
+      closePanel();
       window.dispatchEvent(new CustomEvent('ha:agent-changed', { detail: { agentKey: nextAgentKey } }));
       void refreshAll();
       return;

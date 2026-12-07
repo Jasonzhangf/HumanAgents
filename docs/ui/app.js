@@ -278,7 +278,9 @@ async function refreshAll() {
     if (els.debugToggleBtn) els.debugToggleBtn.textContent = `Debug：${state.debug ? '开' : '关'}`;
     renderSidebar(els.globalProjListEl, els.workspaceTreeEl);
     renderView();
-    if (state.activePanel) await lazyOpenPanel(state.activePanel, state.selectedTaskId, els);
+    if (state.viewMode === 'agent' && state.activePanel) {
+      await lazyOpenPanel(state.activePanel, state.selectedTaskId, els);
+    }
 
     // Stage 2 (Deferred Background Shards): load provider status, 119KB memory badges, and remote cluster nodes
     // asynchronously AFTER first paint so mobile cold-start is never blocked by slow/heavy endpoints.
