@@ -166,7 +166,6 @@ impl KernelRuntime {
         }
 
         if norm == "reject" || norm == "rejected" {
-            let is_human_actor = channel.is_human_authority();
             let is_permission_approval = snap
                 .pending_approval
                 .as_ref()
