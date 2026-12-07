@@ -562,11 +562,16 @@ function synthesizeWriteDiff(path, argsObj) {
 const TOOL_LABELS = {
   'file.read': '读取文件',
   read_file: '读取文件',
+  view_file: '读取文件',
   'file.write': '写入文件',
   write_file: '写入文件',
   'file.edit': '编辑文件',
   edit_file: '编辑文件',
   'code.search': '代码搜索',
+  grep_search: '代码搜索',
+  find_by_name: '文件查找',
+  list_dir: '列出目录',
+  search_web: '网络搜索',
   'code.query': '代码查询',
   'code.symbols': '符号检索',
   'code.calls': '调用链',
@@ -587,7 +592,13 @@ export function resolveToolDisplay(name, args, extra = {}) {
   const rawName = String(name || 'tool');
   const argsObj = parseArgumentsObject(args);
   if (isShellWrapperTool(rawName)) {
-    const rawCommand = String(argsObj.command || argsObj.cmd || '').trim();
+    const rawCommand = String(
+      argsObj.command
+      || argsObj.cmd
+      || argsObj.CommandLine
+      || argsObj.commandLine
+      || '',
+    ).trim();
     const reparsed = rawCommand ? parseShellCommand(rawCommand) : null;
     const parsed = (reparsed && Array.isArray(reparsed.chainCommands) && reparsed.chainCommands.length > 1)
       ? reparsed
@@ -612,12 +623,24 @@ export function resolveToolDisplay(name, args, extra = {}) {
     };
   }
   const label = TOOL_LABELS[rawName] || rawName;
-  const pathArg = String(argsObj.path || argsObj.filePath || argsObj.file_path || extra?.fileChange?.path || extra?.readInfo?.path || '').trim();
+  const pathArg = String(
+    argsObj.path
+    || argsObj.Path
+    || argsObj.filePath
+    || argsObj.file_path
+    || argsObj.TargetFile
+    || argsObj.AbsolutePath
+    || argsObj.SearchPath
+    || argsObj.DirectoryPath
+    || extra?.fileChange?.path
+    || extra?.readInfo?.path
+    || '',
+  ).trim();
   const shortPath = shortenFilePath(pathArg);
 
-  if (rawName === 'file.read' || rawName === 'read_file') {
-    const startLine = argsObj.startLine ?? argsObj.start_line ?? argsObj.offset;
-    const endLine = argsObj.endLine ?? argsObj.end_line ?? (typeof startLine === 'number' && typeof argsObj.limit === 'number' ? startLine + argsObj.limit - 1 : undefined);
+  if (rawName === 'file.read' || rawName === 'read_file' || rawName === 'view_file') {
+    const startLine = argsObj.startLine ?? argsObj.StartLine ?? argsObj.start_line ?? argsObj.offset;
+    const endLine = argsObj.endLine ?? argsObj.EndLine ?? argsObj.end_line ?? (typeof startLine === 'number' && typeof argsObj.limit === 'number' ? startLine + argsObj.limit - 1 : undefined);
     const rangeSuffix = typeof startLine === 'number'
       ? (typeof endLine === 'number' ? `:${startLine}-${endLine}` : `:${startLine}`)
       : '';
@@ -660,8 +683,8 @@ export function resolveToolDisplay(name, args, extra = {}) {
   }
 
   let targetLabel = '';
-  if (rawName.startsWith('code.')) {
-    const q = String(argsObj.pattern || argsObj.query || argsObj.symbol || argsObj.name || '').trim();
+  if (rawName.startsWith('code.') || rawName === 'grep_search' || rawName === 'find_by_name' || rawName === 'search_web') {
+    const q = String(argsObj.pattern || argsObj.Pattern || argsObj.query || argsObj.Query || argsObj.symbol || argsObj.name || '').trim();
     targetLabel = q && shortPath ? `${q} · ${shortPath}` : (q || shortPath);
   } else if (rawName === 'task.create' || rawName === 'ticket.create') {
     const role = String(argsObj.subagentRole || '').trim();

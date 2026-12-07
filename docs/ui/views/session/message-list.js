@@ -447,12 +447,15 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
         if (meaningful.length === 2) return `${meaningful[0]} · ${meaningful[1]}`;
         return `${meaningful[0]} · ${meaningful[1]} (+${chain.length - 2})`;
       };
+      if (!state.liveStreamOpenFolds) state.liveStreamOpenFolds = new Set();
+      const openFolds = state.liveStreamOpenFolds;
       const rows = [];
       for (const e of entries) {
         if (e.kind === 'model.reasoning' && String(e.data?.text || '').trim()) {
           const reasonText = String(e.data.text).trim();
           const preview = reasonText.replace(/\s+/g, ' ').slice(0, 76);
-          rows.push(`<details class="live-stream-reasoning" data-fold-key="jreason:${esc(String(e.seq))}">
+          const fKey = `jreason:${String(e.seq)}`;
+          rows.push(`<details class="live-stream-reasoning" data-fold-key="${esc(fKey)}"${openFolds.has(fKey) ? ' open' : ''}>
             <summary><span class="live-reasoning-tag">思考</span><span class="live-reasoning-preview">${esc(preview)}${reasonText.length > 76 ? '…' : ''}</span></summary>
             <div class="live-reasoning-body md-body">${renderMarkdown(reasonText)}</div>
           </details>`);
@@ -480,6 +483,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
           const badgeLabel = compactToolBadge(resolved, e.data?.name);
           const rawPurpose = String(
             e.data?.arguments?.purpose
+            || e.data?.arguments?.toolSummary
             || e.data?.arguments?.title
             || e.data?.arguments?.summary
             || '',
@@ -515,7 +519,8 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
           const hoverDiffAttr = resolved.fileChange?.diff
             ? ` data-hover-diff-payload="${esc(encodeURIComponent(JSON.stringify(resolved.fileChange)))}"`
             : '';
-          rows.push(`<details class="live-stream-tool ${statusCls}" data-fold-key="jcall:${esc(String(e.seq))}">
+          const fKey = `jcall:${String(e.seq)}`;
+          rows.push(`<details class="live-stream-tool ${statusCls}" data-fold-key="${esc(fKey)}"${openFolds.has(fKey) ? ' open' : ''}>
             <summary${hoverDiffAttr}><span class="live-tool-dot ${statusCls}">${statusIcon}</span><code class="live-tool-badge" title="${esc(resolved.displayName)}">${esc(badgeLabel)}</code>${targetHtml}${diffStatHtml}${timingHtml}</summary>
             <div class="live-tool-body">${bodyInnerHtml}</div>
           </details>`);
@@ -566,6 +571,15 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       const newList = container.querySelector('.live-stream-list');
       if (newList) {
         bindStreamScroll(newList, targetTid);
+        newList.querySelectorAll('details[data-fold-key]').forEach((det) => {
+          const fk = det.getAttribute('data-fold-key');
+          if (!fk) return;
+          if (openFolds.has(fk) && !det.open) det.open = true;
+          det.addEventListener('toggle', () => {
+            if (det.open) openFolds.add(fk);
+            else openFolds.delete(fk);
+          });
+        });
         newList.scrollTop = wasNearBottom ? newList.scrollHeight : prevScrollTop;
       }
     }).catch(() => {});
