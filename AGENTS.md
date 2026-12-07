@@ -35,6 +35,10 @@ HumanAgent 是独立的长程器官式 Harness。它拥有器官、任务、指�
 - 跨项目封装红线（外部颗粒度边界）：外部可访问与管理的颗粒度严格止步于项目的 `<project>:explicit`（及全局 `gp-mvp:ceo`）。`<project>:implicit` 属于项目内部执行颗粒，外部项目与 CEO 严禁直接访问、直接派发、直接发消息或直接挂单到其他项目的 `:implicit` Agent；跨项目 Ticket 与跨项目协作一律挂单到目标项目的 `<project>:explicit`，由目标项目显式 Agent 自行拆解并派发给内部隐式 Agent，并在结案后按原始发起方回传。
 - 只读意图边界与破坏性操作安全红线：接到审计/排查/分析等只读请求时，直接执行只读动作且严禁擅自推断或升级为写/改/修操作；若未获用户明确修改指示或涉及高风险编辑，必须先通过 `ask.user(question, options)` 或 `permission.request` 询问确认。执行中途临时发现的删除（尤其是批量删除）或格式化操作必须获得用户明确授权；危及整个宿主机系统的操作（如磁盘格式化 `diskutil erase*`/`mkfs`、`rm -rf /`、`rm -rf ~`、`dd of=/dev/*`、`chmod -R 777 /`、`tmux kill-server` 等）必须明确拒绝。
 - 执行权守恒红线（无接收方不得停机）：任何任务在正式关闭（`task.close`）之前，执行权必须始终存在明确接收方。当前持有执行权的 Agent（尤其是 CEO / 项目显式 Agent）只有在以下四种情形之一才可停止本轮：① 已调用 `task.close` 正式关闭（并自动级联关闭其下 `ready_for_review` 子任务）；② 已通过 `task.create` / `task.handoff` 将执行权移交隐式 Agent 或子任务；③ 作为子任务已将执行权交回 `creator_id`；④ 已通过 `ask.user(question, options)` 或 `permission.request` 将执行权移交给人类用户。严禁在未移交执行权且未关闭任务时静默停机。
+- Bug / Ticket / Task / Board 语义本体与唯一读写入口红线（规范见 `docs/architecture/task-ticket-board-ontology.md`，可执行门禁锁死在 `crates/ha-runtime/tests/ontology_gates.rs` 与 `.appsdk/project.json`）：
+  1. 唯一写入口与读出口：`bugs.jsonl` 仅允许 `crates/ha-runtime/src/bugs.rs` 读写（`bugs_journal_path` 私有），`tickets.jsonl` 仅允许 `crates/ha-runtime/src/tickets.rs` 读写（`tickets_journal_path` 私有）；主票与子票关闭一律经 `resolve_or_reject_ticket_inner` / `close_sub_ticket` 单出口完成写盘、Bug 级联与 SSE 广播，严禁外部模块旁路直写。
+  2. 状态机与重开不变量：`bug.reopened` 与显式回退 `open`/`reopened` 时必须清空旧 `resolution`；驳回历史僵死 Ticket 严禁回退已 `resolved`/`closed` 的 Bug；深度审计只针对 Bug/Feature 档案，不针对过程 Task。
+  3. 全局防卡死单向收敛：`reconcile_global_ticket_and_bug_states` 沿 `Task -> Ticket -> Bug` 单向依赖在巡检周期与 `POST /api/system/reconcile-states` 中幂等运行，自动收口已结束/已归档任务对应的滞留 Ticket 与无活动任务的滞留 Bug。
 - 当前项目处于开发阶段，未进入生产。开发所需的安装、重建与本地实例重启可直接执行，不需逐次请示；生产环境变更仍须单独授权。
 - 记忆 agent 与 MVP 主线彼此独立。记忆 agent 不可用不阻断任务交付；记忆 agent 只整理记忆、发现冲突并等待用户裁决，不替 master 宣称完成。
 - 潜意识必须可观测但默认不直接呈现给人：Pipeline Observation 只读展示节点树、状态、输入/输出和证据，支持 drawer、递归 scope、面包屑返回；不能在观测界面消费需求、修改队列、重试 operation 或执行 steer。
