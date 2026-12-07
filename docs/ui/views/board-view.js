@@ -4,7 +4,7 @@
  */
 
 import { apiClient } from '../api/client.js';
-import { state, resolveProjectAgentKey } from '../state/store.js';
+import { state, resolveProjectAgentKey, resolveProjectName } from '../state/store.js';
 import {
   esc,
   formatOwnerLabel,
@@ -19,6 +19,7 @@ import { renderWinTreeNode, renderPlanChecklistHtml } from '../components/win-tr
 export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentState, sessionHeader, openPanel }) {
   targetTitleEl.textContent = `Board · ${agent.name}`;
   const projId = state.projId;
+  const isGlobalCeoBoard = agent.role === 'ceo';
   const isImplicitFocused = Boolean(
     agent.role === 'implicit' && state.selectedTaskId,
   );
@@ -26,7 +27,11 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
   const allKnown = Array.isArray(state.allTasks) && state.allTasks.length > 0 ? state.allTasks : rawScoped;
   const poolMap = new Map();
   for (const t of rawScoped) poolMap.set(t.taskId, t);
-  if (!isImplicitFocused && projId) {
+  if (isGlobalCeoBoard) {
+    for (const t of allKnown) {
+      if (!poolMap.has(t.taskId)) poolMap.set(t.taskId, t);
+    }
+  } else if (!isImplicitFocused && projId) {
     for (const t of allKnown) {
       if (t.projectId === projId || t.agentKey === agent.key) {
         if (!poolMap.has(t.taskId)) poolMap.set(t.taskId, t);
@@ -117,8 +122,12 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     }
 
     const ownerRole = formatOwnerLabel(t.currentOwner || t.agentKey, t.ownerDisplayName);
+    const projBadgeHtml = (isGlobalCeoBoard && t.projectId)
+      ? `<span class="board-count-pill">${esc(resolveProjectName(t.projectId))}</span>`
+      : '';
     const rootHead = `
       <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1;min-width:0;">
+        ${projBadgeHtml}
         <strong>${esc(t.title)}</strong>
         <span class="board-role-pill">${esc(ownerRole)}</span>
         ${children.length > 0 ? `<span class="board-count-pill">含 ${children.length} 个派发子任务</span>` : ''}
