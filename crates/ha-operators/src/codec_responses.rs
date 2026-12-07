@@ -115,6 +115,15 @@ pub async fn responses_codec_op(
     if let Some(ck) = &req.cache_key {
         body["prompt_cache_key"] = Value::String(ck.clone());
     }
+    if let Some(eff) = req.endpoint.reasoning_effort.as_deref() {
+        if let Some(mapped) = crate::provider_routing_op::map_responses_reasoning_effort(
+            req.endpoint.protocol,
+            &req.endpoint.model,
+            eff,
+        ) {
+            body["reasoning"] = json!({ "effort": mapped });
+        }
+    }
     if !req.tools.is_empty() {
         let tools_json: Vec<Value> = req
             .tools

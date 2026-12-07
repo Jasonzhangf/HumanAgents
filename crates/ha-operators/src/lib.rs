@@ -128,6 +128,7 @@ mod tests {
                     model: "gpt-5.4".into(),
                     timeout_ms: Some(5_000),
                     extra_headers: std::collections::BTreeMap::new(),
+                    reasoning_effort: None,
                 },
                 messages: vec![ModelMessage {
                     role: MessageRole::User,
@@ -169,6 +170,7 @@ mod tests {
                     model: "claude-sonnet-4-6".into(),
                     timeout_ms: Some(5_000),
                     extra_headers: std::collections::BTreeMap::new(),
+                    reasoning_effort: None,
                 },
                 messages: vec![ModelMessage {
                     role: MessageRole::User,
@@ -237,6 +239,7 @@ mod tests {
                     model: "gpt-6.2-sol".into(),
                     timeout_ms: Some(5_000),
                     extra_headers,
+                    reasoning_effort: Some("medium".into()),
                 },
                 messages: vec![
                     ModelMessage {
@@ -274,6 +277,7 @@ mod tests {
         assert!(captured.to_ascii_lowercase().contains("thread-id: sess-1"));
         assert!(captured.to_ascii_lowercase().contains("x-client-request-id: sess-1"));
         assert!(captured.contains("\"prompt_cache_key\":\"ha-proj-shared-planner\""));
+        assert!(captured.contains("\"reasoning\":{\"effort\":\"medium\"}"));
         assert!(captured.contains("\"store\":false"));
         assert!(captured.contains("\"instructions\":\"You are HumanAgent.\""));
         assert!(
@@ -295,6 +299,7 @@ mod tests {
                     model: "gpt-6.2-sol".into(),
                     timeout_ms: Some(5_000),
                     extra_headers: std::collections::BTreeMap::new(),
+                    reasoning_effort: None,
                 },
                 messages: vec![ModelMessage {
                     role: MessageRole::User,
@@ -344,6 +349,7 @@ mod tests {
                     model: "gpt-6.2-sol".into(),
                     timeout_ms: Some(5_000),
                     extra_headers: std::collections::BTreeMap::new(),
+                    reasoning_effort: None,
                 },
                 messages: vec![ModelMessage {
                     role: MessageRole::User,

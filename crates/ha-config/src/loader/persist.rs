@@ -272,6 +272,14 @@ pub fn update_provider_defaults_in_config_toml(
             {
                 map.insert("model".into(), Value::String((*m).to_string()));
             }
+            if let Some(ref eff) = cfg
+                .effort
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                map.insert("effort".into(), Value::String((*eff).to_string()));
+            }
             if let Some(ref fp) = cfg
                 .fallback_provider
                 .as_deref()

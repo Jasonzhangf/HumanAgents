@@ -109,6 +109,18 @@ pub async fn anthropic_codec_op(
         "stream": req.stream,
         "messages": non_system,
     });
+    if let Some(eff) = req.endpoint.reasoning_effort.as_deref() {
+        if let Some(budget) = crate::provider_routing_op::map_anthropic_thinking_budget(
+            &req.endpoint.model,
+            eff,
+        ) {
+            body["thinking"] = json!({
+                "type": "enabled",
+                "budget_tokens": budget,
+            });
+            body["max_tokens"] = Value::from(budget.saturating_add(4096));
+        }
+    }
     if !system_text.is_empty() {
         body["system"] = json!([{
             "type": "text",

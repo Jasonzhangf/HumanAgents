@@ -593,6 +593,7 @@ impl KernelRuntime {
                 model,
                 timeout_ms: Some(25_000),
                 extra_headers,
+                reasoning_effort: None,
             }
         } else if kind == "agy" {
             let model = req
@@ -670,6 +671,7 @@ impl KernelRuntime {
                 model,
                 timeout_ms: Some(25_000),
                 extra_headers,
+                reasoning_effort: None,
             }
         };
 

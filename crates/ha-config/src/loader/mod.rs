@@ -443,6 +443,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         model,
         timeout_ms: Some(timeout_ms),
         extra_headers: BTreeMap::new(),
+        reasoning_effort: None,
     };
     let providers = hydrate_providers(
         &mut default_endpoint,
