@@ -27,6 +27,8 @@ mod finalize;
 mod stream;
 mod tool_exec;
 
+pub use context::AgentDebugContextProjection;
+
 impl KernelRuntime {
     pub(crate) async fn run_task(self: &Arc<Self>, task_id: &str) {
         let (abort_tx, mut abort_rx) = watch::channel(false);

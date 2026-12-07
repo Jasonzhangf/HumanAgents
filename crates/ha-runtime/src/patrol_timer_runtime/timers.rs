@@ -20,8 +20,11 @@ impl KernelRuntime {
             .values()
             .cloned()
             .collect();
-        if let Ok(json) = serde_json::to_string_pretty(&items) {
-            let _ = write_file_atomic(&self.config.data_root.join("pending-timers.json"), &json);
+        if let Err(e) = ha_store::write_json_document(
+            &self.config.data_root.join("pending-timers.json"),
+            &items,
+        ) {
+            eprintln!("[ha-runtime] save_pending_timers failed: {e}");
         }
     }
 

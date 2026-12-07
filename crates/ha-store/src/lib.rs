@@ -2,8 +2,11 @@
 //! JsonlStore is the entry point for the journal, checkpoint, and snapshot modules.
 //! Persists ha-types data; runtime orchestration stays with callers and journals remain authoritative.
 mod checkpoint;
+mod document;
 mod journal;
 mod snapshot;
+
+pub use document::{read_json_document, write_file_atomic, write_json_document};
 
 use std::collections::HashMap;
 use std::fs;

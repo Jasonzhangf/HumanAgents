@@ -450,43 +450,11 @@ pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceReg
     reg
 }
 
-pub(crate) fn write_file_atomic(path: &std::path::Path, content: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    static PERSIST_LOCKS: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, std::sync::Arc<std::sync::Mutex<()>>>>,
-    > = std::sync::OnceLock::new();
-    let path_lock = {
-        let map = PERSIST_LOCKS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-        let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
-        std::sync::Arc::clone(
-            guard
-                .entry(path.to_path_buf())
-                .or_insert_with(|| std::sync::Arc::new(std::sync::Mutex::new(()))),
-        )
-    };
-    let _write_guard = path_lock.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4().simple()));
-    let mut f = std::fs::File::create(&tmp)?;
-    if let Err(e) = f.write_all(content.as_bytes()).and_then(|_| f.sync_all()) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    drop(f);
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    Ok(())
-}
+pub(crate) use ha_store::write_file_atomic;
 
 pub(crate) fn save_workspaces(data_root: &std::path::Path, reg: &WorkspaceRegistry) {
-    if let Ok(json) = serde_json::to_string_pretty(reg) {
-        if let Err(e) = write_file_atomic(&data_root.join("workspaces.json"), &json) {
-            eprintln!("[ha-runtime] save_workspaces failed: {e}");
-        }
+    if let Err(e) = ha_store::write_json_document(&data_root.join("workspaces.json"), reg) {
+        eprintln!("[ha-runtime] save_workspaces failed: {e}");
     }
 }
 
@@ -536,8 +504,8 @@ pub(crate) fn save_runtime_settings(
         "saveSuccessLogs": save_success_logs,
         "busyInputMode": busy_input_mode,
     });
-    if let Ok(json) = serde_json::to_string_pretty(&payload) {
-        let _ = write_file_atomic(&data_root.join("runtime-settings.json"), &json);
+    if let Err(e) = ha_store::write_json_document(&data_root.join("runtime-settings.json"), &payload) {
+        eprintln!("[ha-runtime] save_runtime_settings failed: {e}");
     }
 }
 
@@ -553,7 +521,7 @@ pub(crate) fn save_queued_prompts(
     data_root: &std::path::Path,
     items: &[ha_types::QueuedPromptItem],
 ) {
-    if let Ok(json) = serde_json::to_string_pretty(items) {
-        let _ = write_file_atomic(&data_root.join("queued-prompts.json"), &json);
+    if let Err(e) = ha_store::write_json_document(&data_root.join("queued-prompts.json"), items) {
+        eprintln!("[ha-runtime] save_queued_prompts failed: {e}");
     }
 }

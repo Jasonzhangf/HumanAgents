@@ -469,7 +469,9 @@ impl KernelRuntime {
             .filter_map(|v| serde_json::to_string(v).ok())
             .collect::<Vec<_>>()
             .join("\n");
-        let _ = write_file_atomic(&jsonl_path, &(jsonl_body + "\n"));
+        if let Err(e) = ha_store::write_file_atomic(&jsonl_path, &(jsonl_body + "\n")) {
+            eprintln!("[ha-runtime] persist system metrics jsonl failed: {e}");
+        }
 
         let mut md = format!(
             "# 本机周期资源监控与 Agent 占用变化汇总\n\n最近更新：{ts}（触发源：`{trigger}`）\n\n{text}\n\n## 近期周期记录（最近 12 条）\n\n| 时间 (UTC) | 触发源 | 样本(闲/忙) | CPU 变化 / 峰值 | 内存 RSS 变化 / 峰值 | GPU 变化 / 峰值 | 磁盘 | 低功耗 |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n"
@@ -513,7 +515,9 @@ impl KernelRuntime {
                 if rec["lowPowerEnabled"].as_bool().unwrap_or(false) { "开" } else { "关" },
             ));
         }
-        let _ = write_file_atomic(&md_path, &md);
+        if let Err(e) = ha_store::write_file_atomic(&md_path, &md) {
+            eprintln!("[ha-runtime] persist system metrics markdown failed: {e}");
+        }
         Some(text)
     }
 

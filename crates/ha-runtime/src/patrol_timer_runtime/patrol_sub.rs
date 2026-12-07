@@ -11,11 +11,11 @@ impl KernelRuntime {
             .filter(|s| s.active)
             .cloned()
             .collect();
-        if let Ok(json) = serde_json::to_string_pretty(&active_subs) {
-            let _ = write_file_atomic(
-                &self.config.data_root.join("patrol-subscriptions.json"),
-                &json,
-            );
+        if let Err(e) = ha_store::write_json_document(
+            &self.config.data_root.join("patrol-subscriptions.json"),
+            &active_subs,
+        ) {
+            eprintln!("[ha-runtime] save_patrol_subscriptions failed: {e}");
         }
     }
 

@@ -102,19 +102,7 @@ impl KernelRuntime {
             .and_then(ha_config::read_only_subagent_tools)
             .unwrap_or_else(|| default_allowed_tools(role));
         let is_reviewer_subagent = snap.subagent_role == Some(ha_types::SubagentRole::Reviewer);
-        let tools: Vec<ToolDefinition> = core_tool_definitions_for_role(role)
-            .into_iter()
-            .filter(|t| allowed.contains(&t.name.as_str()))
-            // Standard Framework Flow: read-only independent Reviewer subagents return verdicts
-            // directly to their parent via `turn.end` and NEVER receive approval/ask tools.
-            .filter(|t| {
-                !is_reviewer_subagent
-                    || !matches!(
-                        t.name.as_str(),
-                        "ask.agent" | "ask.user" | "permission.request"
-                    )
-            })
-            .collect();
+        let tools: Vec<ToolDefinition> = Self::resolve_tools_for_role(role, snap.subagent_role);
 
         let (mut messages, journal_len_at_start) =
             self.assemble_turn_context(task_id, snap, holder, role);

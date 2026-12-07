@@ -65,9 +65,29 @@ pub trait OrchestrationGateway {
     fn has_active_tasks(&self) -> bool;
     fn data_root(&self) -> &Path;
     fn gateway_port(&self) -> u16;
+    fn context_window_tokens(&self) -> usize;
+    fn max_concurrent_tasks(&self) -> usize;
     fn advertised_endpoint(&self) -> Option<String>;
     fn configured_ceo_url(&self) -> Option<String>;
     fn gateway_workspaces(&self) -> WorkspaceRegistry;
+    fn gateway_get_task(&self, task_id: &str) -> Option<crate::ProjectedTask>;
+    fn gateway_list_tasks_for_agent(&self, agent_key: Option<&str>) -> Vec<crate::ProjectedTask>;
+    fn gateway_resume_task_by_actor(
+        self: &std::sync::Arc<Self>,
+        task_id: &str,
+        actor: &str,
+    ) -> Result<crate::ProjectedTask, ha_types::KernelError>;
+    fn gateway_debug_context_projection(
+        &self,
+        agent_key: &str,
+        latest_task: Option<&crate::ProjectedTask>,
+    ) -> crate::AgentDebugContextProjection;
+    fn gateway_replay_debug_trace_tail(
+        &self,
+        agent_key: &str,
+        max_entries: usize,
+        max_bytes: u64,
+    ) -> Vec<ha_types::JournalEntry>;
     fn read_cluster(&self) -> ClusterReadGuard<'_>;
     fn write_cluster(&self) -> ClusterWriteGuard<'_>;
     fn local_infra_state(&self) -> LocalInfraState;
@@ -117,6 +137,14 @@ impl OrchestrationGateway for KernelRuntime {
         self.config.port
     }
 
+    fn context_window_tokens(&self) -> usize {
+        self.config.context_window_tokens
+    }
+
+    fn max_concurrent_tasks(&self) -> usize {
+        self.config.max_concurrent_tasks
+    }
+
     fn advertised_endpoint(&self) -> Option<String> {
         self.config.advertise_url.clone()
     }
@@ -127,6 +155,40 @@ impl OrchestrationGateway for KernelRuntime {
 
     fn gateway_workspaces(&self) -> WorkspaceRegistry {
         self.list_workspaces()
+    }
+
+    fn gateway_get_task(&self, task_id: &str) -> Option<crate::ProjectedTask> {
+        self.get_task(task_id)
+    }
+
+    fn gateway_list_tasks_for_agent(&self, agent_key: Option<&str>) -> Vec<crate::ProjectedTask> {
+        self.list_tasks_for_agent(agent_key)
+    }
+
+    fn gateway_resume_task_by_actor(
+        self: &std::sync::Arc<Self>,
+        task_id: &str,
+        actor: &str,
+    ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
+        self.resume_task_by_actor(task_id, actor)
+    }
+
+    fn gateway_debug_context_projection(
+        &self,
+        agent_key: &str,
+        latest_task: Option<&crate::ProjectedTask>,
+    ) -> crate::AgentDebugContextProjection {
+        self.debug_context_projection(agent_key, latest_task)
+    }
+
+    fn gateway_replay_debug_trace_tail(
+        &self,
+        agent_key: &str,
+        max_entries: usize,
+        max_bytes: u64,
+    ) -> Vec<ha_types::JournalEntry> {
+        self.store
+            .replay_tail(&self.agent_debug_trace_path(agent_key), max_entries, max_bytes)
     }
 
     fn read_cluster(&self) -> ClusterReadGuard<'_> {

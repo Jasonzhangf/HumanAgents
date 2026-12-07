@@ -10,7 +10,7 @@ use ha_operators::acp_op::{
     ACP_PROTOCOL_VERSION, HA_API_VERSION,
 };
 use ha_operators::cluster_op::ClusterNodeRole;
-use ha_runtime::KernelRuntime;
+use ha_runtime::{KernelRuntime, OrchestrationGateway};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::convert::Infallible;
@@ -57,8 +57,8 @@ pub fn build_daemon_meta(
         "nodeId": cluster.local_node_id,
         "role": role,
         "activeCeoNodeId": cluster.active_ceo_node_id,
-        "ceoUrl": runtime.config.ceo_url,
-        "advertiseUrl": runtime.config.advertise_url,
+        "ceoUrl": runtime.configured_ceo_url(),
+        "advertiseUrl": runtime.advertised_endpoint(),
         "acp": {
             "protocolVersion": ACP_PROTOCOL_VERSION,
             "httpEndpoint": "/acp",
@@ -108,13 +108,15 @@ pub async fn dispatch_acp_request(
                 ClusterNodeRole::LocalPresident => "local_president",
             };
             let mode = if headless { "headless" } else { "embedded-ui" };
+            let ceo_url = runtime.configured_ceo_url();
+            let advertise_url = runtime.advertised_endpoint();
             let result = build_acp_initialize_result(
                 env!("CARGO_PKG_VERSION"),
                 mode,
                 &cluster.local_node_id,
                 role,
-                runtime.config.ceo_url.as_deref(),
-                runtime.config.advertise_url.as_deref(),
+                ceo_url.as_deref(),
+                advertise_url.as_deref(),
                 auth.auth_methods(),
                 DAEMON_CAPABILITIES,
             );

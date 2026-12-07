@@ -4,6 +4,9 @@
 //! - BUG-0017 / BUG-0018 / BUG-0020: Atomic state commit funnel + journal/snapshot consistency
 //! - BUG-0021: Single model gateway startup-gate enforcement
 //! - BUG-0023: Codec wire tool name independence (Anthropic vs Responses)
+//! - BUG-0024: Debug context single owner in ha-runtime (role-specific tools & prompt)
+//! - BUG-0019: ha-store single atomic JSON persistence & explicit error visibility
+//! - BUG-0022: OrchestrationGateway boundary for ha-server routes
 //! - Bug CLI / HTTP ledger lifecycle: create -> list -> update -> close -> reopen
 
 use ha_config::{resolve_kernel_config, ConfigOverrides};
@@ -235,6 +238,138 @@ async fn blackbox_bug_cli_http_lifecycle_create_list_close_reopen() {
         .unwrap();
     assert_eq!(reopened["ok"], true);
     assert_eq!(reopened["bug"]["status"], "reopened");
+
+    handle.abort();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn blackbox_bug_0024_debug_context_matches_runtime_role_tools_and_prompt() {
+    let (base, _rt, dir, handle) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    for (agent_key, role) in [
+        ("gp-mvp:ceo", ha_types::ConsoleAgentRole::Ceo),
+        ("proj-demo:explicit", ha_types::ConsoleAgentRole::Explicit),
+        ("proj-demo:implicit", ha_types::ConsoleAgentRole::Implicit),
+    ] {
+        let resp: Value = client
+            .get(format!("{base}/api/agents/{agent_key}/debug-context"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let actual_tools: Vec<String> = resp["view"]["staticSections"]["tools"]
+            .as_array()
+            .expect("tools array")
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(String::from))
+            .collect();
+        let expected_tools: Vec<String> = KernelRuntime::resolve_tools_for_role(role, None)
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        assert_eq!(
+            actual_tools, expected_tools,
+            "debug-context tools for {agent_key} must match ha-runtime single owner"
+        );
+        assert!(
+            !resp["view"]["staticSections"]["systemPrompt"]
+                .as_str()
+                .unwrap_or("")
+                .is_empty(),
+            "systemPrompt must be populated from ha-runtime"
+        );
+    }
+
+    handle.abort();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn blackbox_bug_0019_ha_store_atomic_json_persistence_and_error_visibility() {
+    let (base, _rt, dir, handle) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    let add_resp = client
+        .post(format!("{base}/api/agents/proj-demo:explicit/paths"))
+        .json(&json!({ "path": "/tmp/ha-allowed-test-dir" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(add_resp.status(), reqwest::StatusCode::OK);
+
+    let list_resp: Value = client
+        .get(format!("{base}/api/agents/proj-demo:explicit/paths"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let paths = list_resp["allowedPaths"].as_array().expect("allowedPaths array");
+    assert!(paths.iter().any(|p| p == "/tmp/ha-allowed-test-dir"));
+
+    // 2. Verify safety-guard persistence through public HTTP API -> ha-runtime -> ha-store
+    let put_sg = client
+        .put(format!("{base}/api/safety-guard"))
+        .json(&json!({ "enabled": true, "mode": "balanced" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_sg.status(), reqwest::StatusCode::OK);
+    let sg_file = dir.join("safety-guard.json");
+    assert!(sg_file.exists(), "safety-guard.json must be atomically persisted via ha-store");
+    let parsed_sg: Value = serde_json::from_str(&fs::read_to_string(&sg_file).unwrap()).unwrap();
+    assert_eq!(parsed_sg["enabled"], true);
+
+    handle.abort();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn blackbox_bug_0022_orchestration_gateway_http_surface() {
+    let (base, _rt, dir, handle) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    let health: Value = client
+        .get(format!("{base}/api/health"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health["ok"], true);
+    assert_eq!(health["engine"], "rust");
+
+    let meta: Value = client
+        .get(format!("{base}/api/meta"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(meta["ok"], true);
+    assert_eq!(meta["service"], "humanagent-daemon");
+
+    let debug_ctx: Value = client
+        .get(format!("{base}/api/agents/gp-mvp:ceo/debug-context"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        debug_ctx["view"]["contextBudget"]["windowTokens"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0
+    );
 
     handle.abort();
     let _ = fs::remove_dir_all(&dir);

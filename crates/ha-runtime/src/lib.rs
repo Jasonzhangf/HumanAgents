@@ -34,6 +34,7 @@ mod projection;
 
 pub use patrol_timer_runtime::{PatrolSubscription, PatrolTickOutcome, TimerScheduleRecord};
 pub use projection::{AgentNode, ProjectNode, ProjectedTask, WorkspaceNode, WorkspaceRegistry};
+pub use turn_loop::AgentDebugContextProjection;
 
 use crate::workspace::{load_or_init_workspaces, load_runtime_settings, write_file_atomic};
 use ha_config::KernelRuntimeConfig;
@@ -494,9 +495,8 @@ impl KernelRuntime {
     ) -> Result<ha_types::SafetyGuardConfig, KernelError> {
         ha_operators::tool_ops::validate_safety_guard_config(&cfg)
             .map_err(KernelError::Invalid)?;
-        if let Ok(raw) = serde_json::to_string_pretty(&cfg) {
-            let _ = write_file_atomic(&self.config.data_root.join("safety-guard.json"), &raw);
-        }
+        ha_store::write_json_document(&self.config.data_root.join("safety-guard.json"), &cfg)
+            .map_err(KernelError::Io)?;
         self.state
             .write()
             .unwrap_or_else(|e| e.into_inner())
@@ -555,8 +555,8 @@ impl KernelRuntime {
             .unwrap_or_default();
         timestamps.retain(|ts| now - *ts <= STARTUP_STORM_WINDOW_SECS);
         timestamps.push(now);
-        if let Ok(json_str) = serde_json::to_string(&timestamps) {
-            let _ = write_file_atomic(&path, &json_str);
+        if let Err(e) = ha_store::write_json_document(&path, &timestamps) {
+            eprintln!("[ha-runtime] persist startup-history.json failed: {e}");
         }
         timestamps.len()
     }
@@ -584,8 +584,8 @@ impl KernelRuntime {
         };
         // Reset startup history window to current moment after explicit user decision
         let path = self.config.data_root.join("startup-history.json");
-        if let Ok(json_str) = serde_json::to_string(&vec![chrono::Utc::now().timestamp()]) {
-            let _ = write_file_atomic(&path, &json_str);
+        if let Err(e) = ha_store::write_json_document(&path, &vec![chrono::Utc::now().timestamp()]) {
+            eprintln!("[ha-runtime] reset startup-history.json failed: {e}");
         }
         if allow_inference {
             for tid in pending_ids {

@@ -3,6 +3,7 @@ use super::remote_mgmt::{
     default_true, post_daemon_upgrade, post_node_upgrade, DaemonUpgradeBody, PushNodeUpgradeBody,
 };
 use crate::AppState;
+use ha_runtime::OrchestrationGateway;
 use axum::body::{to_bytes, Body};
 use axum::extract::{Path as AxumPath, Request, State};
 use axum::http::{header, HeaderName, HeaderValue, StatusCode};
@@ -44,7 +45,7 @@ pub async fn proxy_to_node(
 
     let cluster = st.runtime.cluster_status();
     let mut target_base = if node_id == cluster.local_node_id {
-        st.runtime.config.advertise_url.clone()
+        st.runtime.advertised_endpoint()
     } else {
         cluster.peers.get(&node_id).and_then(|peer| {
             if peer.online {
@@ -254,7 +255,7 @@ pub async fn proxy_to_node(
 }
 
 pub async fn get_daemon_releases(State(st): State<AppState>) -> Json<Value> {
-    let mut info = crate::daemon::list_daemon_releases(&st.runtime.config.data_root);
+    let mut info = crate::daemon::list_daemon_releases(st.runtime.data_root());
     if let Some(obj) = info.as_object_mut() {
         obj.insert(
             "lkgProgress".into(),
@@ -291,7 +292,7 @@ fn artifact_binary_path(data_root: &std::path::Path, os: &str, arch: &str) -> st
 
 /// Lists platform release binaries hosted on this node for cluster-wide OTA distribution.
 pub async fn list_release_artifacts(State(st): State<AppState>) -> Json<Value> {
-    let root = crate::daemon::releases_dir(&st.runtime.config.data_root).join("artifacts");
+    let root = crate::daemon::releases_dir(st.runtime.data_root()).join("artifacts");
     let mut items = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&root) {
         for ent in entries.flatten() {
@@ -344,7 +345,7 @@ pub async fn put_release_artifact(
                 .into_response();
         }
     };
-    let dest = artifact_binary_path(&st.runtime.config.data_root, &os, &arch);
+    let dest = artifact_binary_path(st.runtime.data_root(), &os, &arch);
     if let Some(parent) = dest.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -382,7 +383,7 @@ pub async fn download_release_artifact(
     let (Some(os), Some(arch)) = (sanitize_platform_seg(&os), sanitize_platform_seg(&arch)) else {
         return (StatusCode::BAD_REQUEST, "invalid platform").into_response();
     };
-    let path = artifact_binary_path(&st.runtime.config.data_root, &os, &arch);
+    let path = artifact_binary_path(st.runtime.data_root(), &os, &arch);
     match tokio::fs::read(&path).await {
         Ok(bytes) => (
             [
@@ -407,7 +408,7 @@ pub async fn download_release_artifact(
 /// and evaluates silent-update vs manual-consent policy.
 pub async fn get_daemon_update_check(State(st): State<AppState>) -> Json<Value> {
     let policy = crate::daemon::detect_platform_update_policy();
-    let releases = crate::daemon::list_daemon_releases(&st.runtime.config.data_root);
+    let releases = crate::daemon::list_daemon_releases(st.runtime.data_root());
     let current_version = releases
         .get("currentReleaseId")
         .and_then(|v| v.as_str())

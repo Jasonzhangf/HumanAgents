@@ -1,4 +1,5 @@
 use crate::AppState;
+use ha_runtime::OrchestrationGateway;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -9,7 +10,7 @@ use super::api::compact_projected_task;
 
 pub async fn health(State(st): State<AppState>) -> Json<Value> {
     let cluster = st.runtime.cluster_status();
-    let node = crate::daemon::read_node_identity(&st.runtime.config.data_root);
+    let node = crate::daemon::read_node_identity(st.runtime.data_root());
     Json(json!({
         "ok": true,
         "engine": "rust",
@@ -22,7 +23,7 @@ pub async fn health(State(st): State<AppState>) -> Json<Value> {
 }
 
 pub async fn get_daemon_permissions(State(st): State<AppState>) -> Json<Value> {
-    let data_root = st.runtime.config.data_root.clone();
+    let data_root = st.runtime.data_root().to_path_buf();
     let res = tokio::task::spawn_blocking(move || crate::daemon::probe_daemon_permissions(&data_root))
         .await
         .unwrap_or_else(|_| json!({ "ok": false }));
@@ -38,14 +39,14 @@ pub async fn post_daemon_permission_activate(
     State(st): State<AppState>,
     Json(req): Json<ActivatePermissionReq>,
 ) -> Response {
-    match crate::daemon::activate_daemon_permission(&st.runtime.config.data_root, &req.id) {
+    match crate::daemon::activate_daemon_permission(st.runtime.data_root(), &req.id) {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
     }
 }
 
 pub async fn post_daemon_permissions_complete(State(st): State<AppState>) -> Response {
-    match crate::daemon::complete_daemon_permissions_setup(&st.runtime.config.data_root) {
+    match crate::daemon::complete_daemon_permissions_setup(st.runtime.data_root()) {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
     }
@@ -77,7 +78,7 @@ pub async fn get_error_samples(
 ) -> Json<Value> {
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
     let items = ha_operators::error_sample_op::load_recent_error_samples(
-        &st.runtime.config.data_root,
+        st.runtime.data_root(),
         limit,
     );
     Json(json!({
@@ -100,7 +101,7 @@ pub async fn get_dispatch_logs(
 ) -> Json<Value> {
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
     let items = ha_operators::dispatch_log_op::load_dispatch_events(
-        &st.runtime.config.data_root,
+        st.runtime.data_root(),
         q.root_task_id.as_deref(),
         limit,
     );
@@ -628,7 +629,7 @@ pub async fn set_project_concurrency(
     Json(json!({
         "projectId": id,
         "concurrency": updated,
-        "globalMaxConcurrency": st.runtime.config.max_concurrent_tasks,
+        "globalMaxConcurrency": st.runtime.max_concurrent_tasks(),
     }))
 }
 

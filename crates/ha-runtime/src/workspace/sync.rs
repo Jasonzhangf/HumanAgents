@@ -1,6 +1,6 @@
 use super::*;
 use registry::{
-    make_project, save_queued_prompts, save_runtime_settings, save_workspaces, write_file_atomic,
+    make_project, save_queued_prompts, save_runtime_settings, save_workspaces,
 };
 impl KernelRuntime {
     pub fn create_project(&self, ws_id: &str, name: &str) -> Result<ProjectNode, KernelError> {
@@ -270,10 +270,12 @@ impl KernelRuntime {
         let entries = self.store.replay(&inbox_path);
         let max_seq = entries.last().map(|e| e.seq).unwrap_or(last_read);
         if max_seq > last_read {
-            let _ = write_file_atomic(
+            if let Err(e) = ha_store::write_json_document(
                 &cursor_path,
-                &serde_json::json!({ "lastSeq": max_seq }).to_string(),
-            );
+                &serde_json::json!({ "lastSeq": max_seq }),
+            ) {
+                eprintln!("[ha-runtime] persist inbox cursor failed ({}): {e}", cursor_path.display());
+            }
         }
         entries
             .into_iter()
@@ -339,9 +341,7 @@ impl KernelRuntime {
         if !list.iter().any(|x| x == trimmed) {
             list.push(trimmed.to_string());
         }
-        if let Ok(raw) = serde_json::to_string_pretty(&list) {
-            let _ = write_file_atomic(&p, &raw);
-        }
+        ha_store::write_json_document(&p, &list).map_err(KernelError::Io)?;
         Ok(list)
     }
 
@@ -357,9 +357,7 @@ impl KernelRuntime {
         let p = dir.join("allowed-paths.json");
         let mut list = self.list_agent_allowed_paths(&owner);
         list.retain(|x| x != trimmed);
-        if let Ok(raw) = serde_json::to_string_pretty(&list) {
-            let _ = write_file_atomic(&p, &raw);
-        }
+        ha_store::write_json_document(&p, &list).map_err(KernelError::Io)?;
         Ok(list)
     }
 

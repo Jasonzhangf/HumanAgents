@@ -1,4 +1,5 @@
 use crate::AppState;
+use ha_runtime::OrchestrationGateway;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -124,7 +125,7 @@ pub async fn post_qqbot_qr_cancel(State(st): State<AppState>) -> Json<Value> {
 }
 
 pub async fn post_qqbot_pair_code(State(st): State<AppState>) -> Response {
-    let port = st.runtime.config.port;
+    let port = st.runtime.gateway_port();
     let _ = st.runtime.qqbot_start_gateway(port).await;
     match st.runtime.qqbot_generate_pair_code() {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
@@ -133,7 +134,7 @@ pub async fn post_qqbot_pair_code(State(st): State<AppState>) -> Response {
 }
 
 pub async fn post_qqbot_gateway_start(State(st): State<AppState>) -> Response {
-    let port = st.runtime.config.port;
+    let port = st.runtime.gateway_port();
     match st.runtime.qqbot_start_gateway(port).await {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
@@ -146,7 +147,7 @@ pub async fn post_qqbot_gateway_stop(State(st): State<AppState>) -> Json<Value> 
 
 pub async fn post_qqbot_select_bot(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
     let app_id = body.get("appId").and_then(|v| v.as_str()).unwrap_or("");
-    let port = st.runtime.config.port;
+    let port = st.runtime.gateway_port();
     match st.runtime.qqbot_select_bot(app_id, port).await {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
@@ -155,7 +156,7 @@ pub async fn post_qqbot_select_bot(State(st): State<AppState>, Json(body): Json<
 
 pub async fn post_qqbot_remove_bot(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
     let app_id = body.get("appId").and_then(|v| v.as_str()).unwrap_or("");
-    let port = st.runtime.config.port;
+    let port = st.runtime.gateway_port();
     match st.runtime.qqbot_remove_bot(app_id, port).await {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),

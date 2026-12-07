@@ -1,4 +1,5 @@
 use crate::AppState;
+use ha_runtime::OrchestrationGateway;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -184,18 +185,20 @@ pub async fn get_agent_debug_context(
     AxumPath(key): AxumPath<String>,
     Query(q): Query<DebugContextQuery>,
 ) -> Json<Value> {
-    let tasks = st.runtime.list_tasks_for_agent(Some(&key));
+    let tasks = st.runtime.gateway_list_tasks_for_agent(Some(&key));
     let latest = q
         .task_id
         .as_deref()
-        .and_then(|tid| st.runtime.get_task(tid))
+        .and_then(|tid| st.runtime.gateway_get_task(tid))
         .or_else(|| tasks.first().cloned());
-    let role = ha_types::ConsoleAgentRole::from_agent_key(&key);
-    let role_prompt = ha_config::role_system_prompt(role);
-    let allowed = ha_config::default_allowed_tools(role);
-    let tools: Vec<Value> = ha_operators::tool_ops::core_tool_definitions()
+    let proj = st
+        .runtime
+        .gateway_debug_context_projection(&key, latest.as_ref());
+    let role_prompt = proj.role_prompt;
+    let system_prompt = proj.system_prompt;
+    let tools: Vec<Value> = proj
+        .tools
         .into_iter()
-        .filter(|t| allowed.contains(&t.name.as_str()))
         .map(|t| json!({ "name": t.name, "description": t.description }))
         .collect();
     let ckpts = latest
@@ -207,8 +210,7 @@ pub async fn get_agent_debug_context(
     // load an unbounded multi-hundred-MB debug trace file into RAM on Tokio worker threads.
     let all_reqs_raw = st
         .runtime
-        .store
-        .replay_tail(&st.runtime.agent_debug_trace_path(&key), 120, 4 * 1024 * 1024);
+        .gateway_replay_debug_trace_tail(&key, 120, 4 * 1024 * 1024);
     let filtered_reqs_raw: Vec<_> = if let Some(tid) = q.task_id.as_deref().filter(|s| !s.trim().is_empty()) {
         all_reqs_raw
             .into_iter()
@@ -275,12 +277,9 @@ pub async fn get_agent_debug_context(
         .into_iter()
         .rev()
         .collect();
-    let eff_cwd = latest
-        .as_ref()
-        .and_then(|t| t.snapshot.workspace_cwd.clone())
-        .or_else(|| Some(st.runtime.config.agent_cwd.display().to_string()));
+    let eff_cwd = proj.effective_cwd;
     let ws_bd = ha_operators::context_op::inspect_workspace_instructions(eff_cwd.as_deref());
-    let window_tokens = st.runtime.config.context_window_tokens.max(1);
+    let window_tokens = st.runtime.context_window_tokens().max(1);
     let used_tokens = if live_turn_tokens > 0 {
         live_turn_tokens
     } else {
@@ -289,7 +288,7 @@ pub async fn get_agent_debug_context(
     let used_percent = ((used_tokens as f64 / window_tokens as f64) * 1000.0).round() / 10.0;
 
     let task_layers = json!([
-        { "order": 1, "layer": "系统骨架提示词", "role": "system", "bytes": 128, "summary": "HumanAgent Rust Skeleton+Operators+Config", "content": "HumanAgent Rust Kernel" },
+        { "order": 1, "layer": "系统骨架提示词", "role": "system", "bytes": system_prompt.len(), "summary": "HumanAgent Rust Skeleton+Operators+Config", "content": system_prompt },
         { "order": 2, "layer": "角色提示词与规则", "role": "system", "bytes": role_prompt.len(), "summary": format!("agent={key}"), "content": role_prompt },
         { "order": 3, "layer": "工具与能力清单", "role": "tools", "bytes": tools.len() * 64, "summary": format!("{} tools", tools.len()), "content": tools.iter().filter_map(|t| t["name"].as_str()).collect::<Vec<_>>().join(", ") },
         { "order": 4, "layer": "已提交 Checkpoints", "role": "checkpoints", "bytes": ckpt_tokens * 4, "summary": format!("{ckpt_count} checkpoints"), "content": format!("Committed checkpoints: {ckpt_count}") },
@@ -306,7 +305,7 @@ pub async fn get_agent_debug_context(
         "taskLayers": task_layers,
         "view": {
             "staticSections": {
-                "systemPrompt": role_prompt,
+                "systemPrompt": system_prompt,
                 "rolePrompt": role_prompt,
                 "agentsMd": ws_bd.agents_md,
                 "skills": ws_bd.skills,

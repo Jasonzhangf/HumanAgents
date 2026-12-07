@@ -1,5 +1,6 @@
 use super::http_proxy::proxy_http_client;
 use crate::AppState;
+use ha_runtime::OrchestrationGateway;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -81,7 +82,7 @@ pub async fn post_daemon_upgrade(
         }
     };
 
-    let tmp_bin = st.runtime.config.data_root.join("releases").join(format!(
+    let tmp_bin = st.runtime.data_root().join("releases").join(format!(
         "download-{}.bin",
         &uuid::Uuid::new_v4().simple().to_string()[..8]
     ));
@@ -96,7 +97,7 @@ pub async fn post_daemon_upgrade(
             .into_response();
     }
     let staged = crate::daemon::stage_and_activate_release(
-        &st.runtime.config.data_root,
+        st.runtime.data_root(),
         &tmp_bin,
         body.version.as_deref(),
     );
@@ -104,14 +105,14 @@ pub async fn post_daemon_upgrade(
     match staged {
         Ok(val) => {
             let auto_perm = if body.auto_permissions {
-                crate::daemon::reconcile_auto_permissions(&st.runtime.config.data_root)
+                crate::daemon::reconcile_auto_permissions(st.runtime.data_root())
             } else {
                 json!({ "ok": true, "autoReconciled": false })
             };
             if body.restart {
-                let data_root = st.runtime.config.data_root.clone();
+                let data_root = st.runtime.data_root().to_path_buf();
                 let ui_root = st.ui_root.clone().unwrap_or_else(|| data_root.join("ui"));
-                let port = st.runtime.config.port;
+                let port = st.runtime.gateway_port();
                 let can_rb = val
                     .get("canRollback")
                     .and_then(|v| v.as_bool())
@@ -282,7 +283,7 @@ pub struct DaemonRollbackBody {
 
 pub async fn post_daemon_lkg_promote(State(st): State<AppState>) -> Response {
     match crate::daemon::promote_current_to_lkg(
-        &st.runtime.config.data_root,
+        st.runtime.data_root(),
         "manual",
         st.runtime.uptime_secs(),
         st.runtime.successful_requests_count(),
@@ -311,19 +312,19 @@ pub async fn post_daemon_rollback(
         .is_some()
     {
         crate::daemon::rollback_to_lkg_release(
-            &st.runtime.config.data_root,
+            st.runtime.data_root(),
             "manual_lkg_rollback",
             target_id.as_deref(),
         )
     } else {
-        crate::daemon::rollback_daemon_release(&st.runtime.config.data_root)
+        crate::daemon::rollback_daemon_release(st.runtime.data_root())
     };
     match result {
         Ok(res) => {
             if should_restart {
-                let data_root = st.runtime.config.data_root.clone();
+                let data_root = st.runtime.data_root().to_path_buf();
                 let ui_root = st.ui_root.clone().unwrap_or_else(|| data_root.join("ui"));
-                let port = st.runtime.config.port;
+                let port = st.runtime.gateway_port();
                 tokio::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_millis(350)).await;
                     let _ = crate::daemon::run_daemon_subcommand(
@@ -351,12 +352,12 @@ pub async fn post_daemon_rollback_reverse(
     body: Option<Json<DaemonRollbackBody>>,
 ) -> Response {
     let should_restart = body.map(|b| b.0.restart).unwrap_or(false);
-    match crate::daemon::reverse_rollback_release(&st.runtime.config.data_root) {
+    match crate::daemon::reverse_rollback_release(st.runtime.data_root()) {
         Ok(res) => {
             if should_restart {
-                let data_root = st.runtime.config.data_root.clone();
+                let data_root = st.runtime.data_root().to_path_buf();
                 let ui_root = st.ui_root.clone().unwrap_or_else(|| data_root.join("ui"));
-                let port = st.runtime.config.port;
+                let port = st.runtime.gateway_port();
                 tokio::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_millis(350)).await;
                     let _ = crate::daemon::run_daemon_subcommand(
@@ -493,7 +494,7 @@ pub async fn post_node_exec(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(node_id.as_str());
-    let vault = ha_operators::vault_op::load_machine_vault(&st.runtime.config.data_root);
+    let vault = ha_operators::vault_op::load_machine_vault(st.runtime.data_root());
     let mut secrets_to_redact: Vec<String> = Vec::new();
     let (effective_cmd, used_vault_sudo) = if body.use_sudo {
         if let Some(pw) = ha_operators::vault_op::resolve_vault_sudo_password(&vault, target_device)
@@ -591,11 +592,11 @@ pub async fn post_node_exec(
 
 /// Lists redacted local machine password vault entries (never returns raw passwords).
 pub async fn get_security_vault(State(st): State<AppState>) -> Json<Value> {
-    let store = ha_operators::vault_op::load_machine_vault(&st.runtime.config.data_root);
+    let store = ha_operators::vault_op::load_machine_vault(st.runtime.data_root());
     let entries = ha_operators::vault_op::list_vault_entries_redacted(&store);
     Json(json!({
         "ok": true,
-        "vaultPath": ha_operators::vault_op::vault_file_path(&st.runtime.config.data_root).display().to_string(),
+        "vaultPath": ha_operators::vault_op::vault_file_path(st.runtime.data_root()).display().to_string(),
         "entries": entries,
     }))
 }
@@ -628,7 +629,7 @@ pub async fn put_security_vault_entry(
         )
             .into_response();
     }
-    let mut store = ha_operators::vault_op::load_machine_vault(&st.runtime.config.data_root);
+    let mut store = ha_operators::vault_op::load_machine_vault(st.runtime.data_root());
     let existing = store.machines.get(&key).cloned().unwrap_or_default();
     let entry = ha_operators::vault_op::MachineVaultEntry {
         device_key: key.clone(),
@@ -649,7 +650,7 @@ pub async fn put_security_vault_entry(
         ),
     };
     store.machines.insert(key.clone(), entry);
-    match ha_operators::vault_op::save_machine_vault(&st.runtime.config.data_root, &store) {
+    match ha_operators::vault_op::save_machine_vault(st.runtime.data_root(), &store) {
         Ok(()) => Json(json!({
             "ok": true,
             "deviceKey": key,
@@ -668,9 +669,9 @@ pub async fn delete_security_vault_entry(
     State(st): State<AppState>,
     AxumPath(device_key): AxumPath<String>,
 ) -> Response {
-    let mut store = ha_operators::vault_op::load_machine_vault(&st.runtime.config.data_root);
+    let mut store = ha_operators::vault_op::load_machine_vault(st.runtime.data_root());
     let removed = store.machines.remove(device_key.trim()).is_some();
-    match ha_operators::vault_op::save_machine_vault(&st.runtime.config.data_root, &store) {
+    match ha_operators::vault_op::save_machine_vault(st.runtime.data_root(), &store) {
         Ok(()) => Json(json!({
             "ok": true,
             "removed": removed,

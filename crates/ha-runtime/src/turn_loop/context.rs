@@ -1,6 +1,75 @@
 use super::*;
 
+#[derive(Debug, Clone)]
+pub struct AgentDebugContextProjection {
+    pub role: ConsoleAgentRole,
+    pub system_prompt: String,
+    pub role_prompt: String,
+    pub tools: Vec<ToolDefinition>,
+    pub effective_cwd: Option<String>,
+}
+
 impl KernelRuntime {
+    /// Single source of truth for resolving role-scoped and subagent-scoped tool definitions.
+    /// Used by both live turn execution and debug-context projection.
+    pub fn resolve_tools_for_role(
+        role: ConsoleAgentRole,
+        subagent_role: Option<ha_types::SubagentRole>,
+    ) -> Vec<ToolDefinition> {
+        let allowed = subagent_role
+            .and_then(ha_config::read_only_subagent_tools)
+            .unwrap_or_else(|| default_allowed_tools(role));
+        let is_reviewer_subagent = subagent_role == Some(ha_types::SubagentRole::Reviewer);
+        core_tool_definitions_for_role(role)
+            .into_iter()
+            .filter(|t| allowed.contains(&t.name.as_str()))
+            // Standard Framework Flow: read-only independent Reviewer subagents return verdicts
+            // directly to their parent via `turn.end` and NEVER receive approval/ask tools.
+            .filter(|t| {
+                !is_reviewer_subagent
+                    || !matches!(
+                        t.name.as_str(),
+                        "ask.agent" | "ask.user" | "permission.request"
+                    )
+            })
+            .collect()
+    }
+
+    /// Single source of truth for static system prompt assembly (role prompt + workspace overlay).
+    pub fn assemble_static_prompt_for_role(
+        role: ConsoleAgentRole,
+        workspace_cwd: Option<&str>,
+    ) -> String {
+        ha_operators::context_op::assemble_static_system_prompt(
+            &role_system_prompt(role),
+            workspace_cwd,
+        )
+    }
+
+    /// Read-only debug context projection produced by the exact same runtime assembly functions
+    /// used during live turn execution (fixes BUG-proj-787818a8-0024).
+    pub fn debug_context_projection(
+        &self,
+        agent_key: &str,
+        latest_task: Option<&crate::ProjectedTask>,
+    ) -> AgentDebugContextProjection {
+        let role = ConsoleAgentRole::from_agent_key(agent_key);
+        let subagent_role = latest_task.and_then(|t| t.snapshot.subagent_role);
+        let effective_cwd = latest_task
+            .and_then(|t| t.snapshot.workspace_cwd.clone())
+            .or_else(|| Some(self.config.agent_cwd.display().to_string()));
+        let role_prompt = role_system_prompt(role);
+        let system_prompt = Self::assemble_static_prompt_for_role(role, effective_cwd.as_deref());
+        let tools = Self::resolve_tools_for_role(role, subagent_role);
+        AgentDebugContextProjection {
+            role,
+            system_prompt,
+            role_prompt,
+            tools,
+            effective_cwd,
+        }
+    }
+
     pub(super) fn assemble_turn_context(
         &self,
         task_id: &str,
@@ -45,10 +114,8 @@ impl KernelRuntime {
         } else {
             let mem_ctx = self.build_scoped_core_memory_prompt(role, snap.project_id.as_deref());
             let persona_user_ref = self.build_explicit_persona_and_user_prompt(role);
-            let static_sys = ha_operators::context_op::assemble_static_system_prompt(
-                &role_system_prompt(role),
-                snap.workspace_cwd.as_deref(),
-            );
+            let static_sys =
+                Self::assemble_static_prompt_for_role(role, snap.workspace_cwd.as_deref());
             // Strictly order messages from most-static to most-dynamic (aligned with Codex/DSH/pi
             // KV-cache prefix discipline):
             //   0. Frozen static system prompt (global -> role -> project)

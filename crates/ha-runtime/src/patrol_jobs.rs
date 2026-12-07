@@ -4,7 +4,6 @@ use ha_operators::patrol_op::{
     build_patrol_execution_directive, compute_next_run_at, default_deliver_to_agent,
     format_schedule_human, validate_schedule,
 };
-use crate::workspace::write_file_atomic;
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{KernelError, PatrolJob, PatrolSchedule, PatrolScheduleKind};
 use serde_json::{json, Value};
@@ -65,8 +64,8 @@ impl KernelRuntime {
             .cloned()
             .collect();
         jobs.sort_by(|a, b| a.created_at.cmp(&b.created_at));
-        if let Ok(raw) = serde_json::to_string_pretty(&jobs) {
-            let _ = write_file_atomic(&self.patrol_jobs_file(), &raw);
+        if let Err(e) = ha_store::write_json_document(&self.patrol_jobs_file(), &jobs) {
+            eprintln!("[ha-runtime] save_patrol_jobs failed: {e}");
         }
     }
 

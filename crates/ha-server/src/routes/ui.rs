@@ -1,5 +1,6 @@
 use crate::acp::build_daemon_meta;
 use crate::AppState;
+use ha_runtime::OrchestrationGateway;
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -464,7 +465,7 @@ pub async fn serve_update_artifact(
     if file.is_empty() || file.contains('/') || file.contains('\\') || file.contains("..") {
         return (StatusCode::BAD_REQUEST, "invalid update filename").into_response();
     }
-    let updates_dir = st.runtime.config.data_root.join("updates");
+    let updates_dir = st.runtime.data_root().join("updates");
     let content_type = if file.ends_with(".json") {
         "application/json; charset=utf-8"
     } else if file.ends_with(".apk") {

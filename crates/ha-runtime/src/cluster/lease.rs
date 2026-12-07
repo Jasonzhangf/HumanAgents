@@ -74,13 +74,17 @@ impl KernelRuntime {
         let snap = {
             self.read_cluster().clone()
         };
-        if let Ok(body) = serde_json::to_string_pretty(&snap) {
-            let _ = write_file_atomic(&cluster_state_path(self.data_root()), &body);
+        let state_path = cluster_state_path(self.data_root());
+        if let Err(e) = ha_store::write_json_document(&state_path, &snap) {
+            eprintln!(
+                "[ha-runtime][cluster] persist cluster state failed ({}): {e}",
+                state_path.display()
+            );
         }
         // Keep node.json role & leaseEpoch in sync when present so /api/health always reflects live state
         let node_path = self.data_root().join("node.json");
-        if let Ok(raw) = std::fs::read_to_string(&node_path) {
-            if let Ok(mut v) = serde_json::from_str::<Value>(&raw) {
+        match ha_store::read_json_document::<Value>(&node_path) {
+            Ok(Some(mut v)) => {
                 if let Some(obj) = v.as_object_mut() {
                     obj.insert(
                         "role".into(),
@@ -90,10 +94,20 @@ impl KernelRuntime {
                         }),
                     );
                     obj.insert("leaseEpoch".into(), Value::Number(snap.lease_epoch.into()));
-                    if let Ok(nb) = serde_json::to_string_pretty(&v) {
-                        let _ = write_file_atomic(&node_path, &nb);
+                    if let Err(e) = ha_store::write_json_document(&node_path, &v) {
+                        eprintln!(
+                            "[ha-runtime][cluster] persist node.json lease sync failed ({}): {e}",
+                            node_path.display()
+                        );
                     }
                 }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!(
+                    "[ha-runtime][cluster] read node.json for lease sync failed ({}): {e}",
+                    node_path.display()
+                );
             }
         }
     }

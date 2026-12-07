@@ -1,4 +1,5 @@
 use crate::AppState;
+use ha_runtime::OrchestrationGateway;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -40,7 +41,7 @@ pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
         "hasHumanAgent": true,
         "role": role_str(cluster.role),
         "online": true,
-        "endpointUrl": st.runtime.config.advertise_url,
+        "endpointUrl": st.runtime.advertised_endpoint(),
         "daemonVersion": env!("CARGO_PKG_VERSION"),
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
@@ -465,7 +466,7 @@ pub async fn get_ui_bundle(State(st): State<AppState>) -> Response {
     let ui_dir = st
         .ui_root
         .clone()
-        .unwrap_or_else(|| st.runtime.config.data_root.join("ui"));
+        .unwrap_or_else(|| st.runtime.data_root().join("ui"));
     if !ui_dir.join("index.html").is_file() {
         return (
             StatusCode::NOT_FOUND,
