@@ -97,6 +97,16 @@ impl KernelRuntime {
                             Some(cap) => {
                                 receipt["capability"] = json!(cap);
                                 receipt["reason"] = json!(cap.agent_approval_limitation());
+                                // Separate "why the approver could not grant it" from "who holds it
+                                // now" as structured facts instead of leaving them to prose.
+                                receipt["refusedBy"] = json!("approver_lacks_capability");
+                                receipt["nowPendingOn"] = json!(receipt["approver"]
+                                    .as_str()
+                                    .unwrap_or("human"));
+                                // What this call did for the requester: nothing was dispatched, but
+                                // the refusal is on the task journal in the one form the executor's
+                                // next turn reads. Not a claim that the executor has woken up.
+                                receipt["executorDirective"] = json!("handed_over");
                             }
                             None => {
                                 if let Some(n) = note {

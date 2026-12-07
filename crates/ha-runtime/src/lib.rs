@@ -1168,6 +1168,151 @@ mod tests {
         let _ = std::fs::remove_dir_all(&victim);
     }
 
+    /// BUG-0012 / BUG-0033: an agent-layer `approval.approve` on a human-only capability is
+    /// refused, and that refusal MUST reach the executor as a directive it will actually read.
+    /// Without it the executor stays parked with no instruction while the approver is left holding
+    /// a no-op approval — the "approve → retry → blocked" loop in its most hidden form.
+    #[tokio::test]
+    async fn refused_capability_approval_directs_executor_without_granting_capability() {
+        use ha_types::BlockedCapability;
+        use ha_types::TaskStage;
+        use ha_types::TaskStatus;
+
+        let dir = std::env::temp_dir()
+            .join(format!("ha-refused-wakeup-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "bulk delete cleanup".into(),
+                    directive: "clean the build dir".into(),
+                    project_id: Some("p1".into()),
+                    creator_id: Some("p1:explicit".into()),
+                    agent_key: Some("p1:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let tid = task.snapshot.task_id.clone();
+        rt.escalate_task_blocked_with_capability(
+            &tid,
+            ha_types::ApprovalKind::Permission,
+            "工具 exec_command 权限受阻：sandbox: bulk delete requires prior permission approval: rm -rf /tmp/x",
+            &[],
+            "p1:implicit",
+            Some(BlockedCapability::BulkDelete),
+        )
+        .unwrap();
+
+        let call = ha_types::ToolCall {
+            call_id: "c-refused".into(),
+            name: "approval.approve".into(),
+            arguments: [("taskId".to_string(), json!(tid))].into_iter().collect(),
+        };
+        let res = rt
+            .handle_kernel_tool(
+                &tid,
+                &rt.get_task(&tid).unwrap().snapshot,
+                "p1:explicit",
+                &call,
+                &[],
+            )
+            .await
+            .expect("approval.approve is a kernel tool");
+        assert!(res.ok, "the call itself is accepted: {}", res.output);
+
+
+
+
+        // 1) The executor receives the refusal: `context.rs` injects exactly this `task.input`
+        //    entry into the next turn's model context, so the directive is readable by the executor
+        //    the moment that task runs again (human resolution, `task.resume`, or patrol wake-up).
+        let journal = rt.store.replay(&rt.store.journal_path(&tid));
+        let directive = journal
+            .iter()
+            .rev()
+            .find(|e| {
+                e.kind == "task.input"
+                    && e.data.get("source").and_then(|v| v.as_str())
+                        == Some("approval_refused_capability")
+            })
+            .map(|e| e.data.get("text").and_then(|v| v.as_str()).unwrap_or_default().to_string())
+            .unwrap_or_default();
+        assert!(
+            !directive.is_empty(),
+            "a refused capability approval MUST leave the executor a directive: {:?}",
+            journal.last().map(|e| e.kind.clone())
+        );
+        let cap = BlockedCapability::BulkDelete;
+        assert!(directive.contains(cap.agent_approval_limitation()), "{directive}");
+        // The entry must not read as a human decision: it carries its own origin, and the copy that
+        // presupposes "the human already handled this" belongs to the human-resolution path only.
+        assert!(directive.starts_with("[系统 · 审批能力拒绝通知]"), "{directive}");
+        assert!(directive.contains("人类尚未处理"), "{directive}");
+        assert!(
+            !directive.contains("人类已处理"),
+            "the human has NOT resolved this request yet: {directive}"
+        );
+        assert!(directive.contains("不要再重试该删除命令"), "{directive}");
+        assert!(directive.contains("待人类清理"), "{directive}");
+        assert!(directive.contains("其余工作继续推进"), "{directive}");
+
+        // 2) Nothing is dispatched for a human-only request: the approver's call is not a resume.
+        //    This is the honest boundary — the agent layer cannot wake the executor into retrying a
+        //    deletion the guard keeps refusing; it can only hand over with the directive attached.
+        let snap = rt.get_task(&tid).unwrap().snapshot;
+        assert_eq!(snap.status, TaskStatus::Blocked, "no resume into a retry");
+        assert_ne!(snap.stage, Some(TaskStage::Executing));
+        // The task's own recovery state must carry the directive, not the original tool refusal:
+        // `waitingQuestion` is what a reader (and the executor's resumed turn) sees first.
+        let waiting = snap
+            .waiting_question
+            .clone()
+            .expect("a blocked task records why it waits");
+        assert_eq!(waiting, directive, "the executor directive IS the blocking answer");
+        assert!(waiting.starts_with("[系统 · 审批能力拒绝通知]"), "{waiting}");
+        assert!(
+            !waiting.contains("人类已处理"),
+            "nobody has resolved this request yet: {waiting}"
+        );
+        assert!(
+            !rt.state.read().unwrap().queue.iter().any(|q| q == &tid),
+            "a refused approval must not queue the task"
+        );
+        let ap = snap.pending_approval.clone().expect("request still pending");
+        assert_eq!(ap.current_approver, "human");
+        assert!(ap.requires_human);
+        assert_eq!(
+            ap.blocked_capability,
+            Some(BlockedCapability::BulkDelete),
+            "the capability is still refused, never granted"
+        );
+
+        // 3) Manager learns it cannot release this request: the receipt separates who refused from
+        //    where it now waits, as structured fields rather than prose.
+        let receipt: serde_json::Value = serde_json::from_str(&res.output).unwrap();
+        assert_eq!(receipt["decision"], "approve_refused_capability");
+        assert_eq!(receipt["refusedBy"], "approver_lacks_capability", "{receipt}");
+        assert_eq!(receipt["nowPendingOn"], "human", "{receipt}");
+        assert_eq!(receipt["executorDirective"], "handed_over", "{receipt}");
+        assert_eq!(receipt["capability"], "bulk_delete", "{receipt}");
+
+        // 4) No deletion happened, and nothing in this path granted the capability.
+        assert_eq!(
+            rt.get_task(&tid).unwrap().snapshot.pending_approval.and_then(|a| a.blocked_capability),
+            Some(BlockedCapability::BulkDelete),
+            "the capability must still be refused, never granted"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// B regression: a batch receipt must report what each item actually did. A human-only
     /// capability item is `approve_refused_capability`, never `approved`, and the batch result
     /// summary must not claim everything succeeded.

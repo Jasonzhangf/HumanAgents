@@ -257,7 +257,11 @@ impl JsonlStore {
                 "task.blocked" | "task.approval_requested" => {
                     status = TaskStatus::Blocked;
                     stage = Some(TaskStage::BlockedEscalated);
-                    let reason = str_field(d, "reason")
+                    // BUG-0033: an approval refusal hands the executor a directive. The original tool
+                    // refusal in `reason` stays on the task as the recorded cause; the directive is
+                    // what the executor must read, so it wins the single `waitingQuestion` slot.
+                    let reason = str_field(d, "executorDirective")
+                        .or_else(|| str_field(d, "reason"))
                         .or_else(|| str_field(d, "question"))
                         .unwrap_or_else(|| "任务受阻，等待权限或发起人审批".to_string());
                     waiting_question = Some(reason.clone());

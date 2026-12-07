@@ -346,8 +346,50 @@ impl KernelRuntime {
                 next.requires_human = true;
                 next.blocked_capability = Some(cap);
 
+                // BUG-0033: a refused approval must still reach the executor. Otherwise the approver
+                // performs an operation with zero effect on the requester while the request silently
+                // changes hands — the "approve → retry → blocked" loop in its least visible form.
+                //
+                // `task.input` is the one channel `context.rs` injects into the next turn, so the
+                // executor reads this the moment the task runs again (human resolution, `task.resume`,
+                // patrol wake-up). It is deliberately WITHOUT `enqueue`: a human-only capability has
+                // no agent-layer granter, so re-dispatching here would only make the executor retry a
+                // deletion the guard keeps refusing. The approver's call is a handover, not a resume.
+                //
+                // `context.rs` labels every `task.input` as "最新回复/输入", which reads as human input.
+                // So the notice carries its own origin and does NOT reuse `human_resolution_directive()`:
+                // that copy presupposes a human already decided, and here nobody has decided yet.
+                let refusal_notice = format!(
+                    "[系统 · 审批能力拒绝通知] {actor_label} 的 `approval.approve` 未授予 {cap:?} 能力，\
+                     本次请示已移交人类审批队列，人类尚未处理，不要把它当作人类放行。\n{}\n\
+                     请不要再重试该删除命令；保留目标目录，在收口说明中登记为待人类清理。其余工作继续推进。",
+                    cap.agent_approval_limitation()
+                );
+                let mut inp = BTreeMap::new();
+                inp.insert("text".into(), Value::String(refusal_notice.clone()));
+                inp.insert(
+                    "source".into(),
+                    Value::String("approval_refused_capability".into()),
+                );
+                if !images.is_empty() {
+                    if let Ok(v) = serde_json::to_value(&images) {
+                        inp.insert("images".into(), v);
+                    }
+                }
+                self.store
+                    .append(&self.store.journal_path(task_id), "task.input", inp)?;
+
                 let mut m = BTreeMap::new();
                 m.insert("reason".into(), Value::String(next.reason.clone()));
+                // `task.blocked` feeds one `waitingQuestion` slot. `reason` keeps the original tool
+                // refusal as the recorded cause; `executorDirective` is what the executor must read
+                // and wins that slot in the projection. `question` keeps its existing meaning (the
+                // approval question), so the approver-side readers are unaffected.
+                m.insert(
+                    "executorDirective".into(),
+                    Value::String(refusal_notice.clone()),
+                );
+                m.insert("question".into(), Value::String(next.reason.clone()));
                 m.insert("proxyAgent".into(), Value::String("human".into()));
                 m.insert(
                     "approvalRefusedReason".into(),
@@ -358,14 +400,8 @@ impl KernelRuntime {
                 }
                 self.store
                     .append(&self.store.journal_path(task_id), "task.blocked", m)?;
-                if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                    self.state
-                        .write()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .tasks
-                        .insert(task_id.to_string(), rebuilt);
-                }
-                self.broadcast_update(
+                self.commit_task_state_and_broadcast(
+                    task_id,
                     "task.updated",
                     json!({ "taskId": task_id, "decision": "approve_refused_capability", "capability": cap }),
                 );
