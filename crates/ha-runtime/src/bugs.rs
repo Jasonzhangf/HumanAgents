@@ -35,20 +35,7 @@ impl KernelRuntime {
         // Ticket or live Task is actually handling the bug; otherwise fall back to `open`/`reopened`.
         let has_any_in_progress = bugs.iter().any(|b| b.status == BugStatus::InProgress);
         if has_any_in_progress {
-            let active_ticket_ids: std::collections::HashSet<String> = self
-                .list_structured_tickets(None)
-                .into_iter()
-                .filter(|t| {
-                    matches!(
-                        t.status,
-                        ha_types::TicketStatus::Open
-                            | ha_types::TicketStatus::Triaged
-                            | ha_types::TicketStatus::InProgress
-                    )
-                })
-                .map(|t| t.ticket_id)
-                .collect();
-            let live_task_texts: Vec<String> = self
+            let live_tasks: Vec<_> = self
                 .list_tasks(None)
                 .into_iter()
                 .filter(|t| {
@@ -61,6 +48,35 @@ impl KernelRuntime {
                             | ha_types::TaskStatus::Blocked
                     )
                 })
+                .collect();
+            let live_task_ids: std::collections::HashSet<String> = live_tasks
+                .iter()
+                .map(|t| t.snapshot.task_id.clone())
+                .collect();
+            let mut active_ticket_ids: std::collections::HashSet<String> = live_tasks
+                .iter()
+                .filter_map(|t| t.snapshot.ticket_id.clone())
+                .collect();
+            for tkt in self.list_structured_tickets(None) {
+                let is_open_tkt = matches!(
+                    tkt.status,
+                    ha_types::TicketStatus::Open
+                        | ha_types::TicketStatus::Triaged
+                        | ha_types::TicketStatus::InProgress
+                );
+                if is_open_tkt {
+                    let has_live_linked_task = tkt
+                        .linked_task_id
+                        .as_deref()
+                        .map(|tid| live_task_ids.contains(tid))
+                        .unwrap_or(false);
+                    if has_live_linked_task {
+                        active_ticket_ids.insert(tkt.ticket_id);
+                    }
+                }
+            }
+            let live_task_texts: Vec<String> = live_tasks
+                .iter()
                 .map(|t| format!("{} {}", t.snapshot.title, t.snapshot.directive).to_lowercase())
                 .collect();
             for b in &mut bugs {
