@@ -780,6 +780,7 @@ impl KernelRuntime {
                     Some(ha_types::SubagentRole::Planner) => "Planner",
                     Some(ha_types::SubagentRole::Reviewer) => "Reviewer",
                     Some(ha_types::SubagentRole::Worker) => "Worker",
+                    Some(ha_types::SubagentRole::Auditor) => "Auditor",
                     None => "子任务",
                 };
                 let escalate_msg = format!(

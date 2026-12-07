@@ -276,6 +276,7 @@ impl KernelRuntime {
             ha_types::SubagentRole::Planner => "planner".to_string(),
             ha_types::SubagentRole::Worker => "worker".to_string(),
             ha_types::SubagentRole::Reviewer => "reviewer".to_string(),
+            ha_types::SubagentRole::Auditor => "auditor".to_string(),
         });
         let kind_str = task_kind.map(|k| match k {
             ha_types::TaskKind::Simple => "simple".to_string(),

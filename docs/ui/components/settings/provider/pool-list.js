@@ -42,6 +42,7 @@ export function createPoolListRenderer(state) {
         worker: mkSlot('worker'),
         planner: mkSlot('planner'),
         reviewer: mkSlot('reviewer'),
+        auditor: mkSlot('auditor'),
       };
     }
 
@@ -452,6 +453,7 @@ export function createPoolListRenderer(state) {
         ${renderRouteRow('planner', 'Planner（框架强制）', state.routingDraft.planner.provider, state.routingDraft.planner.model, true, state.routingDraft.planner)}
         ${renderRouteRow('worker', 'Worker（框架强制）', state.routingDraft.worker.provider, state.routingDraft.worker.model, true, state.routingDraft.worker)}
         ${renderRouteRow('reviewer', 'Reviewer（框架强制）', state.routingDraft.reviewer.provider, state.routingDraft.reviewer.model, true, state.routingDraft.reviewer)}
+        ${renderRouteRow('auditor', '深度审计 Auditor（独立模型）', state.routingDraft.auditor.provider, state.routingDraft.auditor.model, true, state.routingDraft.auditor)}
         <div class="ws-modal-footer" style="margin-top:2px;">
           <button type="submit" class="send-btn">确认保存默认路由到 config.toml</button>
         </div>

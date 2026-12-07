@@ -400,6 +400,7 @@ pub fn build_prompt_cache_key(
         Some(SubagentRole::Planner) => "planner",
         Some(SubagentRole::Reviewer) => "reviewer",
         Some(SubagentRole::Worker) => "worker",
+        Some(SubagentRole::Auditor) => "auditor",
         None => match role {
             ConsoleAgentRole::Ceo => "ceo",
             ConsoleAgentRole::Explicit => "explicit",

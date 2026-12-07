@@ -212,6 +212,7 @@ pub fn build_router_with_options(
         .route("/api/tasks/{id}/unarchive", post(routes::api::post_task_unarchive))
         .route("/api/tasks/{id}/approval", post(routes::api::post_task_approval))
         .route("/api/tasks/{id}/escalate", post(routes::api::post_task_escalate))
+        .route("/api/tasks/{id}/audit", post(routes::api::post_task_audit))
         .route("/api/tasks/{id}/stop", post(routes::api::stop_task))
         .route("/api/runtime/stop-all", post(routes::api::post_runtime_stop_all))
         .route("/api/runtime/resume-all", post(routes::api::post_runtime_resume_all))

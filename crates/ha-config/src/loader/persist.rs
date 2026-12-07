@@ -242,7 +242,7 @@ pub fn update_provider_defaults_in_config_toml(
     }
 
     for role in [
-        "worker", "planner", "reviewer", "ceo", "explicit", "implicit", "memory",
+        "worker", "planner", "reviewer", "auditor", "ceo", "explicit", "implicit", "memory",
     ] {
         let sec_key = format!("subagents.{role}");
         if let Some(cfg) = subagent_defaults.get(role) {

@@ -9,6 +9,7 @@ pub enum SubagentRole {
     Planner,
     Reviewer,
     Worker,
+    Auditor,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

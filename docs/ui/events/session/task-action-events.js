@@ -507,6 +507,23 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       await refreshAll();
       return;
     }
+    const auditTaskBtn = e.target.closest('button[data-audit-task]');
+    if (auditTaskBtn) {
+      const tid = auditTaskBtn.getAttribute('data-audit-task');
+      if (!tid) return;
+      auditTaskBtn.disabled = true;
+      const origLabel = auditTaskBtn.textContent;
+      auditTaskBtn.textContent = '启动审计中...';
+      try {
+        await apiClient.auditTask(tid);
+        await refreshAll();
+      } catch (err) {
+        auditTaskBtn.disabled = false;
+        auditTaskBtn.textContent = origLabel;
+        alert(`启动深度审计失败：${err?.message || err}`);
+      }
+      return;
+    }
     const archiveTaskBtn = e.target.closest('button[data-archive-task]');
     if (archiveTaskBtn) {
       archiveTaskBtn.disabled = true;

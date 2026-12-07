@@ -10,6 +10,7 @@ pub fn role_routing_key_for_task(snap: &TaskSnapshot) -> &'static str {
             SubagentRole::Planner => "planner",
             SubagentRole::Reviewer => "reviewer",
             SubagentRole::Worker => "worker",
+            SubagentRole::Auditor => "auditor",
         };
     }
     let owner = snap

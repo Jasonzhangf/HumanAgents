@@ -214,7 +214,7 @@ pub fn read_only_subagent_tools(role: SubagentRole) -> Option<&'static [&'static
     match role {
         // Planner/Reviewer are logically read-only by prompt guidance, NOT hard-blocked
         // from writing docs/reports or running verification shell commands.
-        SubagentRole::Planner | SubagentRole::Reviewer => Some(&[
+        SubagentRole::Planner | SubagentRole::Reviewer | SubagentRole::Auditor => Some(&[
             "read_file",
             "write_file",
             "edit_file",

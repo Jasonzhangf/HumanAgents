@@ -873,6 +873,117 @@ pub async fn get_chat_history(
 }
 
 #[derive(Deserialize, Default)]
+pub struct AuditTaskBody {
+    #[serde(rename = "focus")]
+    focus: Option<String>,
+}
+
+pub async fn post_task_audit(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<AuditTaskBody>>,
+) -> Response {
+    let Some(target) = st.runtime.get_task(&id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": format!("未找到目标任务 {id}") })),
+        )
+            .into_response();
+    };
+    let snap = &target.snapshot;
+    let project_id = snap.project_id.clone();
+    let board_agent_key = project_id
+        .as_deref()
+        .filter(|pid| !pid.is_empty() && *pid != ha_types::DEFAULT_GLOBAL_PROJECT_ID)
+        .map(|pid| format!("{pid}:explicit"))
+        .or_else(|| snap.agent_key.clone())
+        .or_else(|| Some(ha_types::DEFAULT_CEO_AGENT_KEY.to_string()));
+    let summary_text = snap
+        .checkpoint
+        .as_ref()
+        .map(|c| c.summary.as_str())
+        .or_else(|| (!snap.output.trim().is_empty()).then_some(snap.output.as_str()))
+        .unwrap_or("（无交付摘要）");
+    let changed_files: Vec<String> = snap
+        .checkpoint
+        .as_ref()
+        .and_then(|c| c.compressed.as_ref())
+        .map(|comp| {
+            comp.file_changes
+                .iter()
+                .map(|f| f.path.clone())
+                .take(24)
+                .collect()
+        })
+        .unwrap_or_default();
+    let files_block = if changed_files.is_empty() {
+        "（Checkpoint 未列出具体变更文件，请结合 git log / git diff / task.inspect 自行核查）".to_string()
+    } else {
+        changed_files
+            .iter()
+            .map(|p| format!("- {p}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let extra_focus = body
+        .and_then(|b| b.0.focus)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("\n\n## 用户补充审计关注点\n{s}"))
+        .unwrap_or_default();
+
+    let clean_title: String = snap.title.chars().take(72).collect();
+    let audit_title = format!("[深度审计] {clean_title}");
+    let directive = format!(
+        "你是独立的只读深度审计 Agent（Auditor），请使用独立视角对已完成任务进行严格、基于真实代码与运行证据的深度审查（严禁修改生产代码）。\n\n\
+## 被审计任务信息\n\
+- 任务 ID：{task_id}\n\
+- 标题：{title}\n\
+- 项目 ID：{proj}\n\
+- 工作目录：{cwd}\n\
+- 原始任务描述：\n{orig_directive}\n\n\
+- 交付摘要：\n{summary}\n\n\
+- 记录的变更文件：\n{files_block}{extra_focus}\n\n\
+## 必查审计维度（逐项给出真实文件:行号或命令实测证据）\n\
+1. 架构符合度：是否符合本项目的架构边界、唯一 owner、分层收口与「骨架 + 算子 + 配置」原则，有无越层穿透、旁路直连或重复实现。\n\
+2. 硬编码与补丁排查：是否存在硬编码、魔法字符串、临时兜底、静默吞错或绕过式补丁。\n\
+3. 真实完成度核验：对照原始任务描述，通过源码阅读、git log/diff 与只读测试/检查，核实是否如实真正完成，有无夸大、虚报或漏项。\n\
+4. 潜在风险评估：列出边界条件、并发/生命周期、性能、回归或安全风险，并给出明确最终结论（通过 / 有风险需关注 / 必须返工）与最小修复建议。\n\n\
+完成后直接通过 `turn.end(outcome=\"succeeded\", summary=\"...\")` 输出结构化中文审计报告。",
+        task_id = snap.task_id,
+        title = snap.title,
+        proj = project_id.as_deref().unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID),
+        cwd = snap.workspace_cwd.as_deref().unwrap_or("（未指定）"),
+        orig_directive = snap.directive.chars().take(2400).collect::<String>(),
+        summary = summary_text.chars().take(1600).collect::<String>(),
+        files_block = files_block,
+        extra_focus = extra_focus,
+    );
+
+    match st.runtime.create_task(
+        ha_operators::task_ops::TaskCreateInput {
+            title: audit_title,
+            directive,
+            project_id,
+            agent_key: board_agent_key,
+            workspace_cwd: snap.workspace_cwd.clone(),
+            creator_id: Some("user".to_string()),
+            subagent_role: Some(ha_types::SubagentRole::Auditor),
+            task_kind: Some(ha_types::TaskKind::Search),
+            ..Default::default()
+        },
+        true,
+    ) {
+        Ok(task) => (StatusCode::CREATED, Json(json!({ "ok": true, "task": task }))).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
 pub struct StopBody {
     reason: Option<String>,
 }

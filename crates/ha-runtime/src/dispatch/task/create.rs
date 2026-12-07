@@ -378,6 +378,7 @@ impl KernelRuntime {
                             ha_types::SubagentRole::Planner => "planner",
                             ha_types::SubagentRole::Reviewer => "reviewer",
                             ha_types::SubagentRole::Worker => "worker",
+                            ha_types::SubagentRole::Auditor => "auditor",
                         };
                         self.subagent_role_has_provider(rk)
                     })
