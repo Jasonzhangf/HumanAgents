@@ -368,16 +368,25 @@ impl KernelRuntime {
                             .to_string(),
                     ));
                 }
+                // Remote reports, patrol tasks, and agent-originated tasks MUST NEVER invoke `ask.user`
+                // — even on CEO! Always adjudicate/close directly or communicate via `ask.agent` / `comm.send`.
+                let is_non_user_or_remote_task = snap
+                    .creator_id
+                    .as_deref()
+                    .map(|c| !c.is_empty() && c != "user")
+                    .unwrap_or(false)
+                    || snap.parent_task_id.is_some();
+                if caller_role == ha_types::ConsoleAgentRole::Ceo && is_non_user_or_remote_task {
+                    return Some(err(
+                        "远程汇报与内部协作红线：当前任务由远程节点 / 巡检 / 其他 Agent 发起（非人类直接对话），CEO 严禁调用 ask.user 打扰人类用户。请自行核实事实后直接裁决关闭（task.close），或使用 ask.agent / comm.send 回复发起方 Agent。"
+                            .to_string(),
+                    ));
+                }
                 // Unified Human Adjudication Gateway: Project Explicit Agents act as autonomous Managers.
                 // NEVER allow Explicit to call `ask.user` on internal/agent-created/implicit/child tasks
                 // or during execution/startup-diagnosis/CEO-originated work — adjudicate directly!
                 if caller_role == ha_types::ConsoleAgentRole::Explicit {
-                    let is_internal_or_non_user_task = snap
-                        .creator_id
-                        .as_deref()
-                        .map(|c| c != "user")
-                        .unwrap_or(false)
-                        || snap.parent_task_id.is_some()
+                    let is_internal_or_non_user_task = is_non_user_or_remote_task
                         || snap
                             .agent_key
                             .as_deref()
@@ -437,11 +446,17 @@ impl KernelRuntime {
                 }
             }
             "ask.agent" => {
+                let is_from_remote_or_agent = snap
+                    .creator_id
+                    .as_deref()
+                    .map(|c| !c.is_empty() && c != "user")
+                    .unwrap_or(false);
                 if ha_types::ConsoleAgentRole::from_agent_key(holder)
                     == ha_types::ConsoleAgentRole::Ceo
+                    && !is_from_remote_or_agent
                 {
                     return Some(err(
-                        "CEO 是最高层 Agent，没有上游 Agent；请自行核实事实并自主裁决（可派 task.create(subagentRole=\"reviewer\") 独立审查），确属不可抗力或高危宿主机决策才使用 ask.user。"
+                        "CEO 处理人类直接会话时没有上游 Agent；请自行核实事实并自主裁决（可派 task.create(subagentRole=\"reviewer\") 独立审查），确属不可抗力或高危宿主机决策才使用 ask.user。"
                             .to_string(),
                     ));
                 }

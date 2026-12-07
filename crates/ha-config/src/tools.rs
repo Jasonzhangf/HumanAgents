@@ -52,6 +52,7 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
             "approval.reject",
             "plan.update",
             "ask.user",
+            "ask.agent",
             "remote.machines",
             "browser.takeover",
             "vault.request_credential",
