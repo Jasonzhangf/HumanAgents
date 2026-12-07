@@ -168,13 +168,59 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     return renderWinTreeNode({ cardClass: 'sub-card board-chain-card', headHtml: rootHead, bodyHtml: rootBody, childrenHtml, open: openNode });
   };
 
+  const completedTicketPool = sortNewestFirst(
+    (Array.isArray(agentState.tickets) ? agentState.tickets : [])
+      .filter((tk) => ['resolved', 'closed'].includes(String(tk.status || '').toLowerCase())),
+    (tk) => tk.updatedAt || tk.createdAt,
+  );
+  const completedTicketInWindow = (tk, win) => {
+    if (win === 'all') return true;
+    const ms = Date.parse(tk.updatedAt || tk.createdAt || '');
+    if (!Number.isFinite(ms)) return win !== 'today';
+    const d = new Date(ms);
+    const now = new Date();
+    if (win === 'today') {
+      return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+    }
+    return (Date.now() - ms) <= 7 * 86400 * 1000;
+  };
+  const windowCompletedTickets = completedTicketPool.filter((tk) => completedTicketInWindow(tk, historyWindow));
+  const todayTicketCount = completedTicketPool.filter((tk) => completedTicketInWindow(tk, 'today')).length;
+  const weekTicketCount = completedTicketPool.filter((tk) => completedTicketInWindow(tk, '7d')).length;
+
+  const renderCompletedTicketsHtml = () => {
+    if (windowCompletedTickets.length === 0) return '';
+    return `
+      <div class="debug-section-title" style="margin-top:10px;">近期已结案 Ticket（协作账本 · ${windowCompletedTickets.length}）</div>
+      <div class="timeline-list">
+        ${windowCompletedTickets.slice(0, 30).map((tk) => {
+          const timeLabel = formatTimelineTime(tk.updatedAt || tk.createdAt);
+          const res = String(tk.resolution || '').trim();
+          return `<div class="sub-card board-chain-card" style="padding:8px 10px;">
+            <div class="board-chain-head">
+              <strong>[${esc(tk.ticketId)}] ${esc(tk.title || '')}</strong>
+              <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
+                ${timeLabel ? `<span class="timeline-time-pill">${esc(timeLabel)}</span>` : ''}
+                <span class="track-badge track-done">${tk.status === 'closed' ? '已关闭' : '✓ 已解决'}</span>
+              </span>
+            </div>
+            ${res ? `<details style="margin-top:4px;font-size:11.5px;"><summary style="cursor:pointer;color:var(--muted);">查看结案摘要</summary><div style="white-space:pre-wrap;margin-top:4px;color:var(--text);">${esc(res)}</div></details>` : ''}
+          </div>`;
+        }).join('')}
+      </div>
+    `;
+  };
+
   const renderCompletedGroupedHtml = () => {
     const sliced = completedTasks.slice(0, 40);
-    if (sliced.length === 0) {
+    if (sliced.length === 0 && windowCompletedTickets.length === 0) {
       return `<div class="muted">${historyWindow === 'today' ? '今日暂无已完成任务（可切换「近 7 天」或「全部历史」查看）' : '该时间范围内暂无已完成任务'}</div>`;
     }
+    if (sliced.length === 0) {
+      return renderCompletedTicketsHtml();
+    }
     if (!isGlobalCeoBoard) {
-      return `<ul class="win-tree timeline-list">${sliced.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: false })).join('')}</ul>`;
+      return `<ul class="win-tree timeline-list">${sliced.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: false })).join('')}</ul>${renderCompletedTicketsHtml()}`;
     }
     const groups = new Map();
     for (const t of sliced) {
@@ -191,18 +237,20 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
         </summary>
         <ul class="win-tree timeline-list" style="margin-top:8px;">${list.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: false })).join('')}</ul>
       </details>`;
-    }).join('');
+    }).join('') + renderCompletedTicketsHtml();
   };
 
-  const completedFoldOpen = targetContentEl.dataset.boardCompletedOpen === '1';
+  const totalWindowCompleted = completedTasks.length + windowCompletedTickets.length;
+  const completedFoldOpen = targetContentEl.dataset.boardCompletedOpen === '1'
+    || (completedTasks.length === 0 && windowCompletedTickets.length > 0 && targetContentEl.dataset.boardCompletedOpen !== '0');
   const historyBoardHtml = `
     <details class="sub-card board-completed-fold" data-board-completed-fold="1"${completedFoldOpen ? ' open' : ''} style="margin-top:12px;">
       <summary style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-weight:600;font-size:13px;">
-        <span>二、已完成与历史任务（默认折叠 · ${completedTasks.length}）</span>
+        <span>二、已完成与历史任务（${totalWindowCompleted}）</span>
         <span class="dash-seg-toggle" role="tablist" aria-label="已完成时间范围">
-          <button type="button" class="dash-seg-btn${historyWindow === 'today' ? ' is-active' : ''}" data-board-history-window="today">今日 (${todayCompletedCount})</button>
-          <button type="button" class="dash-seg-btn${historyWindow === '7d' ? ' is-active' : ''}" data-board-history-window="7d">近 7 天 (${weekCompletedCount})</button>
-          <button type="button" class="dash-seg-btn${historyWindow === 'all' ? ' is-active' : ''}" data-board-history-window="all">全部历史 (${allCompletedPool.length})</button>
+          <button type="button" class="dash-seg-btn${historyWindow === 'today' ? ' is-active' : ''}" data-board-history-window="today">今日 (${todayCompletedCount + todayTicketCount})</button>
+          <button type="button" class="dash-seg-btn${historyWindow === '7d' ? ' is-active' : ''}" data-board-history-window="7d">近 7 天 (${weekCompletedCount + weekTicketCount})</button>
+          <button type="button" class="dash-seg-btn${historyWindow === 'all' ? ' is-active' : ''}" data-board-history-window="all">全部历史 (${allCompletedPool.length + completedTicketPool.length})</button>
         </span>
       </summary>
       <div style="margin-top:10px;">
@@ -354,11 +402,12 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     ...((agentState.board?.todos || []).map((t) => `<div class="sub-card">${esc(t)}</div>`)),
   ].join('');
 
-  if (targetContentEl.dataset.lastBoardHtml === nextBoardHtml) {
+  if (targetContentEl.dataset.renderedPanelKind === 'board' && targetContentEl.dataset.lastBoardHtml === nextBoardHtml) {
     return;
   }
   const prevBoardScroll = targetContentEl.scrollTop || 0;
   targetContentEl.innerHTML = nextBoardHtml;
+  targetContentEl.dataset.renderedPanelKind = 'board';
   targetContentEl.dataset.lastBoardHtml = nextBoardHtml;
   targetContentEl.scrollTop = prevBoardScroll;
 

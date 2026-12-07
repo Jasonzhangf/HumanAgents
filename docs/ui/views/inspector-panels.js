@@ -446,46 +446,104 @@ export async function openPanel(kind, taskId, els) {
   }
 
   if (!agent) return;
+  if (targetContentEl.dataset.renderedPanelKind !== kind) {
+    delete targetContentEl.dataset.lastBoardHtml;
+    delete targetContentEl.dataset.lastTicketsHtml;
+    targetContentEl.dataset.renderedPanelKind = kind;
+  }
   if (kind === 'tickets') {
-    targetTitleEl.textContent = `Ticket 调用链 · ${agent.name}`;
+    targetTitleEl.textContent = `Ticket 调用链与协作账本 · ${agent.name}`;
     const projId = state.projId;
+    const agentState = await apiClient.getAgentState(agent.key);
+    if (state.activePanel !== 'tickets') return;
     const ticketTasks = sortNewestFirst(
       (state.allTasks || [])
         .filter((t) => String(t.title || '').startsWith('Ticket [') && (!projId || state.scopeType === 'global' || t.projectId === projId || t.agentKey === agent.key || t.creatorId === agent.key)),
     );
-    const ticketFlowHtml = ticketTasks.map((tk) => {
-      const fromLabel = formatOwnerLabel(tk.creatorId || 'user');
-      const toLabel = formatOwnerLabel(tk.currentOwner || tk.agentKey || '');
-      const kids = (state.allTasks || []).filter((c) => c.parentTaskId === tk.taskId);
-      const statusCls = ['running', 'queued'].includes(tk.status) ? 'live' : (['failed', 'blocked'].includes(tk.status) ? 'fail' : (tk.status === 'succeeded' ? 'done' : ''));
+    const structuredTickets = sortNewestFirst(
+      Array.isArray(agentState?.tickets) ? agentState.tickets : [],
+      (tk) => tk.updatedAt || tk.createdAt,
+    );
+    const liveTaskByTicketId = new Map();
+    for (const tk of ticketTasks) {
+      if (tk.ticketId) liveTaskByTicketId.set(tk.ticketId, tk);
+    }
+    const statusLabelMap = {
+      open: ['待处理', 'track-waiting'],
+      in_progress: ['进行中', 'track-running'],
+      resolved: ['已解决', 'track-done'],
+      closed: ['已关闭', 'track-muted'],
+      blocked: ['受阻', 'track-blocked'],
+    };
+    const structuredHtml = structuredTickets.slice(0, 80).map((tk) => {
+      const [stText, stCls] = statusLabelMap[String(tk.status || '').toLowerCase()] || [tk.status || '待处理', 'track-muted'];
+      const fromLabel = formatOwnerLabel(tk.createdBy || 'user');
+      const toLabel = formatOwnerLabel(tk.assigneeAgentKey || agent.key || '');
       const timeLabel = formatTimelineTime(tk.updatedAt || tk.createdAt);
+      const linkedTask = tk.taskId
+        ? (state.allTasks || []).find((t) => t.taskId === tk.taskId)
+        : liveTaskByTicketId.get(tk.ticketId);
+      const resolution = String(tk.resolution || '').trim();
+      const statusCardCls = ['in_progress', 'open'].includes(tk.status) ? 'live' : (tk.status === 'blocked' ? 'fail' : 'done');
       return `
-        <div class="flow-ticket-card timeline-item ${statusCls}">
+        <div class="flow-ticket-card timeline-item ${statusCardCls}">
           <div class="flow-ticket-head">
-            <strong title="${esc(tk.title)}">${esc(tk.title)}</strong>
+            <strong title="${esc(tk.title || tk.ticketId)}">[${esc(tk.ticketId)}] ${esc(tk.title || '')}</strong>
             <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
               ${timeLabel ? `<span class="timeline-time-pill">${esc(timeLabel)}</span>` : ''}
-              ${formatTaskTrackingBadge(tk)}
+              <span class="track-badge ${stCls}">${esc(stText)}</span>
             </span>
           </div>
           <div class="flow-ticket-chain">
             <span class="flow-mini-box origin">${esc(fromLabel)}</span>
             <span class="flow-inline-arrow">──▶</span>
             <span class="flow-mini-box current">${esc(toLabel)}</span>
-            ${kids.length > 0 ? `<span class="flow-inline-arrow">──▶</span><span class="flow-mini-box">子任务 ${kids.length}</span>` : ''}
           </div>
-          <div class="flow-box-actions">
-            <button type="button" class="subtle-btn" data-open-callchain-task="${esc(tk.taskId)}">查看框图调用链</button>
-            <button type="button" class="subtle-btn" data-jump-callchain-task="${esc(tk.taskId)}">进入会话 →</button>
-          </div>
+          ${resolution ? `<details style="margin-top:6px;font-size:12px;"><summary style="cursor:pointer;color:var(--muted);">查看结案 / 处理摘要</summary><div style="white-space:pre-wrap;margin-top:4px;color:var(--text);line-height:1.5;">${esc(resolution)}</div></details>` : ''}
+          ${linkedTask ? `<div class="flow-box-actions"><button type="button" class="subtle-btn" data-open-callchain-task="${esc(linkedTask.taskId)}">查看框图调用链</button><button type="button" class="subtle-btn" data-jump-callchain-task="${esc(linkedTask.taskId)}">进入会话 →</button></div>` : ''}
         </div>
       `;
     }).join('');
+    const seenIds = new Set(structuredTickets.map((t) => t.ticketId).filter(Boolean));
+    const extraTaskHtml = ticketTasks
+      .filter((tk) => !tk.ticketId || !seenIds.has(tk.ticketId))
+      .map((tk) => {
+        const fromLabel = formatOwnerLabel(tk.creatorId || 'user');
+        const toLabel = formatOwnerLabel(tk.currentOwner || tk.agentKey || '');
+        const kids = (state.allTasks || []).filter((c) => c.parentTaskId === tk.taskId);
+        const statusCls = ['running', 'queued'].includes(tk.status) ? 'live' : (['failed', 'blocked'].includes(tk.status) ? 'fail' : (tk.status === 'succeeded' ? 'done' : ''));
+        const timeLabel = formatTimelineTime(tk.updatedAt || tk.createdAt);
+        return `
+          <div class="flow-ticket-card timeline-item ${statusCls}">
+            <div class="flow-ticket-head">
+              <strong title="${esc(tk.title)}">${esc(tk.title)}</strong>
+              <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
+                ${timeLabel ? `<span class="timeline-time-pill">${esc(timeLabel)}</span>` : ''}
+                ${formatTaskTrackingBadge(tk)}
+              </span>
+            </div>
+            <div class="flow-ticket-chain">
+              <span class="flow-mini-box origin">${esc(fromLabel)}</span>
+              <span class="flow-inline-arrow">──▶</span>
+              <span class="flow-mini-box current">${esc(toLabel)}</span>
+              ${kids.length > 0 ? `<span class="flow-inline-arrow">──▶</span><span class="flow-mini-box">子任务 ${kids.length}</span>` : ''}
+            </div>
+            <div class="flow-box-actions">
+              <button type="button" class="subtle-btn" data-open-callchain-task="${esc(tk.taskId)}">查看框图调用链</button>
+              <button type="button" class="subtle-btn" data-jump-callchain-task="${esc(tk.taskId)}">进入会话 →</button>
+            </div>
+          </div>
+        `;
+      }).join('');
     const ticketAddr = resolveAgentAddress(agent.key, state);
+    const combinedHtml = `${extraTaskHtml}${structuredHtml}`;
+    const totalTicketCount = structuredTickets.length + ticketTasks.filter((tk) => !tk.ticketId || !seenIds.has(tk.ticketId)).length;
     const nextTicketsHtml = [
       `<div class="sub-card"><strong>当前寻址</strong><span class="agent-addr-pill">${esc(ticketAddr)}</span></div>`,
       `<form class="waiting-form" id="panel-ticket-form"><input type="text" placeholder="新增 Ticket..." required /><button type="submit" class="send-btn">建单</button></form>`,
-      ticketFlowHtml ? `<div class="timeline-list">${ticketFlowHtml}</div>` : '<div class="muted" style="font-size:12px;">当前作用域暂无跨项目 Ticket 调用链</div>',
+      totalTicketCount > 0
+        ? `<div class="debug-section-title">结构化 Ticket 协作单（共 ${totalTicketCount} 条${structuredTickets.length > 80 ? ' · 显示最新 80 条' : ''}）</div><div class="timeline-list">${combinedHtml}</div>`
+        : '<div class="muted" style="font-size:12px;">当前作用域暂无结构化 Ticket 协作单</div>',
     ].join('');
     if (targetContentEl.dataset.lastTicketsHtml !== nextTicketsHtml) {
       targetContentEl.dataset.lastTicketsHtml = nextTicketsHtml;
