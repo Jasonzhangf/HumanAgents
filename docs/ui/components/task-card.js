@@ -457,6 +457,34 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
     const latestStepHint = steps.length > 0
       ? String(steps[steps.length - 1]?.title || '').trim()
       : (t.progressNote ? String(t.progressNote).trim() : '');
+    const fmtCompactTok = (n) => {
+      const v = Number(n || 0);
+      if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
+      if (v >= 1_000) return `${(v / 1_000).toFixed(1)}K`;
+      return String(v);
+    };
+    const ls = t.liveStats || {};
+    const liveModel = String(ls.model || t.modelOverride || '').trim();
+    const liveProvider = String(ls.providerId || t.providerId || '').trim();
+    const modelCalls = Number(ls.modelCalls || t.turnCount || 0);
+    const toolCalls = Number(ls.toolCalls || 0);
+    const inTok = Number(ls.inputTokens || 0);
+    const outTok = Number(ls.outputTokens || 0);
+    const cachedTok = Number(ls.cachedInputTokens || 0);
+    const totTok = Number(ls.totalTokens || (inTok + outTok));
+    const modelLabel = liveModel
+      ? (liveProvider && liveProvider !== 'default' ? `${liveProvider} / ${liveModel}` : liveModel)
+      : (liveProvider || '默认模型');
+    const tokTitle = `输入 ${inTok.toLocaleString()} · 输出 ${outTok.toLocaleString()} · 缓存 ${cachedTok.toLocaleString()}`;
+    const callsLabel = toolCalls > 0 ? `${modelCalls} 次模型 / ${toolCalls} 次工具` : `${modelCalls} 次`;
+    const liveStatsBarHtml = `
+      <div class="task-live-stats-bar" aria-label="执行统计">
+        <span class="task-live-stat-chip is-model" title="${esc(modelLabel)}">模型：<code>${esc(liveModel || liveProvider || '默认')}</code></span>
+        <span class="task-live-stat-chip" title="${esc(tokTitle)}">Token：<strong>${esc(fmtCompactTok(totTok))}</strong></span>
+        <span class="task-live-stat-chip" title="累计模型调用与工具调用次数">调用：<strong>${esc(callsLabel)}</strong></span>
+        ${stageTimer ? `<span class="task-live-stat-chip">耗时：${stageTimer}</span>` : ''}
+      </div>
+    `;
     const shortGoalTitle = String(t.title || t.taskId || '').trim();
     const isOpenByDefault = Boolean(state.selectedTaskId === t.taskId);
     return `
@@ -468,12 +496,14 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
             ${latestStepHint && latestStepHint !== shortGoalTitle ? `<span class="codex-live-subhint">${esc(latestStepHint.slice(0, 44))}${latestStepHint.length > 44 ? '…' : ''}</span>` : ''}
           </span>
           <span class="codex-live-right">
+            ${liveModel ? `<span class="codex-live-model-pill" title="${esc(modelLabel)}">${esc(liveModel)}</span>` : ''}
             ${liveSubBadge}
             <span class="codex-live-stage">${esc(liveStageText)}</span>
             ${stageTimer}
           </span>
         </summary>
         <div class="codex-live-body">
+          ${liveStatsBarHtml}
           ${ownerMetaHtml}
           ${retryHtml}
           ${renderCompactBranchChips()}

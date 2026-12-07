@@ -241,6 +241,9 @@ impl KernelRuntime {
             return Err(());
         };
 
+        self.note_task_live_endpoint(task_id, &resolved_provider_id, &endpoint.model);
+        self.broadcast_update("task.updated", json!({ "taskId": task_id }));
+
         let cache_key = Some(ha_operators::context_op::build_prompt_cache_key(
             snap.project_id.as_deref(),
             role,

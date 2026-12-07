@@ -430,3 +430,66 @@ async fn blackbox_task_review_and_memory_review_provider_defaults_roundtrip() {
     handle.abort();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn blackbox_task_projection_exposes_live_stats_model_tokens_and_calls() {
+    let (base, rt, dir, handle) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    let created = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "live stats check".into(),
+                directive: "inspect live stats".into(),
+                project_id: Some("proj-demo".into()),
+                agent_key: Some("proj-demo:explicit".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let tid = created.snapshot.task_id.clone();
+
+    // Simulate one completed model usage record for this task
+    rt.record_model_usage(&ha_operators::stats_op::UsageLedgerRecord {
+        ts_ms: 1700000000000,
+        ts: "2026-12-07T03:00:00Z".into(),
+        task_id: Some(tid.clone()),
+        project_id: "proj-demo".into(),
+        agent_key: "proj-demo:explicit".into(),
+        agent_category: "explicit".into(),
+        work_role: "explicit".into(),
+        provider_id: "agy-default".into(),
+        key_id: "agy".into(),
+        model: "claude-sonnet-4".into(),
+        input_tokens: 1200,
+        output_tokens: 300,
+        cached_input_tokens: 800,
+        total_tokens: 1500,
+        latency_ms: 4200,
+        ok: true,
+        error_code: None,
+    });
+
+    let tasks_resp: Value = client
+        .get(format!("{base}/api/tasks"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let task_json = tasks_resp["tasks"]
+        .as_array()
+        .expect("tasks array")
+        .iter()
+        .find(|t| t["taskId"].as_str() == Some(tid.as_str()))
+        .expect("created task in /api/tasks");
+    assert_eq!(task_json["liveStats"]["providerId"].as_str(), Some("agy-default"));
+    assert_eq!(task_json["liveStats"]["model"].as_str(), Some("claude-sonnet-4"));
+    assert_eq!(task_json["liveStats"]["modelCalls"].as_u64(), Some(1));
+    assert_eq!(task_json["liveStats"]["totalTokens"].as_u64(), Some(1500));
+
+    handle.abort();
+    let _ = fs::remove_dir_all(&dir);
+}

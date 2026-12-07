@@ -33,7 +33,9 @@ mod patrol_timer_runtime;
 mod projection;
 
 pub use patrol_timer_runtime::{PatrolSubscription, PatrolTickOutcome, TimerScheduleRecord};
-pub use projection::{AgentNode, ProjectNode, ProjectedTask, WorkspaceNode, WorkspaceRegistry};
+pub use projection::{
+    AgentNode, ProjectNode, ProjectedTask, TaskLiveStats, WorkspaceNode, WorkspaceRegistry,
+};
 pub use turn_loop::AgentDebugContextProjection;
 
 use crate::workspace::{load_or_init_workspaces, load_runtime_settings, write_file_atomic};
@@ -111,6 +113,7 @@ pub(crate) struct RuntimeState {
     pub(crate) system_metrics_history: VecDeque<ha_operators::system_metrics_op::SystemMetricsSnapshot>,
     pub(crate) startup_inference_gate: StartupInferenceGateState,
     pub(crate) task_error_backoff: HashMap<String, (u32, Instant)>,
+    pub(crate) task_live_stats: HashMap<String, TaskLiveStats>,
 }
 
 pub struct KernelRuntime {
@@ -202,6 +205,7 @@ impl KernelRuntime {
                 system_metrics_history: VecDeque::new(),
                 startup_inference_gate: StartupInferenceGateState::default(),
                 task_error_backoff: HashMap::new(),
+                task_live_stats: HashMap::new(),
             }),
             event_tx,
             pending_http_tunnels: std::sync::Mutex::new(HashMap::new()),
