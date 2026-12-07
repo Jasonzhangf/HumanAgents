@@ -180,6 +180,7 @@ pub fn build_router_with_options(
         .route("/api/bugs", get(routes::api::get_bugs).post(routes::api::post_bug))
         .route("/api/bugs/dispatch", post(routes::api::post_bugs_dispatch))
         .route("/api/bugs/{id}/reopen", post(routes::api::post_bug_reopen))
+        .route("/api/bugs/{id}/review", post(routes::api::post_bug_review))
         .route("/api/bugs/{id}/update", post(routes::api::post_bug_update))
         .route("/api/files/read", get(routes::api::get_file_read))
         .route("/api/files/open", post(routes::api::post_file_open))

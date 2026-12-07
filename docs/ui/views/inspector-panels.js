@@ -721,6 +721,35 @@ export async function openPanel(kind, taskId, els) {
           const selectChk = !isClosed
             ? `<input type="checkbox" class="bug-select-chk" data-bug-chk="${esc(b.bugId)}" aria-label="选择 ${esc(b.bugId)}" ${state.selectedBugIds.has(b.bugId) ? 'checked' : ''} style="margin-right:4px;cursor:pointer;" />`
             : '';
+          const bugAuditTasks = sortNewestFirst(
+            (Array.isArray(state.allTasks) ? state.allTasks : []).filter((t) => {
+              if (!t || t.archived || t.subagentRole !== 'auditor') return false;
+              const matchId = Array.isArray(t.bugIds) && t.bugIds.includes(b.bugId);
+              const matchTitle = String(t.title || '').includes(b.bugId);
+              return matchId || matchTitle;
+            }),
+          );
+          const latestAudit = bugAuditTasks[0] || null;
+          const auditRunning = latestAudit && ['created', 'queued', 'running'].includes(latestAudit.status);
+          const auditDone = latestAudit && latestAudit.status === 'succeeded';
+          const auditSummary = String(latestAudit?.checkpoint?.summary || latestAudit?.resultSummary || '').trim();
+          const auditPanelHtml = auditRunning
+            ? `<div class="muted" style="margin-top:6px;padding:7px 9px;border-radius:7px;border:1px solid rgba(56,189,248,0.35);background:rgba(56,189,248,0.08);font-size:11.5px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <span>🔍 深度审计进行中（Auditor 模型正在核查真实源码与效果）...</span>
+                <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(latestAudit.taskId)}" data-agent-key="${esc(latestAudit.agentKey || '')}" data-proj-id="${esc(b.projectId || '')}">查看进度 →</button>
+              </div>`
+            : (auditDone
+              ? `<div style="margin-top:6px;padding:8px 10px;border-radius:7px;border:1px solid rgba(56,189,248,0.4);background:rgba(56,189,248,0.08);font-size:11.5px;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
+                    <strong style="color:#7dd3fc;">🔍 深度审计报告</strong>
+                    <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                      <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(latestAudit.taskId)}" data-agent-key="${esc(latestAudit.agentKey || '')}" data-proj-id="${esc(b.projectId || '')}">查看完整报告 →</button>
+                      <button type="button" class="subtle-btn danger-btn" data-bug-audit-rework="${esc(latestAudit.taskId)}" data-bug-id="${esc(b.bugId)}" title="审计未通过时：重开该 Bug 并将深度审计报告直接发给项目显式 Agent 整改；审计通过则无需打回">打回显式 Agent 整改</button>
+                    </span>
+                  </div>
+                  ${auditSummary ? `<div class="card-clamp-2" style="color:var(--text);" title="点击展开或收起全文">${esc(auditSummary)}</div>` : '<div class="muted">审计已完成，点击「查看完整报告」查看详情；如审计通过保持关闭即可。</div>'}
+                </div>`
+              : '');
           return `
             <article class="bug-ledger-card ${isClosed ? 'is-closed' : ''}">
               <div class="bug-card-head">
@@ -734,7 +763,10 @@ export async function openPanel(kind, taskId, els) {
                 </div>
                 <div class="bug-card-actions" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
                   ${isClosed
-                    ? `<button type="button" class="subtle-btn" data-bug-reopen="${esc(b.bugId)}">重新打开</button>`
+                    ? `
+                      <button type="button" class="subtle-btn" data-bug-audit="${esc(b.bugId)}"${auditRunning ? ' disabled' : ''} title="使用深度审计模型（Auditor）核查该已解决 Bug 的真实修复效果">${auditRunning ? '深度审计中...' : (auditDone ? '重新深度审计' : '深度审计')}</button>
+                      <button type="button" class="subtle-btn" data-bug-reopen="${esc(b.bugId)}">重新打开</button>
+                    `
                     : `
                       <button type="button" class="${isInProgress ? 'subtle-btn' : 'send-btn'}" data-bug-dispatch="${esc(b.bugId)}" title="派发给本项目显式 Agent，并分配独立隐式 Agent 执行修复">${isInProgress ? '再次派发' : '派发处理'}</button>
                       <button type="button" class="subtle-btn" data-bug-close="${esc(b.bugId)}">关闭</button>
@@ -745,6 +777,7 @@ export async function openPanel(kind, taskId, els) {
               ${b.resolution ? `<div class="bug-card-res card-clamp-2" title="点击展开或收起全文">结案说明：${esc(b.resolution)}</div>` : ''}
               ${lastEvidence}
               ${ticketPills}
+              ${auditPanelHtml}
             </article>
           `;
         }).join('')}</div>`;
@@ -868,6 +901,49 @@ export async function openPanel(kind, taskId, els) {
         source: 'user',
       });
       await openPanel('bugs', taskId, els);
+    });
+    targetContentEl.querySelectorAll('button[data-bug-audit]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const bid = btn.getAttribute('data-bug-audit');
+        if (!bid) return;
+        btn.disabled = true;
+        btn.textContent = '启动深度审计中...';
+        try {
+          const res = await apiClient.auditBug(bid);
+          const rtTask = res?.task?.snapshot || res?.task;
+          if (rtTask?.taskId) {
+            btn.textContent = '深度审计中...';
+            if (typeof refreshAll === 'function') await refreshAll();
+            await openPanel('bugs', taskId, els);
+          } else {
+            btn.disabled = false;
+            btn.textContent = '深度审计';
+          }
+        } catch {
+          btn.disabled = false;
+          btn.textContent = '深度审计';
+        }
+      });
+    });
+    targetContentEl.querySelectorAll('button[data-bug-audit-rework]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const auditTaskId = btn.getAttribute('data-bug-audit-rework');
+        const bid = btn.getAttribute('data-bug-id');
+        if (!auditTaskId) return;
+        btn.disabled = true;
+        btn.textContent = '打回显式 Agent 中...';
+        try {
+          if (bid) {
+            await apiClient.reopenBug(bid, `深度审计未通过（${auditTaskId}），已打回项目显式 Agent 整改`).catch(() => {});
+          }
+          await apiClient.reworkFromAudit(auditTaskId, `来自 Bug ${bid || ''} 深度审计打回整改`);
+          if (typeof refreshAll === 'function') await refreshAll();
+          await openPanel('bugs', taskId, els);
+        } catch {
+          btn.disabled = false;
+          btn.textContent = '打回显式 Agent 整改';
+        }
+      });
     });
     targetContentEl.querySelectorAll('button[data-bug-reopen]').forEach((btn) => {
       btn.addEventListener('click', async () => {

@@ -378,6 +378,73 @@ impl KernelRuntime {
             "errors": errors,
         }))
     }
+
+    /// Launches an independent read-only Deep Audit Agent (`<projectId>:auditor`, `[subagents.auditor]`)
+    /// to audit whether a closed/resolved Bug's fix and evidence actually hold in the codebase.
+    pub fn create_bug_review_task(
+        self: &std::sync::Arc<Self>,
+        bug_id: &str,
+        focus: Option<&str>,
+    ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
+        let bug = self
+            .list_bugs(None, None, true)
+            .into_iter()
+            .find(|b| b.bug_id == bug_id.trim())
+            .ok_or_else(|| {
+                ha_types::KernelError::Invalid(format!("未找到 Bug 记录：{bug_id}"))
+            })?;
+        let target_proj = bug.project_id.clone();
+        let auditor_key = format!("{target_proj}:auditor");
+        let cwd = self.find_project_cwd(&target_proj);
+        let focus_line = focus
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("\n- 用户重点关注：{s}"))
+            .unwrap_or_default();
+        let evidence_block = if bug.evidence.is_empty() {
+            "（无）".to_string()
+        } else {
+            bug.evidence
+                .iter()
+                .rev()
+                .take(5)
+                .map(|e| format!("  - {e}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let tickets_line = if bug.linked_ticket_ids.is_empty() {
+            "（无）".to_string()
+        } else {
+            bug.linked_ticket_ids.join(", ")
+        };
+        let directive = format!(
+            "[Bug 深度审计 · 只读 Auditor]\n请作为独立只读深度审计 Agent（Auditor），对照当前仓库真实源码与提交历史，深度审计以下已解决/已关闭 Bug 的修复效果与真实闭合情况（严禁修改代码或工单）：\n- Bug ID：{}\n- 标题：{}\n- 当前状态：{:?}\n- 关联 Ticket：{}\n- 结案说明：{}\n- 原始描述：\n{}\n- 最近证据记录：\n{}{}\n\n深度审计要求：\n1. 使用内置 `code.search` / `code.symbols` / `read_file` 或只读 `git log` / `git show` 核实源码中该缺陷是否已从根因真正修复（或确已过时不存在），绝不盲信结案说明。\n2. 核查是否存在遗漏入口、旁路补丁、未合入主干、回归风险或未验证的问题。\n3. 结束时调用 `turn.end(outcome=\"succeeded\", verdict=\"ok\"|\"rejected\", summary=\"...\")`：审计通过则明确写明「审计通过，无需打回，可保持关闭」；若存在缺陷或伪闭合则写明「审计不通过，建议打回显式 Agent 整改」并列出具体 file:line 缺陷与整改建议。",
+            bug.bug_id,
+            bug.title,
+            bug.status,
+            tickets_line,
+            bug.resolution.as_deref().unwrap_or("（未填写）"),
+            bug.description,
+            evidence_block,
+            focus_line,
+        );
+        self.create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: format!("[深度审计] {} {}", bug.bug_id, bug.title),
+                directive,
+                project_id: Some(target_proj),
+                creator_id: Some("user".to_string()),
+                initial_owner: Some(auditor_key.clone()),
+                agent_key: Some(auditor_key),
+                workspace_cwd: cwd,
+                subagent_role: Some(ha_types::SubagentRole::Auditor),
+                task_kind: Some(ha_types::TaskKind::Search),
+                ..Default::default()
+            },
+            true,
+            crate::CreateTrustLevel::Internal,
+        )
+    }
 }
 
 #[cfg(test)]

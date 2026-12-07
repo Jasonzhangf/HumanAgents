@@ -502,6 +502,11 @@ export const apiClient = {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ reason, evidence }),
   }),
+  auditBug: (id, focus = '') => requestJson(`/api/bugs/${encodeURIComponent(id)}/review`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(focus ? { focus } : {}),
+  }),
   updateBug: (id, payload) => requestJson(`/api/bugs/${encodeURIComponent(id)}/update`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

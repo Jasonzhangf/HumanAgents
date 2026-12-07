@@ -125,6 +125,24 @@ pub async fn post_bug_reopen(
     }
 }
 
+pub async fn post_bug_review(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<Value>>,
+) -> Response {
+    let focus = body
+        .as_ref()
+        .and_then(|Json(v)| v.get("focus").and_then(|x| x.as_str()));
+    match st.runtime.create_bug_review_task(&id, focus) {
+        Ok(task) => (StatusCode::OK, Json(json!({ "ok": true, "task": task }))).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 pub async fn post_bug_update(
     State(st): State<AppState>,
     AxumPath(id): AxumPath<String>,

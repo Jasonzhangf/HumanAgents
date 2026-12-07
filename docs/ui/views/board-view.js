@@ -70,7 +70,6 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
   const pendingTasks = sortNewestFirst(
     activeScoped.filter((t) => pendingStatusSet.has(t.status) && (!t.parentTaskId || (!liveIds.has(t.parentTaskId) && !pendingIds.has(t.parentTaskId)))),
   );
-  const historyWindow = targetContentEl.dataset.boardHistoryWindow || 'today';
   const nowDate = new Date();
   const todayStartMs = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
   const weekStartMs = nowDate.getTime() - (7 * 24 * 60 * 60 * 1000);
@@ -83,6 +82,9 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
   );
   const todayCompletedCount = allCompletedPool.filter((t) => Math.max(parseTsMs(t.updatedAt), parseTsMs(t.createdAt)) >= todayStartMs).length;
   const weekCompletedCount = allCompletedPool.filter((t) => Math.max(parseTsMs(t.updatedAt), parseTsMs(t.createdAt)) >= weekStartMs).length;
+  const explicitHistoryWindow = targetContentEl.dataset.boardHistoryWindow;
+  const historyWindow = explicitHistoryWindow
+    || (todayCompletedCount > 0 ? 'today' : (weekCompletedCount > 0 ? '7d' : 'all'));
   const completedTasks = allCompletedPool.filter((t) => {
     if (historyWindow === 'all') return true;
     const ts = Math.max(parseTsMs(t.updatedAt), parseTsMs(t.createdAt));
