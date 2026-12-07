@@ -359,12 +359,16 @@ impl KernelRuntime {
                             &outcome,
                             Some(&user_summary),
                         ) {
-                            self.evict_task_state(task_id).signal();
-                            self.broadcast_update(
-                                "task.updated",
-                                json!({ "taskId": task_id, "closed": true }),
-                            );
+                            // Keep the closed snapshot in memory (as the previous
+                            // `cache_task_snapshot_and_dequeue` did) so the self-closed Memory task
+                            // stays visible on lists; the funnel persists that snapshot and clears
+                            // every run-slot artefact in one step.
                             drop(closed_mem);
+                            if let Err(e) = self.apply_closed_task(task_id, true) {
+                                eprintln!(
+                                    "[close_turn] memory self-close commit failed for {task_id}: {e}"
+                                );
+                            }
                         }
                         self.broadcast_update(
                             "task.updated",
