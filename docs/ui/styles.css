@@ -5357,3 +5357,7 @@ body.is-col-resizing {
     padding-left: 22px;
   }
 }
+.ask-choice-item.is-selected {
+  border-color: rgba(56, 189, 248, 0.72);
+  background: rgba(56, 189, 248, 0.14);
+}

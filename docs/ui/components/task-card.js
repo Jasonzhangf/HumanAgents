@@ -261,12 +261,22 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
     ? `<div class="task-meta">${esc(t.progressNote.slice(0, 80))}</div>`
     : '';
   const askOpts = Array.isArray(t.pendingAsk?.options) ? t.pendingAsk.options : [];
+  const isMultiSelect = Boolean(t.pendingAsk?.multiSelect);
   const hasAskMenu = askOpts.length > 0;
-  const customInputVisible = !hasAskMenu || Boolean(state.customAskOpenTaskIds?.has?.(t.taskId));
+  const multiSelSet = state.askMultiSelectedByTask?.get?.(t.taskId) || new Set();
+  const savedDraft = String(state.waitingDrafts?.get?.(t.taskId) || '');
   const askOptsHtml = hasAskMenu
-    ? `<div class="ask-choice-menu" role="menu" aria-label="请选择操作">${askOpts.map((o, idx) => {
+    ? `<div class="ask-choice-menu" role="menu" aria-label="${isMultiSelect ? '可多选操作' : '请选择操作'}">${askOpts.map((o, idx) => {
         const label = String(o.label || '');
         const isCustom = label.includes('自定义') || label.startsWith('其他');
+        if (isMultiSelect && !isCustom) {
+          const checked = multiSelSet.has(label);
+          return `<button type="button" class="ask-choice-item${checked ? ' is-selected' : ''}" data-ask-task="${esc(t.taskId)}" data-ask-opt="${esc(label)}" data-ask-multi-toggle="true" aria-pressed="${checked ? 'true' : 'false'}">
+            <span class="ask-choice-idx">${checked ? '☑' : '☐'}</span>
+            <span class="ask-choice-label">${esc(label)}</span>
+            <span class="ask-choice-arrow">${checked ? '✓' : '+'}</span>
+          </button>`;
+        }
         return `<button type="button" class="ask-choice-item${isCustom ? ' ask-choice-custom' : ''}" data-ask-task="${esc(t.taskId)}" data-ask-opt="${esc(label)}"${isCustom ? ' data-ask-custom="true"' : ''}>
           <span class="ask-choice-idx">${idx + 1}</span>
           <span class="ask-choice-label">${esc(label)}</span>
@@ -331,13 +341,15 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const waitingHtml = t.status === 'waiting'
     ? (allowUserAction
       ? `<div class="task-waiting">
-          <div class="ask-question-label">请确认</div>
+          <div class="ask-question-label">${isMultiSelect ? '请确认（可多选，亦可补充自定义输入）' : '请确认'}</div>
           ${approvalDocsHtml}
           <div class="ask-question-body md-body">${renderMarkdown(waitingQuestionRaw)}</div>
           ${askOptsHtml}
-          <form class="waiting-form" data-waiting-task="${esc(t.taskId)}"${customInputVisible ? '' : ' hidden'}>
-            <input type="text" placeholder="请输入补充说明..." required />
-            <button type="submit" class="send-btn">提交</button>
+          <form class="waiting-form" data-waiting-task="${esc(t.taskId)}" data-ask-multi="${isMultiSelect ? '1' : '0'}">
+            <input type="text" value="${esc(savedDraft)}" placeholder="${isMultiSelect ? '可选：输入额外自定义选项或补充说明...' : (hasAskMenu ? '或直接输入自定义回复（输入即默认选最后一项）...' : '请输入补充说明...')}"${isMultiSelect ? '' : ' required'} />
+            ${isMultiSelect
+              ? `<button type="button" class="send-btn" data-ask-multi-submit="${esc(t.taskId)}">提交已选${multiSelSet.size > 0 ? ` (${multiSelSet.size})` : ''}</button>`
+              : '<button type="submit" class="send-btn">提交</button>'}
             <button type="button" class="subtle-btn danger-btn" data-reject-task="${esc(t.taskId)}">拒绝并关闭</button>
           </form>
         </div>`

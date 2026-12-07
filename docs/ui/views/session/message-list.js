@@ -268,9 +268,9 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     ...stableTasks.map((t, idx) => ({
       kind: 'task',
       role: 'task',
-      // Place completed task cards chronologically at creation (above their final conclusion messages),
-      // never sinking below the final reply at the bottom of the session.
-      sortMs: Date.parse(t.createdAt || t.updatedAt || '') || 0,
+      // Reflow completed task cards smoothly at their completion/update moment (just before
+      // any final spoken conclusion message), preserving chronological order after Live -> Stable transition.
+      sortMs: Math.max(0, (Date.parse(t.updatedAt || t.createdAt || '') || 0) - 1),
       order: idx,
       html: renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), {
         expandLatestSummary: Boolean(focusedTask || t.taskId === latestStableTaskId),
@@ -362,12 +362,16 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       <div class="archive-search-results" data-archive-results="session"></div>`
     : '';
   if (!state.focusedJournalHtmlByTask) state.focusedJournalHtmlByTask = new Map();
-  const isFocusedRunning = Boolean(focusedTask && ['running', 'queued'].includes(focusedTask.status));
+  const isFocusedRunning = Boolean(focusedTask && ['running', 'queued', 'waiting', 'blocked'].includes(focusedTask.status));
   if (!state.liveStreamScrollByTask) state.liveStreamScrollByTask = new Map();
+  if (!state.liveStreamOpenFolds) state.liveStreamOpenFolds = new Set();
   // Use a stable shell signature in itemsHtml so live journal updates never trigger full
   // chatFeedEl.innerHTML replacement (which would reset .live-stream-list scrollTop to 0).
+  // When a live task finishes, keep its reflowed journal stream open if the user was viewing it.
+  const jstreamKey = focusedTask ? `jstream:${focusedTask.taskId}` : '';
+  const shouldOpenStream = Boolean(isFocusedRunning || (jstreamKey && state.liveStreamOpenFolds.has(jstreamKey)) || (focusedTask && focusedTask.status === 'succeeded'));
   const focusedJournalPlaceholder = focusedTask
-    ? `<details class="task-live-stream" id="focused-task-journal-stream" data-journal-task="${esc(focusedTask.taskId)}" data-fold-key="jstream:${esc(focusedTask.taskId)}"${isFocusedRunning ? ' open' : ''}><summary class="live-stream-head"><span>执行过程</span><span class="muted live-stream-meta">加载中…</span></summary><div class="live-stream-list"></div></details>`
+    ? `<details class="task-live-stream" id="focused-task-journal-stream" data-journal-task="${esc(focusedTask.taskId)}" data-fold-key="${esc(jstreamKey)}"${shouldOpenStream ? ' open' : ''}><summary class="live-stream-head"><span>${isFocusedRunning ? '执行过程（实时）' : '执行过程（已收拢回流）'}</span><span class="muted live-stream-meta">加载中…</span></summary><div class="live-stream-list"></div></details>`
     : '';
   const itemsHtml = navBarHtml + implicitRtBarHtml + archiveBarHtml + timelineParts.join('') + liveZoneHtml + focusedJournalPlaceholder;
   const chatFocus = captureWaitingInputFocus(chatFeedEl);
@@ -524,11 +528,16 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
             <summary${hoverDiffAttr}><span class="live-tool-dot ${statusCls}">${statusIcon}</span><code class="live-tool-badge" title="${esc(resolved.displayName)}">${esc(badgeLabel)}</code>${targetHtml}${diffStatHtml}${timingHtml}</summary>
             <div class="live-tool-body">${bodyInnerHtml}</div>
           </details>`);
-        } else if (e.kind === 'task.input' && (e.data?.isSteer || Number(e.seq || 0) > 2)) {
-          const rawText = String(e.data?.rawUserText || e.data?.text || '').trim();
+        } else if (e.kind === 'task.waiting' && String(e.data?.question || e.data?.reason || '').trim()) {
+          const qText = String(e.data.question || e.data.reason).trim();
+          const askTime = e.ts ? new Date(e.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+          rows.push(`<div class="live-stream-steer"><span class="live-stream-steer-tag">发起确认 / 选项提问${askTime ? ` · ${esc(askTime)}` : ''}</span><div class="md-body">${renderMarkdown(qText)}</div></div>`);
+        } else if (e.kind === 'task.input' && (e.data?.isSteer || e.data?.isAnswer || Number(e.seq || 0) > 1)) {
+          const rawText = String(e.data?.rawUserText || e.data?.text || e.data?.input || '').trim();
           if (rawText) {
             const steerTime = e.ts ? new Date(e.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
-            rows.push(`<div class="live-stream-steer"><span class="live-stream-steer-tag">${e.data?.isSteer ? '用户 Steer 转向' : '中途补充输入'}${steerTime ? ` · ${esc(steerTime)}` : ''}</span><div class="md-body">${renderMarkdown(rawText)}</div></div>`);
+            const tagLabel = e.data?.isSteer ? '用户 Steer 转向' : (e.data?.isAnswer ? '用户选择 / 回答' : '用户输入 / 补充');
+            rows.push(`<div class="live-stream-steer"><span class="live-stream-steer-tag">${tagLabel}${steerTime ? ` · ${esc(steerTime)}` : ''}</span><div class="md-body">${renderMarkdown(rawText)}</div></div>`);
           }
         } else if (e.kind === 'task.retry' || e.kind === 'task.empty_response_retry' || e.kind === 'task.error') {
           const msg = e.data?.message || e.data?.error || e.data?.reason || e.kind;

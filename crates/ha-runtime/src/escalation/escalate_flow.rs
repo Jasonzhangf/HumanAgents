@@ -231,7 +231,9 @@ impl KernelRuntime {
         options: &[String],
         requested_by: &str,
     ) -> Result<ProjectedTask, KernelError> {
-        self.escalate_task_blocked_with_capability(task_id, kind, reason, options, requested_by, None)
+        self.escalate_task_blocked_with_options_ex(
+            task_id, kind, reason, options, requested_by, false, None,
+        )
     }
 
     /// Escalate a blocked task together with the structured capability the sandbox guard refused.
@@ -250,6 +252,23 @@ impl KernelRuntime {
         reason: &str,
         options: &[String],
         requested_by: &str,
+        capability: Option<ha_types::BlockedCapability>,
+    ) -> Result<ProjectedTask, KernelError> {
+        self.escalate_task_blocked_with_options_ex(
+            task_id, kind, reason, options, requested_by, false, capability,
+        )
+    }
+
+    /// Single escalation body: the one place that decides approver routing and emits the
+    /// `task.blocked` / `task.waiting` event with its pending approval.
+    pub fn escalate_task_blocked_with_options_ex(
+        self: &Arc<Self>,
+        task_id: &str,
+        kind: ApprovalKind,
+        reason: &str,
+        options: &[String],
+        requested_by: &str,
+        multi_select: bool,
         capability: Option<ha_types::BlockedCapability>,
     ) -> Result<ProjectedTask, KernelError> {
         let snap = self
@@ -301,6 +320,9 @@ impl KernelRuntime {
         m.insert("question".into(), Value::String(reason.to_string()));
         m.insert("askedBy".into(), Value::String(requested_by.to_string()));
         m.insert("proxyAgent".into(), Value::String(current_approver.clone()));
+        if multi_select {
+            m.insert("multiSelect".into(), Value::Bool(true));
+        }
         if !normalized_options.is_empty() {
             let opt_vals: Vec<Value> = normalized_options
                 .iter()

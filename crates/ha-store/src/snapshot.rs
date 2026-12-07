@@ -355,10 +355,15 @@ impl JsonlStore {
                     if caller_can_wait_user {
                         status = TaskStatus::Waiting;
                         stage = Some(TaskStage::WaitingUser);
+                        let multi_select = d
+                            .get("multiSelect")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
                         pending_ask = Some(ha_types::PendingAsk {
                             question: q_text,
                             options: opts,
                             asked_by,
+                            multi_select,
                         });
                         current_owner = Some("user".to_string());
                     } else {
