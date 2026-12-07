@@ -189,14 +189,6 @@ impl KernelRuntime {
                             output: format!("工具白名单拒绝：当前角色不允许调用 `{}`。", call.name),
                             semantic: None,
                         }
-                    } else if let Some(redirect_msg) = standalone_shell_search_redirect_msg(call) {
-                        ha_types::ToolResult {
-                            call_id: call.call_id.clone(),
-                            name: call.name.clone(),
-                            ok: false,
-                            output: redirect_msg,
-                            semantic: None,
-                        }
                     } else if let Some(kernel_tr) = self
                         .handle_kernel_tool(task_id, &snap, &holder, call, &turn_file_changes)
                         .await
@@ -481,55 +473,6 @@ impl KernelRuntime {
             last_failed_tool,
             consecutive_tool_failures,
         )
-    }
-}
-
-fn standalone_shell_search_redirect_msg(call: &ToolCall) -> Option<String> {
-    if !matches!(call.name.as_str(), "exec_command" | "shell") {
-        return None;
-    }
-    let raw = call
-        .arguments
-        .get("command")
-        .or_else(|| call.arguments.get("cmd"))
-        .and_then(|v| v.as_str())?
-        .trim();
-    if raw.is_empty() || raw.contains('>') {
-        return None;
-    }
-    // Strip leading `cd <dir> &&` or `cd <dir>;` wrapper so we inspect the actual command.
-    let mut rest = raw;
-    while let Some(after_cd) = rest.strip_prefix("cd ") {
-        if let Some(idx) = after_cd.find("&&") {
-            rest = after_cd[idx + 2..].trim();
-        } else if let Some(idx) = after_cd.find(';') {
-            rest = after_cd[idx + 1..].trim();
-        } else {
-            break;
-        }
-    }
-    let first_seg = rest
-        .split(['|', ';'])
-        .next()
-        .unwrap_or("")
-        .split("&&")
-        .next()
-        .unwrap_or("")
-        .trim();
-    let mut parts = first_seg.split_whitespace();
-    let bin = parts.next()?;
-    let next_arg = parts.next().unwrap_or("");
-    match bin {
-        "grep" | "egrep" | "fgrep" | "rg" | "ag" | "ack" => Some(
-            "禁止用 exec_command 跑裸 grep/rg 零散搜索代码：请直接调用内置 `code.search`、`code.symbols`、`code.calls`、`code.value_flow` 或 `code.query`（进程内毫秒级返回，输出更紧凑且不浪费上下文）。".to_string(),
-        ),
-        "cat" | "head" | "tail" => Some(
-            "禁止用 exec_command 跑裸 cat/head/tail 读文件：请直接调用内置 `read_file`（支持按行号范围精确读取，不占用 shell 开销）。".to_string(),
-        ),
-        "sed" if next_arg == "-n" || next_arg.starts_with("-n") => Some(
-            "禁止用 exec_command 跑裸 `sed -n` 读文件：请直接调用内置 `read_file`（支持按起止行号读取）。".to_string(),
-        ),
-        _ => None,
     }
 }
 
