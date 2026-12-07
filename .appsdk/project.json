@@ -3,5 +3,5 @@
   "skeleton": "crates/ha-runtime",
   "operators": "crates/ha-operators",
   "config": "crates/ha-config",
-  "blackbox_test_command": "cargo test -p ha-config -p ha-operators && pnpm run test:ui:syntax"
+  "blackbox_test_command": "cargo test -p ha-config -p ha-operators && cargo test -p ha-server --test bug_regression_blackbox && pnpm run test:ui:syntax"
 }

@@ -458,6 +458,58 @@ impl KernelRuntime {
             .insert(task_id.to_string(), snapshot);
     }
 
+    /// Single authoritative task state commit funnel (`BUG-0017` / `BUG-0020`):
+    /// rebuilds the `TaskSnapshot` from the append-only `ha-store` Journal, atomically updates
+    /// `RuntimeState.tasks`, and broadcasts the SSE update event through one exit.
+    pub fn commit_task_state_and_broadcast(
+        &self,
+        task_id: &str,
+        event_kind: &str,
+        event_payload: Value,
+    ) -> Option<TaskSnapshot> {
+        let rebuilt = self.store.rebuild_task_snapshot(task_id)?;
+        self.cache_task_snapshot(task_id, rebuilt.clone());
+        self.broadcast_update(event_kind, event_payload);
+        Some(rebuilt)
+    }
+
+    /// Standard guarded task resume transition (`BUG-0025`): validates task existence and
+    /// non-closed state, records a `task.resumed` journal event, commits snapshot via the
+    /// single state funnel, and enqueues for scheduling.
+    pub fn resume_task_by_actor(
+        self: &Arc<Self>,
+        task_id: &str,
+        actor: &str,
+    ) -> Result<ProjectedTask, KernelError> {
+        let snap = self
+            .read_state()
+            .tasks
+            .get(task_id)
+            .cloned()
+            .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
+        if snap.archived {
+            return Err(KernelError::Invalid(format!(
+                "任务 {task_id} 已归档，请先取消归档再恢复执行"
+            )));
+        }
+        let mut m = BTreeMap::new();
+        m.insert("resumedBy".into(), Value::String(actor.to_string()));
+        m.insert(
+            "previousStatus".into(),
+            Value::String(format!("{:?}", snap.status)),
+        );
+        self.store
+            .append(&self.store.journal_path(task_id), "task.resumed", m)?;
+        self.commit_task_state_and_broadcast(
+            task_id,
+            "task.resumed",
+            json!({ "taskId": task_id, "actor": actor }),
+        );
+        self.enqueue(task_id)?;
+        self.get_task(task_id)
+            .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))
+    }
+
     pub(crate) fn persist_task_update(
         &self,
         task_id: &str,
@@ -465,9 +517,11 @@ impl KernelRuntime {
     ) -> Result<(), KernelError> {
         self.store
             .append(&self.store.journal_path(task_id), "task.updated", update)?;
-        if let Some(snapshot) = self.store.rebuild_task_snapshot(task_id) {
-            self.cache_task_snapshot(task_id, snapshot);
-        }
+        self.commit_task_state_and_broadcast(
+            task_id,
+            "task.updated",
+            json!({ "taskId": task_id }),
+        );
         Ok(())
     }
 

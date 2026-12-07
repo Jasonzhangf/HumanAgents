@@ -8,6 +8,86 @@ mod backend_dispatch;
 mod http_sse;
 
 impl KernelRuntime {
+    /// Single model execution gateway for non-streaming / auxiliary model calls (`BUG-0021`:
+    /// intake routing, mid-turn context compaction, provider health probes).
+    /// Enforces startup inference gate, unified retry, and provider health accounting at one exit.
+    pub async fn invoke_model_single_turn(
+        &self,
+        req: &ModelRequest,
+        max_retries: usize,
+        _purpose: &str,
+    ) -> Result<(String, Option<ModelUsage>), RetryError> {
+        if self.get_startup_inference_gate().paused {
+            return Err(RetryError {
+                code: "startup_gate_paused".into(),
+                message: "启动风暴保护门禁已暂停推理".into(),
+                retryable: false,
+            });
+        }
+        let client = self.client.clone();
+        let t0 = std::time::Instant::now();
+        let res = run_with_retry(
+            max_retries,
+            2_000,
+            |_| {
+                let c = client.clone();
+                let r = req.clone();
+                async move {
+                    let mut raw_text = String::new();
+                    let mut usage: Option<ModelUsage> = None;
+                    let mut err_opt: Option<RetryError> = None;
+                    invoke_model_codec(&c, &r, |evt| match evt {
+                        ModelEvent::Completed { text: t, usage: u, .. } => {
+                            raw_text = t;
+                            usage = u;
+                        }
+                        ModelEvent::Error { code, message, retryable } => {
+                            err_opt = Some(RetryError {
+                                code,
+                                message,
+                                retryable,
+                            });
+                        }
+                        _ => {}
+                    })
+                    .await;
+                    if let Some(e) = err_opt {
+                        Err(e)
+                    } else {
+                        Ok((raw_text, usage))
+                    }
+                }
+            },
+            |_, _, _| {},
+        )
+        .await;
+        let elapsed_ms = t0.elapsed().as_millis() as u64;
+        let provider_id = self.config.default_provider_id.clone().unwrap_or_default();
+        if !provider_id.is_empty() {
+            match &res {
+                Ok(_) => {
+                    let _ = self.record_provider_outcome(
+                        &provider_id,
+                        true,
+                        elapsed_ms,
+                        Some(&req.endpoint.model),
+                        None,
+                    );
+                }
+                Err(e) => {
+                    let _ = self.record_provider_outcome(
+                        &provider_id,
+                        false,
+                        elapsed_ms,
+                        Some(&req.endpoint.model),
+                        Some(&e.message),
+                    );
+                }
+            }
+        }
+        res
+    }
+
     pub(in crate::turn_loop) async fn run_live_turn(
         self: &Arc<Self>,
         task_id: &str,

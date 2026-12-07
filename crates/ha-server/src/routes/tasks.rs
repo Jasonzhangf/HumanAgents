@@ -76,6 +76,28 @@ pub async fn create_task(
     State(st): State<AppState>,
     Json(body): Json<CreateTaskBody>,
 ) -> Response {
+    // External HTTP entry boundary (BUG-0025): external callers may ONLY target Explicit / CEO
+    // agents, never `:implicit` / `:memory` / `:patrol` internal execution agents directly.
+    if let Some(ref raw_key) = body.agent_key {
+        let trimmed = raw_key.trim();
+        if !trimmed.is_empty() && trimmed.contains(':') {
+            let role = ha_types::ConsoleAgentRole::from_agent_key(trimmed);
+            if !matches!(
+                role,
+                ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
+            ) {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "error": format!(
+                            "外部 API 边界拒绝：外部入口仅允许投递至项目显式 Agent（:explicit）或 CEO，禁止直接创建非显式 Agent 任务（{trimmed}）。"
+                        )
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    }
     let title = body
         .title
         .filter(|s| !s.trim().is_empty())
@@ -110,11 +132,8 @@ pub async fn get_task(State(st): State<AppState>, AxumPath(id): AxumPath<String>
 }
 
 pub async fn resume_task(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
-    match st.runtime.enqueue(&id) {
-        Ok(()) => match st.runtime.get_task(&id) {
-            Some(t) => Json(json!(t)).into_response(),
-            None => (StatusCode::NOT_FOUND, Json(json!({ "error": "unknown task" }))).into_response(),
-        },
+    match st.runtime.resume_task_by_actor(&id, "user") {
+        Ok(t) => Json(json!(t)).into_response(),
         Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
     }
 }

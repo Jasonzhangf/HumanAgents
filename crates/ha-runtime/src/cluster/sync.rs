@@ -592,14 +592,16 @@ impl KernelRuntime {
         tokio::spawn(async move {
             if let Some(base_url) = ceo_http_url {
                 let url = format!("{base_url}/api/cluster/provider-error");
-                if let Ok(cli) = reqwest::Client::builder()
+                if let Ok(resp) = rt
+                    .client
+                    .post(&url)
                     .timeout(std::time::Duration::from_secs(6))
-                    .build()
+                    .json(&report)
+                    .send()
+                    .await
                 {
-                    if let Ok(resp) = cli.post(&url).json(&report).send().await {
-                        if resp.status().is_success() {
-                            return;
-                        }
+                    if resp.status().is_success() {
+                        return;
                     }
                 }
             }

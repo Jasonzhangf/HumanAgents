@@ -126,6 +126,71 @@ impl KernelRuntime {
         }
 
         if norm == "reject" || norm == "rejected" {
+            let is_human_actor = matches!(
+                actor_label.trim().to_ascii_lowercase().as_str(),
+                "human" | "user" | "admin"
+            );
+            let is_permission_approval = snap
+                .pending_approval
+                .as_ref()
+                .map(|a| a.kind == ApprovalKind::Permission)
+                .unwrap_or(false);
+            // BUG-0005: When a Manager (`:explicit` / `:ceo`) rejects a subtask's Permission
+            // request, deny ONLY that permission and resume the task with the rejection note
+            // instead of killing and closing a still-valid execution contract.
+            if !is_human_actor && is_permission_approval {
+                let deny_note = note
+                    .filter(|n| !n.trim().is_empty())
+                    .map(|n| format!("权限申请被 {actor_label} 拒绝（仅拒绝本次越权申请，任务继续执行）：{n}"))
+                    .unwrap_or_else(|| {
+                        format!("权限申请被 {actor_label} 拒绝（请改用工作区内合规方案继续执行）")
+                    });
+                let mut rm = BTreeMap::new();
+                rm.insert("decision".into(), Value::String("rejected".into()));
+                rm.insert("actor".into(), Value::String(actor_label.to_string()));
+                rm.insert("note".into(), Value::String(deny_note.clone()));
+                self.store.append(
+                    &self.store.journal_path(task_id),
+                    "task.approval_resolved",
+                    rm,
+                )?;
+                let mut inp = BTreeMap::new();
+                inp.insert("directive".into(), Value::String(deny_note.clone()));
+                inp.insert("source".into(), Value::String("approval_rejected".into()));
+                let _ = self
+                    .store
+                    .append(&self.store.journal_path(task_id), "task.input", inp);
+                if let Some(exec_key) = snap.agent_key.as_deref() {
+                    let cur_owner = snap.current_owner.as_deref().unwrap_or("");
+                    if !exec_key.trim().is_empty() && cur_owner != exec_key {
+                        let cur_epoch = self
+                            .store
+                            .rebuild_task_snapshot(task_id)
+                            .map(|s| s.owner_epoch)
+                            .unwrap_or(snap.owner_epoch);
+                        if let Err(err) = ha_operators::task_ops::task_handoff_op(
+                            &self.store,
+                            task_id,
+                            if cur_owner.is_empty() { actor_label } else { cur_owner },
+                            exec_key,
+                            cur_epoch,
+                            ha_types::TaskStage::Executing,
+                            Some("approval_rejected_continue"),
+                            Some(&deny_note),
+                        ) {
+                            eprintln!("[approval.reject] task_handoff_op failed for {task_id}: {err}");
+                        }
+                    }
+                }
+                self.commit_task_state_and_broadcast(
+                    task_id,
+                    "task.updated",
+                    json!({ "taskId": task_id, "decision": "permission_rejected_continue" }),
+                );
+                let _ = self.enqueue(task_id);
+                return Ok(self.get_task(task_id).unwrap());
+            }
+
             let reject_reason = note
                 .filter(|n| !n.trim().is_empty())
                 .map(|n| format!("审批被 {actor_label} 明确拒绝：{n}"))

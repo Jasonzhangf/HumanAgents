@@ -238,38 +238,40 @@ impl KernelRuntime {
         let mut http_error: Option<String> = None;
         if let Some(base_url) = endpoint_url {
             let url = format!("{base_url}/api/workspaces");
-            let client = reqwest::Client::builder()
+            match self
+                .client
+                .post(&url)
                 .timeout(std::time::Duration::from_secs(4))
-                .build();
-            if let Ok(cli) = client {
-                match cli.post(&url).json(&payload).send().await {
-                    Ok(resp) if resp.status().is_success() => {
-                        let body = resp.json::<serde_json::Value>().await.ok();
-                        let remote_proj_matches = proj_id.as_deref().map(|pid| {
-                            body.as_ref()
-                                .and_then(|b| b.pointer("/workspace/projects"))
-                                .and_then(|v| v.as_array())
-                                .map(|arr| {
-                                    arr.iter()
-                                        .any(|p| p.get("id").and_then(|v| v.as_str()) == Some(pid))
-                                })
-                                .unwrap_or(false)
-                        }).unwrap_or(true);
-                        if remote_proj_matches {
-                            return serde_json::json!({
-                                "ok": true,
-                                "transport": "http",
-                                "endpoint": url,
-                            });
-                        }
-                        http_error = Some("remote daemon ignored projectId (legacy version); falling back to zterm".to_string());
+                .json(&payload)
+                .send()
+                .await
+            {
+                Ok(resp) if resp.status().is_success() => {
+                    let body = resp.json::<serde_json::Value>().await.ok();
+                    let remote_proj_matches = proj_id.as_deref().map(|pid| {
+                        body.as_ref()
+                            .and_then(|b| b.pointer("/workspace/projects"))
+                            .and_then(|v| v.as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .any(|p| p.get("id").and_then(|v| v.as_str()) == Some(pid))
+                            })
+                            .unwrap_or(false)
+                    }).unwrap_or(true);
+                    if remote_proj_matches {
+                        return serde_json::json!({
+                            "ok": true,
+                            "transport": "http",
+                            "endpoint": url,
+                        });
                     }
-                    Ok(resp) => {
-                        http_error = Some(format!("HTTP {}", resp.status().as_u16()));
-                    }
-                    Err(e) => {
-                        http_error = Some(e.to_string());
-                    }
+                    http_error = Some("remote daemon ignored projectId (legacy version); falling back to zterm".to_string());
+                }
+                Ok(resp) => {
+                    http_error = Some(format!("HTTP {}", resp.status().as_u16()));
+                }
+                Err(e) => {
+                    http_error = Some(e.to_string());
                 }
             }
         }

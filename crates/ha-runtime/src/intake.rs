@@ -647,42 +647,9 @@ impl KernelRuntime {
             )),
             session_id: None,
         };
-        let client = self.client.clone();
-        let intake_res = ha_operators::retry_op::run_with_retry(
-            3,
-            2_000,
-            |_| {
-                let c = client.clone();
-                let r = req.clone();
-                async move {
-                    let mut raw_text = String::new();
-                    let mut usage: Option<ModelUsage> = None;
-                    let mut err_opt: Option<ha_operators::retry_op::RetryError> = None;
-                    invoke_model_codec(&c, &r, |evt| match evt {
-                        ModelEvent::Completed { text: t, usage: u, .. } => {
-                            raw_text = t;
-                            usage = u;
-                        }
-                        ModelEvent::Error { code, message, retryable } => {
-                            err_opt = Some(ha_operators::retry_op::RetryError {
-                                code,
-                                message,
-                                retryable,
-                            });
-                        }
-                        _ => {}
-                    })
-                    .await;
-                    if let Some(e) = err_opt {
-                        Err(e)
-                    } else {
-                        Ok((raw_text, usage))
-                    }
-                }
-            },
-            |_, _, _| {},
-        )
-        .await;
+        let intake_res = self
+            .invoke_model_single_turn(&req, 3, "intake")
+            .await;
         let (raw_text, usage) = match intake_res {
             Ok(pair) => pair,
             Err(e) => {

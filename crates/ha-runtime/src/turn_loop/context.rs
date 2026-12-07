@@ -322,43 +322,11 @@ impl KernelRuntime {
                 cache_key: cache_key.clone(),
                 session_id: session_id.clone(),
             };
-            let c_client = self.client.clone();
-            let compacted_text = run_with_retry(
-                2,
-                2_000,
-                |_| {
-                    let c = c_client.clone();
-                    let r = compact_req.clone();
-                    async move {
-                        let mut txt = String::new();
-                        let mut err_opt: Option<RetryError> = None;
-                        invoke_model_codec(&c, &r, |evt| match evt {
-                            ModelEvent::Completed { text: t, .. } => txt = t,
-                            ModelEvent::Error {
-                                code,
-                                message,
-                                retryable,
-                            } => {
-                                err_opt = Some(RetryError {
-                                    code,
-                                    message,
-                                    retryable,
-                                });
-                            }
-                            _ => {}
-                        })
-                        .await;
-                        if let Some(e) = err_opt {
-                            Err(e)
-                        } else {
-                            Ok(txt)
-                        }
-                    }
-                },
-                |_, _, _| {},
-            )
-            .await
-            .unwrap_or_default();
+            let compacted_text = self
+                .invoke_model_single_turn(&compact_req, 2, "context_compact")
+                .await
+                .map(|(txt, _)| txt)
+                .unwrap_or_default();
             if !compacted_text.trim().is_empty() {
                 live_compactions += 1;
                 let sys_msg = messages[0].clone();

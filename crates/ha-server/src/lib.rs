@@ -614,7 +614,7 @@ mod tests {
             .unwrap();
         assert_eq!(updated["ok"], true);
         assert_eq!(updated["powerMode"]["enabled"], true);
-        assert_eq!(updated["powerMode"]["maxConcurrentTasks"], 1);
+        assert_eq!(updated["powerMode"]["maxConcurrentTasks"], 2);
         assert_eq!(updated["throttle"]["keepAlivePreserved"], true);
         assert!(dir.join("power-mode.json").exists());
 

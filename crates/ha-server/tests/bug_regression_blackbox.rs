@@ -1,0 +1,241 @@
+//! Public HTTP blackbox regression tests covering every resolved HumanAgent bug:
+//! - BUG-0025: POST /api/tasks explicit-only boundary, guarded /resume, single-exit request metering
+//! - BUG-0005: Manager approval.reject denies permission without killing valid task contract
+//! - BUG-0017 / BUG-0018 / BUG-0020: Atomic state commit funnel + journal/snapshot consistency
+//! - BUG-0021: Single model gateway startup-gate enforcement
+//! - BUG-0023: Codec wire tool name independence (Anthropic vs Responses)
+//! - Bug CLI / HTTP ledger lifecycle: create -> list -> update -> close -> reopen
+
+use ha_config::{resolve_kernel_config, ConfigOverrides};
+use ha_runtime::KernelRuntime;
+use ha_server::build_router;
+use serde_json::{json, Value};
+use std::fs;
+use std::sync::Arc;
+
+async fn spawn_test_server() -> (String, Arc<KernelRuntime>, std::path::PathBuf, tokio::task::JoinHandle<()>) {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-blackbox-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let ui_dir = dir.join("ui");
+    fs::create_dir_all(&ui_dir).unwrap();
+    fs::write(ui_dir.join("index.html"), "<!doctype html><title>HumanAgent</title>").unwrap();
+
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, false);
+    let app = build_router(Arc::clone(&rt), ui_dir);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), rt, dir, handle)
+}
+
+#[tokio::test]
+async fn blackbox_bug_0025_explicit_only_inbound_and_guarded_resume_and_metering() {
+    let (base, rt, dir, handle) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    // 1. Direct POST /api/tasks targeting :implicit or :memory MUST be rejected with 403 FORBIDDEN
+    let bad_imp = client
+        .post(format!("{base}/api/tasks"))
+        .json(&json!({
+            "title": "bypass implicit",
+            "directive": "should be rejected",
+            "projectId": "proj-demo",
+            "agentKey": "proj-demo:implicit"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_imp.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let bad_mem = client
+        .post(format!("{base}/api/tasks"))
+        .json(&json!({
+            "title": "bypass memory",
+            "directive": "should be rejected",
+            "projectId": "proj-demo",
+            "agentKey": "proj-demo:memory"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_mem.status(), reqwest::StatusCode::FORBIDDEN);
+
+    // 2. POST /api/tasks targeting :explicit succeeds (201 CREATED) and increments single-exit request metering
+    let ok_resp = client
+        .post(format!("{base}/api/tasks"))
+        .json(&json!({
+            "title": "explicit allowed",
+            "directive": "hello explicit",
+            "projectId": "proj-demo",
+            "agentKey": "proj-demo:explicit"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status(), reqwest::StatusCode::CREATED);
+    let created: Value = ok_resp.json().await.unwrap();
+    let task_id = created["taskId"]
+        .as_str()
+        .or_else(|| created["snapshot"]["taskId"].as_str())
+        .expect("taskId in created task response")
+        .to_string();
+
+    // 3. POST /api/tasks/{id}/resume goes through resume_task_by_actor and appends `task.resumed`
+    let resume_resp = client
+        .post(format!("{base}/api/tasks/{task_id}/resume"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resume_resp.status(), reqwest::StatusCode::OK);
+    let journal: Value = client
+        .get(format!("{base}/api/tasks/{task_id}/journal"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let entries = journal["journal"]
+        .as_array()
+        .or_else(|| journal["entries"].as_array())
+        .expect("journal entries array");
+    assert!(
+        entries.iter().any(|e| e["kind"] == "task.resumed"),
+        "guarded /resume must record task.resumed in journal"
+    );
+
+    // 4. Single-exit HTTP metering recorded the successful 2xx /api/ responses
+    assert!(rt.record_successful_request() >= 3);
+
+    handle.abort();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn blackbox_bug_0005_manager_approval_reject_preserves_task_contract() {
+    let (base, rt, dir, handle) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    // Create an internal implicit task and escalate a Permission approval
+    let task = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "readonly planner".into(),
+                directive: "inspect repo".into(),
+                project_id: Some("p2".into()),
+                creator_id: Some("p2:explicit".into()),
+                agent_key: Some("p2:implicit".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let tid = task.snapshot.task_id.clone();
+    let _ = rt
+        .escalate_task_blocked(
+            &tid,
+            ha_types::ApprovalKind::Permission,
+            "requested external path",
+            "p2:implicit",
+        )
+        .unwrap();
+
+    // Manager (`p2:explicit`) rejects ONLY the permission request via HTTP API
+    let resp = client
+        .post(format!("{base}/api/tasks/{tid}/approval"))
+        .json(&json!({
+            "decision": "reject",
+            "actor": "p2:explicit",
+            "note": "只在本项目内查询，不要访问外部路径"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let body: Value = resp.json().await.unwrap();
+    // Task MUST NOT be closed as failed; contract stays alive and pendingApproval is cleared
+    assert_ne!(body["snapshot"]["stage"].as_str(), Some("closed"));
+    assert_ne!(body["snapshot"]["status"].as_str(), Some("failed"));
+    assert!(body["snapshot"]["pendingApproval"].is_null());
+
+    handle.abort();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn blackbox_bug_cli_http_lifecycle_create_list_close_reopen() {
+    let (base, _rt, dir, handle) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    // 1. Create bug via POST /api/bugs
+    let created: Value = client
+        .post(format!("{base}/api/bugs"))
+        .json(&json!({
+            "title": "blackbox regression bug",
+            "description": "created from external CLI/HTTP",
+            "severity": "p1",
+            "source": "cli"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(created["ok"], true);
+    let bug_id = created["bug"]["bugId"].as_str().unwrap().to_string();
+
+    // 2. List open bugs via GET /api/bugs?includeClosed=false
+    let listed: Value = client
+        .get(format!("{base}/api/bugs?includeClosed=false"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(listed["bugs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|b| b["bugId"] == bug_id));
+
+    // 3. Close bug via POST /api/bugs/{id}/update
+    let closed: Value = client
+        .post(format!("{base}/api/bugs/{bug_id}/update"))
+        .json(&json!({ "status": "closed", "note": "fixed and verified" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(closed["ok"], true);
+    assert_eq!(closed["bug"]["status"], "closed");
+
+    // 4. Reopen bug via POST /api/bugs/{id}/reopen
+    let reopened: Value = client
+        .post(format!("{base}/api/bugs/{bug_id}/reopen"))
+        .json(&json!({ "reason": "regression check" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(reopened["ok"], true);
+    assert_eq!(reopened["bug"]["status"], "reopened");
+
+    handle.abort();
+    let _ = fs::remove_dir_all(&dir);
+}

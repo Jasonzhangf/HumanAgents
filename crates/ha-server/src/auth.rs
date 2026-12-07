@@ -150,7 +150,11 @@ pub async fn cors_and_auth_middleware(
     }
 
     req.extensions_mut().insert(identity);
+    let is_api_path = resource.starts_with("/api/");
     let mut resp = next.run(req).await;
+    if is_api_path && resp.status().is_success() {
+        st.runtime.record_successful_request();
+    }
     apply_cors_headers(resp.headers_mut());
     resp.headers_mut().insert(
         HeaderName::from_static("x-ha-api-version"),

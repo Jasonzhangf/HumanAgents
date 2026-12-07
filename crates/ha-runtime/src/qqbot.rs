@@ -408,15 +408,17 @@ impl KernelRuntime {
             });
             if let Some(base_url) = ceo_http {
                 let url = format!("{base_url}/api/qqbot/send");
-                if let Ok(cli) = reqwest::Client::builder()
+                if let Ok(resp) = self
+                    .client
+                    .post(&url)
                     .timeout(std::time::Duration::from_secs(15))
-                    .build()
+                    .json(&relay_payload)
+                    .send()
+                    .await
                 {
-                    if let Ok(resp) = cli.post(&url).json(&relay_payload).send().await {
-                        if resp.status().is_success() {
-                            if let Ok(v) = resp.json::<Value>().await {
-                                return Ok(v);
-                            }
+                    if resp.status().is_success() {
+                        if let Ok(v) = resp.json::<Value>().await {
+                            return Ok(v);
                         }
                     }
                 }
@@ -737,20 +739,22 @@ impl KernelRuntime {
                 };
                 if let Some(base_url) = endpoint {
                     let url = format!("{base_url}/api/qqbot/inbound");
-                    if let Ok(cli) = reqwest::Client::builder()
+                    if let Ok(resp) = self
+                        .client
+                        .post(&url)
                         .timeout(std::time::Duration::from_secs(10))
-                        .build()
+                        .json(&fwd)
+                        .send()
+                        .await
                     {
-                        if let Ok(resp) = cli.post(&url).json(&fwd).send().await {
-                            if resp.status().is_success() {
-                                return Ok(json!({
-                                    "ok": true,
-                                    "remote": true,
-                                    "machineId": machine_id,
-                                    "target": sender_header,
-                                    "transport": "http",
-                                }));
-                            }
+                        if resp.status().is_success() {
+                            return Ok(json!({
+                                "ok": true,
+                                "remote": true,
+                                "machineId": machine_id,
+                                "target": sender_header,
+                                "transport": "http",
+                            }));
                         }
                     }
                 }
