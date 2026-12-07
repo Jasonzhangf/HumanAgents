@@ -175,7 +175,12 @@ impl KernelRuntime {
             // BUG-0005: When a Manager (`:explicit` / `:ceo`) rejects a subtask's Permission
             // request, deny ONLY that permission and resume the task with the rejection note
             // instead of killing and closing a still-valid execution contract.
-            if !is_human_actor && is_permission_approval {
+            //
+            // That contract is internal only: it belongs to the Agent channel. An `External`
+            // ingress (ACP) is a separate protocol and MUST keep the full termination authority of
+            // a reject — otherwise an ACP client could never stop a task, only mute one request.
+            let is_agent_channel = matches!(channel, ApprovalChannel::Agent);
+            if is_agent_channel && is_permission_approval {
                 let deny_note = note
                     .filter(|n| !n.trim().is_empty())
                     .map(|n| format!("权限申请被 {actor_label} 拒绝（仅拒绝本次越权申请，任务继续执行）：{n}"))
@@ -249,6 +254,10 @@ impl KernelRuntime {
             let mut rm = BTreeMap::new();
             rm.insert("decision".into(), Value::String("rejected".into()));
             rm.insert("actor".into(), Value::String(actor_label.to_string()));
+            rm.insert(
+                "channel".into(),
+                serde_json::to_value(channel).unwrap_or_else(|_| Value::String("agent".into())),
+            );
             rm.insert("note".into(), Value::String(reject_reason.clone()));
             self.store.append(
                 &self.store.journal_path(task_id),
