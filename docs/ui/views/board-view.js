@@ -96,7 +96,9 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     const brief = String(t.checkpoint?.title || t.checkpoint?.summary || t.directive || '').replace(/\s+/g, ' ').trim();
     const targetImplicitKey = t.agentKey || resolveProjectAgentKey(t.projectId, 'implicit') || agent.key;
     const isLiveNode = isLiveTaskStatus(t);
-    const openNode = opts.defaultOpen !== undefined ? Boolean(opts.defaultOpen) : isLiveNode;
+    // Completed/terminal nodes ALWAYS default to collapsed (even inside a running parent tree);
+    // incomplete/live nodes default to expanded unless explicitly collapsed by opts.
+    const openNode = opts.defaultOpen === false ? false : isLiveNode;
     const timeLabel = formatTimelineTime(t.updatedAt || t.createdAt);
     const childrenHtml = children.map((c) => renderBoardTreeNode(c, depth + 1, nextVisited, opts)).join('');
 
@@ -192,22 +194,27 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     }).join('');
   };
 
+  const completedFoldOpen = targetContentEl.dataset.boardCompletedOpen === '1';
   const historyBoardHtml = `
-    <div class="debug-section-title" style="margin-top:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-      <span>二、已完成与历史任务（按项目分组 · 默认折叠 · ${completedTasks.length}）</span>
-      <span class="dash-seg-toggle" role="tablist" aria-label="已完成时间范围">
-        <button type="button" class="dash-seg-btn${historyWindow === 'today' ? ' is-active' : ''}" data-board-history-window="today">今日 (${todayCompletedCount})</button>
-        <button type="button" class="dash-seg-btn${historyWindow === '7d' ? ' is-active' : ''}" data-board-history-window="7d">近 7 天 (${weekCompletedCount})</button>
-        <button type="button" class="dash-seg-btn${historyWindow === 'all' ? ' is-active' : ''}" data-board-history-window="all">全部历史 (${allCompletedPool.length})</button>
-      </span>
-    </div>
-    ${renderCompletedGroupedHtml()}
-    <div class="debug-section-title" style="margin-top:10px;">搜索已归档任务（恢复）</div>
-    <form class="waiting-form archive-search-form" data-archive-search-form="board">
-      <input type="search" class="archive-search-input" placeholder="输入关键词搜索已归档任务..." />
-      <button type="submit" class="send-btn">搜索</button>
-    </form>
-    <div class="archive-search-results" data-archive-results="board"></div>
+    <details class="sub-card board-completed-fold" data-board-completed-fold="1"${completedFoldOpen ? ' open' : ''} style="margin-top:12px;">
+      <summary style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-weight:600;font-size:13px;">
+        <span>二、已完成与历史任务（默认折叠 · ${completedTasks.length}）</span>
+        <span class="dash-seg-toggle" role="tablist" aria-label="已完成时间范围">
+          <button type="button" class="dash-seg-btn${historyWindow === 'today' ? ' is-active' : ''}" data-board-history-window="today">今日 (${todayCompletedCount})</button>
+          <button type="button" class="dash-seg-btn${historyWindow === '7d' ? ' is-active' : ''}" data-board-history-window="7d">近 7 天 (${weekCompletedCount})</button>
+          <button type="button" class="dash-seg-btn${historyWindow === 'all' ? ' is-active' : ''}" data-board-history-window="all">全部历史 (${allCompletedPool.length})</button>
+        </span>
+      </summary>
+      <div style="margin-top:10px;">
+        ${renderCompletedGroupedHtml()}
+        <div class="debug-section-title" style="margin-top:10px;">搜索已归档任务（恢复）</div>
+        <form class="waiting-form archive-search-form" data-archive-search-form="board">
+          <input type="search" class="archive-search-input" placeholder="输入关键词搜索已归档任务..." />
+          <button type="submit" class="send-btn">搜索</button>
+        </form>
+        <div class="archive-search-results" data-archive-results="board"></div>
+      </div>
+    </details>
   `;
 
   const pendingApprovals = Array.isArray(agentState.approvals) ? agentState.approvals : [];
@@ -340,7 +347,7 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     `<div class="debug-section-title">一、在线运行中（${inProgressTasks.length}）</div>`,
     inProgressTasks.length > 0 ? `<ul class="win-tree">${inProgressTasks.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: true })).join('')}</ul>` : '<div class="muted">暂无进行中的任务</div>',
     `<div class="debug-section-title">待进行 / 待 Agent 验收（${pendingTasks.length}）</div>`,
-    pendingTasks.length > 0 ? `<ul class="win-tree">${pendingTasks.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: false })).join('')}</ul>` : '<div class="muted">暂无待进行任务</div>',
+    pendingTasks.length > 0 ? `<ul class="win-tree">${pendingTasks.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: true })).join('')}</ul>` : '<div class="muted">暂无待进行任务</div>',
     historyBoardHtml,
     `<div class="debug-section-title">Board 待办清单</div>`,
     `<form class="waiting-form" id="panel-board-form"><input type="text" placeholder="新增待办事项..." required /><button type="submit" class="send-btn">添加</button></form>`,
@@ -355,10 +362,18 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
   targetContentEl.dataset.lastBoardHtml = nextBoardHtml;
   targetContentEl.scrollTop = prevBoardScroll;
 
+  const completedFoldEl = targetContentEl.querySelector('[data-board-completed-fold]');
+  completedFoldEl?.addEventListener('toggle', () => {
+    targetContentEl.dataset.boardCompletedOpen = completedFoldEl.open ? '1' : '0';
+  });
+
   targetContentEl.querySelectorAll('[data-board-history-window]').forEach((btn) => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
       const nextWin = btn.getAttribute('data-board-history-window') || 'today';
-      if (targetContentEl.dataset.boardHistoryWindow === nextWin) return;
+      targetContentEl.dataset.boardCompletedOpen = '1';
+      if (targetContentEl.dataset.boardHistoryWindow === nextWin && completedFoldEl?.open) return;
       targetContentEl.dataset.boardHistoryWindow = nextWin;
       delete targetContentEl.dataset.lastBoardHtml;
       renderBoardView({ targetTitleEl, targetContentEl, agent, agentState, sessionHeader, openPanel });
