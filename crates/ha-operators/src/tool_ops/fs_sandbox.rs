@@ -129,9 +129,89 @@ pub fn writable_roots(workspace_root: &Path, sandbox: &SandboxConfig) -> Vec<Pat
     roots
 }
 
+/// Returns `true` when `raw` is a concrete, non-wildcard, strict descendant of a preset
+/// auto-cleanup root (`/tmp`, `$TMPDIR`/`%TEMP%`, current `workspace_root` excluding `.git`,
+/// or an explicit `extra_allowed_paths` entry). Never allows deleting a root itself or `$HOME`
+/// outside workspace/pre-approved paths.
+fn is_safe_preset_cleanup_target(
+    raw: &str,
+    workspace_root: &Path,
+    sandbox: &SandboxConfig,
+) -> bool {
+    let cleaned = raw.trim().trim_matches(|c| matches!(c, '"' | '\'' | '`'));
+    if cleaned.is_empty()
+        || cleaned.contains('*')
+        || cleaned.contains('?')
+        || cleaned.contains('[')
+        || cleaned == "."
+        || cleaned == ".."
+        || cleaned.starts_with("../")
+        || cleaned.contains("/../")
+        || cleaned.ends_with("/..")
+        || cleaned.contains("\\..\\")
+    {
+        return false;
+    }
+    let expanded = expand_home_token(cleaned);
+    let eb = expanded.as_bytes();
+    let is_windows_drive_abs =
+        eb.len() >= 2 && eb[0].is_ascii_alphabetic() && eb[1] == b':';
+    let p = Path::new(&expanded);
+    let joined = if p.is_absolute() || is_windows_drive_abs {
+        p.to_path_buf()
+    } else {
+        workspace_root.join(p)
+    };
+    let target_canon = canonicalize_or_normalize(&joined);
+    if is_sensitive_credential_path(&target_canon) {
+        return false;
+    }
+    // Never auto-allow deleting `.git` metadata inside any workspace
+    let ws_canon = canonicalize_or_normalize(workspace_root);
+    let ws_git = ws_canon.join(".git");
+    if path_starts_with_root(&target_canon, &ws_git) {
+        return false;
+    }
+
+    let mut preset_roots: Vec<PathBuf> = Vec::new();
+    preset_roots.push(ws_canon);
+    for extra in &sandbox.extra_allowed_paths {
+        let trimmed = extra.trim();
+        if !trimmed.is_empty() {
+            preset_roots.push(canonicalize_or_normalize(Path::new(&expand_home_token(trimmed))));
+        }
+    }
+    #[cfg(unix)]
+    preset_roots.push(canonicalize_or_normalize(Path::new("/tmp")));
+    preset_roots.push(canonicalize_or_normalize(&std::env::temp_dir()));
+
+    preset_roots.iter().any(|root| {
+        if !path_starts_with_root(&target_canon, root) {
+            return false;
+        }
+        // Must be a strict descendant (never the preset root itself)
+        target_canon != *root
+    })
+}
+
 /// Detects bulk, recursive, wildcard, or multi-target delete shell commands that MUST obtain
-/// prior user permission before execution.
-pub fn detect_bulk_delete_shell_command(cmd: &str) -> Option<String> {
+/// prior permission before execution.
+/// Concrete non-wildcard subpaths inside preset temp/workspace/pre-approved directories
+/// (e.g. `rm -rf /tmp/rc-review-t10-with-changes`) are auto-allowed without approval.
+pub fn detect_bulk_delete_shell_command_for_sandbox(
+    cmd: &str,
+    workspace_root: Option<&Path>,
+    sandbox: Option<&SandboxConfig>,
+) -> Option<String> {
+    let all_targets_safe_preset = |path_args: &[&str]| -> bool {
+        let (Some(ws), Some(sb)) = (workspace_root, sandbox) else {
+            return false;
+        };
+        !path_args.is_empty()
+            && path_args
+                .iter()
+                .all(|p| is_safe_preset_cleanup_target(p, ws, sb))
+    };
     let effective = super::safety_guard::strip_heredoc_bodies(cmd);
     for raw_seg in effective.split(|c: char| matches!(c, ';' | '|' | '&' | '\n')) {
         let seg = raw_seg.trim();
@@ -180,8 +260,13 @@ pub fn detect_bulk_delete_shell_command(cmd: &str) -> Option<String> {
             let has_wildcard = path_args
                 .iter()
                 .any(|p| p.contains('*') || p.contains('?') || p.contains('['));
-            if has_recursive || has_wildcard || path_args.len() >= 2 {
+            if has_wildcard {
                 return Some(seg.to_string());
+            }
+            if has_recursive || path_args.len() >= 2 {
+                if !all_targets_safe_preset(&path_args) {
+                    return Some(seg.to_string());
+                }
             }
         } else if matches!(bin, "rmdir" | "rd") {
             let has_recursive = args.iter().any(|tok| tok.eq_ignore_ascii_case("/s"));
@@ -193,8 +278,13 @@ pub fn detect_bulk_delete_shell_command(cmd: &str) -> Option<String> {
             let has_wildcard = path_args
                 .iter()
                 .any(|p| p.contains('*') || p.contains('?') || p.contains('['));
-            if has_recursive || has_wildcard || path_args.len() >= 2 {
+            if has_wildcard {
                 return Some(seg.to_string());
+            }
+            if has_recursive || path_args.len() >= 2 {
+                if !all_targets_safe_preset(&path_args) {
+                    return Some(seg.to_string());
+                }
             }
         } else if bin == "find" {
             let has_delete = args.iter().any(|tok| *tok == "-delete");
@@ -234,6 +324,11 @@ pub fn detect_bulk_delete_shell_command(cmd: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Backward-compatible strict detector (without preset sandbox exemptions).
+pub fn detect_bulk_delete_shell_command(cmd: &str) -> Option<String> {
+    detect_bulk_delete_shell_command_for_sandbox(cmd, None, None)
 }
 
 fn expand_home_token(raw: &str) -> String {
@@ -370,9 +465,11 @@ pub(super) fn check_shell_command_workspace_paths(
     if sandbox.mode == SandboxMode::Unrestricted {
         return Ok(());
     }
-    if let Some(bulk_seg) = detect_bulk_delete_shell_command(cmd) {
+    if let Some(bulk_seg) =
+        detect_bulk_delete_shell_command_for_sandbox(cmd, Some(workspace_root), Some(sandbox))
+    {
         return Err(format!(
-            "sandbox: bulk delete requires prior permission approval: {bulk_seg}\nBulk, recursive, wildcard, or multi-target deletions are blocked by default; request explicit user permission via `permission.request` first."
+            "sandbox: bulk delete requires prior permission approval: {bulk_seg}\nBulk/recursive/wildcard deletions under $HOME or external directories require approval; concrete non-wildcard subpaths inside /tmp, $TMPDIR, project workspace (excluding .git), or pre-approved project folders can be cleaned up directly."
         ));
     }
     let is_write_cmd = shell_command_may_write(cmd);
@@ -596,11 +693,23 @@ mod tests {
         let tmp_file = std::env::temp_dir().join("ha-dsh-sandbox-check.txt");
         assert!(check_workspace_boundary(ws, &tmp_file.display().to_string(), &sb, true).is_ok());
 
-        // Single-file delete is permitted, while bulk/recursive/wildcard/multi-target deletes are ALWAYS blocked
+        // Concrete non-wildcard cleanup inside /tmp, $TMPDIR, or workspace (excluding .git) is auto-allowed
         assert!(check_shell_command_workspace_paths("rm /tmp/single-temp.txt", ws, &sb).is_ok());
+        assert!(check_shell_command_workspace_paths(
+            "rm -rf /tmp/rc-review-t10-with-changes",
+            ws,
+            &sb,
+        )
+        .is_ok());
+        assert!(check_shell_command_workspace_paths("rm -rf ./target/review-tmp", ws, &sb).is_ok());
+        assert!(check_shell_command_workspace_paths("rm /tmp/a.txt /tmp/b.txt", ws, &sb).is_ok());
+
+        // Bulk/recursive/wildcard deletes under $HOME, roots, .git, wildcards, or external dirs remain ALWAYS blocked
         for bulk_cmd in [
             "rm -rf ~/.my-app-config",
-            "rm /tmp/a.txt /tmp/b.txt",
+            "rm -rf /tmp",
+            "rm -rf /tmp/*",
+            "rm -rf .git",
             "rm *.log",
             "find . -name '*.tmp' -delete",
             "git clean -fd",
