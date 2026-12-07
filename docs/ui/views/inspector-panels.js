@@ -509,26 +509,44 @@ export async function openPanel(kind, taskId, els) {
 
     const qVal = targetContentEl.dataset.bugQuery || '';
     const kindFilter = targetContentEl.dataset.bugKindFilter || '';
+    const statusFilter = targetContentEl.dataset.bugStatusFilter || 'open'; // 'open' (未关闭) | 'pending' (仅待处理) | 'all' (全部) | 'closed' (已关闭)
     const res = await apiClient.listBugs({
       projectId: scopeProjId,
       q: qVal,
       kind: kindFilter,
       includeClosed: true,
     });
-    const ledgerBugs = Array.isArray(res.bugs) ? res.bugs : [];
-    const openCount = ledgerBugs.filter((b) => !['resolved', 'closed'].includes(b.status)).length;
-    const bugCount = ledgerBugs.filter((b) => b.kind === 'bug').length;
-    const featCount = ledgerBugs.filter((b) => b.kind === 'feature').length;
+    const allLedgerBugs = Array.isArray(res.bugs) ? res.bugs : [];
+    const openCount = allLedgerBugs.filter((b) => !['resolved', 'closed'].includes(b.status)).length;
+    const pendingCount = allLedgerBugs.filter((b) => ['open', 'reopened'].includes(b.status)).length;
+    const closedCount = allLedgerBugs.filter((b) => ['resolved', 'closed'].includes(b.status)).length;
+    const bugCount = allLedgerBugs.filter((b) => b.kind === 'bug').length;
+    const featCount = allLedgerBugs.filter((b) => b.kind === 'feature').length;
+
+    const ledgerBugs = allLedgerBugs.filter((b) => {
+      const isClosed = ['resolved', 'closed'].includes(b.status);
+      if (statusFilter === 'open') return !isClosed;
+      if (statusFilter === 'pending') return ['open', 'reopened'].includes(b.status);
+      if (statusFilter === 'closed') return isClosed;
+      return true;
+    });
 
     const toolbarHtml = `
       <div class="sub-card bug-toolbar">
         <div class="bug-summary-line">
-          <span>共 <strong>${ledgerBugs.length}</strong> 条 · 活跃 <strong>${openCount}</strong> · Bug ${bugCount} · Feature ${featCount}</span>
+          <span>共 <strong>${allLedgerBugs.length}</strong> 条 · 未关闭 <strong>${openCount}</strong> · 已关闭 ${closedCount} · Bug ${bugCount} · Feature ${featCount}</span>
           <div class="bug-filter-pills">
-            <button type="button" class="subtle-btn ${kindFilter === '' ? 'is-active' : ''}" data-bug-filter-kind="">全部</button>
+            <button type="button" class="subtle-btn ${kindFilter === '' ? 'is-active' : ''}" data-bug-filter-kind="">全部类型</button>
             <button type="button" class="subtle-btn ${kindFilter === 'bug' ? 'is-active' : ''}" data-bug-filter-kind="bug">Bug</button>
             <button type="button" class="subtle-btn ${kindFilter === 'feature' ? 'is-active' : ''}" data-bug-filter-kind="feature">Feature</button>
           </div>
+        </div>
+        <div class="bug-filter-pills" style="margin-top:6px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span class="task-meta">状态筛选：</span>
+          <button type="button" class="subtle-btn ${statusFilter === 'open' ? 'is-active' : ''}" data-bug-filter-status="open">未关闭（${openCount}）</button>
+          <button type="button" class="subtle-btn ${statusFilter === 'pending' ? 'is-active' : ''}" data-bug-filter-status="pending">仅 Open（${pendingCount}）</button>
+          <button type="button" class="subtle-btn ${statusFilter === 'all' ? 'is-active' : ''}" data-bug-filter-status="all">全部（${allLedgerBugs.length}）</button>
+          <button type="button" class="subtle-btn ${statusFilter === 'closed' ? 'is-active' : ''}" data-bug-filter-status="closed">已关闭（${closedCount}）</button>
         </div>
         <form class="waiting-form" id="panel-bug-search-form" style="margin-top:6px;">
           <input type="text" id="panel-bug-search-input" value="${esc(qVal)}" placeholder="按关键词、ID 或文件路径查重（含已关闭历史）..." />
@@ -690,6 +708,12 @@ export async function openPanel(kind, taskId, els) {
     targetContentEl.querySelectorAll('button[data-bug-filter-kind]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         targetContentEl.dataset.bugKindFilter = btn.getAttribute('data-bug-filter-kind') || '';
+        await openPanel('bugs', taskId, els);
+      });
+    });
+    targetContentEl.querySelectorAll('button[data-bug-filter-status]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        targetContentEl.dataset.bugStatusFilter = btn.getAttribute('data-bug-filter-status') || 'open';
         await openPanel('bugs', taskId, els);
       });
     });
