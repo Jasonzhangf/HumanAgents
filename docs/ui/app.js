@@ -479,7 +479,10 @@ void refreshAll().then(async () => {
   // Never stack the Settings permissions modal on top of the global startup-gate modal.
   if (!forceOpen && document.getElementById('startup-gate-modal')) return;
   const perms = await apiClient.getDaemonPermissions().catch(() => null);
-  if (forceOpen || (perms && !perms.setupCompleted && (perms.pendingSystemCount || 0) > 0)) {
+  const pendingRequiredCount = Array.isArray(perms?.items)
+    ? perms.items.filter((it) => it?.required && it?.status !== 'granted').length
+    : (perms?.pendingSystemCount || 0);
+  if (forceOpen || (perms && !perms.setupCompleted && pendingRequiredCount > 0)) {
     if (!forceOpen && document.getElementById('startup-gate-modal')) return;
     void lazyOpenSettingsModal({ tab: 'permissions', initialPerms: perms, onChanged: refreshAll });
   }

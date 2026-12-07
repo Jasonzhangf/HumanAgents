@@ -141,6 +141,9 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
   const pendingApprovals = Array.isArray(agentState.approvals) ? agentState.approvals : [];
   const isHumanActionNeeded = (apTask) => {
     const ap = apTask.pendingApproval;
+    if (ap && ap.requiresHuman === false && ap.currentApprover && ap.currentApprover !== 'human') {
+      return false;
+    }
     const hasAskOpts = Array.isArray(apTask.pendingAsk?.options) && apTask.pendingAsk.options.length > 0;
     if (hasAskOpts) return true;
     if (!ap) return apTask.status === 'waiting';

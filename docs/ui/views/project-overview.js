@@ -172,9 +172,16 @@ export async function renderProjectOverview(containerEl, proj) {
       `}
   `;
 
-  // Waiting / Blocked tasks that need immediate user approval or input
+  // Waiting / Blocked tasks that genuinely require human approval or input
   const attentionTasks = tasks
-    .filter((t) => !t.archived && (t.status === 'waiting' || t.status === 'blocked'))
+    .filter((t) => {
+      if (t.archived || (t.status !== 'waiting' && t.status !== 'blocked')) return false;
+      const ap = t.pendingApproval;
+      if (ap && ap.requiresHuman === false && ap.currentApprover && ap.currentApprover !== 'human') {
+        return false;
+      }
+      return true;
+    })
     .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
   const firstAttention = attentionTasks[0] || null;
   const firstRunning = tasks.find((t) => !t.archived && (t.status === 'running' || t.status === 'queued')) || null;
