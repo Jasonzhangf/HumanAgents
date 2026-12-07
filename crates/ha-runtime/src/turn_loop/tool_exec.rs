@@ -220,15 +220,26 @@ impl KernelRuntime {
                                 .as_ref()
                                 .map(|sh| sh.display_name.as_str())
                                 .unwrap_or(call.name.as_str());
-                            let _ = self.escalate_task_blocked(
+                            // Capability refusals come from the guard's own structured field, so the
+                            // approval layer never re-parses refusal prose to decide routing.
+                            let capability = res
+                                .semantic
+                                .as_ref()
+                                .and_then(|s| s.blocked_capability);
+                            let capability_hint = capability
+                                .map(|c| format!("\n{}", c.agent_approval_limitation()))
+                                .unwrap_or_default();
+                            let _ = self.escalate_task_blocked_with_capability(
                                 task_id,
                                 ha_types::ApprovalKind::Permission,
                                 &format!(
-                                    "工具 {} 权限受阻：{}",
+                                    "工具 {} 权限受阻：{}{capability_hint}",
                                     blocked_label,
                                     res.output.chars().take(240).collect::<String>()
                                 ),
+                                &[],
                                 &holder,
+                                capability,
                             );
                             turn_ended = true;
                         }

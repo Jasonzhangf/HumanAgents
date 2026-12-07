@@ -63,6 +63,7 @@ impl KernelRuntime {
                     current_approver: approver,
                     escalation_chain: chain,
                     requires_human: req_human,
+                    blocked_capability: None,
                     created_at: chrono::Utc::now().to_rfc3339(),
                 }
             });
@@ -89,6 +90,12 @@ impl KernelRuntime {
             }
             next_approval.requires_human = next_approval.current_approver == "human"
                 || next_approval.current_approver == DEFAULT_CEO_AGENT_KEY;
+            // Re-escalating never drops the capability truth: a bulk-delete request stays human-only
+            // even if an intermediate layer moves it back down the chain.
+            if next_approval.blocked_capability.is_some() {
+                next_approval.current_approver = "human".to_string();
+                next_approval.requires_human = true;
+            }
 
             let mut m = BTreeMap::new();
             m.insert("reason".into(), Value::String(reason.clone()));
@@ -275,10 +282,66 @@ impl KernelRuntime {
         }
 
         if norm == "approve" || norm == "approved" {
-            let approve_note = note
+            let capability = snap
+                .pending_approval
+                .as_ref()
+                .and_then(|p| p.blocked_capability);
+            let is_human_actor = matches!(
+                actor_label.trim().to_ascii_lowercase().as_str(),
+                "human" | "user" | "admin"
+            );
+            // A capability request (`BulkDelete`) CANNOT be granted by any agent layer: the sandbox
+            // guard stays the enforcement point, so resuming execution on an agent approval only
+            // reproduces "approve → retry → blocked". Hand it to the human layer instead.
+            if let (Some(cap), false) = (capability, is_human_actor) {
+                let mut next = snap
+                    .pending_approval
+                    .clone()
+                    .expect("capability refusals always originate from a pending approval");
+                next.current_approver = "human".to_string();
+                next.requires_human = true;
+                next.blocked_capability = Some(cap);
+
+                let mut m = BTreeMap::new();
+                m.insert("reason".into(), Value::String(next.reason.clone()));
+                m.insert("proxyAgent".into(), Value::String("human".into()));
+                m.insert(
+                    "approvalRefusedReason".into(),
+                    Value::String(cap.agent_approval_limitation().to_string()),
+                );
+                if let Ok(v) = serde_json::to_value(&next) {
+                    m.insert("approval".into(), v);
+                }
+                self.store
+                    .append(&self.store.journal_path(task_id), "task.blocked", m)?;
+                if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+                    self.state
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .tasks
+                        .insert(task_id.to_string(), rebuilt);
+                }
+                self.broadcast_update(
+                    "task.updated",
+                    json!({ "taskId": task_id, "decision": "approve_refused_capability", "capability": cap }),
+                );
+                return Ok(self.get_task(task_id).unwrap());
+            }
+
+            let mut approve_note = note
                 .filter(|n| !n.trim().is_empty())
                 .map(ToString::to_string)
                 .unwrap_or_else(|| format!("已由 {actor_label} 审批通过，继续执行"));
+            // Even the human does not gain the capability: the guard keeps enforcing. Tell the task
+            // to stop retrying the refused command instead of looping against the same wall.
+            if capability.is_some() {
+                approve_note = format!(
+                    "{approve_note}\n{}",
+                    capability
+                        .map(|c| c.human_resolution_directive())
+                        .unwrap_or_default()
+                );
+            }
 
             let mut am = BTreeMap::new();
             am.insert("decision".into(), Value::String("approved".into()));

@@ -359,6 +359,52 @@ fn shell_command_may_write(cmd: &str) -> bool {
     false
 }
 
+/// A sandbox refusal: the single message shown to the model plus, when the refusal is about a
+/// capability rather than a path, the capability the guard refused.
+///
+/// The guard is the only producer, so no downstream layer re-parses prose to decide routing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellGuardRejection {
+    pub message: String,
+    pub capability: Option<ha_types::BlockedCapability>,
+}
+
+impl ShellGuardRejection {
+    /// A plain refusal with no capability dimension (kept for callers that only have text).
+    pub fn plain(message: String) -> Self {
+        Self {
+            message,
+            capability: None,
+        }
+    }
+
+    fn path(message: String) -> Self {
+        Self::plain(message)
+    }
+
+    fn bulk_delete(segment: &str) -> Self {
+        Self {
+            message: bulk_delete_refusal(segment),
+            capability: Some(ha_types::BlockedCapability::BulkDelete),
+        }
+    }
+}
+
+/// Refusal text for a bulk/recursive/wildcard/multi-target delete.
+///
+/// The wording states the true rule — this is a human-only capability, so agent-layer
+/// `approval.approve` cannot unlock it — and names the one path that can (`approval.escalate`).
+/// The guard strength is unchanged: still `Err`, still the only exemption being `Unrestricted`.
+fn bulk_delete_refusal(segment: &str) -> String {
+    format!(
+        "sandbox: bulk delete requires prior permission approval: {segment}\n\
+         批量/递归/通配/多目标删除默认一律拦截，且这是人类专属能力：\n\
+         - 任何 agent 层（Implicit / 显式 Manager / CEO）调用 `approval.approve` 都不会授予删除能力，重试仍会被本守卫拦截；\n\
+         - 需要删除时请调用 `approval.escalate` 上报人类，由人类在界面确认处理；\n\
+         - 无法获得授权时，保留目标目录并在收口说明中登记为待人类清理，不要反复重试。"
+    )
+}
+
 /// Checks whether a shell command references paths outside `workspace_root` / allowed paths
 /// without prior approval. Non-sensitive read-only shell commands are permitted without approval;
 /// mutating shell commands and sensitive credential paths (`~/.ssh`, `~/.aws`, `~/.gnupg`) remain guarded.
@@ -366,14 +412,12 @@ pub(super) fn check_shell_command_workspace_paths(
     cmd: &str,
     workspace_root: &Path,
     sandbox: &SandboxConfig,
-) -> Result<(), String> {
+) -> Result<(), ShellGuardRejection> {
     if sandbox.mode == SandboxMode::Unrestricted {
         return Ok(());
     }
     if let Some(bulk_seg) = detect_bulk_delete_shell_command(cmd) {
-        return Err(format!(
-            "sandbox: bulk delete requires prior permission approval: {bulk_seg}\nBulk, recursive, wildcard, or multi-target deletions are blocked by default; request explicit user permission via `permission.request` first."
-        ));
+        return Err(ShellGuardRejection::bulk_delete(&bulk_seg));
     }
     let is_write_cmd = shell_command_may_write(cmd);
     let effective = super::safety_guard::strip_heredoc_bodies(cmd);
@@ -422,7 +466,8 @@ pub(super) fn check_shell_command_workspace_paths(
                 continue;
             }
         }
-        check_workspace_boundary(workspace_root, clean, sandbox, is_write_cmd)?;
+        check_workspace_boundary(workspace_root, clean, sandbox, is_write_cmd)
+            .map_err(ShellGuardRejection::path)?;
     }
     Ok(())
 }
@@ -610,8 +655,24 @@ mod tests {
         ] {
             let berr = check_shell_command_workspace_paths(bulk_cmd, ws, &sb).unwrap_err();
             assert!(
-                berr.starts_with("sandbox: bulk delete requires prior permission approval:"),
-                "expected bulk-delete block for `{bulk_cmd}`, got: {berr}"
+                berr.message
+                    .starts_with("sandbox: bulk delete requires prior permission approval:"),
+                "expected bulk-delete block for `{bulk_cmd}`, got: {}",
+                berr.message
+            );
+            // The guard itself tags the refusal as a human-only capability so approval routing
+            // never has to re-parse prose.
+            assert_eq!(
+                berr.capability,
+                Some(ha_types::BlockedCapability::BulkDelete),
+                "expected capability tag for `{bulk_cmd}`"
+            );
+            assert!(
+                berr.message.contains("approval.approve")
+                    && berr.message.contains("approval.escalate")
+                    && berr.message.contains("不会授予删除能力"),
+                "bulk-delete refusal must state that agent approval cannot grant deletion, got: {}",
+                berr.message
             );
         }
 
@@ -626,9 +687,13 @@ mod tests {
             &sb,
         )
         .unwrap_err();
-        assert!(err.starts_with("sandbox: path outside workspace (approval required): "));
-        assert!(err.contains("Writable roots:"));
-        let extracted = extract_outside_workspace_path(&err).unwrap();
+        assert!(
+            err.message
+                .starts_with("sandbox: path outside workspace (approval required): ")
+        );
+        assert_eq!(err.capability, None, "path refusal must not carry a capability tag");
+        assert!(err.message.contains("Writable roots:"));
+        let extracted = extract_outside_workspace_path(&err.message).unwrap();
         assert_eq!(extracted, "/opt/custom-service/out.txt");
 
         // After approval grants that path in extra_allowed_paths, it is permitted

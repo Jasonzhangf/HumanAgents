@@ -181,6 +181,7 @@ impl KernelRuntime {
                 current_approver: approver,
                 escalation_chain: chain,
                 requires_human: req_human,
+                blocked_capability: None,
                 created_at: effective.updated_at.clone(),
             });
         }

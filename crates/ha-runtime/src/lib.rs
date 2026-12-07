@@ -778,6 +778,88 @@ mod tests {
         assert_eq!(approved.snapshot.status, TaskStatus::Succeeded);
         assert_eq!(approved.snapshot.task_id, approve_task.snapshot.task_id);
 
+        // BUG-0012: a bulk-delete capability request is human-only. An Implicit escalation of it
+        // routes straight to the human (no Manager triage hop), and an agent-layer `approval.approve`
+        // neither resumes execution nor claims to grant deletion — it hands the request to the human.
+        let bulk_task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "need-bulk-delete".into(),
+                    directive: "clean build dir".into(),
+                    project_id: Some("p2".into()),
+                    creator_id: Some("p2:explicit".into()),
+                    agent_key: Some("p2:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let bulk_blocked = rt
+            .escalate_task_blocked_with_capability(
+                &bulk_task.snapshot.task_id,
+                ha_types::ApprovalKind::Permission,
+                "工具 rm 权限受阻：sandbox: bulk delete requires prior permission approval: rm -rf /tmp/x",
+                &[],
+                "p2:implicit",
+                Some(ha_types::BlockedCapability::BulkDelete),
+            )
+            .unwrap();
+        let bulk_ap = bulk_blocked.snapshot.pending_approval.clone().unwrap();
+        assert_eq!(bulk_ap.current_approver, "human");
+        assert!(bulk_ap.requires_human);
+        assert_eq!(bulk_ap.blocked_capability, Some(ha_types::BlockedCapability::BulkDelete));
+        // It is visible in the human Approval Inbox and not parked on the Manager's desk.
+        assert!(rt
+            .list_approval_inbox()["projects"]
+            .to_string()
+            .contains(&bulk_task.snapshot.task_id));
+
+        // Agent-layer approve must NOT resume the task into another doomed retry.
+        let after_agent_approve = rt
+            .resolve_task_approval(
+                &bulk_task.snapshot.task_id,
+                "approve",
+                "p2:explicit",
+                Some("同意"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            after_agent_approve.snapshot.status,
+            TaskStatus::Blocked,
+            "agent approval must not resume a human-only capability request"
+        );
+        let still = after_agent_approve.snapshot.pending_approval.clone().unwrap();
+        assert_eq!(still.current_approver, "human");
+        assert!(still.requires_human);
+
+        // Human approval resolves it with an explicit "deletion not granted, stop retrying" directive.
+        let after_human_approve = rt
+            .resolve_task_approval(
+                &bulk_task.snapshot.task_id,
+                "approve",
+                "human",
+                Some("确认"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(after_human_approve.snapshot.status, TaskStatus::Succeeded);
+        // The human hand-off carries the true outcome: deletion was not granted, stop retrying.
+        let closing_text = format!(
+            "{} {}",
+            after_human_approve
+                .snapshot
+                .checkpoint
+                .as_ref()
+                .map(|c| c.summary.clone())
+                .unwrap_or_default(),
+            after_human_approve.snapshot.output
+        );
+        assert!(
+            closing_text.contains("不授予删除能力"),
+            "human resolution must state no deletion capability was granted, got: {closing_text}"
+        );
+
         // Archive hides task from default list; search finds it; unarchive restores it
         let archived = rt.set_task_archived(&approve_task.snapshot.task_id, true).unwrap();
         assert!(archived.snapshot.archived);

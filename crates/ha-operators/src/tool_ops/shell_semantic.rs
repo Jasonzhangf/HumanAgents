@@ -644,6 +644,16 @@ pub(super) fn classify_tool_category(name: &str) -> &'static str {
 }
 
 pub(super) fn fail_result(call: &ToolCall, msg: &str) -> ToolResult {
+    fail_result_with_capability(call, &super::ShellGuardRejection::plain(msg.to_string()))
+}
+
+/// Builds a failed `ToolResult` from a sandbox rejection, carrying the refused capability (if any)
+/// as a structured field so routing layers never re-parse refusal prose.
+pub(super) fn fail_result_with_capability(
+    call: &ToolCall,
+    rejection: &super::ShellGuardRejection,
+) -> ToolResult {
+    let msg = rejection.message.as_str();
     let lower = msg.to_ascii_lowercase();
     let permission_blocked = lower.starts_with("sandbox:")
         || lower.starts_with("safety guard")
@@ -678,6 +688,7 @@ pub(super) fn fail_result(call: &ToolCall, msg: &str) -> ToolResult {
             diff: None,
             file_change: None,
             permission_blocked,
+            blocked_capability: rejection.capability,
             shell_tool: parsed_shell,
         }),
     }

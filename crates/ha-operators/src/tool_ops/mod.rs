@@ -11,13 +11,13 @@ use fs_sandbox::{check_shell_command_workspace_paths, check_workspace_boundary};
 use ha_types::{FileChangeRecord, SandboxConfig, SandboxMode, ToolCall, ToolResult, ToolSemantic};
 pub use fs_sandbox::{
     build_line_diff, detect_bulk_delete_shell_command, extract_outside_workspace_path,
-    writable_roots,
+    writable_roots, ShellGuardRejection,
 };
 pub use readonly_plan::{is_readonly_safe_shell_command, plan_readonly_exec, ReadonlyExecPlan};
 pub use registry::{core_tool_definitions, core_tool_definitions_for_role, is_permission_block_error, is_pure_readonly_tool};
 pub use safety_guard::{detect_dangerous_file_write, detect_dangerous_shell_command, detect_dangerous_shell_command_with_config, validate_safety_guard_config};
 pub use shell_semantic::{classify_shell_tool_category, is_shell_wrapper_tool, parse_shell_command, parse_shell_tool_call};
-use shell_semantic::{classify_tool_category, fail_result};
+use shell_semantic::{classify_tool_category, fail_result, fail_result_with_capability};
 use std::{fs, path::Path, time::Duration};
 use tokio::{process::Command, sync::watch};
 pub struct ToolContext<'a> {
@@ -163,8 +163,8 @@ pub async fn run_tool_operator_with_cancel(
                     &format!("safety guard blocked dangerous command (requires explicit refusal or authorization): {reason}"),
                 );
             }
-            if let Err(reason) = check_shell_command_workspace_paths(cmd, ctx.workspace_root, ctx.sandbox) {
-                return fail_result(call, &reason);
+            if let Err(rejection) = check_shell_command_workspace_paths(cmd, ctx.workspace_root, ctx.sandbox) {
+                return fail_result_with_capability(call, &rejection);
             }
             let explicit_timeout_ms = call
                 .arguments
@@ -362,6 +362,7 @@ pub async fn run_tool_operator_with_cancel(
                     diff,
                     file_change,
                     permission_blocked: false,
+                    blocked_capability: None,
                     shell_tool: parsed_shell,
                 }),
             }
@@ -398,6 +399,115 @@ mod tests {
         assert!(res.ok);
         assert!(res.output.contains("alpha_fn"));
         assert!(logs.join("code-intel.jsonl").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// End-to-end at the real tool entry: an unauthorized bulk delete is refused and the refusal
+    /// carries the structured human-only capability so the approval layer never re-parses prose.
+    #[tokio::test]
+    async fn bulk_delete_refusal_reports_human_only_capability_and_never_runs() {
+        // Deliberately under `/tmp` (not `$TMPDIR`, which on macOS is `/var/...` and would be
+        // caught earlier by the protected-dir safety guard instead of the bulk-delete guard).
+        let dir = std::path::PathBuf::from("/tmp")
+            .join(format!("ha-bulk-{}", uuid::Uuid::new_v4().simple()));
+        let target = dir.join("victim");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("file.txt"), "keep").unwrap();
+        let sb = SandboxConfig::default(); // Turbo mode
+        let ctx = ToolContext {
+            task_id: "t-bulk",
+            agent_key: Some("proj:implicit"),
+            workspace_root: &dir,
+            logs_root: None,
+            sandbox: &sb,
+        };
+        let mut args = BTreeMap::new();
+        args.insert("command".into(), Value::String(format!("rm -rf {}", target.display())));
+        let res = run_tool_operator(
+            &ctx,
+            &ToolCall { call_id: "c-bulk".into(), name: "exec_command".into(), arguments: args },
+        )
+        .await;
+
+        assert!(!res.ok, "bulk delete must stay refused for an agent");
+        assert!(
+            res.output
+                .starts_with("sandbox: bulk delete requires prior permission approval:"),
+            "unexpected refusal: {}",
+            res.output
+        );
+        let semantic = res.semantic.as_ref().unwrap();
+        assert!(semantic.permission_blocked);
+        assert_eq!(semantic.blocked_capability, Some(ha_types::BlockedCapability::BulkDelete));
+        // The wording must tell the reader that `approval.approve` is NOT a way out.
+        assert!(res.output.contains("approval.approve") && res.output.contains("approval.escalate"));
+        assert!(res.output.contains("不会授予删除能力"));
+        // Nothing ran: the target and its file are intact.
+        assert!(target.join("file.txt").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Scope boundary: single-file deletes still pass, every bulk form still fails.
+    #[tokio::test]
+    async fn single_file_delete_passes_while_all_bulk_forms_stay_blocked() {
+        let dir = std::path::PathBuf::from("/tmp")
+            .join(format!("ha-bulk-scope-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&dir).unwrap();
+        let sb = SandboxConfig::default();
+        let ctx = ToolContext {
+            task_id: "t-scope",
+            agent_key: Some("proj:implicit"),
+            workspace_root: &dir,
+            logs_root: None,
+            sandbox: &sb,
+        };
+        let run = |cmd: String| {
+            let ctx = ToolContext { ..ctx };
+            async move {
+                let mut args = BTreeMap::new();
+                args.insert("command".into(), Value::String(cmd));
+                run_tool_operator(
+                    &ctx,
+                    &ToolCall { call_id: "c".into(), name: "exec_command".into(), arguments: args },
+                )
+                .await
+            }
+        };
+
+        let single = dir.join("single-file.txt");
+        fs::write(&single, "x").unwrap();
+        let ok = run(format!("rm {}", single.display())).await;
+        assert!(ok.ok, "single-file delete must pass: {}", ok.output);
+        assert!(!single.exists());
+
+        // Forms that reach the bulk-delete guard must all carry the human-only capability tag.
+        for bulk in ["rm a.txt b.txt", "rm -rf ./nested", "rm *.log"] {
+            let bad = run(bulk.to_string()).await;
+            assert!(!bad.ok, "`{bulk}` must stay blocked");
+            assert_eq!(
+                bad.semantic.as_ref().unwrap().blocked_capability,
+                Some(ha_types::BlockedCapability::BulkDelete),
+                "`{bulk}` must report the human-only capability (got: {})",
+                bad.output
+            );
+        }
+
+        // Forms refused even earlier by the unchanged safety guard (`find -delete`, `rm -rf /`)
+        // stay refused; their stronger existing rule is not weakened by this change.
+        for earlier in ["find . -name '*.tmp' -delete", "rm -rf /"] {
+            let bad = run(earlier.to_string()).await;
+            assert!(!bad.ok, "`{earlier}` must stay refused");
+            assert!(
+                bad.semantic.as_ref().unwrap().permission_blocked,
+                "`{earlier}` must stay a permission block"
+            );
+        }
+
+        // Outside-workspace writes keep their existing path-approval contract (no capability tag).
+        let outside = run("echo hi > /opt/ha-bulk-scope-probe.txt".to_string()).await;
+        assert!(!outside.ok);
+        assert_eq!(outside.semantic.as_ref().unwrap().blocked_capability, None);
+        assert!(outside.output.contains("sandbox: path outside workspace (approval required): "));
         let _ = fs::remove_dir_all(&dir);
     }
 

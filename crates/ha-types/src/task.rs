@@ -224,6 +224,7 @@ pub enum ApprovalKind {
     Feedback,
 }
 
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingApproval {
@@ -237,6 +238,10 @@ pub struct PendingApproval {
     pub escalation_chain: Vec<String>,
     #[serde(default)]
     pub requires_human: bool,
+    /// Set when the sandbox guard refused a *capability* (not a path). No agent-layer
+    /// `approval.approve` can grant it; the request belongs to the human layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_capability: Option<crate::BlockedCapability>,
     pub created_at: String,
 }
 
