@@ -1,3 +1,4 @@
+use crate::CreateTrustLevel;
 use super::*;
 
 impl KernelRuntime {
@@ -409,6 +410,7 @@ impl KernelRuntime {
                     ..TaskCreateInput::default()
                 },
                 true,
+            CreateTrustLevel::Internal,
             );
         }
     }

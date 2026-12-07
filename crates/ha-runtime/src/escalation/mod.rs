@@ -452,6 +452,9 @@ impl KernelRuntime {
                 ..Default::default()
             },
             true,
+            // Internal orchestration (reviewer subagent for an approval audit), not an external
+            // inbound request — it must not be subject to the external target gate.
+            crate::CreateTrustLevel::Internal,
         )?;
         let reviewer_tid = created.snapshot.task_id.clone();
         let advice = crate::ApprovalAuditAdvice {

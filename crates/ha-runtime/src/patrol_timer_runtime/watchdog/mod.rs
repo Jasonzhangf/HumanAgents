@@ -2,6 +2,7 @@
 //! Startup diagnostics and the watchdog loop compose `anomaly_repair` and `stall_detect`.
 //! Applies recovery through runtime lifecycle services; pure scope diagnosis stays
 //! in `ha-operators`, separate from model turn execution.
+use crate::CreateTrustLevel;
 use super::*;
 
 mod anomaly_repair;
@@ -181,6 +182,7 @@ impl KernelRuntime {
                     ..Default::default()
                 },
                 true,
+            CreateTrustLevel::Internal,
             ) {
                 woken_tasks.push(created.snapshot.task_id);
             }

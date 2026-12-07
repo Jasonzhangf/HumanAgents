@@ -1,3 +1,4 @@
+use crate::CreateTrustLevel;
 use super::*;
 use ha_types::{BugKind, MemoryReconcileConflict, MemoryReconcileRun};
 use std::collections::HashMap;
@@ -370,6 +371,7 @@ impl KernelRuntime {
                 ..Default::default()
             },
             true,
+            CreateTrustLevel::Internal,
         )?;
 
         let run = MemoryReconcileRun {
@@ -671,6 +673,7 @@ impl KernelRuntime {
                         ..Default::default()
                     },
                     true,
+            CreateTrustLevel::Internal,
                 )?;
                 (
                     "resolved_memory".to_string(),

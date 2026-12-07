@@ -1,3 +1,4 @@
+use crate::CreateTrustLevel;
 use crate::KernelRuntime;
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{TaskSnapshot, TaskStage, ToolCall, DEFAULT_CEO_AGENT_KEY};
@@ -347,6 +348,7 @@ impl KernelRuntime {
                                 ..Default::default()
                             },
                             true,
+            CreateTrustLevel::Internal,
                         ) {
                             Ok(t) => dispatched_task_id = Some(t.snapshot.task_id),
                             Err(e) => return Some(err(format!("消息已投递，但唤醒/派发失败：{e}"))),
@@ -529,6 +531,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let tid = task.snapshot.task_id.clone();

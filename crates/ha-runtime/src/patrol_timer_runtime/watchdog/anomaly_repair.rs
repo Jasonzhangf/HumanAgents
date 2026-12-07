@@ -1,3 +1,4 @@
+use crate::CreateTrustLevel;
 use super::*;
 
 impl KernelRuntime {
@@ -582,6 +583,7 @@ impl KernelRuntime {
                     ..Default::default()
                 },
                 true,
+            CreateTrustLevel::Internal,
             ) {
                 let _ = self.update_structured_ticket(
                     &tkt.ticket_id,

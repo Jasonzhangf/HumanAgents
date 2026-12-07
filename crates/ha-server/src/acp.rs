@@ -281,7 +281,10 @@ pub async fn dispatch_acp_request(
                 .unwrap_or("acp-client");
             let note = req.params.get("note").and_then(|v| v.as_str());
             // ACP is an external protocol: `actor` here is caller-supplied text, so it can never
-            // confer human capability authority. On this channel a human-only capability request is
+            // confer human capability authority (only `channel` does). The reject semantics are
+            // resolved from the actor's canonical role in the runtime's single gate: a Manager
+            // (`:explicit` / `:ceo`) actor may deny one permission and keep the contract alive, any
+            // other actor still terminates the task. On this channel a human-only capability request is
             // answered with the true reason plus the only real path out (`approval.escalate`).
             match runtime
                 .resolve_task_approval_decision(

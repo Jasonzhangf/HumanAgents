@@ -178,3 +178,268 @@ pub struct ProjectConcurrencyConfig {
     pub max_concurrency: usize,
 }
 
+
+/// Canonical role segments accepted by [`parse_canonical_agent_key`].
+///
+/// This is the *strict* counterpart of the suffix-tolerant
+/// [`ConsoleAgentRole::from_agent_key`]: that function treats any unknown suffix as
+/// `Explicit`, which makes `"proj:`", `"a:b:c"`, `"user"` and `""` all look like valid
+/// Explicit agents. Inbound request gates must never inherit that leniency, so the
+/// canonical parser rejects anything that is not exactly `<project>:<known-role>`.
+pub const CANONICAL_AGENT_ROLE_SEGMENTS: [&str; 5] = ["ceo", "explicit", "implicit", "memory", "patrol"];
+
+/// Why a candidate `agent_key` is not a canonical `<project>:<role>` key.
+///
+/// Carries the offending input so callers can produce a typed rejection without any
+/// string-prefix matching on a human message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentKeyParseError {
+    /// The raw input that failed validation (surrounding whitespace already trimmed).
+    pub raw: String,
+    /// What specifically was wrong with it.
+    pub reason: AgentKeyParseReason,
+}
+
+/// The exact validation failure for a non-canonical `agent_key`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentKeyParseReason {
+    /// Empty or whitespace-only input.
+    Empty,
+    /// Input contains no `:` separator, so no role segment exists.
+    MissingSeparator,
+    /// Input has more than one `:` separator (`a:b:c`).
+    ExtraSeparator,
+    /// The project segment (before `:`) is empty (`":implicit"`).
+    EmptyProjectSegment,
+    /// The role segment (after `:`) is empty (`"proj:"`).
+    EmptyRoleSegment,
+    /// The role segment is not one of [`CANONICAL_AGENT_ROLE_SEGMENTS`].
+    UnknownRoleSegment,
+}
+
+impl std::fmt::Display for AgentKeyParseReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = match self {
+            Self::Empty => "agent_key 为空",
+            Self::MissingSeparator => "agent_key 缺少 `<project>:<role>` 分隔冒号",
+            Self::ExtraSeparator => "agent_key 含多余冒号，不是单一 `<project>:<role>` 形状",
+            Self::EmptyProjectSegment => "agent_key 的项目段为空",
+            Self::EmptyRoleSegment => "agent_key 的角色段为空",
+            Self::UnknownRoleSegment => "agent_key 的角色段不是已登记的 canonical 角色",
+        };
+        f.write_str(text)
+    }
+}
+
+impl std::fmt::Display for AgentKeyParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "非 canonical agent_key `{}`：{}", self.raw, self.reason)
+    }
+}
+
+impl std::error::Error for AgentKeyParseError {}
+
+/// A fully validated `<project>:<role>` agent key.
+///
+/// The only way to obtain this type is [`parse_canonical_agent_key`], so any function that
+/// takes a `CanonicalAgentKey` may assume the key is non-empty, single-separator, and
+/// carries a registered role — no downstream re-validation or fallback is needed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CanonicalAgentKey {
+    /// Project segment, already canonicalized through [`canonical_project_id`]
+    /// (so the legacy `gp-mvp` alias resolves to `global`).
+    pub project_id: String,
+    /// Role declared by the input segment.
+    pub role: ConsoleAgentRole,
+    /// The canonical rendering `"<project_id>:<role_segment>"`.
+    pub canonical: String,
+    /// True when `project_id` is the global pseudo-project.
+    pub is_global: bool,
+}
+
+impl CanonicalAgentKey {
+    /// Whether this key addresses the given role.
+    pub fn has_role(&self, role: ConsoleAgentRole) -> bool {
+        self.role == role
+    }
+
+    /// Whether this key is a user-facing (Explicit / CEO) agent, i.e. one an external
+    /// request boundary may legitimately target.
+    pub fn is_user_facing(&self) -> bool {
+        matches!(self.role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit)
+    }
+}
+
+/// Strictly parse a canonical `<project>:<role>` agent key, failing closed on every malformed
+/// shape (`BUG-0025`).
+///
+/// Rules (each covered by a unit test below):
+/// 1. Input is trimmed; an empty result is rejected as [`AgentKeyParseReason::Empty`].
+/// 2. Exactly one `:` must be present — zero is `MissingSeparator`, two or more is
+///    `ExtraSeparator`. `"user"`, `"proj"`, `"a:b:c"` are all rejected.
+/// 3. Both segments must be non-empty — `":implicit"` / `"proj:"` are rejected.
+/// 4. The role segment must be one of [`CANONICAL_AGENT_ROLE_SEGMENTS`]; anything else is
+///    `UnknownRoleSegment`. Unknown roles are **not** silently coerced to `Explicit` the way
+///    [`ConsoleAgentRole::from_agent_key`] does.
+///
+/// The returned project segment is passed through [`canonical_project_id`], so `gp-mvp:ceo`
+/// resolves to `global:ceo` — the alias is normalized, not rejected.
+pub fn parse_canonical_agent_key(raw: &str) -> Result<CanonicalAgentKey, AgentKeyParseError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AgentKeyParseError {
+            raw: trimmed.to_string(),
+            reason: AgentKeyParseReason::Empty,
+        });
+    }
+    let reject = |reason: AgentKeyParseReason| AgentKeyParseError {
+        raw: trimmed.to_string(),
+        reason,
+    };
+    let (project_raw, role_raw) = match trimmed.split_once(':') {
+        Some(pair) => pair,
+        None => return Err(reject(AgentKeyParseReason::MissingSeparator)),
+    };
+    // A second separator means the input is not a single `<project>:<role>` shape.
+    if role_raw.contains(':') {
+        return Err(reject(AgentKeyParseReason::ExtraSeparator));
+    }
+    if project_raw.is_empty() {
+        return Err(reject(AgentKeyParseReason::EmptyProjectSegment));
+    }
+    if role_raw.is_empty() {
+        return Err(reject(AgentKeyParseReason::EmptyRoleSegment));
+    }
+    let role = match role_raw {
+        "ceo" => ConsoleAgentRole::Ceo,
+        "explicit" => ConsoleAgentRole::Explicit,
+        "implicit" => ConsoleAgentRole::Implicit,
+        "memory" => ConsoleAgentRole::Memory,
+        "patrol" => ConsoleAgentRole::Patrol,
+        _ => return Err(reject(AgentKeyParseReason::UnknownRoleSegment)),
+    };
+    let project_id = canonical_project_id(project_raw).to_string();
+    let canonical = format!("{project_id}:{role_raw}");
+    Ok(CanonicalAgentKey {
+        is_global: is_global_project(project_raw),
+        project_id,
+        role,
+        canonical,
+    })
+}
+
+
+#[cfg(test)]
+mod canonical_agent_key_tests {
+    use super::*;
+
+    /// Every malformed shape must be rejected — never coerced into `Explicit` the way
+    /// `ConsoleAgentRole::from_agent_key` does.
+    #[test]
+    fn parse_rejects_every_malformed_shape() {
+        let cases: &[(&str, AgentKeyParseReason)] = &[
+            ("", AgentKeyParseReason::Empty),
+            ("   ", AgentKeyParseReason::Empty),
+            ("\t\n", AgentKeyParseReason::Empty),
+            ("user", AgentKeyParseReason::MissingSeparator),
+            ("proj", AgentKeyParseReason::MissingSeparator),
+            (":implicit", AgentKeyParseReason::EmptyProjectSegment),
+            ("proj:", AgentKeyParseReason::EmptyRoleSegment),
+            ("a:b:c", AgentKeyParseReason::ExtraSeparator),
+            ("proj::", AgentKeyParseReason::ExtraSeparator),
+            ("proj:unknown", AgentKeyParseReason::UnknownRoleSegment),
+            ("proj:Explicit", AgentKeyParseReason::UnknownRoleSegment),
+            ("proj: auditor", AgentKeyParseReason::UnknownRoleSegment),
+            ("proj:explicit!", AgentKeyParseReason::UnknownRoleSegment),
+        ];
+        for (input, expected) in cases {
+            match parse_canonical_agent_key(input) {
+                Ok(parsed) => panic!("input {input:?} must be rejected, got {parsed:?}"),
+                Err(err) => {
+                    assert_eq!(
+                        err.reason, *expected,
+                        "input {input:?} rejected for the wrong reason: {err}"
+                    );
+                    assert_eq!(err.raw, input.trim(), "error must echo the trimmed input");
+                }
+            }
+        }
+    }
+
+    /// The lenient `from_agent_key` maps every malformed shape above onto some role; the strict
+    /// parser must disagree on `user` / `proj` / `a:b:c` / `""`, which proves the gate does not
+    /// inherit the lenient fallback.
+    #[test]
+    fn parse_is_strict_where_from_agent_key_is_lenient() {
+        for input in ["user", "proj", "a:b:c", "", ":implicit", "proj:"] {
+            assert!(
+                parse_canonical_agent_key(input).is_err(),
+                "{input:?} must be rejected by the strict parser"
+            );
+        }
+        // Sanity: the lenient helper really does accept them, i.e. this is a real gap.
+        assert_eq!(ConsoleAgentRole::from_agent_key("user"), ConsoleAgentRole::Explicit);
+        assert_eq!(ConsoleAgentRole::from_agent_key("proj"), ConsoleAgentRole::Explicit);
+    }
+
+    /// Every registered role segment parses to its exact variant (no suffix guessing).
+    #[test]
+    fn parse_accepts_every_registered_role() {
+        let cases = [
+            ("proj-a:ceo", ConsoleAgentRole::Ceo),
+            ("proj-a:explicit", ConsoleAgentRole::Explicit),
+            ("proj-a:implicit", ConsoleAgentRole::Implicit),
+            ("proj-a:memory", ConsoleAgentRole::Memory),
+            ("proj-a:patrol", ConsoleAgentRole::Patrol),
+        ];
+        for (input, role) in cases {
+            let parsed = parse_canonical_agent_key(input).expect("registered role must parse");
+            assert_eq!(parsed.role, role);
+            assert_eq!(parsed.project_id, "proj-a");
+            assert_eq!(parsed.canonical, input);
+            assert!(!parsed.is_global);
+            assert_eq!(parsed.has_role(role), true);
+        }
+    }
+
+    /// Surrounding whitespace is trimmed rather than rejected, so a stray newline from an HTTP
+    /// body cannot slip an invalid key through.
+    #[test]
+    fn parse_trims_surrounding_whitespace() {
+        let parsed = parse_canonical_agent_key("  proj-a:implicit\n").expect("trimmed key parses");
+        assert_eq!(parsed.canonical, "proj-a:implicit");
+        assert_eq!(parsed.project_id, "proj-a");
+    }
+
+    /// The legacy global alias is normalized (not rejected), and `is_global` reports it.
+    #[test]
+    fn parse_normalizes_global_aliases() {
+        let legacy = parse_canonical_agent_key("gp-mvp:ceo").expect("legacy alias parses");
+        assert!(legacy.is_global);
+        assert_eq!(legacy.project_id, DEFAULT_GLOBAL_PROJECT_ID);
+        assert_eq!(legacy.canonical, "global:ceo");
+        assert!(legacy.has_role(ConsoleAgentRole::Ceo));
+
+        let modern = parse_canonical_agent_key("global:ceo").expect("modern alias parses");
+        assert_eq!(modern.canonical, legacy.canonical);
+    }
+
+    /// `is_user_facing` is the single predicate an inbound request gate needs: only Explicit and
+    /// CEO are externally addressable, internal execution agents never are.
+    #[test]
+    fn parse_marks_only_explicit_and_ceo_as_user_facing() {
+        for role in CANONICAL_AGENT_ROLE_SEGMENTS {
+            let key = format!("proj-a:{role}");
+            let parsed = parse_canonical_agent_key(&key).expect("registered role parses");
+            let expected = matches!(role, "ceo" | "explicit");
+            assert_eq!(
+                parsed.is_user_facing(),
+                expected,
+                "{key} user-facing mismatch"
+            );
+        }
+    }
+}

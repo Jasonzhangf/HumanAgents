@@ -1,3 +1,4 @@
+use crate::CreateTrustLevel;
 use crate::KernelRuntime;
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
@@ -454,6 +455,7 @@ impl KernelRuntime {
                     ..Default::default()
                 },
                 true,
+            CreateTrustLevel::Internal,
             ) {
                 rec.linked_task_id = Some(triage_task.snapshot.task_id);
             }
@@ -490,6 +492,7 @@ impl KernelRuntime {
                     ..Default::default()
                 },
                 true,
+            CreateTrustLevel::Internal,
             ) {
                 rec.linked_task_id = Some(exec_task.snapshot.task_id);
             }
@@ -799,6 +802,7 @@ impl KernelRuntime {
                     ..Default::default()
                 },
                 true,
+            CreateTrustLevel::Internal,
             );
         }
         self.broadcast_update("ticket.updated", json!({ "ticket": updated }));

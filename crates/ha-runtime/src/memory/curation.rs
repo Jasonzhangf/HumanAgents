@@ -1,3 +1,4 @@
+use crate::CreateTrustLevel;
 use super::*;
 impl KernelRuntime {
     pub fn recent_user_conversation_signals(
@@ -195,6 +196,7 @@ impl KernelRuntime {
                     ..Default::default()
                 },
                 true,
+            CreateTrustLevel::Internal,
             )
             .ok()?;
         Some(created.snapshot.task_id)

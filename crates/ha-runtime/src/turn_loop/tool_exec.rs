@@ -478,6 +478,7 @@ impl KernelRuntime {
 
 #[cfg(test)]
 mod tests {
+    use crate::CreateTrustLevel;
     use super::*;
     use ha_config::{resolve_kernel_config, ConfigOverrides};
 
@@ -506,6 +507,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let tid = task.snapshot.task_id.clone();

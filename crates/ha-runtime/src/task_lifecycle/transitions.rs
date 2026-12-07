@@ -473,9 +473,27 @@ impl KernelRuntime {
         Some(rebuilt)
     }
 
-    /// Standard guarded task resume transition (`BUG-0025`): validates task existence and
-    /// non-closed state, records a `task.resumed` journal event, commits snapshot via the
-    /// single state funnel, and enqueues for scheduling.
+    /// Standard guarded task resume transition (`BUG-0025`): validates task existence and that the
+    /// source state is a genuinely resumable *live* state, then records a `task.resumed` journal
+    /// event, commits the snapshot via the single state funnel, and enqueues for scheduling.
+    ///
+    /// Source-state matrix (each row is covered by a dedicated unit test below):
+    ///
+    /// | 源状态 | 处置 |
+    /// |---|---|
+    /// | `snap.archived == true` | 拒绝，错误文案「已归档，请先取消归档」（保留 `BUG-0025` 既有语义） |
+    /// | `stage == Some(TaskStage::Closed)` | 拒绝「已关闭任务不可 resume，请使用 re-open 入口」，不写 `task.resumed`、不 `enqueue` |
+    /// | `status.is_terminal()`（`Succeeded` / `Failed` / `Stopped`） | 拒绝，同上文案与副作用约束 |
+    /// | 可恢复活状态（`Created` / `Queued` / `Running` / `Waiting` / `Blocked` / `ReadyForReview` 且 `stage != Closed`） | 允许，写 `task.resumed` + commit + enqueue |
+    ///
+    /// Terminality is read through `TaskStatus::is_terminal()` (never a hand-written enum
+    /// expansion) so new terminal statuses cannot silently drift out of the gate.
+    ///
+    /// All validation runs **before** `store.append`, so a rejected resume leaves the Journal with
+    /// zero new `task.resumed` entries and never mutates `RuntimeState.active` / queue.
+    ///
+    /// 若业务需重开已关闭任务，应走独立 reopen 入口（actions 目前在
+    /// `create.rs::reuse_or_reopen_session` 的 `task.reopened` 路径），resume 不承担该语义。
     pub fn resume_task_by_actor(
         self: &Arc<Self>,
         task_id: &str,
@@ -490,6 +508,14 @@ impl KernelRuntime {
         if snap.archived {
             return Err(KernelError::Invalid(format!(
                 "任务 {task_id} 已归档，请先取消归档再恢复执行"
+            )));
+        }
+        // Terminal state gate (`BUG-0025` A2): a Closed stage or any terminal status is never
+        // resumable. Both checks sit ahead of every side effect.
+        if snap.stage == Some(TaskStage::Closed) || snap.status.is_terminal() {
+            return Err(KernelError::Invalid(format!(
+                "任务 {task_id} 已关闭（stage={:?}, status={:?}），已关闭任务不可 resume，请使用 re-open 入口",
+                snap.stage, snap.status
             )));
         }
         let mut m = BTreeMap::new();
@@ -566,5 +592,179 @@ impl KernelRuntime {
     pub(crate) fn dequeue_task(&self, task_id: &str) {
         let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
         st.queue.retain(|id| id != task_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    /// Build an isolated runtime rooted in a fresh temp dir, returning the dir for cleanup.
+    fn isolated_runtime() -> (Arc<KernelRuntime>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("ha-resume-gate-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).expect("create temp data root");
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        (KernelRuntime::new(cfg, false), dir)
+    }
+
+    /// Install a task directly with an explicit status/stage so the resume gate can be exercised
+    /// against real `RuntimeState` truth (not a mocked return value).
+    fn install_task(
+        rt: &Arc<KernelRuntime>,
+        task_id: &str,
+        status: TaskStatus,
+        stage: Option<TaskStage>,
+    ) -> TaskSnapshot {
+        let mut cm = BTreeMap::new();
+        cm.insert("title".into(), Value::String(format!("Title {task_id}")));
+        cm.insert("directive".into(), Value::String("directive".into()));
+        cm.insert("projectId".into(), Value::String("p-gate".into()));
+        let _ = rt.store.append(&rt.store.journal_path(task_id), "task.created", cm);
+        let mut snap: TaskSnapshot = serde_json::from_value(json!({
+            "taskId": task_id,
+            "title": format!("Title {task_id}"),
+            "directive": "directive",
+            "projectId": "p-gate",
+            "status": status,
+            "ownerEpoch": 0,
+            "createdAt": chrono::Utc::now().to_rfc3339(),
+            "updatedAt": chrono::Utc::now().to_rfc3339(),
+        }))
+        .expect("deserialize base task snapshot");
+        snap.status = status;
+        snap.stage = stage;
+        rt.write_state().tasks.insert(task_id.to_string(), snap.clone());
+        snap
+    }
+
+    fn resumed_event_count(rt: &Arc<KernelRuntime>, task_id: &str) -> usize {
+        rt.read_task_journal_tail(task_id, 500)
+            .iter()
+            .filter(|e| e.kind == "task.resumed")
+            .count()
+    }
+
+    fn queued_or_active(rt: &Arc<KernelRuntime>, task_id: &str) -> bool {
+        let st = rt.read_state();
+        st.active.contains(task_id) || st.queue.iter().any(|q| q == task_id)
+    }
+
+    /// Matrix row: `stage == Some(TaskStage::Closed)` is never resumable, and the rejection must
+    /// happen before `store.append` — proven by zero `task.resumed` journal entries and no
+    /// `state.active` / queue membership.
+    #[tokio::test]
+    async fn resume_rejects_closed_stage_without_journal_or_enqueue_side_effects() {
+        let (rt, dir) = isolated_runtime();
+        install_task(&rt, "task-closed-stage", TaskStatus::Succeeded, Some(TaskStage::Closed));
+
+        // Repair the reporting window: the fake provider runtime is not draining, so any
+        // enqueue would leave a visible queue marker — exactly what we assert must NOT happen.
+        let err = rt
+            .resume_task_by_actor("task-closed-stage", "user")
+            .expect_err("closed stage must be rejected");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("已关闭任务不可 resume") && msg.contains("re-open"),
+            "rejection message must point at the re-open entry: {msg}"
+        );
+
+        assert_eq!(
+            resumed_event_count(&rt, "task-closed-stage"),
+            0,
+            "rejected resume must not append task.resumed to the journal"
+        );
+        assert!(
+            !queued_or_active(&rt, "task-closed-stage"),
+            "rejected resume must not enter the queue or active set"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Matrix row: `status.is_terminal()` (`Succeeded` / `Failed` / `Stopped`) is never resumable
+    /// even when the stage was never set to `Closed`.
+    #[tokio::test]
+    async fn resume_rejects_terminal_status_without_journal_or_enqueue_side_effects() {
+        let (rt, dir) = isolated_runtime();
+        for (task_id, status) in [
+            ("task-succeeded", TaskStatus::Succeeded),
+            ("task-failed", TaskStatus::Failed),
+            ("task-stopped", TaskStatus::Stopped),
+        ] {
+            install_task(&rt, task_id, status, Some(TaskStage::Executing));
+            let err = rt
+                .resume_task_by_actor(task_id, "user")
+                .expect_err("terminal status must be rejected");
+            assert!(
+                err.to_string().contains("已关闭任务不可 resume"),
+                "terminal-status rejection must carry the closed-task message: {err}"
+            );
+            assert_eq!(
+                resumed_event_count(&rt, task_id),
+                0,
+                "{task_id}: rejected resume must not append task.resumed"
+            );
+            assert!(
+                !queued_or_active(&rt, task_id),
+                "{task_id}: rejected resume must not be enqueued"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Matrix row: `archived == true` keeps its original rejection message.
+    #[tokio::test]
+    async fn resume_rejects_archived_task_preserving_original_message() {
+        let (rt, dir) = isolated_runtime();
+        let mut snap = install_task(&rt, "task-archived", TaskStatus::Queued, Some(TaskStage::Dispatching));
+        snap.archived = true;
+        rt.write_state().tasks.insert("task-archived".to_string(), snap);
+
+        let err = rt
+            .resume_task_by_actor("task-archived", "user")
+            .expect_err("archived task must be rejected");
+        assert!(
+            err.to_string().contains("已归档") && err.to_string().contains("取消归档"),
+            "archived rejection must preserve the original wording: {err}"
+        );
+        assert_eq!(resumed_event_count(&rt, "task-archived"), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Matrix row: a resumable live state keeps the original behaviour — `task.resumed` is written
+    /// and the task is enqueued. This proves the terminal gate did not delete the legal path.
+    #[tokio::test]
+    async fn resume_allows_live_state_and_records_task_resumed() {
+        let (rt, dir) = isolated_runtime();
+        install_task(&rt, "task-live-queued", TaskStatus::Queued, Some(TaskStage::Dispatching));
+
+        let projected = rt
+            .resume_task_by_actor("task-live-queued", "user")
+            .expect("live queued task must be resumable");
+        assert_eq!(projected.snapshot.task_id, "task-live-queued");
+
+        assert_eq!(
+            resumed_event_count(&rt, "task-live-queued"),
+            1,
+            "legal resume must append exactly one task.resumed to the journal"
+        );
+        let snap = rt
+            .read_state()
+            .tasks
+            .get("task-live-queued")
+            .cloned()
+            .expect("task must still be cached in RuntimeState");
+        assert_ne!(
+            snap.stage,
+            Some(TaskStage::Closed),
+            "legal resume must never mark the task closed"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

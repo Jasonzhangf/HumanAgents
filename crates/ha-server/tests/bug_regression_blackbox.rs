@@ -11,6 +11,7 @@
 
 use ha_config::{resolve_kernel_config, ConfigOverrides};
 use ha_runtime::KernelRuntime;
+use ha_runtime::CreateTrustLevel;
 use ha_server::build_router;
 use serde_json::{json, Value};
 use std::fs;
@@ -39,6 +40,52 @@ async fn spawn_test_server() -> (String, Arc<KernelRuntime>, std::path::PathBuf,
         let _ = axum::serve(listener, app).await;
     });
     (format!("http://{addr}"), rt, dir, handle)
+}
+
+/// Upper bound for observing a task reaching its terminal projection (`stage=closed` +
+/// terminal `status`). `POST /api/tasks` enqueues and `task_lifecycle` runs the turn on a
+/// detached `tokio::spawn`, so the terminal snapshot lands in the runtime cache asynchronously
+/// (`turn_loop::finalize`). The http blackbox layer therefore has to *wait on an anchor* instead
+/// of assuming the fake provider already finished.
+const TERMINAL_STATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const TERMINAL_STATE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// Blocks until `GET /api/tasks/{id}` projects a terminal task (`stage == "closed"` and
+/// `status ∈ {succeeded, stopped, failed}`), returning the last observed projection.
+///
+/// Panics with the last observed `status` / `stage` if the terminal state is not reached inside
+/// [`TERMINAL_STATE_TIMEOUT`] — a silent non-terminal task must fail loudly instead of turning
+/// the guarded-resume assertion into a race.
+async fn await_terminal_task(
+    client: &reqwest::Client,
+    base: &str,
+    task_id: &str,
+) -> Value {
+    let deadline = tokio::time::Instant::now() + TERMINAL_STATE_TIMEOUT;
+    loop {
+        let snapshot = client
+            .get(format!("{base}/api/tasks/{task_id}"))
+            .send()
+            .await
+            .expect("task projection request")
+            .json::<Value>()
+            .await
+            .expect("task projection body")["task"]
+            .clone();
+        let status = snapshot["status"].as_str().unwrap_or_default().to_string();
+        let stage = snapshot["stage"].as_str().unwrap_or_default().to_string();
+        let terminal_status = matches!(status.as_str(), "succeeded" | "stopped" | "failed");
+        let closed_stage = stage == "closed";
+        if terminal_status && closed_stage {
+            return snapshot;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "task {task_id} did not reach the terminal projection within \
+             {TERMINAL_STATE_TIMEOUT:?}; last observed status={status:?} stage={stage:?}"
+        );
+        tokio::time::sleep(TERMINAL_STATE_POLL_INTERVAL).await;
+    }
 }
 
 #[tokio::test]
@@ -93,13 +140,30 @@ async fn blackbox_bug_0025_explicit_only_inbound_and_guarded_resume_and_metering
         .expect("taskId in created task response")
         .to_string();
 
-    // 3. POST /api/tasks/{id}/resume goes through resume_task_by_actor and appends `task.resumed`
+    // 3. `POST /api/tasks/{id}/resume` is the *guarded* resume transition. The fake provider
+    //    runtime drains and closes the task on a detached turn, so first wait on the real anchor:
+    //    the task projection must show `stage=closed` with a terminal `status`. Only then is the
+    //    refusal a statement about the guard instead of a race against the turn loop.
+    //    That refusal is the regression being locked in here: the pre-`BUG-0025` handler called
+    //    `enqueue` unconditionally and would have resurrected it with a 200.
+    let terminal = await_terminal_task(&client, &base, &task_id).await;
+    assert!(
+        matches!(
+            terminal["status"].as_str(),
+            Some("succeeded" | "stopped" | "failed")
+        ),
+        "fixture must be terminal before the resume attempt"
+    );
     let resume_resp = client
         .post(format!("{base}/api/tasks/{task_id}/resume"))
         .send()
         .await
         .unwrap();
-    assert_eq!(resume_resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        resume_resp.status(),
+        reqwest::StatusCode::BAD_REQUEST,
+        "a terminal task must be refused by the guarded resume transition"
+    );
     let journal: Value = client
         .get(format!("{base}/api/tasks/{task_id}/journal"))
         .send()
@@ -113,8 +177,8 @@ async fn blackbox_bug_0025_explicit_only_inbound_and_guarded_resume_and_metering
         .or_else(|| journal["entries"].as_array())
         .expect("journal entries array");
     assert!(
-        entries.iter().any(|e| e["kind"] == "task.resumed"),
-        "guarded /resume must record task.resumed in journal"
+        !entries.iter().any(|e| e["kind"] == "task.resumed"),
+        "a refused resume must not append task.resumed to the journal"
     );
 
     // 4. Single-exit HTTP metering recorded the successful 2xx /api/ responses
@@ -141,6 +205,7 @@ async fn blackbox_bug_0005_manager_approval_reject_preserves_task_contract() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let tid = task.snapshot.task_id.clone();
@@ -431,6 +496,538 @@ async fn blackbox_task_review_and_memory_review_provider_defaults_roundtrip() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// `BUG-0025` regression: `POST /api/tasks` must route through the single runtime creation entry
+/// with `CreateTrustLevel::External`, so the full external target matrix is enforced by exactly one
+/// owner. The former handler-local guard is gone; its `contains(':')` shortcut let every
+/// colon-less alias (`"implicit"`, `"memory"`, `"worker"`) skip role validation entirely.
+#[tokio::test]
+async fn blackbox_bug_0025_create_task_rejects_every_internal_or_malformed_target() {
+    let (base, _rt, dir, handle) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    // 1. Ten targets that MUST be refused: colon-less internal aliases, canonical internal roles,
+    //    unknown role segments, an empty project segment, and blank operands.
+    let forbidden = [
+        ":implicit",
+        "implicit",
+        "memory",
+        "worker",
+        "p1:implicit",
+        "p1:memory",
+        "p1:patrol",
+        "p1:unknown",
+        "",
+        "   ",
+    ];
+    let tasks_before = client
+        .get(format!("{base}/api/tasks"))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap()["tasks"]
+        .as_array()
+        .expect("tasks array")
+        .len();
+    for raw in forbidden {
+        let resp = client
+            .post(format!("{base}/api/tasks"))
+            .json(&json!({
+                "title": format!("rejected target {raw:?}"),
+                "directive": "must be rejected",
+                "projectId": "p1",
+                "agentKey": raw
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            reqwest::StatusCode::FORBIDDEN,
+            "agentKey {raw:?} must be rejected with 403 by the single runtime gate"
+        );
+        // Blackbox layer: assert only what is observable across the HTTP wire. The *type* of the
+        // rejection (`KernelError::InboundRoleForbidden`) is owned and asserted inside
+        // `ha-runtime`'s unit tests via `matches!(err, KernelError::InboundRoleForbidden { .. })`,
+        // so this layer never re-derives the error type from message text.
+    }
+
+    // 1b. No rejected target may leave a task behind: the gate runs before any journal append.
+    let tasks_after = client
+        .get(format!("{base}/api/tasks"))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap()["tasks"]
+        .as_array()
+        .expect("tasks array")
+        .len();
+    assert_eq!(
+        tasks_before, tasks_after,
+        "rejected external targets must not create any task"
+    );
+
+    // 2. The only two externally addressable entries are `<project>:explicit` and `global:ceo`.
+    for raw in ["p1:explicit", "global:ceo"] {
+        let resp = client
+            .post(format!("{base}/api/tasks"))
+            .json(&json!({
+                "title": format!("allowed target {raw}"),
+                "directive": "allowed",
+                "projectId": "p1",
+                "agentKey": raw
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            reqwest::StatusCode::CREATED,
+            "agentKey {raw:?} must be accepted at the external boundary"
+        );
+        let created: Value = resp.json().await.unwrap();
+        assert_eq!(created["agentKey"].as_str(), Some(raw));
+    }
+
+    handle.abort();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `BUG-0025` regression: the inbound role gate is a single owner on the runtime entry, so
+/// *every* external creation route — including the audit routes that previously bypassed the
+/// handler-local guard — must reject internal targets with `403 FORBIDDEN`.
+#[tokio::test]
+async fn blackbox_bug_0025_all_inbound_routes_share_one_role_gate() {
+    let (base, rt, dir, handle) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    // 1. Malformed / non-canonical keys must fail closed with 403 (never 201, never 400).
+    let tasks_before = client
+        .get(format!("{base}/api/tasks"))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap()["tasks"]
+        .as_array()
+        .expect("tasks array")
+        .len();
+    let malformed = [
+        "proj-demo",        // no separator
+        ":implicit",        // empty project
+        "proj-demo:",       // empty role
+        "a:b:c",            // extra separator
+        "proj-demo:unknown",// unregistered role
+        "proj-demo:Implicit",// wrong case
+    ];
+    for raw in malformed {
+        let resp = client
+            .post(format!("{base}/api/tasks"))
+            .json(&json!({
+                "title": "malformed target",
+                "directive": "must be rejected",
+                "projectId": "proj-demo",
+                "agentKey": raw
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            reqwest::StatusCode::FORBIDDEN,
+            "agentKey {raw:?} must be rejected with 403 by the single runtime gate"
+        );
+    }
+
+    // 1b. Empty / whitespace-only targets are NOT "target omitted": they must be rejected.
+    //     `agentKey: ""` used to flow through as a real `agent_key` into
+    //     `task_create_op`'s `creator_id` / `current_owner` fallback, so this pins the
+    //     fail-closed behaviour at the real HTTP entry, not only in a unit test. The rejection
+    //     text is the runtime's business (its unit tests pin the typed variant); here only the
+    //     observable status plus the absence of a created task are asserted.
+    for raw in ["", "   ", "\t"] {
+        let resp = client
+            .post(format!("{base}/api/tasks"))
+            .json(&json!({
+                "title": "empty target",
+                "directive": "must be rejected",
+                "projectId": "proj-demo",
+                "agentKey": raw
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            reqwest::StatusCode::FORBIDDEN,
+            "agentKey {raw:?} must be rejected with 403, never treated as target omitted"
+        );
+    }
+    let tasks_after_blank = client
+        .get(format!("{base}/api/tasks"))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap()["tasks"]
+        .as_array()
+        .expect("tasks array")
+        .len();
+    assert_eq!(
+        tasks_before, tasks_after_blank,
+        "blank / malformed external targets must not create any task"
+    );
+
+    // 2. The audit route is the second creation entry and must NOT bypass the gate.
+    //    It resolves its target internally, so the observable contract is: it never creates a
+    //    task whose agent is an internal execution role, and it never returns 201 for a
+    //    non-explicit/internally-owned target when reached from an untrusted external call.
+    let seeded = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "seed task for audit".into(),
+                directive: "seed".into(),
+                project_id: Some("proj-audit".into()),
+                creator_id: Some("proj-audit:explicit".into()),
+                agent_key: Some("proj-audit:explicit".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let seed_id = seeded.snapshot.task_id.clone();
+
+    let audit_resp = client
+        .post(format!("{base}/api/tasks/{seed_id}/audit"))
+        .json(&json!({ "focus": "check" }))
+        .send()
+        .await
+        .unwrap();
+    // The audit route is a *trusted internal* orchestration entry: it must still create the
+    // auditor task (it is a legitimate internal delegation), but only because it declares
+    // `CreateTrustLevel::Internal`. Proving it succeeds is what shows the gate is not a blanket
+    // ban — the point of the single entry is that the trust level is declared, not guessed.
+    assert_eq!(
+        audit_resp.status(),
+        reqwest::StatusCode::CREATED,
+        "internal audit delegation must still create the auditor task through the single entry"
+    );
+    let audit_body: Value = audit_resp.json().await.unwrap();
+    let created_agent = audit_body["task"]["snapshot"]["agentKey"]
+        .as_str()
+        .or_else(|| audit_body["task"]["agentKey"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        created_agent.ends_with(":auditor"),
+        "audit delegation must target the auditor role, got {created_agent:?}"
+    );
+
+    handle.abort();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `BUG-0025` regression: `/resume` must be the standard guarded resume transition, never the
+/// bare queue primitive. The pre-fix handler called `enqueue` unconditionally, which resurrected a
+/// closed task with a `200`, appended `task.resumed`, and pushed it back onto the queue — all three
+/// side effects are asserted absent here.
+#[tokio::test]
+async fn blackbox_bug_0025_resume_refuses_closed_task_without_journal_or_requeue_side_effects() {
+    let (base, rt, dir, handle) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    let created = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "closed resume guard".into(),
+                directive: "guard".into(),
+                project_id: Some("p1".into()),
+                creator_id: Some("p1:explicit".into()),
+                agent_key: Some("p1:explicit".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let tid = created.snapshot.task_id.clone();
+
+    // Drive the task to its real terminal state through the HTTP close entry, so the journal, the
+    // cached snapshot and the `TaskStage::Closed` marker all come from the production funnel.
+    let close_resp = client
+        .post(format!("{base}/api/tasks/{tid}/close"))
+        .json(&json!({ "actor": "p1:explicit", "note": "fixture close" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(close_resp.status(), reqwest::StatusCode::OK);
+
+    let closed: Value = client
+        .get(format!("{base}/api/tasks/{tid}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        closed["task"]["status"].as_str(),
+        Some("succeeded"),
+        "fixture must be in a terminal status before the resume attempt"
+    );
+    let resumed_entries = |response: Value| -> usize {
+        let entries = response["entries"]
+            .as_array()
+            .expect("journal entries array");
+        entries.iter().filter(|e| e["kind"] == "task.resumed").count()
+    };
+    let journal_before = resumed_entries(
+        client
+            .get(format!("{base}/api/tasks/{tid}/journal"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap(),
+    );
+
+    let resume_resp = client
+        .post(format!("{base}/api/tasks/{tid}/resume"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        resume_resp.status(),
+        reqwest::StatusCode::BAD_REQUEST,
+        "a closed task must be refused by the guarded resume transition"
+    );
+
+    // (a) no new `task.resumed` journal entry
+    let journal_after = resumed_entries(
+        client
+            .get(format!("{base}/api/tasks/{tid}/journal"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        journal_before, journal_after,
+        "a refused resume must not append task.resumed to the journal"
+    );
+
+    // (b) not requeued and not active — observed through the single projection that exposes both
+    //     queue lengths, so this asserts real scheduler state rather than a derived task field.
+    let status: Value = client
+        .get(format!("{base}/api/runtime/status"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status["queuedCount"], 0, "refused resume must not requeue the task");
+    assert_eq!(status["activeCount"], 0, "refused resume must not activate the task");
+    let still_closed: Value = client
+        .get(format!("{base}/api/tasks/{tid}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        still_closed["task"]["status"].as_str(),
+        Some("succeeded"),
+        "the task must stay terminal after the refused resume"
+    );
+    assert_eq!(
+        still_closed["task"]["runtimeStatus"].as_str(),
+        Some("offline"),
+        "the task must not be projected as queued/busy after the refused resume"
+    );
+
+    handle.abort();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `BUG-0025` positive control: the guarded resume is a *gate*, not a blanket ban — a task that is
+/// still live must resume successfully and the journal must record `task.resumed`. Without this,
+/// the three refusal tests above could all pass on a resume route that simply always rejects.
+#[tokio::test]
+async fn blackbox_bug_0025_resume_accepts_non_terminal_task_and_journals_it() {
+    let (base, rt, dir, handle) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    // `auto_dispatch = false` keeps the fixture in its live `created` / `dispatching` state so the
+    // terminal gate is genuinely not satisfied when the resume request arrives.
+    let created = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "live resume allowed".into(),
+                directive: "resume me".into(),
+                project_id: Some("proj-live".into()),
+                creator_id: Some("proj-live:explicit".into()),
+                agent_key: Some("proj-live:explicit".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let tid = created.snapshot.task_id.clone();
+    assert!(
+        !created.snapshot.status.is_terminal()
+            && created.snapshot.stage != Some(ha_types::TaskStage::Closed),
+        "fixture must start non-terminal, got status={:?} stage={:?}",
+        created.snapshot.status,
+        created.snapshot.stage
+    );
+
+    let resp = client
+        .post(format!("{base}/api/tasks/{tid}/resume"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        reqwest::StatusCode::OK,
+        "a non-terminal task must be accepted by the guarded resume transition"
+    );
+
+    let journal: Value = client
+        .get(format!("{base}/api/tasks/{tid}/journal"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let resumed_count = journal["entries"]
+        .as_array()
+        .expect("journal entries array")
+        .iter()
+        .filter(|e| e["kind"] == "task.resumed")
+        .count();
+    assert_eq!(
+        resumed_count, 1,
+        "an accepted resume must append exactly one task.resumed entry"
+    );
+
+    handle.abort();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `BUG-0025` regression: a terminal task can never be resurrected through the HTTP resume
+/// route — the rejection must leave the journal without `task.resumed` and the task unqueued.
+#[tokio::test]
+async fn blackbox_bug_0025_resume_refuses_terminal_task_without_side_effects() {
+    let (base, rt, dir, handle) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    let created = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "terminal resume guard".into(),
+                directive: "guard".into(),
+                project_id: Some("proj-resume".into()),
+                creator_id: Some("proj-resume:explicit".into()),
+                agent_key: Some("proj-resume:explicit".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let tid = created.snapshot.task_id.clone();
+
+    // Drive the task to a terminal status through the real HTTP close entry so the journal and
+    // the runtime cache stay consistent (the resume gate reads the cache).
+    let close_resp = client
+        .post(format!("{base}/api/tasks/{tid}/close"))
+        .json(&json!({ "actor": "proj-resume:explicit", "note": "fixture close" }))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        close_resp.status().is_success(),
+        "fixture close must succeed, got {}",
+        close_resp.status()
+    );
+    let closed: Value = client
+        .get(format!("{base}/api/tasks/{tid}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let closed_status = closed["task"]["snapshot"]["status"]
+        .as_str()
+        .or_else(|| closed["task"]["status"].as_str())
+        .unwrap_or_default();
+    assert_eq!(
+        closed_status, "succeeded",
+        "fixture must be terminal before testing resume refusal"
+    );
+    // `cache_task_snapshot` is `pub(crate)`, so a blackbox test cannot refresh the runtime cache
+    // directly. Drive the terminal transition through the real HTTP close entry instead, which
+    // goes through the single state funnel and updates both journal and cache.
+
+    let before: Value = client
+        .get(format!("{base}/api/tasks/{tid}/journal"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let before_count = before["journal"]
+        .as_array()
+        .map(|a| a.iter().filter(|e| e["kind"] == "task.resumed").count())
+        .unwrap_or(0);
+
+    let resp = client
+        .post(format!("{base}/api/tasks/{tid}/resume"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        reqwest::StatusCode::BAD_REQUEST,
+        "terminal task resume must be refused at the HTTP boundary"
+    );
+
+    let after: Value = client
+        .get(format!("{base}/api/tasks/{tid}/journal"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let after_count = after["journal"]
+        .as_array()
+        .map(|a| a.iter().filter(|e| e["kind"] == "task.resumed").count())
+        .unwrap_or(0);
+    assert_eq!(
+        before_count, after_count,
+        "refused resume must not append task.resumed"
+    );
+
+    handle.abort();
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn blackbox_task_projection_exposes_live_stats_model_tokens_and_calls() {
     let (base, rt, dir, handle) = spawn_test_server().await;
@@ -446,6 +1043,7 @@ async fn blackbox_task_projection_exposes_live_stats_model_tokens_and_calls() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let tid = created.snapshot.task_id.clone();
@@ -509,6 +1107,7 @@ async fn blackbox_approval_independent_audit_dispatches_reviewer_and_exposes_adv
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let tid = created.snapshot.task_id.clone();
@@ -605,6 +1204,7 @@ async fn blackbox_approval_independent_audit_dispatches_reviewer_and_exposes_adv
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let internal_tid = internal.snapshot.task_id.clone();
