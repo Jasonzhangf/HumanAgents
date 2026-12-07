@@ -511,7 +511,7 @@ export function registerSidebarEvents(ctx) {
       if (scope !== 'global') {
         if (!state.collapsedProjIds) state.collapsedProjIds = new Set();
         const currentlyExpanded = projBtn.getAttribute('data-is-expanded') === '1';
-        if (currentlyExpanded) {
+        if (currentlyExpanded && state.projId === pid && state.viewMode === 'agent' && state.activePanel === 'board') {
           state.expandedProjIds.delete(pid);
           state.collapsedProjIds.add(pid);
           renderSidebar();
@@ -520,12 +520,19 @@ export function registerSidebarEvents(ctx) {
         state.collapsedProjIds.delete(pid);
         state.expandedProjIds.add(pid);
       }
-      state.viewMode = 'project';
+      const proj = findProjectById(pid);
+      const defaultAgent = proj?.agents?.find((a) => a.role === 'explicit' || a.role === 'ceo')
+        || proj?.agents?.[0]
+        || null;
+      state.viewMode = 'agent';
       state.projId = pid;
       state.scopeType = scope;
+      if (defaultAgent?.key) state.agentKey = defaultAgent.key;
+      state.selectedTaskId = null;
+      state.activePanel = 'board';
       setSidebarOpen(false);
       renderSidebar();
-      renderView();
+      await refreshAll();
       return;
     }
     return next?.(e);

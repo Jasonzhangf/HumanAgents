@@ -1,11 +1,13 @@
 use crate::AppState;
 use ha_runtime::OrchestrationGateway;
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::StatusCode;
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use super::api::compact_projected_task;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures_util::stream::Stream;
@@ -48,14 +50,71 @@ pub struct ListTasksQuery {
     project_id: Option<String>,
 }
 
-pub async fn list_tasks(State(st): State<AppState>, Query(q): Query<ListTasksQuery>) -> Json<Value> {
-    let tasks: Vec<Value> = st
-        .runtime
-        .list_tasks(q.project_id.as_deref())
-        .into_iter()
-        .map(compact_projected_task)
-        .collect();
-    Json(json!({ "tasks": tasks }))
+fn hash_tasks_fingerprint(tasks: &[ha_runtime::ProjectedTask], hasher: &mut DefaultHasher) {
+    tasks.len().hash(hasher);
+    for pt in tasks {
+        let t = &pt.snapshot;
+        t.task_id.hash(hasher);
+        std::mem::discriminant(&t.status).hash(hasher);
+        t.updated_at.hash(hasher);
+        t.owner_epoch.hash(hasher);
+        t.turn_count.hash(hasher);
+        t.archived.hash(hasher);
+        if let Some(ap) = &t.pending_approval {
+            ap.approval_id.hash(hasher);
+        }
+        if let Some(q) = &t.waiting_question {
+            q.len().hash(hasher);
+        }
+        if let Some(ask) = &t.pending_ask {
+            ask.options.len().hash(hasher);
+        }
+    }
+}
+
+fn etag_matches(headers: &HeaderMap, etag: &str) -> bool {
+    headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .map(|raw| raw.split(',').any(|p| p.trim() == etag || p.trim() == "*"))
+        .unwrap_or(false)
+}
+
+fn json_with_etag(body: Value, etag: &str) -> Response {
+    let mut resp = Json(body).into_response();
+    if let Ok(val) = HeaderValue::from_str(etag) {
+        resp.headers_mut().insert(header::ETAG, val);
+    }
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    resp
+}
+
+fn not_modified_with_etag(etag: &str) -> Response {
+    let mut resp = StatusCode::NOT_MODIFIED.into_response();
+    if let Ok(val) = HeaderValue::from_str(etag) {
+        resp.headers_mut().insert(header::ETAG, val);
+    }
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    resp
+}
+
+pub async fn list_tasks(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<ListTasksQuery>,
+) -> Response {
+    let raw_tasks = st.runtime.list_tasks(q.project_id.as_deref());
+    let mut hasher = DefaultHasher::new();
+    q.project_id.hash(&mut hasher);
+    hash_tasks_fingerprint(&raw_tasks, &mut hasher);
+    let etag = format!("\"tasks-{:016x}\"", hasher.finish());
+    if etag_matches(&headers, &etag) {
+        return not_modified_with_etag(&etag);
+    }
+    let tasks: Vec<Value> = raw_tasks.into_iter().map(compact_projected_task).collect();
+    json_with_etag(json!({ "tasks": tasks }), &etag)
 }
 
 #[derive(Deserialize)]
@@ -744,18 +803,56 @@ pub async fn post_task_escalate(
 pub struct ChatHistoryQuery {
     #[serde(rename = "agentKey")]
     agent_key: Option<String>,
+    #[serde(rename = "sinceSeq")]
+    since_seq: Option<u64>,
 }
 
-pub async fn get_chat_history(State(st): State<AppState>, Query(q): Query<ChatHistoryQuery>) -> Json<Value> {
+pub async fn get_chat_history(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<ChatHistoryQuery>,
+) -> Response {
     let raw_msgs = st.runtime.read_chat_history(q.agent_key.as_deref());
-    let start = raw_msgs.len().saturating_sub(60);
-    let messages: Vec<Value> = raw_msgs[start..]
-        .iter()
-        .map(|m| truncate_json_strings(&json!(m), 4_000))
-        .collect();
-    let tasks: Vec<Value> = st
-        .runtime
-        .list_tasks_for_agent(q.agent_key.as_deref())
+    let raw_tasks = st.runtime.list_tasks_for_agent(q.agent_key.as_deref());
+    let latest_seq = raw_msgs.last().map(|m| m.seq).unwrap_or(0);
+    let first_seq = raw_msgs.first().map(|m| m.seq).unwrap_or(0);
+    let mut hasher = DefaultHasher::new();
+    q.agent_key.hash(&mut hasher);
+    raw_msgs.len().hash(&mut hasher);
+    first_seq.hash(&mut hasher);
+    latest_seq.hash(&mut hasher);
+    if let Some(last) = raw_msgs.last() {
+        last.ts.hash(&mut hasher);
+    }
+    hash_tasks_fingerprint(&raw_tasks, &mut hasher);
+    let etag = format!("\"chat-{:016x}\"", hasher.finish());
+    if etag_matches(&headers, &etag) {
+        return not_modified_with_etag(&etag);
+    }
+
+    let can_incremental = q
+        .since_seq
+        .map(|since| since > 0 && latest_seq >= since && (raw_msgs.is_empty() || first_seq <= since + 1))
+        .unwrap_or(false);
+
+    let (incremental, messages): (bool, Vec<Value>) = if can_incremental {
+        let since = q.since_seq.unwrap_or(0);
+        let delta = raw_msgs
+            .iter()
+            .filter(|m| m.seq > since)
+            .map(|m| truncate_json_strings(&json!(m), 4_000))
+            .collect();
+        (true, delta)
+    } else {
+        let start = raw_msgs.len().saturating_sub(60);
+        let full = raw_msgs[start..]
+            .iter()
+            .map(|m| truncate_json_strings(&json!(m), 4_000))
+            .collect();
+        (false, full)
+    };
+
+    let tasks: Vec<Value> = raw_tasks
         .into_iter()
         .map(|t| {
             let mut v = compact_projected_task(t);
@@ -763,7 +860,16 @@ pub async fn get_chat_history(State(st): State<AppState>, Query(q): Query<ChatHi
             v
         })
         .collect();
-    Json(json!({ "messages": messages, "tasks": tasks }))
+    json_with_etag(
+        json!({
+            "incremental": incremental,
+            "latestSeq": latest_seq,
+            "totalMessages": raw_msgs.len(),
+            "messages": messages,
+            "tasks": tasks,
+        }),
+        &etag,
+    )
 }
 
 #[derive(Deserialize, Default)]

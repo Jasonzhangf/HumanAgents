@@ -22,7 +22,7 @@ export const state = {
   pinnedTaskId: null,
   pinnedReqId: null,
   debugOpen: true,
-  activePanel: null,
+  activePanel: 'board',
   pendingIntakeStartedAt: null,
   pendingText: null,
   openPillTaskId: null,

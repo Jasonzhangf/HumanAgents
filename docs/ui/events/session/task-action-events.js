@@ -357,9 +357,9 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       return false;
     };
     const candidates = [
-      curSel.agent?.key,
-      targetTask?.proxyAgent,
       targetTask?.pendingAsk?.askedBy,
+      targetTask?.proxyAgent,
+      curSel.agent?.key,
       targetTask?.creatorId,
     ].filter(Boolean);
     let targetAgentKey = candidates.find(isExplicitRole);
