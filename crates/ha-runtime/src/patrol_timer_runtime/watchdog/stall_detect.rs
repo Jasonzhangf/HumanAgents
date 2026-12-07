@@ -190,10 +190,28 @@ impl KernelRuntime {
                 continue;
             }
 
-            // Tier 2 (attempt >= 3): consecutive self-wakes failed -> escalate to parent/dispatcher.
+            // Tier 2 (attempt >= 3): consecutive self-wakes failed -> abort stuck run, log explicit error, and escalate.
+            let abort_tx = {
+                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                st.abort_txs.remove(&tid)
+            };
+            if let Some(tx) = abort_tx {
+                let _ = tx.send(true);
+            }
             let notice = format!(
-                "[框架卡死升级告警 · 连续自唤醒失败] 子任务「{title}」（{tid}）已停滞 {idle_secs} 秒且连续 {attempt} 次自愈唤醒均无进展。请派发方立即介入，决定调用 task.stop 终止并重派，或切换其他 Provider 重试。"
+                "[框架卡死告警 · 已中止阻塞调用] 任务「{title}」（{tid}）已停滞 {idle_secs} 秒且连续 {attempt} 次自愈唤醒均无进展，框架已主动中止阻塞中的调用。请检查最近工具调用是否超时/挂起，必要时调用 task.resume / task.stop 处理。"
             );
+            let mut err_data = BTreeMap::new();
+            err_data.insert("code".into(), Value::String("stall_aborted".into()));
+            err_data.insert("message".into(), Value::String(notice.clone()));
+            err_data.insert("idleSecs".into(), Value::from(idle_secs));
+            err_data.insert("attempts".into(), Value::from(attempt as u64));
+            let _ = self
+                .store
+                .append(&self.store.journal_path(&tid), "task.error", err_data);
+            if parent_tid_opt.is_none() {
+                self.append_chat("assistant", &notice, Some(&holder), Some(&tid), &[]);
+            }
             let mut parent_agent_opt = creator_opt
                 .clone()
                 .filter(|c| !c.trim().is_empty() && c != "user" && c != &holder);

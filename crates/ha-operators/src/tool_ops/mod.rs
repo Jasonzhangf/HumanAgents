@@ -30,6 +30,19 @@ fn arg_str<'a>(call: &'a ToolCall, key: &str) -> Option<&'a str> {
 fn arg_usize(call: &ToolCall, key: &str) -> Option<usize> {
     call.arguments.get(key).and_then(|v| v.as_u64()).and_then(|n| usize::try_from(n).ok())
 }
+pub const DEFAULT_SHELL_TIMEOUT_MS: u64 = 180_000;
+
+fn kill_process_group(pid: Option<u32>) {
+    #[cfg(unix)]
+    if let Some(pgid) = pid {
+        let _ = std::process::Command::new("/bin/kill")
+            .args(["-KILL", &format!("-{pgid}")])
+            .output();
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
+}
+
 /// Pure tool execution operator for filesystem, shell (with Turbo guard), and in-process Rust code-intel.
 pub async fn run_tool_operator(ctx: &ToolContext<'_>, call: &ToolCall) -> ToolResult {
     run_tool_operator_with_cancel(ctx, call, None, None).await
@@ -161,13 +174,14 @@ pub async fn run_tool_operator_with_cancel(
                         .map(|s| s.saturating_mul(1000))
                 })
                 .or(shell_timeout_ms);
+            let effective_timeout_ms = explicit_timeout_ms.unwrap_or(DEFAULT_SHELL_TIMEOUT_MS).max(100);
             // ReadOnly executes exactly the admitted plan (never the raw text through bash), so the
             // argv that passed the whitelist is the argv that runs.
             if ctx.sandbox.mode == SandboxMode::ReadOnly {
                 match readonly_plan::exec_readonly_shell(
                     cmd,
                     ctx.workspace_root,
-                    explicit_timeout_ms,
+                    Some(effective_timeout_ms),
                     abort_rx.as_mut(),
                 )
                 .await
@@ -184,25 +198,28 @@ pub async fn run_tool_operator_with_cancel(
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
                 .kill_on_drop(true);
+            #[cfg(unix)]
+            {
+                cmd_builder.process_group(0);
+            }
             match cmd_builder.spawn() {
                 Ok(child) => {
+                    let child_pid = child.id();
                     let wait_fut = async {
-                        if let Some(ms) = explicit_timeout_ms {
-                            match tokio::time::timeout(
-                                Duration::from_millis(ms.max(100)),
-                                child.wait_with_output(),
-                            )
-                            .await
-                            {
-                                Ok(Ok(out)) => Ok(out),
-                                Ok(Err(e)) => Err(format!("shell wait failed: {e}")),
-                                Err(_) => Err(format!("shell timed out after {ms}ms")),
+                        match tokio::time::timeout(
+                            Duration::from_millis(effective_timeout_ms),
+                            child.wait_with_output(),
+                        )
+                        .await
+                        {
+                            Ok(Ok(out)) => Ok(out),
+                            Ok(Err(e)) => Err(format!("shell wait failed: {e}")),
+                            Err(_) => {
+                                kill_process_group(child_pid);
+                                Err(format!(
+                                    "shell timed out after {effective_timeout_ms}ms (default {DEFAULT_SHELL_TIMEOUT_MS}ms / 3m; pass timeoutMs or timeoutSecs if a longer command is genuinely needed)"
+                                ))
                             }
-                        } else {
-                            child
-                                .wait_with_output()
-                                .await
-                                .map_err(|e| format!("shell wait failed: {e}"))
                         }
                     };
                     let outcome = if let Some(ref mut rx) = abort_rx {
@@ -214,7 +231,10 @@ pub async fn run_tool_operator_with_cancel(
                                         std::future::pending::<()>().await;
                                     }
                                 }
-                            } => Err("shell cancelled: task aborted".to_string()),
+                            } => {
+                                kill_process_group(child_pid);
+                                Err("shell cancelled: task aborted".to_string())
+                            }
                             res = wait_fut => res,
                         }
                     } else {
@@ -375,6 +395,35 @@ mod tests {
         assert!(res.ok);
         assert!(res.output.contains("alpha_fn"));
         assert!(logs.join("code-intel.jsonl").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn shell_timeout_kills_process_group_including_pipe_holders() {
+        assert_eq!(DEFAULT_SHELL_TIMEOUT_MS, 180_000);
+        let dir = std::env::temp_dir().join(format!("ha-tool-pgkill-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&dir).unwrap();
+        let sb = SandboxConfig::default();
+        let ctx = ToolContext {
+            task_id: "t-pgkill",
+            agent_key: Some("proj:implicit"),
+            workspace_root: &dir,
+            logs_root: None,
+            sandbox: &sb,
+        };
+        let mut args = BTreeMap::new();
+        // Background child inherits stdout pipe into `tail -1`; process-group kill must reclaim both cleanly.
+        args.insert("command".into(), Value::String("(sleep 30 &) | tail -1".into()));
+        args.insert("timeoutMs".into(), Value::from(200));
+        let started = std::time::Instant::now();
+        let res = run_tool_operator(
+            &ctx,
+            &ToolCall { call_id: "c-pg".into(), name: "exec_command".into(), arguments: args },
+        )
+        .await;
+        assert!(!res.ok);
+        assert!(res.output.contains("shell timed out after 200ms"));
+        assert!(started.elapsed() < Duration::from_secs(3));
         let _ = fs::remove_dir_all(&dir);
     }
 }

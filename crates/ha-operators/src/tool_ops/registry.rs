@@ -25,8 +25,8 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
         },
         ToolDefinition {
             name: "exec_command".into(),
-            description: "Run a shell command in the workspace (alias: shell). Prefer code.* and read_file for code/text search.".into(),
-            parameters: json!({ "type": "object", "properties": { "command": { "type": "string" }, "purpose": { "type": "string", "description": "Optional concise human-readable purpose for this call" } }, "required": ["command"] }),
+            description: "Run a shell command in the workspace (alias: shell; default timeout 180000ms / 3m, pass timeoutMs or timeoutSecs if longer is needed). Prefer code.* and read_file for code/text search.".into(),
+            parameters: json!({ "type": "object", "properties": { "command": { "type": "string" }, "purpose": { "type": "string", "description": "Optional concise human-readable purpose for this call" }, "timeoutMs": { "type": "integer", "description": "Optional timeout override in milliseconds (defaults to 180000ms = 3 minutes; set higher for long builds/tests)." }, "timeoutSecs": { "type": "integer", "description": "Optional timeout override in seconds (defaults to 180s = 3 minutes)." } }, "required": ["command"] }),
         },
         ToolDefinition {
             name: "code.search".into(),
