@@ -270,6 +270,7 @@ impl KernelRuntime {
                 if is_currently_running && tid != task_id {
                     if let Some(dir_text) = new_directive {
                         if update_mode.as_deref() == Some("queue") {
+                            let raw_for_title = new_directive_raw.unwrap_or(dir_text);
                             let follow_title = call
                                 .arguments
                                 .get("title")
@@ -278,11 +279,72 @@ impl KernelRuntime {
                                 .filter(|s| !s.is_empty())
                                 .map(ToString::to_string)
                                 .unwrap_or_else(|| {
+                                    let clean_line = raw_for_title
+                                        .lines()
+                                        .map(str::trim)
+                                        .find(|l| !l.is_empty() && !l.starts_with("[原始需求锚点"))
+                                        .unwrap_or(raw_for_title);
                                     format!(
                                         "后续排队：{}",
-                                        dir_text.chars().take(48).collect::<String>()
+                                        clean_line.chars().take(48).collect::<String>()
                                     )
                                 });
+                            // Idempotency guard: if a Created/Queued follow-up task already exists
+                            // behind `tid` under the same parent & write_scope, update it in place
+                            // instead of spawning duplicate clones that stall on write_scope mutex.
+                            let existing_queued_followup = {
+                                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                                st.tasks.values().find_map(|t| {
+                                    if !t.archived
+                                        && t.stage != Some(TaskStage::Closed)
+                                        && matches!(
+                                            t.status,
+                                            ha_types::TaskStatus::Created
+                                                | ha_types::TaskStatus::Queued
+                                        )
+                                        && t.parent_task_id == existing_task.snapshot.parent_task_id
+                                        && t.depends_on.iter().any(|d| d == tid)
+                                        && t.write_scope == existing_task.snapshot.write_scope
+                                    {
+                                        Some(t.task_id.clone())
+                                    } else {
+                                        None
+                                    }
+                                })
+                            };
+                            if let Some(dup_id) = existing_queued_followup {
+                                let mut um = std::collections::BTreeMap::new();
+                                um.insert("updatedBy".into(), serde_json::Value::String(holder.to_string()));
+                                um.insert("title".into(), serde_json::Value::String(follow_title));
+                                um.insert("directive".into(), serde_json::Value::String(dir_text.to_string()));
+                                if let Err(e) = self.store.append(
+                                    &self.store.journal_path(&dup_id),
+                                    "task.updated",
+                                    um,
+                                ) {
+                                    return Some(err(e.to_string()));
+                                }
+                                if let Some(rebuilt) = self.store.rebuild_task_snapshot(&dup_id) {
+                                    self.state
+                                        .write()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .tasks
+                                        .insert(dup_id.clone(), rebuilt);
+                                }
+                                self.broadcast_update(
+                                    "task.updated",
+                                    json!({ "taskId": dup_id, "dedupedQueuedFollowup": true }),
+                                );
+                                return Some(ok(json!({
+                                    "updated": true,
+                                    "deduped": true,
+                                    "deliveryMode": "queue",
+                                    "queuedAfterTaskId": tid,
+                                    "taskId": dup_id,
+                                    "editableInQueue": true,
+                                })
+                                .to_string()));
+                            }
                             match self.create_task(
                                 TaskCreateInput {
                                     title: follow_title,

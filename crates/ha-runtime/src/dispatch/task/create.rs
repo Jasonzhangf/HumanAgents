@@ -259,6 +259,42 @@ impl KernelRuntime {
                         )));
                     }
                 }
+                // Idempotent duplicate-child guard: if an active (Created/Queued/Running) child
+                // with the exact same normalized title and subagent role already exists under this
+                // parent, return it instead of spawning a duplicate clone.
+                let norm_new_title = title.trim().to_lowercase();
+                if !norm_new_title.is_empty() {
+                    let dup_child = {
+                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                        st.tasks.values().find_map(|t| {
+                            if !t.archived
+                                && t.parent_task_id.as_deref() == Some(task_id)
+                                && t.subagent_role == parsed_subagent_role
+                                && t.stage != Some(TaskStage::Closed)
+                                && matches!(
+                                    t.status,
+                                    ha_types::TaskStatus::Created
+                                        | ha_types::TaskStatus::Queued
+                                        | ha_types::TaskStatus::Running
+                                )
+                                && t.title.trim().to_lowercase() == norm_new_title
+                            {
+                                Some((t.task_id.clone(), t.status))
+                            } else {
+                                None
+                            }
+                        })
+                    };
+                    if let Some((dup_id, dup_status)) = dup_child {
+                        return Some(ok(json!({
+                            "taskId": dup_id,
+                            "status": dup_status,
+                            "reused": true,
+                            "note": "已存在同名活跃子任务，直接复用以避免重复派发克隆。",
+                        })
+                        .to_string()));
+                    }
+                }
                 // Minimal-Necessity Reviewer Anti-Spin Guard:
                 // Remove arbitrary total/role subagent count caps; only prevent concurrent duplicate
                 // reviewers on the same parent and cap review rejections at 2 rounds.

@@ -4,6 +4,7 @@
  */
 
 import { apiClient } from '../api/client.js';
+import { state } from '../state/store.js';
 import { esc, formatOwnerLabel, buildTaskHierarchy, computeProjectStats } from '../operators/task-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
 
