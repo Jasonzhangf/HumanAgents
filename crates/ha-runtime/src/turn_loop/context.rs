@@ -213,7 +213,7 @@ impl KernelRuntime {
         // consumed exactly once, and two identical directives committed as two entries are two
         // distinct instructions (`BUG-0040`). The returned upper bound is the cursor the save
         // points must persist — they must never advance it to `replay().len()` on their own.
-        let mut followup_inputs: Vec<String> = Vec::new();
+        let mut followup_inputs: Vec<(String, bool)> = Vec::new();
         let mut followup_images: Vec<ha_types::ImageAttachment> = Vec::new();
         let mut active_provider_notices: Vec<String> = Vec::new();
         // The newest committed directive inside this assembly's window. On the fresh path the
@@ -230,7 +230,10 @@ impl KernelRuntime {
                         && t != snap.directive.trim()
                         && !t.starts_with("[Provider 失败闭合上报")
                     {
-                        followup_inputs.push(format!("[最新回复/输入 @ {}]\n{}", entry.ts, t));
+                        followup_inputs.push((
+                            format!("[最新回复/输入 @ {}]\n{}", entry.ts, t),
+                            false,
+                        ));
                     }
                 }
                 if let Some(imgs_val) = entry.data.get("images") {
@@ -247,7 +250,10 @@ impl KernelRuntime {
                         if resumed_live {
                             // Every in-window entry is unconsumed by construction; Journal order
                             // is commit order, so appending them preserves monotonic time order.
-                            followup_inputs.push(format!("[任务指令更新 @ {}]\n{}", entry.ts, t));
+                            followup_inputs.push((
+                                format!("[任务指令更新 @ {}]\n{}", entry.ts, t),
+                                true,
+                            ));
                         } else {
                             newest_window_directive =
                                 Some((entry.ts.clone(), t.to_string()));
@@ -287,7 +293,7 @@ impl KernelRuntime {
         if !resumed_live {
             if let Some((ts, d)) = newest_window_directive {
                 if d != snap.directive.trim() {
-                    followup_inputs.push(format!("[任务指令更新 @ {}]\n{}", ts, d));
+                    followup_inputs.push((format!("[任务指令更新 @ {}]\n{}", ts, d), true));
                 }
             }
         }
@@ -310,13 +316,31 @@ impl KernelRuntime {
             .map(|t| vec![format!("[运行时阻断通知]\n{t}")])
             .unwrap_or_default();
         if !followup_inputs.is_empty() {
-            let tail_start = followup_inputs.len().saturating_sub(8);
-            let recent_inputs = followup_inputs[tail_start..].join("\n\n");
+            // Keep the existing eight-entry tail bound for ordinary user decisions, but never
+            // truncate retained task.updated entries: each committed directive in the resumed
+            // Journal window must enter messages in append order, or its cursor would claim a
+            // delivery that never happened.
+            let ordinary_count = followup_inputs.iter().filter(|(_, is_update)| !*is_update).count();
+            let ordinary_start = ordinary_count.saturating_sub(8);
+            let mut ordinary_seen = 0;
+            let rendered: Vec<&str> = followup_inputs
+                .iter()
+                .filter_map(|(input, is_update)| {
+                    if *is_update {
+                        Some(input.as_str())
+                    } else {
+                        let keep = ordinary_seen >= ordinary_start;
+                        ordinary_seen += 1;
+                        keep.then_some(input.as_str())
+                    }
+                })
+                .collect();
+            let recent_inputs = rendered.join("\n\n");
             messages.push(ModelMessage {
                 role: MessageRole::User,
                 content: format!(
                     "<latest-user-decisions count=\"{}\">\n以下是用户或派发方对你上一轮提问/审批的最新明确回复与补充指令。你必须严格按最新回复立即推进执行或派发，严禁重复提出用户已经拍板的问题：\n\n{}\n</latest-user-decisions>",
-                    followup_inputs.len() - tail_start,
+                    rendered.len(),
                     recent_inputs
                 ),
                 images: followup_images,

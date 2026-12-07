@@ -254,6 +254,23 @@ impl KernelRuntime {
                 let Some(existing_task) = self.get_task(tid) else {
                     return Some(err(format!("unknown task: {tid}")));
                 };
+                let update_mode = call
+                    .arguments
+                    .get("deliveryMode")
+                    .or_else(|| call.arguments.get("delivery_mode"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_ascii_lowercase());
+                let live_target = matches!(
+                    existing_task.snapshot.status,
+                    ha_types::TaskStatus::Running | ha_types::TaskStatus::Waiting
+                );
+                if live_target && update_mode.as_deref() == Some("queue") {
+                    return Some(err(format!(
+                        "task.update({tid}): deliveryMode=queue is unsupported for {:?}; \
+                         use deliveryMode=steer or update the task when Created/Queued",
+                        existing_task.snapshot.status
+                    )));
+                }
                 let new_directive_raw = call
                     .arguments
                     .get("directive")
@@ -272,12 +289,6 @@ impl KernelRuntime {
                     }
                 });
                 let new_directive = aligned_directive_owned.as_deref();
-                let update_mode = call
-                    .arguments
-                    .get("deliveryMode")
-                    .or_else(|| call.arguments.get("delivery_mode"))
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.trim().to_ascii_lowercase());
                 let edited_in_queue = matches!(
                     existing_task.snapshot.status,
                     ha_types::TaskStatus::Queued | ha_types::TaskStatus::Created
@@ -308,13 +319,6 @@ impl KernelRuntime {
                     if !edited_in_queue {
                         // An update always addresses `tid`. Dependency edges do not identify an
                         // instruction queue: never edit or create another task as a follow-up.
-                        if mode == "queue" {
-                            return Some(err(format!(
-                                "task.update({tid}): deliveryMode=queue is unsupported for {:?}; \
-                                 use deliveryMode=steer or update the task when Created/Queued",
-                                existing_task.snapshot.status
-                            )));
-                        }
                         if tid == task_id {
                             return Some(err(format!(
                                 "task.update({tid}): cannot steer the task executing this tool; \
@@ -907,6 +911,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn task_update_tool_bug_0040_running_waiting_queue_metadata_only_rejects_without_writes() {
+        for status in [TaskStatus::Running, TaskStatus::Waiting] {
+            for fields in [
+                json!({"deliveryMode": "queue"}),
+                json!({"deliveryMode": "queue", "directive": "   "}),
+                json!({
+                    "deliveryMode": "queue",
+                    "title": "must not write",
+                    "progressNote": "must not write"
+                }),
+            ] {
+                let f = Bug0040Runtime::new();
+                f.install("target-a", status, &[]);
+                f.install("target-b", TaskStatus::Queued, &["target-a"]);
+                let a = f.evidence("target-a");
+                let b = f.evidence("target-b");
+                let task_count = f.rt.read_state().tasks.len();
+                let res = f.update("target-a", fields).await;
+                assert!(
+                    !res.ok && res.output.contains("target-a") && res.output.contains("queue"),
+                    "Running/Waiting explicit queue must fail before metadata writes: status={status:?}, output={}",
+                    res.output
+                );
+                assert_eq!(f.evidence("target-a"), a, "target Journal/state must stay unchanged");
+                assert_eq!(f.evidence("target-b"), b, "dependent Journal/state must stay unchanged");
+                assert_eq!(f.rt.read_state().tasks.len(), task_count);
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn task_update_tool_bug_0040_editable_directives_stay_on_each_requested_task() {
         let f = Bug0040Runtime::new();
         f.install("target-a", TaskStatus::Created, &[]);
@@ -1177,6 +1212,68 @@ mod tests {
         let new_hits = messages.iter().filter(|m| m.content.contains("interleaved directive")).count();
         assert_eq!(new_hits, 1, "the resumed turn must see the latest directive exactly once: {messages:?}");
         assert_eq!(f.evidence("target-b"), peer);
+    }
+
+    #[tokio::test]
+    async fn task_update_tool_bug_0040_resumed_window_delivers_all_updates_in_order() {
+        let f = Bug0040Runtime::new();
+        f.install("target-a", TaskStatus::Queued, &[]);
+        let target = f.rt.get_task("target-a").unwrap().snapshot;
+        let holder = "p-bug-0040:implicit".to_string();
+        let role = ha_types::ConsoleAgentRole::Implicit;
+        let (initial_messages, bound) = f
+            .rt
+            .assemble_turn_context("target-a", &target, &holder, role);
+        f.rt.save_live_turn_context(
+            "target-a",
+            crate::LiveTurnContext {
+                holder: holder.clone(),
+                role,
+                workspace_cwd: target.workspace_cwd.clone(),
+                checkpoint_count: 0,
+                seen_journal_len: bound,
+                messages: initial_messages,
+            },
+        );
+
+        let directives: Vec<String> = (1..=9).map(|i| format!("window directive {i}")).collect();
+        for directive in &directives {
+            let res = f.update(
+                "target-a",
+                json!({"deliveryMode": "queue", "directive": directive}),
+            ).await;
+            assert!(res.ok, "queued update must commit: {}", res.output);
+        }
+        let current = f.rt.get_task("target-a").unwrap().snapshot;
+        let (messages, consumed_bound) = f.rt.assemble_turn_context(
+            "target-a",
+            &current,
+            &holder,
+            role,
+        );
+        let joined = messages
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut previous = 0;
+        for directive in &directives {
+            let position = joined
+                .find(directive)
+                .unwrap_or_else(|| panic!("resumed window must deliver {directive}: {messages:?}"));
+            assert!(position >= previous, "task.updated entries must retain Journal order");
+            previous = position;
+        }
+        assert_eq!(
+            joined.matches("[任务指令更新 @").count(),
+            directives.len(),
+            "every resumed task.updated entry must enter messages"
+        );
+        assert_eq!(
+            consumed_bound,
+            f.rt.store.replay(&f.rt.store.journal_path("target-a")).len(),
+            "cursor advances only after the whole window was rendered"
+        );
     }
 
     #[tokio::test]
