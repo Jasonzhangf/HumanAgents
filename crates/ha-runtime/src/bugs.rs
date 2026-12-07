@@ -233,6 +233,20 @@ impl KernelRuntime {
         let Some(existing) = self.get_bug(bug_id) else {
             return Err(KernelError::Invalid(format!("bug not found: {bug_id}")));
         };
+        // State-machine law: `bug.reopened` is ONLY legal from a terminal state (Resolved/Closed).
+        // Calling reopen on an already-active bug (Open/InProgress/Reopened) must NOT emit a
+        // duplicate `bug.reopened` event or inflate `reopen_count`; record as a note instead.
+        if !existing.status.is_closed_like() {
+            return self.update_bug(
+                &existing.bug_id,
+                None,
+                Some(reason),
+                evidence,
+                None,
+                None,
+                updated_by,
+            );
+        }
         let mut data = BTreeMap::new();
         data.insert("bugId".into(), Value::String(existing.bug_id.clone()));
         data.insert("reason".into(), Value::String(reason.trim().to_string()));

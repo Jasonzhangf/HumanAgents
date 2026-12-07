@@ -4421,6 +4421,22 @@ fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts_resol
         reopened.resolution
     );
 
+    // Calling reopen_bug again while already Reopened must NOT inflate reopen_count
+    let dup_reopen = rt
+        .reopen_bug(
+            &bug.bug_id,
+            "重复复审备注（不应叠加重开次数）",
+            None,
+            Some("auditor"),
+            "gp-mvp:auditor",
+        )
+        .expect("idempotent reopen on already-reopened bug");
+    assert_eq!(dup_reopen.status, ha_types::BugStatus::Reopened);
+    assert_eq!(
+        dup_reopen.reopen_count, 1,
+        "calling reopen_bug on an already-active bug MUST NOT inflate reopen_count"
+    );
+
     // Re-resolve, then verify rejecting an obsolete ticket does NOT revert the resolved bug
     let tkt = rt
         .create_structured_ticket_with_bugs(
