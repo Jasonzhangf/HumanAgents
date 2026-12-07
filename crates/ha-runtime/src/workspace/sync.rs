@@ -82,7 +82,7 @@ impl KernelRuntime {
             .find(|w| w.id == ws_id)
             .map(|w| w.projects.iter().map(|p| p.id.clone()).collect())
             .ok_or_else(|| KernelError::Invalid(format!("unknown workspace: {ws_id}")))?;
-        let has_live = self.read_state().tasks().values().any(|t| {
+        let has_live = st.task_state.tasks().values().any(|t| {
             !t.archived
                 && t.status.is_live()
                 && t.project_id
