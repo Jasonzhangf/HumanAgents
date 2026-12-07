@@ -204,11 +204,16 @@ impl KernelRuntime {
                                 .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY)
                         };
                         let eff_role = ha_types::ConsoleAgentRole::from_agent_key(eff_holder);
-                        let is_control_plane = is_control_plane_role(eff_role);
+                        let is_independent_subagent = snap.subagent_role.is_some();
+                        let is_control_plane =
+                            is_control_plane_role(eff_role) && !is_independent_subagent;
                         if at_worker_cap && !is_control_plane {
                             continue;
                         }
-                        if !matches!(eff_role, ha_types::ConsoleAgentRole::Implicit) {
+                        let allows_concurrent =
+                            matches!(eff_role, ha_types::ConsoleAgentRole::Implicit)
+                                || is_independent_subagent;
+                        if !allows_concurrent {
                             let same_agent_busy = st.active.iter().any(|aid| {
                                 st.tasks
                                     .get(aid)

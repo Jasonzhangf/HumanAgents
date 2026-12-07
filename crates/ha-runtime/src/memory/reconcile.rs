@@ -350,10 +350,10 @@ impl KernelRuntime {
             }
         );
 
-        let auditor_key = if effective_pid == DEFAULT_GLOBAL_PROJECT_ID {
-            "global:auditor".to_string()
+        let reviewer_key = if effective_pid == DEFAULT_GLOBAL_PROJECT_ID {
+            "global:reviewer".to_string()
         } else {
-            format!("{effective_pid}:auditor")
+            format!("{effective_pid}:reviewer")
         };
         let created = self.create_task(
             crate::TaskCreateInput {
@@ -361,10 +361,10 @@ impl KernelRuntime {
                 directive,
                 workspace_cwd: cwd,
                 project_id: Some(effective_pid.clone()),
-                agent_key: Some(auditor_key.clone()),
-                initial_owner: Some(auditor_key),
+                agent_key: Some(reviewer_key.clone()),
+                initial_owner: Some(reviewer_key),
                 creator_id: Some(creator_tag),
-                subagent_role: Some(ha_types::SubagentRole::Auditor),
+                subagent_role: Some(ha_types::SubagentRole::Reviewer),
                 task_kind: Some(ha_types::TaskKind::Search),
                 write_scope: Vec::new(),
                 ..Default::default()

@@ -468,10 +468,10 @@ impl KernelRuntime {
             .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID)
             .to_string();
         let cwd = self.find_project_cwd(&pid);
-        let auditor_key = if pid == DEFAULT_GLOBAL_PROJECT_ID {
-            "global:auditor".to_string()
+        let reviewer_key = if pid == DEFAULT_GLOBAL_PROJECT_ID {
+            "global:reviewer".to_string()
         } else {
-            format!("{pid}:auditor")
+            format!("{pid}:reviewer")
         };
         let scope_label = match entry.scope {
             MemoryTargetScope::UserPreference => "用户偏好 (user_preference)",
@@ -481,8 +481,8 @@ impl KernelRuntime {
         let auto_flag = if auto_reject { "auto" } else { "manual" };
         let creator_tag = format!("framework-memory-reviewer:{id}:{auto_flag}");
         let directive = format!(
-            "[记忆提案独立深度审计 · 只读 Auditor]\n\
-            你是独立的只读深度审计 Agent（Auditor），使用专用审计模型核查下面这条待审批记忆提案（与项目显式 Agent / 隐式编排无关，严禁改代码或操作任何工单）：\n\
+            "[记忆提案独立审计 · 只读 Reviewer]\n\
+            你是独立的只读 Reviewer，请核查下面这条待审批记忆提案（与项目显式 Agent / 隐式编排无关，严禁改代码或操作任何工单）：\n\
             - 提案 ID：{id}\n\
             - 目标项目：{pid}\n\
             - 归属：{scope_label}\n\
@@ -506,10 +506,10 @@ impl KernelRuntime {
                 directive,
                 workspace_cwd: cwd,
                 project_id: Some(pid.clone()),
-                agent_key: Some(auditor_key.clone()),
-                initial_owner: Some(auditor_key),
+                agent_key: Some(reviewer_key.clone()),
+                initial_owner: Some(reviewer_key),
                 creator_id: Some(creator_tag),
-                subagent_role: Some(ha_types::SubagentRole::Auditor),
+                subagent_role: Some(ha_types::SubagentRole::Reviewer),
                 task_kind: Some(ha_types::TaskKind::Search),
                 write_scope: Vec::new(),
                 ..Default::default()
@@ -521,7 +521,7 @@ impl KernelRuntime {
             status: "running".to_string(),
             verdict: "pending".to_string(),
             reason: format!(
-                "已派发独立深度审计模型（Auditor）核查{}...",
+                "已并发派发独立 Reviewer 核查{}...",
                 if auto_reject { "（开启自动拒绝）" } else { "" }
             ),
             auto_rejected: false,

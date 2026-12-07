@@ -621,7 +621,7 @@ mod tests {
             .expect("should spawn reviewer task");
         let bad_tid = res_bad["reviewerTaskId"].as_str().unwrap().to_string();
         let bad_snap = rt.get_task(&bad_tid).unwrap().snapshot;
-        assert_eq!(bad_snap.subagent_role, Some(ha_types::SubagentRole::Auditor));
+        assert_eq!(bad_snap.subagent_role, Some(ha_types::SubagentRole::Reviewer));
         assert_eq!(bad_snap.project_id.as_deref(), Some(proj_id.as_str()));
         assert!(rt.complete_memory_independent_review(
             &bad_snap,

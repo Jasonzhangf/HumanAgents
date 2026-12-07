@@ -445,7 +445,7 @@ function renderMemoryPreviewPaneHtml(flatItems, selectedIdx, activeTab) {
       ? 'is-running'
       : (ra.verdict === 'reject' ? 'is-reject' : (ra.verdict === 'revise' ? 'is-running' : 'is-approve'));
     const badge = ra.status === 'running'
-      ? '<span class="mem-review-dot"></span>独立深度审计（Auditor）核查中...'
+      ? '<span class="mem-review-dot"></span>独立 Reviewer 并发审计中...'
       : (ra.verdict === 'reject'
           ? '独立审计建议：直接拒绝（无价值 / 流水账）'
           : (ra.verdict === 'revise'
