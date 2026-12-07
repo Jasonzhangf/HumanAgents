@@ -1978,9 +1978,55 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
   list-style: none;
   cursor: pointer;
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  column-gap: 8px;
+  row-gap: 6px;
   user-select: none;
+}
+.board-node-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.board-node-title {
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  line-height: 1.4;
+}
+.board-node-meta-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.board-role-pill {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+@media (max-width: 720px) {
+  .win-tree-children {
+    padding-left: 14px;
+  }
+  .win-tree-children > .win-tree-item::before {
+    left: -10px;
+  }
+  .win-tree-children > .win-tree-item::after {
+    left: -10px;
+    width: 10px;
+  }
+  .board-node-title-row {
+    flex: 1 1 calc(100% - 24px);
+  }
+  .board-node-meta-row {
+    width: 100%;
+    padding-left: 22px;
+  }
 }
 .win-tree-fold > summary.win-tree-summary::-webkit-details-marker {
   display: none;

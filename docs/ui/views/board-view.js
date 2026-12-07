@@ -106,12 +106,12 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
       const roleLabel = t.subagentRole || formatOwnerLabel(t.currentOwner || t.agentKey, t.ownerDisplayName);
       const modelBadge = t.providerId || t.modelOverride ? ` · ${t.providerId || 'default'}${t.modelOverride ? `/${t.modelOverride}` : ''}` : '';
       const headHtml = `
-        <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1;min-width:0;">
+        <span class="board-node-title-row">
           <span class="board-role-pill">${esc(roleLabel)}</span>
-          <strong style="word-break:break-word;min-width:120px;flex:1;">${esc(t.title)}</strong>
+          <strong class="board-node-title">${esc(t.title)}</strong>
           ${modelBadge ? `<span class="muted" style="font-size:10.5px;">${esc(modelBadge)}</span>` : ''}
         </span>
-        <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;flex-shrink:0;">
+        <span class="board-node-meta-row">
           ${timeLabel ? `<span class="timeline-time-pill">${esc(timeLabel)}</span>` : ''}
           ${formatTaskTrackingBadge(t)}
           <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
@@ -141,13 +141,13 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
       ? `<span class="board-count-pill">${esc(resolveProjectName(t.projectId))}</span>`
       : '';
     const rootHead = `
-      <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1;min-width:0;">
+      <span class="board-node-title-row">
         ${projBadgeHtml}
-        <strong>${esc(t.title)}</strong>
+        <strong class="board-node-title">${esc(t.title)}</strong>
         <span class="board-role-pill">${esc(ownerRole)}</span>
         ${children.length > 0 ? `<span class="board-count-pill">含 ${children.length} 个派发子任务</span>` : ''}
       </span>
-      <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
+      <span class="board-node-meta-row">
         ${timeLabel ? `<span class="timeline-time-pill">${esc(timeLabel)}</span>` : ''}
         ${formatTaskTrackingBadge(t)}
       </span>
