@@ -1227,28 +1227,33 @@ mod tests {
             .expect("approval.approve is a kernel tool");
         assert!(res.ok, "the call itself is accepted: {}", res.output);
 
-
-
-
-        // 1) The executor receives the refusal: `context.rs` injects exactly this `task.input`
-        //    entry into the next turn's model context, so the directive is readable by the executor
-        //    the moment that task runs again (human resolution, `task.resume`, or patrol wake-up).
+        // 1) The executor receives the refusal, and the handover survives a restart: this is the
+        //    real replay path (`rebuild_task_snapshot`), not the receipt. One journal event carries
+        //    both, so no interruption can leave the directive without the handover.
         let journal = rt.store.replay(&rt.store.journal_path(&tid));
-        let directive = journal
+        let refusal_events: Vec<_> = journal
             .iter()
-            .rev()
-            .find(|e| {
-                e.kind == "task.input"
-                    && e.data.get("source").and_then(|v| v.as_str())
-                        == Some("approval_refused_capability")
-            })
-            .map(|e| e.data.get("text").and_then(|v| v.as_str()).unwrap_or_default().to_string())
-            .unwrap_or_default();
-        assert!(
-            !directive.is_empty(),
-            "a refused capability approval MUST leave the executor a directive: {:?}",
-            journal.last().map(|e| e.kind.clone())
+            .filter(|e| e.kind == "task.blocked" && e.data.contains_key("executorDirective"))
+            .collect();
+        assert_eq!(
+            refusal_events.len(),
+            1,
+            "the handover must be exactly one event: {:?}",
+            journal.iter().map(|e| e.kind.clone()).collect::<Vec<_>>()
         );
+        assert!(
+            !journal
+                .iter()
+                .any(|e| e.data.get("source").and_then(|v| v.as_str())
+                    == Some("approval_refused_capability")),
+            "a second event would reopen the interrupted-handover window"
+        );
+        let directive = refusal_events[0]
+            .data
+            .get("executorDirective")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
         let cap = BlockedCapability::BulkDelete;
         assert!(directive.contains(cap.agent_approval_limitation()), "{directive}");
         // The entry must not read as a human decision: it carries its own origin, and the copy that
@@ -1281,6 +1286,19 @@ mod tests {
             !waiting.contains("人类已处理"),
             "nobody has resolved this request yet: {waiting}"
         );
+        // The notice IS the executor's directive: `turn_loop/context.rs` replays `snap.directive`
+        // into the next turn (and never reads `waiting_question`), so this is the only channel that
+        // actually reaches the executor of a restored, blocked task.
+        assert_eq!(
+            snap.directive, directive,
+            "the handover notice must reach the executor through the one channel it reads"
+        );
+        assert!(snap.directive.starts_with("[系统 · 审批能力拒绝通知]"), "{}", snap.directive);
+        assert!(
+            !snap.directive.contains("人类已处理"),
+            "nobody has resolved this request yet: {}",
+            snap.directive
+        );
         assert!(
             !rt.state.read().unwrap().queue.iter().any(|q| q == &tid),
             "a refused approval must not queue the task"
@@ -1308,6 +1326,151 @@ mod tests {
             rt.get_task(&tid).unwrap().snapshot.pending_approval.and_then(|a| a.blocked_capability),
             Some(BlockedCapability::BulkDelete),
             "the capability must still be refused, never granted"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// BUG-0033: the handover must survive an interruption at the journal level. The refusal used
+    /// to be written as `task.input` (directive) followed by `task.blocked` (pending approval). The
+    /// projection clears `pending_approval` on `task.input`, so a crash between the two appends
+    /// replayed into "Blocked, no pending approval, no blocked capability, no approver" — the
+    /// human-only request silently vanished. This drives the real replay path
+    /// (`rebuild_task_snapshot`) over a journal truncated at every prefix and asserts no prefix can
+    /// lose the handover while keeping the directive.
+    #[tokio::test]
+    async fn refused_capability_handover_survives_journal_truncation() {
+        use ha_types::BlockedCapability;
+        use ha_types::TaskStatus;
+
+        let dir = std::env::temp_dir()
+            .join(format!("ha-refused-replay-{}", uuid::Uuid::new_v4().simple()));
+        let rt = KernelRuntime::new(
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(dir.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            })),
+            false,
+        );
+        let task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "bulk delete cleanup".into(),
+                    directive: "clean the build dir".into(),
+                    project_id: Some("p1".into()),
+                    creator_id: Some("p1:explicit".into()),
+                    agent_key: Some("p1:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let tid = task.snapshot.task_id.clone();
+        rt.escalate_task_blocked_with_capability(
+            &tid,
+            ha_types::ApprovalKind::Permission,
+            "工具 exec_command 权限受阻：sandbox: bulk delete requires prior permission approval: rm -rf /tmp/x",
+            &[],
+            "p1:implicit",
+            Some(BlockedCapability::BulkDelete),
+        )
+        .unwrap();
+
+        // The refusal is the real kernel path: an agent-channel approve of a human-only capability.
+        let resolution = rt
+            .resolve_task_approval_decision(
+                &tid,
+                "approve",
+                "p1:explicit",
+                None,
+                ha_types::ApprovalChannel::Agent,
+            )
+            .await
+            .expect("an agent approve of a human-only capability is accepted, never granted");
+        assert_eq!(
+            resolution.outcome,
+            ha_types::ApprovalOutcome::ApproveRefusedCapability(BlockedCapability::BulkDelete)
+        );
+        let journal_path = rt.store.journal_path(&tid);
+        let before = rt.store.replay(&journal_path);
+        let refusal_index = before
+            .iter()
+            .position(|e| {
+                e.kind == "task.blocked" && e.data.contains_key("executorDirective")
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "the refusal must be one `task.blocked` carrying the directive: {:?}",
+                    before.iter().map(|e| e.kind.clone()).collect::<Vec<_>>()
+                )
+            });
+        let refusal = before[refusal_index].clone();
+        let notice = refusal
+            .data
+            .get("executorDirective")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        assert!(notice.starts_with("[系统 · 审批能力拒绝通知]"), "{notice}");
+
+        // Truncated journals are written to an isolated store root; every prefix is replayed through
+        // the real projection. Any prefix that contains the directive MUST also carry the handover.
+        let replay_root = dir.join("replay");
+        let replay_store = JsonlStore::new(&replay_root);
+        let replay_path = replay_store.journal_path(&tid);
+        for n in 1..=before.len() {
+            replay_store
+                .rewrite_atomic(&replay_path, &before[..n])
+                .expect("write truncated journal");
+            let rebuilt = replay_store
+                .rebuild_task_snapshot(&tid)
+                .expect("a truncated journal still rebuilds");
+            // The invariant is "the executor can read the notice ONLY when the handover is visible".
+            // A prefix where the notice has landed but the pending approval has not is exactly the
+            // lost-request state: the executor is told to wait for a human nobody can find.
+            let saw_notice = before[..n].iter().any(|e| {
+                e.data.get("text").and_then(|v| v.as_str()) == Some(notice.as_str())
+                    || e.data.get("executorDirective").and_then(|v| v.as_str())
+                        == Some(notice.as_str())
+                    || e.data.get("source").and_then(|v| v.as_str())
+                        == Some("approval_refused_capability")
+            });
+            if !saw_notice {
+                continue;
+            }
+            // From the directive's own entry onward, one event carries both facts, so the handover
+            // can never be separated from it by an interruption.
+            assert_eq!(
+                rebuilt.status,
+                TaskStatus::Blocked,
+                "prefix {n}: a replayed refusal leaves the task blocked"
+            );
+            let ap = rebuilt.pending_approval.clone().unwrap_or_else(|| {
+                panic!("prefix {n}: a replayed refusal MUST keep the pending approval")
+            });
+            assert_eq!(
+                ap.blocked_capability,
+                Some(BlockedCapability::BulkDelete),
+                "prefix {n}: the capability must survive replay"
+            );
+            assert_eq!(ap.current_approver, "human", "prefix {n}: the human owns the request");
+            assert!(ap.requires_human, "prefix {n}: the request is human-only");
+            assert_eq!(
+                rebuilt.waiting_question.as_deref(),
+                Some(notice.as_str()),
+                "prefix {n}: the executor still reads the directive after replay"
+            );
+            // `turn_loop/context.rs` only replays `directive`; if the notice is not there, a restored
+            // task blocks with an instruction no executor will ever see.
+            assert_eq!(
+                rebuilt.directive, notice,
+                "prefix {n}: the executor's only channel must carry the notice after replay"
+            );
+        }
+        assert!(
+            rt.store.replay(&journal_path).len() == before.len(),
+            "the live journal is untouched by the replay loop"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

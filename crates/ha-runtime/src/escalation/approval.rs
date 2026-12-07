@@ -350,11 +350,9 @@ impl KernelRuntime {
                 // performs an operation with zero effect on the requester while the request silently
                 // changes hands — the "approve → retry → blocked" loop in its least visible form.
                 //
-                // `task.input` is the one channel `context.rs` injects into the next turn, so the
-                // executor reads this the moment the task runs again (human resolution, `task.resume`,
-                // patrol wake-up). It is deliberately WITHOUT `enqueue`: a human-only capability has
-                // no agent-layer granter, so re-dispatching here would only make the executor retry a
-                // deletion the guard keeps refusing. The approver's call is a handover, not a resume.
+                // It is deliberately WITHOUT `enqueue`: a human-only capability has no agent-layer
+                // granter, so re-dispatching here would only make the executor retry a deletion the
+                // guard keeps refusing. The approver's call is a handover, not a resume.
                 //
                 // `context.rs` labels every `task.input` as "最新回复/输入", which reads as human input.
                 // So the notice carries its own origin and does NOT reuse `human_resolution_directive()`:
@@ -365,26 +363,19 @@ impl KernelRuntime {
                      请不要再重试该删除命令；保留目标目录，在收口说明中登记为待人类清理。其余工作继续推进。",
                     cap.agent_approval_limitation()
                 );
-                let mut inp = BTreeMap::new();
-                inp.insert("text".into(), Value::String(refusal_notice.clone()));
-                inp.insert(
-                    "source".into(),
-                    Value::String("approval_refused_capability".into()),
-                );
-                if !images.is_empty() {
-                    if let Ok(v) = serde_json::to_value(&images) {
-                        inp.insert("images".into(), v);
-                    }
-                }
-                self.store
-                    .append(&self.store.journal_path(task_id), "task.input", inp)?;
 
+                // ONE journal event, therefore one commit. Writing `task.input` and `task.blocked`
+                // separately would leave a window where the directive is on the journal but the
+                // handover (pending approval, approver=human) is not — the request would then be
+                // neither on the human's desk nor waiting on the executor. `task.blocked` carries
+                // the handover, and the snapshot projection derives the executor directive from it,
+                // so `context.rs` still replays it into the next turn.
+                //
+                // `images` are deliberately absent: only a human-channel call carries them, and a
+                // human channel never reaches this branch (it is the one channel that CAN grant, and
+                // is handled below).
                 let mut m = BTreeMap::new();
                 m.insert("reason".into(), Value::String(next.reason.clone()));
-                // `task.blocked` feeds one `waitingQuestion` slot. `reason` keeps the original tool
-                // refusal as the recorded cause; `executorDirective` is what the executor must read
-                // and wins that slot in the projection. `question` keeps its existing meaning (the
-                // approval question), so the approver-side readers are unaffected.
                 m.insert(
                     "executorDirective".into(),
                     Value::String(refusal_notice.clone()),

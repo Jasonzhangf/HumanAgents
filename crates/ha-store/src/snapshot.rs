@@ -257,14 +257,29 @@ impl JsonlStore {
                 "task.blocked" | "task.approval_requested" => {
                     status = TaskStatus::Blocked;
                     stage = Some(TaskStage::BlockedEscalated);
-                    // BUG-0033: an approval refusal hands the executor a directive. The original tool
-                    // refusal in `reason` stays on the task as the recorded cause; the directive is
-                    // what the executor must read, so it wins the single `waitingQuestion` slot.
-                    let reason = str_field(d, "executorDirective")
-                        .or_else(|| str_field(d, "reason"))
-                        .or_else(|| str_field(d, "question"))
-                        .unwrap_or_else(|| "任务受阻，等待权限或发起人审批".to_string());
-                    waiting_question = Some(reason.clone());
+                    // BUG-0033: a refused capability approval hands the executor a directive in the
+                    // SAME event as the handover. One event, therefore one commit: an interruption can
+                    // never leave the directive on the journal without the pending approval (which
+                    // `task.input` would clear), i.e. a task told to wait for a human nobody can find.
+                    //
+                    // `executorDirective` feeds both reader channels of a restored task:
+                    //   - `directive`, the sole channel `turn_loop/context.rs` replays into the next
+                    //     turn's model context (it never reads `waiting_question`);
+                    //   - `waiting_question`, what approval/observation readers surface first.
+                    // `reason` keeps the original tool refusal as the recorded cause and never wins
+                    // these slots.
+                    match str_field(d, "executorDirective").filter(|s| !s.trim().is_empty()) {
+                        Some(executor_directive) => {
+                            waiting_question = Some(executor_directive.clone());
+                            directive = executor_directive;
+                        }
+                        None => {
+                            let reason = str_field(d, "reason")
+                                .or_else(|| str_field(d, "question"))
+                                .unwrap_or_else(|| "任务受阻，等待权限或发起人审批".to_string());
+                            waiting_question = Some(reason);
+                        }
+                    }
                     if let Some(ap_val) = d.get("approval") {
                         if let Ok(ap) = serde_json::from_value::<ha_types::PendingApproval>(ap_val.clone()) {
                             pending_approval = Some(ap);
