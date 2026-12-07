@@ -62,6 +62,7 @@ const PROMPT_IMPLICIT: &str = include_str!("../prompts/implicit.md");
 const PROMPT_MEMORY: &str = include_str!("../prompts/memory.md");
 const PROMPT_PATROL: &str = include_str!("../prompts/patrol.md");
 const PROMPT_AUDITOR: &str = include_str!("../prompts/auditor.md");
+const PROMPT_PLANNER: &str = include_str!("../prompts/planner.md");
 const BUILTIN_SKILL_CEO_EXPLICIT_ROUTING: &str =
     include_str!("../skills/ceo-explicit-routing/SKILL.md");
 const BUILTIN_SKILL_CONCURRENT_DAG_SCHEDULING: &str =
@@ -90,6 +91,11 @@ pub fn role_system_prompt(role: ConsoleAgentRole) -> String {
 
 pub fn auditor_system_prompt() -> String {
     PROMPT_AUDITOR.trim().to_string()
+}
+
+pub fn planner_system_prompt() -> String {
+    let base = PROMPT_BASE.trim();
+    format!("{base}\n\n{}", PROMPT_PLANNER.trim())
 }
 
 pub const QQBOT_BRIDGE_SCRIPT: &str = include_str!("../scripts/qqbot-bridge.mjs");
