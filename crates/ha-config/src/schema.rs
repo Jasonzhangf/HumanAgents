@@ -8,6 +8,7 @@ pub const DEFAULT_GLOBAL_MAX_CONCURRENCY: usize = 32;
 pub const DEFAULT_PROJECT_HIGH_CONCURRENCY: bool = true;
 pub const DEFAULT_PROJECT_MAX_CONCURRENCY: usize = 8;
 pub const DEFAULT_MAX_SESSIONS_MB: u64 = 10240;
+pub const DEFAULT_HEADLESS_MAX_SESSIONS_MB: u64 = 1024;
 pub const DEFAULT_AUTO_ARCHIVE_AFTER_DAYS: u64 = 7;
 
 fn default_max_sessions_mb() -> u64 {

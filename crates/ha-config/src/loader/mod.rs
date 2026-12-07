@@ -127,10 +127,11 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         .ok()
         .map(|s| s.trim().trim_end_matches('/').to_string())
         .filter(|s| !s.is_empty());
-    let mut max_sessions_mb = std::env::var("HUMANAGENT_MAX_SESSIONS_MB")
+    let env_max_sessions_mb = std::env::var("HUMANAGENT_MAX_SESSIONS_MB")
         .ok()
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .unwrap_or(DEFAULT_MAX_SESSIONS_MB);
+        .and_then(|s| s.trim().parse::<u64>().ok());
+    let mut max_sessions_mb_explicit = env_max_sessions_mb.is_some();
+    let mut max_sessions_mb = env_max_sessions_mb.unwrap_or(DEFAULT_MAX_SESSIONS_MB);
     let mut auto_archive_after_days = std::env::var("HUMANAGENT_AUTO_ARCHIVE_DAYS")
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok())
@@ -256,6 +257,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
                 .or_else(|| get_usize(storage, "maxSessionsMb"))
             {
                 max_sessions_mb = n as u64;
+                max_sessions_mb_explicit = true;
             }
             if let Some(n) = get_usize(storage, "auto_archive_after_days")
                 .or_else(|| get_usize(storage, "autoArchiveAfterDays"))
@@ -433,6 +435,10 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
     }
     if let Some(m) = ov.max_sessions_mb {
         max_sessions_mb = m;
+        max_sessions_mb_explicit = true;
+    }
+    if !max_sessions_mb_explicit && (headless || low_power) {
+        max_sessions_mb = DEFAULT_HEADLESS_MAX_SESSIONS_MB;
     }
     if let Some(d) = ov.auto_archive_after_days {
         auto_archive_after_days = d;
