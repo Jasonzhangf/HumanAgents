@@ -8,6 +8,7 @@ import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 import { esc, formatOwnerLabel } from '../operators/task-tree.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
+import { withPreservedScroll } from '../operators/scroll-preserve.js';
 
 let inboxRenderSeq = 0;
 
@@ -304,37 +305,34 @@ export async function renderApprovalInboxView(containerEl, forceRedraw = false) 
       ` : ''}
     `;
 
-  containerEl.innerHTML = `
-    <div class="approval-inbox-root">
-      <div class="history-head">
-        <div>
-          <h3 style="margin:0;font-size:16px;">审批收件箱</h3>
-          <div class="task-meta">权限申请 ${permCount} 项 · 任务确认 ${taskCount} 项 · 点击卡片按钮立即生效并传导至执行 Agent</div>
+  withPreservedScroll(containerEl, () => {
+    containerEl.innerHTML = `
+      <div class="approval-inbox-root">
+        <div class="history-head">
+          <div>
+            <h3 style="margin:0;font-size:16px;">审批收件箱</h3>
+            <div class="task-meta">权限申请 ${permCount} 项 · 任务确认 ${taskCount} 项 · 点击卡片按钮立即生效并传导至执行 Agent</div>
+          </div>
+          <button type="button" class="subtle-btn" data-back-to-session="true">返回会话</button>
         </div>
-        <button type="button" class="subtle-btn" data-back-to-session="true">返回会话</button>
+        <div class="inbox-cat-tabs" role="tablist" aria-label="审批类型筛选">
+          <button type="button" role="tab" aria-selected="${filterCat === 'all'}" class="mem-tab-btn ${filterCat === 'all' ? 'active' : ''}" data-inbox-cat="all">
+            全部 <span class="mem-count-pill">${permCount + taskCount}</span>
+          </button>
+          <button type="button" role="tab" aria-selected="${filterCat === 'permission'}" class="mem-tab-btn ${filterCat === 'permission' ? 'active' : ''}" data-inbox-cat="permission">
+            权限申请 <span class="mem-count-pill">${permCount}</span>
+          </button>
+          <button type="button" role="tab" aria-selected="${filterCat === 'task'}" class="mem-tab-btn ${filterCat === 'task' ? 'active' : ''}" data-inbox-cat="task">
+            任务确认 / 方案 <span class="mem-count-pill">${taskCount}</span>
+          </button>
+        </div>
+        <div class="inbox-split">
+          <aside class="inbox-list-pane">${leftListHtml}</aside>
+          <section class="inbox-detail-pane">${rightDetailHtml}</section>
+        </div>
       </div>
-      <div class="inbox-cat-tabs" role="tablist" aria-label="审批类型筛选">
-        <button type="button" role="tab" aria-selected="${filterCat === 'all'}" class="mem-tab-btn ${filterCat === 'all' ? 'active' : ''}" data-inbox-cat="all">
-          全部 <span class="mem-count-pill">${permCount + taskCount}</span>
-        </button>
-        <button type="button" role="tab" aria-selected="${filterCat === 'permission'}" class="mem-tab-btn ${filterCat === 'permission' ? 'active' : ''}" data-inbox-cat="permission">
-          权限申请 <span class="mem-count-pill">${permCount}</span>
-        </button>
-        <button type="button" role="tab" aria-selected="${filterCat === 'task'}" class="mem-tab-btn ${filterCat === 'task' ? 'active' : ''}" data-inbox-cat="task">
-          任务确认 / 方案 <span class="mem-count-pill">${taskCount}</span>
-        </button>
-      </div>
-      <div class="inbox-split">
-        <aside class="inbox-list-pane">${leftListHtml}</aside>
-        <section class="inbox-detail-pane">${rightDetailHtml}</section>
-      </div>
-    </div>
-  `;
+    `;
+  });
   containerEl.dataset.inboxSig = nextSig;
   state.lastApprovalInboxData = data;
-
-  const listPane = containerEl.querySelector('.inbox-list-pane');
-  const detailPane = containerEl.querySelector('.inbox-detail-pane');
-  if (listPane) listPane.scrollTop = prevListScroll;
-  if (detailPane) detailPane.scrollTop = prevDetailScroll;
 }

@@ -7,6 +7,7 @@ import { apiClient } from '../api/client.js';
 import { state, resolveProjectName } from '../state/store.js';
 import { esc } from '../operators/task-tree.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
+import { withPreservedScroll } from '../operators/scroll-preserve.js';
 
 let memoryRenderSeq = 0;
 
@@ -643,14 +644,16 @@ export async function renderMemoryApprovalsView(containerEl, projectId, forceRed
     </div>
   `;
 
-  containerEl.innerHTML = `<div class="mem-approvals-root mem-center-root">${headerHtml}${reconcileHtml}${splitHtml}</div>`;
+  const doRender = () => {
+    containerEl.innerHTML = `<div class="mem-approvals-root mem-center-root">${headerHtml}${reconcileHtml}${splitHtml}</div>`;
+  };
+  if (stillSameScope) {
+    withPreservedScroll(containerEl, doRender);
+  } else {
+    doRender();
+  }
   containerEl.dataset.memViewScope = scopeKey;
   containerEl.dataset.memRenderSig = nextSig;
-
-  const listPane = containerEl.querySelector('.mem-center-list');
-  const previewPane = containerEl.querySelector('.mem-center-preview');
-  if (listPane) listPane.scrollTop = prevListScroll;
-  if (previewPane) previewPane.scrollTop = prevPreviewScroll;
   if (searchFocused) {
     const inp = containerEl.querySelector('input[data-mem-search]');
     if (inp) {

@@ -28,6 +28,7 @@ import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderBoardView } from './board-view.js';
 import { renderBrowserView, stopBrowserStreamLoop } from './browser-view.js';
 import { renderRegistryTree } from './debug-pane.js';
+import { withPreservedScroll } from '../operators/scroll-preserve.js';
 
 export function parseTraceSemantic(entry) {
   const d = entry?.data || {};
@@ -570,7 +571,9 @@ export async function openPanel(kind, taskId, els) {
     ].join('');
     if (targetContentEl.dataset.lastTicketsHtml !== nextTicketsHtml) {
       targetContentEl.dataset.lastTicketsHtml = nextTicketsHtml;
-      targetContentEl.innerHTML = nextTicketsHtml;
+      withPreservedScroll(targetContentEl, () => {
+        targetContentEl.innerHTML = nextTicketsHtml;
+      });
       targetContentEl.querySelectorAll('[data-ticket-status-filter]').forEach((btn) => {
         btn.addEventListener('click', () => {
           targetContentEl.dataset.ticketStatusFilter = btn.getAttribute('data-ticket-status-filter') || 'all';

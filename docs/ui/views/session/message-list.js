@@ -9,6 +9,7 @@ import { isHumanApprovalRequired } from '../../operators/status-selector.js';
 import { esc, formatOwnerLabel } from '../../operators/task-tree.js';
 import { formatElapsed, renderMarkdown } from '../../operators/checkpoint-view.js';
 import { captureFoldState, restoreFoldState } from '../../operators/fold-state.js';
+import { captureScrollState, restoreScrollState } from '../../operators/scroll-preserve.js';
 import {
   resolveToolDisplay,
   formatParsedShellPayload,
@@ -410,8 +411,10 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     }
     chatFeedEl.dataset.lastHtml = itemsHtml;
     const chatFolds = captureFoldState(chatFeedEl);
+    const chatScroll = captureScrollState(chatFeedEl);
     chatFeedEl.innerHTML = itemsHtml;
     restoreFoldState(chatFeedEl, chatFolds);
+    restoreScrollState(chatFeedEl, chatScroll, { restoreRootTop: !state.sessionStickToBottom });
     restoreWaitingInputFocus(chatFeedEl, chatFocus);
     if (focusedTask) {
       const restoredContainer = document.getElementById('focused-task-journal-stream');
