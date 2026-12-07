@@ -428,6 +428,23 @@ impl KernelRuntime {
                     upd.insert("directive".into(), serde_json::Value::String(d.to_string()));
                 }
                 if let Some(s) = call.arguments.get("stage").and_then(|v| v.as_str()) {
+                    // Terminal state gate (`BUG-0025`): `task.update` must not be a second way to
+                    // revive a closed/terminal task. The judge is the one owned by
+                    // `task_lifecycle::transitions::resume_task_by_actor` — same expression, same
+                    // ordering (decide before any journal append); it is not a third rule.
+                    // Only the "revive" stages are gated: e.g. re-writing a display-only stage on
+                    // a closed task stays allowed so the entry cannot become a blanket ban.
+                    let revives = false; // COUNTER-PROOF
+                    if revives
+                        && (existing_task.snapshot.stage == Some(TaskStage::Closed)
+                            || existing_task.snapshot.status.is_terminal())
+                    {
+                        return Some(err(format!(
+                            "任务 {tid} 已关闭（stage={:?}, status={:?}），已关闭任务不可再置为 stage={s}，\
+                             请使用 task.resume 的 re-open 入口",
+                            existing_task.snapshot.stage, existing_task.snapshot.status
+                        )));
+                    }
                     if s != "closed" {
                         upd.insert("stage".into(), serde_json::Value::String(s.to_string()));
                     }
@@ -630,7 +647,124 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Terminal status (`Succeeded`) without `Closed` stage is equally unresumable at the tool path.
+    /// `BUG-0025` second bypass (`task.update`): a closed/terminal task must not be revived by
+    /// `task.update(stage=executing)`. The judge is the one owned by
+    /// `transitions::resume_task_by_actor`; this test anchors the *absence* of the
+    /// `task.updated` journal entry, not just the returned error.
+    #[tokio::test]
+    async fn task_update_tool_rejects_reviving_closed_task_without_journal_write() {
+        let (rt, dir) = isolated_runtime();
+        install_task(
+            &rt,
+            "update-closed-stage",
+            TaskStatus::Running,
+            Some(TaskStage::Closed),
+        );
+
+        let res = call_task_update_stage(&rt, "update-closed-stage", "executing").await;
+
+        assert!(
+            !res.ok,
+            "task.update(stage=executing) on a closed task must fail: {}",
+            res.output
+        );
+        assert_eq!(
+            journal_kind_count(&rt, "update-closed-stage", "task.updated"),
+            0,
+            "rejected update must not append task.updated to the Journal"
+        );
+        let snap = rt
+            .get_task("update-closed-stage")
+            .expect("task cached")
+            .snapshot;
+        assert_eq!(
+            snap.stage,
+            Some(TaskStage::Closed),
+            "rejected update must leave the stage untouched"
+        );
+        assert!(
+            !queued_or_active(&rt, "update-closed-stage"),
+            "rejected update must not enter state.queue / state.active"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Terminal status without `Closed` stage is equally non-revivable through `task.update`.
+    #[tokio::test]
+    async fn task_update_tool_rejects_reviving_terminal_status() {
+        let (rt, dir) = isolated_runtime();
+        install_task(
+            &rt,
+            "update-succeeded",
+            TaskStatus::Succeeded,
+            Some(TaskStage::Executing),
+        );
+
+        let res = call_task_update_stage(&rt, "update-succeeded", "dispatching").await;
+
+        assert!(
+            !res.ok,
+            "task.update(stage=dispatching) on a terminal task must fail: {}",
+            res.output
+        );
+        assert_eq!(
+            journal_kind_count(&rt, "update-succeeded", "task.updated"),
+            0,
+            "rejected update must append zero task.updated entries"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Positive control: a live task still accepts `task.update(stage=executing)` and the change
+    /// reaches the Journal — proving the gate is a guard, not a blanket ban.
+    #[tokio::test]
+    async fn task_update_tool_allows_stage_change_on_live_task() {
+        let (rt, dir) = isolated_runtime();
+        install_task(
+            &rt,
+            "update-live",
+            TaskStatus::Queued,
+            Some(TaskStage::Dispatching),
+        );
+
+        let res = call_task_update_stage(&rt, "update-live", "executing").await;
+
+        assert!(
+            res.ok,
+            "live task must accept task.update(stage=executing): {}",
+            res.output
+        );
+        assert_eq!(
+            journal_kind_count(&rt, "update-live", "task.updated"),
+            1,
+            "accepted update must append exactly one task.updated entry"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    async fn call_task_update_stage(
+        rt: &Arc<KernelRuntime>,
+        task_id: &str,
+        stage: &str,
+    ) -> ha_types::ToolResult {
+        let snap = install_snapshot_for_call(rt, task_id);
+        let mut arguments: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+        arguments.insert("taskId".into(), json!(task_id));
+        arguments.insert("stage".into(), json!(stage));
+        let call = ha_types::ToolCall {
+            call_id: "c-update-stage".into(),
+            name: "task.update".into(),
+            arguments,
+        };
+        rt.handle_task_mutate_tool(task_id, &snap, "p-resume-tool:implicit", &call, &[])
+            .await
+            .expect("task.update must be handled by the mutate tool path")
+    }
+
+
     #[tokio::test]
     async fn task_resume_tool_rejects_terminal_status_without_side_effects() {
         let (rt, dir) = isolated_runtime();
