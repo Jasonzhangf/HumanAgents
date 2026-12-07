@@ -3653,6 +3653,90 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
   color: var(--muted);
   padding: 2px 4px;
 }
+.mem-tree-root {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.mem-tree-section {
+  border: 1px solid var(--divider);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.015);
+  overflow: hidden;
+}
+.mem-tree-section-head {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.03);
+  cursor: pointer;
+  user-select: none;
+}
+.mem-tree-section-head::-webkit-details-marker,
+.mem-tree-project-head::-webkit-details-marker {
+  display: none;
+}
+.mem-tree-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.mem-tree-caret {
+  display: inline-block;
+  font-size: 10px;
+  color: var(--muted);
+  transition: transform 0.14s ease;
+}
+.mem-tree-section[open] > .mem-tree-section-head .mem-tree-caret,
+.mem-tree-project[open] > .mem-tree-project-head .mem-tree-caret {
+  transform: rotate(90deg);
+}
+.mem-tree-section-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 8px 8px 12px;
+  border-top: 1px solid var(--divider);
+}
+.mem-tree-project {
+  border-left: 2px solid rgba(96, 165, 250, 0.32);
+  padding-left: 8px;
+  margin-left: 2px;
+}
+.mem-tree-project-head {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 6px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+.mem-tree-project-head:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+.mem-tree-project-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 0 2px 12px;
+  border-left: 1px dashed rgba(148, 163, 184, 0.25);
+  margin-left: 6px;
+}
+.mem-tree-empty {
+  font-size: 11.5px;
+  color: var(--muted);
+  padding: 4px 6px;
+}
 .mem-list-row {
   text-align: left;
   width: 100%;
