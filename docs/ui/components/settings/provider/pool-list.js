@@ -27,12 +27,13 @@ export function createPoolListRenderer(state) {
 
     if (!state.routingDraft) {
       const mkSlot = (k, fallbackKey = null) => {
-        const src = (subDefaults[k] && (subDefaults[k].provider || subDefaults[k].model))
+        const src = (subDefaults[k] && (subDefaults[k].provider || subDefaults[k].model || subDefaults[k].effort))
           ? subDefaults[k]
           : (fallbackKey ? subDefaults[fallbackKey] : null);
         return {
           provider: src?.provider || '',
           model: src?.model || '',
+          effort: src?.effort || '',
           fallbackProvider: src?.fallbackProvider || '',
           fallbackModel: src?.fallbackModel || '',
           failoverStrategy: src?.failoverStrategy || 'on_failure',
@@ -258,6 +259,18 @@ export function createPoolListRenderer(state) {
             </div>
           ` : ''}
           ${state.codexStep === 3 ? `
+            <label class="ws-modal-field">
+              <span>默认思考档位（Codex / GPT 1:1 映射，可被下方角色路由覆盖）</span>
+              <select id="prov-effort" class="ws-modal-input">
+                <option value="" ${!state.draft.effort ? 'selected' : ''}>（默认：按角色 / 模型默认）</option>
+                <option value="off" ${state.draft.effort === 'off' ? 'selected' : ''}>off（关闭）</option>
+                <option value="low" ${state.draft.effort === 'low' ? 'selected' : ''}>low</option>
+                <option value="medium" ${state.draft.effort === 'medium' ? 'selected' : ''}>medium</option>
+                <option value="high" ${state.draft.effort === 'high' ? 'selected' : ''}>high</option>
+                <option value="xhigh" ${state.draft.effort === 'xhigh' ? 'selected' : ''}>xhigh</option>
+                <option value="max" ${state.draft.effort === 'max' ? 'selected' : ''}>max（映射到 xhigh）</option>
+              </select>
+            </label>
             ${renderModelsEditorBlock(true)}
             ${renderHeadersBlock()}
             ${renderProbeBanner()}
@@ -290,7 +303,7 @@ export function createPoolListRenderer(state) {
               </select>
             </label>
           </div>
-          <div style="display:grid;grid-template-columns:1.3fr 1fr;gap:10px;">
+          <div style="display:grid;grid-template-columns:1.3fr 1fr 0.8fr;gap:10px;">
             <label class="ws-modal-field">
               <span>Base URL</span>
               <input type="text" id="prov-baseurl" class="ws-modal-input" placeholder="http://127.0.0.1:4444 或 https://api.openai.com" value="${esc(state.draft.baseUrl)}" />
@@ -298,6 +311,18 @@ export function createPoolListRenderer(state) {
             <label class="ws-modal-field">
               <span>API Key（可选，留空保持原值）</span>
               <input type="password" id="prov-apikey" class="ws-modal-input" placeholder="${state.draft.hasApiKey ? '已配置（留空不改）' : '留空免鉴权或输入 Key'}" value="${esc(state.draft.apiKey || '')}" />
+            </label>
+            <label class="ws-modal-field">
+              <span>默认思考档位（GPT/Claude）</span>
+              <select id="prov-effort" class="ws-modal-input">
+                <option value="" ${!state.draft.effort ? 'selected' : ''}>（默认）</option>
+                <option value="off" ${state.draft.effort === 'off' ? 'selected' : ''}>off</option>
+                <option value="low" ${state.draft.effort === 'low' ? 'selected' : ''}>low</option>
+                <option value="medium" ${state.draft.effort === 'medium' ? 'selected' : ''}>medium</option>
+                <option value="high" ${state.draft.effort === 'high' ? 'selected' : ''}>high</option>
+                <option value="xhigh" ${state.draft.effort === 'xhigh' ? 'selected' : ''}>xhigh</option>
+                <option value="max" ${state.draft.effort === 'max' ? 'selected' : ''}>max</option>
+              </select>
             </label>
           </div>
           ${renderHeadersBlock()}
@@ -333,10 +358,13 @@ export function createPoolListRenderer(state) {
             <label class="ws-modal-field">
               <span>默认推理档位</span>
               <select id="prov-effort" class="ws-modal-input">
+                <option value="" ${!state.draft.effort ? 'selected' : ''}>（默认：按角色）</option>
+                <option value="off" ${state.draft.effort === 'off' ? 'selected' : ''}>off</option>
                 <option value="low" ${state.draft.effort === 'low' ? 'selected' : ''}>low</option>
-                <option value="medium" ${!state.draft.effort || state.draft.effort === 'medium' ? 'selected' : ''}>medium</option>
+                <option value="medium" ${state.draft.effort === 'medium' ? 'selected' : ''}>medium</option>
                 <option value="high" ${state.draft.effort === 'high' ? 'selected' : ''}>high</option>
                 <option value="xhigh" ${state.draft.effort === 'xhigh' ? 'selected' : ''}>xhigh</option>
+                <option value="max" ${state.draft.effort === 'max' ? 'selected' : ''}>max</option>
               </select>
             </label>
           </div>
@@ -388,6 +416,14 @@ export function createPoolListRenderer(state) {
       return `<div style="grid-column:2 / 4;font-size:11px;color:${q.limitReached ? '#fca5a5' : '#86efac'};margin-top:-3px;">订阅额度：${esc(parts.join(' · '))}</div>`;
     };
 
+    const roleBuiltInEffortLabel = (slotKey) => {
+      if (slotKey === 'task_review' || slotKey === 'memory_review' || slotKey === 'auditor' || slotKey === 'reviewer') {
+        return '默认: medium';
+      }
+      if (slotKey === 'worker') return '默认: high';
+      return '默认';
+    };
+
     const renderRouteRow = (slotKey, title, selectedProv, selectedModel, allowFollowDefault, slotObj = null) => {
       const effectiveProv = selectedProv || (allowFollowDefault ? state.routingDraft.defaultProvider : '');
       const availModels = modelsForProvider(pool, effectiveProv);
@@ -402,6 +438,18 @@ export function createPoolListRenderer(state) {
         ...(allowFollowDefault ? [`<option value="">（跟随全局默认）</option>`] : []),
         ...enabledPool.map((p) => `<option value="${esc(p.id)}" ${selectedProv === p.id ? 'selected' : ''}>[${esc(p.id)}] ${esc(p.label || p.id)}</option>`),
       ].join('');
+      const selectedEffort = slotObj?.effort || '';
+      const effortSelectHtml = allowFollowDefault && slotObj
+        ? `<select class="ws-modal-input" data-route-effort="${slotKey}" title="思考强度 (Thinking Effort)，对 Codex / GPT / AGY / Claude 1:1 映射">
+            <option value="" ${!selectedEffort ? 'selected' : ''}>${esc(roleBuiltInEffortLabel(slotKey))}</option>
+            <option value="off" ${selectedEffort === 'off' ? 'selected' : ''}>off</option>
+            <option value="low" ${selectedEffort === 'low' ? 'selected' : ''}>low</option>
+            <option value="medium" ${selectedEffort === 'medium' ? 'selected' : ''}>medium</option>
+            <option value="high" ${selectedEffort === 'high' ? 'selected' : ''}>high</option>
+            <option value="xhigh" ${selectedEffort === 'xhigh' ? 'selected' : ''}>xhigh</option>
+            <option value="max" ${selectedEffort === 'max' ? 'selected' : ''}>max</option>
+          </select>`
+        : '<span class="muted" style="font-size:11px;text-align:center;">按角色</span>';
       let fbRow = '';
       if (allowFollowDefault && slotObj) {
         const fbProv = slotObj.fallbackProvider || '';
@@ -420,13 +468,15 @@ export function createPoolListRenderer(state) {
           <span style="font-size:11px;color:var(--muted);padding-left:10px;">↳ 失效备用</span>
           <select class="ws-modal-input" data-route-fb-prov="${slotKey}" style="font-size:11.5px;opacity:0.88;">${fbProvOpts}</select>
           <select class="ws-modal-input" data-route-fb-model="${slotKey}" style="font-size:11.5px;opacity:0.88;">${fbModelOpts}</select>
+          <span></span>
         `;
       }
       return `
-        <div style="display:grid;grid-template-columns:140px 1fr 1fr;gap:6px 8px;align-items:center;padding-bottom:6px;border-bottom:1px solid rgba(255,255,255,0.05);">
+        <div style="display:grid;grid-template-columns:140px 1fr 1fr 112px;gap:6px 8px;align-items:center;padding-bottom:6px;border-bottom:1px solid rgba(255,255,255,0.05);">
           <span style="font-size:12px;color:#cbd5e1;">${esc(title)}</span>
           <select class="ws-modal-input" data-route-prov="${slotKey}">${provOptions}</select>
           <select class="ws-modal-input" data-route-model="${slotKey}">${modelOptions}</select>
+          ${effortSelectHtml}
           ${renderInlineRouteQuota(effectiveProv)}
           ${fbRow}
         </div>
@@ -447,10 +497,11 @@ export function createPoolListRenderer(state) {
           <strong style="font-size:12.5px;">二、默认选择与子 Agent 角色路由（Provider + 模型）</strong>
           <span class="muted" style="font-size:11px;">先选 Provider ID，再从该 Provider 的模型列表选择模型</span>
         </div>
-        <div style="display:grid;grid-template-columns:140px 1fr 1fr;gap:8px;font-size:11px;" class="muted">
+        <div style="display:grid;grid-template-columns:140px 1fr 1fr 112px;gap:8px;font-size:11px;" class="muted">
           <span>作用域 / 角色</span>
           <span>Provider ID</span>
           <span>选用模型</span>
+          <span>思考档位</span>
         </div>
         ${renderRouteRow('global', '全局默认', state.routingDraft.defaultProvider, state.routingDraft.defaultModel, false)}
         ${renderRouteRow('ceo', 'CEO 显式总控', state.routingDraft.ceo.provider, state.routingDraft.ceo.model, true, state.routingDraft.ceo)}

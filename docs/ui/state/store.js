@@ -55,7 +55,15 @@ export function findCurrentSelection() {
   const ceoEntry = allProjects.find((x) => x.scopeType === 'global' && x.p.agents.some((a) => a.role === 'ceo'));
   const entry = allProjects.find((x) => x.p.id === state.projId) || ceoEntry || allProjects[0];
   if (!entry) return { scopeType: 'global', ws: null, proj: null, agent: null };
-  const agent = entry.p.agents.find((a) => a.key === state.agentKey) || entry.p.agents.find((a) => a.role === 'ceo') || entry.p.agents[0] || null;
+  const exactAgent = entry.p.agents.find((a) => a.key === state.agentKey);
+  const virtualPeerAgent = !exactAgent && state.agentKey && state.agentKey.startsWith(`${entry.p.id}:`)
+    ? (state.agentKey.endsWith(':reviewer')
+        ? { key: state.agentKey, role: 'reviewer', name: '独立 Reviewer', live: true }
+        : (state.agentKey.endsWith(':auditor')
+            ? { key: state.agentKey, role: 'auditor', name: '深度审计 Auditor', live: true }
+            : null))
+    : null;
+  const agent = exactAgent || virtualPeerAgent || entry.p.agents.find((a) => a.role === 'ceo') || entry.p.agents[0] || null;
   return { scopeType: entry.scopeType, ws: entry.ws, proj: entry.p, agent };
 }
 

@@ -243,11 +243,18 @@ export const apiClient = {
   acpCall: (method, params = {}) => defaultNode.acpCall(method, params),
   getRuntimeStatus: () => requestJson('/api/runtime/status'),
   getStartupGate: () => requestJson('/api/runtime/startup-gate').catch(() => null),
-  resolveStartupGate: (allowInference) => requestJson('/api/runtime/startup-gate/resolve', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ allowInference: Boolean(allowInference) }),
-  }),
+  resolveStartupGate: (allowInference) => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
+    return requestJson('/api/runtime/startup-gate/resolve', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ allowInference: Boolean(allowInference) }),
+      ...(controller ? { signal: controller.signal } : {}),
+    }).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+  },
   getClusterStatus: () => requestJson('/api/cluster/status').catch(() => null),
   getDaemonPermissions: () => requestJson('/api/daemon/permissions').catch(() => null),
   activateDaemonPermission: (id) => requestJson('/api/daemon/permissions/activate', {
@@ -409,6 +416,9 @@ export const apiClient = {
     agentKey ? `/api/approvals?agentKey=${encodeURIComponent(agentKey)}` : '/api/approvals',
   ).catch(() => ({ approvals: [] })),
   getApprovalInbox: () => requestJson('/api/approvals/inbox').catch(() => ({ totalTickets: 0, totalItems: 0, projects: [], tickets: [] })),
+  auditApprovalTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/approval/audit`, {
+    method: 'POST',
+  }),
   resolveApprovalInbox: (items, actor = 'human') => requestJson('/api/approvals/inbox/resolve', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

@@ -567,10 +567,11 @@ mod tests {
             ha_types::ConsoleAgentRole::from_agent_key("proj-a:patrol"),
             ha_types::ConsoleAgentRole::Patrol
         );
-        assert_eq!(
-            ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Patrol),
-            ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Explicit)
-        );
+        let patrol_tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Patrol);
+        assert!(patrol_tools.contains(&"patrol.update"));
+        assert!(patrol_tools.contains(&"ask.agent"));
+        assert!(!patrol_tools.contains(&"ask.user"));
+        assert!(!patrol_tools.contains(&"write_file"));
 
         // 3. Reject non-patrol/non-explicit runner roles (e.g. `:implicit`)
         let bad = rt.create_patrol_job(CreatePatrolJobParams {

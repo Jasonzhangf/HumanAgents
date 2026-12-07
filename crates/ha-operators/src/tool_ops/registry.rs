@@ -106,20 +106,20 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
             name: "task.create".into(),
             description: if matches!(
                 role,
-                ha_types::ConsoleAgentRole::Explicit
-                    | ha_types::ConsoleAgentRole::Ceo
-                    | ha_types::ConsoleAgentRole::Patrol
+                ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
             ) {
-                "Dispatch an execution task to this project's Implicit Orchestration Agent (<project>:implicit). Explicit/CEO/Patrol has NO subagent-spawning capability; only the Implicit Agent can fan out parallel subagents, reviewers, planners, or DAG waves.".into()
+                "Dispatch an execution task to this project's Implicit Orchestration Agent (<project>:implicit), OR set subagentRole=\"reviewer\" to dispatch an independent read-only Reviewer (<project>:reviewer) to verify a report or proposed adjudication before you decide. Explicit/CEO never spawns planner/worker subagents or DAG waves.".into()
+            } else if role == ha_types::ConsoleAgentRole::Patrol {
+                "Dispatch an execution task to this project's Implicit Orchestration Agent (<project>:implicit). Patrol has NO subagent-spawning capability.".into()
             } else {
                 "Create a managed task or parallel subagent (planner/reviewer/worker) with optional dependsOn and disjoint writeScope (no separate git worktree).".into()
             },
             parameters: if matches!(
                 role,
-                ha_types::ConsoleAgentRole::Explicit
-                    | ha_types::ConsoleAgentRole::Ceo
-                    | ha_types::ConsoleAgentRole::Patrol
+                ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
             ) {
+                json!({ "type": "object", "properties": { "title": { "type": "string" }, "directive": { "type": "string" }, "taskKind": { "type": "string", "enum": ["simple", "search", "coding", "debug"] }, "subagentRole": { "type": "string", "enum": ["reviewer"], "description": "Optional: set to 'reviewer' ONLY when dispatching an independent read-only Reviewer to verify facts or audit a proposed adjudication before you decide; omit when dispatching execution work to :implicit." }, "deliveryMode": { "type": "string", "enum": ["parallel", "queue", "steer"], "description": "Dispatch mode: parallel (default, concurrent runtime), queue (wait behind current running task; editable before start with zero interruption), steer (immediately preempt target running task and update plan)." }, "targetTaskId": { "type": "string", "description": "Target running taskId when deliveryMode=\"steer\"." }, "afterTaskId": { "type": "string", "description": "Optional predecessor taskId when deliveryMode=\"queue\"." }, "bugIds": { "type": "array", "items": { "type": "string" }, "description": "Canonical BUG-... / FEAT-... IDs carried by this task; runtime auto-injects their truth and links the minted Ticket." } }, "required": ["title", "directive"] })
+            } else if role == ha_types::ConsoleAgentRole::Patrol {
                 json!({ "type": "object", "properties": { "title": { "type": "string" }, "directive": { "type": "string" }, "taskKind": { "type": "string", "enum": ["simple", "search", "coding", "debug"] }, "deliveryMode": { "type": "string", "enum": ["parallel", "queue", "steer"], "description": "Dispatch mode: parallel (default, concurrent runtime), queue (wait behind current running task; editable before start with zero interruption), steer (immediately preempt target running task and update plan)." }, "targetTaskId": { "type": "string", "description": "Target running taskId when deliveryMode=\"steer\"." }, "afterTaskId": { "type": "string", "description": "Optional predecessor taskId when deliveryMode=\"queue\"." }, "bugIds": { "type": "array", "items": { "type": "string" }, "description": "Canonical BUG-... / FEAT-... IDs carried by this task; runtime auto-injects their truth and links the minted Ticket." } }, "required": ["title", "directive"] })
             } else {
                 json!({ "type": "object", "properties": { "title": { "type": "string" }, "directive": { "type": "string" }, "taskKind": { "type": "string", "enum": ["simple", "search", "coding", "debug"], "description": "Task classification: simple (direct answer), search (read-only lookup, no mandatory planner/reviewer), coding (enforces planner + reviewer receipt), debug (enforces planner + reviewer receipt even for root-cause analysis)." }, "deliveryMode": { "type": "string", "enum": ["parallel", "queue", "steer"], "description": "Dispatch mode: parallel (default), queue (serialize behind active/afterTaskId; editable before start), steer (preempt & redirect targetTaskId)." }, "targetTaskId": { "type": "string" }, "afterTaskId": { "type": "string" }, "toAgentKey": { "type": "string" }, "parentTaskId": { "type": "string" }, "subagentRole": { "type": "string", "enum": ["planner", "reviewer", "worker"] }, "dependsOn": { "type": "array", "items": { "type": "string" } }, "writeScope": { "type": "array", "items": { "type": "string" } }, "bugIds": { "type": "array", "items": { "type": "string" }, "description": "Optional canonical BUG-... / FEAT-... IDs carried by this task." }, "providerId": { "type": "string", "description": "Optional alternative providerId when recovering from a failed subagent provider." } }, "required": ["title", "directive"] })

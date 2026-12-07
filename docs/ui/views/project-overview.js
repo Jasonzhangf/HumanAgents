@@ -7,6 +7,7 @@ import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 import { esc, formatOwnerLabel, buildTaskHierarchy, computeProjectStats } from '../operators/task-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
+import { isHumanApprovalRequired } from '../operators/status-selector.js';
 
 function cleanOneLine(raw, maxLen = 110) {
   const firstLine = String(raw || '')
@@ -174,14 +175,7 @@ export async function renderProjectOverview(containerEl, proj) {
 
   // Waiting / Blocked tasks that genuinely require human approval or input
   const attentionTasks = tasks
-    .filter((t) => {
-      if (t.archived || (t.status !== 'waiting' && t.status !== 'blocked')) return false;
-      const ap = t.pendingApproval;
-      if (ap && ap.requiresHuman === false && ap.currentApprover && ap.currentApprover !== 'human') {
-        return false;
-      }
-      return true;
-    })
+    .filter((t) => isHumanApprovalRequired(t))
     .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
   const firstAttention = attentionTasks[0] || null;
   const firstRunning = tasks.find((t) => !t.archived && (t.status === 'running' || t.status === 'queued')) || null;

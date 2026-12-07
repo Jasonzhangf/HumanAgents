@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::io::Read;
+use std::io::{IsTerminal, Read};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -24,6 +24,75 @@ fn read_flag(args: &[String], flag: &str) -> Option<String> {
 
 fn has_flag(args: &[String], flag: &str) -> bool {
     args.iter().any(|a| a == flag)
+}
+
+fn read_project_flag(args: &[String]) -> Option<String> {
+    read_flag(args, "--project").or_else(|| read_flag(args, "-p"))
+}
+
+/// Extract positional arguments after the subcommand, skipping known flags and their values.
+fn collect_positional_args(args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if matches!(
+            a,
+            "--url"
+                | "--port"
+                | "--project"
+                | "-p"
+                | "--message"
+                | "-m"
+                | "--timeout"
+                | "--provider"
+                | "--limit"
+        ) {
+            i += 2;
+            continue;
+        }
+        if a.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        out.push(args[i].clone());
+        i += 1;
+    }
+    out
+}
+
+/// Resolve `(target_project, message)` for `humanagent send`:
+/// - `humanagent send <project> "<msg>"`
+/// - `humanagent send "<msg>"` (defaults to `ceo`)
+/// - `humanagent send -p <project> "<msg>"`
+/// - `humanagent send --project <project> -m "<msg>"`
+/// - `echo "<msg>" | humanagent send [project]`
+fn parse_send_args(args: &[String], stdin_piped: bool) -> (String, String) {
+    let flag_proj = read_project_flag(args);
+    let flag_msg = read_flag(args, "--message").or_else(|| read_flag(args, "-m"));
+    let use_stdin = has_flag(args, "--stdin") || (flag_msg.is_none() && stdin_piped);
+    let pos = collect_positional_args(args);
+
+    match (flag_proj, flag_msg) {
+        (Some(p), Some(m)) => (p, m),
+        (Some(p), None) => (p, pos.join(" ")),
+        (None, Some(m)) => {
+            let p = pos.first().cloned().unwrap_or_else(|| "ceo".to_string());
+            (p, m)
+        }
+        (None, None) => {
+            if use_stdin && pos.len() <= 1 {
+                let p = pos.first().cloned().unwrap_or_else(|| "ceo".to_string());
+                (p, String::new())
+            } else if pos.len() >= 2 {
+                (pos[0].clone(), pos[1..].join(" "))
+            } else if pos.len() == 1 {
+                ("ceo".to_string(), pos[0].clone())
+            } else {
+                ("ceo".to_string(), String::new())
+            }
+        }
+    }
 }
 
 fn resolve_base_url(args: &[String]) -> String {
@@ -159,6 +228,14 @@ pub fn resolve_project_target(
     ensure_explicit_only_target(raw_target)?;
     let needle = raw_target.trim();
     let lower = needle.to_ascii_lowercase();
+    if matches!(lower.as_str(), "ceo" | "global" | "全局") {
+        if let Some(p) = projects
+            .iter()
+            .find(|p| ha_types::is_global_project(&p.project_id))
+        {
+            return Ok(p.clone());
+        }
+    }
     if let Some(p) = projects.iter().find(|p| {
         p.project_id == needle
             || p.explicit_agent_key == needle
@@ -396,11 +473,9 @@ pub async fn run_cli_subcommand(cmd: &str, args: &[String]) -> Result<(), String
             Ok(())
         }
         "send" => {
-            let target_raw = read_flag(args, "--project").unwrap_or_default();
-            let mut message = read_flag(args, "--message")
-                .or_else(|| read_flag(args, "-m"))
-                .unwrap_or_default();
-            if message.trim().is_empty() && has_flag(args, "--stdin") {
+            let stdin_piped = !std::io::stdin().is_terminal();
+            let (target_raw, mut message) = parse_send_args(args, stdin_piped);
+            if message.trim().is_empty() && (has_flag(args, "--stdin") || stdin_piped) {
                 let mut buf = String::new();
                 std::io::stdin()
                     .read_to_string(&mut buf)
@@ -409,7 +484,10 @@ pub async fn run_cli_subcommand(cmd: &str, args: &[String]) -> Result<(), String
             }
             let message = message.trim().to_string();
             if message.is_empty() {
-                return Err("必须通过 --message <文本>（或 -m / --stdin）提供发送内容。".into());
+                return Err(
+                    "用法：humanagent send [项目名|ceo] \"消息内容\"（或 --project <项目> -m <文本> / 管道 stdin）。"
+                        .into(),
+                );
             }
             let projects = fetch_projects(&client, &base_url).await?;
             let proj = resolve_project_target(&projects, &target_raw)?;
@@ -783,5 +861,32 @@ mod tests {
         let found = resolve_project_target(&projects, "RouteCodex").unwrap();
         assert_eq!(found.explicit_agent_key, "proj-rc:explicit");
         assert!(resolve_project_target(&projects, "proj-rc:implicit").is_err());
+
+        // "ceo" and "global" resolve cleanly to global CEO
+        let ceo = resolve_project_target(&projects, "ceo").unwrap();
+        assert_eq!(ceo.explicit_agent_key, "gp-mvp:ceo");
+
+        // One-liner positional send forms
+        let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            parse_send_args(&v(&["routecodex", "检查主线"]), false),
+            ("routecodex".into(), "检查主线".into())
+        );
+        assert_eq!(
+            parse_send_args(&v(&["汇报全局状态"]), false),
+            ("ceo".into(), "汇报全局状态".into())
+        );
+        assert_eq!(
+            parse_send_args(&v(&["-p", "routecodex", "hello"]), false),
+            ("routecodex".into(), "hello".into())
+        );
+        assert_eq!(
+            parse_send_args(&v(&["routecodex"]), true),
+            ("routecodex".into(), "".into())
+        );
+        assert_eq!(
+            parse_send_args(&v(&["--project", "routecodex", "-m", "hi", "--wait"]), false),
+            ("routecodex".into(), "hi".into())
+        );
     }
 }

@@ -1441,20 +1441,20 @@ async fn gate_manager_startup_diagnostics_and_repair_authority() {
 
 #[tokio::test]
 async fn gate_explicit_forbids_write_tools_and_subagent_spawn() {
-    // 1. Explicit has full file-edit tools (soft prompt boundary for specs/contracts/docs),
-    //    CEO remains read-only, and NEITHER `task.create` schema exposes subagentRole/dependsOn/writeScope.
+    // 1. Explicit & CEO are strictly read-only for code (NO write_file/edit_file/exec_command/shell),
+    //    and NEITHER `task.create` schema exposes subagentRole/dependsOn/writeScope.
     let explicit_tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Explicit);
-    for required_edit in ["write_file", "edit_file", "file.write", "file.edit"] {
+    for forbidden in ["write_file", "edit_file", "file.write", "file.edit", "exec_command", "shell"] {
         assert!(
-            explicit_tools.contains(&required_edit),
-            "Explicit must retain full file-edit tool {required_edit} (soft boundary only)"
+            !explicit_tools.contains(&forbidden),
+            "Explicit must NOT expose direct write/shell tool {forbidden}"
         );
     }
     let ceo_tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Ceo);
-    for forbidden in ["write_file", "edit_file", "file.write", "file.edit"] {
+    for forbidden in ["write_file", "edit_file", "file.write", "file.edit", "exec_command", "shell"] {
         assert!(
             !ceo_tools.contains(&forbidden),
-            "Ceo must not have direct file write tool {forbidden}"
+            "Ceo must not have direct file write/shell tool {forbidden}"
         );
     }
     for role in [ha_types::ConsoleAgentRole::Explicit, ha_types::ConsoleAgentRole::Ceo] {
@@ -3659,11 +3659,12 @@ async fn gate_global_startup_restart_storm_pauses_once_without_per_task_approval
     ));
     let _ = std::fs::create_dir_all(&dir);
 
-    // Seed 2 recent startups within the last 5 minutes so the 3rd startup hits the global storm gate
+    // Seed 9 recent startups within the last 5 minutes so the 10th startup hits the global storm gate
     let now = chrono::Utc::now().timestamp();
+    let seeded: Vec<i64> = (1..=9).map(|i| now - i * 10).collect();
     std::fs::write(
         dir.join("startup-history.json"),
-        serde_json::to_string(&vec![now - 30, now - 10]).unwrap(),
+        serde_json::to_string(&seeded).unwrap(),
     )
     .unwrap();
 
@@ -3697,7 +3698,7 @@ async fn gate_global_startup_restart_storm_pauses_once_without_per_task_approval
             .append(&rt0.store.journal_path(&t.snapshot.task_id), "task.started", lease);
     }
 
-    // 3rd startup within 5 minutes with skip_recovery = false
+    // 10th startup within 5 minutes with skip_recovery = false
     let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
         data_root: Some(dir.clone()),
         provider: Some("fake".into()),
@@ -3705,8 +3706,8 @@ async fn gate_global_startup_restart_storm_pauses_once_without_per_task_approval
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg, false);
     let gate = rt.get_startup_inference_gate();
-    assert!(gate.paused, "3rd rapid startup must pause inference via single global gate");
-    assert!(gate.recent_restarts >= 3);
+    assert!(gate.paused, "10th rapid startup must pause inference via single global gate");
+    assert!(gate.recent_restarts >= 10);
     assert_eq!(gate.pending_task_ids.len(), 1);
 
     // CRITICAL: Approval Inbox must have ZERO per-task fake restart-storm approvals!

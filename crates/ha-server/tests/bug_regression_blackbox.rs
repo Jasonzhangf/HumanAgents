@@ -1027,3 +1027,211 @@ async fn blackbox_bug_0025_resume_refuses_terminal_task_without_side_effects() {
     handle.abort();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn blackbox_task_projection_exposes_live_stats_model_tokens_and_calls() {
+    let (base, rt, dir, handle) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    let created = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "live stats check".into(),
+                directive: "inspect live stats".into(),
+                project_id: Some("proj-demo".into()),
+                agent_key: Some("proj-demo:explicit".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let tid = created.snapshot.task_id.clone();
+
+    // Simulate one completed model usage record for this task
+    rt.record_model_usage(&ha_operators::stats_op::UsageLedgerRecord {
+        ts_ms: 1700000000000,
+        ts: "2026-12-07T03:00:00Z".into(),
+        task_id: Some(tid.clone()),
+        project_id: "proj-demo".into(),
+        agent_key: "proj-demo:explicit".into(),
+        agent_category: "explicit".into(),
+        work_role: "explicit".into(),
+        provider_id: "agy-default".into(),
+        key_id: "agy".into(),
+        model: "claude-sonnet-4".into(),
+        input_tokens: 1200,
+        output_tokens: 300,
+        cached_input_tokens: 800,
+        total_tokens: 1500,
+        latency_ms: 4200,
+        ok: true,
+        error_code: None,
+    });
+
+    let tasks_resp: Value = client
+        .get(format!("{base}/api/tasks"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let task_json = tasks_resp["tasks"]
+        .as_array()
+        .expect("tasks array")
+        .iter()
+        .find(|t| t["taskId"].as_str() == Some(tid.as_str()))
+        .expect("created task in /api/tasks");
+    assert_eq!(task_json["liveStats"]["providerId"].as_str(), Some("agy-default"));
+    assert_eq!(task_json["liveStats"]["model"].as_str(), Some("claude-sonnet-4"));
+    assert_eq!(task_json["liveStats"]["modelCalls"].as_u64(), Some(1));
+    assert_eq!(task_json["liveStats"]["totalTokens"].as_u64(), Some(1500));
+
+    handle.abort();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn blackbox_approval_independent_audit_dispatches_reviewer_and_exposes_advice_in_inbox() {
+    let (base, rt, dir, handle) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    let created = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "approval audit target".into(),
+                directive: "choose option A or B".into(),
+                project_id: Some("proj-demo".into()),
+                agent_key: Some("proj-demo:explicit".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let tid = created.snapshot.task_id.clone();
+    let _ = rt
+        .escalate_task_blocked(
+            &tid,
+            ha_types::ApprovalKind::Feedback,
+            "请选择方案 A 或 B",
+            "proj-demo:explicit",
+        )
+        .unwrap();
+
+    // 1. Trigger independent audit via POST /api/tasks/{id}/approval/audit
+    let audit_resp = client
+        .post(format!("{base}/api/tasks/{tid}/approval/audit"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(audit_resp.status(), reqwest::StatusCode::OK);
+    let audit_body: Value = audit_resp.json().await.unwrap();
+    assert_eq!(audit_body["ok"], true);
+    assert_eq!(audit_body["auditAdvice"]["status"].as_str(), Some("running"));
+    let reviewer_tid = audit_body["reviewerTaskId"]
+        .as_str()
+        .expect("reviewerTaskId")
+        .to_string();
+
+    // 2. Simulate Reviewer completion callback and verify GET /api/approvals/inbox exposes advice
+    let rev_snap = rt.get_task(&reviewer_tid).unwrap().snapshot;
+    rt.return_ownership_to_creator(
+        &reviewer_tid,
+        &rev_snap,
+        "proj-demo:reviewer",
+        "succeeded",
+        None,
+        "VERDICT: REVISE\n请不要回滚，直接按单入口方案 B 补齐最小回归测试。",
+    );
+
+    let inbox: Value = client
+        .get(format!("{base}/api/approvals/inbox"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let item = inbox["tickets"]
+        .as_array()
+        .expect("tickets array")
+        .iter()
+        .flat_map(|tk| tk["items"].as_array().into_iter().flatten())
+        .find(|it| it["taskId"].as_str() == Some(tid.as_str()))
+        .expect("approval item in inbox");
+    assert_eq!(item["auditAdvice"]["status"].as_str(), Some("done"));
+    assert_eq!(item["auditAdvice"]["verdict"].as_str(), Some("revise"));
+    assert!(
+        item["auditAdvice"]["advice"]
+            .as_str()
+            .unwrap_or("")
+            .contains("单入口方案 B")
+    );
+
+    // 3. Verify GET /api/tasks also exposes auditAdvice on ProjectedTask (used by Board · CEO & Session)
+    let tasks_resp: Value = client
+        .get(format!("{base}/api/tasks"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let proj_task = tasks_resp["tasks"]
+        .as_array()
+        .expect("tasks array")
+        .iter()
+        .find(|t| t["taskId"].as_str() == Some(tid.as_str()))
+        .expect("target task in /api/tasks");
+    assert_eq!(proj_task["auditAdvice"]["status"].as_str(), Some("done"));
+    assert!(
+        proj_task["auditAdvice"]["advice"]
+            .as_str()
+            .unwrap_or("")
+            .contains("单入口方案 B")
+    );
+
+    // 4. Verify non-human internal implicit escalation does NOT leak into GET /api/approvals/inbox
+    let internal = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "internal implicit coord".into(),
+                directive: "ask explicit for internal choice".into(),
+                project_id: Some("proj-demo".into()),
+                agent_key: Some("proj-demo:implicit".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let internal_tid = internal.snapshot.task_id.clone();
+    let _ = rt
+        .escalate_task_blocked(
+            &internal_tid,
+            ha_types::ApprovalKind::Feedback,
+            "内部协调，不应进入人类审批收件箱",
+            "proj-demo:implicit",
+        )
+        .unwrap();
+    let inbox_after: Value = client
+        .get(format!("{base}/api/approvals/inbox"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let leaked = inbox_after["tickets"]
+        .as_array()
+        .expect("tickets array")
+        .iter()
+        .flat_map(|tk| tk["items"].as_array().into_iter().flatten())
+        .any(|it| it["taskId"].as_str() == Some(internal_tid.as_str()));
+    assert!(!leaked, "internal non-human escalation must NOT leak into human approval inbox");
+
+    handle.abort();
+    let _ = fs::remove_dir_all(&dir);
+}

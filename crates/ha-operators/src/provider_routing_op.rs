@@ -262,9 +262,189 @@ pub fn resolve_model_for_provider_entry(
         .or_else(|| entry.models.first().cloned())
 }
 
+/// Normalizes a configured thinking effort string into the canonical 1:1 slot set:
+/// `"off" | "low" | "medium" | "high" | "xhigh" | "max"`.
+pub fn normalize_thinking_effort(raw: Option<&str>) -> Option<&'static str> {
+    let s = raw?.trim().to_ascii_lowercase();
+    match s.as_str() {
+        "off" | "none" => Some("off"),
+        "low" => Some("low"),
+        "medium" | "med" => Some("medium"),
+        "high" => Some("high"),
+        "xhigh" | "extra_high" | "extra-high" => Some("xhigh"),
+        "max" => Some("max"),
+        _ => None,
+    }
+}
+
+/// Built-in default thinking effort per role when neither role config nor provider config specifies one:
+/// - All review/audit roles (`reviewer`, `task_review`, `memory_review`, `auditor`) default to `"medium"`.
+/// - Coding (`worker`) defaults to `"high"` (capped at high by default; user can override in config).
+pub fn default_thinking_effort_for_role(role_key: &str) -> Option<&'static str> {
+    match role_key {
+        "reviewer" | "task_review" | "memory_review" | "auditor" => Some("medium"),
+        "worker" => Some("high"),
+        _ => None,
+    }
+}
+
+/// Resolves the effective canonical thinking effort for a task turn:
+/// `subagents.<role>.effort` > `providers.<id>.effort` > built-in role default.
+/// Explicit `"off"` disables thinking effort without falling back to lower tiers.
+pub fn resolve_effective_thinking_effort(
+    role_key: &str,
+    role_cfg: Option<&SubagentDefaultConfig>,
+    provider_entry: &ProviderPoolEntry,
+) -> Option<String> {
+    if let Some(eff) = normalize_thinking_effort(role_cfg.and_then(|c| c.effort.as_deref())) {
+        return if eff == "off" { None } else { Some(eff.to_string()) };
+    }
+    if let Some(eff) = normalize_thinking_effort(provider_entry.effort.as_deref()) {
+        return if eff == "off" { None } else { Some(eff.to_string()) };
+    }
+    default_thinking_effort_for_role(role_key).map(ToString::to_string)
+}
+
+/// 1:1 mapping of canonical thinking effort to OpenAI / Codex Responses API `reasoning.effort`.
+/// Returns `None` for non-GPT/non-reasoning HTTP models (e.g. DeepSeek/GLM/Qwen) so upstream never 400s.
+pub fn map_responses_reasoning_effort(
+    protocol: ha_types::ProviderProtocol,
+    model: &str,
+    effort: &str,
+) -> Option<&'static str> {
+    let norm = normalize_thinking_effort(Some(effort))?;
+    if norm == "off" {
+        return None;
+    }
+    let lower = model.trim().to_ascii_lowercase();
+    let is_codex_proto = protocol == ha_types::ProviderProtocol::CodexResponses;
+    let is_gpt_or_o = lower.contains("gpt-")
+        || lower.contains("codex")
+        || lower.starts_with("o1")
+        || lower.starts_with("o3")
+        || lower.starts_with("o4")
+        || lower.contains("/o1")
+        || lower.contains("/o3")
+        || lower.contains("/o4")
+        || lower.contains(".o1")
+        || lower.contains(".o3")
+        || lower.contains(".o4");
+    if !is_codex_proto && !is_gpt_or_o {
+        return None;
+    }
+    let supports_xhigh = is_codex_proto
+        || lower.contains("codex")
+        || lower.contains("gpt-6")
+        || lower.contains("gpt-5.2")
+        || lower.contains("gpt-5.3")
+        || lower.contains("gpt-5.4");
+    match norm {
+        "low" => Some("low"),
+        "medium" => Some("medium"),
+        "high" => Some("high"),
+        "xhigh" | "max" => Some(if supports_xhigh { "xhigh" } else { "high" }),
+        _ => None,
+    }
+}
+
+/// 1:1 mapping of canonical thinking effort to AGY CLI `--effort` (`low|medium|high|xhigh|max`).
+pub fn map_agy_thinking_effort(effort: &str) -> Option<&'static str> {
+    match normalize_thinking_effort(Some(effort))? {
+        "off" => None,
+        other => Some(other),
+    }
+}
+
+/// Maps canonical thinking effort to Anthropic Claude `thinking.budget_tokens`.
+pub fn map_anthropic_thinking_budget(model: &str, effort: &str) -> Option<u64> {
+    if !model.trim().to_ascii_lowercase().contains("claude") {
+        return None;
+    }
+    match normalize_thinking_effort(Some(effort))? {
+        "low" => Some(2_048),
+        "medium" => Some(8_192),
+        "high" => Some(16_384),
+        "xhigh" => Some(32_768),
+        "max" => Some(65_536),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thinking_effort_defaults_and_1to1_provider_mappings_are_exact() {
+        let codex_entry = make_entry("codex-oauth", "codex-oauth", Some("gpt-6.2-sol"), &["gpt-6.2-sol"]);
+        let mut agy_entry = make_entry("agy-native", "agy", Some("gemini-4-neon-medium"), &["gemini-4-neon-medium"]);
+        agy_entry.effort = Some("high".into());
+
+        // Built-in role defaults: reviewer/task_review/memory_review/auditor -> medium, worker -> high.
+        assert_eq!(
+            resolve_effective_thinking_effort("reviewer", None, &codex_entry).as_deref(),
+            Some("medium")
+        );
+        assert_eq!(
+            resolve_effective_thinking_effort("task_review", None, &codex_entry).as_deref(),
+            Some("medium")
+        );
+        assert_eq!(
+            resolve_effective_thinking_effort("worker", None, &codex_entry).as_deref(),
+            Some("high")
+        );
+        assert_eq!(resolve_effective_thinking_effort("ceo", None, &codex_entry), None);
+
+        // Explicit role override wins over provider default and role default (including "off").
+        let role_low = SubagentDefaultConfig {
+            effort: Some("low".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_effective_thinking_effort("reviewer", Some(&role_low), &agy_entry).as_deref(),
+            Some("low")
+        );
+        let role_off = SubagentDefaultConfig {
+            effort: Some("off".into()),
+            ..Default::default()
+        };
+        assert_eq!(resolve_effective_thinking_effort("reviewer", Some(&role_off), &agy_entry), None);
+
+        // 1:1 Responses / Codex mapping.
+        use ha_types::ProviderProtocol;
+        assert_eq!(
+            map_responses_reasoning_effort(ProviderProtocol::CodexResponses, "gpt-6.2-sol", "medium"),
+            Some("medium")
+        );
+        assert_eq!(
+            map_responses_reasoning_effort(ProviderProtocol::CodexResponses, "gpt-6.2-sol", "xhigh"),
+            Some("xhigh")
+        );
+        assert_eq!(
+            map_responses_reasoning_effort(ProviderProtocol::Responses, "gpt-5.4", "high"),
+            Some("high")
+        );
+        assert_eq!(
+            map_responses_reasoning_effort(ProviderProtocol::Responses, "o3-mini", "xhigh"),
+            Some("high")
+        );
+        assert_eq!(
+            map_responses_reasoning_effort(ProviderProtocol::Responses, "deepseek-v4.1-flash", "high"),
+            None
+        );
+
+        // 1:1 AGY mapping.
+        assert_eq!(map_agy_thinking_effort("low"), Some("low"));
+        assert_eq!(map_agy_thinking_effort("medium"), Some("medium"));
+        assert_eq!(map_agy_thinking_effort("high"), Some("high"));
+        assert_eq!(map_agy_thinking_effort("xhigh"), Some("xhigh"));
+        assert_eq!(map_agy_thinking_effort("max"), Some("max"));
+        assert_eq!(map_agy_thinking_effort("off"), None);
+
+        // Anthropic Claude budget mapping.
+        assert_eq!(map_anthropic_thinking_budget("claude-sonnet-4", "medium"), Some(8_192));
+        assert_eq!(map_anthropic_thinking_budget("deepseek-v4.1-flash", "medium"), None);
+    }
 
     #[test]
     fn splits_task_review_and_memory_review_routing_keys_with_legacy_reviewer_fallback() {

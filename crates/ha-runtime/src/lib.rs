@@ -34,7 +34,9 @@ mod projection;
 
 pub use turn_loop::AgentDebugContextProjection;
 pub use patrol_timer_runtime::{PatrolSubscription, PatrolTickOutcome, TimerScheduleRecord};
-pub use projection::{AgentNode, ProjectNode, ProjectedTask, WorkspaceNode, WorkspaceRegistry};
+pub use projection::{
+    AgentNode, ProjectNode, ProjectedTask, TaskLiveStats, WorkspaceNode, WorkspaceRegistry,
+};
 pub use task_lifecycle::CreateTrustLevel;
 
 use crate::workspace::{load_or_init_workspaces, load_runtime_settings, write_file_atomic};
@@ -58,6 +60,17 @@ use tokio::sync::{broadcast, watch, Notify};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct ApprovalAuditAdvice {
+    pub status: String,
+    pub verdict: String,
+    pub advice: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_task_id: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct StartupInferenceGateState {
     pub paused: bool,
     pub recent_restarts: usize,
@@ -68,7 +81,7 @@ pub struct StartupInferenceGateState {
 }
 
 const STARTUP_STORM_WINDOW_SECS: i64 = 300; // 5 minutes
-const STARTUP_STORM_THRESHOLD: usize = 3;   // >= 3 starts within 5 minutes -> single global gate
+const STARTUP_STORM_THRESHOLD: usize = 10;  // >= 10 starts within 5 minutes -> single global gate
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,6 +125,8 @@ pub(crate) struct RuntimeState {
     pub(crate) system_metrics_history: VecDeque<ha_operators::system_metrics_op::SystemMetricsSnapshot>,
     pub(crate) startup_inference_gate: StartupInferenceGateState,
     pub(crate) task_error_backoff: HashMap<String, (u32, Instant)>,
+    pub(crate) task_live_stats: HashMap<String, TaskLiveStats>,
+    pub(crate) approval_audits: HashMap<String, ApprovalAuditAdvice>,
 }
 
 pub struct KernelRuntime {
@@ -203,6 +218,8 @@ impl KernelRuntime {
                 system_metrics_history: VecDeque::new(),
                 startup_inference_gate: StartupInferenceGateState::default(),
                 task_error_backoff: HashMap::new(),
+                task_live_stats: HashMap::new(),
+                approval_audits: HashMap::new(),
             }),
             event_tx,
             pending_http_tunnels: std::sync::Mutex::new(HashMap::new()),
@@ -588,11 +605,21 @@ impl KernelRuntime {
         if let Err(e) = ha_store::write_json_document(&path, &vec![chrono::Utc::now().timestamp()]) {
             eprintln!("[ha-runtime] reset startup-history.json failed: {e}");
         }
-        if allow_inference {
-            for tid in pending_ids {
-                let _ = self.enqueue(&tid);
+        if allow_inference && !pending_ids.is_empty() {
+            let rt = Arc::clone(self);
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    for tid in pending_ids {
+                        let _ = rt.enqueue(&tid);
+                    }
+                    rt.drain_queue();
+                });
+            } else {
+                for tid in pending_ids {
+                    let _ = self.enqueue(&tid);
+                }
+                self.drain_queue();
             }
-            self.drain_queue();
         }
         let updated = self.get_startup_inference_gate();
         self.broadcast_update("runtime.startup_gate_updated", json!(updated));
@@ -1027,7 +1054,7 @@ mod tests {
         assert!(mem_prompt.contains("memory.propose_approval"));
         assert!(mem_prompt.contains("comm.send"));
         let mem_tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Memory);
-        assert!(mem_tools.contains(&"file.read"));
+        assert!(mem_tools.contains(&"read_file"));
         assert!(mem_tools.contains(&"code.query"));
         assert!(mem_tools.contains(&"task.inspect"));
         assert!(mem_tools.contains(&"memory.propose_approval"));

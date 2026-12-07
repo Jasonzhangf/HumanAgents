@@ -15,6 +15,7 @@ import {
 } from '../operators/task-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderWinTreeNode, renderPlanChecklistHtml } from '../components/win-tree.js';
+import { isHumanApprovalRequired } from '../operators/status-selector.js';
 
 export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentState, sessionHeader, openPanel }) {
   targetTitleEl.textContent = `Board · ${agent.name}`;
@@ -210,18 +211,7 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
   `;
 
   const pendingApprovals = Array.isArray(agentState.approvals) ? agentState.approvals : [];
-  const isHumanActionNeeded = (apTask) => {
-    const ap = apTask.pendingApproval;
-    if (ap && ap.requiresHuman === false && ap.currentApprover && ap.currentApprover !== 'human') {
-      return false;
-    }
-    const hasAskOpts = Array.isArray(apTask.pendingAsk?.options) && apTask.pendingAsk.options.length > 0;
-    if (hasAskOpts) return true;
-    if (!ap) return apTask.status === 'waiting';
-    return Boolean(ap.requiresHuman || ap.currentApprover === 'human');
-  };
-  const humanApprovals = pendingApprovals.filter(isHumanActionNeeded);
-  const internalApprovals = pendingApprovals.filter((t) => !isHumanActionNeeded(t));
+  const humanApprovals = pendingApprovals.filter((t) => isHumanApprovalRequired(t));
 
   const renderHumanApprovalCard = (apTask) => {
     const ap = apTask.pendingApproval;
@@ -229,6 +219,8 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     const hasAskOpts = askOpts.length > 0;
     const isPermission = ap?.kind === 'permission' && !hasAskOpts;
     const reason = apTask.pendingAsk?.question || ap?.reason || apTask.waitingQuestion || apTask.error?.message || '等待审批或补充信息';
+    const cardProjName = resolveProjectName(apTask.projectId || '');
+    const sourceAgentLabel = formatOwnerLabel(ap?.requestedBy || apTask.proxyAgent || apTask.agentKey || '');
     const kindBanner = hasAskOpts
       ? `<div class="muted" style="font-size:11.5px;color:#fcd34d;margin:2px 0;">需要你裁决以下 ${askOpts.length} 个方案（点击任意选项直接提交）：</div>`
       : (isPermission
@@ -237,6 +229,24 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     const isMultiSelect = Boolean(apTask.pendingAsk?.multiSelect);
     const multiSelSet = state.askMultiSelectedByTask?.get?.(apTask.taskId) || new Set();
     const savedDraft = String(state.waitingDrafts?.get?.(apTask.taskId) || '');
+    const audit = apTask.auditAdvice || null;
+    const auditRunning = audit && audit.status === 'running';
+    const auditFailed = audit && audit.status === 'failed';
+    const auditDone = audit && !auditRunning && !auditFailed && Boolean(String(audit.advice || '').trim());
+    const auditHtml = auditRunning
+      ? `<div class="muted" style="margin-top:8px;padding:8px 10px;border-radius:8px;border:1px solid rgba(56,189,248,0.35);background:rgba(56,189,248,0.08);font-size:12px;">🔍 独立 Reviewer 正在核查代码与事实并生成裁决建议，请稍候...</div>`
+      : (auditDone
+        ? `<div style="margin-top:8px;padding:9px 11px;border-radius:8px;border:1px solid rgba(56,189,248,0.45);background:rgba(56,189,248,0.09);font-size:12px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
+              <strong style="color:#7dd3fc;">🔍 独立审计建议</strong>
+              <button type="button" class="subtle-btn" style="padding:2px 8px;font-size:11.5px;" data-inbox-apply-audit="${esc(apTask.taskId)}" data-audit-advice="${esc(encodeURIComponent(audit.advice))}">填入「其他」并打回</button>
+            </div>
+            <div style="white-space:pre-wrap;line-height:1.5;color:#e2e8f0;">${esc(audit.advice)}</div>
+          </div>`
+        : (auditFailed
+          ? `<div class="muted" style="margin-top:8px;padding:8px 10px;border-radius:8px;border:1px solid rgba(248,113,113,0.4);background:rgba(248,113,113,0.08);font-size:12px;">⚠️ 独立审计未完成：${esc(audit.advice || '未知错误')}</div>`
+          : ''));
+    const auditBtnHtml = `<button type="button" class="subtle-btn" data-inbox-audit-task="${esc(apTask.taskId)}"${auditRunning ? ' disabled' : ''}>${auditRunning ? '独立审计中...' : (auditDone ? '重新独立审计' : '独立审计')}</button>`;
     const askMenuHtml = hasAskOpts
       ? `<div class="ask-choice-menu" role="menu" aria-label="请选择裁决方案" style="margin-top:6px;">${askOpts.map((o, idx) => {
           const label = String(o?.label || '');
@@ -263,9 +273,11 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
         </form>`
       : '';
     const actionButtonsHtml = hasAskOpts
-      ? `<button type="button" class="subtle-btn danger-btn" data-reject-task="${esc(apTask.taskId)}">拒绝并关闭</button>
+      ? `${auditBtnHtml}
+         <button type="button" class="subtle-btn danger-btn" data-reject-task="${esc(apTask.taskId)}">拒绝并关闭</button>
          <button type="button" class="subtle-btn" data-enter-task="${esc(apTask.taskId)}" data-agent-key="${esc(apTask.proxyAgent || apTask.pendingAsk?.askedBy || apTask.agentKey || state.agentKey || '')}" data-proj-id="${esc(apTask.projectId || projId || '')}">查看详情 / 会话 →</button>`
-      : `<button type="button" class="send-btn" data-approve-task="${esc(apTask.taskId)}">批准并继续</button>
+      : `${auditBtnHtml}
+         <button type="button" class="send-btn" data-approve-task="${esc(apTask.taskId)}">批准并继续</button>
          <button type="button" class="subtle-btn danger-btn" data-reject-task="${esc(apTask.taskId)}">拒绝并关闭</button>
          <button type="button" class="subtle-btn" data-enter-task="${esc(apTask.taskId)}" data-agent-key="${esc(apTask.proxyAgent || apTask.agentKey || state.agentKey || '')}" data-proj-id="${esc(apTask.projectId || projId || '')}">直达审批 / 反馈 →</button>`;
     return `<div class="sub-card board-chain-card" data-approval-task="${esc(apTask.taskId)}">
@@ -273,8 +285,13 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
         <strong>${esc(apTask.title)}</strong>
         ${formatTaskTrackingBadge(apTask)}
       </div>
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:2px 0 4px 0;font-size:11.5px;">
+        <span class="badge" style="background:rgba(34,197,94,0.14);color:#86efac;border-color:rgba(34,197,94,0.35);">项目：${esc(cardProjName)}</span>
+        ${sourceAgentLabel ? `<span class="badge">来源：${esc(sourceAgentLabel)}</span>` : ''}
+      </div>
       ${kindBanner}
       <div class="muted" style="font-size:11.5px;white-space:pre-wrap;">${esc(reason)}</div>
+      ${auditHtml}
       ${askMenuHtml}
       <div class="approval-actions" style="margin-top:6px;">
         ${actionButtonsHtml}
@@ -282,28 +299,39 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     </div>`;
   };
 
-  const renderInternalCoordinationCard = (apTask) => {
-    const ap = apTask.pendingApproval;
-    const approverLabel = formatOwnerLabel(ap?.currentApprover || apTask.proxyAgent || '显式 Agent');
-    const requesterLabel = formatOwnerLabel(ap?.requestedBy || apTask.agentKey || '隐式编排 Agent');
-    const summary = String(ap?.reason || apTask.waitingQuestion || '内部协调中').replace(/\s+/g, ' ').slice(0, 140);
-    return `<div class="sub-card" style="opacity:0.86;border-style:dashed;">
-      <div class="board-chain-head">
-        <strong>${esc(apTask.title)}</strong>
-        <span class="badge">Agent 内部裁决中</span>
-      </div>
-      <div class="muted" style="font-size:11.5px;">${esc(requesterLabel)} → 当前由 ${esc(approverLabel)} 自动处理（无需你操作）：${esc(summary)}${summary.length >= 140 ? '…' : ''}</div>
-      <div class="approval-actions" style="margin-top:4px;">
-        <button type="button" class="subtle-btn" data-enter-task="${esc(apTask.taskId)}" data-agent-key="${esc(ap?.currentApprover || apTask.proxyAgent || apTask.agentKey || state.agentKey || '')}" data-proj-id="${esc(apTask.projectId || projId || '')}">查看详情 →</button>
-      </div>
-    </div>`;
+  const renderGroupedHumanApprovals = () => {
+    if (humanApprovals.length === 0) {
+      return ['<div class="muted">当前无需你处理的审批项</div>'];
+    }
+    const groups = new Map();
+    for (const t of humanApprovals) {
+      const pid = t.projectId || 'global';
+      if (!groups.has(pid)) groups.set(pid, []);
+      groups.get(pid).push(t);
+    }
+    if (!isGlobalCeoBoard && groups.size <= 1) {
+      return humanApprovals.map(renderHumanApprovalCard);
+    }
+    return Array.from(groups.entries()).map(([pid, list]) => {
+      const pname = resolveProjectName(pid);
+      return `<details open class="sub-card" style="margin-bottom:10px;border-color:rgba(96,165,250,0.3);">
+        <summary style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600;font-size:13px;padding:2px 0;">
+          <span>项目：${esc(pname)}</span>
+          <span class="board-count-pill">${list.length} 项待审批</span>
+        </summary>
+        <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+          ${list.map(renderHumanApprovalCard).join('')}
+        </div>
+      </details>`;
+    });
   };
 
   const approvalsSectionHtml = [
-    `<div class="debug-section-title">需要你处理的审批 / 裁决（${humanApprovals.length}）</div>`,
-    ...(humanApprovals.length > 0
-      ? humanApprovals.map(renderHumanApprovalCard)
-      : ['<div class="muted">当前无需你处理的审批项</div>']),
+    `<div class="debug-section-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+      <span>需要你处理的审批 / 裁决（${humanApprovals.length}）</span>
+      <button type="button" class="subtle-btn" data-open-approval-inbox="1" style="font-size:11.5px;padding:2px 8px;">打开统一审批收件箱 →</button>
+    </div>`,
+    ...renderGroupedHumanApprovals(),
   ];
 
   const nextBoardHtml = [
