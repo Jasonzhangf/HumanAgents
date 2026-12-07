@@ -437,6 +437,14 @@ impl KernelRuntime {
                 }
             }
             "ask.agent" => {
+                if ha_types::ConsoleAgentRole::from_agent_key(holder)
+                    == ha_types::ConsoleAgentRole::Ceo
+                {
+                    return Some(err(
+                        "CEO 是最高层 Agent，没有上游 Agent；请自行核实事实并自主裁决（可派 task.create(subagentRole=\"reviewer\") 独立审查），确属不可抗力或高危宿主机决策才使用 ask.user。"
+                            .to_string(),
+                    ));
+                }
                 let q = call
                     .arguments
                     .get("question")
@@ -458,13 +466,7 @@ impl KernelRuntime {
                     })
                     .unwrap_or_default();
                 let issuer = self.resolve_ticket_issuer(snap);
-                match self.escalate_task_blocked_with_options(
-                    task_id,
-                    ha_types::ApprovalKind::Feedback,
-                    q,
-                    &options,
-                    holder,
-                ) {
+                match self.escalate_task_agent_ask(task_id, q, &options, holder) {
                     Ok(projected) => {
                         let _ = self.send_agent_comm(
                             holder,
