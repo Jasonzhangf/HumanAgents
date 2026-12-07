@@ -5460,6 +5460,19 @@ body.is-col-resizing {
 }
 
 /* Provider Settings: responsive pool list & role-routing cards */
+.settings-modal-dialog {
+  max-height: 88vh;
+  overflow: hidden;
+}
+.settings-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.settings-modal-body > * {
+  flex-shrink: 0;
+}
 .prov-pool-list {
   max-height: 220px;
   overflow-y: auto;
@@ -5491,6 +5504,8 @@ body.is-col-resizing {
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 8px;
   gap: 8px;
+  overflow: visible;
+  flex-shrink: 0;
 }
 .prov-route-head {
   display: flex;
@@ -5554,6 +5569,14 @@ body.is-col-resizing {
 }
 
 @media (max-width: 759px) {
+  .settings-modal-dialog {
+    height: 88dvh;
+    max-height: 88dvh !important;
+    overflow: hidden !important;
+  }
+  .settings-modal-body {
+    padding: 10px 4px 20px !important;
+  }
   .prov-pool-list {
     max-height: none;
     overflow: visible;

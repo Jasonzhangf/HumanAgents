@@ -157,7 +157,9 @@ export function registerSidebarEvents(ctx) {
 
   // Expose low-frequency Android client actions inside the slide-over drawer (zero permanent vertical bar)
   const androidFooter = document.getElementById('android-drawer-footer');
-  if (androidFooter && typeof window !== 'undefined' && window.HumanAgentAndroid) {
+  const isAndroidClient = typeof window !== 'undefined'
+    && (Boolean(window.HumanAgentAndroid) || window.__HA_CLIENT_BOOTSTRAP__?.platform === 'android');
+  if (androidFooter && isAndroidClient) {
     androidFooter.classList.remove('hidden');
     const postAndroidCmd = (action) => {
       if (typeof window.HumanAgentAndroid?.postCommand === 'function') {
