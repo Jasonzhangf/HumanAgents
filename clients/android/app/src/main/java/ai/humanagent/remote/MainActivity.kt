@@ -6,6 +6,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
 import android.graphics.Color
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -18,6 +20,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -26,11 +29,21 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private var activeEndpoint: String = ""
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private val failoverInFlight = AtomicBoolean(false)
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -134,6 +147,8 @@ class MainActivity : AppCompatActivity() {
                 super.onPageFinished(view, url)
                 if (activeEndpoint.isNotEmpty()) {
                     view?.evaluateJavascript(NativeBridge.bootstrapJs(activeEndpoint), null)
+                    // Learn all host candidate endpoints (Tailscale + LAN) from /api/meta for future network switches
+                    refreshCandidateEndpointsAsync(activeEndpoint)
                 }
             }
 
@@ -144,18 +159,8 @@ class MainActivity : AppCompatActivity() {
             ) {
                 if (request?.isForMainFrame == true) {
                     val desc = error?.description?.toString() ?: "无法连接节点"
-                    val html = """
-                        <html><body style="background:#111113;color:#e2e8f0;font-family:sans-serif;padding:28px;">
-                        <h3 style="margin:0 0 10px;">无法连接远端节点</h3>
-                        <p style="color:#94a3b8;font-size:14px;word-break:break-all;">${activeEndpoint}<br/>$desc</p>
-                        <p style="color:#94a3b8;font-size:13px;">请确认宿主机 humanagent-rs 已启动且局域网 / Tailscale 可达。</p>
-                        <div style="display:flex;gap:10px;margin-top:16px;">
-                          <button onclick="HumanAgentAndroid.openEndpointPicker()" style="padding:8px 14px;border-radius:8px;border:1px solid #334155;background:#1e293b;color:#f8fafc;font-size:13px;">切换节点</button>
-                          <button onclick="location.reload()" style="padding:8px 14px;border-radius:8px;border:1px solid #334155;background:#1e293b;color:#f8fafc;font-size:13px;">重新连接</button>
-                        </div>
-                        </body></html>
-                    """.trimIndent()
-                    view?.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+                    // Automatically race alternate saved endpoints (e.g. LAN -> Tailscale) before showing error
+                    tryAutoFailover(failedUrl = activeEndpoint, errorDesc = desc)
                 }
             }
         }
@@ -192,12 +197,185 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        val saved = EndpointStore.loadActive(this)
-        if (saved != null) {
-            connectEndpoint(saved)
+        registerNetworkSwitchWatcher()
+
+        val candidates = EndpointStore.loadCandidates(this)
+        if (candidates.size > 1) {
+            // Race all known LAN + Tailscale endpoints on launch so switching Wi-Fi/5G connects instantly
+            probeAndConnectBest(candidates, fallbackUrl = candidates.first())
+        } else if (candidates.size == 1) {
+            connectEndpoint(candidates.first())
         } else {
             showEndpointDialog()
         }
+    }
+
+    override fun onDestroy() {
+        networkCallback?.let { cb ->
+            runCatching {
+                val cm = getSystemService(ConnectivityManager::class.java)
+                cm?.unregisterNetworkCallback(cb)
+            }
+        }
+        networkCallback = null
+        super.onDestroy()
+    }
+
+    private fun registerNetworkSwitchWatcher() {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val cur = activeEndpoint
+                if (cur.isEmpty()) return
+                val candidates = EndpointStore.loadCandidates(this@MainActivity)
+                if (candidates.size <= 1) return
+                // On network transition (Wi-Fi <-> 5G / VPN), verify current endpoint; failover if dead
+                thread(name = "ha-net-switch") {
+                    if (probeEndpointMeta(cur, 1500) == null) {
+                        val best = raceCandidates(candidates, excludeUrl = cur, timeoutMs = 2200)
+                        if (best != null && best != cur) {
+                            runOnUiThread {
+                                if (!isFinishing && !isDestroyed) {
+                                    Toast.makeText(this@MainActivity, "网络已切换，自动选路至 $best", Toast.LENGTH_SHORT).show()
+                                    connectEndpoint(best)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        runCatching {
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        }
+    }
+
+    private fun probeAndConnectBest(candidates: List<String>, fallbackUrl: String) {
+        thread(name = "ha-boot-probe") {
+            val best = raceCandidates(candidates, excludeUrl = null, timeoutMs = 2200) ?: fallbackUrl
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    connectEndpoint(best)
+                }
+            }
+        }
+    }
+
+    private fun tryAutoFailover(failedUrl: String, errorDesc: String) {
+        val candidates = EndpointStore.loadCandidates(this).filter { it != failedUrl }
+        if (candidates.isEmpty() || !failoverInFlight.compareAndSet(false, true)) {
+            renderOfflinePage(failedUrl, errorDesc)
+            return
+        }
+        thread(name = "ha-endpoint-failover") {
+            try {
+                val best = raceCandidates(candidates, excludeUrl = failedUrl, timeoutMs = 2400)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (best != null) {
+                        Toast.makeText(this, "原地址不可达，已自动切换至 $best", Toast.LENGTH_SHORT).show()
+                        connectEndpoint(best)
+                    } else {
+                        renderOfflinePage(failedUrl, errorDesc)
+                    }
+                }
+            } finally {
+                failoverInFlight.set(false)
+            }
+        }
+    }
+
+    private fun raceCandidates(candidates: List<String>, excludeUrl: String?, timeoutMs: Int): String? {
+        val list = candidates.filter { it.isNotBlank() && it != excludeUrl }.distinct()
+        if (list.isEmpty()) return null
+        val winner = AtomicReference<String?>(null)
+        val latch = CountDownLatch(1)
+        val remaining = java.util.concurrent.atomic.AtomicInteger(list.size)
+        for (url in list) {
+            thread(name = "ha-probe") {
+                try {
+                    val meta = probeEndpointMeta(url, timeoutMs)
+                    if (meta != null) {
+                        extractCandidateUrlsFromMeta(meta)?.let { discovered ->
+                            EndpointStore.mergeCandidates(this@MainActivity, discovered)
+                        }
+                        if (winner.compareAndSet(null, url)) {
+                            latch.countDown()
+                        }
+                    }
+                } finally {
+                    if (remaining.decrementAndGet() == 0) {
+                        latch.countDown()
+                    }
+                }
+            }
+        }
+        runCatching { latch.await(timeoutMs.toLong() + 300L, TimeUnit.MILLISECONDS) }
+        return winner.get()
+    }
+
+    private fun probeEndpointMeta(baseUrl: String, timeoutMs: Int): JSONObject? {
+        return runCatching {
+            val conn = (URL("${baseUrl.trimEnd('/')}/api/meta").openConnection() as HttpURLConnection).apply {
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                requestMethod = "GET"
+                useCaches = false
+            }
+            try {
+                if (conn.responseCode != 200) return@runCatching null
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val obj = JSONObject(body)
+                if (obj.optBoolean("ok", false)) obj else null
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+
+    private fun extractCandidateUrlsFromMeta(meta: JSONObject): List<String>? {
+        val out = ArrayList<String>()
+        meta.optString("advertiseUrl", "").takeIf { it.isNotBlank() }?.let { out.add(it) }
+        val arr = meta.optJSONArray("candidateEndpoints")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val u = arr.optString(i, "")
+                if (u.isNotBlank()) out.add(u)
+            }
+        }
+        return if (out.isEmpty()) null else out
+    }
+
+    private fun refreshCandidateEndpointsAsync(baseUrl: String) {
+        thread(name = "ha-meta-sync") {
+            val meta = probeEndpointMeta(baseUrl, 2500) ?: return@thread
+            extractCandidateUrlsFromMeta(meta)?.let { discovered ->
+                EndpointStore.mergeCandidates(this@MainActivity, discovered)
+            }
+        }
+    }
+
+    private fun renderOfflinePage(endpoint: String, desc: String) {
+        val candidates = EndpointStore.loadCandidates(this)
+        val candHtml = if (candidates.size > 1) {
+            "<p style=\"color:#94a3b8;font-size:12px;\">已自动探测候选地址（${candidates.joinToString("、")}）均暂不可达。</p>"
+        } else {
+            ""
+        }
+        val html = """
+            <html><body style="background:#111113;color:#e2e8f0;font-family:sans-serif;padding:28px;">
+            <h3 style="margin:0 0 10px;">无法连接远端节点</h3>
+            <p style="color:#94a3b8;font-size:14px;word-break:break-all;">${endpoint}<br/>$desc</p>
+            $candHtml
+            <p style="color:#94a3b8;font-size:13px;">请确认宿主机 humanagent-rs 已启动且局域网 / Tailscale 可达。</p>
+            <div style="display:flex;gap:10px;margin-top:16px;">
+              <button onclick="HumanAgentAndroid.openEndpointPicker()" style="padding:8px 14px;border-radius:8px;border:1px solid #334155;background:#1e293b;color:#f8fafc;font-size:13px;">切换节点</button>
+              <button onclick="location.reload()" style="padding:8px 14px;border-radius:8px;border:1px solid #334155;background:#1e293b;color:#f8fafc;font-size:13px;">重新连接</button>
+            </div>
+            </body></html>
+        """.trimIndent()
+        webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
     }
 
     private fun connectEndpoint(normalizedUrl: String) {
@@ -208,12 +386,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showEndpointDialog() {
+        val savedList = EndpointStore.loadCandidates(this)
         val input = EditText(this).apply {
-            hint = "如 100.64.1.5 或 192.168.1.8:10086"
+            hint = "如 100.66.1.82 或 192.168.1.8:10086"
             setText(activeEndpoint)
             setSingleLine(true)
         }
-        AlertDialog.Builder(this)
+        val builder = AlertDialog.Builder(this)
             .setTitle("连接远端 HumanAgent 节点")
             .setView(input)
             .setPositiveButton("连接") { _, _ ->
@@ -221,7 +400,13 @@ class MainActivity : AppCompatActivity() {
                 if (norm != null) connectEndpoint(norm)
             }
             .setNegativeButton("取消", null)
-            .show()
+        if (savedList.size > 1) {
+            builder.setNeutralButton("自动选路") { _, _ ->
+                Toast.makeText(this, "正在并发探测最佳可用地址...", Toast.LENGTH_SHORT).show()
+                probeAndConnectBest(savedList, fallbackUrl = activeEndpoint.ifEmpty { savedList.first() })
+            }
+        }
+        builder.show()
     }
 
     private fun ensureNotificationChannel() {

@@ -35,6 +35,63 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     "stats.usage",
 ];
 
+fn detect_host_candidate_endpoints(advertise_url: Option<&str>, port: u16) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push_unique = |url: String| {
+        let norm = url.trim().trim_end_matches('/').to_string();
+        if !norm.is_empty() && !out.iter().any(|x| x == &norm) {
+            out.push(norm);
+        }
+    };
+    if let Some(adv) = advertise_url {
+        push_unique(adv.to_string());
+    }
+    // Collect Tailscale (100.64.0.0/10) and LAN (RFC1918) IPv4 addresses so mobile/remote clients
+    // can automatically fail over between LAN and Tailscale when switching Wi-Fi / 5G networks.
+    let mut ts_ips: Vec<String> = Vec::new();
+    let mut lan_ips: Vec<String> = Vec::new();
+    #[cfg(unix)]
+    {
+        let output = std::process::Command::new("ifconfig")
+            .output()
+            .or_else(|_| std::process::Command::new("ip").args(["-4", "addr", "show"]).output());
+        if let Ok(o) = output {
+            let text = String::from_utf8_lossy(&o.stdout);
+            for line in text.lines() {
+                let trimmed = line.trim();
+                let ip_candidate = if let Some(rest) = trimmed.strip_prefix("inet ") {
+                    rest.split_whitespace().next().map(|s| s.split('/').next().unwrap_or(s))
+                } else {
+                    None
+                };
+                if let Some(ip_str) = ip_candidate {
+                    if let Ok(ip) = ip_str.parse::<std::net::Ipv4Addr>() {
+                        if ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() {
+                            continue;
+                        }
+                        let oct = ip.octets();
+                        if oct[0] == 100 && (64..=127).contains(&oct[1]) {
+                            ts_ips.push(ip.to_string());
+                        } else if oct[0] == 192 && oct[1] == 168
+                            || oct[0] == 10
+                            || (oct[0] == 172 && (16..=31).contains(&oct[1]))
+                        {
+                            lan_ips.push(ip.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for ip in ts_ips {
+        push_unique(format!("http://{ip}:{port}"));
+    }
+    for ip in lan_ips {
+        push_unique(format!("http://{ip}:{port}"));
+    }
+    out
+}
+
 pub fn build_daemon_meta(
     runtime: &KernelRuntime,
     auth: &dyn AuthPolicy,
@@ -46,6 +103,13 @@ pub fn build_daemon_meta(
         ClusterNodeRole::LocalPresident => "local_president",
     };
     let mode = if headless { "headless" } else { "embedded-ui" };
+    let adv = runtime.advertised_endpoint();
+    let port = adv
+        .as_deref()
+        .and_then(|u| u.rsplit(':').next())
+        .and_then(|p| p.trim_end_matches('/').parse::<u16>().ok())
+        .unwrap_or(10086);
+    let candidate_endpoints = detect_host_candidate_endpoints(adv.as_deref(), port);
     json!({
         "ok": true,
         "service": "humanagent-daemon",
@@ -58,7 +122,8 @@ pub fn build_daemon_meta(
         "role": role,
         "activeCeoNodeId": cluster.active_ceo_node_id,
         "ceoUrl": runtime.configured_ceo_url(),
-        "advertiseUrl": runtime.advertised_endpoint(),
+        "advertiseUrl": adv,
+        "candidateEndpoints": candidate_endpoints,
         "acp": {
             "protocolVersion": ACP_PROTOCOL_VERSION,
             "httpEndpoint": "/acp",

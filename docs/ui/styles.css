@@ -5213,3 +5213,43 @@ body.is-col-resizing {
   white-space: nowrap;
   flex-shrink: 0;
 }
+
+/* Subtask tree responsive row layout (prevents 1-char vertical text crush on mobile) */
+.subtask-node-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.subtask-node-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  word-break: break-word;
+  line-height: 1.35;
+}
+.subtask-node-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.task-subtasks .win-tree-summary,
+.task-subtasks .win-tree-leaf-row {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+@media (max-width: 759px) {
+  .subtask-node-main {
+    flex: 1 1 100%;
+    align-items: flex-start;
+  }
+  .subtask-node-title {
+    white-space: normal;
+  }
+  .subtask-node-actions {
+    width: 100%;
+    padding-left: 22px;
+  }
+}
