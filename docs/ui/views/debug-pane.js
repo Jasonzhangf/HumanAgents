@@ -12,6 +12,7 @@ import {
   resolveAgentAddress,
 } from '../operators/task-tree.js';
 import { captureFoldState, restoreFoldState } from '../operators/fold-state.js';
+import { withPreservedScroll } from '../operators/scroll-preserve.js';
 import {
   resolveToolDisplay,
   formatParsedShellPayload,
@@ -463,14 +464,8 @@ export async function renderDebugPane(debugPaneEl, _agent, _taskId) {
   `;
   if (debugPaneEl.dataset.lastHtml === nextDebugHtml) return;
   debugPaneEl.dataset.lastHtml = nextDebugHtml;
-  debugPaneEl.innerHTML = nextDebugHtml;
-  restoreFoldState(debugPaneEl, prevDebugFolds);
-  const topEl = debugPaneEl.querySelector('.debug-pane-top');
-  if (topEl) topEl.scrollTop = prevTopScroll;
-  const listEl = debugPaneEl.querySelector('.debug-req-list');
-  if (listEl) listEl.scrollTop = prevListScroll;
-  const detailEl = debugPaneEl.querySelector('.debug-detail-body');
-  if (detailEl) detailEl.scrollTop = prevDetailScroll;
-  const chainEl = debugPaneEl.querySelector('.debug-chain-pane');
-  if (chainEl) chainEl.scrollTop = prevChainScroll;
+  withPreservedScroll(debugPaneEl, () => {
+    debugPaneEl.innerHTML = nextDebugHtml;
+    restoreFoldState(debugPaneEl, prevDebugFolds);
+  });
 }

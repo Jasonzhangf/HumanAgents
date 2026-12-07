@@ -173,6 +173,28 @@ impl KernelRuntime {
         if is_local {
             return Ok(self.execute_local_browser_human_input(req).await);
         }
+        // Fast path: direct Tailscale/LAN Cluster HTTP input delivery (~100ms).
+        if let Some(base_url) = self.resolve_browser_peer_http_url(target) {
+            let url = format!("{base_url}/api/browser/input");
+            let payload = json!({
+                "sessionId": req.session_id,
+                "event": req.event,
+            });
+            if let Ok(resp) = self
+                .client
+                .post(&url)
+                .timeout(std::time::Duration::from_secs(12))
+                .json(&payload)
+                .send()
+                .await
+            {
+                if resp.status().is_success() || resp.status().as_u16() == 423 {
+                    if let Ok(parsed) = resp.json::<BrowserHumanInputResponse>().await {
+                        return Ok(parsed);
+                    }
+                }
+            }
+        }
         let Some(rt) = zt else {
             return Err("zterm-daemon is not available locally".into());
         };

@@ -6,6 +6,7 @@
 import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 import { esc } from '../operators/task-tree.js';
+import { captureScrollState, restoreScrollState } from '../operators/scroll-preserve.js';
 
 let refreshTimer = null;
 let expandedNodeConfigId = null;
@@ -222,6 +223,7 @@ export async function renderRemoteMonitorView(containerEl) {
   const cardStyle = 'padding:12px 14px;border-radius:10px;border:1px solid rgba(255,255,255,0.09);background:rgba(255,255,255,0.025);';
   const kpiStyle = `${cardStyle}display:flex;flex-direction:column;gap:4px;`;
 
+  const prevMonScroll = captureScrollState(containerEl);
   containerEl.innerHTML = `<div class="remote-monitor-root" style="display:flex;flex-direction:column;gap:14px;padding:4px 2px 24px;">
     <div style="${cardStyle}display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
       <div>
@@ -265,6 +267,7 @@ export async function renderRemoteMonitorView(containerEl) {
         : nodes.map((n) => renderNodeCard(n)).join('')}
     </div>
   </div>`;
+  restoreScrollState(containerEl, prevMonScroll);
 
   containerEl.querySelector('#remote-mon-refresh')?.addEventListener('click', () => {
     void renderRemoteMonitorView(containerEl);

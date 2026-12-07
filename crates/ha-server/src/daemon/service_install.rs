@@ -562,14 +562,20 @@ pub fn trigger_daemon_self_restart() -> Value {
         };
         if is_openwrt_host() {
             if let Some(init_script) = openwrt_init {
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(250));
-                    // OpenWrt procd ignores `restart` when the command symlink path is unchanged;
-                    // explicit `stop` + `start` guarantees the new binary replaces the old PID.
-                    let _ = Command::new(init_script).arg("stop").output();
-                    std::thread::sleep(std::time::Duration::from_millis(400));
-                    let _ = Command::new(init_script).arg("start").output();
-                });
+                let script = format!(
+                    "sleep 0.3; {init_script} stop >/dev/null 2>&1; sleep 0.6; {init_script} start >/dev/null 2>&1"
+                );
+                // Detach from procd's process group (`setsid` when present, else background subshell
+                // with closed stdio) so `init_script stop` killing this daemon PID never aborts `start`.
+                let detached_cmd = format!(
+                    "if command -v setsid >/dev/null 2>&1; then setsid sh -c '{script}' </dev/null >/dev/null 2>&1 & else (trap '' HUP TERM; {script}) </dev/null >/dev/null 2>&1 & fi"
+                );
+                let _ = Command::new("sh")
+                    .args(["-c", &detached_cmd])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
                 return json!({ "ok": true, "restarting": true, "platform": "openwrt-procd" });
             }
         }

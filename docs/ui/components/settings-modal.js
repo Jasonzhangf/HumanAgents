@@ -4,6 +4,7 @@
  */
 
 import { esc } from '../operators/task-tree.js';
+import { captureScrollState, restoreScrollState } from '../operators/scroll-preserve.js';
 import { createProviderTab } from './settings/provider-tab.js';
 import { createClusterTab } from './settings/cluster-tab.js';
 import { createSafetyTab } from './settings/safety-tab.js';
@@ -86,6 +87,10 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
          <button type="button" class="subtle-btn" data-close-settings-modal="1">关闭</button>`
       : `<button type="button" class="subtle-btn" data-close-settings-modal="1">关闭</button>`;
 
+    const prevSettingsTab = modal.dataset.activeSettingsTab || '';
+    const sameSettingsTab = !modal.classList.contains('hidden') && prevSettingsTab === shared.activeTab;
+    const prevSettingsScroll = sameSettingsTab ? captureScrollState(modal) : null;
+    modal.dataset.activeSettingsTab = shared.activeTab;
     modal.innerHTML = `
       <div class="changes-modal-backdrop" data-close-settings-modal="1"></div>
       <div class="ws-modal-dialog settings-modal-dialog" style="width:min(94vw, 840px);max-width:840px;">
@@ -100,6 +105,9 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
       </div>
     `;
     modal.classList.remove('hidden');
+    if (prevSettingsScroll) {
+      restoreScrollState(modal, prevSettingsScroll);
+    }
 
     modal.querySelectorAll('[data-close-settings-modal]').forEach((b) => b.addEventListener('click', closeSettingsModal));
     modal.querySelectorAll('[data-settings-android-cmd]').forEach((b) => {

@@ -11,6 +11,7 @@ import { renderSidebar } from './views/sidebar-view.js';
 import { computeStatusSnapshot, selectAgentStatus } from './operators/status-selector.js';
 import { renderChat, renderTaskPills, syncProviderSelector } from './views/session-view.js';
 import { registerDomEvents } from './dom-events.js';
+import { installMobileSelectSheet } from './components/mobile-select-sheet.js';
 
 // On-demand lazy chunk loader: secondary views, inspector panels, debug pane, and modals
 // are fetched only when opened, keeping initial mobile cold-start minimal.
@@ -33,6 +34,7 @@ const lazyOpenSettingsModal = async (...args) => (await loadChunk('./components/
 const lazyOpenVaultModal = async (...args) => (await loadChunk('./components/vault-modal.js')).openVaultModal(...args);
 
 window.__HA_APP_BOOTED__ = true;
+installMobileSelectSheet();
 const $ = (id) => document.getElementById(id);
 const els = {
   sidebarEl: $('sidebar'), globalProjListEl: $('global-proj-list'), workspaceTreeEl: $('workspace-tree'),
@@ -498,6 +500,14 @@ void refreshAll().then(async () => {
   if (hasSetupParam || (perms && !perms.setupCompleted)) {
     void lazyOpenSettingsModal({ tab: 'permissions', initialPerms: perms, onChanged: refreshAll });
   }
+});
+
+// Unified click-to-expand toggle for all 2-line clamped card previews across Board/Bug/Ticket/Inbox/Patrol.
+document.addEventListener('click', (ev) => {
+  const clampEl = ev.target?.closest?.('.card-clamp-2');
+  if (!clampEl) return;
+  if (ev.target?.closest?.('a, button, input, textarea, select')) return;
+  clampEl.classList.toggle('is-expanded');
 });
 
 function syncStartupGateModal(gate) {

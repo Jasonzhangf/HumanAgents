@@ -415,29 +415,43 @@ impl KernelRuntime {
         if max_sessions_bytes > 0 && current_bytes > max_sessions_bytes {
             if self.config.sessions_backup_dir.is_none() {
                 backup_required_warning = true;
-                if is_constrained_mode {
+                let alert_msg = if is_constrained_mode {
+                    let mode_name = if self.config.headless { "headless" } else { "low_power" };
+                    let msg = format!(
+                        "无头/低功耗节点（模式：{mode_name}）本地重型执行日志已达 {} MB（上限 {} MB），且未配置独立备份目录。系统即将优先清理最旧任务的大体积工具输出与 trace 日志（任务记录、用户输入、Checkpoint、修改文件清单与最终报告永久保留）。如需保留全部重型日志，请配置 [storage].sessions_backup_dir。",
+                        current_bytes / (1024 * 1024),
+                        self.config.max_sessions_mb
+                    );
                     self.broadcast_update(
                         "runtime.storage_heavy_logs_pruning",
                         json!({
                             "totalBytes": current_bytes,
                             "limitBytes": max_sessions_bytes,
                             "maxSessionsMb": self.config.max_sessions_mb,
-                            "mode": if self.config.headless { "headless" } else { "low_power" },
-                            "message": "无头/低功耗模式下本地重型执行日志已超过 1 GB 上限且未配置备份目录，即将优先清理最旧任务的大体积工具输出与 trace 日志（任务记录、用户输入、Checkpoint、修改文件清单与最终报告将永久保留）。如需保留全部重型日志，请配置 [storage].sessions_backup_dir。"
+                            "mode": mode_name,
+                            "message": msg
                         }),
                     );
+                    msg
                 } else {
                     // Primary node without backup dir: WARN loudly and NEVER silently delete!
+                    let msg = format!(
+                        "主节点本地 sessions 占用已达 {} MB（上限 {} MB），且未配置备份目录，系统已拒绝静默删除。请立即配置 [storage].sessions_backup_dir 以按天无损搬移备份。",
+                        current_bytes / (1024 * 1024),
+                        self.config.max_sessions_mb
+                    );
                     self.broadcast_update(
                         "runtime.storage_backup_required",
                         json!({
                             "totalBytes": current_bytes,
                             "limitBytes": max_sessions_bytes,
                             "maxSessionsMb": self.config.max_sessions_mb,
-                            "message": "本地 sessions 占用已超过上限且未配置备份目录，系统已拒绝静默删除。请立即配置 [storage].sessions_backup_dir 以按天无损搬移备份。"
+                            "message": msg
                         }),
                     );
-                }
+                    msg
+                };
+                self.report_storage_alert_to_ceo("存储上限与日志备份告警", &alert_msg);
             }
             let can_reclaim_heavy_blobs =
                 self.config.sessions_backup_dir.is_some() || is_constrained_mode;
@@ -524,12 +538,14 @@ impl KernelRuntime {
                             .unwrap_or_else(|| now.format("%Y-%m-%d").to_string());
                         let dest_dir = backup_root.join(&day_bucket).join(&tid);
                         if let Err(e) = copy_heavy_blobs_to_backup(&task_dir, &heavy_blobs, &dest_dir) {
-                            eprintln!(
-                                "[ha-runtime] backup heavy logs for {} to {} failed (fail-closed, keeping local copy): {}",
+                            let err_msg = format!(
+                                "重型日志备份失败（fail-closed，已保留本地副本未删除）：task={} -> {}，错误：{}",
                                 tid,
                                 dest_dir.display(),
                                 e
                             );
+                            eprintln!("[ha-runtime] {err_msg}");
+                            self.report_storage_alert_to_ceo("重型日志备份失败告警", &err_msg);
                             // Fail closed: NEVER delete local heavy blobs if backup copy failed!
                             break;
                         }
@@ -588,6 +604,62 @@ impl KernelRuntime {
             "autoArchiveAfterDays": auto_archive_after_days,
             "summariesPath": self.evicted_summaries_path().display().to_string(),
         })
+    }
+
+    /// Report headless/primary storage warnings or backup failures to CEO so the user can always see them
+    /// (local CEO inbox + visible system chat message, plus best-effort relay to remote `ceo_url` on headless workers).
+    fn report_storage_alert_to_ceo(&self, subject: &str, body: &str) {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        static LAST_STORAGE_ALERT_EPOCH: AtomicI64 = AtomicI64::new(0);
+        let now_secs = chrono::Utc::now().timestamp();
+        let prev = LAST_STORAGE_ALERT_EPOCH.load(Ordering::Relaxed);
+        if prev > 0 && now_secs - prev < 6 * 3600 {
+            return;
+        }
+        LAST_STORAGE_ALERT_EPOCH.store(now_secs, Ordering::Relaxed);
+
+        let full_text = format!("[{subject}] {body}");
+        let _ = self.send_agent_comm(
+            "system:storage-retention",
+            ha_types::DEFAULT_CEO_AGENT_KEY,
+            subject,
+            body,
+        );
+        self.append_chat(
+            "system",
+            &full_text,
+            Some(ha_types::DEFAULT_CEO_AGENT_KEY),
+            None,
+            &[],
+        );
+
+        // If this headless/worker node is attached to a remote CEO, relay the alert to remote CEO's inbox/chat.
+        if let Some(ceo_url) = self
+            .config
+            .ceo_url
+            .as_deref()
+            .map(|s| s.trim().trim_end_matches('/'))
+            .filter(|s| !s.is_empty())
+        {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let client = self.client.clone();
+                let url = format!("{ceo_url}/api/agents/comm");
+                let payload = json!({
+                    "from": "system:storage-retention",
+                    "to": ha_types::DEFAULT_CEO_AGENT_KEY,
+                    "subject": subject,
+                    "body": body,
+                });
+                handle.spawn(async move {
+                    let _ = client
+                        .post(&url)
+                        .timeout(std::time::Duration::from_secs(10))
+                        .json(&payload)
+                        .send()
+                        .await;
+                });
+            }
+        }
     }
 
     pub(crate) fn spawn_storage_retention_loop(self: &std::sync::Arc<Self>) {

@@ -13,6 +13,7 @@ import {
 import { esc, formatOwnerLabel } from '../../operators/task-tree.js';
 import { formatElapsed, renderMarkdown } from '../../operators/checkpoint-view.js';
 import { captureFoldState, restoreFoldState } from '../../operators/fold-state.js';
+import { captureScrollState, restoreScrollState } from '../../operators/scroll-preserve.js';
 import { captureWaitingInputFocus, restoreWaitingInputFocus } from './composer-bar.js';
 
 export function currentNavLabel() {
@@ -600,10 +601,17 @@ export function renderTaskPills(taskPillBarEl) {
     </div>`;
   }
 
+  const nextPillHtml = pillsHtml + popoverHtml;
+  if (taskPillBarEl.dataset.lastPillHtml === nextPillHtml) {
+    return;
+  }
   const pillFocus = captureWaitingInputFocus(taskPillBarEl);
   const pillFolds = captureFoldState(taskPillBarEl);
-  taskPillBarEl.innerHTML = pillsHtml + popoverHtml;
+  const pillScroll = captureScrollState(taskPillBarEl);
+  taskPillBarEl.dataset.lastPillHtml = nextPillHtml;
+  taskPillBarEl.innerHTML = nextPillHtml;
   restoreFoldState(taskPillBarEl, pillFolds);
+  restoreScrollState(taskPillBarEl, pillScroll);
   restoreWaitingInputFocus(taskPillBarEl, pillFocus);
   const newPopover = taskPillBarEl.querySelector('.task-pill-popover');
   if (newPopover) {

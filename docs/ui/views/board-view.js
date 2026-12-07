@@ -16,6 +16,7 @@ import {
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderWinTreeNode, renderPlanChecklistHtml } from '../components/win-tree.js';
 import { isHumanApprovalRequired } from '../operators/status-selector.js';
+import { withPreservedScroll } from '../operators/scroll-preserve.js';
 
 export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentState, sessionHeader, openPanel }) {
   targetTitleEl.textContent = `Board · ${agent.name}`;
@@ -121,7 +122,7 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
         </span>
       `;
       const bodyHtml = `
-        ${brief ? `<div class="muted" style="font-size:11px;padding-left:22px;">${esc(brief.slice(0, 88))}${brief.length > 88 ? '…' : ''}</div>` : ''}
+        ${brief ? `<div class="muted card-clamp-2" style="font-size:11px;padding-left:22px;" title="点击展开或收起全文">${esc(brief)}</div>` : ''}
         ${renderPlanChecklistHtml(t.planSteps, isLiveTaskStatus(t.status), t.status)}
       `;
       return renderWinTreeNode({ cardClass: 'board-tree-child', headHtml, bodyHtml, childrenHtml, open: openNode });
@@ -153,7 +154,7 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
       </span>
     `;
     const rootBody = `
-      ${brief ? `<div class="muted" style="font-size:11.5px;padding-left:22px;">${esc(brief.slice(0, 100))}${brief.length > 100 ? '…' : ''}</div>` : ''}
+      ${brief ? `<div class="muted card-clamp-2" style="font-size:11.5px;padding-left:22px;" title="点击展开或收起全文">${esc(brief)}</div>` : ''}
       ${internalFlowHint}
       <div class="board-chain-flow" style="padding-left:22px;">
         <span>派发：${esc(formatOwnerLabel(t.creatorId))} → 责任人：${esc(ownerRole)}</span>
@@ -168,63 +169,13 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     return renderWinTreeNode({ cardClass: 'sub-card board-chain-card', headHtml: rootHead, bodyHtml: rootBody, childrenHtml, open: openNode });
   };
 
-  const completedTicketPool = sortNewestFirst(
-    (Array.isArray(agentState.tickets) ? agentState.tickets : [])
-      .filter((tk) => ['resolved', 'closed'].includes(String(tk.status || '').toLowerCase())),
-    (tk) => tk.updatedAt || tk.createdAt,
-  );
-  const completedTicketInWindow = (tk, win) => {
-    if (win === 'all') return true;
-    const ms = Date.parse(tk.updatedAt || tk.createdAt || '');
-    if (!Number.isFinite(ms)) return win !== 'today';
-    const d = new Date(ms);
-    const now = new Date();
-    if (win === 'today') {
-      return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
-    }
-    return (Date.now() - ms) <= 7 * 86400 * 1000;
-  };
-  const windowCompletedTickets = completedTicketPool.filter((tk) => completedTicketInWindow(tk, historyWindow));
-  const todayTicketCount = completedTicketPool.filter((tk) => completedTicketInWindow(tk, 'today')).length;
-  const weekTicketCount = completedTicketPool.filter((tk) => completedTicketInWindow(tk, '7d')).length;
-
-  const renderCompletedTicketsHtml = () => {
-    if (windowCompletedTickets.length === 0) return '';
-    return `
-      <div class="debug-section-title" style="margin-top:10px;">近期已结案 Ticket（协作账本 · ${windowCompletedTickets.length}）</div>
-      <div class="timeline-list">
-        ${windowCompletedTickets.slice(0, 30).map((tk) => {
-          const timeLabel = formatTimelineTime(tk.updatedAt || tk.createdAt);
-          const res = String(tk.resolution || '').trim();
-          return `<div class="sub-card board-chain-card" style="padding:8px 10px;">
-            <div class="board-chain-head">
-              <label style="display:inline-flex;align-items:center;gap:6px;min-width:0;cursor:pointer;">
-                <input type="checkbox" data-board-batch-check="ticket:${esc(tk.ticketId)}" />
-                <strong>[${esc(tk.ticketId)}] ${esc(tk.title || '')}</strong>
-              </label>
-              <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap;">
-                ${timeLabel ? `<span class="timeline-time-pill">${esc(timeLabel)}</span>` : ''}
-                <span class="track-badge track-done">${tk.status === 'closed' ? '已关闭' : '✓ 已解决'}</span>
-                <button type="button" class="subtle-btn" data-audit-ticket="${esc(tk.ticketId)}" title="派发独立只读 Reviewer 核查该协作单的交付代码与报告">独立 Review</button>
-              </span>
-            </div>
-            ${res ? `<details style="margin-top:4px;font-size:11.5px;"><summary style="cursor:pointer;color:var(--muted);">查看结案摘要</summary><div style="white-space:pre-wrap;margin-top:4px;color:var(--text);">${esc(res)}</div></details>` : ''}
-          </div>`;
-        }).join('')}
-      </div>
-    `;
-  };
-
   const renderCompletedGroupedHtml = () => {
     const sliced = completedTasks.slice(0, 40);
-    if (sliced.length === 0 && windowCompletedTickets.length === 0) {
+    if (sliced.length === 0) {
       return `<div class="muted">${historyWindow === 'today' ? '今日暂无已完成任务（可切换「近 7 天」或「全部历史」查看）' : '该时间范围内暂无已完成任务'}</div>`;
     }
-    if (sliced.length === 0) {
-      return renderCompletedTicketsHtml();
-    }
     if (!isGlobalCeoBoard) {
-      return `<ul class="win-tree timeline-list">${sliced.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: false })).join('')}</ul>${renderCompletedTicketsHtml()}`;
+      return `<ul class="win-tree timeline-list">${sliced.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: false })).join('')}</ul>`;
     }
     const groups = new Map();
     for (const t of sliced) {
@@ -241,28 +192,26 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
         </summary>
         <ul class="win-tree timeline-list" style="margin-top:8px;">${list.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: false })).join('')}</ul>
       </details>`;
-    }).join('') + renderCompletedTicketsHtml();
+    }).join('');
   };
 
-  const totalWindowCompleted = completedTasks.length + windowCompletedTickets.length;
-  const completedFoldOpen = targetContentEl.dataset.boardCompletedOpen === '1'
-    || (completedTasks.length === 0 && windowCompletedTickets.length > 0 && targetContentEl.dataset.boardCompletedOpen !== '0');
+  const completedFoldOpen = targetContentEl.dataset.boardCompletedOpen === '1';
   const historyBoardHtml = `
     <details class="sub-card board-completed-fold" data-board-completed-fold="1"${completedFoldOpen ? ' open' : ''} style="margin-top:12px;">
       <summary style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-weight:600;font-size:13px;">
-        <span>二、已完成与历史任务（${totalWindowCompleted}）</span>
+        <span>二、已完成与历史任务（默认折叠 · ${completedTasks.length}）</span>
         <span class="dash-seg-toggle" role="tablist" aria-label="已完成时间范围">
-          <button type="button" class="dash-seg-btn${historyWindow === 'today' ? ' is-active' : ''}" data-board-history-window="today">今日 (${todayCompletedCount + todayTicketCount})</button>
-          <button type="button" class="dash-seg-btn${historyWindow === '7d' ? ' is-active' : ''}" data-board-history-window="7d">近 7 天 (${weekCompletedCount + weekTicketCount})</button>
-          <button type="button" class="dash-seg-btn${historyWindow === 'all' ? ' is-active' : ''}" data-board-history-window="all">全部历史 (${allCompletedPool.length + completedTicketPool.length})</button>
+          <button type="button" class="dash-seg-btn${historyWindow === 'today' ? ' is-active' : ''}" data-board-history-window="today">今日 (${todayCompletedCount})</button>
+          <button type="button" class="dash-seg-btn${historyWindow === '7d' ? ' is-active' : ''}" data-board-history-window="7d">近 7 天 (${weekCompletedCount})</button>
+          <button type="button" class="dash-seg-btn${historyWindow === 'all' ? ' is-active' : ''}" data-board-history-window="all">全部历史 (${allCompletedPool.length})</button>
         </span>
       </summary>
       <div style="margin-top:10px;">
-        ${totalWindowCompleted > 0 ? `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;padding:6px 8px;border-radius:8px;background:rgba(56,189,248,0.06);border:1px solid rgba(56,189,248,0.2);">
+        ${completedTasks.length > 0 ? `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;padding:6px 8px;border-radius:8px;background:rgba(56,189,248,0.06);border:1px solid rgba(56,189,248,0.2);">
           <button type="button" class="subtle-btn" data-board-batch-select-all="1" style="font-size:11.5px;padding:3px 8px;">全选本页</button>
           <button type="button" class="subtle-btn" data-board-batch-clear="1" style="font-size:11.5px;padding:3px 8px;">取消全选</button>
           <button type="button" class="send-btn" data-board-batch-audit="1" style="font-size:11.5px;padding:3px 10px;">批量并发独立 Review</button>
-          <span class="muted" data-board-batch-status="1" style="font-size:11.5px;">勾选已完成任务或已结案 Ticket 后可批量并发发起独立 Review</span>
+          <span class="muted" data-board-batch-status="1" style="font-size:11.5px;">勾选已完成任务后可批量并发发起独立 Review</span>
         </div>` : ''}
         ${renderCompletedGroupedHtml()}
         <div class="debug-section-title" style="margin-top:10px;">搜索已归档任务（恢复）</div>
@@ -355,7 +304,7 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
         ${sourceAgentLabel ? `<span class="badge">来源：${esc(sourceAgentLabel)}</span>` : ''}
       </div>
       ${kindBanner}
-      <div class="muted" style="font-size:11.5px;white-space:pre-wrap;">${esc(reason)}</div>
+      <div class="muted card-clamp-2" style="font-size:11.5px;white-space:pre-wrap;" title="点击展开或收起全文">${esc(reason)}</div>
       ${auditHtml}
       ${askMenuHtml}
       <div class="approval-actions" style="margin-top:6px;">
@@ -415,11 +364,11 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
   if (targetContentEl.dataset.renderedPanelKind === 'board' && targetContentEl.dataset.lastBoardHtml === nextBoardHtml) {
     return;
   }
-  const prevBoardScroll = targetContentEl.scrollTop || 0;
-  targetContentEl.innerHTML = nextBoardHtml;
-  targetContentEl.dataset.renderedPanelKind = 'board';
-  targetContentEl.dataset.lastBoardHtml = nextBoardHtml;
-  targetContentEl.scrollTop = prevBoardScroll;
+  withPreservedScroll(targetContentEl, () => {
+    targetContentEl.innerHTML = nextBoardHtml;
+    targetContentEl.dataset.renderedPanelKind = 'board';
+    targetContentEl.dataset.lastBoardHtml = nextBoardHtml;
+  });
 
   const completedFoldEl = targetContentEl.querySelector('[data-board-completed-fold]');
   completedFoldEl?.addEventListener('toggle', () => {
