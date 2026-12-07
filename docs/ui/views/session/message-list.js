@@ -283,7 +283,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       // (after the latest message), so long-running tasks are NEVER buried hours up in scrollback.
       sortMs: Math.max(latestTimelineMsgMs + 1, Date.parse(t.updatedAt || t.createdAt || '') || Date.now()),
       order: stableTasks.length + idx,
-      html: `<div class="live-timeline-card"><div class="live-zone-head"><span class="pulse-dot"></span><span>${esc(isAttentionTaskStatus(t.status) ? '待审批' : '进行中')}</span></div>${renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: true, allowUserAction: isUserFacingAgent })}</div>`,
+      html: `<div class="live-timeline-card"><div class="live-zone-head"><span class="pulse-dot"></span><span>${esc((isAttentionTaskStatus(t.status) && t?.pendingApproval?.requiresHuman !== false) ? '待审批' : '进行中')}</span></div>${renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: true, allowUserAction: isUserFacingAgent })}</div>`,
     })),
   ].sort((a, b) => {
     if (a.sortMs !== b.sortMs) return a.sortMs - b.sortMs;

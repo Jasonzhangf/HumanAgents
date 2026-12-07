@@ -316,8 +316,8 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
           </div>
         </div>`
       : `<div class="task-approval-card readonly-relay" data-approval-task="${esc(t.taskId)}">
-          <div class="approval-head"><strong>Agent 内部裁决中 · 当前由 ${esc(relayOwnerLabel)} 自动处理（无需你操作）</strong></div>
-          <div class="approval-reason md-body">${renderMarkdown(approval?.reason || normalizedReason || t.waitingQuestion || '已通过 ask.agent 回传上游派发者')}</div>
+          <div class="approval-head"><strong>内部审批（非人工）· ${esc(formatOwnerLabel(approval?.requestedBy || t.agentKey || '执行 Agent'))} → ${esc(relayOwnerLabel)} 自动处理中</strong></div>
+          <div class="approval-reason md-body">${renderMarkdown(approval?.reason || normalizedReason || t.waitingQuestion || '内部审批流转中，无需用户操作')}</div>
         </div>`)
     : '';
   const referencedDocs = (showApprovalCard || t.status === 'waiting')

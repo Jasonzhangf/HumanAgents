@@ -122,6 +122,15 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     }
 
     const ownerRole = formatOwnerLabel(t.currentOwner || t.agentKey, t.ownerDisplayName);
+    const internalAp = t.pendingApproval
+      && t.pendingApproval.requiresHuman === false
+      && t.pendingApproval.currentApprover
+      && t.pendingApproval.currentApprover !== 'human'
+      ? t.pendingApproval
+      : null;
+    const internalFlowHint = internalAp
+      ? `<div class="muted" style="font-size:11px;padding-left:22px;">内部审批（非人工）：${esc(formatOwnerLabel(internalAp.requestedBy || t.agentKey))} → ${esc(formatOwnerLabel(internalAp.currentApprover))} 自动处理中</div>`
+      : '';
     const projBadgeHtml = (isGlobalCeoBoard && t.projectId)
       ? `<span class="board-count-pill">${esc(resolveProjectName(t.projectId))}</span>`
       : '';
@@ -139,6 +148,7 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     `;
     const rootBody = `
       ${brief ? `<div class="muted" style="font-size:11.5px;padding-left:22px;">${esc(brief.slice(0, 100))}${brief.length > 100 ? '…' : ''}</div>` : ''}
+      ${internalFlowHint}
       <div class="board-chain-flow" style="padding-left:22px;">
         <span>派发：${esc(formatOwnerLabel(t.creatorId))} → 责任人：${esc(ownerRole)}</span>
         <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
@@ -267,12 +277,6 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     ...(humanApprovals.length > 0
       ? humanApprovals.map(renderHumanApprovalCard)
       : ['<div class="muted">当前无需你处理的审批项</div>']),
-    ...(internalApprovals.length > 0
-      ? [
-          `<div class="debug-section-title" style="margin-top:8px;">Agent 内部协调中 · 自动裁决（${internalApprovals.length}）</div>`,
-          ...internalApprovals.map(renderInternalCoordinationCard),
-        ]
-      : []),
   ];
 
   const nextBoardHtml = [

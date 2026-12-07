@@ -370,18 +370,33 @@ impl KernelRuntime {
         } else {
             String::new()
         };
-        let notice = match kind {
-            ApprovalKind::Permission => {
-                format!(
-                    "任务「{}」({task_id}) 权限受阻待审批：{reason}{opts_suffix}",
+        let requester_label = ha_types::display_name_for_agent_key(requested_by);
+        let approver_label = if current_approver == "human" {
+            "人类用户".to_string()
+        } else {
+            ha_types::display_name_for_agent_key(&current_approver)
+        };
+        let notice = if !requires_human {
+            match kind {
+                ApprovalKind::Permission => format!(
+                    "[Agent 内部权限申请 · 非人工] {requester_label} → {approver_label}：任务「{}」({task_id}) 请求授权：{reason}{opts_suffix}",
                     snap.title
-                )
+                ),
+                ApprovalKind::Feedback => format!(
+                    "[Agent 内部裁决 · 非人工] {requester_label} → {approver_label}：任务「{}」({task_id}) 请求确认：{reason}{opts_suffix}",
+                    snap.title
+                ),
             }
-            ApprovalKind::Feedback => {
-                format!(
-                    "任务「{}」({task_id}) 等待确认/验收：{reason}{opts_suffix}",
+        } else {
+            match kind {
+                ApprovalKind::Permission => format!(
+                    "[需人类审批] {requester_label} → {approver_label}：任务「{}」({task_id}) 权限受阻待审批：{reason}{opts_suffix}",
                     snap.title
-                )
+                ),
+                ApprovalKind::Feedback => format!(
+                    "[需人类确认] {requester_label} → {approver_label}：任务「{}」({task_id}) 等待确认：{reason}{opts_suffix}",
+                    snap.title
+                ),
             }
         };
         if !requires_human {
