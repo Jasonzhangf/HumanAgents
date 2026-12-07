@@ -350,16 +350,21 @@ impl KernelRuntime {
             }
         );
 
+        let auditor_key = if effective_pid == DEFAULT_GLOBAL_PROJECT_ID {
+            "global:auditor".to_string()
+        } else {
+            format!("{effective_pid}:auditor")
+        };
         let created = self.create_task(
             crate::TaskCreateInput {
                 title: format!("[记忆核对] Ontology 与现状核查（{scope_tag}）"),
                 directive,
                 workspace_cwd: cwd,
                 project_id: Some(effective_pid.clone()),
-                agent_key: Some(implicit_key.clone()),
-                initial_owner: Some(implicit_key),
+                agent_key: Some(auditor_key.clone()),
+                initial_owner: Some(auditor_key),
                 creator_id: Some(creator_tag),
-                subagent_role: Some(ha_types::SubagentRole::Reviewer),
+                subagent_role: Some(ha_types::SubagentRole::Auditor),
                 task_kind: Some(ha_types::TaskKind::Search),
                 write_scope: Vec::new(),
                 ..Default::default()

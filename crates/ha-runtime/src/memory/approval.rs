@@ -468,7 +468,11 @@ impl KernelRuntime {
             .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID)
             .to_string();
         let cwd = self.find_project_cwd(&pid);
-        let implicit_key = ha_types::agent_key_for_project(&pid, ha_types::ConsoleAgentRole::Implicit);
+        let auditor_key = if pid == DEFAULT_GLOBAL_PROJECT_ID {
+            "global:auditor".to_string()
+        } else {
+            format!("{pid}:auditor")
+        };
         let scope_label = match entry.scope {
             MemoryTargetScope::UserPreference => "用户偏好 (user_preference)",
             MemoryTargetScope::GlobalMemory => "全局记忆 (global_memory)",
@@ -477,18 +481,23 @@ impl KernelRuntime {
         let auto_flag = if auto_reject { "auto" } else { "manual" };
         let creator_tag = format!("framework-memory-reviewer:{id}:{auto_flag}");
         let directive = format!(
-            "[记忆提案独立审计 · 只读 Reviewer]\n\
-            你是当前项目（{pid}）的独立只读 Reviewer。请核查下面这条待审批记忆提案是否值得入库：\n\
+            "[记忆提案独立深度审计 · 只读 Auditor]\n\
+            你是独立的只读深度审计 Agent（Auditor），使用专用审计模型核查下面这条待审批记忆提案（与项目显式 Agent / 隐式编排无关，严禁改代码或操作任何工单）：\n\
             - 提案 ID：{id}\n\
+            - 目标项目：{pid}\n\
             - 归属：{scope_label}\n\
             - 标题：{}\n\
             - 内容：\n{}\n\n\
-            请执行只读核查：\n\
-            1. 核对提案中的文件路径、符号、架构约束或规则是否与当前代码库事实一致，有无虚构或过时信息；\n\
-            2. 核对是否属于高价值、可复用的项目级规则/方法/抽象（而非单次任务流水账、状态播报或与现有记忆重复的冗余条目）；\n\
-            3. 核对归属范围是否正确（特定项目细节不得混入全局记忆）；\n\
-            4. 不要修改任何文件，不要调用 ask.user / permission.request；核查完成后立即调用 `turn.end(outcome=\"succeeded\", summary=\"...\")`。\n\
-            5. `summary` 第一行必须严格以 `VERDICT: APPROVE` 或 `VERDICT: REJECT` 开头，随后换行给出 2–4 句简洁、带代码/记忆证据的审计建议。",
+            请严格按四项标准执行只读核查：\n\
+            1. 价值与高级抽象判定：必须属于可长期复用的高级抽象、架构不变量、边界规则、方法论或高价值防复发原则；凡是单次任务流水账、执行过程播报、票号/PR/commit/状态计数流水、或与现有记忆重复的冗余条目，一律判 REJECT；\n\
+            2. 事实正确性核验：对照当前代码库与既有记忆，核对文件路径、符号、架构约束或规则是否真实存在且未过时，严禁虚构或过期结论入库；\n\
+            3. 归属边界核验：特定项目实现细节不得混入全局记忆（global_memory），用户习惯偏好须归入 user_preference；\n\
+            4. 严禁修改任何文件，严禁调用 ask.user / permission.request；核查完成后立即调用 `turn.end(outcome=\"succeeded\", summary=\"...\")`。\n\
+            5. `summary` 第一行必须严格以以下三者之一开头：\n\
+               - `VERDICT: APPROVE`（高价值、高级抽象、事实正确、归属准确，建议直接批准入库）\n\
+               - `VERDICT: REVISE`（核心有价值但抽象度不够、表述夹杂流水或归属需修正，建议打回记忆 Agent 重整，并给出明确改写方向）\n\
+               - `VERDICT: REJECT`（纯过程流水账、过时/虚构/重复、完全无长期价值，建议直接拒绝）\n\
+               随后换行给出 2–4 句简洁、带真实代码/记忆证据的审计理由与修改建议。",
             entry.title, entry.content
         );
         let created = self.create_task(
@@ -497,10 +506,10 @@ impl KernelRuntime {
                 directive,
                 workspace_cwd: cwd,
                 project_id: Some(pid.clone()),
-                agent_key: Some(implicit_key.clone()),
-                initial_owner: Some(implicit_key),
+                agent_key: Some(auditor_key.clone()),
+                initial_owner: Some(auditor_key),
                 creator_id: Some(creator_tag),
-                subagent_role: Some(ha_types::SubagentRole::Reviewer),
+                subagent_role: Some(ha_types::SubagentRole::Auditor),
                 task_kind: Some(ha_types::TaskKind::Search),
                 write_scope: Vec::new(),
                 ..Default::default()
@@ -512,7 +521,7 @@ impl KernelRuntime {
             status: "running".to_string(),
             verdict: "pending".to_string(),
             reason: format!(
-                "已派发项目 {pid} 独立 Reviewer 审计{}...",
+                "已派发独立深度审计模型（Auditor）核查{}...",
                 if auto_reject { "（开启自动拒绝）" } else { "" }
             ),
             auto_rejected: false,
@@ -557,22 +566,38 @@ impl KernelRuntime {
         let is_reject = outcome.eq_ignore_ascii_case("failed")
             || first_line.contains("VERDICT: REJECT")
             || first_line.starts_with("REJECT")
-            || (upper.contains("VERDICT: REJECT") && !upper.contains("VERDICT: APPROVE"));
+            || (upper.contains("VERDICT: REJECT")
+                && !upper.contains("VERDICT: APPROVE")
+                && !upper.contains("VERDICT: REVISE"));
+        let is_revise = !is_reject
+            && (first_line.contains("VERDICT: REVISE")
+                || first_line.starts_with("REVISE")
+                || (upper.contains("VERDICT: REVISE") && !upper.contains("VERDICT: APPROVE")));
 
-        let verdict = if is_reject { "reject" } else { "approve" };
+        let verdict = if is_reject {
+            "reject"
+        } else if is_revise {
+            "revise"
+        } else {
+            "approve"
+        };
         let status = if is_reject {
             if auto_reject {
                 "auto_rejected"
             } else {
                 "recommend_reject"
             }
+        } else if is_revise {
+            "recommend_revise"
         } else {
             // APPROVE NEVER auto-approves — always requires human confirmation.
             "recommend_approve"
         };
         let reason = if trimmed.is_empty() {
             if is_reject {
-                "独立审计建议拒绝该提案。".to_string()
+                "独立审计建议直接拒绝该提案（无长期复用价值或属流水账）。".to_string()
+            } else if is_revise {
+                "独立审计建议打回记忆 Agent 重新抽象与精简后再提交。".to_string()
             } else {
                 "独立审计建议通过，待人工确认入库。".to_string()
             }

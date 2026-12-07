@@ -280,7 +280,7 @@ function renderMemoryItemRowHtml(item, selectedId, activeTab, checkedSet) {
     : (item.sourceFile || '');
   const ra = item.reviewAdvice || null;
   const adviceTag = activeTab === 'pending' && ra
-    ? `<span class="mem-list-tag ${ra.status === 'running' ? 'is-running' : (ra.verdict === 'reject' ? 'is-reject' : 'is-approve')}">${ra.status === 'running' ? '审计中' : (ra.verdict === 'reject' ? '建议拒绝' : '建议通过')}</span>`
+    ? `<span class="mem-list-tag ${ra.status === 'running' ? 'is-running' : (ra.verdict === 'reject' ? 'is-reject' : (ra.verdict === 'revise' ? 'is-running' : 'is-approve'))}">${ra.status === 'running' ? '审计中' : (ra.verdict === 'reject' ? '建议拒绝' : (ra.verdict === 'revise' ? '建议重整' : '建议通过'))}</span>`
     : '';
   const snippet = String(item.content || '').replace(/\s+/g, ' ').trim().slice(0, 72);
   return `
@@ -443,18 +443,38 @@ function renderMemoryPreviewPaneHtml(flatItems, selectedIdx, activeTab) {
   const reviewAdviceHtml = ra ? (() => {
     const cls = ra.status === 'running'
       ? 'is-running'
-      : (ra.verdict === 'reject' ? 'is-reject' : 'is-approve');
+      : (ra.verdict === 'reject' ? 'is-reject' : (ra.verdict === 'revise' ? 'is-running' : 'is-approve'));
     const badge = ra.status === 'running'
-      ? '<span class="mem-review-dot"></span>独立 Reviewer 审计中...'
+      ? '<span class="mem-review-dot"></span>独立深度审计（Auditor）核查中...'
       : (ra.verdict === 'reject'
-          ? '独立审计建议：拒绝'
-          : '独立审计建议：通过（待人工确认入库）');
+          ? '独立审计建议：直接拒绝（无价值 / 流水账）'
+          : (ra.verdict === 'revise'
+              ? '独立审计建议：打回记忆 Agent 重整'
+              : '独立审计建议：通过（待人工确认入库）'));
+    const quickActionsHtml = ra.status === 'running'
+      ? ''
+      : (ra.verdict === 'revise'
+          ? `<div class="mem-decision-row" style="margin-top:8px;">
+              <button type="button" class="send-btn mem-btn" data-apply-audit-revise="${esc(cid)}">按审计建议打回重整</button>
+              <button type="button" class="subtle-btn danger-btn mem-btn" data-remove-mem="${esc(cid)}">直接拒绝</button>
+            </div>`
+          : (ra.verdict === 'reject'
+              ? `<div class="mem-decision-row" style="margin-top:8px;">
+                  <button type="button" class="subtle-btn danger-btn mem-btn" data-remove-mem="${esc(cid)}">按审计建议直接拒绝</button>
+                  <button type="button" class="subtle-btn mem-btn" data-apply-audit-revise="${esc(cid)}">按审计建议打回重整</button>
+                </div>`
+              : `<div class="mem-decision-row" style="margin-top:8px;">
+                  <button type="button" class="send-btn mem-btn" data-approve-mem="${esc(cid)}">按审计建议批准入库</button>
+                  <button type="button" class="subtle-btn mem-btn" data-apply-audit-revise="${esc(cid)}">按审计建议打回重整</button>
+                </div>`));
     return `
       <div class="mem-review-advice ${cls}">
         <div class="mem-review-head">
           <span class="mem-review-badge">${badge}</span>
         </div>
         ${ra.reason ? `<div class="mem-review-body md-body">${renderMarkdown(String(ra.reason))}</div>` : ''}
+        <textarea class="mem-audit-reason-source" hidden readonly aria-hidden="true">${esc(String(ra.reason || ''))}</textarea>
+        ${quickActionsHtml}
       </div>
     `;
   })() : '';

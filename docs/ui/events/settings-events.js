@@ -254,6 +254,32 @@ export function registerSettingsEvents(ctx) {
       }
       return;
     }
+    const applyAuditReviseBtn = e.target.closest('button[data-apply-audit-revise]');
+    if (applyAuditReviseBtn) {
+      const cid = applyAuditReviseBtn.getAttribute('data-apply-audit-revise');
+      const card = applyAuditReviseBtn.closest('.mem-cand-row');
+      const auditReason = String(card?.querySelector('.mem-audit-reason-source')?.value || '').trim();
+      const extraInput = String(card?.querySelector('.mem-comment-input')?.value || '').trim();
+      const combined = [
+        auditReason ? `独立深度审计意见：\n${auditReason}` : '',
+        extraInput ? `用户补充意见：${extraInput}` : '',
+      ].filter(Boolean).join('\n\n') || '请按独立深度审计建议重新提炼高级抽象并修正归属。';
+      applyAuditReviseBtn.disabled = true;
+      const origText = applyAuditReviseBtn.textContent;
+      applyAuditReviseBtn.textContent = '已发回记忆 Agent...';
+      try {
+        await apiClient.reviseMemory(cid, combined);
+        if (state.viewMode === 'memory-approvals') {
+          await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId, true);
+        }
+        await refreshAll();
+      } catch (err) {
+        applyAuditReviseBtn.disabled = false;
+        applyAuditReviseBtn.textContent = origText;
+        alert(`打回重整失败：${err?.message || err}`);
+      }
+      return;
+    }
     const reviseMemBtn = e.target.closest('button[data-revise-mem]');
     if (reviseMemBtn) {
       const cid = reviseMemBtn.getAttribute('data-revise-mem');
