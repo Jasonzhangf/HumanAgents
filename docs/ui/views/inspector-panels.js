@@ -531,6 +531,31 @@ export async function openPanel(kind, taskId, els) {
       return true;
     });
 
+    if (!(state.selectedBugIds instanceof Set)) {
+      state.selectedBugIds = new Set();
+    }
+    const validDispatchableIds = new Set(
+      allLedgerBugs.filter((b) => !['resolved', 'closed'].includes(b.status)).map((b) => b.bugId),
+    );
+    for (const id of Array.from(state.selectedBugIds)) {
+      if (!validDispatchableIds.has(id)) state.selectedBugIds.delete(id);
+    }
+
+    const nextBugSig = [
+      scopeProjId,
+      kindFilter,
+      statusFilter,
+      qVal,
+      ...ledgerBugs.map((b) => `${b.bugId}:${b.status}:${(b.linkedTicketIds || []).join(',')}:${b.reopenCount || 0}`),
+    ].join('\u001e');
+    if (
+      targetContentEl.querySelector('.bug-toolbar')
+      && targetContentEl.dataset.lastBugsSig === nextBugSig
+    ) {
+      return;
+    }
+    const prevBugScrollTop = targetContentEl.scrollTop || 0;
+
     const toolbarHtml = `
       <div class="sub-card bug-toolbar">
         <div class="bug-summary-line">
@@ -603,7 +628,7 @@ export async function openPanel(kind, taskId, els) {
             ? `<div class="bug-evidence-line">最近记录：${esc(b.evidence[b.evidence.length - 1])}</div>`
             : '';
           const selectChk = !isClosed
-            ? `<input type="checkbox" class="bug-select-chk" data-bug-chk="${esc(b.bugId)}" aria-label="选择 ${esc(b.bugId)}" style="margin-right:4px;cursor:pointer;" />`
+            ? `<input type="checkbox" class="bug-select-chk" data-bug-chk="${esc(b.bugId)}" aria-label="选择 ${esc(b.bugId)}" ${state.selectedBugIds.has(b.bugId) ? 'checked' : ''} style="margin-right:4px;cursor:pointer;" />`
             : '';
           return `
             <article class="bug-ledger-card ${isClosed ? 'is-closed' : ''}">
@@ -634,10 +659,22 @@ export async function openPanel(kind, taskId, els) {
         }).join('')}</div>`;
 
     targetContentEl.innerHTML = toolbarHtml + listHtml;
+    targetContentEl.dataset.lastBugsSig = nextBugSig;
+    targetContentEl.scrollTop = prevBugScrollTop;
 
     const syncBatchSelectionUi = () => {
       const chks = Array.from(targetContentEl.querySelectorAll('input.bug-select-chk'));
-      const checkedIds = chks.filter((c) => c.checked).map((c) => c.getAttribute('data-bug-chk')).filter(Boolean);
+      const checkedIds = [];
+      for (const c of chks) {
+        const bid = c.getAttribute('data-bug-chk');
+        if (!bid) continue;
+        if (c.checked) {
+          state.selectedBugIds.add(bid);
+          checkedIds.push(bid);
+        } else {
+          state.selectedBugIds.delete(bid);
+        }
+      }
       const countEl = document.getElementById('bug-selected-count');
       const batchBtn = document.getElementById('bug-batch-dispatch-btn');
       const allChk = document.getElementById('bug-select-all-chk');
@@ -652,6 +689,7 @@ export async function openPanel(kind, taskId, els) {
       }
       return checkedIds;
     };
+    syncBatchSelectionUi();
 
     document.getElementById('bug-select-all-chk')?.addEventListener('change', (ev) => {
       const checked = Boolean(ev.target?.checked);
@@ -673,10 +711,13 @@ export async function openPanel(kind, taskId, els) {
         const res = await apiClient.dispatchBugs(ids);
         if (res && res.errorCount > 0 && res.dispatchedCount === 0) {
           window.alert(`派发失败：${(res.errors || []).map((e) => `${e.bugId}: ${e.error}`).join('\n')}`);
+        } else {
+          for (const id of ids) state.selectedBugIds.delete(id);
         }
       } catch (err) {
         window.alert(`批量派发失败：${err?.message || err}`);
       }
+      delete targetContentEl.dataset.lastBugsSig;
       await openPanel('bugs', taskId, els);
     });
     targetContentEl.querySelectorAll('button[data-bug-dispatch]').forEach((btn) => {
