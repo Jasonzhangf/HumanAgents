@@ -381,3 +381,46 @@ async fn blackbox_bug_0022_orchestration_gateway_http_surface() {
     handle.abort();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn blackbox_task_review_and_memory_review_provider_defaults_roundtrip() {
+    let (base, _rt, dir, handle) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    let put_resp = client
+        .post(format!("{base}/api/providers/defaults"))
+        .json(&json!({
+            "subagentDefaults": {
+                "task_review": {
+                    "model": "task-review-deep-model"
+                },
+                "memory_review": {
+                    "model": "memory-review-fast-model"
+                }
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_resp.status(), reqwest::StatusCode::OK);
+
+    let listed: Value = client
+        .get(format!("{base}/api/providers"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        listed["subagentDefaults"]["task_review"]["model"].as_str(),
+        Some("task-review-deep-model")
+    );
+    assert_eq!(
+        listed["subagentDefaults"]["memory_review"]["model"].as_str(),
+        Some("memory-review-fast-model")
+    );
+
+    handle.abort();
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -1,11 +1,13 @@
 use crate::AppState;
 use ha_runtime::OrchestrationGateway;
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::StatusCode;
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use super::api::compact_projected_task;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures_util::stream::Stream;
@@ -48,14 +50,71 @@ pub struct ListTasksQuery {
     project_id: Option<String>,
 }
 
-pub async fn list_tasks(State(st): State<AppState>, Query(q): Query<ListTasksQuery>) -> Json<Value> {
-    let tasks: Vec<Value> = st
-        .runtime
-        .list_tasks(q.project_id.as_deref())
-        .into_iter()
-        .map(compact_projected_task)
-        .collect();
-    Json(json!({ "tasks": tasks }))
+fn hash_tasks_fingerprint(tasks: &[ha_runtime::ProjectedTask], hasher: &mut DefaultHasher) {
+    tasks.len().hash(hasher);
+    for pt in tasks {
+        let t = &pt.snapshot;
+        t.task_id.hash(hasher);
+        std::mem::discriminant(&t.status).hash(hasher);
+        t.updated_at.hash(hasher);
+        t.owner_epoch.hash(hasher);
+        t.turn_count.hash(hasher);
+        t.archived.hash(hasher);
+        if let Some(ap) = &t.pending_approval {
+            ap.approval_id.hash(hasher);
+        }
+        if let Some(q) = &t.waiting_question {
+            q.len().hash(hasher);
+        }
+        if let Some(ask) = &t.pending_ask {
+            ask.options.len().hash(hasher);
+        }
+    }
+}
+
+fn etag_matches(headers: &HeaderMap, etag: &str) -> bool {
+    headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .map(|raw| raw.split(',').any(|p| p.trim() == etag || p.trim() == "*"))
+        .unwrap_or(false)
+}
+
+fn json_with_etag(body: Value, etag: &str) -> Response {
+    let mut resp = Json(body).into_response();
+    if let Ok(val) = HeaderValue::from_str(etag) {
+        resp.headers_mut().insert(header::ETAG, val);
+    }
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    resp
+}
+
+fn not_modified_with_etag(etag: &str) -> Response {
+    let mut resp = StatusCode::NOT_MODIFIED.into_response();
+    if let Ok(val) = HeaderValue::from_str(etag) {
+        resp.headers_mut().insert(header::ETAG, val);
+    }
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    resp
+}
+
+pub async fn list_tasks(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<ListTasksQuery>,
+) -> Response {
+    let raw_tasks = st.runtime.list_tasks(q.project_id.as_deref());
+    let mut hasher = DefaultHasher::new();
+    q.project_id.hash(&mut hasher);
+    hash_tasks_fingerprint(&raw_tasks, &mut hasher);
+    let etag = format!("\"tasks-{:016x}\"", hasher.finish());
+    if etag_matches(&headers, &etag) {
+        return not_modified_with_etag(&etag);
+    }
+    let tasks: Vec<Value> = raw_tasks.into_iter().map(compact_projected_task).collect();
+    json_with_etag(json!({ "tasks": tasks }), &etag)
 }
 
 #[derive(Deserialize)]
@@ -744,18 +803,56 @@ pub async fn post_task_escalate(
 pub struct ChatHistoryQuery {
     #[serde(rename = "agentKey")]
     agent_key: Option<String>,
+    #[serde(rename = "sinceSeq")]
+    since_seq: Option<u64>,
 }
 
-pub async fn get_chat_history(State(st): State<AppState>, Query(q): Query<ChatHistoryQuery>) -> Json<Value> {
+pub async fn get_chat_history(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<ChatHistoryQuery>,
+) -> Response {
     let raw_msgs = st.runtime.read_chat_history(q.agent_key.as_deref());
-    let start = raw_msgs.len().saturating_sub(60);
-    let messages: Vec<Value> = raw_msgs[start..]
-        .iter()
-        .map(|m| truncate_json_strings(&json!(m), 4_000))
-        .collect();
-    let tasks: Vec<Value> = st
-        .runtime
-        .list_tasks_for_agent(q.agent_key.as_deref())
+    let raw_tasks = st.runtime.list_tasks_for_agent(q.agent_key.as_deref());
+    let latest_seq = raw_msgs.last().map(|m| m.seq).unwrap_or(0);
+    let first_seq = raw_msgs.first().map(|m| m.seq).unwrap_or(0);
+    let mut hasher = DefaultHasher::new();
+    q.agent_key.hash(&mut hasher);
+    raw_msgs.len().hash(&mut hasher);
+    first_seq.hash(&mut hasher);
+    latest_seq.hash(&mut hasher);
+    if let Some(last) = raw_msgs.last() {
+        last.ts.hash(&mut hasher);
+    }
+    hash_tasks_fingerprint(&raw_tasks, &mut hasher);
+    let etag = format!("\"chat-{:016x}\"", hasher.finish());
+    if etag_matches(&headers, &etag) {
+        return not_modified_with_etag(&etag);
+    }
+
+    let can_incremental = q
+        .since_seq
+        .map(|since| since > 0 && latest_seq >= since && (raw_msgs.is_empty() || first_seq <= since + 1))
+        .unwrap_or(false);
+
+    let (incremental, messages): (bool, Vec<Value>) = if can_incremental {
+        let since = q.since_seq.unwrap_or(0);
+        let delta = raw_msgs
+            .iter()
+            .filter(|m| m.seq > since)
+            .map(|m| truncate_json_strings(&json!(m), 4_000))
+            .collect();
+        (true, delta)
+    } else {
+        let start = raw_msgs.len().saturating_sub(60);
+        let full = raw_msgs[start..]
+            .iter()
+            .map(|m| truncate_json_strings(&json!(m), 4_000))
+            .collect();
+        (false, full)
+    };
+
+    let tasks: Vec<Value> = raw_tasks
         .into_iter()
         .map(|t| {
             let mut v = compact_projected_task(t);
@@ -763,7 +860,211 @@ pub async fn get_chat_history(State(st): State<AppState>, Query(q): Query<ChatHi
             v
         })
         .collect();
-    Json(json!({ "messages": messages, "tasks": tasks }))
+    json_with_etag(
+        json!({
+            "incremental": incremental,
+            "latestSeq": latest_seq,
+            "totalMessages": raw_msgs.len(),
+            "messages": messages,
+            "tasks": tasks,
+        }),
+        &etag,
+    )
+}
+
+#[derive(Deserialize, Default)]
+pub struct AuditTaskBody {
+    #[serde(rename = "focus")]
+    focus: Option<String>,
+}
+
+pub async fn post_task_audit(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<AuditTaskBody>>,
+) -> Response {
+    let Some(target) = st.runtime.get_task(&id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": format!("未找到目标任务 {id}") })),
+        )
+            .into_response();
+    };
+    let snap = &target.snapshot;
+    let project_id = snap.project_id.clone();
+    let audit_agent_key = project_id
+        .as_deref()
+        .filter(|pid| !pid.is_empty() && *pid != ha_types::DEFAULT_GLOBAL_PROJECT_ID)
+        .map(|pid| format!("{pid}:auditor"))
+        .unwrap_or_else(|| "global:auditor".to_string());
+    let summary_text = snap
+        .checkpoint
+        .as_ref()
+        .map(|c| c.summary.as_str())
+        .or_else(|| (!snap.output.trim().is_empty()).then_some(snap.output.as_str()))
+        .unwrap_or("（无交付摘要）");
+    let changed_files: Vec<String> = snap
+        .checkpoint
+        .as_ref()
+        .and_then(|c| c.compressed.as_ref())
+        .map(|comp| {
+            comp.file_changes
+                .iter()
+                .map(|f| f.path.clone())
+                .take(24)
+                .collect()
+        })
+        .unwrap_or_default();
+    let files_block = if changed_files.is_empty() {
+        "（Checkpoint 未列出具体变更文件，请结合 git log / git diff / task.inspect 自行核查）".to_string()
+    } else {
+        changed_files
+            .iter()
+            .map(|p| format!("- {p}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let extra_focus = body
+        .and_then(|b| b.0.focus)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("\n\n## 用户补充审计关注点\n{s}"))
+        .unwrap_or_default();
+
+    let clean_title: String = snap.title.chars().take(72).collect();
+    let audit_title = format!("[深度审计] {clean_title}");
+    let directive = format!(
+        "你是独立的只读深度审计 Agent（Auditor），请使用独立视角对已完成任务进行严格、基于真实代码与运行证据的深度审查（严禁修改生产代码）。\n\n\
+## 被审计任务信息\n\
+- 任务 ID：{task_id}\n\
+- 标题：{title}\n\
+- 项目 ID：{proj}\n\
+- 工作目录：{cwd}\n\
+- 原始任务描述：\n{orig_directive}\n\n\
+- 交付摘要：\n{summary}\n\n\
+- 记录的变更文件：\n{files_block}{extra_focus}\n\n\
+## 必查审计维度（逐项给出真实文件:行号或命令实测证据）\n\
+1. 架构符合度：是否符合本项目的架构边界、唯一 owner、分层收口与「骨架 + 算子 + 配置」原则，有无越层穿透、旁路直连或重复实现。\n\
+2. 硬编码与补丁排查：是否存在硬编码、魔法字符串、临时兜底、静默吞错或绕过式补丁。\n\
+3. 真实完成度核验：对照原始任务描述，通过源码阅读、git log/diff 与只读测试/检查，核实是否如实真正完成，有无夸大、虚报或漏项。\n\
+4. 潜在风险评估：列出边界条件、并发/生命周期、性能、回归或安全风险，并给出明确最终结论（通过 / 有风险需关注 / 必须返工）与最小修复建议。\n\n\
+完成后直接通过 `turn.end(outcome=\"succeeded\", summary=\"...\")` 输出结构化中文审计报告。",
+        task_id = snap.task_id,
+        title = snap.title,
+        proj = project_id.as_deref().unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID),
+        cwd = snap.workspace_cwd.as_deref().unwrap_or("（未指定）"),
+        orig_directive = snap.directive.chars().take(2400).collect::<String>(),
+        summary = summary_text.chars().take(1600).collect::<String>(),
+        files_block = files_block,
+        extra_focus = extra_focus,
+    );
+
+    let audit_task_id = format!("audit-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    match st.runtime.create_task(
+        ha_operators::task_ops::TaskCreateInput {
+            task_id: Some(audit_task_id),
+            title: audit_title,
+            directive,
+            project_id,
+            parent_task_id: None,
+            ticket_id: None,
+            agent_key: Some(audit_agent_key),
+            workspace_cwd: snap.workspace_cwd.clone(),
+            creator_id: Some("user".to_string()),
+            subagent_role: Some(ha_types::SubagentRole::Auditor),
+            task_kind: Some(ha_types::TaskKind::Search),
+            ..Default::default()
+        },
+        true,
+    ) {
+        Ok(task) => (StatusCode::CREATED, Json(json!({ "ok": true, "task": task }))).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub struct AuditReworkBody {
+    note: Option<String>,
+}
+
+pub async fn post_task_audit_rework(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<AuditReworkBody>>,
+) -> Response {
+    let Some(audit_task) = st.runtime.get_task(&id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": format!("未找到审计任务 {id}") })),
+        )
+            .into_response();
+    };
+    let snap = &audit_task.snapshot;
+    let project_id = snap.project_id.clone();
+    let owner_agent_key = project_id
+        .as_deref()
+        .filter(|pid| !pid.is_empty() && *pid != ha_types::DEFAULT_GLOBAL_PROJECT_ID)
+        .map(|pid| format!("{pid}:explicit"))
+        .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
+    let audit_report = snap
+        .checkpoint
+        .as_ref()
+        .map(|c| c.summary.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| (!snap.output.trim().is_empty()).then_some(snap.output.as_str()))
+        .unwrap_or("（审计任务未生成摘要，请查看原审计会话详情）");
+    let user_note = body
+        .and_then(|b| b.0.note)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("\n\n## 用户补充打回意见\n{s}"))
+        .unwrap_or_default();
+    let base_title = snap
+        .title
+        .trim_start_matches("[深度审计]")
+        .trim();
+    let rework_title = format!(
+        "[审计打回整改] {}",
+        base_title.chars().take(68).collect::<String>()
+    );
+    let directive = format!(
+        "用户已审阅独立深度审计报告（审计任务 `{audit_id}`），决定将任务打回项目负责人继续整改。\n\n\
+## 原审计任务标题\n{orig_title}\n\n\
+## 独立深度审计结论与意见\n{report}{user_note}\n\n\
+## 整改要求\n\
+1. 作为项目负责人，请立即逐条核查上述审计发现（架构漂移、硬编码/补丁、未真正完成项或风险点）；\n\
+2. 派发具体修复任务给隐式编排与 worker，在独占 worktree 中完成根因修复与真实入口验证；\n\
+3. 通过独立复核并按项目标准流程完成 commit / push PR 后，再回报用户并关闭本整改任务。",
+        audit_id = snap.task_id,
+        orig_title = snap.title,
+        report = audit_report.chars().take(4000).collect::<String>(),
+        user_note = user_note,
+    );
+
+    match st.runtime.create_task(
+        ha_operators::task_ops::TaskCreateInput {
+            title: rework_title,
+            directive,
+            project_id,
+            agent_key: Some(owner_agent_key),
+            workspace_cwd: snap.workspace_cwd.clone(),
+            creator_id: Some("user".to_string()),
+            task_kind: Some(ha_types::TaskKind::Coding),
+            ..Default::default()
+        },
+        true,
+    ) {
+        Ok(task) => (StatusCode::CREATED, Json(json!({ "ok": true, "task": task }))).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 #[derive(Deserialize, Default)]

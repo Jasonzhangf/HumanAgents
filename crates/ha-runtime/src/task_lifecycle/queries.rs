@@ -285,8 +285,7 @@ impl KernelRuntime {
 
     pub(crate) fn subagent_role_has_provider(&self, rk: &str) -> bool {
         let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        st.subagent_defaults
-            .get(rk)
+        ha_operators::provider_routing_op::resolve_role_default_config(rk, &st.subagent_defaults)
             .and_then(|c| c.provider.as_deref())
             .map(str::trim)
             .map(|s| !s.is_empty())

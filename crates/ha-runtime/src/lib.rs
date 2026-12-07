@@ -1103,7 +1103,10 @@ mod tests {
         let mut args = std::collections::BTreeMap::new();
         args.insert(
             "command".to_string(),
-            serde_json::Value::String(format!("rm -rf {}", victim.display())),
+            // Wildcard form: the mainline preset-cleanup exemption auto-allows the concrete
+            // `rm -rf <tmp subpath>` form, so the refusal path is exercised with a form that both
+            // guards still refuse.
+            serde_json::Value::String(format!("rm -rf {}/*", victim.display())),
         );
         let refused = ha_operators::tool_ops::run_tool_operator(
             &ctx,

@@ -205,7 +205,10 @@ impl KernelRuntime {
         };
         let (candidate_entry, chosen_model) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let role_cfg = st.subagent_defaults.get(role_key);
+            let role_cfg = ha_operators::provider_routing_op::resolve_role_default_config(
+                role_key,
+                &st.subagent_defaults,
+            );
             let role_provider = role_cfg
                 .and_then(|c| c.provider.as_deref())
                 .map(str::trim)
@@ -358,7 +361,10 @@ impl KernelRuntime {
         let role_key = Self::role_routing_key_for_task(snap);
         let (provider_id, kind) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let role_cfg = st.subagent_defaults.get(role_key);
+            let role_cfg = ha_operators::provider_routing_op::resolve_role_default_config(
+                role_key,
+                &st.subagent_defaults,
+            );
             // Framework-Forced Role Binding: for subagent roles (planner / reviewer / worker),
             // configured role provider takes precedence over ad-hoc task providerId.
             let role_provider = role_cfg
@@ -423,7 +429,10 @@ impl KernelRuntime {
 
         let (entry_opt, chosen_model) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let role_cfg = st.subagent_defaults.get(role_key);
+            let role_cfg = ha_operators::provider_routing_op::resolve_role_default_config(
+                role_key,
+                &st.subagent_defaults,
+            );
             let role_model = role_cfg
                 .and_then(|c| c.model.as_deref())
                 .map(str::trim)
@@ -780,6 +789,7 @@ impl KernelRuntime {
                     Some(ha_types::SubagentRole::Planner) => "Planner",
                     Some(ha_types::SubagentRole::Reviewer) => "Reviewer",
                     Some(ha_types::SubagentRole::Worker) => "Worker",
+                    Some(ha_types::SubagentRole::Auditor) => "Auditor",
                     None => "子任务",
                 };
                 let escalate_msg = format!(

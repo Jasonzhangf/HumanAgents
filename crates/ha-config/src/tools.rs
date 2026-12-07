@@ -237,6 +237,21 @@ pub fn read_only_subagent_tools(role: SubagentRole) -> Option<&'static [&'static
             "bug.update",
             "turn.end",
         ]),
+        // Deep Audit Agent is strictly read-only: code/git inspection + checkpoint.read + turn.end ONLY.
+        // Zero file writes, zero ticket/bug mutations, zero task dispatch.
+        SubagentRole::Auditor => Some(&[
+            "read_file",
+            "file.read",
+            "exec_command",
+            "shell",
+            "code.search",
+            "code.symbols",
+            "code.calls",
+            "code.value_flow",
+            "code.query",
+            "checkpoint.read",
+            "turn.end",
+        ]),
         // Leaf Worker receives execution tools ONLY — no task.create / ticket.create / patrol.subscribe.
         SubagentRole::Worker => Some(&[
             "read_file",

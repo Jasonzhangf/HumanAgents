@@ -144,7 +144,16 @@ pub(super) fn load_provider_sections(
         } else if let Some(s_role) = sec_name.strip_prefix("subagents.").map(str::trim) {
             if matches!(
                 s_role,
-                "planner" | "reviewer" | "worker" | "ceo" | "explicit" | "implicit" | "memory"
+                "planner"
+                    | "reviewer"
+                    | "task_review"
+                    | "memory_review"
+                    | "worker"
+                    | "auditor"
+                    | "ceo"
+                    | "explicit"
+                    | "implicit"
+                    | "memory"
             ) {
                 let fallback_providers = sec
                     .get("fallbackProviders")

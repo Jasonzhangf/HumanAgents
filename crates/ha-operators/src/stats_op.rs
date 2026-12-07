@@ -191,6 +191,8 @@ pub fn work_role_label(role: &str) -> &'static str {
     match role {
         "planner" => "Planner（规划）",
         "worker" => "Worker（执行）",
+        "task_review" => "Task Review（任务审查）",
+        "memory_review" => "Memory Review（记忆审查）",
         "reviewer" => "Reviewer（审查）",
         "orchestration" => "隐式编排",
         "interaction" => "显式对话 / 总控",

@@ -433,6 +433,7 @@ export function registerSidebarEvents(ctx) {
       state.memoryApprovalProjId = scope === 'global' ? null : scope;
       if (scope && scope !== 'global') state.projId = scope;
       setSidebarOpen(false);
+      closePanel();
       renderSidebar();
       renderView();
       return;
@@ -445,6 +446,7 @@ export function registerSidebarEvents(ctx) {
       state.historyScope = { kind: kind === 'ceo' ? 'ceo' : 'project', projId };
       if (projId) state.projId = projId;
       setSidebarOpen(false);
+      closePanel();
       renderSidebar();
       renderView();
       return;
@@ -452,6 +454,7 @@ export function registerSidebarEvents(ctx) {
     if (e.target.closest('[data-back-to-session]')) {
       state.viewMode = 'agent';
       state.historyScope = null;
+      closePanel();
       renderSidebar();
       renderView();
       return;
@@ -511,7 +514,7 @@ export function registerSidebarEvents(ctx) {
       if (scope !== 'global') {
         if (!state.collapsedProjIds) state.collapsedProjIds = new Set();
         const currentlyExpanded = projBtn.getAttribute('data-is-expanded') === '1';
-        if (currentlyExpanded) {
+        if (currentlyExpanded && state.projId === pid && state.viewMode === 'agent' && state.activePanel === 'board') {
           state.expandedProjIds.delete(pid);
           state.collapsedProjIds.add(pid);
           renderSidebar();
@@ -520,12 +523,19 @@ export function registerSidebarEvents(ctx) {
         state.collapsedProjIds.delete(pid);
         state.expandedProjIds.add(pid);
       }
-      state.viewMode = 'project';
+      const proj = findProjectById(pid);
+      const defaultAgent = proj?.agents?.find((a) => a.role === 'explicit' || a.role === 'ceo')
+        || proj?.agents?.[0]
+        || null;
+      state.viewMode = 'agent';
       state.projId = pid;
       state.scopeType = scope;
+      if (defaultAgent?.key) state.agentKey = defaultAgent.key;
+      state.selectedTaskId = null;
+      state.activePanel = 'board';
       setSidebarOpen(false);
       renderSidebar();
-      renderView();
+      await refreshAll();
       return;
     }
     return next?.(e);
@@ -637,6 +647,7 @@ export function registerSidebarEvents(ctx) {
       const dbgSummary = document.getElementById('debug-summary');
       if (dbgSummary) dbgSummary.textContent = '上下文';
       setSidebarOpen(false);
+      closePanel();
       window.dispatchEvent(new CustomEvent('ha:agent-changed', { detail: { agentKey: nextAgentKey } }));
       void refreshAll();
       return;

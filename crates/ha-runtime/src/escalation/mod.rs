@@ -239,6 +239,7 @@ impl KernelRuntime {
                 Some(ha_types::SubagentRole::Planner) => Some("Planner（规划）"),
                 Some(ha_types::SubagentRole::Worker) => Some("Worker（执行）"),
                 Some(ha_types::SubagentRole::Reviewer) => Some("Reviewer（审查）"),
+                Some(ha_types::SubagentRole::Auditor) => Some("Auditor（深度审计）"),
                 None => None,
             };
             let directive_summary: String = s.directive.trim().chars().take(240).collect();

@@ -104,7 +104,7 @@ impl KernelRuntime {
         //    Step 2: Wake/reopen a same-day historical session (or closed session bound to an
         //            unresolved ticket).
         //    Step 3: Only open a new Implicit session if Steps 1 & 2 miss.
-        if auto_dispatch {
+        if auto_dispatch && input.subagent_role.is_none() {
             let raw_target_key = input
                 .agent_key
                 .as_deref()

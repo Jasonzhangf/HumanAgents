@@ -5,7 +5,77 @@
 
 const DAEMON_URL_STORAGE_KEY = 'ha.daemonBaseUrl';
 const DAEMON_TOKEN_STORAGE_KEY = 'ha.daemonToken';
+const CHAT_CACHE_STORAGE_PREFIX = 'ha.chatCache.v1.';
 let activeRouteBaseUrl = '';
+
+const chatHistoryCache = new Map();
+const tasksEtagCache = new Map();
+
+function loadPersistedChatCache(cacheKey) {
+  if (chatHistoryCache.has(cacheKey)) return chatHistoryCache.get(cacheKey);
+  if (typeof window === 'undefined' || !window.sessionStorage) return null;
+  try {
+    const raw = window.sessionStorage.getItem(`${CHAT_CACHE_STORAGE_PREFIX}${cacheKey}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.messages)) return null;
+    const msgMap = new Map();
+    for (const m of parsed.messages) {
+      if (m && Number.isFinite(Number(m.seq))) msgMap.set(Number(m.seq), m);
+    }
+    const entry = {
+      etag: parsed.etag || '',
+      latestSeq: Number(parsed.latestSeq || 0),
+      msgMap,
+      tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
+    };
+    chatHistoryCache.set(cacheKey, entry);
+    return entry;
+  } catch {
+    return null;
+  }
+}
+
+function savePersistedChatCache(cacheKey, entry) {
+  chatHistoryCache.set(cacheKey, entry);
+  if (typeof window === 'undefined' || !window.sessionStorage) return;
+  try {
+    const ordered = Array.from(entry.msgMap.values())
+      .sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0))
+      .slice(-80);
+    window.sessionStorage.setItem(
+      `${CHAT_CACHE_STORAGE_PREFIX}${cacheKey}`,
+      JSON.stringify({
+        etag: entry.etag || '',
+        latestSeq: entry.latestSeq || 0,
+        messages: ordered,
+        tasks: entry.tasks || [],
+      }),
+    );
+  } catch {
+    // Ignore sessionStorage quota errors
+  }
+}
+
+async function fetchWithEtag(path, etag = '') {
+  const resolvedUrl = buildDaemonUrl(path);
+  const tok = getDaemonToken();
+  const headers = {};
+  if (tok) headers.Authorization = `Bearer ${tok}`;
+  if (etag) headers['If-None-Match'] = etag;
+  const res = await fetch(resolvedUrl, { headers });
+  if (res.status === 304) {
+    return { notModified: true, etag: res.headers.get('etag') || etag, data: null };
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.error || `HTTP ${res.status}`);
+    err.status = res.status;
+    err.data = data;
+    throw err;
+  }
+  return { notModified: false, etag: res.headers.get('etag') || '', data };
+}
 
 function normalizeBaseUrl(raw) {
   return String(raw || '').trim().replace(/\/+$/, '');
@@ -287,11 +357,54 @@ export const apiClient = {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(payload),
   }),
-  getChatHistory: (agentKey) => requestJson(
-    agentKey ? `/api/chat/history?agentKey=${encodeURIComponent(agentKey)}` : '/api/chat/history',
-  ),
+  getChatHistory: async (agentKey) => {
+    const baseKey = activeRouteBaseUrl || getDaemonBaseUrl() || 'local';
+    const cacheKey = `${baseKey}::${agentKey || '_default'}`;
+    const cached = loadPersistedChatCache(cacheKey);
+    const params = new URLSearchParams();
+    if (agentKey) params.set('agentKey', agentKey);
+    if (cached && cached.latestSeq > 0 && cached.msgMap.size > 0) {
+      params.set('sinceSeq', String(cached.latestSeq));
+    }
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    const { notModified, etag, data } = await fetchWithEtag(`/api/chat/history${qs}`, cached?.etag || '');
+    if (notModified && cached) {
+      const ordered = Array.from(cached.msgMap.values())
+        .sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0));
+      return { messages: ordered, tasks: cached.tasks || [], unchanged: true };
+    }
+    const incoming = Array.isArray(data?.messages) ? data.messages : [];
+    const msgMap = (data?.incremental && cached) ? new Map(cached.msgMap) : new Map();
+    for (const m of incoming) {
+      if (m && Number.isFinite(Number(m.seq))) {
+        msgMap.set(Number(m.seq), m);
+      }
+    }
+    const ordered = Array.from(msgMap.values())
+      .sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0))
+      .slice(-80);
+    const trimmedMap = new Map(ordered.map((m) => [Number(m.seq), m]));
+    const latestSeq = Number(data?.latestSeq || ordered[ordered.length - 1]?.seq || 0);
+    const nextTasks = Array.isArray(data?.tasks) ? data.tasks : [];
+    savePersistedChatCache(cacheKey, { etag, latestSeq, msgMap: trimmedMap, tasks: nextTasks });
+    return { messages: ordered, tasks: nextTasks, incremental: Boolean(data?.incremental) };
+  },
   getLiveness: () => requestJson('/api/liveness'),
-  getTasks: () => requestJson('/api/tasks').catch(() => ({ tasks: [] })),
+  getTasks: async () => {
+    const baseKey = activeRouteBaseUrl || getDaemonBaseUrl() || 'local';
+    const cached = tasksEtagCache.get(baseKey);
+    try {
+      const { notModified, etag, data } = await fetchWithEtag('/api/tasks', cached?.etag || '');
+      if (notModified && cached) {
+        return { tasks: cached.tasks, unchanged: true };
+      }
+      const tasks = Array.isArray(data?.tasks) ? data.tasks : [];
+      tasksEtagCache.set(baseKey, { etag, tasks });
+      return { tasks };
+    } catch {
+      return cached ? { tasks: cached.tasks } : { tasks: [] };
+    }
+  },
   getApprovals: (agentKey) => requestJson(
     agentKey ? `/api/approvals?agentKey=${encodeURIComponent(agentKey)}` : '/api/approvals',
   ).catch(() => ({ approvals: [] })),
@@ -413,6 +526,16 @@ export const apiClient = {
     { method: 'POST' },
   ),
   archiveTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/archive`, { method: 'POST' }),
+  auditTask: (taskId, focus = '') => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/audit`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(focus ? { focus } : {}),
+  }),
+  reworkFromAudit: (auditTaskId, note = '') => requestJson(`/api/tasks/${encodeURIComponent(auditTaskId)}/audit-rework`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(note ? { note } : {}),
+  }),
   unarchiveTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/unarchive`, { method: 'POST' }),
   removeTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/remove`, { method: 'POST' }),
   closeTask: (taskId, actor, note) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/close`, {

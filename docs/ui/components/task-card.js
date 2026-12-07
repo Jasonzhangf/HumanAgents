@@ -276,6 +276,9 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
     : '';
   const allowUserAction = opts.allowUserAction !== false;
   const approval = t.pendingApproval || null;
+  const isInternalAdjudication = Boolean(
+    approval && approval.requiresHuman === false && approval.currentApprover && approval.currentApprover !== 'human',
+  );
   const isPureProviderError = Boolean(t.error && !approval && !t.waitingQuestion && !t.pendingAsk);
   const showApprovalCard = !isPureProviderError && (t.status === 'blocked' || (approval && approval.kind === 'permission'));
   const approvalChainText = approval && Array.isArray(approval.escalationChain) && approval.escalationChain.length > 0
@@ -284,11 +287,13 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const initiatorLabel = approval?.originInitiator
     ? formatOwnerLabel(approval.originInitiator)
     : (t.creatorDisplayName || formatOwnerLabel(t.creatorId || '系统'));
-  const relayOwnerLabel = approval?.originInitiator
-    ? formatOwnerLabel(approval.originInitiator)
-    : (t.proxyAgent ? formatOwnerLabel(t.proxyAgent) : '显式 Agent');
+  const relayOwnerLabel = approval?.currentApprover && approval.currentApprover !== 'human'
+    ? formatOwnerLabel(approval.currentApprover)
+    : (approval?.originInitiator
+      ? formatOwnerLabel(approval.originInitiator)
+      : (t.proxyAgent ? formatOwnerLabel(t.proxyAgent) : '显式 Agent'));
   const approvalCardHtml = showApprovalCard
-    ? (allowUserAction
+    ? (allowUserAction && !isInternalAdjudication
       ? `<div class="task-approval-card" data-approval-task="${esc(t.taskId)}">
           <div class="approval-head">
             <strong>${approval?.kind === 'permission' ? '待审批' : '需要确认'}</strong>
@@ -301,7 +306,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
           </div>
         </div>`
       : `<div class="task-approval-card readonly-relay" data-approval-task="${esc(t.taskId)}">
-          <div class="approval-head"><strong>已回传至 ${esc(relayOwnerLabel)} 等待审批</strong></div>
+          <div class="approval-head"><strong>Agent 内部裁决中 · 当前由 ${esc(relayOwnerLabel)} 自动处理（无需你操作）</strong></div>
           <div class="approval-reason md-body">${renderMarkdown(approval?.reason || normalizedReason || t.waitingQuestion || '已通过 ask.agent 回传上游派发者')}</div>
         </div>`)
     : '';

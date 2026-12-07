@@ -59,6 +59,7 @@ pub fn classify_task_agent_and_role(
         Some(SubagentRole::Planner) => "planner",
         Some(SubagentRole::Worker) => "worker",
         Some(SubagentRole::Reviewer) => "reviewer",
+        Some(SubagentRole::Auditor) => "auditor",
         None => match role {
             ConsoleAgentRole::Memory => "memory",
             ConsoleAgentRole::Implicit => "orchestration",

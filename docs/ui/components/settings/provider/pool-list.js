@@ -26,13 +26,18 @@ export function createPoolListRenderer(state) {
     const enabledPool = pool.filter((p) => p.enabled !== false);
 
     if (!state.routingDraft) {
-      const mkSlot = (k) => ({
-        provider: subDefaults[k]?.provider || '',
-        model: subDefaults[k]?.model || '',
-        fallbackProvider: subDefaults[k]?.fallbackProvider || '',
-        fallbackModel: subDefaults[k]?.fallbackModel || '',
-        failoverStrategy: subDefaults[k]?.failoverStrategy || 'on_failure',
-      });
+      const mkSlot = (k, fallbackKey = null) => {
+        const src = (subDefaults[k] && (subDefaults[k].provider || subDefaults[k].model))
+          ? subDefaults[k]
+          : (fallbackKey ? subDefaults[fallbackKey] : null);
+        return {
+          provider: src?.provider || '',
+          model: src?.model || '',
+          fallbackProvider: src?.fallbackProvider || '',
+          fallbackModel: src?.fallbackModel || '',
+          failoverStrategy: src?.failoverStrategy || 'on_failure',
+        };
+      };
       state.routingDraft = {
         defaultProvider,
         defaultModel,
@@ -41,7 +46,9 @@ export function createPoolListRenderer(state) {
         implicit: mkSlot('implicit'),
         worker: mkSlot('worker'),
         planner: mkSlot('planner'),
-        reviewer: mkSlot('reviewer'),
+        task_review: mkSlot('task_review', 'reviewer'),
+        memory_review: mkSlot('memory_review'),
+        auditor: mkSlot('auditor'),
       };
     }
 
@@ -451,7 +458,9 @@ export function createPoolListRenderer(state) {
         ${renderRouteRow('implicit', '隐式编排 Agent', state.routingDraft.implicit.provider, state.routingDraft.implicit.model, true, state.routingDraft.implicit)}
         ${renderRouteRow('planner', 'Planner（框架强制）', state.routingDraft.planner.provider, state.routingDraft.planner.model, true, state.routingDraft.planner)}
         ${renderRouteRow('worker', 'Worker（框架强制）', state.routingDraft.worker.provider, state.routingDraft.worker.model, true, state.routingDraft.worker)}
-        ${renderRouteRow('reviewer', 'Reviewer（框架强制）', state.routingDraft.reviewer.provider, state.routingDraft.reviewer.model, true, state.routingDraft.reviewer)}
+        ${renderRouteRow('task_review', 'Task Review（任务审查）', state.routingDraft.task_review.provider, state.routingDraft.task_review.model, true, state.routingDraft.task_review)}
+        ${renderRouteRow('memory_review', 'Memory Review（记忆审查）', state.routingDraft.memory_review.provider, state.routingDraft.memory_review.model, true, state.routingDraft.memory_review)}
+        ${renderRouteRow('auditor', '深度审计 Auditor（独立模型）', state.routingDraft.auditor.provider, state.routingDraft.auditor.model, true, state.routingDraft.auditor)}
         <div class="ws-modal-footer" style="margin-top:2px;">
           <button type="submit" class="send-btn">确认保存默认路由到 config.toml</button>
         </div>

@@ -417,6 +417,10 @@ mod tests {
 
     /// End-to-end at the real tool entry: an unauthorized bulk delete is refused and the refusal
     /// carries the structured human-only capability so the approval layer never re-parses prose.
+    ///
+    /// The fixture is a *wildcard* delete, not a concrete temp subpath: the mainline preset-cleanup
+    /// exemption auto-allows concrete non-wildcard subpaths of `/tmp`, `$TMPDIR`, the workspace and
+    /// pre-approved folders, so a concrete subpath never reaches this guard by design.
     #[tokio::test]
     async fn bulk_delete_refusal_reports_human_only_capability_and_never_runs() {
         // Deliberately under `/tmp` (not `$TMPDIR`, which on macOS is `/var/...` and would be
@@ -435,7 +439,10 @@ mod tests {
             sandbox: &sb,
         };
         let mut args = BTreeMap::new();
-        args.insert("command".into(), Value::String(format!("rm -rf {}", target.display())));
+        args.insert(
+            "command".into(),
+            Value::String(format!("rm -rf {}/*", target.display())),
+        );
         let res = run_tool_operator(
             &ctx,
             &ToolCall { call_id: "c-bulk".into(), name: "exec_command".into(), arguments: args },
@@ -464,6 +471,10 @@ mod tests {
     /// `/var` prefix also matches the generic safety guard's protected-dir rule. The refusal must
     /// still be attributed to the bulk-delete capability, otherwise the approval layer falls back to
     /// the ordinary implicit→explicit chain and the human still cannot resolve it.
+    ///
+    /// The fixture is a wildcard form because the mainline preset-cleanup exemption auto-allows the
+    /// concrete `rm -rf <tmp subpath>` form; the ordering fault only shows up on forms that both
+    /// guards still refuse.
     #[tokio::test]
     async fn bulk_delete_under_real_temp_dir_keeps_human_only_capability() {
         let tmpdir = std::env::temp_dir();
@@ -489,8 +500,8 @@ mod tests {
 
         // Forms that the generic safety guard would otherwise claim first under `/var`.
         for command in [
-            format!("rm -rf {}", target.display()),
             format!("rm -f {}/*", target.display()),
+            format!("rm -rf {}/*.txt", target.display()),
         ] {
             let mut args = BTreeMap::new();
             args.insert("command".into(), Value::String(command.clone()));
@@ -554,7 +565,11 @@ mod tests {
         assert!(!single.exists());
 
         // Forms that reach the bulk-delete guard must all carry the human-only capability tag.
-        for bulk in ["rm a.txt b.txt", "rm -rf ./nested", "rm *.log"] {
+        // Each fixture is still refused under the merged rule: wildcards are never preset
+        // auto-allowed, and multi-targets outside the preset roots ($HOME, /opt) stay guarded.
+        // (Concrete subpaths inside the workspace/tmp preset roots are now auto-allowed by the
+        // mainline preset-cleanup exemption, so they can no longer serve as refusal fixtures.)
+        for bulk in ["rm *.log", "rm -rf ~/.my-app-config", "rm /opt/a.txt /opt/b.txt"] {
             let bad = run(bulk.to_string()).await;
             assert!(!bad.ok, "`{bulk}` must stay blocked");
             let semantic = bad.semantic.as_ref().expect("failed tool results carry semantics");

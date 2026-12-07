@@ -19,14 +19,22 @@ impl KernelRuntime {
         let allowed = subagent_role
             .and_then(ha_config::read_only_subagent_tools)
             .unwrap_or_else(|| default_allowed_tools(role));
-        let is_reviewer_subagent = subagent_role == Some(ha_types::SubagentRole::Reviewer);
-        core_tool_definitions_for_role(role)
+        let is_reviewer_or_auditor = matches!(
+            subagent_role,
+            Some(ha_types::SubagentRole::Reviewer | ha_types::SubagentRole::Auditor)
+        );
+        let tool_source_role = if subagent_role == Some(ha_types::SubagentRole::Auditor) {
+            ConsoleAgentRole::Implicit
+        } else {
+            role
+        };
+        core_tool_definitions_for_role(tool_source_role)
             .into_iter()
             .filter(|t| allowed.contains(&t.name.as_str()))
-            // Standard Framework Flow: read-only independent Reviewer subagents return verdicts
-            // directly to their parent via `turn.end` and NEVER receive approval/ask tools.
+            // Standard Framework Flow: read-only independent Reviewer/Auditor subagents return
+            // directly via `turn.end` and NEVER receive approval/ask tools.
             .filter(|t| {
-                !is_reviewer_subagent
+                !is_reviewer_or_auditor
                     || !matches!(
                         t.name.as_str(),
                         "ask.agent" | "ask.user" | "permission.request"
@@ -38,12 +46,15 @@ impl KernelRuntime {
     /// Single source of truth for static system prompt assembly (role prompt + workspace overlay).
     pub fn assemble_static_prompt_for_role(
         role: ConsoleAgentRole,
+        subagent_role: Option<ha_types::SubagentRole>,
         workspace_cwd: Option<&str>,
     ) -> String {
-        ha_operators::context_op::assemble_static_system_prompt(
-            &role_system_prompt(role),
-            workspace_cwd,
-        )
+        let role_prompt = if subagent_role == Some(ha_types::SubagentRole::Auditor) {
+            ha_config::auditor_system_prompt()
+        } else {
+            role_system_prompt(role)
+        };
+        ha_operators::context_op::assemble_static_system_prompt(&role_prompt, workspace_cwd)
     }
 
     /// Read-only debug context projection produced by the exact same runtime assembly functions
@@ -58,8 +69,16 @@ impl KernelRuntime {
         let effective_cwd = latest_task
             .and_then(|t| t.snapshot.workspace_cwd.clone())
             .or_else(|| Some(self.config.agent_cwd.display().to_string()));
-        let role_prompt = role_system_prompt(role);
-        let system_prompt = Self::assemble_static_prompt_for_role(role, effective_cwd.as_deref());
+        let role_prompt = if subagent_role == Some(ha_types::SubagentRole::Auditor) {
+            ha_config::auditor_system_prompt()
+        } else {
+            role_system_prompt(role)
+        };
+        let system_prompt = Self::assemble_static_prompt_for_role(
+            role,
+            subagent_role,
+            effective_cwd.as_deref(),
+        );
         let tools = Self::resolve_tools_for_role(role, subagent_role);
         AgentDebugContextProjection {
             role,
@@ -114,8 +133,11 @@ impl KernelRuntime {
         } else {
             let mem_ctx = self.build_scoped_core_memory_prompt(role, snap.project_id.as_deref());
             let persona_user_ref = self.build_explicit_persona_and_user_prompt(role);
-            let static_sys =
-                Self::assemble_static_prompt_for_role(role, snap.workspace_cwd.as_deref());
+            let static_sys = Self::assemble_static_prompt_for_role(
+                role,
+                snap.subagent_role,
+                snap.workspace_cwd.as_deref(),
+            );
             // Strictly order messages from most-static to most-dynamic (aligned with Codex/DSH/pi
             // KV-cache prefix discipline):
             //   0. Frozen static system prompt (global -> role -> project)
