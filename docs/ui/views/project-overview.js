@@ -184,18 +184,10 @@ export async function renderProjectOverview(containerEl, proj) {
   const bottlenecks = Array.isArray(dag.bottlenecks) ? dag.bottlenecks : [];
   const blockedByFailure = Array.isArray(dag.blockedByFailure) ? dag.blockedByFailure : [];
   const dagStatusHtml = `
-    <form id="proj-concurrency-form" class="dash-concurrency-bar">
-      <label class="dash-inline-label">
-        <input type="checkbox" id="proj-high-concurrency" ${highConcurrency ? 'checked' : ''} />
-        <span>高并发 DAG</span>
-      </label>
-      <label class="dash-inline-label">
-        <span>上限</span>
-        <input type="number" id="proj-max-concurrency" min="1" max="${globalMax}" value="${maxConcurrency}" class="dash-num-input" />
-      </label>
-      <button type="submit" class="subtle-btn">保存</button>
-      <span class="dash-slot-pill">可用槽位 ${availableSlots} / ${globalMax}</span>
-    </form>
+    <div class="dash-concurrency-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+      <span class="dash-inline-label" style="font-size:12px;color:var(--muted);">全局共享并发池 · 单项目不单独限流（最高可用全局上限 ${globalMax}）</span>
+      <span class="dash-slot-pill">全局可用槽位 ${availableSlots} / ${globalMax}</span>
+    </div>
     ${bottlenecks.length > 0
       ? `<div class="dash-compact-list">${bottlenecks.slice(0, 3).map((b) => `
           <div class="dash-info-row"${b.taskId ? ` data-enter-task="${esc(b.taskId)}" data-agent-key="${esc(defaultExplicitKey)}" data-proj-id="${esc(proj.id)}"` : ''}>

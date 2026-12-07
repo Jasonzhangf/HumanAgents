@@ -311,9 +311,9 @@ impl KernelRuntime {
             .iter()
             .filter(|t| t.runtime_status == AgentRuntimeStatus::Busy)
             .count();
-        let global_free = self.config.max_concurrent_tasks.saturating_sub(global_busy);
-        let project_free = proj_cfg.max_concurrency.saturating_sub(project_busy);
-        let available_slots = global_free.min(project_free);
+        let global_max = self.effective_max_concurrency().max(2);
+        let global_free = global_max.saturating_sub(global_busy);
+        let available_slots = global_free;
         let blocked_count = tasks
             .iter()
             .filter(|t| matches!(t.snapshot.status, TaskStatus::Blocked | TaskStatus::Waiting))
@@ -471,8 +471,8 @@ impl KernelRuntime {
             "tasks": compact_tasks,
             "resources": {
                 "globalMaxConcurrency": self.config.max_concurrent_tasks,
-                "projectMaxConcurrency": proj_cfg.max_concurrency,
-                "highConcurrency": proj_cfg.high_concurrency,
+                "projectMaxConcurrency": global_max,
+                "highConcurrency": true,
                 "globalBusyCount": global_busy,
                 "projectBusyCount": project_busy,
                 "availableSlots": available_slots,
