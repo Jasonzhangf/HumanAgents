@@ -116,7 +116,7 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
           ${formatTaskTrackingBadge(t)}
           <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
           <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">${isLiveNode ? '进入 Runtime →' : '查看'}</button>
-          ${(!isLiveNode && t.status === 'succeeded' && t.subagentRole !== 'auditor') ? `<button type="button" class="subtle-btn" data-audit-task="${esc(t.taskId)}">深度审计</button>` : ''}
+          ${(!isLiveNode && t.status === 'succeeded' && t.subagentRole !== 'auditor') ? `<button type="button" class="subtle-btn" data-audit-task="${esc(t.taskId)}">独立 Review</button>` : ''}
           ${(!isLiveNode && t.status === 'succeeded' && t.subagentRole === 'auditor') ? `<button type="button" class="subtle-btn danger-btn" data-audit-rework-task="${esc(t.taskId)}">打回整改</button>` : ''}
         </span>
       `;
@@ -159,7 +159,7 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
         <span>派发：${esc(formatOwnerLabel(t.creatorId))} → 责任人：${esc(ownerRole)}</span>
         <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
         <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">${isLiveNode ? '进入 Runtime →' : '查看会话 →'}</button>
-        ${(!isLiveNode && t.status === 'succeeded' && t.subagentRole !== 'auditor') ? `<button type="button" class="subtle-btn" data-audit-task="${esc(t.taskId)}" title="启动独立深度审计 Agent（使用系统设置中配置的 Auditor 模型）">深度审计</button>` : ''}
+        ${(!isLiveNode && t.status === 'succeeded' && t.subagentRole !== 'auditor') ? `<label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--muted);cursor:pointer;"><input type="checkbox" data-board-batch-check="task:${esc(t.taskId)}" /> 选中</label><button type="button" class="subtle-btn" data-audit-task="${esc(t.taskId)}" title="启动独立只读 Review / 深度审计 Agent">独立 Review</button>` : ''}
         ${(!isLiveNode && t.status === 'succeeded' && t.subagentRole === 'auditor') ? `<button type="button" class="subtle-btn danger-btn" data-audit-rework-task="${esc(t.taskId)}" title="按本次审计意见打回项目负责人继续整改">按审计意见打回整改</button>` : ''}
         ${!isLiveNode ? `<button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>` : ''}
       </div>
@@ -198,10 +198,14 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
           const res = String(tk.resolution || '').trim();
           return `<div class="sub-card board-chain-card" style="padding:8px 10px;">
             <div class="board-chain-head">
-              <strong>[${esc(tk.ticketId)}] ${esc(tk.title || '')}</strong>
-              <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
+              <label style="display:inline-flex;align-items:center;gap:6px;min-width:0;cursor:pointer;">
+                <input type="checkbox" data-board-batch-check="ticket:${esc(tk.ticketId)}" />
+                <strong>[${esc(tk.ticketId)}] ${esc(tk.title || '')}</strong>
+              </label>
+              <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap;">
                 ${timeLabel ? `<span class="timeline-time-pill">${esc(timeLabel)}</span>` : ''}
                 <span class="track-badge track-done">${tk.status === 'closed' ? '已关闭' : '✓ 已解决'}</span>
+                <button type="button" class="subtle-btn" data-audit-ticket="${esc(tk.ticketId)}" title="派发独立只读 Reviewer 核查该协作单的交付代码与报告">独立 Review</button>
               </span>
             </div>
             ${res ? `<details style="margin-top:4px;font-size:11.5px;"><summary style="cursor:pointer;color:var(--muted);">查看结案摘要</summary><div style="white-space:pre-wrap;margin-top:4px;color:var(--text);">${esc(res)}</div></details>` : ''}
@@ -254,6 +258,12 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
         </span>
       </summary>
       <div style="margin-top:10px;">
+        ${totalWindowCompleted > 0 ? `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;padding:6px 8px;border-radius:8px;background:rgba(56,189,248,0.06);border:1px solid rgba(56,189,248,0.2);">
+          <button type="button" class="subtle-btn" data-board-batch-select-all="1" style="font-size:11.5px;padding:3px 8px;">全选本页</button>
+          <button type="button" class="subtle-btn" data-board-batch-clear="1" style="font-size:11.5px;padding:3px 8px;">取消全选</button>
+          <button type="button" class="send-btn" data-board-batch-audit="1" style="font-size:11.5px;padding:3px 10px;">批量并发独立 Review</button>
+          <span class="muted" data-board-batch-status="1" style="font-size:11.5px;">勾选已完成任务或已结案 Ticket 后可批量并发发起独立 Review</span>
+        </div>` : ''}
         ${renderCompletedGroupedHtml()}
         <div class="debug-section-title" style="margin-top:10px;">搜索已归档任务（恢复）</div>
         <form class="waiting-form archive-search-form" data-archive-search-form="board">

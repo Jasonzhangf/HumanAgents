@@ -596,6 +596,89 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       }
       return;
     }
+    const auditTicketBtn = e.target.closest('button[data-audit-ticket]');
+    if (auditTicketBtn) {
+      const tkId = auditTicketBtn.getAttribute('data-audit-ticket');
+      if (!tkId) return;
+      auditTicketBtn.disabled = true;
+      const origLabel = auditTicketBtn.textContent;
+      auditTicketBtn.textContent = '启动 Review 中...';
+      try {
+        const res = await apiClient.auditTicket(tkId);
+        const created = res?.task || null;
+        if (created?.taskId) {
+          pushNavSnapshot();
+          if (created.projectId) state.expandedProjIds?.add?.(created.projectId);
+          state.viewMode = 'agent';
+          state.activePanel = null;
+          state.historyScope = null;
+          state.selectedTaskId = created.taskId;
+          if (created.agentKey) state.agentKey = created.agentKey;
+          if (created.projectId) state.projId = created.projectId;
+          state.scopeType = (!created.projectId || created.projectId === 'global') ? 'global' : 'workspace';
+        }
+        await refreshAll();
+      } catch (err) {
+        auditTicketBtn.disabled = false;
+        auditTicketBtn.textContent = origLabel;
+        alert(`启动独立 Review 失败：${err?.message || err}`);
+      }
+      return;
+    }
+    const batchSelAllBtn = e.target.closest('button[data-board-batch-select-all]');
+    if (batchSelAllBtn) {
+      const host = batchSelAllBtn.closest('[data-board-completed-fold]') || document;
+      host.querySelectorAll('input[type="checkbox"][data-board-batch-check]').forEach((cb) => { cb.checked = true; });
+      return;
+    }
+    const batchClearBtn = e.target.closest('button[data-board-batch-clear]');
+    if (batchClearBtn) {
+      const host = batchClearBtn.closest('[data-board-completed-fold]') || document;
+      host.querySelectorAll('input[type="checkbox"][data-board-batch-check]').forEach((cb) => { cb.checked = false; });
+      return;
+    }
+    const batchAuditBtn = e.target.closest('button[data-board-batch-audit]');
+    if (batchAuditBtn) {
+      const host = batchAuditBtn.closest('[data-board-completed-fold]') || document;
+      const checked = Array.from(host.querySelectorAll('input[type="checkbox"][data-board-batch-check]:checked'))
+        .map((cb) => cb.getAttribute('data-board-batch-check') || '')
+        .filter(Boolean);
+      if (checked.length === 0) {
+        alert('请先勾选至少一项已完成任务或已结案 Ticket。');
+        return;
+      }
+      const statusEl = host.querySelector('[data-board-batch-status]');
+      const origLabel = batchAuditBtn.textContent;
+      batchAuditBtn.disabled = true;
+      batchAuditBtn.textContent = `并发派发中 (${checked.length})...`;
+      if (statusEl) statusEl.textContent = `正在并发派发 ${checked.length} 个独立 Review 任务...`;
+      try {
+        const results = await Promise.allSettled(checked.map((token) => {
+          if (token.startsWith('ticket:')) {
+            return apiClient.auditTicket(token.slice('ticket:'.length));
+          }
+          if (token.startsWith('task:')) {
+            return apiClient.auditTask(token.slice('task:'.length));
+          }
+          return Promise.reject(new Error(`未知目标：${token}`));
+        }));
+        const okCount = results.filter((r) => r.status === 'fulfilled').length;
+        const failCount = results.length - okCount;
+        host.querySelectorAll('input[type="checkbox"][data-board-batch-check]').forEach((cb) => { cb.checked = false; });
+        if (statusEl) {
+          statusEl.textContent = failCount > 0
+            ? `已并发派发 ${okCount} 项独立 Review，失败 ${failCount} 项。`
+            : `已成功并发派发 ${okCount} 项独立 Review，请在左侧「深度审计 Auditor」查看进度。`;
+        }
+        await refreshAll();
+      } finally {
+        if (document.body.contains(batchAuditBtn)) {
+          batchAuditBtn.disabled = false;
+          batchAuditBtn.textContent = origLabel;
+        }
+      }
+      return;
+    }
     const auditTaskBtn = e.target.closest('button[data-audit-task]');
     if (auditTaskBtn) {
       const tid = auditTaskBtn.getAttribute('data-audit-task');

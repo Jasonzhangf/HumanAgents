@@ -984,6 +984,110 @@ pub async fn post_task_audit(
     }
 }
 
+pub async fn post_ticket_audit(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<AuditTaskBody>>,
+) -> Response {
+    let Some(ticket) = st
+        .runtime
+        .list_structured_tickets(None)
+        .into_iter()
+        .find(|t| t.ticket_id == id)
+    else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": format!("未找到目标 Ticket {id}") })),
+        )
+            .into_response();
+    };
+    // If a backing task still exists in runtime, delegate to `post_task_audit` for full Checkpoint/diff context.
+    if let Some(existing) = st
+        .runtime
+        .list_tasks(None)
+        .into_iter()
+        .find(|t| t.snapshot.ticket_id.as_deref() == Some(id.as_str()))
+    {
+        return post_task_audit(State(st), AxumPath(existing.snapshot.task_id), body).await;
+    }
+    let project_id = ticket.project_id.clone();
+    let workspace_cwd = if !project_id.trim().is_empty() {
+        st.runtime.find_project_cwd(&project_id)
+    } else {
+        None
+    };
+    let audit_agent_key = if !project_id.is_empty() && project_id != ha_types::DEFAULT_GLOBAL_PROJECT_ID {
+        format!("{project_id}:auditor")
+    } else {
+        "global:auditor".to_string()
+    };
+    let extra_focus = body
+        .and_then(|b| b.0.focus)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("\n\n## 用户补充审计关注点\n{s}"))
+        .unwrap_or_default();
+    let clean_title: String = ticket.title.chars().take(72).collect();
+    let audit_title = format!("[深度审计] [{id}] {clean_title}");
+    let directive = format!(
+        "你是独立的只读深度审计 Agent（Auditor），请使用独立视角对已结案协作单及其代码交付进行严格、基于真实代码与 git 证据的深度审查（严禁修改生产代码）。\n\n\
+## 被审计 Ticket 信息\n\
+- Ticket ID：{ticket_id}\n\
+- 标题：{title}\n\
+- 状态：{status}\n\
+- 项目 ID：{proj}\n\
+- 工作目录：{cwd}\n\
+- 原始需求描述：\n{desc}\n\n\
+- 结案 / 交付摘要：\n{resolution}{extra_focus}\n\n\
+## 必查审计维度（逐项给出真实文件:行号或命令实测证据）\n\
+1. 架构符合度：是否符合本项目的架构边界、唯一 owner、分层收口与「骨架 + 算子 + 配置」原则，有无越层穿透、旁路直连或重复实现。\n\
+2. 硬编码与补丁排查：是否存在硬编码、魔法字符串、临时兜底、静默吞错或绕过式补丁。\n\
+3. 真实完成度核验：对照原始需求与结案摘要，通过源码阅读、git log/diff 与只读测试/检查，核实是否如实真正完成，有无夸大、虚报或漏项。\n\
+4. 潜在风险评估：列出边界条件、并发/生命周期、性能、回归或安全风险，并给出明确最终结论（通过 / 有风险需关注 / 必须返工）与最小修复建议。\n\n\
+完成后直接通过 `turn.end(outcome=\"succeeded\", summary=\"...\")` 输出结构化中文审计报告。",
+        ticket_id = ticket.ticket_id,
+        title = ticket.title,
+        status = format!("{:?}", ticket.status),
+        proj = if project_id.is_empty() { ha_types::DEFAULT_GLOBAL_PROJECT_ID } else { project_id.as_str() },
+        cwd = workspace_cwd.as_deref().unwrap_or("（未指定）"),
+        desc = ticket.description.chars().take(2400).collect::<String>(),
+        resolution = ticket
+            .resolution
+            .as_deref()
+            .unwrap_or("（无结案摘要）")
+            .chars()
+            .take(2000)
+            .collect::<String>(),
+        extra_focus = extra_focus,
+    );
+    let audit_task_id = format!("audit-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    match st.runtime.create_task(
+        ha_operators::task_ops::TaskCreateInput {
+            task_id: Some(audit_task_id),
+            title: audit_title,
+            directive,
+            project_id: (!project_id.is_empty()).then_some(project_id),
+            parent_task_id: None,
+            ticket_id: Some(ticket.ticket_id.clone()),
+            agent_key: Some(audit_agent_key),
+            workspace_cwd,
+            creator_id: Some("user".to_string()),
+            subagent_role: Some(ha_types::SubagentRole::Auditor),
+            task_kind: Some(ha_types::TaskKind::Search),
+            ..Default::default()
+        },
+        true,
+        CreateTrustLevel::Internal,
+    ) {
+        Ok(task) => (StatusCode::CREATED, Json(json!({ "ok": true, "task": task }))).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 #[derive(Deserialize, Default)]
 pub struct AuditReworkBody {
     note: Option<String>,
