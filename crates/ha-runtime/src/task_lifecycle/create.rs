@@ -453,7 +453,7 @@ mod tests {
                 "rejection must carry the parser's own Empty reason text, got: {msg}"
             );
             assert!(
-                rt.read_state().tasks.is_empty(),
+                rt.read_state().tasks().is_empty(),
                 "rejected external create must not persist any task (raw={raw:?})"
             );
         }
@@ -476,7 +476,7 @@ mod tests {
             err,
             KernelError::InboundRoleForbidden { .. }
         ));
-        assert!(rt.read_state().tasks.is_empty());
+        assert!(rt.read_state().tasks().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -488,7 +488,7 @@ mod tests {
         let created = rt
             .create_task(input_with_target(None, None), false, CreateTrustLevel::External)
             .expect("omitted target keeps the default CEO semantics");
-        assert!(rt.read_state().tasks.contains_key(&created.snapshot.task_id));
+        assert!(rt.read_state().tasks().contains_key(&created.snapshot.task_id));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -553,7 +553,7 @@ mod tests {
             }
         }
         assert!(
-            rt.read_state().tasks.is_empty(),
+            rt.read_state().tasks().is_empty(),
             "no rejected multi-field target may persist a task"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -600,7 +600,7 @@ mod tests {
                 Ok(_) => panic!("{project_ceo} must be rejected: CEO granularity is global:ceo only"),
             }
         }
-        assert!(rt.read_state().tasks.is_empty());
+        assert!(rt.read_state().tasks().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -674,7 +674,7 @@ mod tests {
             }
         }
         assert!(
-            rt.read_state().tasks.is_empty(),
+            rt.read_state().tasks().is_empty(),
             "no rejected external target may persist a task"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -716,7 +716,7 @@ mod tests {
                 reason
             );
         }
-        assert!(rt.read_state().tasks.is_empty());
+        assert!(rt.read_state().tasks().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

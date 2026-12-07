@@ -2115,7 +2115,12 @@ mod tests {
             None,
             "done",
         );
-        assert_eq!(handed.as_deref(), Some("global:implicit"));
+        assert_eq!(
+            handed
+                .expect("ownership handback to creator must succeed")
+                .as_deref(),
+            Some("global:implicit")
+        );
         assert_eq!(
             rt.get_task(&child.snapshot.task_id).unwrap().snapshot.status,
             TaskStatus::ReadyForReview

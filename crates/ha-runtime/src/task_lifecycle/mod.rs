@@ -291,6 +291,7 @@ mod tests {
                 ..Default::default()
             },
             true,
+            CreateTrustLevel::Internal,
         ).unwrap();
         let tid = &created.snapshot.task_id;
         assert!(rt.read_state().is_active(tid));

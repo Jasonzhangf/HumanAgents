@@ -850,7 +850,7 @@ mod tests {
         let mut snap = rt.store.rebuild_task_snapshot(tid).unwrap();
         snap.status = ha_types::TaskStatus::Succeeded;
         snap.updated_at = "2026-12-05T12:00:00Z".to_string();
-        rt.write_state().tasks.insert(tid.to_string(), snap);
+        rt.hydrate_task_state(tid, snap);
 
         let res = rt.run_storage_retention_sweep_with_limits(50_000, 7);
         assert_eq!(res["ok"], true);

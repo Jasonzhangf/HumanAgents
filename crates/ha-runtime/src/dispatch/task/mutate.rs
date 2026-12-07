@@ -555,7 +555,7 @@ mod tests {
         .expect("deserialize base task snapshot");
         snap.status = status;
         snap.stage = stage;
-        rt.write_state().tasks.insert(task_id.to_string(), snap.clone());
+        rt.hydrate_task_state(task_id, snap.clone());
         snap
     }
 
@@ -570,7 +570,7 @@ mod tests {
     /// Real scheduler truth: is the task in `state.active` or `state.queue`?
     fn queued_or_active(rt: &Arc<KernelRuntime>, task_id: &str) -> bool {
         let st = rt.read_state();
-        st.active.contains(task_id) || st.queue.iter().any(|q| q == task_id)
+        st.is_active(task_id) || st.is_queued(task_id)
     }
 
     /// Invoke the real tool path (`task.resume`) exactly as the turn loop does.

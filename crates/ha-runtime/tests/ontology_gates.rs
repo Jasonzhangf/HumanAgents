@@ -4106,7 +4106,8 @@ async fn gate_orphan_implicit_completion_delivers_final_summary_to_ceo() {
             None,
             "PR #721 test job 已通过并具备合并条件。",
         )
-        .expect("must fall back to registered CEO rather than dropping into black hole");
+        .expect("must fall back to registered CEO rather than dropping into black hole")
+        .expect("ownership must be returned to a concrete target");
     assert_eq!(returned_to, ha_types::DEFAULT_CEO_AGENT_KEY);
 
     let ceo_chat = rt.read_chat_history(Some(ha_types::DEFAULT_CEO_AGENT_KEY));

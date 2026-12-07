@@ -633,7 +633,7 @@ mod tests {
         .expect("deserialize base task snapshot");
         snap.status = status;
         snap.stage = stage;
-        rt.write_state().tasks.insert(task_id.to_string(), snap.clone());
+        rt.hydrate_task_state(task_id, snap.clone());
         snap
     }
 
@@ -646,7 +646,7 @@ mod tests {
 
     fn queued_or_active(rt: &Arc<KernelRuntime>, task_id: &str) -> bool {
         let st = rt.read_state();
-        st.active.contains(task_id) || st.queue.iter().any(|q| q == task_id)
+        st.is_active(task_id) || st.is_queued(task_id)
     }
 
     /// Matrix row: `stage == Some(TaskStage::Closed)` is never resumable, and the rejection must
@@ -718,7 +718,7 @@ mod tests {
         let (rt, dir) = isolated_runtime();
         let mut snap = install_task(&rt, "task-archived", TaskStatus::Queued, Some(TaskStage::Dispatching));
         snap.archived = true;
-        rt.write_state().tasks.insert("task-archived".to_string(), snap);
+        rt.hydrate_task_state("task-archived", snap);
 
         let err = rt
             .resume_task_by_actor("task-archived", "user")
@@ -750,7 +750,7 @@ mod tests {
         );
         let snap = rt
             .read_state()
-            .tasks
+            .tasks()
             .get("task-live-queued")
             .cloned()
             .expect("task must still be cached in RuntimeState");
