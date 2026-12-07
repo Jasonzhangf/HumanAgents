@@ -300,9 +300,32 @@ impl KernelRuntime {
     pub fn get_storage_retention_status(&self) -> Value {
         let total_bytes = self.managed_sessions_bytes();
         let limit_bytes = self.config.max_sessions_mb.saturating_mul(1024 * 1024);
+        let backup_dir = self
+            .config
+            .sessions_backup_dir
+            .as_ref()
+            .map(|p| p.display().to_string());
+        let backup_required_warning = limit_bytes > 0
+            && total_bytes >= limit_bytes
+            && self.config.sessions_backup_dir.is_none();
+        let warning_message = if backup_required_warning {
+            Some(format!(
+                "本地 sessions 占用已达到 {} MB（上限 {} MB / {:.1} GB），且尚未配置独立备份目录（[storage].sessions_backup_dir）。请立即配置备份目录以按天无损搬移备份，否则系统将按天移除最旧的 sessions。",
+                total_bytes / (1024 * 1024),
+                self.config.max_sessions_mb,
+                self.config.max_sessions_mb as f64 / 1024.0
+            ))
+        } else {
+            None
+        };
         json!({
             "ok": true,
             "sessionRoot": self.config.session_root.display().to_string(),
+            "tasksRoot": self.config.data_root.join("tasks").display().to_string(),
+            "sessionsBackupDir": backup_dir,
+            "backupDirConfigured": self.config.sessions_backup_dir.is_some(),
+            "backupRequiredWarning": backup_required_warning,
+            "warningMessage": warning_message,
             "totalBytes": total_bytes,
             "totalMb": (total_bytes as f64 / (1024.0 * 1024.0) * 100.0).round() / 100.0,
             "maxSessionsMb": self.config.max_sessions_mb,
@@ -376,13 +399,28 @@ impl KernelRuntime {
             }
         }
 
-        // Tier 2: Size-capped eviction with deterministic summary persistence
+        // Tier 2: Size-capped archival (move by day to `sessions_backup_dir` when configured;
+        // otherwise broadcast mandatory backup-dir warning and evict oldest terminal tasks by day)
         let total_bytes_before = self.managed_sessions_bytes();
         let mut current_bytes = total_bytes_before;
         let mut evicted_count = 0usize;
+        let mut backed_up_count = 0usize;
         let mut reclaimed_bytes = 0u64;
+        let mut backup_required_warning = false;
 
         if max_sessions_bytes > 0 && current_bytes > max_sessions_bytes {
+            if self.config.sessions_backup_dir.is_none() {
+                backup_required_warning = true;
+                self.broadcast_update(
+                    "runtime.storage_backup_required",
+                    json!({
+                        "totalBytes": current_bytes,
+                        "limitBytes": max_sessions_bytes,
+                        "maxSessionsMb": self.config.max_sessions_mb,
+                        "message": "本地 sessions 已超过上限且未配置备份目录，请立即配置 [storage].sessions_backup_dir，否则将按天移除最旧的 sessions。"
+                    }),
+                );
+            }
             let target_bytes = (max_sessions_bytes.saturating_mul(80)) / 100;
             let summaries_path = self.evicted_summaries_path();
             if let Some(parent) = summaries_path.parent() {
@@ -452,8 +490,36 @@ impl KernelRuntime {
                     if !snap.status.is_terminal() {
                         continue;
                     }
-                    let task_bytes = dir_size_bytes(&self.store.task_dir(&tid));
-                    let summary_rec = distill_evicted_task_summary(&snap, task_bytes);
+                    let task_dir = self.store.task_dir(&tid);
+                    let task_bytes = dir_size_bytes(&task_dir);
+                    let mut backup_dest_str: Option<String> = None;
+                    if let Some(backup_root) = self.config.sessions_backup_dir.as_ref() {
+                        let day_bucket = snap
+                            .updated_at
+                            .get(..10)
+                            .filter(|d| d.len() == 10 && d.as_bytes()[4] == b'-' && d.as_bytes()[7] == b'-')
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| now.format("%Y-%m-%d").to_string());
+                        let dest_dir = backup_root.join(&day_bucket).join(&tid);
+                        if let Err(e) = copy_dir_recursive(&task_dir, &dest_dir) {
+                            eprintln!(
+                                "[ha-runtime] backup task {} to {} failed (fail-closed, keeping local copy): {}",
+                                tid,
+                                dest_dir.display(),
+                                e
+                            );
+                            // Fail closed: NEVER delete local task if backup copy failed!
+                            evicted_in_pass = 0;
+                            break;
+                        }
+                        backup_dest_str = Some(dest_dir.display().to_string());
+                        backed_up_count += 1;
+                    }
+                    let mut summary_rec = distill_evicted_task_summary(&snap, task_bytes);
+                    if let (Some(obj), Some(bp)) = (summary_rec.as_object_mut(), backup_dest_str.as_ref()) {
+                        obj.insert("backupPath".into(), Value::String(bp.clone()));
+                        obj.insert("action".into(), Value::String("moved_to_backup".into()));
+                    }
                     if append_jsonl_line(&summaries_path, &summary_rec).is_err() {
                         // Fail closed: never delete history if summary persistence fails
                         evicted_in_pass = 0;
@@ -494,7 +560,10 @@ impl KernelRuntime {
         json!({
             "ok": true,
             "archivedCount": archived_count,
+            "backedUpCount": backed_up_count,
             "evictedCount": evicted_count,
+            "backupRequiredWarning": backup_required_warning,
+            "sessionsBackupDir": self.config.sessions_backup_dir.as_ref().map(|p| p.display().to_string()),
             "reclaimedBytes": reclaimed_bytes,
             "totalBytesBefore": total_bytes_before,
             "totalBytesAfter": total_bytes_after,
@@ -517,6 +586,27 @@ impl KernelRuntime {
             }
         });
     }
+}
+
+fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    if !src.exists() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        let target = dst.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_dir_recursive(&entry.path(), &target)?;
+        } else if file_type.is_file() {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
 }
 
 fn dir_size_bytes(path: &std::path::Path) -> u64 {
@@ -728,6 +818,49 @@ mod tests {
         assert!(rt.get_task("task-child-live").is_some(), "live child must be preserved");
         assert!(rt.get_task("task-parent-done").is_some(), "parent with live child must NEVER be evicted");
         assert!(rt.store.task_dir("task-parent-done").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retention_sweep_moves_tasks_by_day_to_backup_dir_without_loss() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-backup-move-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let backup_dir = dir.join("nas-backup");
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            max_sessions_mb: Some(1),
+            auto_archive_after_days: Some(7),
+            sessions_backup_dir: Some(backup_dir.clone()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        let tid = "task-backup-day-1";
+        let tdir = rt.store.task_dir(tid);
+        std::fs::create_dir_all(&tdir).unwrap();
+        let mut cm = BTreeMap::new();
+        cm.insert("title".into(), Value::String("Backup target task".into()));
+        cm.insert("directive".into(), Value::String("verify move-by-day backup".into()));
+        let _ = rt.store.append(&rt.store.journal_path(tid), "task.created", cm);
+        std::fs::write(tdir.join("trace.log"), vec![b'z'; 90_000]).unwrap();
+        let mut snap = rt.store.rebuild_task_snapshot(tid).unwrap();
+        snap.status = ha_types::TaskStatus::Succeeded;
+        snap.updated_at = "2026-12-05T12:00:00Z".to_string();
+        rt.write_state().tasks.insert(tid.to_string(), snap);
+
+        let res = rt.run_storage_retention_sweep_with_limits(50_000, 7);
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["backedUpCount"], 1);
+        assert_eq!(res["backupRequiredWarning"], false);
+        assert!(rt.get_task(tid).is_none(), "local entry released after backup");
+        assert!(
+            backup_dir.join("2026-12-05").join(tid).join("trace.log").exists(),
+            "task files must be moved intact into YYYY-MM-DD/<taskId> backup directory"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
