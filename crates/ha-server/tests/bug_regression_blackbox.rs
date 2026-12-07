@@ -282,6 +282,13 @@ async fn blackbox_bug_0024_debug_context_matches_runtime_role_tools_and_prompt()
                 .is_empty(),
             "systemPrompt must be populated from ha-runtime"
         );
+        let sys_prompt = resp["view"]["staticSections"]["systemPrompt"]
+            .as_str()
+            .unwrap_or("");
+        assert!(
+            sys_prompt.contains("Sandbox Permissions (DSH Policy"),
+            "systemPrompt for {agent_key} must document DSH sandbox permissions explicitly"
+        );
     }
 
     handle.abort();

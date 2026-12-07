@@ -45,18 +45,53 @@ fn canonicalize_or_normalize(path: &Path) -> PathBuf {
     norm
 }
 
-fn is_sensitive_credential_path(target_canon: &Path) -> bool {
-    let mut roots: Vec<PathBuf> = Vec::new();
+fn user_home_dir() -> Option<PathBuf> {
     if let Ok(home) = std::env::var("HOME") {
-        if !home.trim().is_empty() {
-            roots.push(PathBuf::from(home));
+        let t = home.trim();
+        if !t.is_empty() && t != "/" {
+            return Some(PathBuf::from(t));
         }
     }
+    if let Ok(up) = std::env::var("USERPROFILE") {
+        let t = up.trim();
+        if !t.is_empty() {
+            return Some(PathBuf::from(t));
+        }
+    }
+    if let (Ok(drive), Ok(path)) = (std::env::var("HOMEDRIVE"), std::env::var("HOMEPATH")) {
+        let combined = format!("{}{}", drive.trim(), path.trim());
+        if !combined.is_empty() {
+            return Some(PathBuf::from(combined));
+        }
+    }
+    None
+}
+
+fn path_starts_with_root(target_canon: &Path, root_canon: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let t = target_canon.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+        let r = root_canon.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+        let r_trim = r.trim_end_matches('\\');
+        return t == r_trim || t.starts_with(&format!("{r_trim}\\"));
+    }
+    #[cfg(not(windows))]
+    {
+        target_canon.starts_with(root_canon)
+    }
+}
+
+fn is_sensitive_credential_path(target_canon: &Path) -> bool {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(home) = user_home_dir() {
+        roots.push(home);
+    }
+    #[cfg(unix)]
     roots.push(PathBuf::from("/root"));
     for root in roots {
         for sensitive in [".ssh", ".aws", ".gnupg"] {
             let sp_canon = canonicalize_or_normalize(&root.join(sensitive));
-            if target_canon.starts_with(&sp_canon) {
+            if path_starts_with_root(target_canon, &sp_canon) {
                 return true;
             }
         }
@@ -64,60 +99,162 @@ fn is_sensitive_credential_path(target_canon: &Path) -> bool {
     false
 }
 
-fn is_default_allowed_path(target_canon: &Path, is_write: bool) -> bool {
-    if is_sensitive_credential_path(target_canon) {
-        return false;
+/// Cross-platform single source of truth for writable roots (macOS, Linux/OpenWrt, Windows):
+/// - `ReadOnly`: empty (no writes allowed)
+/// - `WorkspaceWrite` / `Turbo`: `[workspace_root, extra_allowed_paths..., user_home ($HOME / %USERPROFILE%), /tmp (Unix), $TMPDIR / %TEMP%]`
+///   (canonical & deduplicated; sensitive credential paths `.ssh`, `.aws`, `.gnupg` are always blocked).
+pub fn writable_roots(workspace_root: &Path, sandbox: &SandboxConfig) -> Vec<PathBuf> {
+    if sandbox.mode == SandboxMode::ReadOnly {
+        return Vec::new();
     }
-    // All non-sensitive read-only paths are allowed across the filesystem without unnecessary approval.
-    if !is_write {
-        return true;
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut push_unique = |p: PathBuf| {
+        if !roots.iter().any(|existing| existing == &p) {
+            roots.push(p);
+        }
+    };
+    push_unique(canonicalize_or_normalize(workspace_root));
+    for extra in &sandbox.extra_allowed_paths {
+        let trimmed = extra.trim();
+        if !trimmed.is_empty() {
+            push_unique(canonicalize_or_normalize(Path::new(&expand_home_token(trimmed))));
+        }
     }
-    // User home directory (except sensitive credential subdirs checked above) and HumanAgent data_root
-    // are writable by default so agents can write runtime reports, skills, and project files under $HOME.
-    if let Ok(home) = std::env::var("HOME") {
-        let trimmed = home.trim();
-        if !trimmed.is_empty() && trimmed != "/" {
-            let home_canon = canonicalize_or_normalize(Path::new(trimmed));
-            if target_canon.starts_with(&home_canon) {
-                return true;
+    if let Some(home) = user_home_dir() {
+        push_unique(canonicalize_or_normalize(&home));
+    }
+    #[cfg(unix)]
+    push_unique(canonicalize_or_normalize(Path::new("/tmp")));
+    push_unique(canonicalize_or_normalize(&std::env::temp_dir()));
+    roots
+}
+
+/// Detects bulk, recursive, wildcard, or multi-target delete shell commands that MUST obtain
+/// prior user permission before execution.
+pub fn detect_bulk_delete_shell_command(cmd: &str) -> Option<String> {
+    let effective = super::safety_guard::strip_heredoc_bodies(cmd);
+    for raw_seg in effective.split(|c: char| matches!(c, ';' | '|' | '&' | '\n')) {
+        let seg = raw_seg.trim();
+        if seg.is_empty() {
+            continue;
+        }
+        let tokens: Vec<&str> = seg.split_whitespace().collect();
+        if tokens.is_empty() {
+            continue;
+        }
+        let mut idx = 0usize;
+        while idx < tokens.len() && matches!(tokens[idx], "sudo" | "env" | "command") {
+            idx += 1;
+        }
+        if idx >= tokens.len() {
+            continue;
+        }
+        let bin_raw = Path::new(tokens[idx])
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(tokens[idx]);
+        let bin_lower = bin_raw.to_ascii_lowercase();
+        let bin = bin_lower.as_str();
+        let args = &tokens[idx + 1..];
+
+        if matches!(bin, "rm" | "unlink" | "remove-item" | "ri" | "del" | "erase") {
+            let is_win_cmd = matches!(bin, "del" | "erase");
+            let has_recursive = args.iter().any(|tok| {
+                let tl = tok.to_ascii_lowercase();
+                tl == "--recursive"
+                    || tl == "-recurse"
+                    || (is_win_cmd && tl == "/s")
+                    || tok
+                        .strip_prefix('-')
+                        .map(|s| !s.starts_with('-') && (s.contains('r') || s.contains('R')))
+                        .unwrap_or(false)
+            });
+            let path_args: Vec<&str> = args
+                .iter()
+                .copied()
+                .filter(|tok| {
+                    !tok.starts_with('-')
+                        && !(is_win_cmd && tok.starts_with('/') && tok.len() == 2)
+                })
+                .collect();
+            let has_wildcard = path_args
+                .iter()
+                .any(|p| p.contains('*') || p.contains('?') || p.contains('['));
+            if has_recursive || has_wildcard || path_args.len() >= 2 {
+                return Some(seg.to_string());
+            }
+        } else if matches!(bin, "rmdir" | "rd") {
+            let has_recursive = args.iter().any(|tok| tok.eq_ignore_ascii_case("/s"));
+            let path_args: Vec<&str> = args
+                .iter()
+                .copied()
+                .filter(|tok| !tok.starts_with('-') && !tok.eq_ignore_ascii_case("/s") && !tok.eq_ignore_ascii_case("/q"))
+                .collect();
+            let has_wildcard = path_args
+                .iter()
+                .any(|p| p.contains('*') || p.contains('?') || p.contains('['));
+            if has_recursive || has_wildcard || path_args.len() >= 2 {
+                return Some(seg.to_string());
+            }
+        } else if bin == "find" {
+            let has_delete = args.iter().any(|tok| *tok == "-delete");
+            let has_exec_rm = args.windows(2).any(|w| {
+                matches!(w[0], "-exec" | "-execdir")
+                    && Path::new(w[1])
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(w[1])
+                        == "rm"
+            });
+            if has_delete || has_exec_rm {
+                return Some(seg.to_string());
+            }
+        } else if bin == "xargs" {
+            if args.iter().any(|tok| {
+                Path::new(tok)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(tok)
+                    == "rm"
+            }) {
+                return Some(seg.to_string());
+            }
+        } else if bin == "git" {
+            if args.first().copied() == Some("clean")
+                && args.iter().skip(1).any(|tok| {
+                    *tok == "--force"
+                        || tok
+                            .strip_prefix('-')
+                            .map(|s| !s.starts_with('-') && s.contains('f'))
+                            .unwrap_or(false)
+                })
+            {
+                return Some(seg.to_string());
             }
         }
     }
-    if let Ok(data_root) = std::env::var("HUMANAGENT_DATA_ROOT") {
-        let trimmed = data_root.trim();
-        if !trimmed.is_empty() && trimmed != "/" {
-            let dr_canon = canonicalize_or_normalize(Path::new(trimmed));
-            if target_canon.starts_with(&dr_canon) {
-                return true;
-            }
-        }
-    }
-    let playground = PathBuf::from("/Volumes/extension/playground");
-    let pg_canon = canonicalize_or_normalize(&playground);
-    if target_canon.starts_with(&pg_canon) {
-        return true;
-    }
-    for tmp_root in ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"] {
-        let tc = canonicalize_or_normalize(Path::new(tmp_root));
-        if target_canon.starts_with(&tc) {
-            return true;
-        }
-    }
-    false
+    None
 }
 
 fn expand_home_token(raw: &str) -> String {
     let trimmed = raw.trim();
-    if let Ok(home) = std::env::var("HOME") {
+    if let Some(home_pb) = user_home_dir() {
+        let home = home_pb.to_string_lossy().to_string();
         if !home.is_empty() {
-            if trimmed == "~" || trimmed == "$HOME" {
+            if trimmed == "~" || trimmed == "$HOME" || trimmed.eq_ignore_ascii_case("%USERPROFILE%") {
                 return home;
             }
-            if let Some(rest) = trimmed.strip_prefix("~/") {
+            if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
                 return format!("{home}/{rest}");
             }
             if let Some(rest) = trimmed.strip_prefix("$HOME/") {
                 return format!("{home}/{rest}");
+            }
+            if trimmed.len() > 14 && trimmed[..14].eq_ignore_ascii_case("%USERPROFILE%\\") {
+                return format!("{home}\\{}", &trimmed[14..]);
+            }
+            if trimmed.len() > 14 && trimmed[..14].eq_ignore_ascii_case("%USERPROFILE%/") {
+                return format!("{home}/{}", &trimmed[14..]);
             }
         }
     }
@@ -142,23 +279,34 @@ pub(super) fn check_workspace_boundary(
     if sandbox.mode == SandboxMode::Unrestricted {
         return Ok(joined);
     }
-    let root_canon = canonicalize_or_normalize(workspace_root);
     let target_canon = canonicalize_or_normalize(&joined);
-    if target_canon.starts_with(&root_canon) {
+    if is_sensitive_credential_path(&target_canon) {
+        return Err(format!(
+            "sandbox: path outside workspace (approval required): {}",
+            joined.display()
+        ));
+    }
+    // DSH policy: all non-sensitive read-only paths across the filesystem are readable by default.
+    if !is_write {
         return Ok(joined);
     }
-    for extra in &sandbox.extra_allowed_paths {
-        let ep = canonicalize_or_normalize(Path::new(&expand_home_token(extra)));
-        if target_canon.starts_with(&ep) {
-            return Ok(joined);
-        }
-    }
-    if is_default_allowed_path(&target_canon, is_write) {
+    let roots = writable_roots(workspace_root, sandbox);
+    if roots.iter().any(|root| path_starts_with_root(&target_canon, root)) {
         return Ok(joined);
     }
+    let roots_display = if roots.is_empty() {
+        "(none — read-only mode)".to_string()
+    } else {
+        roots
+            .iter()
+            .map(|r| r.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     Err(format!(
-        "sandbox: path outside workspace (approval required): {}",
-        joined.display()
+        "sandbox: path outside workspace (approval required): {}\nWritable roots: [{}]. Only the project workspace, pre-approved project folders, $HOME (excluding ~/.ssh, ~/.aws, ~/.gnupg), /tmp, and $TMPDIR are writable by default.",
+        joined.display(),
+        roots_display
     ))
 }
 
@@ -221,6 +369,11 @@ pub(super) fn check_shell_command_workspace_paths(
 ) -> Result<(), String> {
     if sandbox.mode == SandboxMode::Unrestricted {
         return Ok(());
+    }
+    if let Some(bulk_seg) = detect_bulk_delete_shell_command(cmd) {
+        return Err(format!(
+            "sandbox: bulk delete requires prior permission approval: {bulk_seg}\nBulk, recursive, wildcard, or multi-target deletions are blocked by default; request explicit user permission via `permission.request` first."
+        ));
     }
     let is_write_cmd = shell_command_may_write(cmd);
     let effective = super::safety_guard::strip_heredoc_bodies(cmd);
@@ -399,32 +552,32 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
     #[test]
-    fn resolve_target_path_allows_home_writes_and_playground_worktrees_and_blocks_system_and_secrets() {
+    fn dsh_policy_allows_full_nonsensitive_reads_and_restricts_writes_to_workspace_tmp_and_approved_roots() {
         let ro_sb = SandboxConfig {
             mode: SandboxMode::ReadOnly,
             ..SandboxConfig::default()
         };
         let ws = Path::new("/tmp/fake-workspace");
+        assert!(writable_roots(ws, &ro_sb).is_empty());
         if let Ok(home) = std::env::var("HOME") {
             let skill_path = format!("{home}/.agents/skills/nn-code/SKILL.md");
             let report_path = format!("{home}/.humanagent/reports/audit.md");
             let ssh_path = format!("{home}/.ssh/id_rsa");
             assert!(check_workspace_boundary(ws, &skill_path, &ro_sb, false).is_ok());
-            assert!(check_workspace_boundary(ws, &report_path, &ro_sb, true).is_ok());
+            assert!(check_workspace_boundary(ws, &report_path, &ro_sb, true).is_err());
             assert!(check_workspace_boundary(ws, &ssh_path, &ro_sb, false).is_err());
             assert!(check_workspace_boundary(ws, &ssh_path, &ro_sb, true).is_err());
         }
-        assert!(check_workspace_boundary(ws, "/Volumes/extension/playground/humanagent/wt-demo/foo.rs", &ro_sb, true).is_ok());
-        assert!(check_workspace_boundary(ws, "/Volumes/extension/playground/../../../etc/passwd", &ro_sb, true).is_err());
+        assert!(check_workspace_boundary(ws, "/etc/hosts", &ro_sb, false).is_ok());
         assert!(check_workspace_boundary(ws, "/etc/hosts", &ro_sb, true).is_err());
     }
 
     #[test]
-    fn shell_workspace_guard_allows_readonly_and_home_writes_and_blocks_system_writes_until_approved() {
+    fn shell_workspace_guard_follows_dsh_writable_roots_and_reports_allowed_roots() {
         let ws = Path::new("/Volumes/extension/code/humanagent");
         let mut sb = SandboxConfig::default(); // Turbo mode
 
-        // Non-sensitive external reads and $HOME writes are allowed immediately
+        // Non-sensitive external reads are allowed immediately
         assert!(check_shell_command_workspace_paths(
             "cat /etc/router_patrol.sh && ls -la /Users/fanzhang/Documents/github/ 2>/dev/null",
             ws,
@@ -432,18 +585,41 @@ mod tests {
         )
         .is_ok());
         assert!(check_workspace_boundary(ws, "/etc/router_patrol.sh", &sb, false).is_ok());
+
+        // Writes to workspace, $HOME (non-sensitive), /tmp, and $TMPDIR are allowed by default
         assert!(check_shell_command_workspace_paths(
-            "echo hi > ~/.humanagent/reports/out.txt",
+            "echo hi > ~/.my-app-config/settings.json && curl -s https://example.com/a/b >/tmp/out.txt",
             ws,
             &sb,
         )
         .is_ok());
+        let tmp_file = std::env::temp_dir().join("ha-dsh-sandbox-check.txt");
+        assert!(check_workspace_boundary(ws, &tmp_file.display().to_string(), &sb, true).is_ok());
+
+        // Single-file delete is permitted, while bulk/recursive/wildcard/multi-target deletes are ALWAYS blocked
+        assert!(check_shell_command_workspace_paths("rm /tmp/single-temp.txt", ws, &sb).is_ok());
+        for bulk_cmd in [
+            "rm -rf ~/.my-app-config",
+            "rm /tmp/a.txt /tmp/b.txt",
+            "rm *.log",
+            "find . -name '*.tmp' -delete",
+            "git clean -fd",
+            "Remove-Item -Recurse C:\\Users\\demo\\tmp",
+            "del /s C:\\Users\\demo\\tmp",
+            "rd /s C:\\Users\\demo\\tmp",
+        ] {
+            let berr = check_shell_command_workspace_paths(bulk_cmd, ws, &sb).unwrap_err();
+            assert!(
+                berr.starts_with("sandbox: bulk delete requires prior permission approval:"),
+                "expected bulk-delete block for `{bulk_cmd}`, got: {berr}"
+            );
+        }
 
         // Sensitive credential paths remain blocked even for reads/writes
         assert!(check_shell_command_workspace_paths("cat ~/.ssh/id_rsa", ws, &sb).is_err());
         assert!(check_shell_command_workspace_paths("echo x > ~/.ssh/authorized_keys", ws, &sb).is_err());
 
-        // System writes outside $HOME and workspace still require approval until granted
+        // System writes outside workspace/$HOME/tmp require approval and list writable roots
         let err = check_shell_command_workspace_paths(
             "echo hi > /opt/custom-service/out.txt",
             ws,
@@ -451,6 +627,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.starts_with("sandbox: path outside workspace (approval required): "));
+        assert!(err.contains("Writable roots:"));
         let extracted = extract_outside_workspace_path(&err).unwrap();
         assert_eq!(extracted, "/opt/custom-service/out.txt");
 
@@ -460,14 +637,6 @@ mod tests {
             "echo hi > /opt/custom-service/out.txt",
             ws,
             &sb,
-        )
-        .is_ok());
-
-        // Workspace, playground worktrees, /tmp, toolchain binaries, and URLs are allowed
-        assert!(check_shell_command_workspace_paths(
-            "cd /Volumes/extension/playground/humanagent/wt-1 && /usr/bin/env cargo test && curl -s https://example.com/a/b >/tmp/out.txt",
-            ws,
-            &SandboxConfig::default(),
         )
         .is_ok());
     }
