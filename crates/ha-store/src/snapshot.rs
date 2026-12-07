@@ -51,6 +51,7 @@ impl JsonlStore {
         let mut workspace_cwd: Option<String> = None;
         let mut error: Option<TaskErrorInfo> = None;
         let mut waiting_question: Option<String> = None;
+        let mut executor_notice: Option<String> = None;
         let mut pending_ask: Option<ha_types::PendingAsk> = None;
         let mut pending_approval: Option<ha_types::PendingApproval> = None;
         let mut archived = false;
@@ -257,10 +258,38 @@ impl JsonlStore {
                 "task.blocked" | "task.approval_requested" => {
                     status = TaskStatus::Blocked;
                     stage = Some(TaskStage::BlockedEscalated);
-                    let reason = str_field(d, "reason")
-                        .or_else(|| str_field(d, "question"))
-                        .unwrap_or_else(|| "任务受阻，等待权限或发起人审批".to_string());
-                    waiting_question = Some(reason.clone());
+                    // BUG-0033: a refused capability approval hands the executor a directive in the
+                    // SAME event as the handover. One event, therefore one commit: an interruption can
+                    // never leave the directive on the journal without the pending approval (which
+                    // `task.input` would clear), i.e. a task told to wait for a human nobody can find.
+                    //
+                    // `executorDirective` feeds `waiting_question`, what approval/observation readers
+                    // surface first, AND `executor_notice`, the one slot `turn_loop/context.rs`
+                    // injects into the executor's next turn. It must NOT touch `directive`: that slot
+                    // is the task's ORIGINAL instruction (written only by `task.created` /
+                    // `task.updated`, guarded by `is_empty()` on `task.input`, and restored by
+                    // nothing else), so overwriting it would permanently replace the requirement
+                    // with a notice.
+                    //
+                    // The notice is projected HERE, not scanned out of the journal by the reader:
+                    // a refusal is appended by the approver while the task has no live turn, so the
+                    // live context persisted afterwards (`tool_exec` per tool round, `finalize` for
+                    // a non-terminal task) already holds a `seen_journal_len` that brackets the
+                    // event, and a journal-window reader would start one entry too late and drop the
+                    // notice silently. Snapshot state has no such window.
+                    // `reason` keeps the original tool refusal as the recorded cause.
+                    match str_field(d, "executorDirective").filter(|s| !s.trim().is_empty()) {
+                        Some(executor_directive) => {
+                            waiting_question = Some(executor_directive.clone());
+                            executor_notice = Some(executor_directive);
+                        }
+                        None => {
+                            let reason = str_field(d, "reason")
+                                .or_else(|| str_field(d, "question"))
+                                .unwrap_or_else(|| "任务受阻，等待权限或发起人审批".to_string());
+                            waiting_question = Some(reason);
+                        }
+                    }
                     if let Some(ap_val) = d.get("approval") {
                         if let Ok(ap) = serde_json::from_value::<ha_types::PendingApproval>(ap_val.clone()) {
                             pending_approval = Some(ap);
@@ -351,6 +380,7 @@ impl JsonlStore {
                 }
                 "task.approval_resolved" => {
                     waiting_question = None;
+                    executor_notice = None;
                     pending_ask = None;
                     pending_approval = None;
                     let dec = str_field(d, "decision").unwrap_or_default();
@@ -394,6 +424,7 @@ impl JsonlStore {
                 }
                 "task.input" => {
                     waiting_question = None;
+                    executor_notice = None;
                     pending_ask = None;
                     pending_approval = None;
                     if directive.trim().is_empty() {
@@ -598,6 +629,7 @@ impl JsonlStore {
             failed_attempts,
             error,
             waiting_question,
+            executor_notice,
             pending_ask,
             pending_approval,
             archived,

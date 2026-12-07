@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use crate::{FileChangeRecord, ImageAttachment, KernelError};
+use crate::{BlockedCapability, FileChangeRecord, ImageAttachment, KernelError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -227,6 +227,7 @@ pub enum ApprovalKind {
     Feedback,
 }
 
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingApproval {
@@ -240,7 +241,71 @@ pub struct PendingApproval {
     pub escalation_chain: Vec<String>,
     #[serde(default)]
     pub requires_human: bool,
+    /// Set when the sandbox guard refused a *capability* (not a path). No agent-layer
+    /// `approval.approve` can grant it; the request belongs to the human layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_capability: Option<crate::BlockedCapability>,
     pub created_at: String,
+}
+
+/// Authoritative outcome of resolving a pending approval.
+///
+/// This is the single source of truth for what a decision actually did. Callers derive the
+/// `decision` they report (tool receipts, HTTP, UI) from it instead of re-reading the task
+/// snapshot, so a receipt can never claim a grant that never happened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalOutcome {
+    /// Permission/feedback granted; the task resumes (or completes) on the same taskId.
+    Approved,
+    /// A human-only capability was requested and an agent layer tried to approve it: nothing was
+    /// granted, execution is not resumed, and the request now waits on the human layer.
+    ApproveRefusedCapability(BlockedCapability),
+    Rejected,
+    Escalated,
+}
+
+impl ApprovalOutcome {
+    /// Stable decision label reported to callers.
+    pub fn decision_label(&self) -> &'static str {
+        match self {
+            Self::Approved => "approved",
+            Self::ApproveRefusedCapability(_) => "approve_refused_capability",
+            Self::Rejected => "rejected",
+            Self::Escalated => "escalated",
+        }
+    }
+
+    /// The capability that was refused, when this outcome is a refusal.
+    pub fn refused_capability(&self) -> Option<BlockedCapability> {
+        match self {
+            Self::ApproveRefusedCapability(cap) => Some(*cap),
+            _ => None,
+        }
+    }
+}
+
+/// Which ingress an approval decision arrived on. This — not an `actor` string supplied in the
+/// payload — is what may confer human authority for human-only capabilities.
+///
+/// `Human`   : the authenticated local Owner surface (HTTP UI / local console). An `actor` value
+///             there cannot weaken it: the channel itself is already the human.
+/// `Agent`   : in-process agent-layer resolution (Implicit / Explicit / CEO, dispatch receipts).
+/// `External`: any external protocol channel (ACP / peers) whose `actor` field is caller-supplied
+///             text, so it never confers human capability authority on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalChannel {
+    Human,
+    Agent,
+    External,
+}
+
+impl ApprovalChannel {
+    /// True only for an ingress that *is* the human layer by construction.
+    pub fn is_human_authority(&self) -> bool {
+        matches!(self, Self::Human)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -386,6 +451,12 @@ pub struct TaskSnapshot {
     pub error: Option<TaskErrorInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_question: Option<String>,
+    /// BUG-0033: notice handed to the EXECUTOR when an approver cannot grant the capability the
+    /// guard refused. Projected from the `task.blocked` event and cleared by `task.input` /
+    /// `task.approval_resolved`, so it is authoritative snapshot state rather than a journal
+    /// window a later `seen_journal_len` write can silently skip. Never the task's `directive`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executor_notice: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_ask: Option<PendingAsk>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

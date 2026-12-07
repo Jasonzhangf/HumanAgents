@@ -280,8 +280,29 @@ pub async fn dispatch_acp_request(
                 .and_then(|v| v.as_str())
                 .unwrap_or("acp-client");
             let note = req.params.get("note").and_then(|v| v.as_str());
-            match runtime.resolve_task_approval(task_id, decision, actor, note).await {
-                Ok(val) => jsonrpc_ok(id, serde_json::to_value(val).unwrap_or_else(|_| json!({}))),
+            // ACP is an external protocol: `actor` here is caller-supplied text, so it can never
+            // confer human capability authority. On this channel a human-only capability request is
+            // answered with the true reason plus the only real path out (`approval.escalate`).
+            match runtime
+                .resolve_task_approval_decision(
+                    task_id,
+                    decision,
+                    actor,
+                    note,
+                    ha_types::ApprovalChannel::External,
+                )
+                .await
+            {
+                Ok(resolution) => {
+                    let mut val = serde_json::to_value(&resolution.task).unwrap_or_else(|_| json!({}));
+                    val["decision"] = json!(resolution.outcome.decision_label());
+                    if let Some(cap) = resolution.outcome.refused_capability() {
+                        val["refused"] = json!(true);
+                        val["capability"] = json!(cap);
+                        val["reason"] = json!(cap.agent_approval_limitation());
+                    }
+                    jsonrpc_ok(id, val)
+                }
                 Err(err) => jsonrpc_err(id, -32000, err.to_string(), None),
             }
         }

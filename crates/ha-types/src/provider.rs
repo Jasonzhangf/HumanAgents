@@ -308,8 +308,45 @@ pub struct ToolSemantic {
     pub file_change: Option<FileChangeRecord>,
     #[serde(default)]
     pub permission_blocked: bool,
+    /// Capability the sandbox guard refused for this call, when the refusal is a capability
+    /// (not a path) denial. Set by the guard itself; downstream layers never re-parse prose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_capability: Option<BlockedCapability>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell_tool: Option<ParsedShellTool>,
+}
+
+/// A capability that the sandbox guard refuses to every agent layer.
+///
+/// `BulkDelete` marks a request produced by the bulk-delete guard itself, never parsed out of
+/// command or tool text. No agent-layer `approval.approve` (Implicit / Explicit Manager / CEO)
+/// can grant it: only the human layer decides, and the sandbox guard stays the single
+/// enforcement point regardless of the decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockedCapability {
+    BulkDelete,
+}
+
+impl BlockedCapability {
+    /// Explanation of what an agent-layer approval does NOT unlock.
+    pub fn agent_approval_limitation(&self) -> &'static str {
+        match self {
+            Self::BulkDelete => {
+                "批量删除是人类专属能力：`approval.approve`（Implicit / 显式 Manager / CEO）不会授予删除能力，沙箱守卫始终强制拦截。正确做法是调用 `approval.escalate` 上报人类审批。"
+            }
+        }
+    }
+
+    /// Directive appended when a human resolves such a request, so the task stops retrying a
+    /// deletion the sandbox keeps refusing.
+    pub fn human_resolution_directive(&self) -> &'static str {
+        match self {
+            Self::BulkDelete => {
+                "人类已处理本次请示：批量删除能力仍由沙箱守卫强制拦截，`approval.approve` 不授予删除能力。请不要再重试该删除命令；保留目标目录，在收口说明中登记为待人类清理。"
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

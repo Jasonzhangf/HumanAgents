@@ -3354,6 +3354,7 @@ async fn gate_unified_state_single_role_chain_and_approval_inbox_batch() {
                 (c2.snapshot.task_id.clone(), "reject".into(), Some("保持默认".into())),
             ],
             "human",
+            ha_types::ApprovalChannel::Human,
         )
         .await;
     assert_eq!(batch_res["ok"], true);
@@ -4051,6 +4052,102 @@ async fn gate_orphan_implicit_completion_delivers_final_summary_to_ceo() {
                     .unwrap_or(false)
         }),
         "final summary must be presented in CEO chat when last runtime finishes"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// BUG-0012 (rev3): a reject that arrives on the `External` ingress (the ACP protocol) must keep
+/// the full termination authority of a reject. The BUG-0005 "deny only this permission, resume the
+/// task" contract is a Manager-side (`Agent` channel) courtesy for a subtask's still-valid execution
+/// contract; folding `External` into it would leave an ACP client unable to ever stop a task.
+#[tokio::test]
+async fn gate_acp_external_reject_terminates_task_not_resumes() {
+    let dir = std::env::temp_dir().join(format!("ha-acp-reject-gate-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+
+    let mut outcomes = Vec::new();
+    for channel in [ha_types::ApprovalChannel::External, ha_types::ApprovalChannel::Human] {
+        let task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: format!("acp-reject-{channel:?}"),
+                    directive: "run [block]".into(),
+                    project_id: Some("acp".into()),
+                    creator_id: Some("acp:explicit".into()),
+                    agent_key: Some("acp:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let tid = task.snapshot.task_id.clone();
+        // A Permission-kind pending approval is exactly the shape the BUG-0005 shortcut keys on.
+        let blocked = rt
+            .escalate_task_blocked(
+                &tid,
+                ha_types::ApprovalKind::Permission,
+                "需要执行工作区外命令",
+                "acp:implicit",
+            )
+            .unwrap();
+        assert!(
+            blocked
+                .snapshot
+                .pending_approval
+                .as_ref()
+                .map(|a| a.kind == ha_types::ApprovalKind::Permission)
+                .unwrap_or(false),
+            "the fixture must hold a Permission approval, otherwise the assertion proves nothing"
+        );
+
+        // Real entry point, no mocked decision.
+        let res = rt
+            .resolve_task_approval_decision(&tid, "reject", "acp-client", Some("客户端终止任务"), channel)
+            .await
+            .unwrap();
+
+        // Termination path, NOT the "deny only this permission and keep running" shortcut.
+        assert_eq!(res.task.snapshot.status, ha_types::TaskStatus::Failed, "channel {channel:?}");
+        assert_eq!(
+            res.task.snapshot.stage,
+            Some(TaskStage::Closed),
+            "channel {channel:?}: reject must close the task, not resume it"
+        );
+        assert!(
+            res.task.snapshot.pending_approval.is_none(),
+            "channel {channel:?}: the approval must be resolved, not left pending for a retry"
+        );
+        assert!(
+            res.task.snapshot.active_lease.is_none(),
+            "channel {channel:?}: a terminated task must release its lease"
+        );
+
+        let journal = std::fs::read_to_string(rt.store.journal_path(&tid)).unwrap_or_default();
+        assert!(
+            !journal.contains("permission_rejected_continue"),
+            "channel {channel:?}: the resume-the-task shortcut must not fire on this ingress"
+        );
+        assert!(
+            !journal.contains("仅拒绝本次越权申请，任务继续执行"),
+            "channel {channel:?}: the task must not be told to keep going after a terminating reject"
+        );
+        // Audit symmetry: a reject records the same `channel` fact an approve does.
+        assert!(
+            journal.contains("\"channel\""),
+            "channel {channel:?}: task.approval_resolved must record the ingress channel"
+        );
+
+        outcomes.push(res.outcome);
+    }
+    assert_eq!(
+        outcomes,
+        vec![ha_types::ApprovalOutcome::Rejected, ha_types::ApprovalOutcome::Rejected]
     );
 
     let _ = std::fs::remove_dir_all(&dir);

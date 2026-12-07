@@ -65,12 +65,64 @@ impl KernelRuntime {
                     "approval.reject" => "reject",
                     _ => "escalate",
                 };
+                // The receipt reports what the decision actually did (`outcome`), never what the
+                // caller asked for: an agent-layer approval of a human-only capability is a refusal,
+                // so it must not come back as `decision: "approve"`.
                 match self
-                    .resolve_task_approval(target_tid, decision, holder, note)
+                    .resolve_task_approval_decision(
+                        target_tid,
+                        decision,
+                        holder,
+                        note,
+                        ha_types::ApprovalChannel::Agent,
+                    )
                     .await
                 {
-                    Ok(t) => Some(ok(json!({ "ok": true, "decision": decision, "task": t }).to_string())),
-                    Err(e) => Some(err(e.to_string())),
+                    Ok(resolution) => {
+                        let outcome = resolution.outcome;
+                        let mut receipt = json!({
+                            "ok": true,
+                            "decision": outcome.decision_label(),
+                            "requestedDecision": decision,
+                            "approver": resolution
+                                .task
+                                .snapshot
+                                .pending_approval
+                                .as_ref()
+                                .map(|a| a.current_approver.clone())
+                                .unwrap_or_else(|| holder.to_string()),
+                            "task": resolution.task,
+                        });
+                        match outcome.refused_capability() {
+                            Some(cap) => {
+                                receipt["capability"] = json!(cap);
+                                receipt["reason"] = json!(cap.agent_approval_limitation());
+                                // Separate "why the approver could not grant it" from "who holds it
+                                // now" as structured facts instead of leaving them to prose.
+                                receipt["refusedBy"] = json!("approver_lacks_capability");
+                                receipt["nowPendingOn"] = json!(receipt["approver"]
+                                    .as_str()
+                                    .unwrap_or("human"));
+                                // What this call did for the requester: nothing was dispatched, but
+                                // the refusal is on the task journal in the one form the executor's
+                                // next turn reads. Not a claim that the executor has woken up.
+                                receipt["executorDirective"] = json!("handed_over");
+                            }
+                            None => {
+                                if let Some(n) = note {
+                                    receipt["note"] = json!(n);
+                                }
+                            }
+                        }
+                        Some(ok(receipt.to_string()))
+                    }
+                    Err(e) => Some(err(json!({
+                        "ok": false,
+                        "decision": decision,
+                        "applied": false,
+                        "error": e.to_string(),
+                    })
+                    .to_string())),
                 }
             }
             "comm.inbox" => {
@@ -365,6 +417,7 @@ impl KernelRuntime {
                     &options,
                     holder,
                     multi_select,
+                    None,
                 ) {
                     Ok(_) => Some(ok(json!({ "waiting": true, "question": q, "options": options, "multiSelect": multi_select }).to_string())),
                     Err(e) => Some(err(e.to_string())),
@@ -433,5 +486,107 @@ impl KernelRuntime {
             }
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use ha_operators::task_ops::TaskCreateInput;
+
+    /// End-to-end at the real tool entry: an agent-layer `approval.approve` on a human-only
+    /// capability must come back with the true decision, never `"approve"`.
+    #[tokio::test]
+    async fn approve_receipt_reports_refusal_for_human_only_capability() {
+        let dir = std::env::temp_dir()
+            .join(format!("ha-approve-receipt-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "bulk-approve".into(),
+                    directive: "clean build dir".into(),
+                    project_id: Some("p1".into()),
+                    creator_id: Some("p1:explicit".into()),
+                    agent_key: Some("p1:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let tid = task.snapshot.task_id.clone();
+        rt.escalate_task_blocked_with_capability(
+            &tid,
+            ha_types::ApprovalKind::Permission,
+            "工具 exec_command 权限受阻：sandbox: bulk delete requires prior permission approval: rm -rf /tmp/x",
+            &[],
+            "p1:implicit",
+            Some(ha_types::BlockedCapability::BulkDelete),
+        )
+        .unwrap();
+        let snap = rt.get_task(&tid).unwrap().snapshot;
+
+        let call = ha_types::ToolCall {
+            call_id: "c-approve".into(),
+            name: "approval.approve".into(),
+            arguments: [("taskId".to_string(), json!(tid))].into_iter().collect(),
+        };
+        let res = rt
+            .handle_escalation_comm_tool(&tid, &snap, "p1:explicit", &call)
+            .await
+            .expect("approval.approve is a kernel tool");
+        assert!(res.ok, "the API call itself was accepted: {}", res.output);
+
+        let receipt: serde_json::Value = serde_json::from_str(&res.output).unwrap();
+        let decision = receipt["decision"].as_str().unwrap();
+        assert_eq!(
+            decision, "approve_refused_capability",
+            "receipt must report the refusal, got: {}",
+            res.output
+        );
+        assert!(
+            !decision.contains("approve\"") && decision != "approve",
+            "receipt must never claim a plain approval: {}",
+            res.output
+        );
+        // The human routing and the limitation reason must both be visible to the caller.
+        assert_eq!(receipt["approver"].as_str(), Some("human"), "{}", res.output);
+        assert_eq!(receipt["capability"].as_str(), Some("bulk_delete"), "{}", res.output);
+        assert_eq!(receipt["requestedDecision"].as_str(), Some("approve"), "{}", res.output);
+        assert!(
+            receipt["reason"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("不会授予删除能力"),
+            "receipt must state what the approval does NOT unlock: {}",
+            res.output
+        );
+
+        // Journal truth: the task is blocked on the human, not approved.
+        let journal = rt.store.replay(&rt.store.journal_path(&tid));
+        let last_blocked = journal
+            .iter()
+            .rev()
+            .find(|e| e.kind == "task.blocked")
+            .expect("refusal is journaled as task.blocked");
+        assert_eq!(
+            last_blocked.data["approval"]["currentApprover"].as_str(),
+            Some("human")
+        );
+        assert!(
+            !journal.iter().any(|e| e.kind == "task.approval_resolved"),
+            "a refused capability must not journal an approval resolution"
+        );
+        assert_eq!(
+            rt.get_task(&tid).unwrap().snapshot.status,
+            ha_types::TaskStatus::Blocked
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

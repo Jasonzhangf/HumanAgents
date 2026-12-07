@@ -722,6 +722,7 @@ mod tests {
                 "escalate",
                 "global:ceo",
                 Some("涉及危险系统目录，需人类最终确认"),
+                ha_types::ApprovalChannel::Agent,
             )
             .await
             .unwrap();
@@ -736,6 +737,7 @@ mod tests {
                 "reject",
                 "human",
                 Some("不允许跨目录写入"),
+                ha_types::ApprovalChannel::Human,
             )
             .await
             .unwrap();
@@ -772,11 +774,147 @@ mod tests {
                 "approve",
                 "p2:explicit",
                 Some("同意执行"),
+                ha_types::ApprovalChannel::Agent,
             )
             .await
             .unwrap();
         assert_eq!(approved.snapshot.status, TaskStatus::Succeeded);
         assert_eq!(approved.snapshot.task_id, approve_task.snapshot.task_id);
+
+        // BUG-0012: a bulk-delete capability request is human-only. An Implicit escalation of it
+        // routes straight to the human (no Manager triage hop), and an agent-layer `approval.approve`
+        // neither resumes execution nor claims to grant deletion — it hands the request to the human.
+        let bulk_task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "need-bulk-delete".into(),
+                    directive: "clean build dir".into(),
+                    project_id: Some("p2".into()),
+                    creator_id: Some("p2:explicit".into()),
+                    agent_key: Some("p2:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let bulk_blocked = rt
+            .escalate_task_blocked_with_capability(
+                &bulk_task.snapshot.task_id,
+                ha_types::ApprovalKind::Permission,
+                "工具 rm 权限受阻：sandbox: bulk delete requires prior permission approval: rm -rf /tmp/x",
+                &[],
+                "p2:implicit",
+                Some(ha_types::BlockedCapability::BulkDelete),
+            )
+            .unwrap();
+        let bulk_ap = bulk_blocked.snapshot.pending_approval.clone().unwrap();
+        assert_eq!(bulk_ap.current_approver, "human");
+        assert!(bulk_ap.requires_human);
+        assert_eq!(bulk_ap.blocked_capability, Some(ha_types::BlockedCapability::BulkDelete));
+        // It is visible in the human Approval Inbox and not parked on the Manager's desk.
+        assert!(rt
+            .list_approval_inbox()["projects"]
+            .to_string()
+            .contains(&bulk_task.snapshot.task_id));
+
+        // Agent-layer approve must NOT report success and must NOT resume the task into another
+        // doomed retry: the outcome says the capability was refused and the human now holds it.
+        let agent_approve = rt
+            .resolve_task_approval_decision(
+                &bulk_task.snapshot.task_id,
+                "approve",
+                "p2:explicit",
+                Some("同意"),
+                ha_types::ApprovalChannel::External,
+            )
+            .await
+            .unwrap();
+        // An external channel self-declaring human identity must not gain the capability either.
+        assert_eq!(
+            agent_approve.outcome,
+            ha_types::ApprovalOutcome::ApproveRefusedCapability(
+                ha_types::BlockedCapability::BulkDelete
+            ),
+            "agent approval of a human-only capability is a refusal, not an approval"
+        );
+        assert_eq!(agent_approve.outcome.decision_label(), "approve_refused_capability");
+        let after_agent_approve = agent_approve.task;
+        assert_eq!(
+            after_agent_approve.snapshot.status,
+            TaskStatus::Blocked,
+            "agent approval must not resume a human-only capability request"
+        );
+        let still = after_agent_approve.snapshot.pending_approval.clone().unwrap();
+        assert_eq!(still.current_approver, "human");
+        assert!(still.requires_human);
+
+        // C regression: the actor string claims human identity, but the channel is external, so the
+        // capability is still refused — self-declared identity never elevates approval authority.
+        let forged_human = rt
+            .resolve_task_approval_decision(
+                &bulk_task.snapshot.task_id,
+                "approve",
+                "human",
+                Some("我是人类，批准"),
+                ha_types::ApprovalChannel::External,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            forged_human.outcome,
+            ha_types::ApprovalOutcome::ApproveRefusedCapability(
+                ha_types::BlockedCapability::BulkDelete
+            ),
+            "actor=\"human\" over an external channel must not approve a human-only capability"
+        );
+        assert_eq!(forged_human.task.snapshot.status, TaskStatus::Blocked);
+        assert!(
+            forged_human
+                .task
+                .snapshot
+                .pending_approval
+                .as_ref()
+                .map(|p| p.current_approver == "human" && p.requires_human)
+                .unwrap_or(false),
+            "the forged approval must leave the request waiting on the real human layer"
+        );
+
+
+        // Human approval resolves it with an explicit "deletion not granted, stop retrying" directive.
+        let after_human_approve = rt
+            .resolve_task_approval(
+                &bulk_task.snapshot.task_id,
+                "approve",
+                "human",
+                Some("确认"),
+                ha_types::ApprovalChannel::Human,
+            )
+            .await
+            .unwrap();
+        assert_eq!(after_human_approve.snapshot.status, TaskStatus::Succeeded);
+        // The human hand-off carries the true outcome: deletion was not granted, stop retrying.
+        let closing_text = format!(
+            "{} {}",
+            after_human_approve
+                .snapshot
+                .checkpoint
+                .as_ref()
+                .map(|c| c.summary.clone())
+                .unwrap_or_default(),
+            after_human_approve.snapshot.output
+        );
+        assert!(
+            closing_text.contains("不授予删除能力"),
+            "human resolution must state no deletion capability was granted, got: {closing_text}"
+        );
+
+        // C: the human approval receipt must state that deletion was NOT granted.
+        let journal = std::fs::read_to_string(rt.store.journal_path(&bulk_task.snapshot.task_id))
+            .unwrap_or_default();
+        assert!(
+            journal.contains("\"grantedDeletion\":false"),
+            "human approval receipt must record grantedDeletion=false, got: {journal}"
+        );
 
         // Archive hides task from default list; search finds it; unarchive restores it
         let archived = rt.set_task_archived(&approve_task.snapshot.task_id, true).unwrap();
@@ -923,6 +1061,770 @@ mod tests {
         assert_eq!(pruned["removedCount"], 1);
         let after_prune = rt.get_task(&approve_task.snapshot.task_id).unwrap();
         assert!(!after_prune.snapshot.checkpoints.iter().any(|c| c.checkpoint_id == ckpt0.checkpoint_id));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// End-to-end over both crates' seam: a bulk delete refused under the real `$TMPDIR` must
+    /// escalate as a human-only capability (not the ordinary implicit→explicit chain), and an
+    /// external channel cannot approve it while the human channel resolves it without granting.
+    #[tokio::test]
+    async fn tmpdir_bulk_delete_refusal_escalates_to_human_and_is_never_agent_approvable() {
+        let dir = std::env::temp_dir().join(format!("ha-e2e-bulk-{}", uuid::Uuid::new_v4().simple()));
+        let ws = dir.join("ws");
+        let victim = std::env::temp_dir().join(format!("ha-e2e-victim-{}", uuid::Uuid::new_v4().simple()));
+        let _ = std::fs::create_dir_all(&ws);
+        let _ = std::fs::create_dir_all(&victim);
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "cleanup".into(),
+                    directive: "clean temp dir".into(),
+                    project_id: Some("p1".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let sandbox = ha_types::SandboxConfig::default();
+        let ctx = ha_operators::tool_ops::ToolContext {
+            task_id: &task.snapshot.task_id,
+            agent_key: Some("p1:implicit"),
+            workspace_root: &ws,
+            logs_root: None,
+            sandbox: &sandbox,
+        };
+        let mut args = std::collections::BTreeMap::new();
+        args.insert(
+            "command".to_string(),
+            // Wildcard form: the mainline preset-cleanup exemption auto-allows the concrete
+            // `rm -rf <tmp subpath>` form, so the refusal path is exercised with a form that both
+            // guards still refuse.
+            serde_json::Value::String(format!("rm -rf {}/*", victim.display())),
+        );
+        let refused = ha_operators::tool_ops::run_tool_operator(
+            &ctx,
+            &ha_types::ToolCall { call_id: "c".into(), name: "exec_command".into(), arguments: args },
+        )
+        .await;
+        assert!(!refused.ok);
+        let capability = refused.semantic.as_ref().unwrap().blocked_capability;
+        assert_eq!(
+            capability,
+            Some(ha_types::BlockedCapability::BulkDelete),
+            "real $TMPDIR refusal must keep the capability: {}",
+            refused.output
+        );
+        assert!(victim.exists(), "the guard must refuse before spawning");
+
+        // Escalation with that capability parks the request on the human layer.
+        rt.escalate_task_blocked_with_capability(
+            &task.snapshot.task_id,
+            ha_types::ApprovalKind::Permission,
+            &format!("工具 rm 权限受阻：{}", refused.output),
+            &[],
+            "p1:implicit",
+            capability,
+        )
+        .unwrap();
+        let ap = rt.get_task(&task.snapshot.task_id).unwrap().snapshot.pending_approval.unwrap();
+        assert_eq!(ap.current_approver, "human");
+        assert!(ap.requires_human);
+
+        // External/agent channels cannot approve it; the human channel can, without granting deletion.
+        for channel in [ha_types::ApprovalChannel::External, ha_types::ApprovalChannel::Agent] {
+            let out = rt
+                .resolve_task_approval_decision(
+                    &task.snapshot.task_id,
+                    "approve",
+                    "human",
+                    None,
+                    channel,
+                )
+                .await
+                .unwrap();
+            assert_eq!(out.outcome.decision_label(), "approve_refused_capability");
+        }
+        let human = rt
+            .resolve_task_approval_decision(
+                &task.snapshot.task_id,
+                "approve",
+                "human",
+                None,
+                ha_types::ApprovalChannel::Human,
+            )
+            .await
+            .unwrap();
+        assert_eq!(human.outcome, ha_types::ApprovalOutcome::Approved);
+        let journal =
+            std::fs::read_to_string(rt.store.journal_path(&task.snapshot.task_id)).unwrap_or_default();
+        assert!(journal.contains("\"grantedDeletion\":false"));
+        assert!(victim.exists(), "no deletion happened anywhere in this path");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&victim);
+    }
+
+    /// BUG-0012 / BUG-0033: an agent-layer `approval.approve` on a human-only capability is
+    /// refused, and that refusal MUST reach the executor as a directive it will actually read.
+    /// Without it the executor stays parked with no instruction while the approver is left holding
+    /// a no-op approval — the "approve → retry → blocked" loop in its most hidden form.
+    #[tokio::test]
+    async fn refused_capability_approval_directs_executor_without_granting_capability() {
+        use ha_types::BlockedCapability;
+        use ha_types::TaskStage;
+        use ha_types::TaskStatus;
+
+        let dir = std::env::temp_dir()
+            .join(format!("ha-refused-wakeup-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "bulk delete cleanup".into(),
+                    directive: "clean the build dir".into(),
+                    project_id: Some("p1".into()),
+                    creator_id: Some("p1:explicit".into()),
+                    agent_key: Some("p1:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let tid = task.snapshot.task_id.clone();
+        rt.escalate_task_blocked_with_capability(
+            &tid,
+            ha_types::ApprovalKind::Permission,
+            "工具 exec_command 权限受阻：sandbox: bulk delete requires prior permission approval: rm -rf /tmp/x",
+            &[],
+            "p1:implicit",
+            Some(BlockedCapability::BulkDelete),
+        )
+        .unwrap();
+
+        let call = ha_types::ToolCall {
+            call_id: "c-refused".into(),
+            name: "approval.approve".into(),
+            arguments: [("taskId".to_string(), json!(tid))].into_iter().collect(),
+        };
+        let res = rt
+            .handle_kernel_tool(
+                &tid,
+                &rt.get_task(&tid).unwrap().snapshot,
+                "p1:explicit",
+                &call,
+                &[],
+            )
+            .await
+            .expect("approval.approve is a kernel tool");
+        assert!(res.ok, "the call itself is accepted: {}", res.output);
+
+        // 1) The executor receives the refusal, and the handover survives a restart: this is the
+        //    real replay path (`rebuild_task_snapshot`), not the receipt. One journal event carries
+        //    both, so no interruption can leave the directive without the handover.
+        let journal = rt.store.replay(&rt.store.journal_path(&tid));
+        let refusal_events: Vec<_> = journal
+            .iter()
+            .filter(|e| e.kind == "task.blocked" && e.data.contains_key("executorDirective"))
+            .collect();
+        assert_eq!(
+            refusal_events.len(),
+            1,
+            "the handover must be exactly one event: {:?}",
+            journal.iter().map(|e| e.kind.clone()).collect::<Vec<_>>()
+        );
+        assert!(
+            !journal
+                .iter()
+                .any(|e| e.data.get("source").and_then(|v| v.as_str())
+                    == Some("approval_refused_capability")),
+            "a second event would reopen the interrupted-handover window"
+        );
+        let directive = refusal_events[0]
+            .data
+            .get("executorDirective")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let cap = BlockedCapability::BulkDelete;
+        assert!(directive.contains(cap.agent_approval_limitation()), "{directive}");
+        // The entry must not read as a human decision: it carries its own origin, and the copy that
+        // presupposes "the human already handled this" belongs to the human-resolution path only.
+        assert!(directive.starts_with("[系统 · 审批能力拒绝通知]"), "{directive}");
+        assert!(directive.contains("人类尚未处理"), "{directive}");
+        assert!(
+            !directive.contains("人类已处理"),
+            "the human has NOT resolved this request yet: {directive}"
+        );
+        assert!(directive.contains("不要再重试该删除命令"), "{directive}");
+        assert!(directive.contains("待人类清理"), "{directive}");
+        assert!(directive.contains("其余工作继续推进"), "{directive}");
+
+        // 2) Nothing is dispatched for a human-only request: the approver's call is not a resume.
+        //    This is the honest boundary — the agent layer cannot wake the executor into retrying a
+        //    deletion the guard keeps refusing; it can only hand over with the directive attached.
+        let snap = rt.get_task(&tid).unwrap().snapshot;
+        assert_eq!(snap.status, TaskStatus::Blocked, "no resume into a retry");
+        assert_ne!(snap.stage, Some(TaskStage::Executing));
+        // The task's own recovery state must carry the directive, not the original tool refusal:
+        // `waitingQuestion` is what a reader surfaces first.
+        let waiting = snap
+            .waiting_question
+            .clone()
+            .expect("a blocked task records why it waits");
+        assert_eq!(waiting, directive, "the executor directive IS the blocking answer");
+        assert!(waiting.starts_with("[系统 · 审批能力拒绝通知]"), "{waiting}");
+        assert!(
+            !waiting.contains("人类已处理"),
+            "nobody has resolved this request yet: {waiting}"
+        );
+        // `directive` is the task's ORIGINAL instruction and nothing else: a refusal notice must
+        // never overwrite it. `turn_loop/context.rs` carries the notice to the executor through its
+        // own `task.blocked` injection channel instead (asserted end-to-end in
+        // `refused_capability_notice_reaches_executor_without_polluting_directive`).
+        assert_eq!(
+            snap.directive, "clean the build dir",
+            "the refusal must never replace the task's original directive"
+        );
+        let anchor = rt
+            .resolve_origin_anchor_for_task(&tid)
+            .expect("the origin anchor stays readable");
+        assert!(
+            anchor.contains("clean the build dir"),
+            "the origin anchor must still hold the original requirement: {anchor}"
+        );
+        assert!(
+            !anchor.contains("[系统 · 审批能力拒绝通知]"),
+            "the notice must not leak into the origin anchor: {anchor}"
+        );
+        assert!(
+            !rt.state.read().unwrap().queue.iter().any(|q| q == &tid),
+            "a refused approval must not queue the task"
+        );
+        let ap = snap.pending_approval.clone().expect("request still pending");
+        assert_eq!(ap.current_approver, "human");
+        assert!(ap.requires_human);
+        assert_eq!(
+            ap.blocked_capability,
+            Some(BlockedCapability::BulkDelete),
+            "the capability is still refused, never granted"
+        );
+
+        // 3) Manager learns it cannot release this request: the receipt separates who refused from
+        //    where it now waits, as structured fields rather than prose.
+        let receipt: serde_json::Value = serde_json::from_str(&res.output).unwrap();
+        assert_eq!(receipt["decision"], "approve_refused_capability");
+        assert_eq!(receipt["refusedBy"], "approver_lacks_capability", "{receipt}");
+        assert_eq!(receipt["nowPendingOn"], "human", "{receipt}");
+        assert_eq!(receipt["executorDirective"], "handed_over", "{receipt}");
+        assert_eq!(receipt["capability"], "bulk_delete", "{receipt}");
+
+        // 4) No deletion happened, and nothing in this path granted the capability.
+        assert_eq!(
+            rt.get_task(&tid).unwrap().snapshot.pending_approval.and_then(|a| a.blocked_capability),
+            Some(BlockedCapability::BulkDelete),
+            "the capability must still be refused, never granted"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// BUG-0033: the handover must survive an interruption at the journal level. The refusal used
+    /// to be written as `task.input` (directive) followed by `task.blocked` (pending approval). The
+    /// projection clears `pending_approval` on `task.input`, so a crash between the two appends
+    /// replayed into "Blocked, no pending approval, no blocked capability, no approver" — the
+    /// human-only request silently vanished. This drives the real replay path
+    /// (`rebuild_task_snapshot`) over a journal truncated at every prefix and asserts no prefix can
+    /// lose the handover while keeping the directive.
+    #[tokio::test]
+    async fn refused_capability_handover_survives_journal_truncation() {
+        use ha_types::BlockedCapability;
+        use ha_types::TaskStatus;
+
+        let dir = std::env::temp_dir()
+            .join(format!("ha-refused-replay-{}", uuid::Uuid::new_v4().simple()));
+        let rt = KernelRuntime::new(
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(dir.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            })),
+            false,
+        );
+        let task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "bulk delete cleanup".into(),
+                    directive: "clean the build dir".into(),
+                    project_id: Some("p1".into()),
+                    creator_id: Some("p1:explicit".into()),
+                    agent_key: Some("p1:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let tid = task.snapshot.task_id.clone();
+        rt.escalate_task_blocked_with_capability(
+            &tid,
+            ha_types::ApprovalKind::Permission,
+            "工具 exec_command 权限受阻：sandbox: bulk delete requires prior permission approval: rm -rf /tmp/x",
+            &[],
+            "p1:implicit",
+            Some(BlockedCapability::BulkDelete),
+        )
+        .unwrap();
+
+        // The refusal is the real kernel path: an agent-channel approve of a human-only capability.
+        let resolution = rt
+            .resolve_task_approval_decision(
+                &tid,
+                "approve",
+                "p1:explicit",
+                None,
+                ha_types::ApprovalChannel::Agent,
+            )
+            .await
+            .expect("an agent approve of a human-only capability is accepted, never granted");
+        assert_eq!(
+            resolution.outcome,
+            ha_types::ApprovalOutcome::ApproveRefusedCapability(BlockedCapability::BulkDelete)
+        );
+        let journal_path = rt.store.journal_path(&tid);
+        let before = rt.store.replay(&journal_path);
+        let refusal_index = before
+            .iter()
+            .position(|e| {
+                e.kind == "task.blocked" && e.data.contains_key("executorDirective")
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "the refusal must be one `task.blocked` carrying the directive: {:?}",
+                    before.iter().map(|e| e.kind.clone()).collect::<Vec<_>>()
+                )
+            });
+        let refusal = before[refusal_index].clone();
+        let notice = refusal
+            .data
+            .get("executorDirective")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        assert!(notice.starts_with("[系统 · 审批能力拒绝通知]"), "{notice}");
+
+        // Truncated journals are written to an isolated store root; every prefix is replayed through
+        // the real projection. Any prefix that contains the directive MUST also carry the handover.
+        let replay_root = dir.join("replay");
+        let replay_store = JsonlStore::new(&replay_root);
+        let replay_path = replay_store.journal_path(&tid);
+        for n in 1..=before.len() {
+            replay_store
+                .rewrite_atomic(&replay_path, &before[..n])
+                .expect("write truncated journal");
+            let rebuilt = replay_store
+                .rebuild_task_snapshot(&tid)
+                .expect("a truncated journal still rebuilds");
+            // The invariant is "the executor can read the notice ONLY when the handover is visible".
+            // A prefix where the notice has landed but the pending approval has not is exactly the
+            // lost-request state: the executor is told to wait for a human nobody can find.
+            let saw_notice = before[..n].iter().any(|e| {
+                e.data.get("text").and_then(|v| v.as_str()) == Some(notice.as_str())
+                    || e.data.get("executorDirective").and_then(|v| v.as_str())
+                        == Some(notice.as_str())
+                    || e.data.get("source").and_then(|v| v.as_str())
+                        == Some("approval_refused_capability")
+            });
+            if !saw_notice {
+                continue;
+            }
+            // From the directive's own entry onward, one event carries both facts, so the handover
+            // can never be separated from it by an interruption.
+            assert_eq!(
+                rebuilt.status,
+                TaskStatus::Blocked,
+                "prefix {n}: a replayed refusal leaves the task blocked"
+            );
+            let ap = rebuilt.pending_approval.clone().unwrap_or_else(|| {
+                panic!("prefix {n}: a replayed refusal MUST keep the pending approval")
+            });
+            assert_eq!(
+                ap.blocked_capability,
+                Some(BlockedCapability::BulkDelete),
+                "prefix {n}: the capability must survive replay"
+            );
+            assert_eq!(ap.current_approver, "human", "prefix {n}: the human owns the request");
+            assert!(ap.requires_human, "prefix {n}: the request is human-only");
+            assert_eq!(
+                rebuilt.waiting_question.as_deref(),
+                Some(notice.as_str()),
+                "prefix {n}: the executor still reads the directive after replay"
+            );
+            // `waiting_question` carries the notice across replay; `directive` keeps the ORIGINAL
+            // instruction, so the notice reaches the executor via `context.rs`'s `task.blocked`
+            // injection channel rather than by overwriting the task's requirement.
+            assert_eq!(
+                rebuilt.directive, "clean the build dir",
+                "prefix {n}: a replayed refusal must never overwrite the original directive"
+            );
+        }
+        assert!(
+            rt.store.replay(&journal_path).len() == before.len(),
+            "the live journal is untouched by the replay loop"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// BUG-0033: the executor MUST read the refusal notice on the real resume path, and that path
+    /// must not cost the task its original instruction.
+    ///
+    /// The notice is captured as snapshot state by the `task.blocked` projection and injected by
+    /// `turn_loop/context.rs` into BOTH context shapes: a fresh turn (no saved live context) and a
+    /// live-resume turn (`can_resume_live == true`, whose reused messages predate the refusal).
+    ///
+    /// This test reproduces the REAL ordering, which is what round 4 missed: `approval.approve` runs
+    /// inside the approver's own tool round, so the refused task has no live turn at that moment and
+    /// the live context persisted afterwards (`finalize` for a Blocked task, `tool_exec` per tool
+    /// round) carries a `seen_journal_len` that already brackets the refusal entry. A journal-window
+    /// reader starts one entry too late and loses the notice silently.
+    #[tokio::test]
+    async fn refused_capability_notice_reaches_executor_without_polluting_directive() {
+        use ha_types::BlockedCapability;
+        use ha_types::MessageRole;
+        use ha_types::TaskStatus;
+
+        let dir = std::env::temp_dir()
+            .join(format!("ha-refused-notice-{}", uuid::Uuid::new_v4().simple()));
+        let rt = KernelRuntime::new(
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(dir.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            })),
+            false,
+        );
+        let original = "clean the build dir";
+        let task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "bulk delete cleanup".into(),
+                    directive: original.into(),
+                    project_id: Some("p1".into()),
+                    creator_id: Some("p1:explicit".into()),
+                    agent_key: Some("p1:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let tid = task.snapshot.task_id.clone();
+        rt.escalate_task_blocked_with_capability(
+            &tid,
+            ha_types::ApprovalKind::Permission,
+            "工具 exec_command 权限受阻：sandbox: bulk delete requires prior permission approval: rm -rf /tmp/x",
+            &[],
+            "p1:implicit",
+            Some(BlockedCapability::BulkDelete),
+        )
+        .unwrap();
+        // The executor's live turn context snapshot at escalation time (before any refusal notice
+        // exists): this is what `finalize`/`tool_exec` persist for a Blocked task.
+        let live_seen = rt
+            .store
+            .replay(&rt.store.journal_path(&tid))
+            .len();
+
+        let out = rt
+            .resolve_task_approval_decision(
+                &tid,
+                "approve",
+                "p1:explicit",
+                None,
+                ha_types::ApprovalChannel::Agent,
+            )
+            .await
+            .expect("an agent approve of a human-only capability is accepted, never granted");
+        assert_eq!(
+            out.outcome,
+            ha_types::ApprovalOutcome::ApproveRefusedCapability(BlockedCapability::BulkDelete)
+        );
+        let notice = rt
+            .store
+            .replay(&rt.store.journal_path(&tid))
+            .into_iter()
+            .find(|e| e.kind == "task.blocked" && e.data.contains_key("executorDirective"))
+            .and_then(|e| e.data.get("executorDirective").and_then(|v| v.as_str()).map(str::to_string))
+            .expect("the refusal event carries the executor directive");
+
+        // (a) The original instruction survives, on the snapshot AND on the origin anchor.
+        let snap = rt.get_task(&tid).unwrap().snapshot;
+        assert_eq!(snap.status, TaskStatus::Blocked);
+        assert_eq!(
+            snap.directive, original,
+            "a refused approval must never rewrite the task's original directive"
+        );
+        assert_eq!(snap.waiting_question.as_deref(), Some(notice.as_str()));
+        assert_eq!(
+            snap.executor_notice.as_deref(),
+            Some(notice.as_str()),
+            "the refusal notice must be stable snapshot state, not a journal window"
+        );
+        let anchor = rt.resolve_origin_anchor_for_task(&tid).expect("origin anchor");
+        assert!(anchor.contains(original), "the origin requirement must stay original: {anchor}");
+        assert!(
+            !anchor.contains("[系统 · 审批能力拒绝通知]"),
+            "the notice must never become the requirement: {anchor}"
+        );
+
+        let holder = "p1:implicit".to_string();
+        let role = ConsoleAgentRole::Implicit;
+        let joined = |msgs: &[ha_types::ModelMessage]| -> String {
+            msgs.iter().map(|m| m.content.clone()).collect::<Vec<_>>().join("\n")
+        };
+
+        // (b1) Fresh turn (no saved live context at all).
+        rt.clear_live_turn_context(&tid);
+        let (fresh_msgs, _) = rt.assemble_turn_context(&tid, &snap, &holder, role);
+        let fresh = joined(&fresh_msgs);
+        assert!(fresh.contains(notice.as_str()), "fresh turn must read the notice: {fresh}");
+        assert!(
+            fresh_msgs.iter().any(|m| m.role == MessageRole::User && m.content == original),
+            "the fresh turn still starts from the original directive"
+        );
+
+        // (b2) Live-resume turn whose persisted window starts BEFORE the refusal.
+        let live_messages = vec![
+            ha_types::ModelMessage {
+                role: MessageRole::System,
+                content: "SYS_PREFIX".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+            ha_types::ModelMessage {
+                role: MessageRole::User,
+                content: original.into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+        ];
+        let save_live = |seen: usize| {
+            rt.save_live_turn_context(
+                &tid,
+                LiveTurnContext {
+                    holder: holder.clone(),
+                    role,
+                    workspace_cwd: snap.workspace_cwd.clone(),
+                    checkpoint_count: snap.checkpoints.len(),
+                    seen_journal_len: seen,
+                    messages: live_messages.clone(),
+                },
+            );
+        };
+        save_live(live_seen);
+        let (resumed_msgs, _) = rt.assemble_turn_context(&tid, &snap, &holder, role);
+        assert!(
+            resumed_msgs.iter().any(|m| m.content == "SYS_PREFIX"),
+            "the live-resume path must be the one exercised here"
+        );
+        assert_eq!(
+            resumed_msgs[0].content, "SYS_PREFIX",
+            "the reused KV-cache prefix stays byte-identical"
+        );
+        let resumed = joined(&resumed_msgs);
+        assert!(
+            resumed.contains(notice.as_str()),
+            "a live-resume turn must read the notice: {resumed}"
+        );
+
+        // (b3) THE REAL ORDERING this fix exists for. `approval.approve` runs inside the APPROVER's
+        //      own tool round, so the refused task holds no live turn when its `task.blocked` entry
+        //      is appended; it is already Blocked (`tool_exec.rs` ends the turn on escalation). The
+        //      context persisted afterwards (`finalize.rs` for a non-terminal task, `tool_exec.rs`
+        //      per tool round) records `seen_journal_len` = the CURRENT journal length, i.e. one
+        //      entry PAST the refusal. A journal-window reader starts scanning there and drops the
+        //      notice with no observable failure. The snapshot field must not depend on it.
+        let seen_after_refusal = rt.store.replay(&rt.store.journal_path(&tid)).len();
+        assert!(
+            seen_after_refusal > live_seen,
+            "the refusal must really be appended before the live context is saved"
+        );
+        save_live(seen_after_refusal);
+        let (late_msgs, _) = rt.assemble_turn_context(&tid, &snap, &holder, role);
+        assert_eq!(
+            late_msgs[0].content, "SYS_PREFIX",
+            "the real-ordering case must still be the live-resume path"
+        );
+        let late = joined(&late_msgs);
+        assert!(
+            late.contains(notice.as_str()),
+            "the notice must not depend on the journal scan window: a refusal appended while the \
+             task held no live turn is skipped once seen_journal_len brackets it: {late}"
+        );
+        rt.clear_live_turn_context(&tid);
+
+        // (c) A later approval decision must disarm the notice: re-injecting it would claim
+        //     "人类尚未处理" to a task that already received the decision. The approval path writes
+        //     `task.approval_resolved` + `task.input`, and the snapshot projection clears the field
+        //     on both. Production assembles each turn from the snapshot rebuilt off the journal
+        //     (`run_task` reads `state.tasks`, which `approval.rs` refreshes through
+        //     `commit_task_state_and_broadcast`), so this phase reads it the same way.
+        let mut resolved = std::collections::BTreeMap::new();
+        resolved.insert("decision".to_string(), json!("approved"));
+        resolved.insert("actor".to_string(), json!("human"));
+        rt.store
+            .append(&rt.store.journal_path(&tid), "task.approval_resolved", resolved)
+            .expect("append approval resolution");
+        let mut decision = std::collections::BTreeMap::new();
+        decision.insert(
+            "text".to_string(),
+            json!("人类已处理本次请示，请继续其余工作"),
+        );
+        rt.store
+            .append(&rt.store.journal_path(&tid), "task.input", decision)
+            .expect("append approval decision input");
+        let decided = rt
+            .store
+            .rebuild_task_snapshot(&tid)
+            .expect("the journal still describes the task");
+        assert_eq!(
+            decided.executor_notice, None,
+            "a decided request must clear the notice at the snapshot level"
+        );
+        let (after_msgs, _) = rt.assemble_turn_context(&tid, &decided, &holder, role);
+        let after = joined(&after_msgs);
+        assert!(
+            !after.contains("[系统 · 审批能力拒绝通知]"),
+            "a resolved approval must not replay a stale handover notice: {after}"
+        );
+        assert!(
+            after.contains("人类已处理本次请示"),
+            "the actual human decision must reach the executor instead: {after}"
+        );
+        rt.clear_live_turn_context(&tid);
+
+        // (d) The persisted state after the decision must also be clean for a restarted daemon, and
+        //     the original instruction stays untouched through every step above.
+        assert_eq!(decided.directive, original);
+        assert_eq!(snap.directive, original);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// B regression: a batch receipt must report what each item actually did. A human-only
+    /// capability item is `approve_refused_capability`, never `approved`, and the batch result
+    /// summary must not claim everything succeeded.
+    #[tokio::test]
+    async fn approval_inbox_batch_reports_refusal_not_approval_for_human_only_capability() {
+        let dir = std::env::temp_dir().join(format!("ha-batch-refusal-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let proj_id = "p1".to_string();
+        let implicit_key = format!("{proj_id}:implicit");
+        let ok_task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "ordinary permission".into(),
+                    directive: "do the thing".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(format!("{proj_id}:explicit")),
+                    agent_key: Some(implicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        rt.escalate_task_blocked(
+            &ok_task.snapshot.task_id,
+            ha_types::ApprovalKind::Permission,
+            "普通权限申请",
+            &implicit_key,
+        )
+        .unwrap();
+        let bulk_task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "bulk delete".into(),
+                    directive: "clean the dir".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(format!("{proj_id}:explicit")),
+                    agent_key: Some(implicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        rt.escalate_task_blocked_with_capability(
+            &bulk_task.snapshot.task_id,
+            ha_types::ApprovalKind::Permission,
+            "工具 rm 权限受阻：bulk delete",
+            &[],
+            &implicit_key,
+            Some(ha_types::BlockedCapability::BulkDelete),
+        )
+        .unwrap();
+
+        // An agent-layer batch approve must not echo the requested "approve" back for the refusal.
+        let agent_batch = rt
+            .resolve_approval_inbox_batch(
+                vec![
+                    (ok_task.snapshot.task_id.clone(), "approve".into(), None),
+                    (bulk_task.snapshot.task_id.clone(), "approve".into(), None),
+                ],
+                "implicit-orchestrator",
+                ha_types::ApprovalChannel::Agent,
+            )
+            .await;
+        assert_eq!(agent_batch["refusedCount"], 1, "batch: {agent_batch}");
+        assert_eq!(agent_batch["resolvedCount"], 1, "batch: {agent_batch}");
+        assert_eq!(agent_batch["failedCount"], 0, "batch: {agent_batch}");
+        assert_eq!(
+            agent_batch["ok"], false,
+            "a batch containing a refusal must not report overall success: {agent_batch}"
+        );
+        let results = agent_batch["results"].as_array().unwrap();
+        let bulk_receipt = results
+            .iter()
+            .find(|r| r["taskId"] == bulk_task.snapshot.task_id.as_str())
+            .expect("bulk item must have a receipt");
+        assert_eq!(bulk_receipt["decision"], "approve_refused_capability");
+        assert_eq!(bulk_receipt["ok"], false, "a refusal is not a successful approval");
+        assert_eq!(bulk_receipt["capability"], "bulk_delete");
+        assert!(bulk_receipt["reason"].as_str().unwrap().contains("approval.escalate"));
+        let ok_receipt = results
+            .iter()
+            .find(|r| r["taskId"] == ok_task.snapshot.task_id.as_str())
+            .expect("ordinary item must have a receipt");
+        assert_eq!(ok_receipt["decision"], "approved");
+        assert_eq!(ok_receipt["ok"], true);
+
+        // Unknown tasks stay `failed`, so refused ≠ resolved ≠ failed remains distinguishable.
+        let failed_batch = rt
+            .resolve_approval_inbox_batch(
+                vec![("task-does-not-exist".into(), "approve".into(), None)],
+                "human",
+                ha_types::ApprovalChannel::Human,
+            )
+            .await;
+        assert_eq!(failed_batch["failedCount"], 1);
+        assert_eq!(failed_batch["results"][0]["decision"], "failed");
+        assert_eq!(failed_batch["ok"], false);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

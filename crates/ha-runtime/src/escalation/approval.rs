@@ -1,18 +1,47 @@
 use super::*;
+use ha_types::{ApprovalChannel, ApprovalOutcome};
+
+/// A resolved approval plus the authoritative outcome that produced it.
+///
+/// Callers that report the decision back (tool receipts, HTTP, UI) read `outcome` instead of
+/// inferring success from a task snapshot, so "approved" can never be reported for a refusal.
+pub struct ApprovalResolution {
+    pub task: ProjectedTask,
+    pub outcome: ApprovalOutcome,
+}
 
 impl KernelRuntime {
     /// Resolve a pending approval or escalation:
     /// - `approve`: grant permission / feedback and resume execution on the same taskId.
     /// - `reject`: mark task as `failed` and close it (`stage = closed`), releasing any lease.
     /// - `escalate`: bump `current_approver` to the next layer in `escalation_chain` (up to `human`).
+    ///
+    /// `channel` is the ingress the decision arrived on and is the only source of human capability
+    /// authority; `actor` is a descriptive label that never elevates it.
     pub async fn resolve_task_approval(
         self: &Arc<Self>,
         task_id: &str,
         decision: &str,
         actor: &str,
         note: Option<&str>,
+        channel: ApprovalChannel,
     ) -> Result<ProjectedTask, KernelError> {
-        self.resolve_task_approval_with_images(task_id, decision, actor, note, Vec::new())
+        Ok(self
+            .resolve_task_approval_decision(task_id, decision, actor, note, channel)
+            .await?
+            .task)
+    }
+
+    /// Same as [`Self::resolve_task_approval`] but also returns what the decision actually did.
+    pub async fn resolve_task_approval_decision(
+        self: &Arc<Self>,
+        task_id: &str,
+        decision: &str,
+        actor: &str,
+        note: Option<&str>,
+        channel: ApprovalChannel,
+    ) -> Result<ApprovalResolution, KernelError> {
+        self.resolve_task_approval_with_images(task_id, decision, actor, note, Vec::new(), channel)
             .await
     }
 
@@ -23,7 +52,8 @@ impl KernelRuntime {
         actor: &str,
         note: Option<&str>,
         images: Vec<ImageAttachment>,
-    ) -> Result<ProjectedTask, KernelError> {
+        channel: ApprovalChannel,
+    ) -> Result<ApprovalResolution, KernelError> {
         let snap = self
             .state
             .read()
@@ -63,6 +93,7 @@ impl KernelRuntime {
                     current_approver: approver,
                     escalation_chain: chain,
                     requires_human: req_human,
+                    blocked_capability: None,
                     created_at: chrono::Utc::now().to_rfc3339(),
                 }
             });
@@ -89,6 +120,12 @@ impl KernelRuntime {
             }
             next_approval.requires_human = next_approval.current_approver == "human"
                 || next_approval.current_approver == DEFAULT_CEO_AGENT_KEY;
+            // Re-escalating never drops the capability truth: a bulk-delete request stays human-only
+            // even if an intermediate layer moves it back down the chain.
+            if next_approval.blocked_capability.is_some() {
+                next_approval.current_approver = "human".to_string();
+                next_approval.requires_human = true;
+            }
 
             let mut m = BTreeMap::new();
             m.insert("reason".into(), Value::String(reason.clone()));
@@ -122,14 +159,13 @@ impl KernelRuntime {
                 );
             }
             self.broadcast_update("task.escalation", json!({ "taskId": task_id }));
-            return Ok(self.get_task(task_id).unwrap());
+            return Ok(ApprovalResolution {
+                task: self.get_task(task_id).unwrap(),
+                outcome: ApprovalOutcome::Escalated,
+            });
         }
 
         if norm == "reject" || norm == "rejected" {
-            let is_human_actor = matches!(
-                actor_label.trim().to_ascii_lowercase().as_str(),
-                "human" | "user" | "admin"
-            );
             let is_permission_approval = snap
                 .pending_approval
                 .as_ref()
@@ -138,7 +174,12 @@ impl KernelRuntime {
             // BUG-0005: When a Manager (`:explicit` / `:ceo`) rejects a subtask's Permission
             // request, deny ONLY that permission and resume the task with the rejection note
             // instead of killing and closing a still-valid execution contract.
-            if !is_human_actor && is_permission_approval {
+            //
+            // That contract is internal only: it belongs to the Agent channel. An `External`
+            // ingress (ACP) is a separate protocol and MUST keep the full termination authority of
+            // a reject — otherwise an ACP client could never stop a task, only mute one request.
+            let is_agent_channel = matches!(channel, ApprovalChannel::Agent);
+            if is_agent_channel && is_permission_approval {
                 let deny_note = note
                     .filter(|n| !n.trim().is_empty())
                     .map(|n| format!("权限申请被 {actor_label} 拒绝（仅拒绝本次越权申请，任务继续执行）：{n}"))
@@ -188,7 +229,10 @@ impl KernelRuntime {
                     json!({ "taskId": task_id, "decision": "permission_rejected_continue" }),
                 );
                 let _ = self.enqueue(task_id);
-                return Ok(self.get_task(task_id).unwrap());
+                return Ok(ApprovalResolution {
+                    task: self.get_task(task_id).unwrap(),
+                    outcome: ApprovalOutcome::Rejected,
+                });
             }
 
             let reject_reason = note
@@ -209,6 +253,10 @@ impl KernelRuntime {
             let mut rm = BTreeMap::new();
             rm.insert("decision".into(), Value::String("rejected".into()));
             rm.insert("actor".into(), Value::String(actor_label.to_string()));
+            rm.insert(
+                "channel".into(),
+                serde_json::to_value(channel).unwrap_or_else(|_| Value::String("agent".into())),
+            );
             rm.insert("note".into(), Value::String(reject_reason.clone()));
             self.store.append(
                 &self.store.journal_path(task_id),
@@ -271,18 +319,116 @@ impl KernelRuntime {
             self.notify_dag_reevaluation(task_id, "approval_rejected");
             let _ = self.inspect_task_anomalies();
             self.drain_queue();
-            return Ok(self.get_task(task_id).unwrap());
+            return Ok(ApprovalResolution {
+                task: self.get_task(task_id).unwrap(),
+                outcome: ApprovalOutcome::Rejected,
+            });
         }
 
         if norm == "approve" || norm == "approved" {
-            let approve_note = note
+            let capability = snap
+                .pending_approval
+                .as_ref()
+                .and_then(|p| p.blocked_capability);
+            // Human capability authority comes from the ingress (`channel`), never from a caller-
+            // supplied `actor` string: an external channel can claim `actor="human"` but still
+            // cannot grant a human-only capability.
+            let is_human_actor = channel.is_human_authority();
+            // A capability request (`BulkDelete`) CANNOT be granted by any agent layer: the sandbox
+            // guard stays the enforcement point, so resuming execution on an agent approval only
+            // reproduces "approve → retry → blocked". Hand it to the human layer instead.
+            if let (Some(cap), false) = (capability, is_human_actor) {
+                let mut next = snap
+                    .pending_approval
+                    .clone()
+                    .expect("capability refusals always originate from a pending approval");
+                next.current_approver = "human".to_string();
+                next.requires_human = true;
+                next.blocked_capability = Some(cap);
+
+                // BUG-0033: a refused approval must still reach the executor. Otherwise the approver
+                // performs an operation with zero effect on the requester while the request silently
+                // changes hands — the "approve → retry → blocked" loop in its least visible form.
+                //
+                // It is deliberately WITHOUT `enqueue`: a human-only capability has no agent-layer
+                // granter, so re-dispatching here would only make the executor retry a deletion the
+                // guard keeps refusing. The approver's call is a handover, not a resume.
+                //
+                // `context.rs` labels every `task.input` as "最新回复/输入", which reads as human input.
+                // So the notice carries its own origin and does NOT reuse `human_resolution_directive()`:
+                // that copy presupposes a human already decided, and here nobody has decided yet.
+                let refusal_notice = format!(
+                    "[系统 · 审批能力拒绝通知] {actor_label} 的 `approval.approve` 未授予 {cap:?} 能力，\
+                     本次请示已移交人类审批队列，人类尚未处理，不要把它当作人类放行。\n{}\n\
+                     请不要再重试该删除命令；保留目标目录，在收口说明中登记为待人类清理。其余工作继续推进。",
+                    cap.agent_approval_limitation()
+                );
+
+                // ONE journal event, therefore one commit. Writing `task.input` and `task.blocked`
+                // separately would leave a window where the directive is on the journal but the
+                // handover (pending approval, approver=human) is not — the request would then be
+                // neither on the human's desk nor waiting on the executor. `task.blocked` carries
+                // the handover, and the snapshot projection derives the executor directive from it,
+                // so `context.rs` still replays it into the next turn.
+                //
+                // `images` are deliberately absent: only a human-channel call carries them, and a
+                // human channel never reaches this branch (it is the one channel that CAN grant, and
+                // is handled below).
+                let mut m = BTreeMap::new();
+                m.insert("reason".into(), Value::String(next.reason.clone()));
+                m.insert(
+                    "executorDirective".into(),
+                    Value::String(refusal_notice.clone()),
+                );
+                m.insert("question".into(), Value::String(next.reason.clone()));
+                m.insert("proxyAgent".into(), Value::String("human".into()));
+                m.insert(
+                    "approvalRefusedReason".into(),
+                    Value::String(cap.agent_approval_limitation().to_string()),
+                );
+                if let Ok(v) = serde_json::to_value(&next) {
+                    m.insert("approval".into(), v);
+                }
+                self.store
+                    .append(&self.store.journal_path(task_id), "task.blocked", m)?;
+                self.commit_task_state_and_broadcast(
+                    task_id,
+                    "task.updated",
+                    json!({ "taskId": task_id, "decision": "approve_refused_capability", "capability": cap }),
+                );
+                // The call itself was accepted (the request is now on the human's desk), but the
+                // approval did NOT grant anything. Report that truth instead of `approved`.
+                return Ok(ApprovalResolution {
+                    task: self.get_task(task_id).unwrap(),
+                    outcome: ApprovalOutcome::ApproveRefusedCapability(cap),
+                });
+            }
+
+            let mut approve_note = note
                 .filter(|n| !n.trim().is_empty())
                 .map(ToString::to_string)
                 .unwrap_or_else(|| format!("已由 {actor_label} 审批通过，继续执行"));
+            // Even the human does not gain the capability: the guard keeps enforcing. Tell the task
+            // to stop retrying the refused command instead of looping against the same wall.
+            if capability.is_some() {
+                approve_note = format!(
+                    "{approve_note}\n{}",
+                    capability
+                        .map(|c| c.human_resolution_directive())
+                        .unwrap_or_default()
+                );
+            }
 
             let mut am = BTreeMap::new();
             am.insert("decision".into(), Value::String("approved".into()));
             am.insert("actor".into(), Value::String(actor_label.to_string()));
+            am.insert(
+                "channel".into(),
+                serde_json::to_value(channel).unwrap_or_else(|_| Value::String("agent".into())),
+            );
+            // Approval resolves the request; it never grants the capability. Record that explicitly
+            // so no reader of this journal entry can mistake "approved" for "deletion was allowed".
+            am.insert("grantedDeletion".into(), Value::Bool(false));
             am.insert("note".into(), Value::String(approve_note.clone()));
             if let Some(reason) = snap.pending_approval.as_ref().map(|p| p.reason.as_str()) {
                 if let Some(granted_path) = ha_operators::tool_ops::extract_outside_workspace_path(reason) {
@@ -351,7 +497,10 @@ impl KernelRuntime {
                 self.notify_dag_reevaluation(task_id, "approval_approved");
                 let _ = self.inspect_task_anomalies();
                 self.drain_queue();
-                return Ok(self.get_task(task_id).unwrap());
+                return Ok(ApprovalResolution {
+                    task: self.get_task(task_id).unwrap(),
+                    outcome: ApprovalOutcome::Approved,
+                });
             }
 
             // Restore execution ownership back to the task's executor (`agent_key`, e.g. `:implicit`)
@@ -400,7 +549,10 @@ impl KernelRuntime {
                 "task.updated",
                 json!({ "taskId": task_id, "decision": "approved" }),
             );
-            return Ok(self.get_task(task_id).unwrap());
+            return Ok(ApprovalResolution {
+                task: self.get_task(task_id).unwrap(),
+                outcome: ApprovalOutcome::Approved,
+            });
         }
 
         Err(KernelError::Invalid(format!(

@@ -231,9 +231,36 @@ impl KernelRuntime {
         options: &[String],
         requested_by: &str,
     ) -> Result<ProjectedTask, KernelError> {
-        self.escalate_task_blocked_with_options_ex(task_id, kind, reason, options, requested_by, false)
+        self.escalate_task_blocked_with_options_ex(
+            task_id, kind, reason, options, requested_by, false, None,
+        )
     }
 
+    /// Escalate a blocked task together with the structured capability the sandbox guard refused.
+    ///
+    /// A capability request (`BlockedCapability::BulkDelete`) is human-only: no agent-layer
+    /// `approval.approve` can grant it, so routing it to the Manager produces exactly the
+    /// "approve → retry → re-block" loop this exists to remove. The request therefore goes
+    /// straight to the human layer. The capability comes from the guard's own
+    /// `ToolSemantic::blocked_capability` field, never from re-parsing refusal prose, so an agent
+    /// cannot fabricate it — and even a fabricated capability could only route a request to the
+    /// human sooner, never grant a deletion (`approval.approve` grants nothing here).
+    pub fn escalate_task_blocked_with_capability(
+        self: &Arc<Self>,
+        task_id: &str,
+        kind: ApprovalKind,
+        reason: &str,
+        options: &[String],
+        requested_by: &str,
+        capability: Option<ha_types::BlockedCapability>,
+    ) -> Result<ProjectedTask, KernelError> {
+        self.escalate_task_blocked_with_options_ex(
+            task_id, kind, reason, options, requested_by, false, capability,
+        )
+    }
+
+    /// Single escalation body: the one place that decides approver routing and emits the
+    /// `task.blocked` / `task.waiting` event with its pending approval.
     pub fn escalate_task_blocked_with_options_ex(
         self: &Arc<Self>,
         task_id: &str,
@@ -242,6 +269,7 @@ impl KernelRuntime {
         options: &[String],
         requested_by: &str,
         multi_select: bool,
+        capability: Option<ha_types::BlockedCapability>,
     ) -> Result<ProjectedTask, KernelError> {
         let snap = self
             .state
@@ -265,7 +293,12 @@ impl KernelRuntime {
             my_role,
             ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
         );
-        let requires_human = requester_is_user_facing && raw_requires_human;
+        let (current_approver, requires_human) = match capability {
+            // Deliberate, single exception to the invariant: a human-only capability has no
+            // agent-layer granter, so the human layer IS the authoritative approver.
+            Some(_) => ("human".to_string(), true),
+            None => (current_approver, requester_is_user_facing && raw_requires_human),
+        };
 
         let approval = PendingApproval {
             approval_id: format!("apr-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
@@ -276,6 +309,7 @@ impl KernelRuntime {
             current_approver: current_approver.clone(),
             escalation_chain: chain,
             requires_human,
+            blocked_capability: capability,
             created_at: chrono::Utc::now().to_rfc3339(),
         };
 
@@ -405,9 +439,9 @@ impl KernelRuntime {
             st.sandbox_mode == ha_types::SandboxMode::Turbo
         };
         let mode_hint = if is_turbo {
-            "当前为 Turbo 自动授权模式：常规项目内操作（git commit / push / PR / 合并、关闭项目任务与 Ticket、清理自有已合并 worktree/分支、构建测试与本地重启等）均已默认授权，请直接自主裁决并调用 `approval.approve` 放行，或调用 `approval.reject` / `task.close` 收口，严禁打扰用户。仅当涉及危险文件删除、危险系统目录操作、批量/全量移除等高危破坏性命令，或超出项目授权边界时，才调用 `approval.escalate` 上报人类审批。"
+            "当前为 Turbo 自动授权模式：常规项目内操作（git commit / push / PR / 合并、关闭项目任务与 Ticket、清理自有已合并 worktree/分支、构建测试与本地重启等）均已默认授权，请直接自主裁决并调用 `approval.approve` 放行，或调用 `approval.reject` / `task.close` 收口，严禁打扰用户。仅当涉及危险文件删除、危险系统目录操作、批量/全量移除等高危破坏性命令，或超出项目授权边界时，才调用 `approval.escalate` 上报人类审批。注意：`approval.approve` 只解除任务阻塞，**不会**授予批量/递归删除能力（沙箱守卫始终拦截），此类请示必须 `approval.escalate` 交给人类。"
         } else {
-            "请先核查该请示是否在你的项目裁决权限内：属于常规调度/收口的请直接调用 `approval.approve` / `approval.reject` / `task.close`；确实需要用户拍板的再调用 `approval.escalate` 上报人类审批。"
+            "请先核查该请示是否在你的项目裁决权限内：属于常规调度/收口的请直接调用 `approval.approve` / `approval.reject` / `task.close`；确实需要用户拍板的再调用 `approval.escalate` 上报人类审批。注意：`approval.approve` 只解除任务阻塞，**不会**授予批量/递归删除能力（沙箱守卫始终拦截），此类请示必须 `approval.escalate` 交给人类。"
         };
         let directive = format!(
             "[下游请示 · 显式 Manager 自主裁决]\n下游 `{requested_by}` 对任务「{}」（`{}`）发起请示/审批：\n{reason}{opts_suffix}\n\n{mode_hint}\n\n可执行工具：\n- 批准并继续：`approval.approve(taskId=\"{}\", note=\"...\")`\n- 拒绝并关闭：`approval.reject(taskId=\"{}\", note=\"...\")`\n- 确实超权需人类拍板：`approval.escalate(taskId=\"{}\", note=\"...\")`",

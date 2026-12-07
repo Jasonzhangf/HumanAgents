@@ -210,15 +210,29 @@ impl KernelRuntime {
                 );
                 if is_close_choice {
                     let t = self
-                        .resolve_task_approval(&wtid, "reject", "human", Some(trimmed))
+                        .resolve_task_approval(
+                            &wtid,
+                            "reject",
+                            "human",
+                            Some(trimmed),
+                            ha_types::ApprovalChannel::Human,
+                        )
                         .await?;
                     return Ok(
                         json!({ "decision": { "kind": "closed", "taskId": wtid }, "task": t }),
                     );
                 }
                 let t = self
-                    .resolve_task_approval_with_images(&wtid, "approve", "human", Some(text), images)
-                    .await?;
+                    .resolve_task_approval_with_images(
+                        &wtid,
+                        "approve",
+                        "human",
+                        Some(text),
+                        images,
+                        ha_types::ApprovalChannel::Human,
+                    )
+                    .await?
+                    .task;
                 return Ok(json!({ "decision": { "kind": "resumed", "taskId": wtid }, "task": t }));
             }
         }
