@@ -399,46 +399,62 @@ impl KernelRuntime {
             }
         }
 
-        // Tier 2: Size-capped archival (move by day to `sessions_backup_dir` when configured;
-        // otherwise broadcast mandatory backup-dir warning and evict oldest terminal tasks by day)
+        // Tier 2: Non-destructive heavy-blob retention.
+        // HARD INVARIANT: Lightweight task records (`journal.jsonl` containing user input,
+        // core Checkpoint events, modified files, and final delivery report) are NEVER deleted.
+        // Only heavy execution blobs (`trace.jsonl`, `live-turn-context.json`, large tool outputs)
+        // are ever moved to backup or pruned.
         let total_bytes_before = self.managed_sessions_bytes();
         let mut current_bytes = total_bytes_before;
         let mut evicted_count = 0usize;
         let mut backed_up_count = 0usize;
         let mut reclaimed_bytes = 0u64;
         let mut backup_required_warning = false;
+        let is_constrained_mode = self.config.headless || self.config.low_power;
 
         if max_sessions_bytes > 0 && current_bytes > max_sessions_bytes {
             if self.config.sessions_backup_dir.is_none() {
                 backup_required_warning = true;
-                self.broadcast_update(
-                    "runtime.storage_backup_required",
-                    json!({
-                        "totalBytes": current_bytes,
-                        "limitBytes": max_sessions_bytes,
-                        "maxSessionsMb": self.config.max_sessions_mb,
-                        "message": "本地 sessions 已超过上限且未配置备份目录，请立即配置 [storage].sessions_backup_dir，否则将按天移除最旧的 sessions。"
-                    }),
-                );
+                if is_constrained_mode {
+                    self.broadcast_update(
+                        "runtime.storage_heavy_logs_pruning",
+                        json!({
+                            "totalBytes": current_bytes,
+                            "limitBytes": max_sessions_bytes,
+                            "maxSessionsMb": self.config.max_sessions_mb,
+                            "mode": if self.config.headless { "headless" } else { "low_power" },
+                            "message": "无头/低功耗模式下本地重型执行日志已超过 1 GB 上限且未配置备份目录，即将优先清理最旧任务的大体积工具输出与 trace 日志（任务记录、用户输入、Checkpoint、修改文件清单与最终报告将永久保留）。如需保留全部重型日志，请配置 [storage].sessions_backup_dir。"
+                        }),
+                    );
+                } else {
+                    // Primary node without backup dir: WARN loudly and NEVER silently delete!
+                    self.broadcast_update(
+                        "runtime.storage_backup_required",
+                        json!({
+                            "totalBytes": current_bytes,
+                            "limitBytes": max_sessions_bytes,
+                            "maxSessionsMb": self.config.max_sessions_mb,
+                            "message": "本地 sessions 占用已超过上限且未配置备份目录，系统已拒绝静默删除。请立即配置 [storage].sessions_backup_dir 以按天无损搬移备份。"
+                        }),
+                    );
+                }
             }
+            let can_reclaim_heavy_blobs =
+                self.config.sessions_backup_dir.is_some() || is_constrained_mode;
             let target_bytes = (max_sessions_bytes.saturating_mul(80)) / 100;
             let summaries_path = self.evicted_summaries_path();
             if let Some(parent) = summaries_path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
 
-            // Leaf-first multi-pass eviction: never evict a parent while ANY child task still exists,
-            // and in production (>= 10 MiB cap) protect terminal tasks finished within the last 24 hours
-            // so freshly completed tasks & reports remain available for independent Review.
+            // In production (>= 10 MiB cap), protect terminal tasks finished within the last 24 hours
+            // so freshly completed tasks keep full traces available for immediate inspection.
             let protect_recent_cutoff = if max_sessions_bytes >= 10 * 1024 * 1024 {
                 Some(now - chrono::Duration::hours(24))
             } else {
                 None
             };
-            loop {
-                if current_bytes <= target_bytes {
-                    break;
-                }
+            if can_reclaim_heavy_blobs {
                 let mut candidates: Vec<(bool, String, String)> = {
                     let st = self.read_state();
                     let parents_with_children: HashSet<&str> = st
@@ -449,7 +465,6 @@ impl KernelRuntime {
                     st.tasks()
                         .values()
                         .filter(|t| t.status.is_terminal())
-                        .filter(|t| !parents_with_children.contains(t.task_id.as_str()))
                         .filter(|t| {
                             let Some(cutoff) = protect_recent_cutoff else {
                                 return true;
@@ -461,28 +476,24 @@ impl KernelRuntime {
                         .map(|t| (!t.archived, t.updated_at.clone(), t.task_id.clone()))
                         .collect()
                 };
-                if candidates.is_empty() {
-                    break;
-                }
-                // Archived leaf tasks first (`false < true`), then oldest `updated_at` first
+                // Archived tasks first (`false < true`), then oldest `updated_at` first
                 candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
-                let mut evicted_in_pass = 0usize;
                 for (_, _, tid) in candidates {
                     if current_bytes <= target_bytes {
                         break;
                     }
                     let snap_opt = {
                         let st = self.read_state();
-                        let still_has_child = st
-                            .tasks()
-                            .values()
-                            .any(|t| t.task_id != tid && t.parent_task_id.as_deref() == Some(tid.as_str()));
-                        if still_has_child {
-                            None
-                        } else {
-                            st.snapshot(&tid).cloned()
-                        }
+                    let still_has_child = st
+                        .tasks()
+                        .values()
+                        .any(|t| t.task_id != tid && t.parent_task_id.as_deref() == Some(tid.as_str()));
+                    if still_has_child {
+                        None
+                    } else {
+                        st.snapshot(&tid).cloned()
+                    }
                     };
                     let Some(snap) = snap_opt else {
                         continue;
@@ -491,7 +502,18 @@ impl KernelRuntime {
                         continue;
                     }
                     let task_dir = self.store.task_dir(&tid);
-                    let task_bytes = dir_size_bytes(&task_dir);
+                    let heavy_blobs = collect_heavy_task_blobs(&task_dir);
+                    if heavy_blobs.is_empty() {
+                        continue;
+                    }
+                    let mut blob_bytes = 0u64;
+                    for p in &heavy_blobs {
+                        blob_bytes = blob_bytes.saturating_add(dir_size_bytes(p));
+                    }
+                    if blob_bytes == 0 {
+                        continue;
+                    }
+
                     let mut backup_dest_str: Option<String> = None;
                     if let Some(backup_root) = self.config.sessions_backup_dir.as_ref() {
                         let day_bucket = snap
@@ -501,57 +523,52 @@ impl KernelRuntime {
                             .map(|s| s.to_string())
                             .unwrap_or_else(|| now.format("%Y-%m-%d").to_string());
                         let dest_dir = backup_root.join(&day_bucket).join(&tid);
-                        if let Err(e) = copy_dir_recursive(&task_dir, &dest_dir) {
+                        if let Err(e) = copy_heavy_blobs_to_backup(&task_dir, &heavy_blobs, &dest_dir) {
                             eprintln!(
-                                "[ha-runtime] backup task {} to {} failed (fail-closed, keeping local copy): {}",
+                                "[ha-runtime] backup heavy logs for {} to {} failed (fail-closed, keeping local copy): {}",
                                 tid,
                                 dest_dir.display(),
                                 e
                             );
-                            // Fail closed: NEVER delete local task if backup copy failed!
-                            evicted_in_pass = 0;
+                            // Fail closed: NEVER delete local heavy blobs if backup copy failed!
                             break;
                         }
                         backup_dest_str = Some(dest_dir.display().to_string());
                         backed_up_count += 1;
                     }
-                    let mut summary_rec = distill_evicted_task_summary(&snap, task_bytes);
-                    if let (Some(obj), Some(bp)) = (summary_rec.as_object_mut(), backup_dest_str.as_ref()) {
-                        obj.insert("backupPath".into(), Value::String(bp.clone()));
-                        obj.insert("action".into(), Value::String("moved_to_backup".into()));
+
+                    let mut summary_rec = distill_evicted_task_summary(&snap, blob_bytes);
+                    if let Some(obj) = summary_rec.as_object_mut() {
+                        if let Some(bp) = backup_dest_str.as_ref() {
+                            obj.insert("backupPath".into(), Value::String(bp.clone()));
+                            obj.insert("action".into(), Value::String("heavy_logs_moved_to_backup".into()));
+                        } else {
+                            obj.insert("action".into(), Value::String("heavy_logs_pruned_task_preserved".into()));
+                        }
                     }
                     if append_jsonl_line(&summaries_path, &summary_rec).is_err() {
-                        // Fail closed: never delete history if summary persistence fails
-                        evicted_in_pass = 0;
+                        // Fail closed: never prune if record persistence fails
                         break;
                     }
-                    if !snap.archived {
-                        let pid = snap
-                            .project_id
-                            .as_deref()
-                            .filter(|s| !s.trim().is_empty())
-                            .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
-                        let summary_text = summary_rec
-                            .get("summary")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(&snap.title);
-                        self.record_checkpoint_to_stream_memory(
-                            pid,
-                            &tid,
-                            "auto-evict",
-                            &snap.title,
-                            summary_text,
-                        );
+
+                    // Delete ONLY the heavy blobs — `journal.jsonl` and `RuntimeState.tasks` stay intact!
+                    let mut freed_here = 0u64;
+                    for p in &heavy_blobs {
+                        let sz = dir_size_bytes(p);
+                        let removed = if p.is_dir() {
+                            std::fs::remove_dir_all(p).is_ok()
+                        } else {
+                            std::fs::remove_file(p).is_ok()
+                        };
+                        if removed {
+                            freed_here = freed_here.saturating_add(sz);
+                        }
                     }
-                    if self.remove_task_entry(&tid) {
+                    if freed_here > 0 {
                         evicted_count += 1;
-                        evicted_in_pass += 1;
-                        reclaimed_bytes = reclaimed_bytes.saturating_add(task_bytes);
-                        current_bytes = current_bytes.saturating_sub(task_bytes);
+                        reclaimed_bytes = reclaimed_bytes.saturating_add(freed_here);
+                        current_bytes = current_bytes.saturating_sub(freed_here);
                     }
-                }
-                if evicted_in_pass == 0 {
-                    break;
                 }
             }
         }
@@ -586,6 +603,62 @@ impl KernelRuntime {
             }
         });
     }
+}
+
+/// Returns ONLY heavy execution log / tool-output entries inside a task directory,
+/// ordered by cleanup priority (tool outputs first, then `trace.jsonl`, `live-turn-context.json`, `*.log`).
+/// NEVER returns `journal.jsonl` (which holds user inputs, Checkpoints, changed files, and delivery reports).
+fn collect_heavy_task_blobs(task_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir(task_dir) else {
+        return Vec::new();
+    };
+    let mut tool_outputs = Vec::new();
+    let mut trace_and_ctx = Vec::new();
+    let mut other_logs = Vec::new();
+    for ent in entries.flatten() {
+        let name = ent.file_name().to_string_lossy().to_string();
+        if name == "journal.jsonl" || name == "snapshot.json" {
+            continue;
+        }
+        let path = ent.path();
+        if matches!(name.as_str(), "tool-outputs" | "tool_outputs")
+            || (name.starts_with("tool-") && name.ends_with(".txt"))
+        {
+            tool_outputs.push(path);
+        } else if matches!(name.as_str(), "trace.jsonl" | "live-turn-context.json") {
+            trace_and_ctx.push(path);
+        } else if name.ends_with(".log") {
+            other_logs.push(path);
+        }
+    }
+    tool_outputs.extend(trace_and_ctx);
+    tool_outputs.extend(other_logs);
+    tool_outputs
+}
+
+fn copy_heavy_blobs_to_backup(
+    task_dir: &std::path::Path,
+    blobs: &[std::path::PathBuf],
+    dest_dir: &std::path::Path,
+) -> std::io::Result<()> {
+    std::fs::create_dir_all(dest_dir)?;
+    // Also copy a backup snapshot of `journal.jsonl` alongside the heavy blobs so the backup folder is self-contained.
+    let journal_src = task_dir.join("journal.jsonl");
+    if journal_src.is_file() {
+        std::fs::copy(&journal_src, dest_dir.join("journal.jsonl"))?;
+    }
+    for blob in blobs {
+        let Some(fname) = blob.file_name() else {
+            continue;
+        };
+        let target = dest_dir.join(fname);
+        if blob.is_dir() {
+            copy_dir_recursive(blob, &target)?;
+        } else if blob.is_file() {
+            std::fs::copy(blob, &target)?;
+        }
+    }
+    Ok(())
 }
 
 fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
@@ -684,6 +757,7 @@ mod tests {
         let cfg = resolve_kernel_config(Some(ConfigOverrides {
             data_root: Some(dir.clone()),
             provider: Some("fake".into()),
+            headless: Some(true),
             max_sessions_mb: Some(1),
             auto_archive_after_days: Some(7),
             ..Default::default()
@@ -729,15 +803,21 @@ mod tests {
             rt.hydrate_task_state(tid, snap);
         }
 
-        // Run sweep with 60KB cap: old done task is auto-archived -> written to memory -> evicted with summary; live task stays untouched!
+        // Headless mode without backup dir with 60KB cap:
+        // - old done task is auto-archived -> heavy `trace.log` pruned with warning
+        // - lightweight `journal.jsonl` & task record MUST NEVER be deleted!
+        // - live task stays completely untouched!
         let res = rt.run_storage_retention_sweep_with_limits(60_000, 7);
         assert_eq!(res["ok"], true);
+        assert_eq!(res["backupRequiredWarning"], true);
         assert!(res["archivedCount"].as_u64().unwrap() >= 1);
         assert!(res["evictedCount"].as_u64().unwrap() >= 1);
 
-        assert!(rt.get_task("task-old-done").is_none(), "oldest terminal task must be evicted");
-        assert!(!rt.store.task_dir("task-old-done").exists(), "evicted task dir must be removed");
+        assert!(rt.get_task("task-old-done").is_some(), "lightweight task record must NEVER be deleted");
+        assert!(rt.store.journal_path("task-old-done").exists(), "journal.jsonl must NEVER be deleted");
+        assert!(!rt.store.task_dir("task-old-done").join("trace.log").exists(), "heavy trace.log should be pruned in headless mode");
         assert!(rt.get_task("task-live").is_some(), "live running task must NEVER be evicted");
+        assert!(rt.store.task_dir("task-live").join("trace.log").exists(), "live task trace must stay untouched");
 
         let stream_mem_path = dir.join("memory").join("stream").join("proj-ret.jsonl");
         let stream_mem_raw = std::fs::read_to_string(&stream_mem_path).expect("auto-archive must write summary to memory stream");
@@ -762,6 +842,8 @@ mod tests {
         let cfg = resolve_kernel_config(Some(ConfigOverrides {
             data_root: Some(dir.clone()),
             provider: Some("fake".into()),
+            headless: Some(false),
+            low_power: Some(false),
             max_sessions_mb: Some(1),
             auto_archive_after_days: Some(7),
             ..Default::default()
@@ -811,10 +893,13 @@ mod tests {
         assert!(!rt.remove_task_entry("task-parent-done"));
         assert!(rt.get_task("task-parent-done").is_some());
 
-        // Retention sweep even with tight 50KB cap MUST evict leaf-done, but MUST preserve parent-done and child-live
+        // Primary node without backup_dir MUST refuse silent deletion and raise backupRequiredWarning
         let res = rt.run_storage_retention_sweep_with_limits(50_000, 7);
         assert_eq!(res["ok"], true);
-        assert!(rt.get_task("task-leaf-done").is_none(), "unparented terminal leaf should be evicted");
+        assert_eq!(res["backupRequiredWarning"], true);
+        assert_eq!(res["evictedCount"], 0, "primary node without backup dir must NEVER silently delete");
+        assert!(rt.get_task("task-leaf-done").is_some(), "task record must be preserved");
+        assert!(rt.store.task_dir("task-leaf-done").join("trace.log").exists(), "heavy log kept until backup configured");
         assert!(rt.get_task("task-child-live").is_some(), "live child must be preserved");
         assert!(rt.get_task("task-parent-done").is_some(), "parent with live child must NEVER be evicted");
         assert!(rt.store.task_dir("task-parent-done").exists());
@@ -856,10 +941,12 @@ mod tests {
         assert_eq!(res["ok"], true);
         assert_eq!(res["backedUpCount"], 1);
         assert_eq!(res["backupRequiredWarning"], false);
-        assert!(rt.get_task(tid).is_none(), "local entry released after backup");
+        assert!(rt.get_task(tid).is_some(), "lightweight task record MUST remain available locally after heavy-log backup");
+        assert!(rt.store.journal_path(tid).exists(), "local journal.jsonl MUST remain intact");
+        assert!(!rt.store.task_dir(tid).join("trace.log").exists(), "local heavy trace.log released after verified backup");
         assert!(
             backup_dir.join("2026-12-05").join(tid).join("trace.log").exists(),
-            "task files must be moved intact into YYYY-MM-DD/<taskId> backup directory"
+            "heavy logs must be moved intact into YYYY-MM-DD/<taskId> backup directory"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
