@@ -402,7 +402,7 @@ export function registerSidebarEvents(ctx) {
     if (e.target.closest('[data-open-global-dashboard]')) {
       state.viewMode = 'global-dashboard';
       state.selectedTaskId = null;
-      sidebarEl.classList.remove('open');
+      setSidebarOpen(false);
       closePanel();
       renderSidebar();
       renderView();
@@ -411,7 +411,7 @@ export function registerSidebarEvents(ctx) {
     if (e.target.closest('[data-open-usage-stats]')) {
       state.viewMode = 'usage-stats';
       state.selectedTaskId = null;
-      sidebarEl.classList.remove('open');
+      setSidebarOpen(false);
       closePanel();
       renderSidebar();
       renderView();
@@ -420,7 +420,7 @@ export function registerSidebarEvents(ctx) {
     if (e.target.closest('[data-open-remote-monitor]')) {
       state.viewMode = 'remote-monitor';
       state.selectedTaskId = null;
-      sidebarEl.classList.remove('open');
+      setSidebarOpen(false);
       closePanel();
       renderSidebar();
       renderView();
@@ -432,7 +432,7 @@ export function registerSidebarEvents(ctx) {
       state.viewMode = 'memory-approvals';
       state.memoryApprovalProjId = scope === 'global' ? null : scope;
       if (scope && scope !== 'global') state.projId = scope;
-      sidebarEl.classList.remove('open');
+      setSidebarOpen(false);
       renderSidebar();
       renderView();
       return;
@@ -444,7 +444,7 @@ export function registerSidebarEvents(ctx) {
       state.viewMode = 'history';
       state.historyScope = { kind: kind === 'ceo' ? 'ceo' : 'project', projId };
       if (projId) state.projId = projId;
-      sidebarEl.classList.remove('open');
+      setSidebarOpen(false);
       renderSidebar();
       renderView();
       return;
@@ -523,7 +523,7 @@ export function registerSidebarEvents(ctx) {
       state.viewMode = 'project';
       state.projId = pid;
       state.scopeType = scope;
-      sidebarEl.classList.remove('open');
+      setSidebarOpen(false);
       renderSidebar();
       renderView();
       return;
@@ -603,7 +603,7 @@ export function registerSidebarEvents(ctx) {
       state.selectedUserSeq = null;
       state.selectedRequestId = null;
       state.debugReqIndex = null;
-      sidebarEl.classList.remove('open');
+      setSidebarOpen(false);
       closePanel();
       void refreshAll();
       return;
@@ -636,7 +636,7 @@ export function registerSidebarEvents(ctx) {
       state.debugReqIndex = null;
       const dbgSummary = document.getElementById('debug-summary');
       if (dbgSummary) dbgSummary.textContent = '上下文';
-      sidebarEl.classList.remove('open');
+      setSidebarOpen(false);
       window.dispatchEvent(new CustomEvent('ha:agent-changed', { detail: { agentKey: nextAgentKey } }));
       void refreshAll();
       return;

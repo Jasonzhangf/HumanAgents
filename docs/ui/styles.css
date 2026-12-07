@@ -3325,7 +3325,8 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
   background: rgba(0, 0, 0, 0.54);
   backdrop-filter: blur(2px);
 }
-.sidebar-backdrop.hidden { display: none; }
+.sidebar-backdrop.hidden,
+.sidebar:not(.open) + .sidebar-backdrop { display: none !important; }
 
 /* Tablet (760px–1024px): collapsible docked sidebar */
 @media (min-width: 760px) and (max-width: 1024px) {

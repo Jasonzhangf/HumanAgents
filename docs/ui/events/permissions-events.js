@@ -19,6 +19,7 @@ export function registerPermissionsEvents(ctx) {
       state.viewMode = 'approval-inbox';
       state.selectedTaskId = null;
       sidebarEl.classList.remove('open');
+      document.getElementById('sidebar-backdrop')?.classList.add('hidden');
       closePanel();
       renderSidebar();
       renderView();
