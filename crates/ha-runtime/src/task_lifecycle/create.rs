@@ -1,5 +1,97 @@
 use super::*;
 
+/// 任务创建入站信任级别（`BUG-0025`）。
+///
+/// 唯一任务创建入口 [`KernelRuntime::create_task`] 要求调用方**显式声明**自己来自哪一侧信任
+/// 边界，把「是否外部」从注释约定升级为类型系统强制：
+/// - [`CreateTrustLevel::External`]：外部信任边界（HTTP / ACP / CLI 等非受信调用者）。运行时
+///   据此只放行 `<project>:explicit` 与 `global:ceo` 目标，禁止直接创建 `implicit` / `memory` /
+///   `patrol` 内部执行角色任务。
+/// - [`CreateTrustLevel::Internal`]：项目内部受信自治组件（memory / watchdog / patrol / tickets /
+///   dispatch / intake 等）。其目标由内部编排规则约束（跨项目红线在 `dispatch/task/create.rs`
+///   已先行校验），入口本身不再重复判角色；这是有意为之 —— 生产内部调用的 `creator_id` 形状
+///   极不统一且不可解析（`framework-memory-auditor`、`framework-monitor`、
+///   `framework-memory-reconciler:{run}:{scope}` 多冒号 key、裸 `"user"` 等），任何启发式身份
+///   解析都会误杀内部自治调用。
+///
+/// 因此「唯一不可绕过」由唯一入口 + 必填类型化信任级别共同保证，而非依赖调用方自觉。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CreateTrustLevel {
+    External,
+    Internal,
+}
+
+/// 外部入站允许的目标角色集合（`BUG-0025`）：跨项目封装红线规定外部颗粒度止步于
+/// `<project>:explicit` 与全局 `global:ceo`。
+const EXTERNAL_ALLOWED_ROLES: [ConsoleAgentRole; 2] =
+    [ConsoleAgentRole::Explicit, ConsoleAgentRole::Ceo];
+
+/// 把 `AgentKeyParseError.reason` 投影为人类可读中文文案（`BUG-0025`）。
+///
+/// 形状判据与文案的唯一真源都是 [`ha_types::parse_canonical_agent_key`] 及其
+/// [`ha_types::AgentKeyParseReason`] 的 `Display`：这里只做「枚举 -> 文案」的无损投影，
+/// **不**重新判断形状（不再 trim / split / 判空），也**不**自写第二份文案，否则规范会立刻
+/// 漂移成两份。
+fn describe_parse_reason(reason: ha_types::AgentKeyParseReason) -> String {
+    reason.to_string()
+}
+
+/// Fail-closed 校验「单个」外部入站目标字段（`BUG-0025`）。
+///
+/// 放行条件有且仅有两条：
+/// 1. 形状合规，且角色属于 [`EXTERNAL_ALLOWED_ROLES`]；
+/// 2. `ceo` 必须落在全局项目（`canonical.is_global`，`gp-mvp:ceo` 已被归一为 `global:ceo`）。
+///    `<project>:ceo` 一律拒绝 —— 跨项目封装红线规定 CEO 颗粒度是 `global:ceo`。
+///
+/// 形状判定再次重申只有唯一真源 [`ha_types::parse_canonical_agent_key`]。
+fn assert_external_target_field(field: &str, raw_target: &str) -> Result<(), KernelError> {
+    let canonical = ha_types::parse_canonical_agent_key(raw_target).map_err(|e| {
+        KernelError::InboundRoleForbidden {
+            target: raw_target.to_string(),
+            reason: format!("{field}：{}", describe_parse_reason(e.reason)),
+        }
+    })?;
+    if !EXTERNAL_ALLOWED_ROLES.contains(&canonical.role) {
+        return Err(KernelError::InboundRoleForbidden {
+            target: raw_target.to_string(),
+            reason: format!("{field}：外部入口仅允许 <project>:explicit 与 global:ceo 目标"),
+        });
+    }
+    if canonical.role == ConsoleAgentRole::Ceo && !canonical.is_global {
+        return Err(KernelError::InboundRoleForbidden {
+            target: raw_target.to_string(),
+            reason: format!(
+                "{field}：ceo 目标必须是全局项目 global:ceo，禁止跨项目 <project>:ceo"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Fail-closed 判定外部入站目标是否被允许（`BUG-0025`）。
+///
+/// **两个目标字段各自都要单独校验**：`agent_key` 与 `initial_owner` 在实际建单路径上并不等价
+/// 互斥，任一字段都会参与 `task_create_op` 的 `current_owner` / `agent_key` 回落
+/// （`initial_owner.or(agent_key)` 决定执行者 owner，`agent_key.or(current_owner)` 决定
+/// `agentKey`），而 `turn_loop` 取 `current_owner` 作为执行 holder。因此只看其一必然错位：
+/// `agent_key="p:explicit"` + `initial_owner="p:implicit"` 会放行守卫却让内部 implicit 实际执行。
+/// 这里对每个已给出的字段分别严格校验，任一违规即拒绝。
+///
+/// 唯一的放行情形是「目标缺省」（`agent_key` 与 `initial_owner` 均为 `None`）——此时按既有
+/// 默认 CEO 语义建单。一旦调用方显式给了目标字符串，哪怕只是空白，都必须严格解析：空白不是
+/// "没给"，否则 `agentKey: ""` 会带着空串进入回落，语义不可控。
+fn assert_external_target_allowed(input: &TaskCreateInput) -> Result<(), KernelError> {
+    for (field, raw_target) in [
+        ("agent_key", input.agent_key.as_deref()),
+        ("initial_owner", input.initial_owner.as_deref()),
+    ] {
+        if let Some(raw_target) = raw_target {
+            assert_external_target_field(field, raw_target)?;
+        }
+    }
+    Ok(())
+}
+
 impl KernelRuntime {
     /// Maximum concurrent live Implicit Agent sessions allowed per project.
     pub const MAX_LIVE_IMPLICIT_SESSIONS_PER_PROJECT: usize = 8;
@@ -94,7 +186,14 @@ impl KernelRuntime {
         self: &Arc<Self>,
         input: TaskCreateInput,
         auto_dispatch: bool,
+        trust: CreateTrustLevel,
     ) -> Result<ProjectedTask, KernelError> {
+        // 0) Inbound role gate (`BUG-0025`): the single creation entry carries its trust level, so
+        //    no caller can reach task creation without deciding it. The check runs before any
+        //    session reuse, journal append or enqueue side effect.
+        if trust == CreateTrustLevel::External {
+            assert_external_target_allowed(&input)?;
+        }
         // 1) Explicit / CEO Single Persistent Main Session Law:
         //    Every Explicit Agent and CEO has ONE canonical Main Session. Unless explicitly
         //    creating a side topic, ALL new user requests, tickets, and restarts reuse/reopen
@@ -304,5 +403,355 @@ impl KernelRuntime {
             self.enqueue(&tid)?;
         }
         Ok(self.get_task(&tid).unwrap())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    fn isolated_runtime() -> (Arc<KernelRuntime>, std::path::PathBuf) {
+        let dir = std::env::temp_dir()
+            .join(format!("ha-inbound-gate-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).expect("create temp data root");
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        (KernelRuntime::new(cfg, false), dir)
+    }
+
+    /// Build a create input that targets `agent_key` verbatim (including empty / whitespace).
+    fn input_with_target(agent_key: Option<&str>, initial_owner: Option<&str>) -> TaskCreateInput {
+        TaskCreateInput {
+            title: "Inbound gate probe".into(),
+            directive: "probe".into(),
+            project_id: Some("p1".into()),
+            agent_key: agent_key.map(ToString::to_string),
+            initial_owner: initial_owner.map(ToString::to_string),
+            ..Default::default()
+        }
+    }
+
+    /// The reported fail-open: `agentKey: ""` and `agentKey: "   "` must be REJECTED, not treated
+    /// as "target omitted". An empty string becomes a real `agent_key` in `task_create_op`, so
+    /// passing it through makes `creator_id` / `current_owner` fallback semantics unpredictable.
+    #[tokio::test]
+    async fn external_gate_rejects_empty_and_whitespace_agent_key() {
+        let (rt, dir) = isolated_runtime();
+        for raw in ["", "   ", "\t", "\n  "] {
+            let err = rt
+                .create_task(input_with_target(Some(raw), None), false, CreateTrustLevel::External)
+                .expect_err("empty/whitespace target must be rejected, never fail open");
+            let msg = err.to_string();
+            assert!(
+                matches!(
+                    err,
+                    KernelError::InboundRoleForbidden { ref target, .. } if target == raw
+                ),
+                "rejection must be the typed InboundRoleForbidden variant, got: {msg}"
+            );
+            assert!(
+                msg.contains(&ha_types::AgentKeyParseReason::Empty.to_string()),
+                "rejection must carry the parser's own Empty reason text, got: {msg}"
+            );
+            assert!(
+                rt.read_state().tasks.is_empty(),
+                "rejected external create must not persist any task (raw={raw:?})"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `initial_owner` is the documented fallback target, so the same fail-closed rule applies
+    /// when only `initial_owner` carries the empty value.
+    #[tokio::test]
+    async fn external_gate_rejects_empty_initial_owner_fallback() {
+        let (rt, dir) = isolated_runtime();
+        let err = rt
+            .create_task(
+                input_with_target(None, Some("  ")),
+                false,
+                CreateTrustLevel::External,
+            )
+            .expect_err("empty initial_owner fallback must be rejected");
+        assert!(matches!(
+            err,
+            KernelError::InboundRoleForbidden { .. }
+        ));
+        assert!(rt.read_state().tasks.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `None` / `None` is the ONLY allowed bypass: it is genuinely "target omitted" and keeps the
+    /// pre-existing default-CEO creation semantics.
+    #[tokio::test]
+    async fn external_gate_allows_omitted_target_only() {
+        let (rt, dir) = isolated_runtime();
+        let created = rt
+            .create_task(input_with_target(None, None), false, CreateTrustLevel::External)
+            .expect("omitted target keeps the default CEO semantics");
+        assert!(rt.read_state().tasks.contains_key(&created.snapshot.task_id));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// External callers may only address `<project>:explicit` and `global:ceo`.
+    #[tokio::test]
+    async fn external_gate_allows_only_explicit_and_ceo_roles() {
+        let (rt, dir) = isolated_runtime();
+        for ok_target in ["p1:explicit", "global:ceo"] {
+            rt.create_task(
+                input_with_target(Some(ok_target), None),
+                false,
+                CreateTrustLevel::External,
+            )
+            .unwrap_or_else(|e| panic!("{ok_target} must be allowed for external callers: {e}"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Blocking #1: the gate must validate the SAME object that actually executes.
+    ///
+    /// `task_create_op` computes `current_owner = initial_owner.or(agent_key)` and `turn_loop` takes
+    /// `current_owner` as the execution holder, so `initial_owner` wins over `agent_key`. A guard
+    /// that only inspects `agent_key` therefore lets `agent_key="p1:explicit"` +
+    /// `initial_owner="p1:implicit"` through while the internal `implicit` role actually executes.
+    /// Both fields are validated independently, so either direction is rejected.
+    #[tokio::test]
+    async fn external_gate_rejects_either_field_targeting_internal_role() {
+        let (rt, dir) = isolated_runtime();
+        for (agent_key, initial_owner) in [
+            // agent_key looks external, but initial_owner silently wins the executor slot
+            (Some("p1:explicit"), Some("p1:implicit")),
+            // the reverse direction must not be treated as "agent_key is the only target"
+            (Some("p1:implicit"), Some("p1:explicit")),
+            // internal role smuggled through either single field
+            (None, Some("p1:implicit")),
+            (Some("p1:implicit"), None),
+            // memory / patrol must be equally unreachable from either field
+            (Some("p1:explicit"), Some("p1:memory")),
+            (Some("p1:explicit"), Some("p1:patrol")),
+            // malformed / empty value on the secondary field must not be ignored either
+            (Some("p1:explicit"), Some("")),
+            (Some("p1:explicit"), Some("   ")),
+            (Some("p1:explicit"), Some("p1:")),
+            (Some("p1:explicit"), Some(":explicit")),
+            (Some("p1:explicit"), Some("a:b:c")),
+            (Some("p1:explicit"), Some("p1:Explicit")),
+        ] {
+            match rt.create_task(
+                input_with_target(agent_key, initial_owner),
+                false,
+                CreateTrustLevel::External,
+            ) {
+                Err(e) => assert!(
+                    matches!(e, KernelError::InboundRoleForbidden { .. }),
+                    "agent_key={agent_key:?} initial_owner={initial_owner:?}: \
+                     rejection must be typed InboundRoleForbidden, got {e}"
+                ),
+                Ok(_) => panic!(
+                    "agent_key={agent_key:?} initial_owner={initial_owner:?} must be rejected: \
+                     both target fields decide who actually executes"
+                ),
+            }
+        }
+        assert!(
+            rt.read_state().tasks.is_empty(),
+            "no rejected multi-field target may persist a task"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The mirror case: when BOTH fields name an allowed external target, creation must succeed —
+    /// the per-field validation must not degenerate into "any second field is suspicious".
+    #[tokio::test]
+    async fn external_gate_allows_both_fields_when_both_are_external() {
+        let (rt, dir) = isolated_runtime();
+        rt.create_task(
+            input_with_target(Some("p1:explicit"), Some("p1:explicit")),
+            false,
+            CreateTrustLevel::External,
+        )
+        .expect("both fields naming p1:explicit is a legal external target");
+        rt.create_task(
+            input_with_target(Some("global:ceo"), Some("global:ceo")),
+            false,
+            CreateTrustLevel::External,
+        )
+        .expect("both fields naming global:ceo is a legal external target");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Blocking #2: the cross-project encapsulation redline puts CEO at `global:ceo` only, so a
+    /// `<project>:ceo` target must be rejected — while the legacy `gp-mvp:ceo` alias (normalized
+    /// to `global:ceo` by the canonical parser) stays legal.
+    #[tokio::test]
+    async fn external_gate_rejects_project_scoped_ceo() {
+        let (rt, dir) = isolated_runtime();
+        for project_ceo in ["proj-x:ceo", "p1:ceo"] {
+            match rt.create_task(
+                input_with_target(Some(project_ceo), None),
+                false,
+                CreateTrustLevel::External,
+            ) {
+                Err(e) => {
+                    assert!(
+                        matches!(e, KernelError::InboundRoleForbidden { .. }),
+                        "{project_ceo}: must be typed InboundRoleForbidden, got {e}"
+                    );
+                }
+                Ok(_) => panic!("{project_ceo} must be rejected: CEO granularity is global:ceo only"),
+            }
+        }
+        assert!(rt.read_state().tasks.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `gp-mvp:ceo` and `global:ceo` both resolve to the global CEO and stay allowed.
+    #[tokio::test]
+    async fn external_gate_allows_global_ceo_aliases() {
+        let (rt, dir) = isolated_runtime();
+        for ok_ceo in ["global:ceo", "gp-mvp:ceo"] {
+            rt.create_task(
+                input_with_target(Some(ok_ceo), None),
+                false,
+                CreateTrustLevel::External,
+            )
+            .unwrap_or_else(|e| panic!("{ok_ceo} must be allowed for external callers: {e}"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Surrounding whitespace around an otherwise canonical key is normalized by
+    /// `ha_types::parse_canonical_agent_key` (it trims by design), so `" p1:explicit "` is a legal
+    /// external target. This pins that intentional behaviour so a future trim removal is caught.
+    #[tokio::test]
+    async fn external_gate_normalizes_surrounding_whitespace() {
+        let (rt, dir) = isolated_runtime();
+        rt.create_task(
+            input_with_target(Some("  p1:explicit  "), None),
+            false,
+            CreateTrustLevel::External,
+        )
+        .expect("surrounding whitespace is trimmed by the canonical parser");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every non-conforming or internal-execution target is rejected fail-closed.
+    #[tokio::test]
+    async fn external_gate_rejects_non_explicit_targets() {
+        let (rt, dir) = isolated_runtime();
+        let rejected = [
+            // bare aliases (no colon)
+            "implicit",
+            "memory",
+            "worker",
+            "ceo",
+            // internal execution roles
+            "p1:implicit",
+            "p1:memory",
+            "p1:patrol",
+            // unknown / mis-cased roles
+            "p1:worker",
+            "p1:unknown",
+            "p1:Implicit",
+            "p1:EXPLICIT",
+            // malformed shapes
+            "p1:",
+            ":explicit",
+            "p1:explicit:extra",
+            "p1::explicit",
+            "p1:explicit\u{3000}garbage",
+        ];
+        for raw in rejected {
+            match rt.create_task(
+                input_with_target(Some(raw), None),
+                false,
+                CreateTrustLevel::External,
+            ) {
+                Err(e) => assert!(
+                    matches!(e, KernelError::InboundRoleForbidden { .. }),
+                    "{raw}: rejection must be the typed InboundRoleForbidden variant, got {e}"
+                ),
+                Ok(_) => panic!("{raw} must be rejected by the external inbound gate"),
+            }
+        }
+        assert!(
+            rt.read_state().tasks.is_empty(),
+            "no rejected external target may persist a task"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Blocking #3: the rejection `reason` must be a direct projection of
+    /// `AgentKeyParseError.reason` — the gate must not carry a second, hand-rolled shape
+    /// classifier (the removed `raw_target.trim().is_empty()` branch). Each malformed shape is
+    /// first classified by the canonical parser, so the reason text tracks the parser's own enum.
+    #[tokio::test]
+    async fn external_gate_projects_parser_reason_for_malformed_shapes() {
+        let (rt, dir) = isolated_runtime();
+        let cases: [(&str, ha_types::AgentKeyParseReason); 6] = [
+            ("", ha_types::AgentKeyParseReason::Empty),
+            ("   ", ha_types::AgentKeyParseReason::Empty),
+            ("p:", ha_types::AgentKeyParseReason::EmptyRoleSegment),
+            (":explicit", ha_types::AgentKeyParseReason::EmptyProjectSegment),
+            ("a:b:c", ha_types::AgentKeyParseReason::ExtraSeparator),
+            ("p:Explicit", ha_types::AgentKeyParseReason::UnknownRoleSegment),
+        ];
+        for (raw, reason) in cases {
+            let err = match rt.create_task(
+                input_with_target(Some(raw), None),
+                false,
+                CreateTrustLevel::External,
+            ) {
+                Err(e) => e,
+                Ok(_) => panic!("{raw:?} must be rejected by the external gate"),
+            };
+            let KernelError::InboundRoleForbidden { target, reason: msg } = err else {
+                panic!("{raw:?}: must be typed InboundRoleForbidden");
+            };
+            assert_eq!(target, raw, "rejection must carry the offending target verbatim");
+            // The message is the parser reason's own text, proving a single source of truth.
+            assert!(
+                msg.contains(&reason.to_string()),
+                "{raw:?}: rejection reason must be projected from AgentKeyParseReason::{reason:?} \
+                 (`{}`), got {msg:?}",
+                reason
+            );
+        }
+        assert!(rt.read_state().tasks.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Blocking #5: the only bypass is genuinely "target omitted" (`None` on both fields), and the
+    /// plain external `explicit` target stays allowed.
+    #[tokio::test]
+    async fn external_gate_allows_omitted_or_explicit_target() {
+        let (rt, dir) = isolated_runtime();
+        rt.create_task(input_with_target(None, None), false, CreateTrustLevel::External)
+            .expect("both fields omitted keeps the default CEO semantics");
+        rt.create_task(
+            input_with_target(Some("p:explicit"), None),
+            false,
+            CreateTrustLevel::External,
+        )
+        .expect("p:explicit is an allowed external target");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Internal autonomous components keep their pre-existing freedom: `:implicit` targets stay
+    /// legal so memory / watchdog / patrol / ticket orchestration is never falsely killed.
+    #[tokio::test]
+    async fn internal_trust_does_not_check_target_role() {
+        let (rt, dir) = isolated_runtime();
+        rt.create_task(
+            input_with_target(Some("p1:implicit"), None),
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("internal orchestration must be able to target :implicit");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -32,9 +32,10 @@ mod provider_router;
 mod patrol_timer_runtime;
 mod projection;
 
+pub use turn_loop::AgentDebugContextProjection;
 pub use patrol_timer_runtime::{PatrolSubscription, PatrolTickOutcome, TimerScheduleRecord};
 pub use projection::{AgentNode, ProjectNode, ProjectedTask, WorkspaceNode, WorkspaceRegistry};
-pub use turn_loop::AgentDebugContextProjection;
+pub use task_lifecycle::CreateTrustLevel;
 
 use crate::workspace::{load_or_init_workspaces, load_runtime_settings, write_file_atomic};
 use ha_config::KernelRuntimeConfig;
@@ -623,6 +624,7 @@ mod tests {
                     ..Default::default()
                 },
                 true,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let t2 = rt
@@ -635,6 +637,7 @@ mod tests {
                     ..Default::default()
                 },
                 true,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
 
@@ -662,6 +665,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         assert_eq!(t_other.snapshot.current_owner.as_deref(), Some("p2:implicit"));
@@ -691,6 +695,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let blocked = rt
@@ -758,6 +763,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let _ = rt
@@ -795,6 +801,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let bulk_blocked = rt
@@ -1090,6 +1097,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let sandbox = ha_types::SandboxConfig::default();
@@ -1200,6 +1208,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let tid = task.snapshot.task_id.clone();
@@ -1373,6 +1382,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let tid = task.snapshot.task_id.clone();
@@ -1526,6 +1536,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let tid = task.snapshot.task_id.clone();
@@ -1748,6 +1759,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         rt.escalate_task_blocked(
@@ -1768,6 +1780,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         rt.escalate_task_blocked_with_capability(
@@ -1920,6 +1933,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
 
@@ -2023,6 +2037,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let child = rt
@@ -2038,6 +2053,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let handed = rt.return_ownership_to_creator(
@@ -2090,6 +2106,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let tid1 = t1.snapshot.task_id.clone();
@@ -2144,6 +2161,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let tid2 = t2.snapshot.task_id.clone();
@@ -2188,6 +2206,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let pid = parent.snapshot.task_id.clone();
@@ -2464,6 +2483,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let child = rt
@@ -2479,6 +2499,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         // Close parent first, then leave child in ReadyForReview owned by implicit
@@ -2595,6 +2616,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
 
@@ -2723,6 +2745,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let tried = std::collections::HashSet::new();
@@ -2766,6 +2789,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         rt.write_state()
@@ -2883,6 +2907,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let tid = created.snapshot.task_id;
@@ -2936,6 +2961,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let child = rt
@@ -2951,6 +2977,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let anchor = rt
@@ -3037,6 +3064,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap()
             .snapshot;
@@ -3078,6 +3106,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap()
             .snapshot;
@@ -3127,6 +3156,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         assert!(!rt.task_requires_plan_and_review(&fast_parent.snapshot.task_id));
@@ -3165,6 +3195,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         assert!(rt.task_requires_plan_and_review(&complex_parent.snapshot.task_id));
@@ -3225,6 +3256,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let leaf_spawn_blocked = rt
@@ -3261,6 +3293,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let lvl2 = rt
@@ -3276,6 +3309,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let depth_blocked = rt

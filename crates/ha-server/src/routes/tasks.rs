@@ -1,5 +1,6 @@
 use crate::AppState;
 use ha_runtime::OrchestrationGateway;
+use ha_runtime::CreateTrustLevel;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -12,7 +13,7 @@ use super::api::compact_projected_task;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures_util::stream::Stream;
 use ha_operators::projection_op::{compact_checkpoint, compact_debug_request, truncate_json_strings};
-use ha_types::ImageAttachment;
+use ha_types::{ImageAttachment, KernelError};
 use std::convert::Infallible;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
@@ -136,28 +137,11 @@ pub async fn create_task(
     State(st): State<AppState>,
     Json(body): Json<CreateTaskBody>,
 ) -> Response {
-    // External HTTP entry boundary (BUG-0025): external callers may ONLY target Explicit / CEO
-    // agents, never `:implicit` / `:memory` / `:patrol` internal execution agents directly.
-    if let Some(ref raw_key) = body.agent_key {
-        let trimmed = raw_key.trim();
-        if !trimmed.is_empty() && trimmed.contains(':') {
-            let role = ha_types::ConsoleAgentRole::from_agent_key(trimmed);
-            if !matches!(
-                role,
-                ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
-            ) {
-                return (
-                    StatusCode::FORBIDDEN,
-                    Json(json!({
-                        "error": format!(
-                            "外部 API 边界拒绝：外部入口仅允许投递至项目显式 Agent（:explicit）或 CEO，禁止直接创建非显式 Agent 任务（{trimmed}）。"
-                        )
-                    })),
-                )
-                    .into_response();
-            }
-        }
-    }
+    // External HTTP entry (`BUG-0025`): this handler owns *only* the HTTP mapping. The inbound
+    // role gate lives exclusively in `KernelRuntime::create_task(.., CreateTrustLevel::External)`,
+    // which returns the typed `KernelError::InboundRoleForbidden`. Duplicating role checks here
+    // would create a second source of truth (and the previous copy was already bypassed by the
+    // sibling audit routes).
     let title = body
         .title
         .filter(|s| !s.trim().is_empty())
@@ -174,10 +158,23 @@ pub async fn create_task(
             ..Default::default()
         },
         true,
+        CreateTrustLevel::External,
     ) {
         Ok(task) => (StatusCode::CREATED, Json(json!(task))).into_response(),
-        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
+        Err(err) => inbound_create_error_response(err),
     }
+}
+
+/// Map a task-creation `KernelError` onto its HTTP status (`BUG-0025`).
+///
+/// Typed matching, never string-prefix matching: an inbound role violation is a client
+/// authorization failure (`403`), everything else stays `400`.
+fn inbound_create_error_response(err: KernelError) -> Response {
+    let status = match err {
+        KernelError::InboundRoleForbidden { .. } => StatusCode::FORBIDDEN,
+        _ => StatusCode::BAD_REQUEST,
+    };
+    (status, Json(json!({ "error": err.to_string() }))).into_response()
 }
 
 pub async fn get_task(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
@@ -976,6 +973,7 @@ pub async fn post_task_audit(
             ..Default::default()
         },
         true,
+        CreateTrustLevel::Internal,
     ) {
         Ok(task) => (StatusCode::CREATED, Json(json!({ "ok": true, "task": task }))).into_response(),
         Err(err) => (
@@ -1057,6 +1055,7 @@ pub async fn post_task_audit_rework(
             ..Default::default()
         },
         true,
+        CreateTrustLevel::Internal,
     ) {
         Ok(task) => (StatusCode::CREATED, Json(json!({ "ok": true, "task": task }))).into_response(),
         Err(err) => (

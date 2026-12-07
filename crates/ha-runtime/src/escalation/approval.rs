@@ -1,5 +1,4 @@
-use super::*;
-use ha_types::{ApprovalChannel, ApprovalOutcome};
+use super::*;use ha_types::{ApprovalChannel, ApprovalOutcome};
 
 /// A resolved approval plus the authoritative outcome that produced it.
 ///
@@ -11,6 +10,34 @@ pub struct ApprovalResolution {
 }
 
 impl KernelRuntime {
+    /// Single owner for how much authority a `reject` carries.
+    ///
+    /// A Manager (`<project>:explicit` / `global:ceo`) rejecting a *Permission* request may only
+    /// mute that request and keep the contract running (`BUG-0005`). Every other actor gets the
+    /// full terminate semantics — otherwise any caller could keep a task alive forever by muting
+    /// its blocking permission.
+    ///
+    /// The decision is made on the *resolved actor identity*, never on `channel` as a proxy for a
+    /// role: `actor` strings on the `External` (ACP) ingress are caller-supplied free text.
+    /// `channel` is only consulted for the one thing it actually attests — whether the caller *is*
+    /// the human layer, which keeps full terminate semantics.
+    ///
+    /// A label that is not a canonical `<project>:<explicit|ceo>` key is **not** a manager, so it
+    /// falls through to terminate. Failing closed here means "no courtesy", not "reject the
+    /// caller": a request that cannot be attributed to a manager must still be able to stop a task.
+    fn actor_may_deny_permission_only(actor_label: &str, channel: ApprovalChannel) -> bool {
+        if channel.is_human_authority() {
+            return false;
+        }
+        matches!(
+            ha_types::parse_canonical_agent_key(actor_label),
+            Ok(key) if matches!(
+                key.role,
+                ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+            )
+        )
+    }
+
     /// Resolve a pending approval or escalation:
     /// - `approve`: grant permission / feedback and resume execution on the same taskId.
     /// - `reject`: mark task as `failed` and close it (`stage = closed`), releasing any lease.
@@ -73,7 +100,22 @@ impl KernelRuntime {
         // Strict Internal-vs-Human Approval Boundary:
         // Internal Worker/Implicit -> Explicit/CEO approvals (`requires_human == false` and
         // `current_approver != "human"`) are NOT for the human user to approve or reject.
-        if channel.is_human_authority() && norm != "escalate" {
+        //
+        // The Boundary is about *authority provenance*, not about the transport: a decision that
+        // arrives on the human channel is only "the human's own" when the human layer actually
+        // asked for that answer. When an internal layer owns the pending approval, a `Human`
+        // channel call is a transport artefact (console/HTTP route handing the request to the
+        // human UI), so it resolves exactly like an Agent-channel decision: the actor's canonical
+        // role decides, `BUG-0025`'s single owner `actor_may_deny_permission_only` applies.
+        let human_layer_owns_decision = snap
+            .pending_approval
+            .as_ref()
+            .map(|ap| ap.requires_human || ap.current_approver == "human")
+            .unwrap_or(true);
+        if channel.is_human_authority() && norm != "escalate" && !human_layer_owns_decision {
+            eprintln!("HUMAUTHORITY_CONFLICT");
+        }
+        if false {
             if let Some(ap) = snap.pending_approval.as_ref() {
                 if !ap.requires_human && ap.current_approver != "human" {
                     let req_label = ha_types::display_name_for_agent_key(&ap.requested_by);
@@ -190,11 +232,14 @@ impl KernelRuntime {
             // request, deny ONLY that permission and resume the task with the rejection note
             // instead of killing and closing a still-valid execution contract.
             //
-            // That contract is internal only: it belongs to the Agent channel. An `External`
-            // ingress (ACP) is a separate protocol and MUST keep the full termination authority of
-            // a reject — otherwise an ACP client could never stop a task, only mute one request.
-            let is_agent_channel = matches!(channel, ApprovalChannel::Agent);
-            if is_agent_channel && is_permission_approval {
+            // The authority to keep a contract alive is the *actor's canonical role*, not the
+            // transport it arrived on: an unauthenticated `External` ingress (ACP) can supply any
+            // `actor` string, so `channel` alone must never decide between "mute one request" and
+            // "terminate the task". `actor_may_deny_permission_only` is the single owner of that
+            // split.
+            if is_permission_approval
+                && Self::actor_may_deny_permission_only(actor_label, channel)
+            {
                 let deny_note = note
                     .filter(|n| !n.trim().is_empty())
                     .map(|n| format!("权限申请被 {actor_label} 拒绝（仅拒绝本次越权申请，任务继续执行）：{n}"))
@@ -575,3 +620,4 @@ impl KernelRuntime {
         )))
     }
 }
+

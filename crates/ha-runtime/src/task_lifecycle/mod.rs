@@ -8,6 +8,8 @@ mod create;
 mod queries;
 mod transitions;
 
+pub use create::CreateTrustLevel;
+
 struct ActiveTaskGuard {
     rt: Arc<KernelRuntime>,
     task_id: String,

@@ -437,6 +437,7 @@ impl KernelRuntime {
 
 #[cfg(test)]
 mod tests {
+    use crate::CreateTrustLevel;
     use super::*;
     use super::cli_args::build_agy_probe_args;
     use ha_operators::retry_op::RetryError;
@@ -493,6 +494,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let mut snap = created.snapshot;

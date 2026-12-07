@@ -1,3 +1,4 @@
+use crate::CreateTrustLevel;
 use crate::KernelRuntime;
 use ha_operators::intake_op::ExplicitIntakeDecision;
 use ha_operators::invoke_model_codec;
@@ -46,6 +47,7 @@ impl KernelRuntime {
                 ..Default::default()
             },
             true,
+            CreateTrustLevel::Internal,
         )?;
         self.append_chat(
             "system",
@@ -400,6 +402,7 @@ impl KernelRuntime {
                             ..Default::default()
                         },
                         true,
+            CreateTrustLevel::Internal,
                     )?;
                     return Ok(json!({
                         "decision": { "kind": "dispatch", "referencedTaskId": target_tid },
@@ -416,6 +419,7 @@ impl KernelRuntime {
                             ..Default::default()
                         },
                         false,
+            CreateTrustLevel::Internal,
                     )?;
                     let mut m = BTreeMap::new();
                     m.insert("question".into(), Value::String(question.clone()));
@@ -468,6 +472,7 @@ impl KernelRuntime {
                             ..Default::default()
                         },
                         true,
+            CreateTrustLevel::Internal,
                     )?;
                     return Ok(json!({ "decision": { "kind": "dispatch" }, "task": created }));
                 }
@@ -491,6 +496,7 @@ impl KernelRuntime {
                 ..Default::default()
             },
             true,
+            CreateTrustLevel::Internal,
         )?;
         Ok(json!({ "decision": { "kind": "dispatch" }, "task": created }))
     }

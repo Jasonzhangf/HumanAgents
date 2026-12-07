@@ -1,4 +1,5 @@
 use super::*;
+use crate::CreateTrustLevel;
 
 impl KernelRuntime {
     pub(super) async fn handle_task_mutate_tool(
@@ -211,6 +212,20 @@ impl KernelRuntime {
                 let Some(existing) = self.get_task(tid) else {
                     return Some(err(format!("unknown task: {tid}")));
                 };
+                let previous_status = existing.snapshot.status;
+                // `BUG-0025` second bypass closure: the tool path must go through the single
+                // guarded resume transition — never `enqueue` directly. `resume_task_by_actor`
+                // validates archived / terminal / `TaskStage::Closed` **before** any side effect
+                // (`task.resumed` append, snapshot commit, queue push), so a rejected resume
+                // leaves the Journal and scheduler state untouched.
+                // `holder` is the acting owner's agent key resolved by the turn loop
+                // (`current_owner` / `agent_key` / CEO fallback), i.e. the true resume actor.
+                let actor = holder;
+                if let Err(e) = self.resume_task_by_actor(tid, actor) {
+                    return Some(err(e.to_string()));
+                }
+                // Directive write runs **after** the state gate passed: a rejected resume can no
+                // longer pollute the Journal with a directive / stage change.
                 if let Some(d) = new_dir {
                     let mut upd = std::collections::BTreeMap::new();
                     upd.insert("directive".into(), serde_json::Value::String(d.to_string()));
@@ -222,10 +237,7 @@ impl KernelRuntime {
                         return Some(err(format!("task.resume 更新指令失败：{e}")));
                     }
                 }
-                match self.enqueue(tid) {
-                    Ok(()) => Some(ok(json!({ "resumed": true, "taskId": tid, "previousStatus": existing.snapshot.status }).to_string())),
-                    Err(e) => Some(err(e.to_string())),
-                }
+                Some(ok(json!({ "resumed": true, "taskId": tid, "previousStatus": previous_status }).to_string()))
             }
             "task.update" => {
                 let tid = call
@@ -363,6 +375,7 @@ impl KernelRuntime {
                                     ..Default::default()
                                 },
                                 true,
+                                CreateTrustLevel::Internal,
                             ) {
                                 Ok(created) => {
                                     return Some(ok(json!({
@@ -477,5 +490,204 @@ impl KernelRuntime {
             }
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use ha_types::{TaskSnapshot, TaskStatus};
+    use std::collections::BTreeMap;
+
+    /// Isolated runtime rooted in a fresh temp dir (fake provider = no live model calls).
+    fn isolated_runtime() -> (Arc<KernelRuntime>, std::path::PathBuf) {
+        let dir = std::env::temp_dir()
+            .join(format!("ha-resume-tool-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).expect("create temp data root");
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        (KernelRuntime::new(cfg, false), dir)
+    }
+
+    /// Install a task with an explicit status/stage so the tool path is exercised against real
+    /// `RuntimeState` / Journal truth rather than a mocked return value.
+    fn install_task(
+        rt: &Arc<KernelRuntime>,
+        task_id: &str,
+        status: TaskStatus,
+        stage: Option<TaskStage>,
+    ) -> TaskSnapshot {
+        let mut cm = BTreeMap::new();
+        cm.insert("title".into(), json!(format!("Title {task_id}")));
+        cm.insert("directive".into(), json!("original directive"));
+        cm.insert("projectId".into(), json!("p-resume-tool"));
+        let _ = rt
+            .store
+            .append(&rt.store.journal_path(task_id), "task.created", cm);
+        let mut snap: TaskSnapshot = serde_json::from_value(json!({
+            "taskId": task_id,
+            "title": format!("Title {task_id}"),
+            "directive": "original directive",
+            "projectId": "p-resume-tool",
+            "status": status,
+            "ownerEpoch": 0,
+            "createdAt": chrono::Utc::now().to_rfc3339(),
+            "updatedAt": chrono::Utc::now().to_rfc3339(),
+        }))
+        .expect("deserialize base task snapshot");
+        snap.status = status;
+        snap.stage = stage;
+        rt.write_state().tasks.insert(task_id.to_string(), snap.clone());
+        snap
+    }
+
+    /// Real Journal truth: how many `task.resumed` entries exist on disk for this task.
+    fn journal_kind_count(rt: &Arc<KernelRuntime>, task_id: &str, kind: &str) -> usize {
+        rt.read_task_journal_tail(task_id, 500)
+            .iter()
+            .filter(|e| e.kind == kind)
+            .count()
+    }
+
+    /// Real scheduler truth: is the task in `state.active` or `state.queue`?
+    fn queued_or_active(rt: &Arc<KernelRuntime>, task_id: &str) -> bool {
+        let st = rt.read_state();
+        st.active.contains(task_id) || st.queue.iter().any(|q| q == task_id)
+    }
+
+    /// Invoke the real tool path (`task.resume`) exactly as the turn loop does.
+    async fn call_task_resume(
+        rt: &Arc<KernelRuntime>,
+        task_id: &str,
+        directive: Option<&str>,
+    ) -> ha_types::ToolResult {
+        let snap = install_snapshot_for_call(rt, task_id);
+        let mut arguments: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+        arguments.insert("taskId".into(), json!(task_id));
+        if let Some(d) = directive {
+            arguments.insert("directive".into(), json!(d));
+        }
+        let call = ha_types::ToolCall {
+            call_id: "c-resume".into(),
+            name: "task.resume".into(),
+            arguments,
+        };
+        rt.handle_task_mutate_tool(task_id, &snap, "p-resume-tool:implicit", &call, &[])
+            .await
+            .expect("task.resume must be handled by the mutate tool path")
+    }
+
+    fn install_snapshot_for_call(rt: &Arc<KernelRuntime>, task_id: &str) -> TaskSnapshot {
+        rt.get_task(task_id)
+            .map(|t| t.snapshot)
+            .unwrap_or_else(|| panic!("task {task_id} must exist"))
+    }
+
+    /// `BUG-0025` second bypass: stage `Closed` must be rejected at the **tool** entry, with zero
+    /// Journal `task.resumed` and no scheduler membership.
+    #[tokio::test]
+    async fn task_resume_tool_rejects_closed_stage_without_side_effects() {
+        let (rt, dir) = isolated_runtime();
+        install_task(
+            &rt,
+            "tool-closed-stage",
+            TaskStatus::Running,
+            Some(TaskStage::Closed),
+        );
+
+        let res = call_task_resume(&rt, "tool-closed-stage", Some("new directive")).await;
+
+        assert!(!res.ok, "closed-stage resume must fail: {}", res.output);
+        assert!(
+            res.output.contains("已关闭任务不可 resume"),
+            "tool must surface the guarded transition error verbatim: {}",
+            res.output
+        );
+        assert_eq!(
+            journal_kind_count(&rt, "tool-closed-stage", "task.resumed"),
+            0,
+            "rejected resume must not append task.resumed to the Journal"
+        );
+        assert_eq!(
+            journal_kind_count(&rt, "tool-closed-stage", "task.updated"),
+            0,
+            "directive must not be written when the state gate rejects the resume"
+        );
+        assert!(
+            !queued_or_active(&rt, "tool-closed-stage"),
+            "rejected resume must not enter state.queue / state.active"
+        );
+        let snap = rt.get_task("tool-closed-stage").expect("task cached").snapshot;
+        assert_eq!(
+            snap.directive, "original directive",
+            "rejected resume must not overwrite the directive"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Terminal status (`Succeeded`) without `Closed` stage is equally unresumable at the tool path.
+    #[tokio::test]
+    async fn task_resume_tool_rejects_terminal_status_without_side_effects() {
+        let (rt, dir) = isolated_runtime();
+        install_task(
+            &rt,
+            "tool-succeeded",
+            TaskStatus::Succeeded,
+            Some(TaskStage::Executing),
+        );
+
+        let res = call_task_resume(&rt, "tool-succeeded", None).await;
+
+        assert!(!res.ok, "terminal-status resume must fail: {}", res.output);
+        assert!(
+            res.output.contains("已关闭任务不可 resume"),
+            "terminal status must reuse the same guarded rejection: {}",
+            res.output
+        );
+        assert_eq!(
+            journal_kind_count(&rt, "tool-succeeded", "task.resumed"),
+            0,
+            "rejected resume must append zero task.resumed entries"
+        );
+        assert!(
+            !queued_or_active(&rt, "tool-succeeded"),
+            "rejected resume must not be enqueued"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Regression guard: a legal live state still resumes through the tool path and records
+    /// exactly one `task.resumed` — proving the bypass closure did not delete the legal path.
+    #[tokio::test]
+    async fn task_resume_tool_allows_live_state_and_records_task_resumed() {
+        let (rt, dir) = isolated_runtime();
+        install_task(
+            &rt,
+            "tool-live-queued",
+            TaskStatus::Queued,
+            Some(TaskStage::Dispatching),
+        );
+
+        let res = call_task_resume(&rt, "tool-live-queued", None).await;
+
+        assert!(res.ok, "live queued task must resume: {}", res.output);
+        assert!(
+            res.output.contains("\"resumed\":true"),
+            "response shape must stay compatible (`resumed`): {}",
+            res.output
+        );
+        assert_eq!(
+            journal_kind_count(&rt, "tool-live-queued", "task.resumed"),
+            1,
+            "legal resume must append exactly one task.resumed entry"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

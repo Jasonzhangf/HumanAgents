@@ -1,3 +1,4 @@
+use crate::CreateTrustLevel;
 use super::*;
 
 impl KernelRuntime {
@@ -519,6 +520,7 @@ impl KernelRuntime {
                         ..Default::default()
                     },
                     true,
+            CreateTrustLevel::Internal,
                 ) {
                     Ok(c) => {
                         self.record_dispatch_event(

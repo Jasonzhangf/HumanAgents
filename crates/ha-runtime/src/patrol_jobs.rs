@@ -1,3 +1,4 @@
+use crate::CreateTrustLevel;
 use crate::KernelRuntime;
 use chrono::{DateTime, Utc};
 use ha_operators::patrol_op::{
@@ -361,6 +362,7 @@ impl KernelRuntime {
                 ..TaskCreateInput::default()
             },
             true,
+            CreateTrustLevel::Internal,
         )?;
 
         let created_tid = created.snapshot.task_id.clone();
