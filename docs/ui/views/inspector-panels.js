@@ -475,7 +475,21 @@ export async function openPanel(kind, taskId, els) {
       closed: ['已关闭', 'track-muted'],
       blocked: ['受阻', 'track-blocked'],
     };
-    const structuredHtml = structuredTickets.slice(0, 80).map((tk) => {
+    const ticketStatusFilter = targetContentEl.dataset.ticketStatusFilter || 'all';
+    const isTicketDone = (st) => ['resolved', 'closed', 'succeeded'].includes(st);
+    const isTicketFailed = (st) => ['failed', 'blocked', 'rejected'].includes(st);
+    const isTicketActive = (st) => !isTicketDone(st) && !isTicketFailed(st);
+    const activeTicketCnt = structuredTickets.filter((tk) => isTicketActive(String(tk.status || '').toLowerCase())).length;
+    const doneTicketCnt = structuredTickets.filter((tk) => isTicketDone(String(tk.status || '').toLowerCase())).length;
+    const failedTicketCnt = structuredTickets.filter((tk) => isTicketFailed(String(tk.status || '').toLowerCase())).length;
+    const filteredStructuredTickets = structuredTickets.filter((tk) => {
+      const st = String(tk.status || '').toLowerCase();
+      if (ticketStatusFilter === 'active') return isTicketActive(st);
+      if (ticketStatusFilter === 'done') return isTicketDone(st);
+      if (ticketStatusFilter === 'failed') return isTicketFailed(st);
+      return true;
+    });
+    const structuredHtml = filteredStructuredTickets.slice(0, 80).map((tk) => {
       const [stText, stCls] = statusLabelMap[String(tk.status || '').toLowerCase()] || [tk.status || '待处理', 'track-muted'];
       const fromLabel = formatOwnerLabel(tk.createdBy || 'user');
       const toLabel = formatOwnerLabel(tk.assigneeAgentKey || agent.key || '');
@@ -538,16 +552,32 @@ export async function openPanel(kind, taskId, els) {
     const ticketAddr = resolveAgentAddress(agent.key, state);
     const combinedHtml = `${extraTaskHtml}${structuredHtml}`;
     const totalTicketCount = structuredTickets.length + ticketTasks.filter((tk) => !tk.ticketId || !seenIds.has(tk.ticketId)).length;
+    const ticketFilterBarHtml = `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:6px 0;">
+      <span class="debug-section-title" style="margin:0;">结构化 Ticket 协作单（共 ${totalTicketCount} 条${filteredStructuredTickets.length > 80 ? ' · 显示最新 80 条' : ''}）</span>
+      <span class="dash-seg-toggle" role="tablist" aria-label="Ticket 状态筛选">
+        <button type="button" class="dash-seg-btn${ticketStatusFilter === 'all' ? ' is-active' : ''}" data-ticket-status-filter="all">全部 (${structuredTickets.length})</button>
+        <button type="button" class="dash-seg-btn${ticketStatusFilter === 'active' ? ' is-active' : ''}" data-ticket-status-filter="active">进行中 (${activeTicketCnt})</button>
+        <button type="button" class="dash-seg-btn${ticketStatusFilter === 'done' ? ' is-active' : ''}" data-ticket-status-filter="done">已完成 (${doneTicketCnt})</button>
+        <button type="button" class="dash-seg-btn${ticketStatusFilter === 'failed' ? ' is-active' : ''}" data-ticket-status-filter="failed">失败/受阻 (${failedTicketCnt})</button>
+      </span>
+    </div>`;
     const nextTicketsHtml = [
       `<div class="sub-card"><strong>当前寻址</strong><span class="agent-addr-pill">${esc(ticketAddr)}</span></div>`,
       `<form class="waiting-form" id="panel-ticket-form"><input type="text" placeholder="新增 Ticket..." required /><button type="submit" class="send-btn">建单</button></form>`,
       totalTicketCount > 0
-        ? `<div class="debug-section-title">结构化 Ticket 协作单（共 ${totalTicketCount} 条${structuredTickets.length > 80 ? ' · 显示最新 80 条' : ''}）</div><div class="timeline-list">${combinedHtml}</div>`
+        ? `${ticketFilterBarHtml}${combinedHtml ? `<div class="timeline-list">${combinedHtml}</div>` : '<div class="muted" style="font-size:12px;">当前筛选下暂无 Ticket</div>'}`
         : '<div class="muted" style="font-size:12px;">当前作用域暂无结构化 Ticket 协作单</div>',
     ].join('');
     if (targetContentEl.dataset.lastTicketsHtml !== nextTicketsHtml) {
       targetContentEl.dataset.lastTicketsHtml = nextTicketsHtml;
       targetContentEl.innerHTML = nextTicketsHtml;
+      targetContentEl.querySelectorAll('[data-ticket-status-filter]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          targetContentEl.dataset.ticketStatusFilter = btn.getAttribute('data-ticket-status-filter') || 'all';
+          delete targetContentEl.dataset.lastTicketsHtml;
+          void openPanel('tickets', taskId, els);
+        });
+      });
       document.getElementById('panel-ticket-form')?.addEventListener('submit', async (ev) => {
         ev.preventDefault();
         const ticket = ev.target.querySelector('input').value.trim();
