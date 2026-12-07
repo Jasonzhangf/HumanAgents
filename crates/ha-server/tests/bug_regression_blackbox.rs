@@ -310,23 +310,41 @@ async fn blackbox_bug_cli_http_lifecycle_create_list_close_reopen() {
 
 #[tokio::test]
 async fn blackbox_bug_0024_debug_context_matches_runtime_role_tools_and_prompt() {
+    const BASE_PROMPT: &str = include_str!("../../ha-config/prompts/base.md");
+
     let (base, _rt, dir, handle) = spawn_test_server().await;
+    eprintln!("BUG-0081 fixture data_root={}", dir.display());
     let client = reqwest::Client::new();
 
-    for (agent_key, role) in [
-        ("gp-mvp:ceo", ha_types::ConsoleAgentRole::Ceo),
-        ("proj-demo:explicit", ha_types::ConsoleAgentRole::Explicit),
-        ("proj-demo:implicit", ha_types::ConsoleAgentRole::Implicit),
+    for (agent_key, role, role_template) in [
+        (
+            "gp-mvp:ceo",
+            ha_types::ConsoleAgentRole::Ceo,
+            include_str!("../../ha-config/prompts/ceo.md"),
+        ),
+        (
+            "proj-demo:explicit",
+            ha_types::ConsoleAgentRole::Explicit,
+            include_str!("../../ha-config/prompts/explicit.md"),
+        ),
+        (
+            "proj-demo:implicit",
+            ha_types::ConsoleAgentRole::Implicit,
+            include_str!("../../ha-config/prompts/implicit.md"),
+        ),
     ] {
         let resp: Value = client
             .get(format!("{base}/api/agents/{agent_key}/debug-context"))
             .send()
             .await
             .unwrap()
+            .error_for_status()
+            .unwrap()
             .json()
             .await
             .unwrap();
-        let actual_tools: Vec<String> = resp["view"]["staticSections"]["tools"]
+        let sections = &resp["view"]["staticSections"];
+        let actual_tools: Vec<String> = sections["tools"]
             .as_array()
             .expect("tools array")
             .iter()
@@ -340,24 +358,26 @@ async fn blackbox_bug_0024_debug_context_matches_runtime_role_tools_and_prompt()
             actual_tools, expected_tools,
             "debug-context tools for {agent_key} must match ha-runtime single owner"
         );
-        assert!(
-            !resp["view"]["staticSections"]["systemPrompt"]
-                .as_str()
-                .unwrap_or("")
-                .is_empty(),
-            "systemPrompt must be populated from ha-runtime"
+        let role_prompt = sections["rolePrompt"].as_str().expect("rolePrompt string");
+        let sys_prompt = sections["systemPrompt"].as_str().expect("systemPrompt string");
+        let expected_role_prompt = format!("{}\n\n{}", BASE_PROMPT.trim(), role_template.trim());
+        assert_eq!(
+            role_prompt,
+            expected_role_prompt.as_str(),
+            "debug rolePrompt for {agent_key} must match the repository base and role templates"
         );
-        let sys_prompt = resp["view"]["staticSections"]["systemPrompt"]
-            .as_str()
-            .unwrap_or("");
         assert!(
-            sys_prompt.contains("Sandbox Permissions (DSH Policy"),
-            "systemPrompt for {agent_key} must document DSH sandbox permissions explicitly"
+            sys_prompt.contains(expected_role_prompt.as_str()),
+            "debug systemPrompt for {agent_key} must include the complete repository role prompt"
+        );
+        assert!(
+            role_prompt.contains("Never run destructive host commands"),
+            "rolePrompt for {agent_key} must retain the shared host safety constraint"
         );
         if role == ha_types::ConsoleAgentRole::Explicit {
             assert!(
-                sys_prompt.contains("Obsolete / Non-Existent Issues & Tasks (Close as `obsolete`, NOT Resolved)"),
-                "explicit systemPrompt must instruct closing obsolete issues with status=closed and obsolete note"
+                role_prompt.contains("Obsolete / Non-Existent Issues & Tasks (Close as `obsolete`, NOT Resolved)"),
+                "explicit rolePrompt must instruct closing obsolete issues with status=closed and obsolete note"
             );
         }
     }
