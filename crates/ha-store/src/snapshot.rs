@@ -262,16 +262,17 @@ impl JsonlStore {
                     // never leave the directive on the journal without the pending approval (which
                     // `task.input` would clear), i.e. a task told to wait for a human nobody can find.
                     //
-                    // `executorDirective` feeds both reader channels of a restored task:
-                    //   - `directive`, the sole channel `turn_loop/context.rs` replays into the next
-                    //     turn's model context (it never reads `waiting_question`);
-                    //   - `waiting_question`, what approval/observation readers surface first.
-                    // `reason` keeps the original tool refusal as the recorded cause and never wins
-                    // these slots.
+                    // `executorDirective` feeds `waiting_question`, what approval/observation readers
+                    // surface first. It must NOT touch `directive`: that slot is the task's ORIGINAL
+                    // instruction (written only by `task.created` / `task.updated`, guarded by
+                    // `is_empty()` on `task.input`, and restored by nothing else), so overwriting it
+                    // would permanently replace the requirement with a notice. The executor still
+                    // reads the notice — `turn_loop/context.rs` injects it from this same journal
+                    // entry into the resumed turn, in both the fresh and the live-resume path.
+                    // `reason` keeps the original tool refusal as the recorded cause.
                     match str_field(d, "executorDirective").filter(|s| !s.trim().is_empty()) {
                         Some(executor_directive) => {
-                            waiting_question = Some(executor_directive.clone());
-                            directive = executor_directive;
+                            waiting_question = Some(executor_directive);
                         }
                         None => {
                             let reason = str_field(d, "reason")

@@ -1275,7 +1275,7 @@ mod tests {
         assert_eq!(snap.status, TaskStatus::Blocked, "no resume into a retry");
         assert_ne!(snap.stage, Some(TaskStage::Executing));
         // The task's own recovery state must carry the directive, not the original tool refusal:
-        // `waitingQuestion` is what a reader (and the executor's resumed turn) sees first.
+        // `waitingQuestion` is what a reader surfaces first.
         let waiting = snap
             .waiting_question
             .clone()
@@ -1286,18 +1286,24 @@ mod tests {
             !waiting.contains("人类已处理"),
             "nobody has resolved this request yet: {waiting}"
         );
-        // The notice IS the executor's directive: `turn_loop/context.rs` replays `snap.directive`
-        // into the next turn (and never reads `waiting_question`), so this is the only channel that
-        // actually reaches the executor of a restored, blocked task.
+        // `directive` is the task's ORIGINAL instruction and nothing else: a refusal notice must
+        // never overwrite it. `turn_loop/context.rs` carries the notice to the executor through its
+        // own `task.blocked` injection channel instead (asserted end-to-end in
+        // `refused_capability_notice_reaches_executor_without_polluting_directive`).
         assert_eq!(
-            snap.directive, directive,
-            "the handover notice must reach the executor through the one channel it reads"
+            snap.directive, "clean the build dir",
+            "the refusal must never replace the task's original directive"
         );
-        assert!(snap.directive.starts_with("[系统 · 审批能力拒绝通知]"), "{}", snap.directive);
+        let anchor = rt
+            .resolve_origin_anchor_for_task(&tid)
+            .expect("the origin anchor stays readable");
         assert!(
-            !snap.directive.contains("人类已处理"),
-            "nobody has resolved this request yet: {}",
-            snap.directive
+            anchor.contains("clean the build dir"),
+            "the origin anchor must still hold the original requirement: {anchor}"
+        );
+        assert!(
+            !anchor.contains("[系统 · 审批能力拒绝通知]"),
+            "the notice must not leak into the origin anchor: {anchor}"
         );
         assert!(
             !rt.state.read().unwrap().queue.iter().any(|q| q == &tid),
@@ -1461,17 +1467,199 @@ mod tests {
                 Some(notice.as_str()),
                 "prefix {n}: the executor still reads the directive after replay"
             );
-            // `turn_loop/context.rs` only replays `directive`; if the notice is not there, a restored
-            // task blocks with an instruction no executor will ever see.
+            // `waiting_question` carries the notice across replay; `directive` keeps the ORIGINAL
+            // instruction, so the notice reaches the executor via `context.rs`'s `task.blocked`
+            // injection channel rather than by overwriting the task's requirement.
             assert_eq!(
-                rebuilt.directive, notice,
-                "prefix {n}: the executor's only channel must carry the notice after replay"
+                rebuilt.directive, "clean the build dir",
+                "prefix {n}: a replayed refusal must never overwrite the original directive"
             );
         }
         assert!(
             rt.store.replay(&journal_path).len() == before.len(),
             "the live journal is untouched by the replay loop"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// BUG-0033: the executor MUST read the refusal notice on the real resume path, and that path
+    /// must not cost the task its original instruction. The notice travels as a `task.blocked`
+    /// journal entry and is injected by `turn_loop/context.rs` into BOTH context shapes:
+    /// a fresh turn (no saved live context) and a live-resume turn (`can_resume_live == true`,
+    /// whose reused messages were captured before the refusal ever happened).
+    #[tokio::test]
+    async fn refused_capability_notice_reaches_executor_without_polluting_directive() {
+        use ha_types::BlockedCapability;
+        use ha_types::MessageRole;
+        use ha_types::TaskStatus;
+
+        let dir = std::env::temp_dir()
+            .join(format!("ha-refused-notice-{}", uuid::Uuid::new_v4().simple()));
+        let rt = KernelRuntime::new(
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(dir.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            })),
+            false,
+        );
+        let original = "clean the build dir";
+        let task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "bulk delete cleanup".into(),
+                    directive: original.into(),
+                    project_id: Some("p1".into()),
+                    creator_id: Some("p1:explicit".into()),
+                    agent_key: Some("p1:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let tid = task.snapshot.task_id.clone();
+        rt.escalate_task_blocked_with_capability(
+            &tid,
+            ha_types::ApprovalKind::Permission,
+            "工具 exec_command 权限受阻：sandbox: bulk delete requires prior permission approval: rm -rf /tmp/x",
+            &[],
+            "p1:implicit",
+            Some(BlockedCapability::BulkDelete),
+        )
+        .unwrap();
+        // The executor's live turn context snapshot at escalation time (before any refusal notice
+        // exists): this is what `finalize`/`tool_exec` persist for a Blocked task.
+        let live_seen = rt
+            .store
+            .replay(&rt.store.journal_path(&tid))
+            .len();
+
+        let out = rt
+            .resolve_task_approval_decision(
+                &tid,
+                "approve",
+                "p1:explicit",
+                None,
+                ha_types::ApprovalChannel::Agent,
+            )
+            .await
+            .expect("an agent approve of a human-only capability is accepted, never granted");
+        assert_eq!(
+            out.outcome,
+            ha_types::ApprovalOutcome::ApproveRefusedCapability(BlockedCapability::BulkDelete)
+        );
+        let notice = rt
+            .store
+            .replay(&rt.store.journal_path(&tid))
+            .into_iter()
+            .find(|e| e.kind == "task.blocked" && e.data.contains_key("executorDirective"))
+            .and_then(|e| e.data.get("executorDirective").and_then(|v| v.as_str()).map(str::to_string))
+            .expect("the refusal event carries the executor directive");
+
+        // (a) The original instruction survives, on the snapshot AND on the origin anchor.
+        let snap = rt.get_task(&tid).unwrap().snapshot;
+        assert_eq!(snap.status, TaskStatus::Blocked);
+        assert_eq!(
+            snap.directive, original,
+            "a refused approval must never rewrite the task's original directive"
+        );
+        assert_eq!(snap.waiting_question.as_deref(), Some(notice.as_str()));
+        let anchor = rt.resolve_origin_anchor_for_task(&tid).expect("origin anchor");
+        assert!(anchor.contains(original), "the origin requirement must stay original: {anchor}");
+        assert!(
+            !anchor.contains("[系统 · 审批能力拒绝通知]"),
+            "the notice must never become the requirement: {anchor}"
+        );
+
+        let holder = "p1:implicit".to_string();
+        let role = ConsoleAgentRole::Implicit;
+        let joined = |msgs: &[ha_types::ModelMessage]| -> String {
+            msgs.iter().map(|m| m.content.clone()).collect::<Vec<_>>().join("\n")
+        };
+
+        // (b1) Fresh turn (no saved live context at all).
+        rt.clear_live_turn_context(&tid);
+        let (fresh_msgs, _) = rt.assemble_turn_context(&tid, &snap, &holder, role);
+        let fresh = joined(&fresh_msgs);
+        assert!(fresh.contains(notice.as_str()), "fresh turn must read the notice: {fresh}");
+        assert!(
+            fresh_msgs.iter().any(|m| m.role == MessageRole::User && m.content == original),
+            "the fresh turn still starts from the original directive"
+        );
+
+        // (b2) Live-resume turn: the saved context predates the refusal, so the reused messages
+        //      cannot contain the notice. The injection must still deliver it.
+        rt.save_live_turn_context(
+            &tid,
+            LiveTurnContext {
+                holder: holder.clone(),
+                role,
+                workspace_cwd: snap.workspace_cwd.clone(),
+                checkpoint_count: snap.checkpoints.len(),
+                seen_journal_len: live_seen,
+                messages: vec![
+                    ha_types::ModelMessage {
+                        role: MessageRole::System,
+                        content: "SYS_PREFIX".into(),
+                        images: vec![],
+                        tool_calls: vec![],
+                        tool_call_id: None,
+                    },
+                    ha_types::ModelMessage {
+                        role: MessageRole::User,
+                        content: original.into(),
+                        images: vec![],
+                        tool_calls: vec![],
+                        tool_call_id: None,
+                    },
+                ],
+            },
+        );
+        let (resumed_msgs, _) = rt.assemble_turn_context(&tid, &snap, &holder, role);
+        assert!(
+            resumed_msgs.iter().any(|m| m.content == "SYS_PREFIX"),
+            "the live-resume path must be the one exercised here"
+        );
+        let resumed = joined(&resumed_msgs);
+        assert!(
+            resumed.contains(notice.as_str()),
+            "a live-resume turn must read the notice even though its messages predate it: {resumed}"
+        );
+        assert_eq!(
+            resumed_msgs[0].content, "SYS_PREFIX",
+            "the reused KV-cache prefix stays byte-identical"
+        );
+        rt.clear_live_turn_context(&tid);
+
+        // (c) A later approval decision must disarm the notice: re-injecting it would claim
+        //     "人类尚未处理" to a task that already received the decision. The approval path writes
+        //     `task.approval_resolved` + `task.input`; append that same pair, then re-assemble.
+        let mut resolved = std::collections::BTreeMap::new();
+        resolved.insert("decision".to_string(), json!("approved"));
+        resolved.insert("actor".to_string(), json!("human"));
+        rt.store
+            .append(&rt.store.journal_path(&tid), "task.approval_resolved", resolved)
+            .expect("append approval resolution");
+        let mut decision = std::collections::BTreeMap::new();
+        decision.insert(
+            "text".to_string(),
+            json!("人类已处理本次请示，请继续其余工作"),
+        );
+        rt.store
+            .append(&rt.store.journal_path(&tid), "task.input", decision)
+            .expect("append approval decision input");
+        let (after_msgs, _) = rt.assemble_turn_context(&tid, &snap, &holder, role);
+        let after = joined(&after_msgs);
+        assert!(
+            !after.contains("[系统 · 审批能力拒绝通知]"),
+            "a resolved approval must not replay a stale handover notice: {after}"
+        );
+        assert!(
+            after.contains("人类已处理本次请示"),
+            "the actual human decision must reach the executor instead: {after}"
+        );
+        rt.clear_live_turn_context(&tid);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
