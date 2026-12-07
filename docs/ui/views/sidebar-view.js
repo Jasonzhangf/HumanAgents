@@ -151,6 +151,37 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
             ${agentStopBtn}
           </div>${nestedRts}`;
         }).join('')}
+        ${(() => {
+          const projAuditTasks = (Array.isArray(state.allTasks) ? state.allTasks : [])
+            .filter((t) => {
+              if (!t || t.archived) return false;
+              const isAudit = t.subagentRole === 'auditor' || String(t.title || '').startsWith('[深度审计]');
+              if (!isAudit) return false;
+              return isGlobal
+                ? (!t.projectId || t.projectId === p.id || t.projectId === 'global')
+                : (t.projectId === p.id);
+            })
+            .sort((a, b) => Date.parse(b.updatedAt || b.createdAt || '') - Date.parse(a.updatedAt || a.createdAt || ''));
+          const liveAudits = projAuditTasks.filter((t) => ['running', 'queued', 'created', 'waiting', 'blocked'].includes(t.status));
+          const recentDoneAudits = projAuditTasks.filter((t) => !liveAudits.includes(t)).slice(0, 3);
+          const visibleAudits = [...liveAudits, ...recentDoneAudits];
+          return visibleAudits.map((at) => {
+            const isRunning = ['running', 'queued', 'created'].includes(at.status);
+            const isAct = state.viewMode === 'agent' && state.selectedTaskId === at.taskId;
+            const shortTitle = String(at.title || '').replace(/^\[深度审计\]\s*/, '').trim();
+            const label = shortTitle ? `深度审计 · ${shortTitle.slice(0, 12)}${shortTitle.length > 12 ? '…' : ''}` : '深度审计 Agent';
+            const badgeText = isRunning ? '审计中' : (at.status === 'succeeded' ? '已完成' : (at.status === 'failed' ? '失败' : '已停止'));
+            const badgeCls = isRunning ? 'rt-badge-busy' : (at.status === 'succeeded' ? 'rt-badge-online' : 'rt-badge-offline');
+            const targetAgentKey = at.agentKey || p.agents?.[0]?.key || '';
+            return `<div class="agent-row-wrap">
+              <button type="button" class="agent-row ${isRunning ? 'live' : ''} ${isAct ? 'active' : ''}" data-jump-implicit-runtime="${esc(at.taskId)}" data-agent-key="${esc(targetAgentKey)}" data-proj-id="${esc(p.id)}" data-scope-type="${scopeType}" title="${esc(at.title)}">
+                <span>${esc(label)}</span>
+              </button>
+              <span class="rt-badge-toggle ${badgeCls}" style="pointer-events:none;">${esc(badgeText)}</span>
+              ${isRunning ? `<button type="button" class="rt-stop-btn" data-stop-runtime-task="${esc(at.taskId)}" title="停止该深度审计 Agent">■ 停</button>` : ''}
+            </div>`;
+          }).join('');
+        })()}
         ${historyBtn}
         ${memApprovalBtn}
       </div>` : ''}

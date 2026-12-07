@@ -534,7 +534,19 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       const origLabel = auditTaskBtn.textContent;
       auditTaskBtn.textContent = '启动审计中...';
       try {
-        await apiClient.auditTask(tid);
+        const res = await apiClient.auditTask(tid);
+        const created = res?.task || null;
+        if (created?.taskId) {
+          pushNavSnapshot();
+          if (created.projectId) state.expandedProjIds?.add?.(created.projectId);
+          state.viewMode = 'agent';
+          state.activePanel = null;
+          state.historyScope = null;
+          state.selectedTaskId = created.taskId;
+          if (created.agentKey) state.agentKey = created.agentKey;
+          if (created.projectId) state.projId = created.projectId;
+          state.scopeType = (!created.projectId || created.projectId === 'global') ? 'global' : 'workspace';
+        }
         await refreshAll();
       } catch (err) {
         auditTaskBtn.disabled = false;
