@@ -72,6 +72,7 @@ impl KernelRuntime {
                         let tid = task_id.to_string();
                         let snap_c = snap.clone();
                         let holder_c = holder.clone();
+                        let pid_c = resolved_provider_id.clone();
                         let model_c = endpoint.model.clone();
                         let pm_c = agy_prompt_mode.clone();
                         let eff_c = agy_effort.clone();
@@ -84,6 +85,7 @@ impl KernelRuntime {
                                 &tid,
                                 &snap_c,
                                 &holder_c,
+                                &pid_c,
                                 &model_c,
                                 &pm_c,
                                 eff_c.as_deref(),
@@ -124,30 +126,6 @@ impl KernelRuntime {
                         if !agy_out.file_changes.is_empty() {
                             turn_file_changes.extend(agy_out.file_changes.clone());
                         }
-                        let now_utc = chrono::Utc::now();
-                        let (agy_agent_cat, agy_work_role) =
-                            crate::stats::classify_task_agent_and_role(&holder, &snap);
-                        let agy_project_id =
-                            ha_types::project_id_from_agent_key(&holder).to_string();
-                        self.record_model_usage(&ha_operators::stats_op::UsageLedgerRecord {
-                            ts: now_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                            ts_ms: now_utc.timestamp_millis(),
-                            provider_id: resolved_provider_id.clone(),
-                            key_id: "agy-cli".to_string(),
-                            model: agy_out.effective_model.clone(),
-                            project_id: agy_project_id,
-                            agent_key: holder.clone(),
-                            agent_category: agy_agent_cat.to_string(),
-                            work_role: agy_work_role.to_string(),
-                            task_id: Some(task_id.to_string()),
-                            ok: true,
-                            error_code: None,
-                            input_tokens: agy_out.usage.input_tokens,
-                            output_tokens: agy_out.usage.output_tokens,
-                            cached_input_tokens: agy_out.usage.cached_input_tokens,
-                            total_tokens: agy_out.usage.total_tokens,
-                            latency_ms: agy_out.latency_ms,
-                        });
                         let latest_snap = self
                             .store
                             .rebuild_task_snapshot(task_id)

@@ -4,7 +4,7 @@ use super::cli_args::{
 use ha_operators::retry_op::RetryError;
 use ha_types::{KernelError, TaskSnapshot, TaskStatus};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::process::Stdio;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
@@ -45,9 +45,20 @@ impl AgyRawUsage {
     fn total_with_output(&self) -> u64 {
         self.total_input().saturating_add(self.output)
     }
+
+    fn to_agy_usage(&self) -> AgyUsage {
+        let input_tokens = self.total_input();
+        AgyUsage {
+            input_tokens,
+            output_tokens: self.output,
+            cached_input_tokens: self.cached_input,
+            total_tokens: input_tokens.saturating_add(self.output),
+        }
+    }
 }
 
-/// Accumulates AGY per-turn token usage accurately across `step_update.usage` and `result.usage`.
+/// Accumulates AGY per-turn token usage accurately across `step_update.usage` and `result.usage`,
+/// and supports real-time deduplicated per-step ledger emission as each step completes.
 ///
 /// In AGY CLI stream-json:
 /// - `input_tokens` reports UNCACHED input tokens (excluding `cache_read_tokens`).
@@ -59,15 +70,16 @@ impl AgyRawUsage {
 #[derive(Debug, Clone, Default)]
 pub struct AgyUsageAccumulator {
     step_usages: BTreeMap<u64, AgyRawUsage>,
+    emitted_steps: HashSet<u64>,
     next_anon_step: u64,
     result_usage: Option<AgyRawUsage>,
 }
 
 impl AgyUsageAccumulator {
-    pub fn record_step_usage(&mut self, step_index: Option<u64>, u: &Value) {
+    pub fn record_step_usage(&mut self, step_index: Option<u64>, u: &Value) -> Option<u64> {
         let raw = AgyRawUsage::from_value(u);
         if raw.uncached_input == 0 && raw.cached_input == 0 && raw.output == 0 {
-            return;
+            return None;
         }
         let key = step_index.unwrap_or_else(|| {
             let k = 1_000_000 + self.next_anon_step;
@@ -78,6 +90,37 @@ impl AgyUsageAccumulator {
             .entry(key)
             .and_modify(|existing| existing.merge_max(&raw))
             .or_insert(raw);
+        Some(key)
+    }
+
+    /// Marks `step_key` as emitted to the usage ledger and returns its normalized `AgyUsage`
+    /// exactly once (returning `None` on duplicate events for the same step).
+    pub fn take_step_usage_for_ledger(&mut self, step_key: u64) -> Option<AgyUsage> {
+        let raw = self.step_usages.get(&step_key)?;
+        if !self.emitted_steps.insert(step_key) {
+            return None;
+        }
+        Some(raw.to_agy_usage())
+    }
+
+    /// Drains any step usages that were not yet emitted in real time, falling back to
+    /// `result.usage` only if no `step_update.usage` was observed during the turn.
+    pub fn drain_unemitted_usage(&mut self) -> Vec<AgyUsage> {
+        let mut out = Vec::new();
+        let keys: Vec<u64> = self.step_usages.keys().copied().collect();
+        for key in keys {
+            if self.emitted_steps.insert(key) {
+                if let Some(raw) = self.step_usages.get(&key) {
+                    out.push(raw.to_agy_usage());
+                }
+            }
+        }
+        if out.is_empty() && self.step_usages.is_empty() && self.emitted_steps.is_empty() {
+            if let Some(ref res) = self.result_usage {
+                out.push(res.to_agy_usage());
+            }
+        }
+        out
     }
 
     pub fn record_result_usage(&mut self, u: &Value) {
