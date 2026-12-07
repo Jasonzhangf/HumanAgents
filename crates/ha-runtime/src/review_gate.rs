@@ -478,6 +478,10 @@ impl KernelRuntime {
         if self.complete_memory_independent_review(snap, outcome, summary_note) {
             return None;
         }
+        // Approval Inbox independent Reviewer callback: record advice and self-close.
+        if self.complete_approval_independent_audit(snap, outcome, summary_note) {
+            return None;
+        }
         // Memory Ontology Reconciliation Reviewer callback: parse conflicts and self-close.
         if self.complete_memory_reconcile(snap, outcome, summary_note) {
             return None;

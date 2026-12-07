@@ -409,6 +409,9 @@ export const apiClient = {
     agentKey ? `/api/approvals?agentKey=${encodeURIComponent(agentKey)}` : '/api/approvals',
   ).catch(() => ({ approvals: [] })),
   getApprovalInbox: () => requestJson('/api/approvals/inbox').catch(() => ({ totalTickets: 0, totalItems: 0, projects: [], tickets: [] })),
+  auditApprovalTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/approval/audit`, {
+    method: 'POST',
+  }),
   resolveApprovalInbox: (items, actor = 'human') => requestJson('/api/approvals/inbox/resolve', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

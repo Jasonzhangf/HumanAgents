@@ -34,6 +34,56 @@ export function registerPermissionsEvents(ctx) {
       }
       return;
     }
+    const inboxAuditBtn = e.target.closest('button[data-inbox-audit-task]');
+    if (inboxAuditBtn) {
+      const tid = inboxAuditBtn.getAttribute('data-inbox-audit-task');
+      if (tid) {
+        inboxAuditBtn.disabled = true;
+        inboxAuditBtn.textContent = '独立审计中...';
+        try {
+          await apiClient.auditApprovalTask(tid);
+        } catch (err) {
+          window.alert(`发起独立审计失败：${err?.message || err}`);
+        }
+        await renderApprovalInboxView(projectOverviewEl);
+        await refreshAll();
+      }
+      return;
+    }
+    const inboxApplyAuditBtn = e.target.closest('button[data-inbox-apply-audit]');
+    if (inboxApplyAuditBtn) {
+      const tid = inboxApplyAuditBtn.getAttribute('data-inbox-apply-audit');
+      const rawEnc = inboxApplyAuditBtn.getAttribute('data-audit-advice') || '';
+      if (tid && rawEnc) {
+        let adviceText = '';
+        try { adviceText = decodeURIComponent(rawEnc); } catch { adviceText = rawEnc; }
+        if (!state.inboxDrafts) state.inboxDrafts = new Map();
+        const prev = state.inboxDrafts.get(tid) || { decision: 'approve', selectedOption: '', note: '' };
+        // Auto-select the "其他（自定义补充说明）" option on the card when present
+        const card = projectOverviewEl.querySelector(`[data-inbox-item-task="${CSS.escape(tid)}"]`);
+        let otherOpt = prev.selectedOption || '';
+        if (card) {
+          const optBtns = Array.from(card.querySelectorAll('[data-inbox-item-opt]'));
+          const foundOther = optBtns.find((b) => /其他|自定义|other/i.test(b.getAttribute('data-inbox-item-opt') || ''));
+          if (foundOther) {
+            otherOpt = foundOther.getAttribute('data-inbox-item-opt') || otherOpt;
+          }
+        }
+        state.inboxDrafts.set(tid, {
+          ...prev,
+          decision: 'approve',
+          selectedOption: otherOpt,
+          note: `[独立审计建议] ${adviceText}`.replace(/\s+/g, ' ').trim(),
+        });
+        await renderApprovalInboxView(projectOverviewEl);
+        const noteEl = projectOverviewEl.querySelector(`input[data-inbox-item-note="${CSS.escape(tid)}"]`);
+        if (noteEl) {
+          noteEl.focus();
+          noteEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+      }
+      return;
+    }
     const inboxQuickBtn = e.target.closest('[data-inbox-quick-action]');
     if (inboxQuickBtn) {
       const action = inboxQuickBtn.getAttribute('data-inbox-quick-action');

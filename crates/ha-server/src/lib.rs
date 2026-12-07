@@ -196,6 +196,10 @@ pub fn build_router_with_options(
         .route("/api/approvals", get(routes::api::get_approvals))
         .route("/api/approvals/inbox", get(routes::api::get_approvals_inbox))
         .route(
+            "/api/tasks/{id}/approval/audit",
+            post(routes::api::post_approval_audit),
+        )
+        .route(
             "/api/approvals/inbox/resolve",
             post(routes::api::post_approvals_inbox_resolve),
         )

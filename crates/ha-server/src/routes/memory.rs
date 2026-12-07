@@ -182,6 +182,20 @@ pub async fn get_approvals_inbox(State(st): State<AppState>) -> Json<Value> {
     Json(st.runtime.list_approval_inbox())
 }
 
+pub async fn post_approval_audit(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match st.runtime.start_approval_independent_audit(&id) {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 #[derive(Deserialize)]
 pub struct InboxDecisionItem {
     #[serde(rename = "taskId")]

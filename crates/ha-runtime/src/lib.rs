@@ -59,6 +59,17 @@ use tokio::sync::{broadcast, watch, Notify};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct ApprovalAuditAdvice {
+    pub status: String,
+    pub verdict: String,
+    pub advice: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_task_id: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct StartupInferenceGateState {
     pub paused: bool,
     pub recent_restarts: usize,
@@ -114,6 +125,7 @@ pub(crate) struct RuntimeState {
     pub(crate) startup_inference_gate: StartupInferenceGateState,
     pub(crate) task_error_backoff: HashMap<String, (u32, Instant)>,
     pub(crate) task_live_stats: HashMap<String, TaskLiveStats>,
+    pub(crate) approval_audits: HashMap<String, ApprovalAuditAdvice>,
 }
 
 pub struct KernelRuntime {
@@ -206,6 +218,7 @@ impl KernelRuntime {
                 startup_inference_gate: StartupInferenceGateState::default(),
                 task_error_backoff: HashMap::new(),
                 task_live_stats: HashMap::new(),
+                approval_audits: HashMap::new(),
             }),
             event_tx,
             pending_http_tunnels: std::sync::Mutex::new(HashMap::new()),

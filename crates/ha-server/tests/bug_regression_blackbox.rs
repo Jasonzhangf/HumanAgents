@@ -493,3 +493,84 @@ async fn blackbox_task_projection_exposes_live_stats_model_tokens_and_calls() {
     handle.abort();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn blackbox_approval_independent_audit_dispatches_reviewer_and_exposes_advice_in_inbox() {
+    let (base, rt, dir, handle) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    let created = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "approval audit target".into(),
+                directive: "choose option A or B".into(),
+                project_id: Some("proj-demo".into()),
+                agent_key: Some("proj-demo:explicit".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let tid = created.snapshot.task_id.clone();
+    let _ = rt
+        .escalate_task_blocked(
+            &tid,
+            ha_types::ApprovalKind::Feedback,
+            "请选择方案 A 或 B",
+            "proj-demo:explicit",
+        )
+        .unwrap();
+
+    // 1. Trigger independent audit via POST /api/tasks/{id}/approval/audit
+    let audit_resp = client
+        .post(format!("{base}/api/tasks/{tid}/approval/audit"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(audit_resp.status(), reqwest::StatusCode::OK);
+    let audit_body: Value = audit_resp.json().await.unwrap();
+    assert_eq!(audit_body["ok"], true);
+    assert_eq!(audit_body["auditAdvice"]["status"].as_str(), Some("running"));
+    let reviewer_tid = audit_body["reviewerTaskId"]
+        .as_str()
+        .expect("reviewerTaskId")
+        .to_string();
+
+    // 2. Simulate Reviewer completion callback and verify GET /api/approvals/inbox exposes advice
+    let rev_snap = rt.get_task(&reviewer_tid).unwrap().snapshot;
+    rt.return_ownership_to_creator(
+        &reviewer_tid,
+        &rev_snap,
+        "proj-demo:reviewer",
+        "succeeded",
+        None,
+        "VERDICT: REVISE\n请不要回滚，直接按单入口方案 B 补齐最小回归测试。",
+    );
+
+    let inbox: Value = client
+        .get(format!("{base}/api/approvals/inbox"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let item = inbox["tickets"]
+        .as_array()
+        .expect("tickets array")
+        .iter()
+        .flat_map(|tk| tk["items"].as_array().into_iter().flatten())
+        .find(|it| it["taskId"].as_str() == Some(tid.as_str()))
+        .expect("approval item in inbox");
+    assert_eq!(item["auditAdvice"]["status"].as_str(), Some("done"));
+    assert_eq!(item["auditAdvice"]["verdict"].as_str(), Some("revise"));
+    assert!(
+        item["auditAdvice"]["advice"]
+            .as_str()
+            .unwrap_or("")
+            .contains("单入口方案 B")
+    );
+
+    handle.abort();
+    let _ = fs::remove_dir_all(&dir);
+}
