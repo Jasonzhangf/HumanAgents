@@ -48,6 +48,8 @@ fn collect_positional_args(args: &[String]) -> Vec<String> {
                 | "-p"
                 | "--message"
                 | "-m"
+                | "--file"
+                | "-f"
                 | "--timeout"
                 | "--provider"
                 | "--limit"
@@ -74,7 +76,8 @@ fn collect_positional_args(args: &[String]) -> Vec<String> {
 fn parse_send_args(args: &[String], stdin_piped: bool) -> (String, String) {
     let flag_proj = read_project_flag(args);
     let flag_msg = read_flag(args, "--message").or_else(|| read_flag(args, "-m"));
-    let use_stdin = has_flag(args, "--stdin") || (flag_msg.is_none() && stdin_piped);
+    let has_file = read_flag(args, "--file").or_else(|| read_flag(args, "-f")).is_some();
+    let use_stdin = has_flag(args, "--stdin") || (flag_msg.is_none() && !has_file && stdin_piped);
     let pos = collect_positional_args(args);
 
     match (flag_proj, flag_msg) {
@@ -85,7 +88,7 @@ fn parse_send_args(args: &[String], stdin_piped: bool) -> (String, String) {
             (p, m)
         }
         (None, None) => {
-            if use_stdin && pos.len() <= 1 {
+            if (use_stdin || has_file) && pos.len() <= 1 {
                 let p = pos.first().cloned().unwrap_or_else(|| "ceo".to_string());
                 (p, String::new())
             } else if pos.len() >= 2 {
@@ -96,6 +99,52 @@ fn parse_send_args(args: &[String], stdin_piped: bool) -> (String, String) {
                 ("ceo".to_string(), String::new())
             }
         }
+    }
+}
+
+fn is_loopback_base_url(base_url: &str) -> bool {
+    let lower = base_url.trim().to_ascii_lowercase();
+    lower.starts_with("http://127.0.0.1")
+        || lower.starts_with("http://localhost")
+        || lower.starts_with("http://[::1]")
+        || lower.starts_with("https://127.0.0.1")
+        || lower.starts_with("https://localhost")
+        || lower.starts_with("https://[::1]")
+}
+
+fn format_reqwest_error(e: &reqwest::Error) -> String {
+    use std::error::Error;
+    let mut parts = vec![e.to_string()];
+    let mut cur = e.source();
+    while let Some(src) = cur {
+        parts.push(src.to_string());
+        cur = src.source();
+    }
+    parts.join(" -> ")
+}
+
+fn build_file_attachment_message(file_arg: &str, summary_msg: &str) -> Result<String, String> {
+    let raw_path = std::path::Path::new(file_arg.trim());
+    if !raw_path.is_file() {
+        return Err(format!("附件文档不存在或不是普通文件：{file_arg}"));
+    }
+    let abs_path = std::fs::canonicalize(raw_path).unwrap_or_else(|_| raw_path.to_path_buf());
+    let size_bytes = std::fs::metadata(&abs_path).map(|m| m.len()).unwrap_or(0);
+    let size_label = if size_bytes >= 1024 {
+        format!("{:.1} KB", size_bytes as f64 / 1024.0)
+    } else {
+        format!("{size_bytes} B")
+    };
+    let header = format!(
+        "[附件文档] {}（{}）\n请使用 file.read 读取上述完整文档并按文档要求执行。",
+        abs_path.display(),
+        size_label
+    );
+    let trimmed = summary_msg.trim();
+    if trimmed.is_empty() {
+        Ok(header)
+    } else {
+        Ok(format!("{trimmed}\n\n{header}"))
     }
 }
 
@@ -328,8 +377,11 @@ fn urlencoding_minimal(s: &str) -> String {
 pub async fn run_cli_subcommand(cmd: &str, args: &[String]) -> Result<(), String> {
     let base_url = resolve_base_url(args);
     let as_json = has_flag(args, "--json");
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(60))
+    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(180));
+    if is_loopback_base_url(&base_url) {
+        builder = builder.no_proxy();
+    }
+    let client = builder
         .build()
         .map_err(|e| format!("初始化 HTTP 客户端失败：{e}"))?;
 
@@ -482,8 +534,11 @@ pub async fn run_cli_subcommand(cmd: &str, args: &[String]) -> Result<(), String
         }
         "send" => {
             let stdin_piped = !std::io::stdin().is_terminal();
+            let file_flag = read_flag(args, "--file").or_else(|| read_flag(args, "-f"));
             let (target_raw, mut message) = parse_send_args(args, stdin_piped);
-            if message.trim().is_empty() && (has_flag(args, "--stdin") || stdin_piped) {
+            if let Some(ref file_path) = file_flag {
+                message = build_file_attachment_message(file_path, &message)?;
+            } else if message.trim().is_empty() && (has_flag(args, "--stdin") || stdin_piped) {
                 let mut buf = String::new();
                 std::io::stdin()
                     .read_to_string(&mut buf)
@@ -493,7 +548,7 @@ pub async fn run_cli_subcommand(cmd: &str, args: &[String]) -> Result<(), String
             let message = message.trim().to_string();
             if message.is_empty() {
                 return Err(
-                    "用法：humanagent send [项目名|ceo] \"消息内容\"（或 --project <项目> -m <文本> / 管道 stdin）。"
+                    "用法：humanagent send [项目名|ceo] \"短消息\" 或 humanagent send [项目名|ceo] --file /abs/path/doc.md [-m \"摘要\"]。"
                         .into(),
                 );
             }
@@ -502,7 +557,7 @@ pub async fn run_cli_subcommand(cmd: &str, args: &[String]) -> Result<(), String
             let wait_reply = has_flag(args, "--wait");
             let timeout_secs = read_flag(args, "--timeout")
                 .and_then(|s| s.parse::<u64>().ok())
-                .unwrap_or(120)
+                .unwrap_or(180)
                 .clamp(5, 1800);
             let provider_id = read_flag(args, "--provider");
 
@@ -527,10 +582,11 @@ pub async fn run_cli_subcommand(cmd: &str, args: &[String]) -> Result<(), String
             let url = format!("{base_url}/api/chat");
             let resp = client
                 .post(&url)
+                .timeout(Duration::from_secs(timeout_secs.max(180)))
                 .json(&body)
                 .send()
                 .await
-                .map_err(|e| format!("投递消息失败（{url}）：{e}"))?;
+                .map_err(|e| format!("投递消息失败（{url}）：{}", format_reqwest_error(&e)))?;
             let status = resp.status();
             let resp_val: Value = resp
                 .json()
@@ -896,6 +952,17 @@ mod tests {
             parse_send_args(&v(&["--project", "routecodex", "-m", "hi", "--wait"]), false),
             ("routecodex".into(), "hi".into())
         );
+        assert_eq!(
+            parse_send_args(&v(&["send", "routecodex", "--file", "/tmp/doc.md"]), false),
+            ("routecodex".into(), "".into())
+        );
+        assert_eq!(
+            parse_send_args(&v(&["send", "routecodex", "-f", "/tmp/doc.md", "-m", "请执行"]), false),
+            ("routecodex".into(), "请执行".into())
+        );
+        assert!(is_loopback_base_url("http://127.0.0.1:10086"));
+        assert!(is_loopback_base_url("http://localhost:10086"));
+        assert!(!is_loopback_base_url("https://relay.example.com"));
     }
 
     #[test]
