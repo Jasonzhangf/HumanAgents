@@ -409,9 +409,9 @@ registerDomEvents({
 });
 
 const sse = apiClient.openEventStream('/api/events');
-sse.addEventListener('snapshot', () => { if (!document.hidden) scheduleBackgroundRefresh(300); });
+sse.addEventListener('snapshot', () => { if (!document.hidden) scheduleBackgroundRefresh(600); });
 sse.addEventListener('update', (ev) => {
-  if (!document.hidden) scheduleBackgroundRefresh(500);
+  if (!document.hidden) scheduleBackgroundRefresh(1200);
   if (!ev?.data) return;
   try {
     const parsed = JSON.parse(ev.data);

@@ -24,12 +24,25 @@ function classifyBugSeverity(text, status = '') {
   return 'P2';
 }
 
+let projOverviewSeq = 0;
+
 export async function renderProjectOverview(containerEl, proj) {
-  containerEl.innerHTML = '<div class="msg system">加载项目总览...</div>';
+  const seq = ++projOverviewSeq;
+  const sameProjMounted = Boolean(containerEl.querySelector('.dash-shell'))
+    && containerEl.dataset.overviewProjId === proj.id;
+  if (!sameProjMounted) {
+    containerEl.innerHTML = '<div class="msg system">加载项目总览...</div>';
+    containerEl.dataset.overviewProjId = proj.id;
+    delete containerEl.dataset.lastOverviewHtml;
+  }
+  const prevScrollTop = sameProjMounted ? (containerEl.scrollTop || 0) : 0;
   const [ov, bugsRes] = await Promise.all([
     apiClient.getProjectOverview(proj.id).catch(() => ({})),
     apiClient.listBugs({ projectId: proj.id, includeClosed: false }),
   ]);
+  if (seq !== projOverviewSeq || state.viewMode !== 'project' || state.projId !== proj.id) {
+    return;
+  }
   const tasks = Array.isArray(ov.tasks) ? ov.tasks : [];
   const s = computeProjectStats(tasks, ov.stats || {});
   const { roots: rootTrackingTasks, childrenByParent } = buildTaskHierarchy(tasks);
@@ -197,7 +210,7 @@ export async function renderProjectOverview(containerEl, proj) {
   const todos = (Array.isArray(proj.todos) ? proj.todos : []).map((d) => cleanOneLine(d, 100)).filter(Boolean);
   const worktrees = Array.isArray(ov.worktrees) ? ov.worktrees : [];
 
-  containerEl.innerHTML = `
+  const nextHtml = `
     <div class="dash-shell">
       <div class="dash-kpi-grid">
         <div class="dash-kpi-card${s.blocked > 0 ? ' is-warn' : ''}" ${firstAttention ? `data-enter-task="${esc(firstAttention.taskId)}" data-agent-key="${esc(resolveTaskEntryAgent(firstAttention))}" data-proj-id="${esc(proj.id)}"` : 'data-open-panel="board"'} title="${firstAttention ? '点击立即进入审批' : '查看任务看板'}">
@@ -275,11 +288,26 @@ export async function renderProjectOverview(containerEl, proj) {
     </div>
   `;
 
+  if (
+    containerEl.querySelector('.dash-shell')
+    && containerEl.dataset.overviewProjId === proj.id
+    && containerEl.dataset.lastOverviewHtml === nextHtml
+  ) {
+    return;
+  }
+  containerEl.innerHTML = nextHtml;
+  containerEl.dataset.overviewProjId = proj.id;
+  containerEl.dataset.lastOverviewHtml = nextHtml;
+  if (sameProjMounted) {
+    containerEl.scrollTop = prevScrollTop;
+  }
+
   document.getElementById('proj-concurrency-form')?.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const hc = Boolean(document.getElementById('proj-high-concurrency')?.checked);
     const mc = Number(document.getElementById('proj-max-concurrency')?.value || maxConcurrency);
     await apiClient.setProjectConcurrency(proj.id, { highConcurrency: hc, maxConcurrency: mc });
+    delete containerEl.dataset.lastOverviewHtml;
     await renderProjectOverview(containerEl, proj);
   });
 }

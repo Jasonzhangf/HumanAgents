@@ -5208,3 +5208,8 @@ body.is-col-resizing {
   font-size: 10.5px;
   color: var(--muted);
 }
+
+.board-count-pill {
+  white-space: nowrap;
+  flex-shrink: 0;
+}

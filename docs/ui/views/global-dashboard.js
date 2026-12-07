@@ -173,7 +173,7 @@ export async function renderGlobalDashboardView(containerEl) {
     `;
   }).join('');
 
-  containerEl.innerHTML = `<div class="global-dashboard-root">
+  const nextHtml = `<div class="global-dashboard-root">
     <div class="history-head">
       <div>
         <h3 style="margin:0;font-size:16px;">全局总览</h3>
@@ -220,6 +220,11 @@ export async function renderGlobalDashboardView(containerEl) {
     </div>
   </div>`;
 
+  if (alreadyMounted && containerEl.dataset.lastGlobalDashHtml === nextHtml) {
+    return;
+  }
+  containerEl.innerHTML = nextHtml;
+  containerEl.dataset.lastGlobalDashHtml = nextHtml;
   if (alreadyMounted) {
     containerEl.scrollTop = prevScrollTop;
   }

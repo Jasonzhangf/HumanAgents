@@ -164,7 +164,7 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
       : ['<div class="muted">当前无待审批或受阻项</div>']),
   ];
 
-  targetContentEl.innerHTML = [
+  const nextBoardHtml = [
     sessionHeader,
     ...approvalsSectionHtml,
     `<div class="debug-section-title">一、在线任务 · 进行中的任务树（${inProgressTasks.length}）</div>`,
@@ -177,12 +177,21 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     ...((agentState.board?.todos || []).map((t) => `<div class="sub-card">${esc(t)}</div>`)),
   ].join('');
 
+  if (targetContentEl.dataset.lastBoardHtml === nextBoardHtml) {
+    return;
+  }
+  const prevBoardScroll = targetContentEl.scrollTop || 0;
+  targetContentEl.innerHTML = nextBoardHtml;
+  targetContentEl.dataset.lastBoardHtml = nextBoardHtml;
+  targetContentEl.scrollTop = prevBoardScroll;
+
   document.getElementById('panel-board-form')?.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const input = ev.target.querySelector('input');
     const item = input.value.trim();
     if (!item) return;
     await apiClient.addBoardTodo(agent.key, item);
+    delete targetContentEl.dataset.lastBoardHtml;
     await openPanel('board');
   });
 }
