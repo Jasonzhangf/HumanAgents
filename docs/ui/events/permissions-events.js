@@ -5,8 +5,8 @@
 
 import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
-import { openSettingsModal } from '../components/settings-modal.js';
-import { renderApprovalInboxView } from '../views/approval-inbox.js';
+const openSettingsModal = async (...args) => (await import('../components/settings-modal.js')).openSettingsModal(...args);
+const renderApprovalInboxView = async (...args) => (await import('../views/approval-inbox.js')).renderApprovalInboxView(...args);
 
 
 export function registerPermissionsEvents(ctx) {

@@ -10,18 +10,27 @@ import { formatElapsed } from './operators/checkpoint-view.js';
 import { renderSidebar } from './views/sidebar-view.js';
 import { computeStatusSnapshot, selectAgentStatus } from './operators/status-selector.js';
 import { renderChat, renderTaskPills, syncProviderSelector } from './views/session-view.js';
-import { openPanel, closePanel } from './views/inspector-panels.js';
-import { renderTaskHistoryView } from './views/task-history-view.js';
-import { renderProjectOverview } from './views/project-overview.js';
-import { renderGlobalDashboardView } from './views/global-dashboard.js';
-import { renderUsageStatsView } from './views/stats-view.js';
-import { renderRemoteMonitorView } from './views/remote-monitor-view.js';
-import { renderMemoryApprovalsView } from './views/memory-approvals.js';
-import { renderApprovalInboxView } from './views/approval-inbox.js';
-import { renderDebugPane } from './views/debug-pane.js';
 import { registerDomEvents } from './dom-events.js';
-import { openSettingsModal } from './components/settings-modal.js';
-import { openVaultModal } from './components/vault-modal.js';
+
+// On-demand lazy chunk loader: secondary views, inspector panels, debug pane, and modals
+// are fetched only when opened, keeping initial mobile cold-start minimal.
+const _chunkCache = new Map();
+function loadChunk(spec) {
+  if (!_chunkCache.has(spec)) _chunkCache.set(spec, import(spec));
+  return _chunkCache.get(spec);
+}
+const lazyOpenPanel = async (...args) => (await loadChunk('./views/inspector-panels.js')).openPanel(...args);
+const lazyClosePanel = async (...args) => (await loadChunk('./views/inspector-panels.js')).closePanel(...args);
+const lazyRenderTaskHistory = async (...args) => (await loadChunk('./views/task-history-view.js')).renderTaskHistoryView(...args);
+const lazyRenderProjectOverview = async (...args) => (await loadChunk('./views/project-overview.js')).renderProjectOverview(...args);
+const lazyRenderGlobalDashboard = async (...args) => (await loadChunk('./views/global-dashboard.js')).renderGlobalDashboardView(...args);
+const lazyRenderUsageStats = async (...args) => (await loadChunk('./views/stats-view.js')).renderUsageStatsView(...args);
+const lazyRenderRemoteMonitor = async (...args) => (await loadChunk('./views/remote-monitor-view.js')).renderRemoteMonitorView(...args);
+const lazyRenderMemoryApprovals = async (...args) => (await loadChunk('./views/memory-approvals.js')).renderMemoryApprovalsView(...args);
+const lazyRenderApprovalInbox = async (...args) => (await loadChunk('./views/approval-inbox.js')).renderApprovalInboxView(...args);
+const lazyRenderDebugPane = async (...args) => (await loadChunk('./views/debug-pane.js')).renderDebugPane(...args);
+const lazyOpenSettingsModal = async (...args) => (await loadChunk('./components/settings-modal.js')).openSettingsModal(...args);
+const lazyOpenVaultModal = async (...args) => (await loadChunk('./components/vault-modal.js')).openVaultModal(...args);
 
 window.__HA_APP_BOOTED__ = true;
 const $ = (id) => document.getElementById(id);
@@ -69,7 +78,7 @@ function renderView() {
     els.livenessBadgeEl.textContent = '跨项目聚合视图';
     els.headerCwdEl.textContent = '独立于 CEO 自身任务与项目 Board';
     showOverviewShell(true);
-    renderGlobalDashboardView(els.projectOverviewEl);
+    void lazyRenderGlobalDashboard(els.projectOverviewEl);
     return;
   }
   if (state.viewMode === 'usage-stats') {
@@ -77,7 +86,7 @@ function renderView() {
     els.livenessBadgeEl.textContent = '实时资源 · Token · Provider 健康';
     els.headerCwdEl.textContent = '实时展示本机 CPU、磁盘、内存、GPU、低功耗模式、Provider 探活与 Token 用量';
     showOverviewShell(true);
-    void renderUsageStatsView(els.projectOverviewEl);
+    void lazyRenderUsageStats(els.projectOverviewEl);
     return;
   }
   if (state.viewMode === 'remote-monitor') {
@@ -85,7 +94,7 @@ function renderView() {
     els.livenessBadgeEl.textContent = '跨机实时监控 · 低功耗限流保活';
     els.headerCwdEl.textContent = '统一展示本机与所有远程 Agent 的实时 CPU、GPU、内存、磁盘占用与低功耗模式配置';
     showOverviewShell(true);
-    void renderRemoteMonitorView(els.projectOverviewEl);
+    void lazyRenderRemoteMonitor(els.projectOverviewEl);
     return;
   }
   if (state.viewMode === 'approval-inbox') {
@@ -93,7 +102,7 @@ function renderView() {
     els.livenessBadgeEl.textContent = '单链单审批 · 一次提交';
     els.headerCwdEl.textContent = '按项目与 Ticket 分组展示，支持单单多条逐项勾选后一次性审批';
     showOverviewShell(true);
-    void renderApprovalInboxView(els.projectOverviewEl);
+    void lazyRenderApprovalInbox(els.projectOverviewEl);
     return;
   }
   if (state.viewMode === 'memory-approvals') {
@@ -102,7 +111,7 @@ function renderView() {
     els.livenessBadgeEl.textContent = '记忆中心';
     els.headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
     showOverviewShell(true);
-    void renderMemoryApprovalsView(els.projectOverviewEl, state.memoryApprovalProjId);
+    void lazyRenderMemoryApprovals(els.projectOverviewEl, state.memoryApprovalProjId);
     return;
   }
   if (state.viewMode === 'history') {
@@ -112,7 +121,7 @@ function renderView() {
     els.livenessBadgeEl.textContent = isCeoHistory ? '总控进行中与历史任务' : 'Workspace 进行中与历史任务';
     els.headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
     showOverviewShell(true);
-    void renderTaskHistoryView(els.projectOverviewEl, state.historyScope);
+    void lazyRenderTaskHistory(els.projectOverviewEl, state.historyScope);
     return;
   }
 
@@ -126,7 +135,7 @@ function renderView() {
     els.livenessBadgeEl.textContent = 'Workspace 总览';
     els.toggleRuntimeBtn.textContent = '进入显式 Agent';
     showOverviewShell(false);
-    void renderProjectOverview(els.projectOverviewEl, proj, refreshAll);
+    void lazyRenderProjectOverview(els.projectOverviewEl, proj, refreshAll);
     return;
   }
 
@@ -179,7 +188,10 @@ function renderView() {
   if (els.debugToggleBtn) els.debugToggleBtn.textContent = state.debug ? 'Debug：开' : '打开 Debug';
   renderChat(agent, { chatFeedEl: els.chatFeedEl, activeTasksEl: els.activeTasksEl });
   renderTaskPills(els.taskPillBarEl);
-  if (state.debug && agent) void renderDebugPane(els.debugPaneEl, agent, state.selectedTaskId);
+  // Skip loading/fetching the hidden debug pane on narrow mobile viewports (<= 960px)
+  if (state.debug && agent && window.innerWidth > 960) {
+    void lazyRenderDebugPane(els.debugPaneEl, agent, state.selectedTaskId);
+  }
 }
 
 let refreshInFlight = false;
@@ -235,27 +247,20 @@ async function refreshAll() {
     const sel = findCurrentSelection();
     if (!state.agentKey && sel.agent) state.agentKey = sel.agent.key;
     if (!state.projId && sel.proj) state.projId = sel.proj.id;
-    const [chatRes, liveRes, allTasksRes, rtStatusRes, ztermRes, clusterRes, memPendingRes, clusterNodes, queueRes] = await Promise.all([
+
+    // Stage 1 (Critical First-Paint Shard): fetch ONLY chat + tasks + liveness so mobile paints immediately
+    const [chatRes, liveRes, allTasksRes] = await Promise.all([
       apiClient.getChatHistory(state.agentKey),
       apiClient.getLiveness(),
       apiClient.getTasks(),
-      apiClient.getRuntimeStatus().catch(() => null),
-      apiClient.getZTermMachines().catch(() => null),
-      apiClient.getClusterStatus().catch(() => null),
-      apiClient.getMemoryPending().catch(() => null),
-      nodePool.discoverNodes().catch(() => []),
-      apiClient.getChatQueue(state.agentKey).catch(() => null),
     ]);
-    if (queueRes) { state.queuedPrompts = Array.isArray(queueRes.items) ? queueRes.items : []; if (queueRes.busyInputMode) state.busyInputMode = queueRes.busyInputMode; }
-    const memItems = Array.isArray(memPendingRes?.items) ? memPendingRes.items : (Array.isArray(memPendingRes?.grouped) ? memPendingRes.grouped.flatMap((g) => (Array.isArray(g.items) ? g.items : [])) : []);
-    const defaultGlobalProjId = state.globalProjects?.[0]?.id || 'global';
-    const memByProj = new Map();
-    let globalMemCount = 0;
-    for (const item of memItems) {
-      if (item?.scope !== 'project_memory' || !item?.projectId || item.projectId === defaultGlobalProjId) globalMemCount += 1;
-      else memByProj.set(item.projectId, (memByProj.get(item.projectId) || 0) + 1);
-    }
-    Object.assign(state, { clusterNodes: Array.isArray(clusterNodes) ? clusterNodes : [], pendingMemoryTotal: globalMemCount, pendingMemoryByProject: memByProj, ztermInfo: ztermRes, clusterStatus: clusterRes, messages: chatRes.messages || [], tasks: chatRes.tasks || [], allTasks: Array.isArray(allTasksRes.tasks) ? allTasksRes.tasks : [], liveness: liveRes, runtimeMode: liveRes.mode || 'turbo' });
+    Object.assign(state, {
+      messages: chatRes.messages || [],
+      tasks: chatRes.tasks || [],
+      allTasks: Array.isArray(allTasksRes.tasks) ? allTasksRes.tasks : [],
+      liveness: liveRes,
+      runtimeMode: liveRes.mode || 'turbo',
+    });
     if (state.activeNodeId) {
       state.remoteNodeSnapshots[state.activeNodeId] = {
         globalProjects: state.globalProjects,
@@ -265,7 +270,6 @@ async function refreshAll() {
       };
     }
     syncStartupGateModal(liveRes?.startupGate);
-    syncProviderSelector(rtStatusRes);
     if (els.turboModeBtn) {
       const isTurbo = state.runtimeMode === 'turbo';
       els.turboModeBtn.classList.toggle('active', isTurbo);
@@ -273,16 +277,59 @@ async function refreshAll() {
     }
     if (els.debugToggleBtn) els.debugToggleBtn.textContent = `Debug：${state.debug ? '开' : '关'}`;
     renderSidebar(els.globalProjListEl, els.workspaceTreeEl);
-    // Auto-fetch snapshots for any busy remote nodes that were just auto-expanded.
-    if (state.expandedRemoteNodes?.size > 0) {
-      for (const nid of state.expandedRemoteNodes) {
-        if (!state.remoteNodeSnapshots?.[nid]) {
-          void refreshRemoteNodeSnapshot(nid);
+    renderView();
+    if (state.activePanel) await lazyOpenPanel(state.activePanel, state.selectedTaskId, els);
+
+    // Stage 2 (Deferred Background Shards): load provider status, 119KB memory badges, and remote cluster nodes
+    // asynchronously AFTER first paint so mobile cold-start is never blocked by slow/heavy endpoints.
+    const shardAgentKey = state.agentKey;
+    void Promise.all([
+      apiClient.getRuntimeStatus().catch(() => null),
+      apiClient.getChatQueue(shardAgentKey).catch(() => null),
+    ]).then(([rtStatusRes, queueRes]) => {
+      if (rtStatusRes) syncProviderSelector(rtStatusRes);
+      if (queueRes) {
+        state.queuedPrompts = Array.isArray(queueRes.items) ? queueRes.items : [];
+        if (queueRes.busyInputMode) state.busyInputMode = queueRes.busyInputMode;
+        const { agent: curAgent } = findCurrentSelection();
+        if (state.viewMode === 'agent' && curAgent) {
+          renderChat(curAgent, { chatFeedEl: els.chatFeedEl, activeTasksEl: els.activeTasksEl });
         }
       }
-    }
-    renderView();
-    if (state.activePanel) await openPanel(state.activePanel, state.selectedTaskId, els);
+    });
+
+    void Promise.all([
+      apiClient.getMemoryPending().catch(() => null),
+      apiClient.getZTermMachines().catch(() => null),
+      apiClient.getClusterStatus().catch(() => null),
+      nodePool.discoverNodes().catch(() => []),
+    ]).then(([memPendingRes, ztermRes, clusterRes, clusterNodes]) => {
+      const memItems = Array.isArray(memPendingRes?.items)
+        ? memPendingRes.items
+        : (Array.isArray(memPendingRes?.grouped) ? memPendingRes.grouped.flatMap((g) => (Array.isArray(g.items) ? g.items : [])) : []);
+      const defaultGlobalProjId = state.globalProjects?.[0]?.id || 'global';
+      const memByProj = new Map();
+      let globalMemCount = 0;
+      for (const item of memItems) {
+        if (item?.scope !== 'project_memory' || !item?.projectId || item.projectId === defaultGlobalProjId) globalMemCount += 1;
+        else memByProj.set(item.projectId, (memByProj.get(item.projectId) || 0) + 1);
+      }
+      Object.assign(state, {
+        clusterNodes: Array.isArray(clusterNodes) ? clusterNodes : [],
+        pendingMemoryTotal: globalMemCount,
+        pendingMemoryByProject: memByProj,
+        ztermInfo: ztermRes,
+        clusterStatus: clusterRes,
+      });
+      renderSidebar(els.globalProjListEl, els.workspaceTreeEl);
+      if (state.expandedRemoteNodes?.size > 0) {
+        for (const nid of state.expandedRemoteNodes) {
+          if (!state.remoteNodeSnapshots?.[nid]) {
+            void refreshRemoteNodeSnapshot(nid);
+          }
+        }
+      }
+    });
   } catch (err) {
     if (els.livenessBadgeEl) els.livenessBadgeEl.textContent = `连接异常: ${err?.message || err}`;
   } finally {
@@ -357,8 +404,8 @@ registerDomEvents({
   renderSidebar: () => renderSidebar(els.globalProjListEl, els.workspaceTreeEl),
   renderChat: (agent) => renderChat(agent, { chatFeedEl: els.chatFeedEl, activeTasksEl: els.activeTasksEl }),
   renderTaskPills: () => renderTaskPills(els.taskPillBarEl),
-  openPanel: (kind, taskId) => openPanel(kind, taskId, els),
-  closePanel: () => closePanel(els),
+  openPanel: (kind, taskId) => lazyOpenPanel(kind, taskId, els),
+  closePanel: () => lazyClosePanel(els),
 });
 
 const sse = apiClient.openEventStream('/api/events');
@@ -377,7 +424,7 @@ sse.addEventListener('update', (ev) => {
     }
     if (parsed?.kind === 'vault.credential_required' && parsed?.data) {
       const payload = parsed.data;
-      void openVaultModal({
+      void lazyOpenVaultModal({
         deviceKey: payload.deviceKey || '',
         machineName: payload.machineName || '',
         username: payload.username || '',
@@ -434,7 +481,7 @@ void refreshAll().then(async () => {
   const perms = await apiClient.getDaemonPermissions().catch(() => null);
   if (forceOpen || (perms && !perms.setupCompleted && (perms.pendingSystemCount || 0) > 0)) {
     if (!forceOpen && document.getElementById('startup-gate-modal')) return;
-    void openSettingsModal({ tab: 'permissions', initialPerms: perms, onChanged: refreshAll });
+    void lazyOpenSettingsModal({ tab: 'permissions', initialPerms: perms, onChanged: refreshAll });
   }
 });
 

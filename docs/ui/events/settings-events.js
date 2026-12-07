@@ -5,8 +5,8 @@
 
 import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
-import { openSettingsModal } from '../components/settings-modal.js';
-import { renderMemoryApprovalsView } from '../views/memory-approvals.js';
+const openSettingsModal = async (...args) => (await import('../components/settings-modal.js')).openSettingsModal(...args);
+const renderMemoryApprovalsView = async (...args) => (await import('../views/memory-approvals.js')).renderMemoryApprovalsView(...args);
 import { refreshComposerQuotaPill } from '../views/session-view.js';
 
 

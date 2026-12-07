@@ -13,6 +13,7 @@ mod routes;
 use axum::middleware;
 use axum::routing::{any, get, patch, post};
 use axum::Router;
+use tower_http::compression::Predicate;
 use ha_runtime::KernelRuntime;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -258,6 +259,19 @@ pub fn build_router_with_options(
         .route("/styles.css", get(routes::ui::serve_styles_css))
         .route("/updates/{file}", get(routes::ui::serve_update_artifact))
         .fallback(routes::ui::serve_ui_fallback)
+        .layer(
+            tower_http::compression::CompressionLayer::new()
+                .gzip(true)
+                .compress_when(
+                    tower_http::compression::predicate::DefaultPredicate::new()
+                        .and(tower_http::compression::predicate::NotForContentType::new(
+                            "text/event-stream",
+                        ))
+                        .and(tower_http::compression::predicate::NotForContentType::new(
+                            "application/vnd.android.package-archive",
+                        )),
+                ),
+        )
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth::cors_and_auth_middleware,

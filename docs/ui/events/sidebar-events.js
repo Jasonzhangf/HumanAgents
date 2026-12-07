@@ -5,7 +5,7 @@
 
 import { apiClient, setDaemonBaseUrl, setActiveRouteBaseUrl } from '../api/client.js';
 import { state } from '../state/store.js';
-import { openWorkspaceModal } from '../components/workspace-modal.js';
+const openWorkspaceModal = async (...args) => (await import('../components/workspace-modal.js')).openWorkspaceModal(...args);
 import { pushNavSnapshot, restoreNavSnapshot } from '../views/session-view.js';
 
 

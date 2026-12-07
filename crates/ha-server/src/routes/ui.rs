@@ -1,7 +1,7 @@
 use crate::acp::build_daemon_meta;
 use crate::AppState;
 use axum::extract::{Path, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Serialize;
@@ -313,21 +313,74 @@ fn render_ui_mismatch_html(check: &UiBundleCheck) -> String {
     )
 }
 
-pub fn serve_static(ui_root: &PathBuf, file: &str, content_type: &'static str) -> Response {
-    match fs::read(ui_root.join(file)) {
-        Ok(bytes) => (
-            [
-                (header::CONTENT_TYPE, content_type),
-                (header::CACHE_CONTROL, "no-store"),
-            ],
-            bytes,
-        )
-            .into_response(),
+pub fn serve_static_with_cache(
+    ui_root: &PathBuf,
+    file: &str,
+    content_type: &'static str,
+    req_headers: Option<&HeaderMap>,
+    allow_etag_cache: bool,
+) -> Response {
+    let full = ui_root.join(file);
+    let etag = if allow_etag_cache {
+        fs::metadata(&full).ok().and_then(|meta| {
+            let len = meta.len();
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            Some(format!("W/\"{len:x}-{mtime:x}\""))
+        })
+    } else {
+        None
+    };
+    if let (Some(ref tag), Some(hdrs)) = (&etag, req_headers) {
+        if let Some(inm) = hdrs.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) {
+            if inm.trim() == tag.as_str() {
+                return (
+                    StatusCode::NOT_MODIFIED,
+                    [
+                        (header::ETAG, tag.clone()),
+                        (header::CACHE_CONTROL, "public, max-age=0, must-revalidate".to_string()),
+                    ],
+                )
+                    .into_response();
+            }
+        }
+    }
+    match fs::read(&full) {
+        Ok(bytes) => {
+            if let Some(tag) = etag {
+                (
+                    [
+                        (header::CONTENT_TYPE, content_type.to_string()),
+                        (header::ETAG, tag),
+                        (header::CACHE_CONTROL, "public, max-age=0, must-revalidate".to_string()),
+                    ],
+                    bytes,
+                )
+                    .into_response()
+            } else {
+                (
+                    [
+                        (header::CONTENT_TYPE, content_type),
+                        (header::CACHE_CONTROL, "no-store"),
+                    ],
+                    bytes,
+                )
+                    .into_response()
+            }
+        }
         Err(_) => (StatusCode::NOT_FOUND, "not found").into_response(),
     }
 }
 
-pub async fn serve_index(State(st): State<AppState>) -> Response {
+pub fn serve_static(ui_root: &PathBuf, file: &str, content_type: &'static str) -> Response {
+    serve_static_with_cache(ui_root, file, content_type, None, false)
+}
+
+pub async fn serve_index(State(st): State<AppState>, headers: HeaderMap) -> Response {
     let Some(ref ui_root) = st.ui_root else {
         return Json(build_daemon_meta(&st.runtime, st.auth.as_ref(), true)).into_response();
     };
@@ -346,24 +399,28 @@ pub async fn serve_index(State(st): State<AppState>) -> Response {
         )
             .into_response();
     }
-    serve_static(ui_root, "index.html", "text/html; charset=utf-8")
+    serve_static_with_cache(ui_root, "index.html", "text/html; charset=utf-8", Some(&headers), true)
 }
 
-pub async fn serve_app_js(State(st): State<AppState>) -> Response {
+pub async fn serve_app_js(State(st): State<AppState>, headers: HeaderMap) -> Response {
     let Some(ref ui_root) = st.ui_root else {
         return (StatusCode::NOT_FOUND, "headless daemon: UI is decoupled").into_response();
     };
-    serve_static(ui_root, "app.js", "application/javascript; charset=utf-8")
+    serve_static_with_cache(ui_root, "app.js", "application/javascript; charset=utf-8", Some(&headers), true)
 }
 
-pub async fn serve_styles_css(State(st): State<AppState>) -> Response {
+pub async fn serve_styles_css(State(st): State<AppState>, headers: HeaderMap) -> Response {
     let Some(ref ui_root) = st.ui_root else {
         return (StatusCode::NOT_FOUND, "headless daemon: UI is decoupled").into_response();
     };
-    serve_static(ui_root, "styles.css", "text/css; charset=utf-8")
+    serve_static_with_cache(ui_root, "styles.css", "text/css; charset=utf-8", Some(&headers), true)
 }
 
-pub async fn serve_ui_fallback(State(st): State<AppState>, uri: axum::http::Uri) -> Response {
+pub async fn serve_ui_fallback(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+) -> Response {
     let Some(ref ui_root) = st.ui_root else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     };
@@ -396,7 +453,7 @@ pub async fn serve_ui_fallback(State(st): State<AppState>, uri: axum::http::Uri)
     } else {
         "application/octet-stream"
     };
-    serve_static(ui_root, raw_path, content_type)
+    serve_static_with_cache(ui_root, raw_path, content_type, Some(&headers), true)
 }
 
 /// Serves Android / client OTA update artifacts (`latest.json`, `*.apk`) from `<data_root>/updates/`.
