@@ -183,6 +183,14 @@ fn is_safe_preset_cleanup_target(
     }
     #[cfg(unix)]
     preset_roots.push(canonicalize_or_normalize(Path::new("/tmp")));
+    #[cfg(unix)]
+    preset_roots.push(canonicalize_or_normalize(Path::new("/Volumes/extension/playground")));
+    if let Ok(home) = std::env::var("HOME") {
+        let trimmed = home.trim();
+        if !trimmed.is_empty() {
+            preset_roots.push(canonicalize_or_normalize(&Path::new(trimmed).join("playground")));
+        }
+    }
     preset_roots.push(canonicalize_or_normalize(&std::env::temp_dir()));
 
     preset_roots.iter().any(|root| {
@@ -500,6 +508,86 @@ fn bulk_delete_refusal(segment: &str) -> String {
     )
 }
 
+/// Returns `true` when a detected bulk-delete command operates strictly inside `workspace_root`
+/// (never `.git`, never `..`, never `$HOME`/external/root/drive paths). Workspace-internal bulk
+/// deletes are adjudicated by the Project Explicit Agent (`capability: None`); only external or
+/// dangerous directory bulk deletes require human-only `BlockedCapability::BulkDelete` approval.
+fn is_workspace_internal_bulk_delete(seg: &str, workspace_root: &Path) -> bool {
+    let tokens: Vec<&str> = seg.split_whitespace().collect();
+    if tokens.is_empty() {
+        return false;
+    }
+    let mut idx = 0usize;
+    while idx < tokens.len() && matches!(tokens[idx], "sudo" | "env" | "command") {
+        idx += 1;
+    }
+    if idx >= tokens.len() {
+        return false;
+    }
+    let bin = Path::new(tokens[idx])
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(tokens[idx])
+        .to_ascii_lowercase();
+    let args = &tokens[idx + 1..];
+    if bin == "git" && args.first().copied() == Some("clean") {
+        return true;
+    }
+    let ws_canon = canonicalize_or_normalize(workspace_root);
+    let ws_git = ws_canon.join(".git");
+    let path_tokens: Vec<&str> = if bin == "find" {
+        args.iter()
+            .copied()
+            .take_while(|t| !t.starts_with('-'))
+            .collect()
+    } else {
+        args.iter()
+            .copied()
+            .filter(|t| !t.starts_with('-') && !(matches!(bin.as_str(), "del" | "erase" | "rd") && t.starts_with('/') && t.len() == 2))
+            .collect()
+    };
+    if path_tokens.is_empty() {
+        return false;
+    }
+    path_tokens.iter().all(|raw| {
+        let cleaned = raw.trim_matches(|c| matches!(c, '"' | '\'' | '`'));
+        if cleaned.is_empty()
+            || cleaned == ".."
+            || cleaned.starts_with("../")
+            || cleaned.contains("/../")
+            || cleaned.ends_with("/..")
+            || cleaned.contains("\\..\\")
+            || cleaned.starts_with('~')
+            || cleaned == ".git"
+            || cleaned.starts_with(".git/")
+            || cleaned.contains("/.git")
+        {
+            return false;
+        }
+        // Strip trailing glob segment to validate the parent directory boundary
+        let base_str = cleaned
+            .split(|c| matches!(c, '*' | '?' | '['))
+            .next()
+            .unwrap_or("");
+        let eb = base_str.as_bytes();
+        let is_win_drive = eb.len() >= 2 && eb[0].is_ascii_alphabetic() && eb[1] == b':';
+        if is_win_drive {
+            return false;
+        }
+        let p = Path::new(if base_str.is_empty() { "." } else { base_str });
+        let joined = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            ws_canon.join(p)
+        };
+        let canon = canonicalize_or_normalize(&joined);
+        if is_sensitive_credential_path(&canon) || path_starts_with_root(&canon, &ws_git) {
+            return false;
+        }
+        path_starts_with_root(&canon, &ws_canon)
+    })
+}
+
 /// Checks whether a shell command references paths outside `workspace_root` / allowed paths
 /// without prior approval. Non-sensitive read-only shell commands are permitted without approval;
 /// mutating shell commands and sensitive credential paths (`~/.ssh`, `~/.aws`, `~/.gnupg`) remain guarded.
@@ -511,13 +599,18 @@ pub(super) fn check_shell_command_workspace_paths(
     if sandbox.mode == SandboxMode::Unrestricted {
         return Ok(());
     }
-    // The mainline sandbox-aware detector stays authoritative: concrete non-wildcard subpaths of
-    // the preset tmp/workspace/pre-approved roots are auto-allowed and never reach this refusal.
-    // Everything it does refuse is still a capability refusal, so the guard — not the approval
-    // layer — owns the `BulkDelete` fact.
+    // Concrete non-wildcard subpaths of workspace/playground/tmp/pre-approved roots are auto-allowed.
+    // Workspace-internal wildcard/bulk deletes route to the Project Explicit Agent (`capability: None`).
+    // External / dangerous directory bulk deletes stay human-only (`BlockedCapability::BulkDelete`).
     if let Some(bulk_seg) =
         detect_bulk_delete_shell_command_for_sandbox(cmd, Some(workspace_root), Some(sandbox))
     {
+        if is_workspace_internal_bulk_delete(&bulk_seg, workspace_root) {
+            return Err(ShellGuardRejection::plain(format!(
+                "sandbox: workspace bulk delete requires Explicit Agent approval: {bulk_seg}\n\
+                 工作区内批量/通配删除需由项目显式 Agent 审批（非人类审批）。"
+            )));
+        }
         return Err(ShellGuardRejection::bulk_delete(&bulk_seg));
     }
     let is_write_cmd = shell_command_may_write(cmd);
@@ -753,15 +846,36 @@ mod tests {
         assert!(check_shell_command_workspace_paths("rm -rf ./target/review-tmp", ws, &sb).is_ok());
         assert!(check_shell_command_workspace_paths("rm /tmp/a.txt /tmp/b.txt", ws, &sb).is_ok());
 
-        // Bulk/recursive/wildcard deletes under $HOME, roots, .git, wildcards, or external dirs remain ALWAYS blocked
+        // Concrete non-wildcard multi-file cleanup inside ~/playground is auto-allowed
+        assert!(
+            check_shell_command_workspace_paths(
+                "rm -f ~/playground/novelmobile/daemon-state/daemon.lock ~/playground/novelmobile/daemon-state/daemon.pid",
+                ws,
+                &sb
+            )
+            .is_ok(),
+            "concrete non-wildcard cleanup inside ~/playground should be auto-allowed"
+        );
+
+        // Workspace-internal wildcard/bulk deletes route to Project Explicit Agent (NOT human-only BulkDelete)
+        for ws_bulk_cmd in [
+            "rm *.log",
+            "find . -name '*.tmp' -delete",
+            "git clean -fd",
+        ] {
+            let berr = check_shell_command_workspace_paths(ws_bulk_cmd, ws, &sb).unwrap_err();
+            assert_eq!(
+                berr.capability, None,
+                "workspace-internal bulk delete `{ws_bulk_cmd}` should route to Explicit Agent, not human-only"
+            );
+        }
+
+        // External, $HOME, root, .git, or dangerous directory bulk deletes remain human-only BulkDelete
         for bulk_cmd in [
             "rm -rf ~/.my-app-config",
             "rm -rf /tmp",
             "rm -rf /tmp/*",
             "rm -rf .git",
-            "rm *.log",
-            "find . -name '*.tmp' -delete",
-            "git clean -fd",
             "Remove-Item -Recurse C:\\Users\\demo\\tmp",
             "del /s C:\\Users\\demo\\tmp",
             "rd /s C:\\Users\\demo\\tmp",
