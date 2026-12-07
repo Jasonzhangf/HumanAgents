@@ -130,6 +130,9 @@ impl TaskStateFields {
             snapshot: None,
         };
         if had_deferred {
+            // A parked task (approval wait / blocked) keeps its intent but must not be re-armed:
+            // only the resolver re-queues it. Re-arming here resurrected parked work as a duplicate
+            // run the moment its executor unwound.
             let rearmed = self
                 .tasks
                 .get(task_id)
@@ -137,6 +140,11 @@ impl TaskStateFields {
                     !snap.archived
                         && snap.stage != Some(ha_types::TaskStage::Closed)
                         && !snap.status.is_terminal()
+                        && snap.pending_approval.is_none()
+                        && !matches!(
+                            snap.status,
+                            ha_types::TaskStatus::Blocked | ha_types::TaskStatus::Waiting
+                        )
                 })
                 .unwrap_or(false);
             if rearmed && !self.queue.iter().any(|id| id == task_id) {

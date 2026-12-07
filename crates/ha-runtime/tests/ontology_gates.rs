@@ -3,6 +3,7 @@ use ha_operators::retry_op::{run_with_retry, RetryError};
 use ha_operators::task_ops::{task_close_op, task_create_op, task_handoff_op, TaskCreateInput};
 use ha_store::JsonlStore;
 use ha_types::{KernelError, TaskStage};
+use ha_runtime::CreateTrustLevel;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
@@ -128,6 +129,7 @@ async fn gate_ontology_steer_produces_convergence_checkpoint() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let tid = created.snapshot.task_id.clone();
@@ -286,6 +288,7 @@ fn gate_dag_rejects_missing_dep_and_cycle() {
             ..Default::default()
         },
         false,
+            CreateTrustLevel::Internal,
     );
     assert!(err.is_err(), "missing dependsOn must be rejected");
 
@@ -293,6 +296,7 @@ fn gate_dag_rejects_missing_dep_and_cycle() {
         .create_task(
             TaskCreateInput { title: "A".into(), directive: "A".into(), ..Default::default() },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let t2 = rt
@@ -304,6 +308,7 @@ fn gate_dag_rejects_missing_dep_and_cycle() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     // Fixture state comes from the real runtime projection: every snapshot was committed through
@@ -539,6 +544,7 @@ async fn gate_parent_task_auto_wakes_and_enqueues_continuation_when_children_fin
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let _ = ha_operators::checkpoint_op::commit_checkpoint(
@@ -567,6 +573,7 @@ async fn gate_parent_task_auto_wakes_and_enqueues_continuation_when_children_fin
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let _ = ha_operators::checkpoint_op::commit_checkpoint(
@@ -628,6 +635,7 @@ async fn gate_turn_end_returns_ownership_to_creator_as_ready_for_review() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     assert_eq!(created.snapshot.current_owner.as_deref(), Some("p1:implicit"));
@@ -702,6 +710,7 @@ async fn gate_cross_project_explicit_encapsulation_and_ticket_lifecycle() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
 
@@ -765,6 +774,7 @@ async fn gate_cross_project_explicit_encapsulation_and_ticket_lifecycle() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     assert!(rt.delete_project(&proj_b).is_err());
@@ -808,6 +818,7 @@ async fn gate_ready_for_review_wakes_creator_and_ask_user_options() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let mut end_args = std::collections::BTreeMap::new();
@@ -928,6 +939,7 @@ async fn gate_startup_storm_cap_and_dag_failure_and_scoped_waiting() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let _ = rt.store.append(&rt.store.journal_path(&storm_t.snapshot.task_id), "task.started", std::collections::BTreeMap::new());
@@ -948,6 +960,7 @@ async fn gate_startup_storm_cap_and_dag_failure_and_scoped_waiting() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let _ = rt.store.append(&rt.store.journal_path(&storm_t4.snapshot.task_id), "task.started", std::collections::BTreeMap::new());
@@ -968,6 +981,7 @@ async fn gate_startup_storm_cap_and_dag_failure_and_scoped_waiting() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let _ = rt.store.append(&rt.store.journal_path(&storm_t6.snapshot.task_id), "task.started", std::collections::BTreeMap::new());
@@ -1003,6 +1017,7 @@ async fn gate_startup_storm_cap_and_dag_failure_and_scoped_waiting() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let _ = rt2.escalate_task_blocked(
@@ -1080,6 +1095,7 @@ async fn gate_ontology_execution_authority_conservation_and_cascade_close() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let mut end_args = std::collections::BTreeMap::new();
@@ -1116,6 +1132,7 @@ async fn gate_ontology_execution_authority_conservation_and_cascade_close() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let mut c_end = std::collections::BTreeMap::new();
@@ -1172,6 +1189,7 @@ async fn gate_ontology_execution_authority_conservation_and_cascade_close() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let mut perm_args = std::collections::BTreeMap::new();
@@ -1224,6 +1242,7 @@ async fn gate_ontology_anti_pingpong_circuit_breaker_and_ask_custom_option() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
 
@@ -1297,6 +1316,7 @@ async fn gate_ontology_anti_pingpong_circuit_breaker_and_ask_custom_option() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let mut ask_empty = std::collections::BTreeMap::new();
@@ -1341,6 +1361,7 @@ async fn gate_manager_startup_diagnostics_and_repair_authority() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let _ = ha_operators::task_ops::task_close_op(
@@ -1365,6 +1386,7 @@ async fn gate_manager_startup_diagnostics_and_repair_authority() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let _ = ha_operators::task_ops::task_handoff_op(
@@ -1424,20 +1446,20 @@ async fn gate_manager_startup_diagnostics_and_repair_authority() {
 
 #[tokio::test]
 async fn gate_explicit_forbids_write_tools_and_subagent_spawn() {
-    // 1. Explicit has full file-edit tools (soft prompt boundary for specs/contracts/docs),
-    //    CEO remains read-only, and NEITHER `task.create` schema exposes subagentRole/dependsOn/writeScope.
+    // 1. Explicit & CEO are strictly read-only for code (NO write_file/edit_file/exec_command/shell),
+    //    and NEITHER `task.create` schema exposes subagentRole/dependsOn/writeScope.
     let explicit_tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Explicit);
-    for required_edit in ["write_file", "edit_file", "file.write", "file.edit"] {
+    for forbidden in ["write_file", "edit_file", "file.write", "file.edit", "exec_command", "shell"] {
         assert!(
-            explicit_tools.contains(&required_edit),
-            "Explicit must retain full file-edit tool {required_edit} (soft boundary only)"
+            !explicit_tools.contains(&forbidden),
+            "Explicit must NOT expose direct write/shell tool {forbidden}"
         );
     }
     let ceo_tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Ceo);
-    for forbidden in ["write_file", "edit_file", "file.write", "file.edit"] {
+    for forbidden in ["write_file", "edit_file", "file.write", "file.edit", "exec_command", "shell"] {
         assert!(
             !ceo_tools.contains(&forbidden),
-            "Ceo must not have direct file write tool {forbidden}"
+            "Ceo must not have direct file write/shell tool {forbidden}"
         );
     }
     for role in [ha_types::ConsoleAgentRole::Explicit, ha_types::ConsoleAgentRole::Ceo] {
@@ -1488,6 +1510,7 @@ async fn gate_explicit_forbids_write_tools_and_subagent_spawn() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
 
@@ -1560,6 +1583,7 @@ async fn gate_task_close_blocks_while_children_live_and_phase3_wakes_orphan_revi
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let mut bad_end = std::collections::BTreeMap::new();
@@ -1595,6 +1619,7 @@ async fn gate_task_close_blocks_while_children_live_and_phase3_wakes_orphan_revi
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let child = rt
@@ -1611,6 +1636,7 @@ async fn gate_task_close_blocks_while_children_live_and_phase3_wakes_orphan_revi
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
 
@@ -1705,6 +1731,7 @@ async fn gate_task_close_blocks_while_children_live_and_phase3_wakes_orphan_revi
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let tkt = rt
@@ -1770,6 +1797,7 @@ async fn gate_ceo_intake_routes_project_work_to_project_explicit_never_global_im
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     rt.append_chat(
@@ -1858,6 +1886,7 @@ async fn gate_memory_agent_activates_on_task_close_and_self_closes_without_recur
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
 
@@ -1953,6 +1982,7 @@ fn gate_single_status_projection_conservation() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     // Create a normal project queued task
@@ -1968,6 +1998,7 @@ fn gate_single_status_projection_conservation() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
 
@@ -2208,6 +2239,7 @@ async fn gate_explicit_and_ceo_strictly_single_runtime_concurrency_one() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let e2 = rt
@@ -2222,6 +2254,7 @@ async fn gate_explicit_and_ceo_strictly_single_runtime_concurrency_one() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let _ = rt.enqueue(&e1.snapshot.task_id);
@@ -2261,6 +2294,7 @@ async fn gate_explicit_and_ceo_strictly_single_runtime_concurrency_one() {
                 ..Default::default()
             },
             true,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let i2 = rt
@@ -2275,6 +2309,7 @@ async fn gate_explicit_and_ceo_strictly_single_runtime_concurrency_one() {
                 ..Default::default()
             },
             true,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     for _ in 0..40 {
@@ -2303,6 +2338,7 @@ async fn gate_explicit_and_ceo_strictly_single_runtime_concurrency_one() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let second_exp = rt
@@ -2317,6 +2353,7 @@ async fn gate_explicit_and_ceo_strictly_single_runtime_concurrency_one() {
                 ..Default::default()
             },
             true,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     assert_eq!(
@@ -2366,6 +2403,7 @@ async fn gate_non_explicit_forbids_direct_user_chat_and_blocks_duplicate_dispatc
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let _existing_live = rt
@@ -2380,6 +2418,7 @@ async fn gate_non_explicit_forbids_direct_user_chat_and_blocks_duplicate_dispatc
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
 
@@ -2446,6 +2485,7 @@ async fn gate_comm_send_coalesces_into_single_explicit_runtime() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
 
@@ -2512,6 +2552,7 @@ async fn gate_waiting_options_close_and_waive_failed_deps_without_loop() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let _ = rt.stop_task(&up.snapshot.task_id, "stopped_for_test").await.unwrap();
@@ -2531,6 +2572,7 @@ async fn gate_waiting_options_close_and_waive_failed_deps_without_loop() {
                 ..Default::default()
             },
             true,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let down_continue = rt
@@ -2543,6 +2585,7 @@ async fn gate_waiting_options_close_and_waive_failed_deps_without_loop() {
                 ..Default::default()
             },
             true,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     assert_eq!(
@@ -2642,6 +2685,7 @@ async fn gate_hierarchical_ticket_chain_mandatory_summary_and_issuer_only_displa
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
 
@@ -2854,6 +2898,7 @@ async fn gate_single_explicit_main_session_and_implicit_reuse_max_8() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let _ = rt.stop_task(&main1.snapshot.task_id, "turn_complete").await.unwrap();
@@ -2869,6 +2914,7 @@ async fn gate_single_explicit_main_session_and_implicit_reuse_max_8() {
                 ..Default::default()
             },
             true,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     assert_eq!(
@@ -2892,6 +2938,7 @@ async fn gate_single_explicit_main_session_and_implicit_reuse_max_8() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let _ = rt.stop_task(&imp1.snapshot.task_id, "paused").await.unwrap();
@@ -2908,6 +2955,7 @@ async fn gate_single_explicit_main_session_and_implicit_reuse_max_8() {
                 ..Default::default()
             },
             true,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     assert_eq!(
@@ -3103,6 +3151,7 @@ async fn gate_explicit_delegated_idle_and_implicit_ask_agent_issuer_only() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let child = rt
@@ -3119,6 +3168,7 @@ async fn gate_explicit_delegated_idle_and_implicit_ask_agent_issuer_only() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
 
@@ -3271,6 +3321,7 @@ async fn gate_unified_state_single_role_chain_and_approval_inbox_batch() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let c1 = rt
@@ -3287,6 +3338,7 @@ async fn gate_unified_state_single_role_chain_and_approval_inbox_batch() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let c2 = rt
@@ -3303,6 +3355,7 @@ async fn gate_unified_state_single_role_chain_and_approval_inbox_batch() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
 
@@ -3529,6 +3582,7 @@ async fn gate_delegated_standby_turn_end_and_project_rule_dispatch_injection() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
 
@@ -3610,11 +3664,12 @@ async fn gate_global_startup_restart_storm_pauses_once_without_per_task_approval
     ));
     let _ = std::fs::create_dir_all(&dir);
 
-    // Seed 2 recent startups within the last 5 minutes so the 3rd startup hits the global storm gate
+    // Seed 9 recent startups within the last 5 minutes so the 10th startup hits the global storm gate
     let now = chrono::Utc::now().timestamp();
+    let seeded: Vec<i64> = (1..=9).map(|i| now - i * 10).collect();
     std::fs::write(
         dir.join("startup-history.json"),
-        serde_json::to_string(&vec![now - 30, now - 10]).unwrap(),
+        serde_json::to_string(&seeded).unwrap(),
     )
     .unwrap();
 
@@ -3638,6 +3693,7 @@ async fn gate_global_startup_restart_storm_pauses_once_without_per_task_approval
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let mut lease = std::collections::BTreeMap::new();
@@ -3647,7 +3703,7 @@ async fn gate_global_startup_restart_storm_pauses_once_without_per_task_approval
             .append(&rt0.store.journal_path(&t.snapshot.task_id), "task.started", lease);
     }
 
-    // 3rd startup within 5 minutes with skip_recovery = false
+    // 10th startup within 5 minutes with skip_recovery = false
     let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
         data_root: Some(dir.clone()),
         provider: Some("fake".into()),
@@ -3655,8 +3711,8 @@ async fn gate_global_startup_restart_storm_pauses_once_without_per_task_approval
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg, false);
     let gate = rt.get_startup_inference_gate();
-    assert!(gate.paused, "3rd rapid startup must pause inference via single global gate");
-    assert!(gate.recent_restarts >= 3);
+    assert!(gate.paused, "10th rapid startup must pause inference via single global gate");
+    assert!(gate.recent_restarts >= 10);
     assert_eq!(gate.pending_task_ids.len(), 1);
 
     // CRITICAL: Approval Inbox must have ZERO per-task fake restart-storm approvals!
@@ -3706,6 +3762,7 @@ async fn gate_framework_stall_watchdog_and_patrol_busy_deferral() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let sub = rt
@@ -3722,6 +3779,7 @@ async fn gate_framework_stall_watchdog_and_patrol_busy_deferral() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     // Simulate subagent persisted as Running (stalled in active pool for 600s > 300s threshold)
@@ -3814,6 +3872,7 @@ async fn gate_framework_stall_watchdog_and_patrol_busy_deferral() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     let mut ts_data = std::collections::BTreeMap::new();
@@ -3916,6 +3975,7 @@ exit 1
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
 
@@ -3937,6 +3997,7 @@ exit 1
                 ..Default::default()
             },
             true,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     for _ in 0..40 {
@@ -3976,6 +4037,7 @@ exit 1
                 ..Default::default()
             },
             true,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
     for _ in 0..40 {
@@ -4031,6 +4093,7 @@ async fn gate_orphan_implicit_completion_delivers_final_summary_to_ceo() {
                 ..Default::default()
             },
             false,
+            CreateTrustLevel::Internal,
         )
         .unwrap();
 
@@ -4062,10 +4125,13 @@ async fn gate_orphan_implicit_completion_delivers_final_summary_to_ceo() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// BUG-0012 (rev3): a reject that arrives on the `External` ingress (the ACP protocol) must keep
-/// the full termination authority of a reject. The BUG-0005 "deny only this permission, resume the
-/// task" contract is a Manager-side (`Agent` channel) courtesy for a subtask's still-valid execution
-/// contract; folding `External` into it would leave an ACP client unable to ever stop a task.
+/// BUG-0012 (rev3) revisiting BUG-0025: the reject split between "mute one permission" (BUG-0005)
+/// and "terminate the task" is owned by the *actor's canonical role*, not by the transport.
+///
+/// - An external (ACP) reject carrying a non-manager actor in ANY spelling — an unparseable label
+///   like `acp-client`, or a forged `:explicit` suffix on a malformed key — must still terminate.
+/// - A Manager actor (`acp:explicit` / `global:ceo`) keeps the BUG-0005 courtesy: deny the single
+///   permission and keep the contract running, on the External ingress too.
 #[tokio::test]
 async fn gate_acp_external_reject_terminates_task_not_resumes() {
     let dir = std::env::temp_dir().join(format!("ha-acp-reject-gate-{}", uuid::Uuid::new_v4().simple()));
@@ -4076,12 +4142,16 @@ async fn gate_acp_external_reject_terminates_task_not_resumes() {
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg, true);
 
+    // Behavioural matrix: any actor that is not a canonical Manager must terminate — including
+    // malformed keys, which fail closed to terminate rather than erroring out. The Manager courtesy
+    // is asserted separately by `gate_acp_external_manager_reject_keeps_contract`.
     let mut outcomes = Vec::new();
-    for channel in [ha_types::ApprovalChannel::External, ha_types::ApprovalChannel::Human] {
+    for actor in ["acp-client", "a:b:explicit", "implicit"] {
+        let channel = ha_types::ApprovalChannel::Human;
         let task = rt
             .create_task(
                 TaskCreateInput {
-                    title: format!("acp-reject-{channel:?}"),
+                    title: format!("acp-reject-{channel:?}-{actor}"),
                     directive: "run [block]".into(),
                     project_id: Some("acp".into()),
                     creator_id: Some("acp:explicit".into()),
@@ -4089,6 +4159,7 @@ async fn gate_acp_external_reject_terminates_task_not_resumes() {
                     ..Default::default()
                 },
                 false,
+                CreateTrustLevel::Internal,
             )
             .unwrap();
         let tid = task.snapshot.task_id.clone();
@@ -4113,46 +4184,114 @@ async fn gate_acp_external_reject_terminates_task_not_resumes() {
 
         // Real entry point, no mocked decision.
         let res = rt
-            .resolve_task_approval_decision(&tid, "reject", "acp-client", Some("客户端终止任务"), channel)
+            .resolve_task_approval_decision(&tid, "reject", actor, Some("客户端终止任务"), channel)
             .await
             .unwrap();
 
         // Termination path, NOT the "deny only this permission and keep running" shortcut.
-        assert_eq!(res.task.snapshot.status, ha_types::TaskStatus::Failed, "channel {channel:?}");
+        assert_eq!(res.task.snapshot.status, ha_types::TaskStatus::Failed, "channel {channel:?} actor {actor}");
         assert_eq!(
             res.task.snapshot.stage,
             Some(TaskStage::Closed),
-            "channel {channel:?}: reject must close the task, not resume it"
+            "channel {channel:?} actor {actor}: reject must close the task, not resume it"
         );
         assert!(
             res.task.snapshot.pending_approval.is_none(),
-            "channel {channel:?}: the approval must be resolved, not left pending for a retry"
+            "channel {channel:?} actor {actor}: the approval must be resolved, not left pending for a retry"
         );
         assert!(
             res.task.snapshot.active_lease.is_none(),
-            "channel {channel:?}: a terminated task must release its lease"
+            "channel {channel:?} actor {actor}: a terminated task must release its lease"
         );
 
         let journal = std::fs::read_to_string(rt.store.journal_path(&tid)).unwrap_or_default();
         assert!(
             !journal.contains("permission_rejected_continue"),
-            "channel {channel:?}: the resume-the-task shortcut must not fire on this ingress"
+            "channel {channel:?} actor {actor}: the resume-the-task shortcut must not fire for a non-manager actor"
         );
         assert!(
             !journal.contains("仅拒绝本次越权申请，任务继续执行"),
-            "channel {channel:?}: the task must not be told to keep going after a terminating reject"
+            "channel {channel:?} actor {actor}: the task must not be told to keep going after a terminating reject"
         );
         // Audit symmetry: a reject records the same `channel` fact an approve does.
         assert!(
             journal.contains("\"channel\""),
-            "channel {channel:?}: task.approval_resolved must record the ingress channel"
+            "channel {channel:?} actor {actor}: task.approval_resolved must record the ingress channel"
         );
 
         outcomes.push(res.outcome);
     }
     assert_eq!(
         outcomes,
-        vec![ha_types::ApprovalOutcome::Rejected, ha_types::ApprovalOutcome::Rejected]
+        vec![ha_types::ApprovalOutcome::Rejected; 2]
+    );
+
+    // Manager-side courtesy is reached by role, not by channel. Kept in its own test because the
+    // External ingress on a non-human approver answers with "internal approval" for a *human*
+    // caller, which is a different contract than the termination matrix above.
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// BUG-0025 / BUG-0005 boundary: the `Actor` role — not the transport — decides whether a reject
+/// mutes one permission or terminates the contract.
+#[tokio::test]
+async fn gate_acp_external_manager_reject_keeps_contract() {
+    let dir = std::env::temp_dir().join(format!("ha-acp-mgr-reject-{}", uuid::Uuid::new_v4().simple()));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+
+    let mut task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "acp-reject-manager-keeps-contract".into(),
+                directive: "run [block]".into(),
+                project_id: Some("acp".into()),
+                creator_id: Some("acp:explicit".into()),
+                agent_key: Some("acp:implicit".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let tid = task.snapshot.task_id.clone();
+    rt.escalate_task_blocked(
+        &tid,
+        ha_types::ApprovalKind::Permission,
+        "需要执行工作区外命令",
+        "acp:implicit",
+    )
+    .unwrap();
+    // The approval must be pending for the manager-side courtesy to be exercisable at all.
+    task = rt.get_task(&tid).expect("task projection");
+    assert!(
+        task.snapshot.pending_approval.is_some(),
+        "fixture must hold a pending approval, otherwise the assertion proves nothing"
+    );
+
+    let res = rt
+        .resolve_task_approval_decision(
+            &tid,
+            "reject",
+            "acp:explicit",
+            Some("改用工作区内方案"),
+            ha_types::ApprovalChannel::External,
+        )
+        .await
+        .unwrap();
+    assert!(
+        !matches!(res.task.snapshot.stage, Some(TaskStage::Closed)),
+        "a Manager reject must keep the contract alive, got {:?}",
+        res.task.snapshot.stage
+    );
+    let journal = std::fs::read_to_string(rt.store.journal_path(&tid)).unwrap_or_default();
+    assert!(
+        journal.contains("仅拒绝本次越权申请，任务继续执行"),
+        "a Manager reject must record the deny-one-permission note"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

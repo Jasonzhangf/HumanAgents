@@ -196,6 +196,10 @@ pub fn build_router_with_options(
         .route("/api/approvals", get(routes::api::get_approvals))
         .route("/api/approvals/inbox", get(routes::api::get_approvals_inbox))
         .route(
+            "/api/tasks/{id}/approval/audit",
+            post(routes::api::post_approval_audit),
+        )
+        .route(
             "/api/approvals/inbox/resolve",
             post(routes::api::post_approvals_inbox_resolve),
         )
@@ -213,6 +217,7 @@ pub fn build_router_with_options(
         .route("/api/tasks/{id}/approval", post(routes::api::post_task_approval))
         .route("/api/tasks/{id}/escalate", post(routes::api::post_task_escalate))
         .route("/api/tasks/{id}/audit", post(routes::api::post_task_audit))
+        .route("/api/tickets/{id}/audit", post(routes::api::post_ticket_audit))
         .route("/api/tasks/{id}/audit-rework", post(routes::api::post_task_audit_rework))
         .route("/api/tasks/{id}/stop", post(routes::api::stop_task))
         .route("/api/runtime/stop-all", post(routes::api::post_runtime_stop_all))

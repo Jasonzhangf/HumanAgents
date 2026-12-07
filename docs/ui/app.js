@@ -474,18 +474,28 @@ setInterval(() => {
 
 void refreshAll().then(async () => {
   const params = new URLSearchParams(window.location.search || '');
-  const forceOpen = params.get('setup') === 'permissions';
+  const hasSetupParam = params.get('setup') === 'permissions';
   const isRemoteUiOnly = Boolean(window.__HA_CLIENT_BOOTSTRAP__?.capabilities?.remoteUiOnly);
   // Remote mobile clients (e.g. Android) should open directly on CEO without popping up host macOS TCC setup.
-  if (!forceOpen && isRemoteUiOnly) return;
-  // Never stack the Settings permissions modal on top of the global startup-gate modal.
-  if (!forceOpen && document.getElementById('startup-gate-modal')) return;
+  if (!hasSetupParam && isRemoteUiOnly) return;
   const perms = await apiClient.getDaemonPermissions().catch(() => null);
   const pendingRequiredCount = Array.isArray(perms?.items)
     ? perms.items.filter((it) => it?.required && it?.status !== 'granted').length
     : (perms?.pendingSystemCount || 0);
-  if (forceOpen || (perms && !perms.setupCompleted && pendingRequiredCount > 0)) {
-    if (!forceOpen && document.getElementById('startup-gate-modal')) return;
+  // Never pop up the permissions modal once all required permissions are already granted,
+  // even if `?setup=permissions` remained in the browser address bar.
+  if (pendingRequiredCount === 0) {
+    if (hasSetupParam && typeof window.history?.replaceState === 'function') {
+      params.delete('setup');
+      const qs = params.toString();
+      const cleanUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash || ''}`;
+      window.history.replaceState(null, '', cleanUrl);
+    }
+    return;
+  }
+  // Never stack the Settings permissions modal on top of the global startup-gate modal.
+  if (document.getElementById('startup-gate-modal')) return;
+  if (hasSetupParam || (perms && !perms.setupCompleted)) {
     void lazyOpenSettingsModal({ tab: 'permissions', initialPerms: perms, onChanged: refreshAll });
   }
 });
@@ -497,7 +507,7 @@ function syncStartupGateModal(gate) {
     return;
   }
   const reasonText = gate.reason
-    || `检测到 ${gate.windowMinutes || 5} 分钟内连续重启 ${gate.recentRestarts || 3} 次，为防止重启风暴已暂停自动推理。是否继续推理？`;
+    || `检测到 ${gate.windowMinutes || 5} 分钟内连续重启 ${gate.recentRestarts || 10} 次，为防止重启风暴已暂停自动推理。是否继续推理？`;
   const pendingCount = Array.isArray(gate.pendingTaskIds) ? gate.pendingTaskIds.length : 0;
   if (existing) {
     const descEl = existing.querySelector('.startup-gate-desc');
@@ -515,6 +525,7 @@ function syncStartupGateModal(gate) {
         <span class="inbox-count-pill">待恢复 ${pendingCount} 项</span>
       </div>
       <div class="startup-gate-desc" style="font-size:13.5px;line-height:1.6;color:var(--text);"></div>
+      <div class="startup-gate-err" style="display:none;font-size:12px;color:#f87171;"></div>
       <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:4px;">
         <button type="button" class="subtle-btn" data-startup-gate-choice="pause">暂不推理（保持空闲）</button>
         <button type="button" class="send-btn" data-startup-gate-choice="resume">继续推理</button>
@@ -526,11 +537,33 @@ function syncStartupGateModal(gate) {
     const btn = ev.target.closest('button[data-startup-gate-choice]');
     if (!btn) return;
     const allow = btn.getAttribute('data-startup-gate-choice') === 'resume';
+    const pauseBtn = overlay.querySelector('button[data-startup-gate-choice="pause"]');
+    const resumeBtn = overlay.querySelector('button[data-startup-gate-choice="resume"]');
+    const errEl = overlay.querySelector('.startup-gate-err');
+    if (errEl) {
+      errEl.style.display = 'none';
+      errEl.textContent = '';
+    }
     for (const b of overlay.querySelectorAll('button')) b.disabled = true;
     btn.textContent = allow ? '正在恢复推理...' : '保持空闲中...';
-    await apiClient.resolveStartupGate(allow).catch(() => null);
-    overlay.remove();
-    void refreshAll();
+    try {
+      await apiClient.resolveStartupGate(allow);
+      overlay.remove();
+      void refreshAll();
+    } catch (err) {
+      const latest = await apiClient.getStartupGate().catch(() => null);
+      if (latest && latest.gate && !latest.gate.paused) {
+        overlay.remove();
+        void refreshAll();
+        return;
+      }
+      if (pauseBtn) { pauseBtn.disabled = false; pauseBtn.textContent = '暂不推理（保持空闲）'; }
+      if (resumeBtn) { resumeBtn.disabled = false; resumeBtn.textContent = '继续推理'; }
+      if (errEl) {
+        errEl.textContent = `恢复请求超时或失败：${err?.message || err}，请重试。`;
+        errEl.style.display = 'block';
+      }
+    }
   });
   document.body.appendChild(overlay);
 }

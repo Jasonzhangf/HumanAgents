@@ -29,6 +29,7 @@ impl KernelRuntime {
         task_id: &str,
         snap: &TaskSnapshot,
         holder: &str,
+        provider_id: &str,
         model: &str,
         prompt_mode: &str,
         effort: Option<&str>,
@@ -48,7 +49,7 @@ impl KernelRuntime {
 
         let is_readonly_role = matches!(
             snap.subagent_role,
-            Some(SubagentRole::Planner | SubagentRole::Reviewer)
+            Some(SubagentRole::Planner | SubagentRole::Reviewer | SubagentRole::Auditor)
         ) || matches!(
             ConsoleAgentRole::from_agent_key(holder),
             ConsoleAgentRole::Ceo | ConsoleAgentRole::Memory
@@ -108,6 +109,9 @@ impl KernelRuntime {
                     &bin,
                     &cwd,
                     task_id,
+                    snap,
+                    holder,
+                    provider_id,
                     model,
                     effort,
                     is_readonly_role,
@@ -128,6 +132,9 @@ impl KernelRuntime {
                             &bin,
                             &cwd,
                             task_id,
+                            snap,
+                            holder,
+                            provider_id,
                             model,
                             effort,
                             is_readonly_role,
@@ -147,6 +154,9 @@ impl KernelRuntime {
                     &bin,
                     &cwd,
                     task_id,
+                    snap,
+                    holder,
+                    provider_id,
                     model,
                     effort,
                     is_readonly_role,
@@ -189,6 +199,9 @@ impl KernelRuntime {
         bin: &std::path::Path,
         cwd: &std::path::Path,
         task_id: &str,
+        snap: &TaskSnapshot,
+        holder: &str,
+        provider_id: &str,
         model: &str,
         effort: Option<&str>,
         is_readonly_role: bool,
@@ -199,6 +212,30 @@ impl KernelRuntime {
         abort_rx: &mut tokio::sync::watch::Receiver<bool>,
     ) -> Result<(AgyTurnOutput, u64), KernelError> {
         let started = std::time::Instant::now();
+        let (agy_agent_cat, agy_work_role) = crate::stats::classify_task_agent_and_role(holder, snap);
+        let agy_project_id = ha_types::project_id_from_agent_key(holder).to_string();
+        let emit_usage_record = |eff_model: &str, u: &AgyUsage, latency_ms: u64| {
+            let now_utc = chrono::Utc::now();
+            self.record_model_usage(&ha_operators::stats_op::UsageLedgerRecord {
+                ts: now_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                ts_ms: now_utc.timestamp_millis(),
+                provider_id: provider_id.to_string(),
+                key_id: "agy-cli".to_string(),
+                model: eff_model.to_string(),
+                project_id: agy_project_id.clone(),
+                agent_key: holder.to_string(),
+                agent_category: agy_agent_cat.to_string(),
+                work_role: agy_work_role.to_string(),
+                task_id: Some(task_id.to_string()),
+                ok: true,
+                error_code: None,
+                input_tokens: u.input_tokens,
+                output_tokens: u.output_tokens,
+                cached_input_tokens: u.cached_input_tokens,
+                total_tokens: u.total_tokens,
+                latency_ms,
+            });
+        };
         let mut cmd = Command::new(bin);
         cmd.current_dir(cwd)
             .args(build_agy_turn_args(
@@ -252,6 +289,7 @@ impl KernelRuntime {
         let mut seen_tool_calls: HashSet<String> = HashSet::new();
         let mut seen_file_changes: HashSet<String> = HashSet::new();
         let mut file_changes: Vec<FileChangeRecord> = Vec::new();
+        let mut pending_model_timing: Option<Value> = None;
 
         loop {
             tokio::select! {
@@ -325,6 +363,9 @@ impl KernelRuntime {
                                                 rm.insert("durationMs".into(), Value::from(tool_ev.duration_ms));
                                                 rm.insert("output".into(), Value::String(output_preview));
                                                 rm.insert("backend".into(), Value::String("agy".into()));
+                                                if let Some(mt) = pending_model_timing.take() {
+                                                    rm.insert("modelTiming".into(), mt);
+                                                }
                                                 let _ = self.store.append(
                                                     &self.store.journal_path(task_id),
                                                     "tool.result",
@@ -351,13 +392,71 @@ impl KernelRuntime {
                                                 streamed_text.push_str(delta);
                                                 let mut m = BTreeMap::new();
                                                 m.insert("text".into(), Value::String(delta.to_string()));
+                                                if let Some(mt) = pending_model_timing.take() {
+                                                    m.insert("modelTiming".into(), mt);
+                                                }
                                                 let _ = self.store.append(&self.store.journal_path(task_id), "model.text", m);
                                                 self.broadcast_update("model.text", json!({ "taskId": task_id }));
                                             }
                                         }
                                         if let Some(u) = su.get("usage") {
                                             let step_idx = su.get("step_index").and_then(|x| x.as_u64());
-                                            usage_acc.record_step_usage(step_idx, u);
+                                            if let Some(step_key) = usage_acc.record_step_usage(step_idx, u) {
+                                                let state_str = su
+                                                    .get("state")
+                                                    .and_then(|x| x.as_str())
+                                                    .unwrap_or("");
+                                                if state_str.is_empty()
+                                                    || state_str.eq_ignore_ascii_case("DONE")
+                                                    || state_str.eq_ignore_ascii_case("ERROR")
+                                                {
+                                                    if let Some(step_usage) =
+                                                        usage_acc.take_step_usage_for_ledger(step_key)
+                                                    {
+                                                        let step_latency_ms = su
+                                                            .get("duration_seconds")
+                                                            .and_then(|v| v.as_f64())
+                                                            .map(|s| (s.max(0.0) * 1000.0).round() as u64)
+                                                            .unwrap_or(0);
+                                                        let cache_hit_rate = if step_usage.input_tokens > 0 {
+                                                            Some(
+                                                                ((step_usage.cached_input_tokens as f64
+                                                                    / step_usage.input_tokens as f64)
+                                                                    * 1000.0)
+                                                                    .round()
+                                                                    / 10.0,
+                                                            )
+                                                        } else {
+                                                            None
+                                                        };
+                                                        let tokens_per_sec = if step_latency_ms > 0
+                                                            && step_usage.output_tokens > 0
+                                                        {
+                                                            Some(
+                                                                ((step_usage.output_tokens as f64
+                                                                    / (step_latency_ms as f64 / 1000.0))
+                                                                    * 10.0)
+                                                                    .round()
+                                                                    / 10.0,
+                                                            )
+                                                        } else {
+                                                            None
+                                                        };
+                                                        pending_model_timing = Some(json!({
+                                                            "durationMs": step_latency_ms,
+                                                            "outputTokens": step_usage.output_tokens,
+                                                            "tokensPerSec": tokens_per_sec,
+                                                            "cacheHitRate": cache_hit_rate,
+                                                            "model": effective_model,
+                                                        }));
+                                                        emit_usage_record(
+                                                            &effective_model,
+                                                            &step_usage,
+                                                            step_latency_ms,
+                                                        );
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -396,6 +495,10 @@ impl KernelRuntime {
 
         let status = child.wait().await.ok();
         let stderr_text = stderr_handle.await.unwrap_or_default();
+        let fallback_latency_ms = started.elapsed().as_millis() as u64;
+        for rem_usage in usage_acc.drain_unemitted_usage() {
+            emit_usage_record(&effective_model, &rem_usage, fallback_latency_ms);
+        }
         if let Some(err_msg) = result_error {
             return Err(KernelError::Invalid(err_msg));
         }
@@ -437,6 +540,7 @@ impl KernelRuntime {
 
 #[cfg(test)]
 mod tests {
+    use crate::CreateTrustLevel;
     use super::*;
     use super::cli_args::build_agy_probe_args;
     use ha_operators::retry_op::RetryError;
@@ -493,6 +597,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let mut snap = created.snapshot;
@@ -633,6 +738,55 @@ mod tests {
         assert_eq!(usage.total_tokens, 26_509);
         assert!(usage.cached_input_tokens <= usage.input_tokens);
         assert_eq!(acc.context_window_tokens(), 26_509);
+    }
+
+    #[test]
+    fn agy_usage_accumulator_emits_each_step_once_and_flushes_remainder_without_double_counting() {
+        let mut acc = AgyUsageAccumulator::default();
+        let k1 = acc
+            .record_step_usage(
+                Some(1),
+                &json!({ "input_tokens": 23000, "output_tokens": 120, "cache_read_tokens": 0 }),
+            )
+            .expect("step 1 key");
+        let u1 = acc.take_step_usage_for_ledger(k1).expect("emit step 1");
+        assert_eq!(u1.input_tokens, 23_000);
+        assert_eq!(u1.cached_input_tokens, 0);
+        // Duplicate DONE for step 1 must not double-emit.
+        assert!(acc.take_step_usage_for_ledger(k1).is_none());
+
+        // Step 2 recorded while ACTIVE (not yet emitted), then result.usage arrives.
+        let _k2 = acc
+            .record_step_usage(
+                Some(2),
+                &json!({ "input_tokens": 1500, "output_tokens": 80, "cache_read_tokens": 22500 }),
+            )
+            .expect("step 2 key");
+        acc.record_result_usage(&json!({
+            "input_tokens": 24500,
+            "output_tokens": 200,
+            "cache_read_tokens": 22500
+        }));
+
+        let remaining = acc.drain_unemitted_usage();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].input_tokens, 24_000);
+        assert_eq!(remaining[0].cached_input_tokens, 22_500);
+        assert_eq!(remaining[0].output_tokens, 80);
+        // Subsequent drain must be empty.
+        assert!(acc.drain_unemitted_usage().is_empty());
+
+        // Fallback when only result.usage is present.
+        let mut fallback = AgyUsageAccumulator::default();
+        fallback.record_result_usage(&json!({
+            "input_tokens": 2000,
+            "output_tokens": 50,
+            "cache_read_tokens": 18000
+        }));
+        let fb = fallback.drain_unemitted_usage();
+        assert_eq!(fb.len(), 1);
+        assert_eq!(fb[0].input_tokens, 20_000);
+        assert_eq!(fb[0].cached_input_tokens, 18_000);
     }
 
     #[test]

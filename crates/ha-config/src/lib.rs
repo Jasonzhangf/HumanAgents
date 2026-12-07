@@ -64,6 +64,75 @@ mod tests {
     }
 
     #[test]
+    fn role_tool_allowlists_enforce_human_isolation_and_exact_boundaries() {
+        use ha_types::ConsoleAgentRole;
+        let human_only = ["ask.user", "browser.takeover", "vault.request_credential"];
+        for role in [
+            ConsoleAgentRole::Patrol,
+            ConsoleAgentRole::Implicit,
+            ConsoleAgentRole::Memory,
+        ] {
+            let tools = default_allowed_tools(role);
+            for h in human_only {
+                assert!(
+                    !tools.contains(&h),
+                    "non-human-facing role {role:?} must NOT expose human-interactive tool `{h}`"
+                );
+            }
+            assert!(
+                tools.contains(&"ask.agent"),
+                "non-human-facing role {role:?} must expose `ask.agent`"
+            );
+        }
+        for sub in [
+            SubagentRole::Planner,
+            SubagentRole::Reviewer,
+            SubagentRole::Auditor,
+            SubagentRole::Worker,
+        ] {
+            let tools = read_only_subagent_tools(sub).expect("subagent allowlist");
+            for h in human_only {
+                assert!(
+                    !tools.contains(&h),
+                    "subagent {sub:?} must NOT expose human-interactive tool `{h}`"
+                );
+            }
+        }
+        // Explicit and CEO: no shell command, no file write, keep ask.user
+        for role in [ConsoleAgentRole::Explicit, ConsoleAgentRole::Ceo] {
+            let tools = default_allowed_tools(role);
+            assert!(tools.contains(&"ask.user"));
+            for forbidden in ["write_file", "edit_file", "exec_command", "shell", "permission.request"] {
+                assert!(
+                    !tools.contains(&forbidden),
+                    "{role:?} must NOT expose `{forbidden}`"
+                );
+            }
+        }
+        // Reviewer keeps ask.agent and is strictly read-only
+        let rev = read_only_subagent_tools(SubagentRole::Reviewer).unwrap();
+        assert!(rev.contains(&"ask.agent"));
+        assert!(rev.contains(&"task.inspect"));
+        for forbidden in ["write_file", "edit_file", "bug.create", "ask.user", "permission.request"] {
+            assert!(!rev.contains(&forbidden), "Reviewer must NOT expose `{forbidden}`");
+        }
+    }
+
+    #[test]
+    fn subagent_prompts_are_dedicated_and_enforce_plan_execute_review_loop() {
+        let planner = planner_system_prompt();
+        assert!(planner.contains("mechanical") && planner.contains("writeScope"));
+        let worker = worker_system_prompt();
+        assert!(worker.contains("Strict Mechanical Execution") && !worker.contains("Swarm Scheduler"));
+        let reviewer = reviewer_system_prompt();
+        assert!(reviewer.contains("Result Correctness") && reviewer.contains("Plan Conformance") && reviewer.contains("verdict=\"rejected\""));
+        let explicit = role_system_prompt(ha_types::ConsoleAgentRole::Explicit);
+        assert!(explicit.contains("subagentRole=\"reviewer\"") && explicit.contains("Verify Truth First"));
+        let ceo = role_system_prompt(ha_types::ConsoleAgentRole::Ceo);
+        assert!(ceo.contains("subagentRole=\"reviewer\"") && ceo.contains("Verify Truth First"));
+    }
+
+    #[test]
     fn resolves_256k_and_per_project_concurrency_from_toml() {
         let dir = std::env::temp_dir().join(format!("ha-cfg-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -171,6 +240,7 @@ model = "claude-sonnet-4-6"
             SubagentDefaultConfig {
                 provider: Some("codex-oauth-main".into()),
                 model: Some("gpt-5.4-mini".into()),
+                effort: Some("high".into()),
                 fallback_provider: Some("rcc-responses".into()),
                 fallback_model: Some("deepseek-v4.1-flash".into()),
                 fallback_providers: vec!["rcc-anthropic".into()],

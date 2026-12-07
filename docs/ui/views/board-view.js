@@ -15,6 +15,7 @@ import {
 } from '../operators/task-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderWinTreeNode, renderPlanChecklistHtml } from '../components/win-tree.js';
+import { isHumanApprovalRequired } from '../operators/status-selector.js';
 
 export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentState, sessionHeader, openPanel }) {
   targetTitleEl.textContent = `Board · ${agent.name}`;
@@ -95,7 +96,9 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     const brief = String(t.checkpoint?.title || t.checkpoint?.summary || t.directive || '').replace(/\s+/g, ' ').trim();
     const targetImplicitKey = t.agentKey || resolveProjectAgentKey(t.projectId, 'implicit') || agent.key;
     const isLiveNode = isLiveTaskStatus(t);
-    const openNode = opts.defaultOpen !== undefined ? Boolean(opts.defaultOpen) : isLiveNode;
+    // Completed/terminal nodes ALWAYS default to collapsed (even inside a running parent tree);
+    // incomplete/live nodes default to expanded unless explicitly collapsed by opts.
+    const openNode = opts.defaultOpen === false ? false : isLiveNode;
     const timeLabel = formatTimelineTime(t.updatedAt || t.createdAt);
     const childrenHtml = children.map((c) => renderBoardTreeNode(c, depth + 1, nextVisited, opts)).join('');
 
@@ -103,17 +106,17 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
       const roleLabel = t.subagentRole || formatOwnerLabel(t.currentOwner || t.agentKey, t.ownerDisplayName);
       const modelBadge = t.providerId || t.modelOverride ? ` · ${t.providerId || 'default'}${t.modelOverride ? `/${t.modelOverride}` : ''}` : '';
       const headHtml = `
-        <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1;min-width:0;">
+        <span class="board-node-title-row">
           <span class="board-role-pill">${esc(roleLabel)}</span>
-          <strong style="word-break:break-word;min-width:120px;flex:1;">${esc(t.title)}</strong>
+          <strong class="board-node-title">${esc(t.title)}</strong>
           ${modelBadge ? `<span class="muted" style="font-size:10.5px;">${esc(modelBadge)}</span>` : ''}
         </span>
-        <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;flex-shrink:0;">
+        <span class="board-node-meta-row">
           ${timeLabel ? `<span class="timeline-time-pill">${esc(timeLabel)}</span>` : ''}
           ${formatTaskTrackingBadge(t)}
           <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
           <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">${isLiveNode ? '进入 Runtime →' : '查看'}</button>
-          ${(!isLiveNode && t.status === 'succeeded' && t.subagentRole !== 'auditor') ? `<button type="button" class="subtle-btn" data-audit-task="${esc(t.taskId)}">深度审计</button>` : ''}
+          ${(!isLiveNode && t.status === 'succeeded' && t.subagentRole !== 'auditor') ? `<button type="button" class="subtle-btn" data-audit-task="${esc(t.taskId)}">独立 Review</button>` : ''}
           ${(!isLiveNode && t.status === 'succeeded' && t.subagentRole === 'auditor') ? `<button type="button" class="subtle-btn danger-btn" data-audit-rework-task="${esc(t.taskId)}">打回整改</button>` : ''}
         </span>
       `;
@@ -138,13 +141,13 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
       ? `<span class="board-count-pill">${esc(resolveProjectName(t.projectId))}</span>`
       : '';
     const rootHead = `
-      <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1;min-width:0;">
+      <span class="board-node-title-row">
         ${projBadgeHtml}
-        <strong>${esc(t.title)}</strong>
+        <strong class="board-node-title">${esc(t.title)}</strong>
         <span class="board-role-pill">${esc(ownerRole)}</span>
         ${children.length > 0 ? `<span class="board-count-pill">含 ${children.length} 个派发子任务</span>` : ''}
       </span>
-      <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
+      <span class="board-node-meta-row">
         ${timeLabel ? `<span class="timeline-time-pill">${esc(timeLabel)}</span>` : ''}
         ${formatTaskTrackingBadge(t)}
       </span>
@@ -156,7 +159,7 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
         <span>派发：${esc(formatOwnerLabel(t.creatorId))} → 责任人：${esc(ownerRole)}</span>
         <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
         <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">${isLiveNode ? '进入 Runtime →' : '查看会话 →'}</button>
-        ${(!isLiveNode && t.status === 'succeeded' && t.subagentRole !== 'auditor') ? `<button type="button" class="subtle-btn" data-audit-task="${esc(t.taskId)}" title="启动独立深度审计 Agent（使用系统设置中配置的 Auditor 模型）">深度审计</button>` : ''}
+        ${(!isLiveNode && t.status === 'succeeded' && t.subagentRole !== 'auditor') ? `<label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--muted);cursor:pointer;"><input type="checkbox" data-board-batch-check="task:${esc(t.taskId)}" /> 选中</label><button type="button" class="subtle-btn" data-audit-task="${esc(t.taskId)}" title="启动独立只读 Review / 深度审计 Agent">独立 Review</button>` : ''}
         ${(!isLiveNode && t.status === 'succeeded' && t.subagentRole === 'auditor') ? `<button type="button" class="subtle-btn danger-btn" data-audit-rework-task="${esc(t.taskId)}" title="按本次审计意见打回项目负责人继续整改">按审计意见打回整改</button>` : ''}
         ${!isLiveNode ? `<button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>` : ''}
       </div>
@@ -165,13 +168,63 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     return renderWinTreeNode({ cardClass: 'sub-card board-chain-card', headHtml: rootHead, bodyHtml: rootBody, childrenHtml, open: openNode });
   };
 
+  const completedTicketPool = sortNewestFirst(
+    (Array.isArray(agentState.tickets) ? agentState.tickets : [])
+      .filter((tk) => ['resolved', 'closed'].includes(String(tk.status || '').toLowerCase())),
+    (tk) => tk.updatedAt || tk.createdAt,
+  );
+  const completedTicketInWindow = (tk, win) => {
+    if (win === 'all') return true;
+    const ms = Date.parse(tk.updatedAt || tk.createdAt || '');
+    if (!Number.isFinite(ms)) return win !== 'today';
+    const d = new Date(ms);
+    const now = new Date();
+    if (win === 'today') {
+      return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+    }
+    return (Date.now() - ms) <= 7 * 86400 * 1000;
+  };
+  const windowCompletedTickets = completedTicketPool.filter((tk) => completedTicketInWindow(tk, historyWindow));
+  const todayTicketCount = completedTicketPool.filter((tk) => completedTicketInWindow(tk, 'today')).length;
+  const weekTicketCount = completedTicketPool.filter((tk) => completedTicketInWindow(tk, '7d')).length;
+
+  const renderCompletedTicketsHtml = () => {
+    if (windowCompletedTickets.length === 0) return '';
+    return `
+      <div class="debug-section-title" style="margin-top:10px;">近期已结案 Ticket（协作账本 · ${windowCompletedTickets.length}）</div>
+      <div class="timeline-list">
+        ${windowCompletedTickets.slice(0, 30).map((tk) => {
+          const timeLabel = formatTimelineTime(tk.updatedAt || tk.createdAt);
+          const res = String(tk.resolution || '').trim();
+          return `<div class="sub-card board-chain-card" style="padding:8px 10px;">
+            <div class="board-chain-head">
+              <label style="display:inline-flex;align-items:center;gap:6px;min-width:0;cursor:pointer;">
+                <input type="checkbox" data-board-batch-check="ticket:${esc(tk.ticketId)}" />
+                <strong>[${esc(tk.ticketId)}] ${esc(tk.title || '')}</strong>
+              </label>
+              <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap;">
+                ${timeLabel ? `<span class="timeline-time-pill">${esc(timeLabel)}</span>` : ''}
+                <span class="track-badge track-done">${tk.status === 'closed' ? '已关闭' : '✓ 已解决'}</span>
+                <button type="button" class="subtle-btn" data-audit-ticket="${esc(tk.ticketId)}" title="派发独立只读 Reviewer 核查该协作单的交付代码与报告">独立 Review</button>
+              </span>
+            </div>
+            ${res ? `<details style="margin-top:4px;font-size:11.5px;"><summary style="cursor:pointer;color:var(--muted);">查看结案摘要</summary><div style="white-space:pre-wrap;margin-top:4px;color:var(--text);">${esc(res)}</div></details>` : ''}
+          </div>`;
+        }).join('')}
+      </div>
+    `;
+  };
+
   const renderCompletedGroupedHtml = () => {
     const sliced = completedTasks.slice(0, 40);
-    if (sliced.length === 0) {
+    if (sliced.length === 0 && windowCompletedTickets.length === 0) {
       return `<div class="muted">${historyWindow === 'today' ? '今日暂无已完成任务（可切换「近 7 天」或「全部历史」查看）' : '该时间范围内暂无已完成任务'}</div>`;
     }
+    if (sliced.length === 0) {
+      return renderCompletedTicketsHtml();
+    }
     if (!isGlobalCeoBoard) {
-      return `<ul class="win-tree timeline-list">${sliced.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: false })).join('')}</ul>`;
+      return `<ul class="win-tree timeline-list">${sliced.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: false })).join('')}</ul>${renderCompletedTicketsHtml()}`;
     }
     const groups = new Map();
     for (const t of sliced) {
@@ -188,40 +241,42 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
         </summary>
         <ul class="win-tree timeline-list" style="margin-top:8px;">${list.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: false })).join('')}</ul>
       </details>`;
-    }).join('');
+    }).join('') + renderCompletedTicketsHtml();
   };
 
+  const totalWindowCompleted = completedTasks.length + windowCompletedTickets.length;
+  const completedFoldOpen = targetContentEl.dataset.boardCompletedOpen === '1'
+    || (completedTasks.length === 0 && windowCompletedTickets.length > 0 && targetContentEl.dataset.boardCompletedOpen !== '0');
   const historyBoardHtml = `
-    <div class="debug-section-title" style="margin-top:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-      <span>二、已完成与历史任务（按项目分组 · 默认折叠 · ${completedTasks.length}）</span>
-      <span class="dash-seg-toggle" role="tablist" aria-label="已完成时间范围">
-        <button type="button" class="dash-seg-btn${historyWindow === 'today' ? ' is-active' : ''}" data-board-history-window="today">今日 (${todayCompletedCount})</button>
-        <button type="button" class="dash-seg-btn${historyWindow === '7d' ? ' is-active' : ''}" data-board-history-window="7d">近 7 天 (${weekCompletedCount})</button>
-        <button type="button" class="dash-seg-btn${historyWindow === 'all' ? ' is-active' : ''}" data-board-history-window="all">全部历史 (${allCompletedPool.length})</button>
-      </span>
-    </div>
-    ${renderCompletedGroupedHtml()}
-    <div class="debug-section-title" style="margin-top:10px;">搜索已归档任务（恢复）</div>
-    <form class="waiting-form archive-search-form" data-archive-search-form="board">
-      <input type="search" class="archive-search-input" placeholder="输入关键词搜索已归档任务..." />
-      <button type="submit" class="send-btn">搜索</button>
-    </form>
-    <div class="archive-search-results" data-archive-results="board"></div>
+    <details class="sub-card board-completed-fold" data-board-completed-fold="1"${completedFoldOpen ? ' open' : ''} style="margin-top:12px;">
+      <summary style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-weight:600;font-size:13px;">
+        <span>二、已完成与历史任务（${totalWindowCompleted}）</span>
+        <span class="dash-seg-toggle" role="tablist" aria-label="已完成时间范围">
+          <button type="button" class="dash-seg-btn${historyWindow === 'today' ? ' is-active' : ''}" data-board-history-window="today">今日 (${todayCompletedCount + todayTicketCount})</button>
+          <button type="button" class="dash-seg-btn${historyWindow === '7d' ? ' is-active' : ''}" data-board-history-window="7d">近 7 天 (${weekCompletedCount + weekTicketCount})</button>
+          <button type="button" class="dash-seg-btn${historyWindow === 'all' ? ' is-active' : ''}" data-board-history-window="all">全部历史 (${allCompletedPool.length + completedTicketPool.length})</button>
+        </span>
+      </summary>
+      <div style="margin-top:10px;">
+        ${totalWindowCompleted > 0 ? `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;padding:6px 8px;border-radius:8px;background:rgba(56,189,248,0.06);border:1px solid rgba(56,189,248,0.2);">
+          <button type="button" class="subtle-btn" data-board-batch-select-all="1" style="font-size:11.5px;padding:3px 8px;">全选本页</button>
+          <button type="button" class="subtle-btn" data-board-batch-clear="1" style="font-size:11.5px;padding:3px 8px;">取消全选</button>
+          <button type="button" class="send-btn" data-board-batch-audit="1" style="font-size:11.5px;padding:3px 10px;">批量并发独立 Review</button>
+          <span class="muted" data-board-batch-status="1" style="font-size:11.5px;">勾选已完成任务或已结案 Ticket 后可批量并发发起独立 Review</span>
+        </div>` : ''}
+        ${renderCompletedGroupedHtml()}
+        <div class="debug-section-title" style="margin-top:10px;">搜索已归档任务（恢复）</div>
+        <form class="waiting-form archive-search-form" data-archive-search-form="board">
+          <input type="search" class="archive-search-input" placeholder="输入关键词搜索已归档任务..." />
+          <button type="submit" class="send-btn">搜索</button>
+        </form>
+        <div class="archive-search-results" data-archive-results="board"></div>
+      </div>
+    </details>
   `;
 
   const pendingApprovals = Array.isArray(agentState.approvals) ? agentState.approvals : [];
-  const isHumanActionNeeded = (apTask) => {
-    const ap = apTask.pendingApproval;
-    if (ap && ap.requiresHuman === false && ap.currentApprover && ap.currentApprover !== 'human') {
-      return false;
-    }
-    const hasAskOpts = Array.isArray(apTask.pendingAsk?.options) && apTask.pendingAsk.options.length > 0;
-    if (hasAskOpts) return true;
-    if (!ap) return apTask.status === 'waiting';
-    return Boolean(ap.requiresHuman || ap.currentApprover === 'human');
-  };
-  const humanApprovals = pendingApprovals.filter(isHumanActionNeeded);
-  const internalApprovals = pendingApprovals.filter((t) => !isHumanActionNeeded(t));
+  const humanApprovals = pendingApprovals.filter((t) => isHumanApprovalRequired(t));
 
   const renderHumanApprovalCard = (apTask) => {
     const ap = apTask.pendingApproval;
@@ -229,6 +284,8 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     const hasAskOpts = askOpts.length > 0;
     const isPermission = ap?.kind === 'permission' && !hasAskOpts;
     const reason = apTask.pendingAsk?.question || ap?.reason || apTask.waitingQuestion || apTask.error?.message || '等待审批或补充信息';
+    const cardProjName = resolveProjectName(apTask.projectId || '');
+    const sourceAgentLabel = formatOwnerLabel(ap?.requestedBy || apTask.proxyAgent || apTask.agentKey || '');
     const kindBanner = hasAskOpts
       ? `<div class="muted" style="font-size:11.5px;color:#fcd34d;margin:2px 0;">需要你裁决以下 ${askOpts.length} 个方案（点击任意选项直接提交）：</div>`
       : (isPermission
@@ -237,6 +294,24 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     const isMultiSelect = Boolean(apTask.pendingAsk?.multiSelect);
     const multiSelSet = state.askMultiSelectedByTask?.get?.(apTask.taskId) || new Set();
     const savedDraft = String(state.waitingDrafts?.get?.(apTask.taskId) || '');
+    const audit = apTask.auditAdvice || null;
+    const auditRunning = audit && audit.status === 'running';
+    const auditFailed = audit && audit.status === 'failed';
+    const auditDone = audit && !auditRunning && !auditFailed && Boolean(String(audit.advice || '').trim());
+    const auditHtml = auditRunning
+      ? `<div class="muted" style="margin-top:8px;padding:8px 10px;border-radius:8px;border:1px solid rgba(56,189,248,0.35);background:rgba(56,189,248,0.08);font-size:12px;">🔍 独立 Reviewer 正在核查代码与事实并生成裁决建议，请稍候...</div>`
+      : (auditDone
+        ? `<div style="margin-top:8px;padding:9px 11px;border-radius:8px;border:1px solid rgba(56,189,248,0.45);background:rgba(56,189,248,0.09);font-size:12px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
+              <strong style="color:#7dd3fc;">🔍 独立审计建议</strong>
+              <button type="button" class="subtle-btn" style="padding:2px 8px;font-size:11.5px;" data-inbox-apply-audit="${esc(apTask.taskId)}" data-audit-advice="${esc(encodeURIComponent(audit.advice))}">填入「其他」并打回</button>
+            </div>
+            <div style="white-space:pre-wrap;line-height:1.5;color:#e2e8f0;">${esc(audit.advice)}</div>
+          </div>`
+        : (auditFailed
+          ? `<div class="muted" style="margin-top:8px;padding:8px 10px;border-radius:8px;border:1px solid rgba(248,113,113,0.4);background:rgba(248,113,113,0.08);font-size:12px;">⚠️ 独立审计未完成：${esc(audit.advice || '未知错误')}</div>`
+          : ''));
+    const auditBtnHtml = `<button type="button" class="subtle-btn" data-inbox-audit-task="${esc(apTask.taskId)}"${auditRunning ? ' disabled' : ''}>${auditRunning ? '独立审计中...' : (auditDone ? '重新独立审计' : '独立审计')}</button>`;
     const askMenuHtml = hasAskOpts
       ? `<div class="ask-choice-menu" role="menu" aria-label="请选择裁决方案" style="margin-top:6px;">${askOpts.map((o, idx) => {
           const label = String(o?.label || '');
@@ -263,9 +338,11 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
         </form>`
       : '';
     const actionButtonsHtml = hasAskOpts
-      ? `<button type="button" class="subtle-btn danger-btn" data-reject-task="${esc(apTask.taskId)}">拒绝并关闭</button>
+      ? `${auditBtnHtml}
+         <button type="button" class="subtle-btn danger-btn" data-reject-task="${esc(apTask.taskId)}">拒绝并关闭</button>
          <button type="button" class="subtle-btn" data-enter-task="${esc(apTask.taskId)}" data-agent-key="${esc(apTask.proxyAgent || apTask.pendingAsk?.askedBy || apTask.agentKey || state.agentKey || '')}" data-proj-id="${esc(apTask.projectId || projId || '')}">查看详情 / 会话 →</button>`
-      : `<button type="button" class="send-btn" data-approve-task="${esc(apTask.taskId)}">批准并继续</button>
+      : `${auditBtnHtml}
+         <button type="button" class="send-btn" data-approve-task="${esc(apTask.taskId)}">批准并继续</button>
          <button type="button" class="subtle-btn danger-btn" data-reject-task="${esc(apTask.taskId)}">拒绝并关闭</button>
          <button type="button" class="subtle-btn" data-enter-task="${esc(apTask.taskId)}" data-agent-key="${esc(apTask.proxyAgent || apTask.agentKey || state.agentKey || '')}" data-proj-id="${esc(apTask.projectId || projId || '')}">直达审批 / 反馈 →</button>`;
     return `<div class="sub-card board-chain-card" data-approval-task="${esc(apTask.taskId)}">
@@ -273,8 +350,13 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
         <strong>${esc(apTask.title)}</strong>
         ${formatTaskTrackingBadge(apTask)}
       </div>
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:2px 0 4px 0;font-size:11.5px;">
+        <span class="badge" style="background:rgba(34,197,94,0.14);color:#86efac;border-color:rgba(34,197,94,0.35);">项目：${esc(cardProjName)}</span>
+        ${sourceAgentLabel ? `<span class="badge">来源：${esc(sourceAgentLabel)}</span>` : ''}
+      </div>
       ${kindBanner}
       <div class="muted" style="font-size:11.5px;white-space:pre-wrap;">${esc(reason)}</div>
+      ${auditHtml}
       ${askMenuHtml}
       <div class="approval-actions" style="margin-top:6px;">
         ${actionButtonsHtml}
@@ -282,28 +364,39 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     </div>`;
   };
 
-  const renderInternalCoordinationCard = (apTask) => {
-    const ap = apTask.pendingApproval;
-    const approverLabel = formatOwnerLabel(ap?.currentApprover || apTask.proxyAgent || '显式 Agent');
-    const requesterLabel = formatOwnerLabel(ap?.requestedBy || apTask.agentKey || '隐式编排 Agent');
-    const summary = String(ap?.reason || apTask.waitingQuestion || '内部协调中').replace(/\s+/g, ' ').slice(0, 140);
-    return `<div class="sub-card" style="opacity:0.86;border-style:dashed;">
-      <div class="board-chain-head">
-        <strong>${esc(apTask.title)}</strong>
-        <span class="badge">Agent 内部裁决中</span>
-      </div>
-      <div class="muted" style="font-size:11.5px;">${esc(requesterLabel)} → 当前由 ${esc(approverLabel)} 自动处理（无需你操作）：${esc(summary)}${summary.length >= 140 ? '…' : ''}</div>
-      <div class="approval-actions" style="margin-top:4px;">
-        <button type="button" class="subtle-btn" data-enter-task="${esc(apTask.taskId)}" data-agent-key="${esc(ap?.currentApprover || apTask.proxyAgent || apTask.agentKey || state.agentKey || '')}" data-proj-id="${esc(apTask.projectId || projId || '')}">查看详情 →</button>
-      </div>
-    </div>`;
+  const renderGroupedHumanApprovals = () => {
+    if (humanApprovals.length === 0) {
+      return ['<div class="muted">当前无需你处理的审批项</div>'];
+    }
+    const groups = new Map();
+    for (const t of humanApprovals) {
+      const pid = t.projectId || 'global';
+      if (!groups.has(pid)) groups.set(pid, []);
+      groups.get(pid).push(t);
+    }
+    if (!isGlobalCeoBoard && groups.size <= 1) {
+      return humanApprovals.map(renderHumanApprovalCard);
+    }
+    return Array.from(groups.entries()).map(([pid, list]) => {
+      const pname = resolveProjectName(pid);
+      return `<details open class="sub-card" style="margin-bottom:10px;border-color:rgba(96,165,250,0.3);">
+        <summary style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600;font-size:13px;padding:2px 0;">
+          <span>项目：${esc(pname)}</span>
+          <span class="board-count-pill">${list.length} 项待审批</span>
+        </summary>
+        <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+          ${list.map(renderHumanApprovalCard).join('')}
+        </div>
+      </details>`;
+    });
   };
 
   const approvalsSectionHtml = [
-    `<div class="debug-section-title">需要你处理的审批 / 裁决（${humanApprovals.length}）</div>`,
-    ...(humanApprovals.length > 0
-      ? humanApprovals.map(renderHumanApprovalCard)
-      : ['<div class="muted">当前无需你处理的审批项</div>']),
+    `<div class="debug-section-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+      <span>需要你处理的审批 / 裁决（${humanApprovals.length}）</span>
+      <button type="button" class="subtle-btn" data-open-approval-inbox="1" style="font-size:11.5px;padding:2px 8px;">打开统一审批收件箱 →</button>
+    </div>`,
+    ...renderGroupedHumanApprovals(),
   ];
 
   const nextBoardHtml = [
@@ -312,25 +405,34 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     `<div class="debug-section-title">一、在线运行中（${inProgressTasks.length}）</div>`,
     inProgressTasks.length > 0 ? `<ul class="win-tree">${inProgressTasks.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: true })).join('')}</ul>` : '<div class="muted">暂无进行中的任务</div>',
     `<div class="debug-section-title">待进行 / 待 Agent 验收（${pendingTasks.length}）</div>`,
-    pendingTasks.length > 0 ? `<ul class="win-tree">${pendingTasks.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: false })).join('')}</ul>` : '<div class="muted">暂无待进行任务</div>',
+    pendingTasks.length > 0 ? `<ul class="win-tree">${pendingTasks.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: true })).join('')}</ul>` : '<div class="muted">暂无待进行任务</div>',
     historyBoardHtml,
     `<div class="debug-section-title">Board 待办清单</div>`,
     `<form class="waiting-form" id="panel-board-form"><input type="text" placeholder="新增待办事项..." required /><button type="submit" class="send-btn">添加</button></form>`,
     ...((agentState.board?.todos || []).map((t) => `<div class="sub-card">${esc(t)}</div>`)),
   ].join('');
 
-  if (targetContentEl.dataset.lastBoardHtml === nextBoardHtml) {
+  if (targetContentEl.dataset.renderedPanelKind === 'board' && targetContentEl.dataset.lastBoardHtml === nextBoardHtml) {
     return;
   }
   const prevBoardScroll = targetContentEl.scrollTop || 0;
   targetContentEl.innerHTML = nextBoardHtml;
+  targetContentEl.dataset.renderedPanelKind = 'board';
   targetContentEl.dataset.lastBoardHtml = nextBoardHtml;
   targetContentEl.scrollTop = prevBoardScroll;
 
+  const completedFoldEl = targetContentEl.querySelector('[data-board-completed-fold]');
+  completedFoldEl?.addEventListener('toggle', () => {
+    targetContentEl.dataset.boardCompletedOpen = completedFoldEl.open ? '1' : '0';
+  });
+
   targetContentEl.querySelectorAll('[data-board-history-window]').forEach((btn) => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
       const nextWin = btn.getAttribute('data-board-history-window') || 'today';
-      if (targetContentEl.dataset.boardHistoryWindow === nextWin) return;
+      targetContentEl.dataset.boardCompletedOpen = '1';
+      if (targetContentEl.dataset.boardHistoryWindow === nextWin && completedFoldEl?.open) return;
       targetContentEl.dataset.boardHistoryWindow = nextWin;
       delete targetContentEl.dataset.lastBoardHtml;
       renderBoardView({ targetTitleEl, targetContentEl, agent, agentState, sessionHeader, openPanel });

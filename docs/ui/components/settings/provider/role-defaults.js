@@ -165,6 +165,14 @@ export function createRoleDefaultsBinder(state) {
       });
     });
 
+    modal.querySelectorAll('[data-route-effort]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const slot = sel.getAttribute('data-route-effort');
+        if (!state.routingDraft || !state.routingDraft[slot]) return;
+        state.routingDraft[slot].effort = sel.value;
+      });
+    });
+
     modal.querySelectorAll('[data-route-fb-prov]').forEach((sel) => {
       sel.addEventListener('change', () => {
         const slot = sel.getAttribute('data-route-fb-prov');
@@ -190,6 +198,7 @@ export function createRoleDefaultsBinder(state) {
         const out = {};
         if (slot?.provider) out.provider = slot.provider;
         if (slot?.model) out.model = slot.model;
+        if (slot?.effort) out.effort = slot.effort;
         if (slot?.fallbackProvider) {
           out.fallbackProvider = slot.fallbackProvider;
           out.failoverStrategy = slot.failoverStrategy || 'on_failure';

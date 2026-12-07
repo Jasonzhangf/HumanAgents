@@ -536,6 +536,7 @@ impl KernelRuntime {
                 ..Default::default()
             },
             true,
+            crate::CreateTrustLevel::Internal,
         )?;
         self.gateway_broadcast(
             "provider.error_reported",

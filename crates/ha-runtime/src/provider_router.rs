@@ -291,6 +291,11 @@ impl KernelRuntime {
                         model,
                         timeout_ms: entry.timeout_ms.or(self.config.default_endpoint.timeout_ms),
                         extra_headers: entry.headers,
+                        reasoning_effort: ha_operators::provider_routing_op::normalize_thinking_effort(
+                            entry.effort.as_deref(),
+                        )
+                        .filter(|e| *e != "off")
+                        .map(ToString::to_string),
                     },
                     entry.id,
                     key_id,
@@ -325,6 +330,11 @@ impl KernelRuntime {
                                     .timeout_ms
                                     .or(self.config.default_endpoint.timeout_ms),
                                 extra_headers,
+                                reasoning_effort: ha_operators::provider_routing_op::normalize_thinking_effort(
+                                    entry.effort.as_deref(),
+                                )
+                                .filter(|e| *e != "off")
+                                .map(ToString::to_string),
                             },
                             entry.id,
                             key_id,
@@ -424,7 +434,9 @@ impl KernelRuntime {
     ) -> Result<ModelEndpointConfig, String> {
         let role_key = Self::role_routing_key_for_task(snap);
 
-        let (entry_opt, chosen_model) = {
+        // Provider routing is a non-task config domain, so it reads the whole runtime state through
+        // the config lock; the task-state projection is not the owner of these fields.
+        let (entry_opt, chosen_model, role_cfg_cloned) = {
             let st = self.read_task_or_config();
             let role_cfg = ha_operators::provider_routing_op::resolve_role_default_config(
                 role_key,
@@ -476,7 +488,7 @@ impl KernelRuntime {
                     snap_provider,
                 )
             });
-            (found, resolved_model)
+            (found, resolved_model, role_cfg.cloned())
         };
 
         let Some(mut entry) = entry_opt else {
@@ -523,6 +535,13 @@ impl KernelRuntime {
             return Err(format!("Provider '{}' 已被停用，请在系统设置中启用或切换默认 Provider。", entry.id));
         }
 
+        let effective_effort =
+            ha_operators::provider_routing_op::resolve_effective_thinking_effort(
+                role_key,
+                role_cfg_cloned.as_ref(),
+                &entry,
+            );
+
         if entry.kind == "codex-oauth" {
             let token = self.get_fresh_codex_oauth_token(&entry.id).await?;
             let account_id = token.account_id.clone().ok_or_else(|| {
@@ -549,6 +568,7 @@ impl KernelRuntime {
                 model,
                 timeout_ms: entry.timeout_ms.or(self.config.default_endpoint.timeout_ms),
                 extra_headers,
+                reasoning_effort: effective_effort,
             });
         }
 
@@ -563,19 +583,21 @@ impl KernelRuntime {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or("humanagent");
-            let eff = entry
-                .effort
+            let agy_eff = effective_effort
                 .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("medium");
+                .and_then(ha_operators::provider_routing_op::map_agy_thinking_effort);
+            let base_url = match agy_eff {
+                Some(eff) => format!("agy://{pm}?effort={eff}"),
+                None => format!("agy://{pm}"),
+            };
             return Ok(ModelEndpointConfig {
                 protocol: ProviderProtocol::Responses,
-                base_url: format!("agy://{pm}?effort={eff}"),
+                base_url,
                 api_key: None,
                 model,
                 timeout_ms: entry.timeout_ms,
                 extra_headers: BTreeMap::new(),
+                reasoning_effort: agy_eff.map(ToString::to_string),
             });
         }
 
@@ -607,6 +629,7 @@ impl KernelRuntime {
             model,
             timeout_ms: entry.timeout_ms.or(self.config.default_endpoint.timeout_ms),
             extra_headers: entry.headers.clone(),
+            reasoning_effort: effective_effort,
         })
     }
     /// Unified closed-loop terminal failure escalation operator.

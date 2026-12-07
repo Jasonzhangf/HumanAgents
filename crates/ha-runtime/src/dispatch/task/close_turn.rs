@@ -370,15 +370,37 @@ impl KernelRuntime {
                             // every run-slot artefact in one step.
                             drop(closed_mem);
                             if let Err(e) = self.apply_closed_task(task_id, true) {
+                                // The reviewer turn already ended; keep this task-scoped failure
+                                // visible instead of broadcasting a closed event that never landed.
                                 eprintln!(
                                     "[close_turn] memory self-close commit failed for {task_id}: {e}"
                                 );
+                                self.broadcast_update(
+                                    "task.state_anomaly",
+                                    json!({
+                                        "taskId": task_id,
+                                        "reason": "memory_self_close_commit_failed",
+                                        "error": e.to_string(),
+                                    }),
+                                );
+                                return Some(err(format!(
+                                    "Memory 自关闭已写入关闭事件，但状态提交失败（{e}）；请重试或由管理员核对 {task_id}"
+                                )));
                             }
+                            self.broadcast_update(
+                                "task.updated",
+                                json!({ "taskId": task_id, "closed": true, "outcome": outcome }),
+                            );
+                        } else if let Err(e) = task_close_op(
+                            &self.store,
+                            task_id,
+                            "admin",
+                            &[],
+                            &outcome,
+                            Some(&user_summary),
+                        ) {
+                            return Some(err(format!("Memory 自关闭失败：{e}")));
                         }
-                        self.broadcast_update(
-                            "task.updated",
-                            json!({ "taskId": task_id, "closed": true, "outcome": outcome }),
-                        );
                     } else if has_inflight_children {
                         // Delegated Standby Law: when this parent task still has live/in-flight
                         // child tasks or open tickets, ending this coordination turn MUST NOT mark

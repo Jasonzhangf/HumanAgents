@@ -33,10 +33,13 @@ mod provider_router;
 mod patrol_timer_runtime;
 mod projection;
 
-pub use patrol_timer_runtime::{PatrolSubscription, PatrolTickOutcome, TimerScheduleRecord};
-pub use projection::{AgentNode, ProjectNode, ProjectedTask, WorkspaceNode, WorkspaceRegistry};
-pub(crate) use task_state::{CommitEffect, TaskEvent};
 pub use turn_loop::AgentDebugContextProjection;
+pub use patrol_timer_runtime::{PatrolSubscription, PatrolTickOutcome, TimerScheduleRecord};
+pub use projection::{
+    AgentNode, ProjectNode, ProjectedTask, TaskLiveStats, WorkspaceNode, WorkspaceRegistry,
+};
+pub use task_lifecycle::CreateTrustLevel;
+pub(crate) use task_state::{CommitEffect, TaskEvent};
 
 use crate::workspace::{load_or_init_workspaces, load_runtime_settings, write_file_atomic};
 use ha_config::KernelRuntimeConfig;
@@ -59,6 +62,17 @@ use tokio::sync::{broadcast, Notify};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct ApprovalAuditAdvice {
+    pub status: String,
+    pub verdict: String,
+    pub advice: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_task_id: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct StartupInferenceGateState {
     pub paused: bool,
     pub recent_restarts: usize,
@@ -69,7 +83,7 @@ pub struct StartupInferenceGateState {
 }
 
 const STARTUP_STORM_WINDOW_SECS: i64 = 300; // 5 minutes
-const STARTUP_STORM_THRESHOLD: usize = 3;   // >= 3 starts within 5 minutes -> single global gate
+const STARTUP_STORM_THRESHOLD: usize = 10;  // >= 10 starts within 5 minutes -> single global gate
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -111,6 +125,8 @@ pub(crate) struct RuntimeState {
     pub(crate) system_metrics_history: VecDeque<ha_operators::system_metrics_op::SystemMetricsSnapshot>,
     pub(crate) startup_inference_gate: StartupInferenceGateState,
     pub(crate) task_error_backoff: HashMap<String, (u32, Instant)>,
+    pub(crate) task_live_stats: HashMap<String, TaskLiveStats>,
+    pub(crate) approval_audits: HashMap<String, ApprovalAuditAdvice>,
 }
 
 pub struct KernelRuntime {
@@ -199,6 +215,8 @@ impl KernelRuntime {
                 system_metrics_history: VecDeque::new(),
                 startup_inference_gate: StartupInferenceGateState::default(),
                 task_error_backoff: HashMap::new(),
+                task_live_stats: HashMap::new(),
+                approval_audits: HashMap::new(),
             }),
             task_commits: task_state::TaskCommitLocks::new(),
             event_tx,
@@ -473,7 +491,10 @@ impl KernelRuntime {
                         .unwrap_or(false);
                     if should_wake_holder {
                         if let Some(p) = self.get_task(linked_tid) {
-                            let _ = self.reuse_or_reopen_session(
+                            // Startup recovery is a background path: it has no caller to return to,
+                            // so a failed wake stays visible as a task-scoped anomaly instead of
+                            // being silently dropped while the Ticket looks recovered.
+                            if let Err(err) = self.reuse_or_reopen_session(
                                 linked_tid,
                                 p.snapshot.status,
                                 p.snapshot.stage == Some(TaskStage::Closed),
@@ -485,7 +506,21 @@ impl KernelRuntime {
                                 Some(&tkt.ticket_id),
                                 &[],
                                 "重启唤醒未关闭 Ticket",
-                            );
+                            ) {
+                                eprintln!(
+                                    "[startup] reopen/wake failed for {linked_tid} (ticket {ticket}): {err}",
+                                    ticket = tkt.ticket_id
+                                );
+                                self.broadcast_update(
+                                    "task.state_anomaly",
+                                    json!({
+                                        "taskId": linked_tid,
+                                        "ticketId": tkt.ticket_id,
+                                        "reason": "server_restart_wake_failed",
+                                        "error": err.to_string(),
+                                    }),
+                                );
+                            }
                         }
                     }
                 }
@@ -594,11 +629,21 @@ impl KernelRuntime {
         if let Err(e) = ha_store::write_json_document(&path, &vec![chrono::Utc::now().timestamp()]) {
             eprintln!("[ha-runtime] reset startup-history.json failed: {e}");
         }
-        if allow_inference {
-            for tid in pending_ids {
-                let _ = self.enqueue(&tid);
+        if allow_inference && !pending_ids.is_empty() {
+            let rt = Arc::clone(self);
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    for tid in pending_ids {
+                        let _ = rt.enqueue(&tid);
+                    }
+                    rt.drain_queue();
+                });
+            } else {
+                for tid in pending_ids {
+                    let _ = self.enqueue(&tid);
+                }
+                self.drain_queue();
             }
-            self.drain_queue();
         }
         let updated = self.get_startup_inference_gate();
         self.broadcast_update("runtime.startup_gate_updated", json!(updated));
@@ -630,6 +675,7 @@ mod tests {
                     ..Default::default()
                 },
                 true,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let t2 = rt
@@ -642,6 +688,7 @@ mod tests {
                     ..Default::default()
                 },
                 true,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
 
@@ -669,6 +716,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         assert_eq!(t_other.snapshot.current_owner.as_deref(), Some("p2:implicit"));
@@ -698,6 +746,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let blocked = rt
@@ -765,6 +814,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let _ = rt
@@ -802,6 +852,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let bulk_blocked = rt
@@ -1027,7 +1078,7 @@ mod tests {
         assert!(mem_prompt.contains("memory.propose_approval"));
         assert!(mem_prompt.contains("comm.send"));
         let mem_tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Memory);
-        assert!(mem_tools.contains(&"file.read"));
+        assert!(mem_tools.contains(&"read_file"));
         assert!(mem_tools.contains(&"code.query"));
         assert!(mem_tools.contains(&"task.inspect"));
         assert!(mem_tools.contains(&"memory.propose_approval"));
@@ -1097,6 +1148,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let sandbox = ha_types::SandboxConfig::default();
@@ -1207,6 +1259,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let tid = task.snapshot.task_id.clone();
@@ -1380,6 +1433,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let tid = task.snapshot.task_id.clone();
@@ -1533,6 +1587,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let tid = task.snapshot.task_id.clone();
@@ -1755,6 +1810,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         rt.escalate_task_blocked(
@@ -1775,6 +1831,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         rt.escalate_task_blocked_with_capability(
@@ -1927,6 +1984,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
 
@@ -2030,6 +2088,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let child = rt
@@ -2045,6 +2104,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let handed = rt.return_ownership_to_creator(
@@ -2097,6 +2157,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let tid1 = t1.snapshot.task_id.clone();
@@ -2151,6 +2212,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let tid2 = t2.snapshot.task_id.clone();
@@ -2195,6 +2257,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let pid = parent.snapshot.task_id.clone();
@@ -2471,6 +2534,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let child = rt
@@ -2486,6 +2550,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         // Close parent first, then leave child in ReadyForReview owned by implicit
@@ -2598,6 +2663,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
 
@@ -2726,6 +2792,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let tried = std::collections::HashSet::new();
@@ -2769,6 +2836,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         rt.claim_active_for_test(&imp_task.snapshot.task_id);
@@ -2881,6 +2949,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let tid = created.snapshot.task_id;
@@ -2935,6 +3004,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let child = rt
@@ -2950,6 +3020,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let anchor = rt
@@ -3036,6 +3107,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap()
             .snapshot;
@@ -3077,6 +3149,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap()
             .snapshot;
@@ -3126,6 +3199,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         assert!(!rt.task_requires_plan_and_review(&fast_parent.snapshot.task_id));
@@ -3164,6 +3238,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         assert!(rt.task_requires_plan_and_review(&complex_parent.snapshot.task_id));
@@ -3224,6 +3299,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let leaf_spawn_blocked = rt
@@ -3260,6 +3336,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let lvl2 = rt
@@ -3275,6 +3352,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let depth_blocked = rt

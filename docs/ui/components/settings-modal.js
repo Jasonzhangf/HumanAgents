@@ -78,15 +78,23 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
     else if (shared.activeTab === 'permissions') result = await renderPermissionsBody(cachedData);
     else result = await renderRuntimeBody();
 
+    const isAndroidBridge = typeof window !== 'undefined'
+      && (Boolean(window.HumanAgentAndroid) || window.__HA_CLIENT_BOOTSTRAP__?.platform === 'android');
+    const headerActionBtns = isAndroidBridge
+      ? `<button type="button" class="subtle-btn" data-settings-android-cmd="checkUpdate">检查更新</button>
+         <button type="button" class="subtle-btn" data-settings-android-cmd="reload">刷新</button>
+         <button type="button" class="subtle-btn" data-close-settings-modal="1">关闭</button>`
+      : `<button type="button" class="subtle-btn" data-close-settings-modal="1">关闭</button>`;
+
     modal.innerHTML = `
       <div class="changes-modal-backdrop" data-close-settings-modal="1"></div>
-      <div class="ws-modal-dialog" style="width:min(94vw, 840px);max-width:840px;">
-        <div class="changes-modal-header">
+      <div class="ws-modal-dialog settings-modal-dialog" style="width:min(94vw, 840px);max-width:840px;">
+        <div class="changes-modal-header" style="flex-shrink:0;">
           <strong>系统设置</strong>
-          <button type="button" class="subtle-btn" data-close-settings-modal="1">关闭</button>
+          <div style="display:flex;gap:6px;align-items:center;">${headerActionBtns}</div>
         </div>
         ${renderTabBar()}
-        <div class="ws-modal-form" style="gap:10px;max-height:78vh;overflow-y:auto;">
+        <div class="ws-modal-form settings-modal-body" style="gap:10px;">
           ${result.bodyHtml}
         </div>
       </div>
@@ -94,6 +102,22 @@ export async function openSettingsModal({ tab = 'providers', initialPerms = null
     modal.classList.remove('hidden');
 
     modal.querySelectorAll('[data-close-settings-modal]').forEach((b) => b.addEventListener('click', closeSettingsModal));
+    modal.querySelectorAll('[data-settings-android-cmd]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const cmd = b.getAttribute('data-settings-android-cmd');
+        if (cmd === 'reload') {
+          window.location.reload();
+          return;
+        }
+        if (cmd === 'checkUpdate') {
+          if (typeof window.HumanAgentAndroid?.postCommand === 'function') {
+            window.HumanAgentAndroid.postCommand(JSON.stringify({ action: 'checkUpdate' }));
+          } else if (typeof window.HumanAgentAndroid?.checkUpdate === 'function') {
+            window.HumanAgentAndroid.checkUpdate();
+          }
+        }
+      });
+    });
     modal.querySelectorAll('[data-settings-tab]').forEach((b) => {
       b.addEventListener('click', () => {
         shared.activeTab = b.getAttribute('data-settings-tab') || 'providers';

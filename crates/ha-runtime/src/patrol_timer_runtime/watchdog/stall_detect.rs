@@ -1,3 +1,4 @@
+use crate::CreateTrustLevel;
 use super::*;
 
 impl KernelRuntime {
@@ -176,7 +177,24 @@ impl KernelRuntime {
                 let _ =
                     self.store
                         .append(&self.store.journal_path(&tid), "task.stall_self_wake", upd);
-                let _ = self.enqueue(&tid);
+                // Actually cancel the hung HTTP/tool future so the task exits `active` and can re-enter the queue!
+                // Cancel the hung future without releasing its run slot: the executor keeps the
+                // claim until its turn unwinds, so it can re-enter the queue cleanly.
+                let hung_abort_tx = self.detach_abort_channel(&tid);
+                if let Some(tx) = hung_abort_tx {
+                    let _ = tx.send(true);
+                    let rt_clone = Arc::clone(self);
+                    let tid_clone = tid.clone();
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        handle.spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                            let _ = rt_clone.enqueue(&tid_clone);
+                            rt_clone.drain_queue();
+                        });
+                    }
+                } else {
+                    let _ = self.enqueue(&tid);
+                }
                 self.broadcast_update(
                     "task.stall_self_wake",
                     json!({
@@ -376,6 +394,7 @@ impl KernelRuntime {
                     ..TaskCreateInput::default()
                 },
                 true,
+            CreateTrustLevel::Internal,
             );
         }
     }

@@ -117,6 +117,23 @@ impl KernelRuntime {
         if rec.ok {
             let _ = self.record_successful_request();
         }
+        if let Some(tid) = rec.task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let entry = st.task_live_stats.entry(tid.to_string()).or_default();
+            if !rec.provider_id.trim().is_empty() {
+                entry.provider_id = Some(rec.provider_id.trim().to_string());
+            }
+            if !rec.model.trim().is_empty() {
+                entry.model = Some(rec.model.trim().to_string());
+            }
+            entry.model_calls = entry.model_calls.saturating_add(1);
+            entry.input_tokens = entry.input_tokens.saturating_add(rec.input_tokens);
+            entry.output_tokens = entry.output_tokens.saturating_add(rec.output_tokens);
+            entry.cached_input_tokens = entry
+                .cached_input_tokens
+                .saturating_add(rec.cached_input_tokens);
+            entry.total_tokens = entry.total_tokens.saturating_add(rec.total_tokens);
+        }
         let path = self.usage_ledger_path();
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);

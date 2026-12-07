@@ -5,7 +5,7 @@
 
 import { apiClient } from '../../api/client.js';
 import { state, findCurrentSelection } from '../../state/store.js';
-import { isAttentionTaskStatus } from '../../operators/status-selector.js';
+import { isHumanApprovalRequired } from '../../operators/status-selector.js';
 import { esc, formatOwnerLabel } from '../../operators/task-tree.js';
 import { formatElapsed, renderMarkdown } from '../../operators/checkpoint-view.js';
 import { captureFoldState, restoreFoldState } from '../../operators/fold-state.js';
@@ -283,7 +283,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       // (after the latest message), so long-running tasks are NEVER buried hours up in scrollback.
       sortMs: Math.max(latestTimelineMsgMs + 1, Date.parse(t.updatedAt || t.createdAt || '') || Date.now()),
       order: stableTasks.length + idx,
-      html: `<div class="live-timeline-card"><div class="live-zone-head"><span class="pulse-dot"></span><span>${esc((isAttentionTaskStatus(t.status) && t?.pendingApproval?.requiresHuman !== false) ? '待审批' : '进行中')}</span></div>${renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: true, allowUserAction: isUserFacingAgent })}</div>`,
+      html: `<div class="live-timeline-card"><div class="live-zone-head"><span class="pulse-dot"></span><span>${esc(isHumanApprovalRequired(t) ? '待审批' : '进行中')}</span></div>${renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: true, allowUserAction: isUserFacingAgent })}</div>`,
     })),
   ].sort((a, b) => {
     if (a.sortMs !== b.sortMs) return a.sortMs - b.sortMs;
@@ -544,13 +544,33 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
           rows.push(`<div class="live-stream-alert">${esc(e.kind)}：${esc(String(msg))}</div>`);
         }
       }
+      const ls = focusedTask?.liveStats || {};
+      const liveModel = String(ls.model || focusedTask?.modelOverride || '').trim();
+      const liveProv = String(ls.providerId || focusedTask?.providerId || '').trim();
+      const liveCalls = Number(ls.modelCalls || focusedTask?.turnCount || 0);
+      const liveInTok = Number(ls.inputTokens || 0);
+      const liveCachedTok = Number(ls.cachedInputTokens || 0);
+      const liveTok = Number(ls.totalTokens || 0);
+      const liveCacheStr = liveInTok > 0
+        ? `${Math.min(100, (liveCachedTok / liveInTok) * 100).toFixed(1).replace(/\.0$/, '')}%`
+        : '';
+      const fmtTok = (n) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(2)}M` : (n >= 1_000 ? `${(n / 1_000).toFixed(1)}K` : String(n)));
+      const modelHint = liveModel
+        ? `模型：${liveModel}${liveProv && liveProv !== 'default' ? ` (${liveProv})` : ''}`
+        : (liveProv ? `Provider：${liveProv}` : '');
       const emptyFallback = focusedTask?.status === 'queued'
-        ? `<div class="muted" style="font-size:11.5px;">排队待执行${focusedTask.updatedAt ? `（已等待 ${esc(formatElapsed(focusedTask.updatedAt))}）` : ''}</div>`
+        ? `<div class="muted" style="font-size:11.5px;">排队待执行${focusedTask.updatedAt ? `（已等待 ${esc(formatElapsed(focusedTask.updatedAt))}）` : ''}${modelHint ? ` · ${esc(modelHint)}` : ''}</div>`
         : (focusedTask?.status === 'running'
-          ? '<div class="muted" style="font-size:11.5px;">等待模型与工具响应中…</div>'
+          ? `<div class="muted" style="font-size:11.5px;">等待模型与工具响应中…${modelHint ? `（${esc(modelHint)} · 调用 ${liveCalls} 次 · Token ${esc(fmtTok(liveTok))}${liveCacheStr ? ` · 缓存 ${esc(liveCacheStr)}` : ''}）` : ''}</div>`
           : '<div class="muted" style="font-size:11.5px;">暂无执行记录</div>');
       const rowsHtml = rows.slice(-60).join('') || emptyFallback;
-      const metaText = `共 ${rows.length} 步 · 最近活动 ${agoLabel}`;
+      const metaParts = [`共 ${rows.length} 步`];
+      if (liveModel) metaParts.push(liveModel);
+      if (liveCalls > 0 || liveTok > 0) {
+        metaParts.push(`调用 ${liveCalls} 次 · ${fmtTok(liveTok)} tok${liveCacheStr ? ` · 缓存 ${liveCacheStr}` : ''}`);
+      }
+      metaParts.push(`最近活动 ${agoLabel}`);
+      const metaText = metaParts.join(' · ');
       const existingList = container.querySelector('.live-stream-list');
       const existingMeta = container.querySelector('.live-stream-meta');
       if (existingList && container.dataset.lastRowsHtml === rowsHtml) {

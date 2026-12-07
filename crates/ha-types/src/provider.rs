@@ -402,6 +402,8 @@ pub struct ModelEndpointConfig {
     pub timeout_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra_headers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -477,6 +479,12 @@ pub enum KernelError {
         task_id: String,
         caller_id: String,
     },
+    /// Inbound request gate rejection (`BUG-0025`): an external (non-trusted) caller tried to
+    /// create a task targeting an internal execution role, or supplied a non-canonical target
+    /// key. Typed — never string-prefix matched — so `ha-server` maps it to `403 FORBIDDEN`
+    /// without parsing human-readable text.
+    #[error("INBOUND_ROLE_FORBIDDEN: target {target:?} rejected: {reason}")]
+    InboundRoleForbidden { target: String, reason: String },
     #[error("unknown task: {0}")]
     UnknownTask(String),
     #[error("unknown project: {0}")]

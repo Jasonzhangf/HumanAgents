@@ -291,14 +291,10 @@ impl KernelRuntime {
     }
 
     fn managed_sessions_bytes(&self) -> u64 {
-        let tasks_dir = self.config.data_root.join("tasks");
-        let a = dir_size_bytes(&self.config.session_root);
-        let b = if tasks_dir != self.config.session_root {
-            dir_size_bytes(&tasks_dir)
-        } else {
-            0
-        };
-        a.saturating_add(b)
+        // Only measure `tasks/` — the directory Tier 2 actually manages and reclaims.
+        // Counting unmanaged legacy `sessions/` caused infinite eviction of freshly completed tasks
+        // whenever legacy `sessions/` exceeded `max_sessions_mb`.
+        dir_size_bytes(&self.config.data_root.join("tasks"))
     }
 
     pub fn get_storage_retention_status(&self) -> Value {
@@ -394,7 +390,13 @@ impl KernelRuntime {
             }
 
             // Leaf-first multi-pass eviction: never evict a parent while ANY child task still exists,
-            // preventing orphan child tasks even when a parent closed before its child finished.
+            // and in production (>= 10 MiB cap) protect terminal tasks finished within the last 24 hours
+            // so freshly completed tasks & reports remain available for independent Review.
+            let protect_recent_cutoff = if max_sessions_bytes >= 10 * 1024 * 1024 {
+                Some(now - chrono::Duration::hours(24))
+            } else {
+                None
+            };
             loop {
                 if current_bytes <= target_bytes {
                     break;
@@ -410,6 +412,14 @@ impl KernelRuntime {
                         .values()
                         .filter(|t| t.status.is_terminal())
                         .filter(|t| !parents_with_children.contains(t.task_id.as_str()))
+                        .filter(|t| {
+                            let Some(cutoff) = protect_recent_cutoff else {
+                                return true;
+                            };
+                            chrono::DateTime::parse_from_rfc3339(&t.updated_at)
+                                .map(|dt| dt.with_timezone(&chrono::Utc) <= cutoff)
+                                .unwrap_or(true)
+                        })
                         .map(|t| (!t.archived, t.updated_at.clone(), t.task_id.clone()))
                         .collect()
                 };

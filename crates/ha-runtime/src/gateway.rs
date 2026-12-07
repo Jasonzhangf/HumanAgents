@@ -51,6 +51,7 @@ pub trait OrchestrationGateway {
         self: &std::sync::Arc<Self>,
         input: ha_operators::task_ops::TaskCreateInput,
         auto_dispatch: bool,
+        trust: crate::CreateTrustLevel,
     ) -> Result<crate::ProjectedTask, ha_types::KernelError>;
     fn gateway_append_chat(
         &self,
@@ -99,8 +100,9 @@ impl OrchestrationGateway for KernelRuntime {
         self: &std::sync::Arc<Self>,
         input: ha_operators::task_ops::TaskCreateInput,
         auto_dispatch: bool,
+        trust: crate::CreateTrustLevel,
     ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
-        self.create_task(input, auto_dispatch)
+        self.create_task(input, auto_dispatch, trust)
     }
 
     fn gateway_append_chat(

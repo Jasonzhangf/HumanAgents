@@ -1,3 +1,4 @@
+use crate::CreateTrustLevel;
 use super::*;
 
 impl KernelRuntime {
@@ -259,6 +260,28 @@ impl KernelRuntime {
         )
     }
 
+    /// Strictly Agent-to-Agent escalation used by `ask.agent`: NEVER sets `requires_human = true`,
+    /// NEVER emits `task.waiting` on `"user"`, and always routes upward to the next authoritative
+    /// Agent (`global:ceo` for Explicit; `<project>:explicit` for Implicit/subagents).
+    pub fn escalate_task_agent_ask(
+        self: &Arc<Self>,
+        task_id: &str,
+        reason: &str,
+        options: &[String],
+        requested_by: &str,
+    ) -> Result<ProjectedTask, KernelError> {
+        self.escalate_task_blocked_internal(
+            task_id,
+            ApprovalKind::Feedback,
+            reason,
+            options,
+            requested_by,
+            false,
+            None,
+            true,
+        )
+    }
+
     /// Single escalation body: the one place that decides approver routing and emits the
     /// `task.blocked` / `task.waiting` event with its pending approval.
     pub fn escalate_task_blocked_with_options_ex(
@@ -271,7 +294,32 @@ impl KernelRuntime {
         multi_select: bool,
         capability: Option<ha_types::BlockedCapability>,
     ) -> Result<ProjectedTask, KernelError> {
-        let snap = self.read_state()
+        self.escalate_task_blocked_internal(
+            task_id,
+            kind,
+            reason,
+            options,
+            requested_by,
+            multi_select,
+            capability,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn escalate_task_blocked_internal(
+        self: &Arc<Self>,
+        task_id: &str,
+        kind: ApprovalKind,
+        reason: &str,
+        options: &[String],
+        requested_by: &str,
+        multi_select: bool,
+        capability: Option<ha_types::BlockedCapability>,
+        agent_only: bool,
+    ) -> Result<ProjectedTask, KernelError> {
+        let snap = self
+            .read_state()
             .snapshot(task_id)
             .cloned()
             .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
@@ -281,19 +329,32 @@ impl KernelRuntime {
         // task in the same lineage still holds a pending approval. Each task escalates cleanly
         // to its own authoritative approver without deadlocking sibling/new tasks.
 
-        let (chain, origin_initiator, current_approver, raw_requires_human) =
+        let (chain, origin_initiator, raw_approver, raw_requires_human) =
             self.build_escalation_chain(&snap, requested_by, &kind);
-        // Hard Invariant: ONLY Explicit Agent or CEO may wait on the human user.
-        // Non-explicit agents (`implicit` / `memory`) ALWAYS wait on their upstream Explicit/CEO agent.
-        let requester_is_user_facing = matches!(
-            my_role,
-            ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
-        );
-        let (current_approver, requires_human) = match capability {
-            // Deliberate, single exception to the invariant: a human-only capability has no
-            // agent-layer granter, so the human layer IS the authoritative approver.
-            Some(_) => ("human".to_string(), true),
-            None => (current_approver, requester_is_user_facing && raw_requires_human),
+        // Hard Invariant: ONLY Explicit Agent or CEO (via `ask.user`, never `ask.agent`) may wait on the human user.
+        let requester_is_user_facing = !agent_only
+            && matches!(
+                my_role,
+                ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+            );
+        let (current_approver, requires_human) = if agent_only {
+            let next_agent = if raw_approver == requested_by || raw_approver == "human" {
+                if my_role == ha_types::ConsoleAgentRole::Explicit {
+                    ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
+                } else {
+                    ha_types::sibling_agent_key(requested_by, ha_types::ConsoleAgentRole::Explicit)
+                }
+            } else {
+                raw_approver
+            };
+            (next_agent, false)
+        } else {
+            match capability {
+                // Deliberate, single exception to the invariant: a human-only capability has no
+                // agent-layer granter, so the human layer IS the authoritative approver.
+                Some(_) => ("human".to_string(), true),
+                None => (raw_approver, requester_is_user_facing && raw_requires_human),
+            }
         };
 
         let approval = PendingApproval {
@@ -332,7 +393,7 @@ impl KernelRuntime {
             m.insert("approval".into(), v);
         }
 
-        let event_kind = if !requester_is_user_facing {
+        let event_kind = if !requires_human {
             "task.blocked"
         } else {
             match kind {
@@ -521,6 +582,7 @@ impl KernelRuntime {
                 ..Default::default()
             },
             true,
+            CreateTrustLevel::Internal,
         );
     }
 

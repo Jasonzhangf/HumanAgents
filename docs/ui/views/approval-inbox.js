@@ -217,11 +217,37 @@ export async function renderApprovalInboxView(containerEl, forceRedraw = false) 
               </div>`
             : '';
 
+          const audit = item.auditAdvice || null;
+          const isAuditRunning = audit?.status === 'running';
+          const auditBtnHtml = `<button type="button" class="subtle-btn" data-inbox-audit-task="${esc(item.taskId)}" ${isAuditRunning ? 'disabled' : ''} title="派发项目独立只读 Reviewer 核查事实并给出建议">${isAuditRunning ? '独立审计中...' : '独立审计'}</button>`;
+          const auditCardHtml = audit ? (() => {
+            const clsName = isAuditRunning
+              ? 'is-running'
+              : (audit.verdict === 'reject' ? 'is-reject' : (audit.verdict === 'approve' ? 'is-approve' : 'is-running'));
+            const badgeLabel = isAuditRunning
+              ? '<span class="mem-review-dot"></span>独立 Reviewer 审计中...'
+              : (audit.verdict === 'reject'
+                ? '独立审计 · 建议拒绝'
+                : (audit.verdict === 'approve' ? '独立审计 · 建议通过' : '独立审计 · 建议修订/打回'));
+            const canApply = !isAuditRunning && Boolean(String(audit.advice || '').trim());
+            const encodedAdvice = canApply ? encodeURIComponent(String(audit.advice || '').trim()) : '';
+            return `
+              <div class="mem-review-advice ${clsName}" style="margin:8px 0;">
+                <div class="mem-review-head" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <span class="mem-review-badge">${badgeLabel}</span>
+                  ${canApply ? `<button type="button" class="send-btn" style="padding:3px 10px;font-size:11.5px;" data-inbox-apply-audit="${esc(item.taskId)}" data-audit-advice="${esc(encodedAdvice)}" title="将独立审计建议自动填入「其他」补充说明框以便直接打回">填入「其他」并打回</button>` : ''}
+                </div>
+                ${audit.advice ? `<div class="mem-review-body md-body" style="margin-top:6px;">${renderMarkdown(String(audit.advice))}</div>` : ''}
+              </div>
+            `;
+          })() : '';
+
           const directActionButtons = isPerm
             ? `
               <div class="inbox-card-actions">
                 <button type="button" class="send-btn" data-inbox-quick-action="approve" data-task-id="${esc(item.taskId)}">立即授权并继续</button>
                 ${grantedPath && selectedTicket.projectId ? `<button type="button" class="subtle-btn" data-inbox-quick-action="approve-remember" data-task-id="${esc(item.taskId)}" data-grant-path="${esc(grantedPath)}" data-grant-project="${esc(selectedTicket.projectId)}">永久授权此目录并继续</button>` : ''}
+                ${auditBtnHtml}
                 <button type="button" class="subtle-btn danger-btn" data-inbox-quick-action="reject" data-task-id="${esc(item.taskId)}">拒绝权限</button>
               </div>
             `
@@ -229,12 +255,14 @@ export async function renderApprovalInboxView(containerEl, forceRedraw = false) 
               ? `
                 <div class="inbox-card-actions">
                   <button type="button" class="send-btn" data-inbox-quick-action="approve-option" data-task-id="${esc(item.taskId)}">${selectedIdx >= 0 ? `确认方案 ${selectedIdx + 1} 并继续` : '确认所选方案并继续'}</button>
+                  ${auditBtnHtml}
                   <button type="button" class="subtle-btn danger-btn" data-inbox-quick-action="reject" data-task-id="${esc(item.taskId)}">拒绝并关闭任务</button>
                 </div>
               `
               : `
                 <div class="inbox-card-actions">
                   <button type="button" class="send-btn" data-inbox-quick-action="approve" data-task-id="${esc(item.taskId)}">批准任务继续执行</button>
+                  ${auditBtnHtml}
                   <button type="button" class="subtle-btn danger-btn" data-inbox-quick-action="reject" data-task-id="${esc(item.taskId)}">拒绝并关闭任务</button>
                 </div>
               `);
@@ -250,6 +278,7 @@ export async function renderApprovalInboxView(containerEl, forceRedraw = false) 
               ${scopeBanner}
               ${directiveHtml}
               <div class="inbox-item-reason md-body">${renderMarkdown(item.reason || '请确认')}</div>
+              ${auditCardHtml}
               ${hasOptions ? `
                 <div class="inbox-opt-list">
                   ${opts.map((opt, optIdx) => {

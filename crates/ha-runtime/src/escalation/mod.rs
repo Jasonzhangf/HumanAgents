@@ -57,6 +57,51 @@ impl KernelRuntime {
             .collect()
     }
 
+    /// Single canonical predicate: whether a task genuinely requires HUMAN approval/decision.
+    /// Internal agent-to-agent coordination (`requires_human == false`, or non-user-facing
+    /// `implicit`/`memory`/`reviewer` tasks without an explicit `requires_human == true` approval)
+    /// MUST return `false` and never surface in human approval dialogs or the Approval Inbox.
+    pub(crate) fn is_human_approval_required(snap: &TaskSnapshot) -> bool {
+        if snap.archived || snap.subagent_role == Some(ha_types::SubagentRole::Reviewer) {
+            return false;
+        }
+        let is_mem = snap
+            .agent_key
+            .as_deref()
+            .map(|k| {
+                ha_types::ConsoleAgentRole::from_agent_key(k) == ha_types::ConsoleAgentRole::Memory
+            })
+            .unwrap_or(false)
+            || snap.creator_id.as_deref() == Some("framework-memory-auditor");
+        if is_mem {
+            return false;
+        }
+        if !matches!(snap.status, TaskStatus::Blocked | TaskStatus::Waiting) {
+            return false;
+        }
+        if snap.error.is_some()
+            && snap.pending_approval.is_none()
+            && snap.waiting_question.is_none()
+            && snap.pending_ask.is_none()
+        {
+            return false;
+        }
+        if let Some(ap) = snap.pending_approval.as_ref() {
+            return ap.requires_human;
+        }
+        let is_user_facing = snap
+            .agent_key
+            .as_deref()
+            .map(|k| {
+                matches!(
+                    ha_types::ConsoleAgentRole::from_agent_key(k),
+                    ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+                )
+            })
+            .unwrap_or(false);
+        is_user_facing && (snap.waiting_question.is_some() || snap.pending_ask.is_some())
+    }
+
     /// Unified Email-Style Approval Inbox:
     /// Groups all pending approvals across all projects by canonical Project/Workspace name ->
     /// canonical root Ticket (deduplicating cross-project CEO + project restart escalations
@@ -65,40 +110,7 @@ impl KernelRuntime {
         let pending_tasks: Vec<ProjectedTask> = self
             .list_tasks(None)
             .into_iter()
-            .filter(|t| !t.snapshot.archived)
-            .filter(|t| {
-                let is_mem = t
-                    .snapshot
-                    .agent_key
-                    .as_deref()
-                    .map(|k| {
-                        ha_types::ConsoleAgentRole::from_agent_key(k)
-                            == ha_types::ConsoleAgentRole::Memory
-                    })
-                    .unwrap_or(false)
-                    || t.snapshot.creator_id.as_deref() == Some("framework-memory-auditor");
-                !is_mem
-            })
-            .filter(|t| t.snapshot.subagent_role != Some(ha_types::SubagentRole::Reviewer))
-            .filter(|t| matches!(t.snapshot.status, TaskStatus::Blocked | TaskStatus::Waiting))
-            // Provider/runtime errors without an explicit approval or question are errors,
-            // NEVER human approvals (they trigger failover or escalate as errors to parent/issuer).
-            .filter(|t| {
-                !(t.snapshot.error.is_some()
-                    && t.snapshot.pending_approval.is_none()
-                    && t.snapshot.waiting_question.is_none()
-                    && t.snapshot.pending_ask.is_none())
-            })
-            // Only surface approvals that genuinely require human approval (`requires_human != false`).
-            // Internal Implicit -> Explicit/CEO triage requests stay with Explicit/CEO and do NOT
-            // disturb the human Approval Inbox.
-            .filter(|t| {
-                t.snapshot
-                    .pending_approval
-                    .as_ref()
-                    .map(|a| a.requires_human)
-                    .unwrap_or(true)
-            })
+            .filter(|t| Self::is_human_approval_required(&t.snapshot))
             .collect();
 
         // Prefer human-readable Workspace name (e.g. `routecodex`, `humanagent`, `全局总控处理中心`)
@@ -243,6 +255,13 @@ impl KernelRuntime {
                 None => None,
             };
             let directive_summary: String = s.directive.trim().chars().take(240).collect();
+            let audit_advice = self
+                .state
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .approval_audits
+                .get(&s.task_id)
+                .cloned();
             let item_val = json!({
                 "taskId": s.task_id,
                 "approvalId": ap.map(|a| a.approval_id.clone()).unwrap_or_else(|| format!("ask-{}", s.task_id)),
@@ -258,6 +277,7 @@ impl KernelRuntime {
                 "requestedBy": requested_by,
                 "requestedByLabel": requested_by_label,
                 "createdAt": created_at,
+                "auditAdvice": audit_advice,
             });
             let acc = by_ticket
                 .entry(ticket_key.clone())
@@ -356,6 +376,178 @@ impl KernelRuntime {
     /// Each receipt reports the outcome's own decision label, never the decision that was *requested*:
     /// an agent approving a human-only capability is `approve_refused_capability`, not `approved`.
     /// The three states stay distinguishable — `refused ≠ resolved ≠ failed`.
+    /// Dispatches an independent read-only Reviewer to audit a pending approval item and return
+    /// an actionable recommendation that the user can feed directly back into "Other" to bounce back.
+    pub fn start_approval_independent_audit(
+        self: &Arc<Self>,
+        task_id: &str,
+    ) -> Result<Value, KernelError> {
+        let snap = self
+            .read_state()
+            .snapshot(task_id)
+            .cloned()
+            .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
+        let pid = snap
+            .project_id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string());
+        let cwd = snap
+            .workspace_cwd
+            .clone()
+            .or_else(|| self.find_project_cwd(&pid));
+        let reviewer_key = format!("{pid}:reviewer");
+        let reason = snap
+            .pending_approval
+            .as_ref()
+            .map(|a| a.reason.clone())
+            .or_else(|| snap.waiting_question.clone())
+            .unwrap_or_else(|| snap.title.clone());
+        let opts_text = snap
+            .pending_ask
+            .as_ref()
+            .map(|pa| {
+                pa.options
+                    .iter()
+                    .enumerate()
+                    .map(|(i, o)| format!("{}. {}", i + 1, o.label))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        let creator_tag = format!("framework-approval-reviewer:{task_id}");
+        let directive = format!(
+            "[审批收件箱独立审计 · 只读 Reviewer]\n\
+            你是当前项目（{pid}）的独立只读 Reviewer。用户即将对下面这条待审批事项做裁决，请快速核实事实并给出清晰、可直接发回执行方的建议：\n\
+            - 待审任务：{}\n\
+            - 审批说明：\n{}\n\
+            {}\n\n\
+            请执行只读核查：\n\
+            1. 核对审批说明中的代码事实、阻塞前提与方案优劣，指出是否存在误判、遗漏或更干净的最小根因方案；\n\
+            2. 严禁修改任何文件，严禁调用 ask.user / permission.request；核查完成后立即调用 `turn.end(outcome=\"succeeded\", summary=\"...\")`；\n\
+            3. `summary` 第一行必须严格以 `VERDICT: APPROVE`、`VERDICT: REVISE` 或 `VERDICT: REJECT` 开头，随后换行给出可直接发回给执行方的明确指令与依据（简洁、具体、可执行）。",
+            snap.title,
+            reason,
+            if opts_text.is_empty() {
+                String::new()
+            } else {
+                format!("- 候选方案：\n{opts_text}")
+            }
+        );
+        let created = self.create_task(
+            crate::TaskCreateInput {
+                title: format!("[审批独立审计] {}", snap.title),
+                directive,
+                workspace_cwd: cwd,
+                project_id: Some(pid.clone()),
+                agent_key: Some(reviewer_key.clone()),
+                initial_owner: Some(reviewer_key),
+                creator_id: Some(creator_tag),
+                subagent_role: Some(ha_types::SubagentRole::Reviewer),
+                task_kind: Some(ha_types::TaskKind::Search),
+                write_scope: Vec::new(),
+                ..Default::default()
+            },
+            true,
+            // Internal orchestration (reviewer subagent for an approval audit), not an external
+            // inbound request — it must not be subject to the external target gate.
+            crate::CreateTrustLevel::Internal,
+        )?;
+        let reviewer_tid = created.snapshot.task_id.clone();
+        let advice = crate::ApprovalAuditAdvice {
+            status: "running".to_string(),
+            verdict: "pending".to_string(),
+            advice: "已派发独立 Reviewer 核查代码事实与方案...".to_string(),
+            reviewer_task_id: Some(reviewer_tid.clone()),
+            updated_at: chrono::Utc::now().to_rfc3339(),
+        };
+        self.state
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .approval_audits
+            .insert(task_id.to_string(), advice.clone());
+        self.broadcast_update(
+            "approval.audit.started",
+            json!({ "taskId": task_id, "reviewerTaskId": reviewer_tid }),
+        );
+        Ok(json!({
+            "ok": true,
+            "taskId": task_id,
+            "reviewerTaskId": reviewer_tid,
+            "auditAdvice": advice,
+        }))
+    }
+
+    /// Callback invoked when a `framework-approval-reviewer:<taskId>` Reviewer finishes.
+    pub(crate) fn complete_approval_independent_audit(
+        &self,
+        snap: &TaskSnapshot,
+        outcome: &str,
+        summary_note: &str,
+    ) -> Result<bool, KernelError> {
+        let Some(creator) = snap.creator_id.as_deref() else {
+            return Ok(false);
+        };
+        let Some(target_tid) = creator.strip_prefix("framework-approval-reviewer:") else {
+            return Ok(false);
+        };
+        let raw = summary_note.trim();
+        let first_line = raw.lines().next().unwrap_or("").trim().to_ascii_uppercase();
+        let (verdict, cleaned_advice) = if outcome != "succeeded" {
+            (
+                "failed".to_string(),
+                if raw.is_empty() {
+                    "独立 Reviewer 审计未正常完成".to_string()
+                } else {
+                    raw.to_string()
+                },
+            )
+        } else if first_line.starts_with("VERDICT: REJECT") || first_line.starts_with("VERDICT:REJECT") {
+            let body = raw.lines().skip(1).collect::<Vec<_>>().join("\n").trim().to_string();
+            ("reject".to_string(), if body.is_empty() { raw.to_string() } else { body })
+        } else if first_line.starts_with("VERDICT: REVISE") || first_line.starts_with("VERDICT:REVISE") {
+            let body = raw.lines().skip(1).collect::<Vec<_>>().join("\n").trim().to_string();
+            ("revise".to_string(), if body.is_empty() { raw.to_string() } else { body })
+        } else if first_line.starts_with("VERDICT: APPROVE") || first_line.starts_with("VERDICT:APPROVE") {
+            let body = raw.lines().skip(1).collect::<Vec<_>>().join("\n").trim().to_string();
+            ("approve".to_string(), if body.is_empty() { raw.to_string() } else { body })
+        } else {
+            ("revise".to_string(), raw.to_string())
+        };
+        let advice = crate::ApprovalAuditAdvice {
+            status: if outcome == "succeeded" { "done" } else { "failed" }.to_string(),
+            verdict,
+            advice: cleaned_advice,
+            reviewer_task_id: Some(snap.task_id.clone()),
+            updated_at: chrono::Utc::now().to_rfc3339(),
+        };
+        // The close commits through the single task-state entry FIRST. On failure nothing is
+        // published: the audit advice stays unwritten, no completion event is broadcast and this
+        // returns the real error instead of letting the caller fall back to a normal handback.
+        let mut close_map = BTreeMap::new();
+        close_map.insert("outcome".into(), Value::String(outcome.to_string()));
+        close_map.insert("summary".into(), Value::String(summary_note.to_string()));
+        close_map.insert("closedBy".into(), Value::String("framework-approval-reviewer".into()));
+        self.commit_task_state_and_broadcast(
+            &snap.task_id,
+            TaskEvent::new("task.closed")
+                .data(close_map)
+                .sse("task.updated", json!({ "taskId": snap.task_id, "auditClosed": true })),
+            CommitEffect::dequeue(),
+        )?;
+        // Only a committed close publishes the advice and the domain completion event.
+        self.state
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .approval_audits
+            .insert(target_tid.to_string(), advice.clone());
+        self.broadcast_update(
+            "approval.audit.completed",
+            json!({ "taskId": target_tid, "reviewerTaskId": snap.task_id, "auditAdvice": advice }),
+        );
+        Ok(true)
+    }
+
     pub async fn resolve_approval_inbox_batch(
         self: &Arc<Self>,
         items: Vec<(String, String, Option<String>)>,

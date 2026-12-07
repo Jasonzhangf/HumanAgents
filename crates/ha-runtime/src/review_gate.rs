@@ -474,15 +474,20 @@ impl KernelRuntime {
         outcome: &str,
         explicit_verdict: Option<&str>,
         summary_note: &str,
-    ) -> Option<String> {
+    ) -> Result<Option<String>, KernelError> {
         // Memory Approval independent Reviewer callback: record advice, auto-reject only on
         // REJECT when auto mode is enabled (APPROVE always requires human confirmation), and self-close.
         if self.complete_memory_independent_review(snap, outcome, summary_note) {
-            return None;
+            return Ok(None);
+        }
+        // Approval Inbox independent Reviewer callback: record advice and self-close. A failed
+        // audit close is returned, not swallowed into the normal ownership handback.
+        if self.complete_approval_independent_audit(snap, outcome, summary_note)? {
+            return Ok(None);
         }
         // Memory Ontology Reconciliation Reviewer callback: parse conflicts and self-close.
         if self.complete_memory_reconcile(snap, outcome, summary_note) {
-            return None;
+            return Ok(None);
         }
         let holder_role = ConsoleAgentRole::from_agent_key(holder);
         let is_non_explicit = matches!(
@@ -492,9 +497,11 @@ impl KernelRuntime {
         let target = if is_non_explicit {
             self.resolve_registered_return_target(snap, holder)
         } else {
-            let creator = snap.creator_id.as_deref()?;
+            let Some(creator) = snap.creator_id.as_deref() else {
+                return Ok(None);
+            };
             if creator.trim().is_empty() || creator == holder || creator == "user" {
-                return None;
+                return Ok(None);
             }
             creator.to_string()
         };
@@ -518,7 +525,7 @@ impl KernelRuntime {
                 .unwrap_or(false)
                 || snap.subagent_role.is_some());
         if target.trim().is_empty() || (target == holder && !is_same_agent_subagent) {
-            return None;
+            return Ok(None);
         }
         // Independent Reviewer subagents have ALREADY minted their receipt on the parent task:
         // immediately transition the leaf Reviewer task to `Closed` so it can NEVER dangle in
@@ -642,9 +649,9 @@ impl KernelRuntime {
         }
 
         if handed_ok {
-            Some(target)
+            Ok(Some(target))
         } else {
-            None
+            Ok(None)
         }
     }
 

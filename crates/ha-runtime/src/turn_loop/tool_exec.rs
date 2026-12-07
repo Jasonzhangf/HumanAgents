@@ -82,6 +82,7 @@ impl KernelRuntime {
             },
             sandbox: &effective_sandbox,
         };
+        self.note_task_live_tool_calls(task_id, tool_calls.len() as u64);
         let mut turn_ended = false;
         let can_run_parallel_readonly =
             tool_calls.len() > 1 && tool_calls.iter().all(|c| is_pure_readonly_tool(&c.name));
@@ -179,7 +180,7 @@ impl KernelRuntime {
                         || (is_reviewer_subagent
                             && matches!(
                                 call.name.as_str(),
-                                "ask.agent" | "ask.user" | "permission.request"
+                                "ask.user" | "permission.request"
                             )) {
                         ha_types::ToolResult {
                             call_id: call.call_id.clone(),
@@ -477,6 +478,7 @@ impl KernelRuntime {
 
 #[cfg(test)]
 mod tests {
+    use crate::CreateTrustLevel;
     use super::*;
     use ha_config::{resolve_kernel_config, ConfigOverrides};
 
@@ -505,6 +507,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
+            CreateTrustLevel::Internal,
             )
             .unwrap();
         let tid = task.snapshot.task_id.clone();

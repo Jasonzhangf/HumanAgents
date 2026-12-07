@@ -1,3 +1,4 @@
+use crate::CreateTrustLevel;
 use super::*;
 
 impl KernelRuntime {
@@ -165,16 +166,34 @@ impl KernelRuntime {
                         | ha_types::ConsoleAgentRole::Ceo
                         | ha_types::ConsoleAgentRole::Patrol
                 ) && !is_cross_project;
+                let explicit_requested_reviewer = matches!(
+                    caller_role,
+                    ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+                ) && !is_cross_project
+                    && raw_subagent_role
+                        .map(|s| s.eq_ignore_ascii_case("reviewer"))
+                        .unwrap_or(false);
                 if is_explicit_local_dispatch {
                     depends_on.clear();
                     write_scope.clear();
                 }
-                let mut parsed_subagent_role: Option<ha_types::SubagentRole> = if is_explicit_local_dispatch {
-                    None
+                let mut parsed_subagent_role: Option<ha_types::SubagentRole> =
+                    if explicit_requested_reviewer {
+                        Some(ha_types::SubagentRole::Reviewer)
+                    } else if is_explicit_local_dispatch {
+                        None
+                    } else {
+                        raw_subagent_role.and_then(|s| {
+                            serde_json::from_value(serde_json::Value::String(s.to_lowercase())).ok()
+                        })
+                    };
+                let to_agent = if explicit_requested_reviewer {
+                    let rev_proj = target_proj_id
+                        .as_deref()
+                        .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
+                    Some(format!("{rev_proj}:reviewer"))
                 } else {
-                    raw_subagent_role.and_then(|s| {
-                        serde_json::from_value(serde_json::Value::String(s.to_lowercase())).ok()
-                    })
+                    to_agent
                 };
                 // Default omitted `subagentRole` for Implicit local subtasks to `Worker` so
                 // dispatch never deadlocks on a missing enum field.
@@ -183,31 +202,6 @@ impl KernelRuntime {
                     && parsed_subagent_role.is_none()
                 {
                     parsed_subagent_role = Some(ha_types::SubagentRole::Worker);
-                }
-                // Narrow Duplicate-Dispatch Guard: only prevent spawning an identical live sibling
-                // under the exact same parent task (never globally block follow-up phases).
-                let norm_title = title.trim().to_lowercase();
-                if !norm_title.is_empty() {
-                    let dup_same_parent = {
-                        let st = self.read_state();
-                        st.tasks().values().find(|t| {
-                            !t.archived
-                                && t.stage != Some(TaskStage::Closed)
-                                && t.parent_task_id.as_deref() == Some(task_id)
-                                && matches!(
-                                    t.status,
-                                    ha_types::TaskStatus::Created
-                                        | ha_types::TaskStatus::Queued
-                                        | ha_types::TaskStatus::Running
-                                )
-                                && t.title.trim().to_lowercase() == norm_title
-                        }).map(|t| (t.task_id.clone(), t.title.clone()))
-                    };
-                    if let Some((dup_id, dup_title)) = dup_same_parent {
-                        return Some(err(format!(
-                            "同父任务重复派发拦截：当前任务下已存在相同标题的在途子任务（{dup_id}：「{dup_title}」），请等待其完成或使用不同标题。"
-                        )));
-                    }
                 }
                 // Mint a hierarchical Ticket / Sub-Ticket for every dispatch so the full chain
                 // (`tkt-0001` -> `tkt-0001.1` -> `tkt-0001.1.1`) is deterministically coded and
@@ -518,6 +512,7 @@ impl KernelRuntime {
                         ..Default::default()
                     },
                     true,
+            CreateTrustLevel::Internal,
                 ) {
                     Ok(c) => {
                         self.record_dispatch_event(

@@ -2,6 +2,27 @@ use super::*;
 use std::path::PathBuf;
 use ha_types::DEFAULT_CEO_AGENT_KEY;
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskLiveStats {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub model_calls: u64,
+    #[serde(default)]
+    pub tool_calls: u64,
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
+    #[serde(default)]
+    pub cached_input_tokens: u64,
+    #[serde(default)]
+    pub total_tokens: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedTask {
@@ -11,6 +32,10 @@ pub struct ProjectedTask {
     pub semantic_stage: String,
     #[serde(default)]
     pub waiting_on_timer: bool,
+    #[serde(default)]
+    pub live_stats: TaskLiveStats,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_advice: Option<crate::ApprovalAuditAdvice>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -208,12 +233,117 @@ impl KernelRuntime {
         } else {
             to_semantic_stage(effective.status, effective.stage).to_string()
         };
+        let live_stats = self.resolve_task_live_stats(&effective);
+        let audit_advice = self
+            .state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .approval_audits
+            .get(&effective.task_id)
+            .cloned();
         ProjectedTask {
             snapshot: effective,
             runtime_status,
             semantic_stage,
             waiting_on_timer,
+            live_stats,
+            audit_advice,
         }
+    }
+
+    pub(crate) fn note_task_live_endpoint(&self, task_id: &str, provider_id: &str, model: &str) {
+        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let entry = st.task_live_stats.entry(task_id.to_string()).or_default();
+        if !provider_id.trim().is_empty() {
+            entry.provider_id = Some(provider_id.trim().to_string());
+        }
+        if !model.trim().is_empty() {
+            entry.model = Some(model.trim().to_string());
+        }
+    }
+
+    pub(crate) fn note_task_live_tool_calls(&self, task_id: &str, count: u64) {
+        if count == 0 {
+            return;
+        }
+        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let entry = st.task_live_stats.entry(task_id.to_string()).or_default();
+        entry.tool_calls = entry.tool_calls.saturating_add(count);
+    }
+
+    fn resolve_task_live_stats(&self, snap: &TaskSnapshot) -> TaskLiveStats {
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let mut stats = st
+            .task_live_stats
+            .get(&snap.task_id)
+            .cloned()
+            .unwrap_or_default();
+        if stats.provider_id.is_none() || stats.model.is_none() {
+            let role_key = ha_operators::provider_routing_op::role_routing_key_for_task(snap);
+            let role_cfg = ha_operators::provider_routing_op::resolve_role_default_config(
+                role_key,
+                &st.subagent_defaults,
+            );
+            let role_provider = role_cfg
+                .and_then(|c| c.provider.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let role_model = role_cfg
+                .and_then(|c| c.model.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let snap_provider = snap
+                .provider_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let effective_pid = (if snap.subagent_role.is_some() {
+                role_provider.or(snap_provider)
+            } else {
+                snap_provider.or(role_provider)
+            })
+            .or_else(|| {
+                st.default_provider_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
+            let found = effective_pid.and_then(|pid| {
+                st.provider_pool
+                    .get(pid)
+                    .or_else(|| st.provider_pool.get(ha_config::canonical_provider_id(pid)))
+            });
+            if stats.provider_id.is_none() {
+                stats.provider_id = effective_pid
+                    .map(|p| ha_config::canonical_provider_id(p).to_string())
+                    .or_else(|| Some("default".to_string()));
+            }
+            if stats.model.is_none() {
+                stats.model = found
+                    .and_then(|entry| {
+                        ha_operators::provider_routing_op::resolve_model_for_provider_entry(
+                            entry,
+                            snap.model_override.as_deref(),
+                            role_model,
+                            role_provider,
+                            st.default_provider_id.as_deref(),
+                            st.default_model_id.as_deref(),
+                            snap_provider,
+                        )
+                    })
+                    .or_else(|| {
+                        snap.model_override
+                            .as_deref()
+                            .or(role_model)
+                            .or(st.default_model_id.as_deref())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string)
+                    })
+                    .or_else(|| Some(self.config.default_endpoint.model.clone()));
+            }
+        }
+        stats
     }
 
     pub fn runtime_status(&self) -> Value {

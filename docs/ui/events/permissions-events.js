@@ -34,6 +34,74 @@ export function registerPermissionsEvents(ctx) {
       }
       return;
     }
+    const inboxAuditBtn = e.target.closest('button[data-inbox-audit-task]');
+    if (inboxAuditBtn) {
+      const tid = inboxAuditBtn.getAttribute('data-inbox-audit-task');
+      if (tid) {
+        inboxAuditBtn.disabled = true;
+        inboxAuditBtn.textContent = '独立审计中...';
+        try {
+          await apiClient.auditApprovalTask(tid);
+        } catch (err) {
+          window.alert(`发起独立审计失败：${err?.message || err}`);
+        }
+        await refreshAll();
+        if (state.viewMode === 'approval-inbox') {
+          await renderApprovalInboxView(projectOverviewEl, true);
+        }
+      }
+      return;
+    }
+    const inboxApplyAuditBtn = e.target.closest('button[data-inbox-apply-audit]');
+    if (inboxApplyAuditBtn) {
+      const tid = inboxApplyAuditBtn.getAttribute('data-inbox-apply-audit');
+      const rawEnc = inboxApplyAuditBtn.getAttribute('data-audit-advice') || '';
+      if (tid && rawEnc) {
+        let adviceText = '';
+        try { adviceText = decodeURIComponent(rawEnc); } catch { adviceText = rawEnc; }
+        const formattedAdvice = `[独立审计建议] ${adviceText}`.replace(/\s+/g, ' ').trim();
+        const inboxCard = projectOverviewEl.querySelector(`[data-inbox-item-task="${CSS.escape(tid)}"]`);
+        if (inboxCard && state.viewMode === 'approval-inbox') {
+          if (!state.inboxDrafts) state.inboxDrafts = new Map();
+          const prev = state.inboxDrafts.get(tid) || { decision: 'approve', selectedOption: '', note: '' };
+          let otherOpt = prev.selectedOption || '';
+          const optBtns = Array.from(inboxCard.querySelectorAll('[data-inbox-item-opt]'));
+          const foundOther = optBtns.find((b) => /其他|自定义|other/i.test(b.getAttribute('data-inbox-item-opt') || ''));
+          if (foundOther) {
+            otherOpt = foundOther.getAttribute('data-inbox-item-opt') || otherOpt;
+          }
+          state.inboxDrafts.set(tid, {
+            ...prev,
+            decision: 'approve',
+            selectedOption: otherOpt,
+            note: formattedAdvice,
+          });
+          await renderApprovalInboxView(projectOverviewEl, true);
+          const noteEl = projectOverviewEl.querySelector(`input[data-inbox-item-note="${CSS.escape(tid)}"]`);
+          if (noteEl) {
+            noteEl.focus();
+            noteEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+          }
+        } else {
+          // Board / Session card: fill the card's waiting-form or approval-note-input and highlight "其他"
+          const hostCard = inboxApplyAuditBtn.closest(`[data-approval-task="${CSS.escape(tid)}"]`) || document;
+          const customOptBtn = hostCard.querySelector(`button[data-ask-task="${CSS.escape(tid)}"][data-ask-custom="true"]`);
+          if (customOptBtn) {
+            hostCard.querySelectorAll(`button[data-ask-task="${CSS.escape(tid)}"]`).forEach((b) => b.classList.remove('is-selected'));
+            customOptBtn.classList.add('is-selected');
+          }
+          const inputEl = hostCard.querySelector(`form[data-waiting-task="${CSS.escape(tid)}"] input[type="text"]`)
+            || hostCard.querySelector('.approval-note-input');
+          if (state.waitingDrafts) state.waitingDrafts.set(tid, formattedAdvice);
+          if (inputEl) {
+            inputEl.value = formattedAdvice;
+            inputEl.focus();
+            inputEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+          }
+        }
+      }
+      return;
+    }
     const inboxQuickBtn = e.target.closest('[data-inbox-quick-action]');
     if (inboxQuickBtn) {
       const action = inboxQuickBtn.getAttribute('data-inbox-quick-action');

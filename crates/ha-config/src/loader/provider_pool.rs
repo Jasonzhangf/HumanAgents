@@ -138,6 +138,7 @@ pub(super) fn load_provider_sections(
                                 .unwrap_or(timeout_ms),
                         ),
                         extra_headers: parsed_headers,
+                        reasoning_effort: get_str(sec, "effort").map(ToString::to_string),
                     },
                 );
             }
@@ -175,6 +176,7 @@ pub(super) fn load_provider_sections(
                     SubagentDefaultConfig {
                         provider: get_str(sec, "provider").map(ToString::to_string),
                         model: get_str(sec, "model").map(ToString::to_string),
+                        effort: get_str(sec, "effort").map(ToString::to_string),
                         fallback_provider: get_str(sec, "fallbackProvider")
                             .or_else(|| get_str(sec, "fallback_provider"))
                             .map(ToString::to_string),

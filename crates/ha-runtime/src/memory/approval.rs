@@ -1,3 +1,4 @@
+use crate::CreateTrustLevel;
 use super::*;
 impl KernelRuntime {
     pub fn propose_memory_for_approval(
@@ -180,6 +181,7 @@ impl KernelRuntime {
                     ..Default::default()
                 },
                 true,
+            CreateTrustLevel::Internal,
             )
             .ok()?;
         Some(created.snapshot.task_id)
@@ -429,6 +431,7 @@ impl KernelRuntime {
                 ..Default::default()
             },
             true,
+            CreateTrustLevel::Internal,
         )?;
         Ok(Some(created.snapshot.task_id))
     }
@@ -515,6 +518,7 @@ impl KernelRuntime {
                 ..Default::default()
             },
             true,
+            CreateTrustLevel::Internal,
         )?;
         let reviewer_tid = created.snapshot.task_id.clone();
         let advice = ha_types::MemoryReviewAdvice {
