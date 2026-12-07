@@ -152,7 +152,7 @@ impl KernelRuntime {
                             .store
                             .rebuild_task_snapshot(task_id)
                             .unwrap_or_else(|| snap.clone());
-                        let has_live_children = self.read_state().tasks.values().any(|t| {
+                        let has_live_children = self.read_state().tasks().values().any(|t| {
                             t.parent_task_id.as_deref() == Some(task_id) && t.status.is_live()
                         });
                         if crate::agy_backend::should_auto_close_after_agy_turn(

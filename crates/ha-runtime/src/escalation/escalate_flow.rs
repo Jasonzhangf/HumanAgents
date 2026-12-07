@@ -15,7 +15,7 @@ impl KernelRuntime {
             .or_else(|| extract_ticket_id_from_text(&snap.title));
 
         let (root_task_id, root_task_title) = {
-            let st = self.read_task_or_config();
+            let st = self.read_state();
             let mut cur = snap;
             let mut visited = HashSet::new();
             visited.insert(cur.task_id.clone());
@@ -23,7 +23,7 @@ impl KernelRuntime {
                 if !visited.insert(pid.to_string()) {
                     break;
                 }
-                if let Some(parent) = st.tasks.get(pid) {
+                if let Some(parent) = st.tasks().get(pid) {
                     if discovered_tkt.is_none() {
                         discovered_tkt = parent
                             .ticket_id
@@ -78,8 +78,8 @@ impl KernelRuntime {
             }
         }
         if let Some(parent_id) = snap.parent_task_id.as_deref() {
-            let st = self.read_task_or_config();
-            if let Some(parent) = st.tasks.get(parent_id) {
+            let st = self.read_state();
+            if let Some(parent) = st.tasks().get(parent_id) {
                 if let Some(ak) = parent
                     .agent_key
                     .as_deref()
@@ -161,7 +161,7 @@ impl KernelRuntime {
         }
 
         // 2) Fallback: walk `parent_task_id` chain
-        let st = self.read_task_or_config();
+        let st = self.read_state();
         let mut cur = snap;
         let mut visited = HashSet::new();
         visited.insert(cur.task_id.clone());
@@ -169,7 +169,7 @@ impl KernelRuntime {
             if !visited.insert(pid.to_string()) {
                 break;
             }
-            if let Some(parent) = st.tasks.get(pid) {
+            if let Some(parent) = st.tasks().get(pid) {
                 cur = parent;
             } else {
                 break;
@@ -272,8 +272,7 @@ impl KernelRuntime {
         capability: Option<ha_types::BlockedCapability>,
     ) -> Result<ProjectedTask, KernelError> {
         let snap = self.read_state()
-            .tasks
-            .get(task_id)
+            .snapshot(task_id)
             .cloned()
             .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
 
@@ -341,23 +340,16 @@ impl KernelRuntime {
                 ApprovalKind::Feedback => "task.waiting",
             }
         };
-        self.store
-            .append(&self.store.journal_path(task_id), event_kind, m)?;
-
-        let tx_opt = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            st.active.remove(task_id);
-            st.queue.retain(|id| id != task_id);
-            st.abort_txs.remove(task_id)
-        };
-        if let Some(tx) = tx_opt {
-            let _ = tx.send(true);
-        }
-
-        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.write_task_state().tasks
-                .insert(task_id.to_string(), rebuilt);
-        }
+        // Escalation parks the task: one commit writes the Journal event, projects the snapshot and
+        // detaches the run slot (abort channel fires after the lock drops).
+        self.commit_task_state_and_broadcast(
+            task_id,
+            TaskEvent::new(event_kind)
+                .data(m)
+                .sse(event_kind, json!({ "taskId": task_id })),
+            CommitEffect::defer(),
+        )?;
+        self.release_run_slot(task_id).signal();
 
         let opts_suffix = if !normalized_options.is_empty() {
             format!("\n可选操作：{}", normalized_options.join(" / "))
@@ -467,8 +459,8 @@ impl KernelRuntime {
         // Single-Runtime Explicit/CEO Coalescing: if manager already has a live runtime task,
         // inject `task.input` instead of spawning extra runtimes.
         let existing_live = {
-            let st = self.read_task_or_config();
-            st.tasks
+            let st = self.read_state();
+            st.tasks()
                 .values()
                 .find(|t| {
                     !t.archived
@@ -486,9 +478,15 @@ impl KernelRuntime {
         if let Some(existing_tid) = existing_live {
             let mut inp = BTreeMap::new();
             inp.insert("text".into(), Value::String(directive));
-            let _ = self
-                .store
-                .append(&self.store.journal_path(&existing_tid), "task.input", inp);
+            if let Err(err) = self.commit_task_state_and_broadcast(
+                &existing_tid,
+                TaskEvent::new("task.input").data(inp),
+                CommitEffect::keep(),
+            ) {
+                eprintln!(
+                    "[wake_manager_triage] task.input commit failed for live manager task {existing_tid}: {err}"
+                );
+            }
             return;
         }
         let target_proj = if manager_key == DEFAULT_CEO_AGENT_KEY {
@@ -532,8 +530,8 @@ impl KernelRuntime {
     /// `Waiting` on the same millisecond.
     pub(crate) fn waive_failed_depends_on(&self, task_id: &str, reason: &str) -> Vec<String> {
         let (failed_deps, remaining_deps) = {
-            let st = self.read_task_or_config();
-            let Some(snap) = st.tasks.get(task_id) else {
+            let st = self.read_state();
+            let Some(snap) = st.snapshot(task_id) else {
                 return Vec::new();
             };
             if snap.depends_on.is_empty() {
@@ -543,7 +541,7 @@ impl KernelRuntime {
             let mut remaining = Vec::new();
             for dep_id in &snap.depends_on {
                 let is_failed = st
-                    .tasks
+                    .tasks()
                     .get(dep_id)
                     .map(|d| matches!(d.status, TaskStatus::Failed | TaskStatus::Stopped))
                     .unwrap_or(false);
@@ -571,12 +569,20 @@ impl KernelRuntime {
                 reason.chars().take(100).collect::<String>()
             )),
         );
-        let _ = self
-            .store
-            .append(&self.store.journal_path(task_id), "task.updated", upd);
-        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.write_task_state().tasks
-                .insert(task_id.to_string(), rebuilt);
+        if let Err(err) = self.commit_task_state_and_broadcast(
+            task_id,
+            TaskEvent::new("task.updated").data(upd).sse(
+                "task.updated",
+                json!({ "taskId": task_id, "failedDepsWaived": failed_deps.clone() }),
+            ),
+            CommitEffect::keep(),
+        ) {
+            // The dependency waiver is an admission-control correction: if the Journal does not
+            // hold it, the caller must not treat the task as admissible for scheduling.
+            eprintln!(
+                "[waive_failed_depends_on] dependency waiver commit failed for {task_id}: {err}"
+            );
+            return Vec::new();
         }
         failed_deps
     }

@@ -55,7 +55,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
-use tokio::sync::{broadcast, watch, Notify};
+use tokio::sync::{broadcast, Notify};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -174,7 +174,7 @@ impl KernelRuntime {
             store,
             client,
             state: RwLock::new(RuntimeState {
-                task_state: task_state::TaskStateFields::new(),
+                task_state: task_state::TaskStateFields::default(),
                 live_turn_contexts: HashMap::new(),
                 project_overrides: saved_overrides,
                 workspaces,
@@ -386,7 +386,7 @@ impl KernelRuntime {
                     snap.title.clone(),
                 ));
             }
-            self.write_task_state().tasks.insert(tid, snap);
+            self.hydrate_task_state(&tid, snap);
         }
 
         // Global Startup Restart-Storm Gate (replaces per-task/per-agent restart approvals):
@@ -532,9 +532,9 @@ impl KernelRuntime {
         tool_name: &str,
         arguments: BTreeMap<String, Value>,
     ) -> Result<ha_types::ToolResult, KernelError> {
-        let snap = self.read_state()
-            .tasks
-            .get(task_id)
+        let snap = self
+            .read_state()
+            .snapshot(task_id)
             .cloned()
             .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
         let holder = snap
@@ -1316,7 +1316,7 @@ mod tests {
             "the notice must not leak into the origin anchor: {anchor}"
         );
         assert!(
-            !rt.state.read().unwrap().queue.iter().any(|q| q == &tid),
+            !rt.read_state().is_queued(&tid),
             "a refused approval must not queue the task"
         );
         let ap = snap.pending_approval.clone().expect("request still pending");
@@ -2501,11 +2501,7 @@ mod tests {
             Some("孤儿子任务已完成，等待接管"),
         )
         .unwrap();
-        rt.state
-            .write()
-            .unwrap()
-            .tasks
-            .insert(child.snapshot.task_id.clone(), handed);
+        rt.hydrate_task_state(&child.snapshot.task_id, handed);
 
         let res = rt.inspect_task_anomalies();
         let woken = res["wokenReviewers"].as_array().unwrap();
@@ -2620,7 +2616,7 @@ mod tests {
         // Simulate Explicit Main Session currently active (busy processing request #1),
         // then user sends request #2 -> under default Queue mode, MUST enqueue into editable
         // composer queue (never hijacking running implicit), and auto-flush once idle.
-        rt.write_state().active.insert(t1.clone());
+        rt.claim_active_for_test(&t1);
         let r2 = rt
             .receive_chat_with_provider(
                 "顺便检查缓存命中率统计接口",
@@ -2638,7 +2634,7 @@ mod tests {
             .edit_queued_prompt(&qid, "顺便检查缓存命中率与延迟统计接口")
             .expect("queued prompt must be editable before flush");
         assert!(edited.text.contains("延迟统计"));
-        rt.write_state().active.remove(&t1);
+        rt.release_active_for_test(&t1);
         rt.flush_queued_prompts_if_agent_idle(&explicit_key).await;
         assert!(
             rt.list_queued_prompts(Some(&explicit_key)).is_empty(),
@@ -2746,7 +2742,7 @@ mod tests {
             &tried,
             None,
         );
-        let woke_handler = rt.read_state().tasks.values().any(|t| {
+        let woke_handler = rt.read_state().tasks().values().any(|t| {
             (t.agent_key.as_deref() == Some(explicit_key.as_str())
                 && t.directive.contains("隐式执行 Provider 失败上报"))
                 || (t.agent_key.as_deref() == Some(ha_types::DEFAULT_CEO_AGENT_KEY)
@@ -2775,9 +2771,7 @@ mod tests {
                 false,
             )
             .unwrap();
-        rt.write_state()
-            .active
-            .insert(imp_task.snapshot.task_id.clone());
+        rt.claim_active_for_test(&imp_task.snapshot.task_id);
         rt.escalate_terminal_task_failure(
             &sub_task.snapshot.task_id,
             &sub_task.snapshot,
@@ -2793,13 +2787,10 @@ mod tests {
         );
         assert!(
             rt.read_state()
-                .pending_requeue
-                .contains(&imp_task.snapshot.task_id),
+                .has_pending_requeue(&imp_task.snapshot.task_id),
             "subagent provider failure while parent Implicit is active MUST mark pending_requeue"
         );
-        rt.write_state()
-            .active
-            .remove(&imp_task.snapshot.task_id);
+        rt.release_active_for_test(&imp_task.snapshot.task_id);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2895,14 +2886,15 @@ mod tests {
         let tid = created.snapshot.task_id;
         let future_now = chrono::Utc::now() + chrono::Duration::seconds(900);
         {
-            let mut st = rt.write_state();
-            if let Some(snap) = st.tasks.get_mut(&tid) {
+            if let Some(mut snap) = rt.committed_snapshot(&tid) {
                 snap.status = TaskStatus::Running;
                 snap.stage = Some(TaskStage::Executing);
+                rt.hydrate_task_state(&tid, snap);
             }
-            st.active.insert(tid.clone());
+            rt.claim_active_for_test(&tid);
             // Set prior stall count to 2 so attempt 3 escalates to explicit hub wakeup.
-            st.patrol_woken_parents
+            rt.write_state()
+                .patrol_woken_parents
                 .insert(format!("stall-count:{tid}"), "2".into());
         }
 

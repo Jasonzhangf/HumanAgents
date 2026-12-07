@@ -22,7 +22,7 @@ mod fields;
 mod projection;
 mod submit;
 
-pub(crate) use fields::{CommitEffect, CommitReport, QueueEffect, TaskStateFields};
+pub(crate) use fields::{CommitEffect, CommitReport, TaskStateFields};
 pub(crate) use projection::TaskState;
 pub(crate) use submit::TaskEvent;
 

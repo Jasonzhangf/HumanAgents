@@ -93,9 +93,7 @@ impl KernelRuntime {
                 None
             };
             let rebuilt_ckpt_count = rebuilt.checkpoints.len();
-            self.write_state()
-                .tasks
-                .insert(task_id.to_string(), rebuilt);
+            self.hydrate_task_state(task_id, rebuilt);
             if ended_terminally {
                 // Task ended terminally (Closed/Succeeded/Failed): clear live turn context so
                 // any future turn starts fresh.
@@ -119,11 +117,6 @@ impl KernelRuntime {
         }
         // Memory Agent post-task scan: record Layer 1 stream memory + queue pending approval candidate
         let _ = self.scan_completed_task_for_memory(task_id);
-        {
-            let mut st = self.write_state();
-            st.active.remove(task_id);
-            st.abort_txs.remove(task_id);
-        }
         self.broadcast_update("task.updated", json!({ "taskId": task_id }));
     }
 }

@@ -53,7 +53,7 @@ impl KernelRuntime {
             String,
         )> = {
             let st = self.read_task_or_config();
-            st.tasks
+            st.task_state.tasks()
                 .values()
                 .filter_map(|t| {
                     if t.archived
@@ -62,7 +62,7 @@ impl KernelRuntime {
                     {
                         return None;
                     }
-                    let waiting_on_timer = !st.active.contains(&t.task_id)
+                    let waiting_on_timer = !st.task_state.active().contains(&t.task_id)
                         && st
                             .pending_timers
                             .values()
@@ -127,16 +127,15 @@ impl KernelRuntime {
             let count_key = format!("stall-count:{tid}");
             let escalated_key = format!("stall-escalated:{tid}:{updated_at}");
             let attempt: u32 = {
-                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-                let still_running = st
-                    .tasks
-                    .get(&tid)
+                let still_running = self
+                    .committed_snapshot(&tid)
                     .map(|t| {
                         !t.archived
                             && t.stage != Some(TaskStage::Closed)
                             && t.status == TaskStatus::Running
                     })
                     .unwrap_or(false);
+                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
                 if !still_running {
                     st.patrol_woken_parents.remove(&count_key);
                     continue;
@@ -191,10 +190,8 @@ impl KernelRuntime {
             }
 
             // Tier 2 (attempt >= 3): consecutive self-wakes failed -> abort stuck run, log explicit error, and escalate.
-            let abort_tx = {
-                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-                st.abort_txs.remove(&tid)
-            };
+            let abort_tx = self
+                .detach_abort_channel(&tid);
             if let Some(tx) = abort_tx {
                 let _ = tx.send(true);
             }
@@ -217,8 +214,8 @@ impl KernelRuntime {
                 .filter(|c| !c.trim().is_empty() && c != "user" && c != &holder);
             if parent_agent_opt.is_none() {
                 if let Some(ref pid) = parent_tid_opt {
-                    let st = self.read_task_or_config();
-                    if let Some(pt) = st.tasks.get(pid) {
+                    let st = self.read_state();
+                    if let Some(pt) = st.snapshot(pid) {
                         parent_agent_opt = pt
                             .current_owner
                             .clone()
@@ -249,12 +246,12 @@ impl KernelRuntime {
             let mut woke_parent = false;
             if let Some(ref pid) = parent_tid_opt {
                 let should_wake_parent = {
-                    let st = self.read_task_or_config();
-                    st.tasks.get(pid).map(|p| {
+                    let st = self.read_state();
+                    st.snapshot(pid).map(|p| {
                         !p.archived
                             && p.stage != Some(TaskStage::Closed)
-                            && !st.active.contains(pid)
-                            && !st.queue.iter().any(|q| q == pid)
+                            && !st.is_active(pid)
+                            && !st.is_queued(pid)
                     })
                 }
                 .unwrap_or(false);
@@ -272,20 +269,14 @@ impl KernelRuntime {
                         .store
                         .append(&self.store.journal_path(pid), "task.updated", upd);
                     if let Some(rebuilt) = self.store.rebuild_task_snapshot(pid) {
-                        self.write_task_state().tasks
-                            .insert(pid.clone(), rebuilt);
+                        self.hydrate_task_state(pid, rebuilt);
                     }
                     let _ = self.enqueue(pid);
                     woke_parent = true;
                 }
             }
             if !woke_parent {
-                let snap_for_hub = {
-                    self.read_state()
-                        .tasks
-                        .get(&tid)
-                        .cloned()
-                };
+                let snap_for_hub = { self.read_state().snapshot(&tid).cloned() };
                 if let Some(snap_for_hub) = snap_for_hub {
                     let hub = self.resolve_registered_explicit_hub(&snap_for_hub);
                     if hub != holder {
@@ -325,15 +316,18 @@ impl KernelRuntime {
             hub_agent.to_string()
         };
         let existing_main = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            let found = st
-                .tasks
-                .values()
-                .filter(|t| !t.archived && t.agent_key.as_deref() == Some(canonical_hub.as_str()))
-                .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
-                .map(|t| t.task_id.clone());
+            let found = {
+                let st = self.read_state();
+                st.tasks()
+                    .values()
+                    .filter(|t| {
+                        !t.archived && t.agent_key.as_deref() == Some(canonical_hub.as_str())
+                    })
+                    .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                    .map(|t| t.task_id.clone())
+            };
             if let Some(ref tid) = found {
-                if st.active.contains(tid) {
+                if self.read_state().is_active(tid) {
                     let mut inp = BTreeMap::new();
                     inp.insert(
                         "text".into(),
@@ -342,7 +336,7 @@ impl KernelRuntime {
                     let _ = self
                         .store
                         .append(&self.store.journal_path(tid), "task.input", inp);
-                    st.pending_requeue.insert(tid.clone());
+                    self.defer_requeue(tid);
                     return;
                 }
             }
@@ -367,8 +361,7 @@ impl KernelRuntime {
                 .store
                 .append(&self.store.journal_path(&tid), "task.updated", upd);
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(&tid) {
-                self.write_task_state().tasks
-                    .insert(tid.clone(), rebuilt);
+                self.hydrate_task_state(&tid, rebuilt);
             }
             let _ = self.enqueue(&tid);
         } else {
@@ -403,8 +396,8 @@ impl KernelRuntime {
             return Vec::new();
         }
         let snapshot_list: Vec<(TaskSnapshot, bool, bool)> = {
-            let st = self.read_task_or_config();
-            st.tasks
+            let st = self.read_state();
+            st.tasks()
                 .values()
                 .filter(|t| !t.archived && t.stage != Some(TaskStage::Closed))
                 .filter(|t| {
@@ -414,8 +407,8 @@ impl KernelRuntime {
                     )
                 })
                 .map(|t| {
-                    let in_active = st.active.contains(&t.task_id);
-                    let in_queue = st.queue.iter().any(|q| q == &t.task_id);
+                    let in_active = st.is_active(&t.task_id);
+                    let in_queue = st.is_queued(&t.task_id);
                     (t.clone(), in_active, in_queue)
                 })
                 .collect()
@@ -494,8 +487,8 @@ impl KernelRuntime {
                         st.patrol_woken_parents.insert(dedup_key, "woken".into());
                     }
                     let parent_alive = snap.parent_task_id.as_deref().and_then(|pid| {
-                        let st = self.read_task_or_config();
-                        st.tasks.get(pid).and_then(|p| {
+                        let st = self.read_state();
+                        st.snapshot(pid).and_then(|p| {
                             if !p.archived && p.stage != Some(TaskStage::Closed) {
                                 Some(pid.to_string())
                             } else {
@@ -515,8 +508,7 @@ impl KernelRuntime {
                             self.store
                                 .append(&self.store.journal_path(&pid), "task.updated", upd);
                         if let Some(rebuilt) = self.store.rebuild_task_snapshot(&pid) {
-                            self.write_task_state().tasks
-                                .insert(pid.clone(), rebuilt);
+                            self.hydrate_task_state(&pid, rebuilt);
                         }
                         let _ = self.enqueue(&pid);
                     } else {
@@ -537,12 +529,11 @@ impl KernelRuntime {
                 }
                 TaskStatus::Queued => {
                     let failed_deps: Vec<String> = {
-                        let st = self.read_task_or_config();
+                        let st = self.read_state();
                         snap.depends_on
                             .iter()
                             .filter(|dep| {
-                                st.tasks
-                                    .get(*dep)
+                                st.snapshot(dep)
                                     .map(|d| {
                                         matches!(d.status, TaskStatus::Failed | TaskStatus::Stopped)
                                     })

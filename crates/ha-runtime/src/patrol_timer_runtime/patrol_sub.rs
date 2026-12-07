@@ -19,8 +19,9 @@ impl KernelRuntime {
     /// Returns `true` when `agent_key` is actively executing or queued for inference
     /// (request / response / tool execution). Waiting on a built-in timer is NOT busy.
     pub fn is_agent_busy(&self, agent_key: &str) -> bool {
-        let st = self.read_task_or_config();
-        st.tasks.values().any(|t| {
+        let st = self.read_state();
+        let timers = self.read_task_or_config();
+        st.tasks().values().any(|t| {
             if t.archived || t.stage == Some(TaskStage::Closed) {
                 return false;
             }
@@ -29,10 +30,10 @@ impl KernelRuntime {
             if !owned {
                 return false;
             }
-            if st.active.contains(&t.task_id) || st.queue.iter().any(|q| q == &t.task_id) {
+            if st.is_active(&t.task_id) || st.is_queued(&t.task_id) {
                 return true;
             }
-            let waiting_on_timer = st
+            let waiting_on_timer = timers
                 .pending_timers
                 .values()
                 .any(|tmr| tmr.task_id.as_deref() == Some(t.task_id.as_str()));

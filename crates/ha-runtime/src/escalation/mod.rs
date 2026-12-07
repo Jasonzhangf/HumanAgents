@@ -2,7 +2,7 @@
 //! Inbox methods compose `approval` decisions and `escalate_flow` routing.
 //! Coordinates task and checkpoint effects; escalation rules remain in `ha-operators`
 //! and approval contracts remain in `ha-types`.
-use crate::{KernelRuntime, ProjectedTask};
+use crate::{CommitEffect, KernelRuntime, ProjectedTask, TaskEvent};
 use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
 use ha_operators::escalation_op::{
     build_escalation_chain_for_origin, clean_ticket_display_title, extract_ticket_id_from_text,

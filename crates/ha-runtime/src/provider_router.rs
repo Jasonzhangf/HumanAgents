@@ -807,17 +807,12 @@ impl KernelRuntime {
                     .store
                     .append(&self.store.journal_path(parent_tid), "provider.escalation", pinp);
                 if let Some(rebuilt_p) = self.store.rebuild_task_snapshot(parent_tid) {
-                    self.write_state().tasks.insert(parent_tid.clone(), rebuilt_p);
+                    self.hydrate_task_state(parent_tid, rebuilt_p);
                 }
-                let parent_active = {
-                    let mut st = self.write_state();
-                    if st.active.contains(parent_tid) {
-                        st.pending_requeue.insert(parent_tid.clone());
-                        true
-                    } else {
-                        false
-                    }
-                };
+                let parent_active = self.read_state().is_active(parent_tid);
+                if parent_active {
+                    self.defer_requeue(parent_tid);
+                }
                 if !parent_active {
                     let _ = self.enqueue(parent_tid);
                 }

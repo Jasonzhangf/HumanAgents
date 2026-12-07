@@ -82,7 +82,7 @@ impl KernelRuntime {
             .find(|w| w.id == ws_id)
             .map(|w| w.projects.iter().map(|p| p.id.clone()).collect())
             .ok_or_else(|| KernelError::Invalid(format!("unknown workspace: {ws_id}")))?;
-        let has_live = st.tasks.values().any(|t| {
+        let has_live = self.read_state().tasks().values().any(|t| {
             !t.archived
                 && t.status.is_live()
                 && t.project_id
@@ -186,10 +186,10 @@ impl KernelRuntime {
     }
 
     pub fn delete_project(&self, proj_id: &str) -> Result<(), KernelError> {
-        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-        let has_live = st.tasks.values().any(|t| {
+        let has_live = self.read_state().tasks().values().any(|t| {
             !t.archived && t.status.is_live() && t.project_id.as_deref() == Some(proj_id)
         });
+        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
         if has_live {
             return Err(KernelError::Invalid(format!(
                 "项目 {proj_id} 下仍有活跃/等待中的任务，请先停止或关闭后再删除"

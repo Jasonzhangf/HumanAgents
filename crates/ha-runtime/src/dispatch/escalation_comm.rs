@@ -307,8 +307,8 @@ impl KernelRuntime {
                         target_role,
                         ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
                     ) {
-                        let st = self.read_task_or_config();
-                        st.tasks
+                        let st = self.read_state();
+                        st.tasks()
                             .values()
                             .find(|t| {
                                 !t.archived

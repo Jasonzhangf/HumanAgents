@@ -385,12 +385,10 @@ mod tests {
             )
             .unwrap();
         let tid = created.snapshot.task_id.clone();
-        {
-            let mut st = rt.write_state();
-            if let Some(t) = st.tasks.get_mut(&tid) {
-                t.status = TaskStatus::Succeeded;
-                t.output = "启动诊断四步完成，本轮零派发。".into();
-            }
+        if let Some(mut t) = rt.committed_snapshot(&tid) {
+            t.status = TaskStatus::Succeeded;
+            t.output = "启动诊断四步完成，本轮零派发。".into();
+            rt.hydrate_task_state(&tid, t);
         }
 
         // Routine / startup task scan writes stream memory only, zero pending approval items

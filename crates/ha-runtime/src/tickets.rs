@@ -714,10 +714,9 @@ impl KernelRuntime {
                     outcome,
                     Some(&close_summary),
                 ) {
-                    {
-                        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-                        st.tasks.insert(linked_tid.clone(), closed_snap.clone());
-                        st.queue.retain(|id| id != linked_tid);
+                    self.hydrate_task_state(linked_tid, closed_snap.clone());
+                    if let Err(err) = self.dequeue_task(linked_tid) {
+                        eprintln!("[tickets] dequeue commit failed for {linked_tid}: {err}");
                     }
                     if !rejected {
                         let _ = self.activate_memory_agent_for_closed_task(&closed_snap, outcome);
@@ -742,8 +741,7 @@ impl KernelRuntime {
                     .store
                     .append(&self.store.journal_path(origin_tid), "task.input", inp);
                 if let Some(rebuilt) = self.store.rebuild_task_snapshot(origin_tid) {
-                    self.write_task_state().tasks
-                        .insert(origin_tid.clone(), rebuilt);
+                    self.hydrate_task_state(origin_tid, rebuilt);
                 }
                 let _ = self.enqueue(origin_tid);
                 woke_origin = true;

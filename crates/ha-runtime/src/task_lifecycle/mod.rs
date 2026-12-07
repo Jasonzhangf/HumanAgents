@@ -16,22 +16,21 @@ struct ActiveTaskGuard {
 
 impl Drop for ActiveTaskGuard {
     fn drop(&mut self) {
-        let (requeued, idle_agent_with_queue) = {
-            let mut st = self.rt.state.write().unwrap_or_else(|e| e.into_inner());
-            st.active.remove(&self.task_id);
-            st.abort_txs.remove(&self.task_id);
-            st.done_notifies.remove(&self.task_id);
-            let agent_key_opt = st
-                .tasks
-                .get(&self.task_id)
-                .and_then(|t| t.agent_key.clone());
-            let requeued = if st.pending_requeue.remove(&self.task_id) {
-                if !st.queue.iter().any(|id| id == &self.task_id) {
-                    st.queue.push_back(self.task_id.clone());
-                }
-                true
-            } else {
-                false
+        // One state entry: the owner releases the run slot, consumes the deferred requeue intent and
+        // re-arms the queue entry when the task may still run. No task field is written here.
+        let report = self.rt.release_task_claim(&self.task_id, &self.done);
+        let requeued = report.requeued;
+        let needs_notify = report.done_notify.is_none();
+        report.signal();
+        let idle_agent_with_queue = {
+            let (agent_key_opt, still_active_snapshot, all_tasks, user_facing_queued) = {
+                let st = self.rt.read_state();
+                let agent_key = st.snapshot(&self.task_id).and_then(|t| t.agent_key.clone());
+                let active = st.active().clone();
+                let tasks = st.tasks().clone();
+                drop(st);
+                let queued = self.rt.read_task_or_config().queued_prompts.clone();
+                (agent_key, active, tasks, queued)
             };
             let idle_agent = if let Some(ak) = agent_key_opt {
                 let role = ha_types::ConsoleAgentRole::from_agent_key(&ak);
@@ -39,10 +38,10 @@ impl Drop for ActiveTaskGuard {
                     role,
                     ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
                 );
-                let still_active = st.active.iter().any(|aid| {
-                    st.tasks.get(aid).and_then(|t| t.agent_key.as_deref()) == Some(ak.as_str())
+                let still_active = still_active_snapshot.iter().any(|aid| {
+                    all_tasks.get(aid).and_then(|t| t.agent_key.as_deref()) == Some(ak.as_str())
                 });
-                let has_queued = st.queued_prompts.iter().any(|q| q.agent_key == ak);
+                let has_queued = user_facing_queued.iter().any(|q| q.agent_key == ak);
                 if is_user_facing && !still_active && has_queued && !requeued {
                     Some(ak)
                 } else {
@@ -51,9 +50,11 @@ impl Drop for ActiveTaskGuard {
             } else {
                 None
             };
-            (requeued, idle_agent)
+            idle_agent
         };
-        self.done.notify_waiters();
+        if needs_notify {
+            self.done.notify_waiters();
+        }
         if requeued {
             self.rt.drain_queue();
         }
@@ -80,19 +81,17 @@ impl KernelRuntime {
         loop {
             // Minimum worker concurrency floor is ALWAYS 2 (never 0 or 1), so nodes never deadlock.
             let effective_max = self.effective_max_concurrency().max(2);
-            let (next_task_id, failed_dep_blocks) = {
-                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let (next_task, failed_dep_blocks) = self.claim_next_queued(|tasks, active, queue| {
                 let is_control_plane_role = |r: ha_types::ConsoleAgentRole| {
                     matches!(r, ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit)
                 };
                 // Control-plane orchestrators (CEO & Project Explicit) NEVER count toward worker
                 // concurrency caps and NEVER queue behind workers. Only count genuinely BUSY
                 // (`TaskStatus::Running`) non-control-plane tasks (never idle/waiting/blocked).
-                let worker_active_count = st
-                    .active
+                let worker_active_count = active
                     .iter()
                     .filter(|aid| {
-                        st.tasks
+                        tasks
                             .get(*aid)
                             .map(|t| {
                                 t.status == TaskStatus::Running
@@ -109,29 +108,28 @@ impl KernelRuntime {
                     })
                     .count();
                 let at_worker_cap = worker_active_count >= effective_max;
-                if st.queue.is_empty() {
+                if queue.is_empty() {
                     (None, Vec::new())
                 } else {
-                    let active_scopes: Vec<(Option<String>, Vec<String>)> = st
-                        .active
+                    let active_scopes: Vec<(Option<String>, Vec<String>)> = active
                         .iter()
                         .filter_map(|aid| {
-                            st.tasks
+                            tasks
                                 .get(aid)
                                 .map(|t| (t.workspace_cwd.clone(), t.write_scope.clone()))
                         })
                         .collect();
                     let mut failed_dep_blocks: Vec<(String, Vec<String>, String)> = Vec::new();
                     let mut best: Option<(usize, usize)> = None; // (queue_idx, bottleneck_score)
-                    for (idx, tid) in st.queue.iter().enumerate() {
-                        let Some(snap) = st.tasks.get(tid) else {
+                    for (idx, tid) in queue.iter().enumerate() {
+                        let Some(snap) = tasks.get(tid) else {
                             continue;
                         };
                         let failed_deps: Vec<String> = snap
                             .depends_on
                             .iter()
                             .filter(|dep_id| {
-                                st.tasks
+                                tasks
                                     .get(*dep_id)
                                     .map(|d| {
                                         matches!(d.status, TaskStatus::Failed | TaskStatus::Stopped)
@@ -150,7 +148,7 @@ impl KernelRuntime {
                             continue;
                         }
                         let deps_ok = snap.depends_on.iter().all(|dep_id| {
-                            st.tasks
+                            tasks
                                 .get(dep_id)
                                 .map(|d| {
                                     matches!(
@@ -211,8 +209,8 @@ impl KernelRuntime {
                             matches!(eff_role, ha_types::ConsoleAgentRole::Implicit)
                                 || is_independent_subagent;
                         if !allows_concurrent {
-                            let same_agent_busy = st.active.iter().any(|aid| {
-                                st.tasks
+                            let same_agent_busy = active.iter().any(|aid| {
+                                tasks
                                     .get(aid)
                                     .map(|at| at.agent_key.as_deref() == Some(eff_holder))
                                     .unwrap_or(false)
@@ -225,7 +223,7 @@ impl KernelRuntime {
                         // below `effective_max`, a single project is NOT individually capped and may
                         // scale freely up to the global concurrency limit.
                         let _ = snap.project_id.as_deref();
-                        let base_score = ha_operators::dag_sched_op::bottleneck_score(tid, &st.tasks);
+                        let base_score = ha_operators::dag_sched_op::bottleneck_score(tid, tasks);
                         let score = if is_control_plane {
                             base_score.saturating_add(100_000)
                         } else {
@@ -235,14 +233,10 @@ impl KernelRuntime {
                             best = Some((idx, score));
                         }
                     }
-                    let picked = best.and_then(|(i, _)| {
-                        let tid = st.queue.remove(i)?;
-                        st.active.insert(tid.clone());
-                        Some(tid)
-                    });
+                    let picked = best.map(|(i, _)| i);
                     (picked, failed_dep_blocks)
                 }
-            };
+            });
             for (blocked_tid, failed_deps, owner) in failed_dep_blocks {
                 let reason = format!(
                     "上游依赖任务已失败或停止（{}），当前下游任务自动阻塞待派发者决定重试、跳过或关闭",
@@ -256,13 +250,7 @@ impl KernelRuntime {
                 );
                 self.notify_dag_reevaluation(&blocked_tid, "upstream_dep_failed");
             }
-            let Some(tid) = next_task_id else { break };
-            let done_notify = Arc::new(Notify::new());
-            {
-                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-                st.done_notifies
-                    .insert(tid.clone(), Arc::clone(&done_notify));
-            }
+            let Some((tid, abort_rx, done_notify)) = next_task else { break };
             let rt = Arc::clone(self);
             tokio::spawn(async move {
                 let guard = ActiveTaskGuard {
@@ -270,12 +258,49 @@ impl KernelRuntime {
                     task_id: tid.clone(),
                     done: done_notify,
                 };
-                rt.run_task(&tid).await;
+                rt.run_task(&tid, abort_rx).await;
                 drop(guard);
                 rt.notify_dag_reevaluation(&tid, "task_completed");
                 let _ = rt.inspect_task_anomalies();
                 rt.drain_queue();
             });
         }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn stop_claimed_task_before_first_poll_does_not_start() {
+        let dir = std::env::temp_dir().join(format!("ha-claim-stop-{}", uuid::Uuid::new_v4()));
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let created = rt.create_task(
+            TaskCreateInput {
+                title: "cancel before poll".into(),
+                directive: "must not run".into(),
+                ..Default::default()
+            },
+            true,
+        ).unwrap();
+        let tid = &created.snapshot.task_id;
+        assert!(rt.read_state().is_active(tid));
+        assert!(rt.read_state().done_notify(tid).is_some());
+
+        let stopped = rt.stop_task(tid, "test stop before poll").await.unwrap();
+        assert!(stopped.snapshot.checkpoint.is_some());
+        assert_eq!(stopped.snapshot.status, TaskStatus::Stopped);
+        assert!(!rt.read_state().is_active(tid));
+        assert!(!rt.read_state().is_queued(tid));
+        assert!(rt.read_state().done_notify(tid).is_none());
+        assert!(!rt.store.replay(&rt.store.journal_path(tid)).iter().any(|event| event.kind == "task.started"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

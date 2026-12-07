@@ -235,9 +235,12 @@ impl KernelRuntime {
                 }
                 self.commit_task_state_and_broadcast(
                     task_id,
-                    "task.updated",
-                    json!({ "taskId": task_id, "decision": "permission_rejected_continue" }),
-                );
+                    TaskEvent::new("task.updated").sse(
+                        "task.updated",
+                        json!({ "taskId": task_id, "decision": "permission_rejected_continue" }),
+                    ),
+                    CommitEffect::keep(),
+                )?;
                 let _ = self.enqueue(task_id);
                 return Ok(ApprovalResolution {
                     task: self.get_task(task_id).unwrap(),
@@ -391,13 +394,14 @@ impl KernelRuntime {
                 if let Ok(v) = serde_json::to_value(&next) {
                     m.insert("approval".into(), v);
                 }
-                self.store
-                    .append(&self.store.journal_path(task_id), "task.blocked", m)?;
                 self.commit_task_state_and_broadcast(
                     task_id,
-                    "task.updated",
-                    json!({ "taskId": task_id, "decision": "approve_refused_capability", "capability": cap }),
-                );
+                    TaskEvent::new("task.blocked").data(m).sse(
+                        "task.updated",
+                        json!({ "taskId": task_id, "decision": "approve_refused_capability", "capability": cap }),
+                    ),
+                    CommitEffect::defer(),
+                )?;
                 // The call itself was accepted (the request is now on the human's desk), but the
                 // approval did NOT grant anything. Report that truth instead of `approved`.
                 return Ok(ApprovalResolution {

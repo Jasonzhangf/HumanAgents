@@ -370,8 +370,8 @@ impl KernelRuntime {
 
     pub async fn sample_and_update_system_metrics(self: &Arc<Self>) -> SystemMetricsSnapshot {
         let (active_tasks, queued_tasks) = {
-            let st = self.read_task_or_config();
-            (st.active.len(), st.queue.len())
+            let st = self.read_state();
+            (st.active().len(), st.queue().len())
         };
         let data_root = self.config.data_root.clone();
         let snap = tokio::task::spawn_blocking(move || {
@@ -399,7 +399,7 @@ impl KernelRuntime {
                 st.latest_system_metrics.as_ref(),
             )
             .pause_new_tasks;
-            prev_throttled && !now_throttled && !st.queue.is_empty()
+            prev_throttled && !now_throttled && !st.task_state.queue().is_empty()
         };
         if should_drain {
             self.drain_queue();

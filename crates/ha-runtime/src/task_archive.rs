@@ -1,37 +1,38 @@
-use crate::{KernelRuntime, ProjectedTask};
+use crate::{CommitEffect, KernelRuntime, ProjectedTask, TaskEvent};
 use ha_types::KernelError;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 
 impl KernelRuntime {
     pub fn has_remaining_children(&self, task_id: &str) -> bool {
-        let st = self.read_task_or_config();
-        st.tasks
+        let st = self.read_state();
+        st.tasks()
             .values()
             .any(|t| t.task_id != task_id && t.parent_task_id.as_deref() == Some(task_id))
     }
 
+    /// Evict a task: the owner drops the snapshot and every run-index artefact in one step, then
+    /// the caller fires the detached channel and reclaims storage. Storage failure is reported, not
+    /// swallowed, so a task is never reported evicted while its files remain.
     pub fn remove_task_entry(&self, task_id: &str) -> bool {
-        let (existed, abort_tx) = {
-            let mut st = self.write_state();
-            let has_children = st
-                .tasks
-                .values()
-                .any(|t| t.task_id != task_id && t.parent_task_id.as_deref() == Some(task_id));
-            if has_children {
-                return false;
-            }
-            st.queue.retain(|id| id != task_id);
-            st.active.remove(task_id);
-            let abort_tx = st.abort_txs.remove(task_id);
-            let existed = st.tasks.remove(task_id).is_some();
-            (existed, abort_tx)
-        };
-        if let Some(tx) = abort_tx {
-            let _ = tx.send(true);
+        let has_children = self
+            .read_state()
+            .tasks()
+            .values()
+            .any(|t| t.task_id != task_id && t.parent_task_id.as_deref() == Some(task_id));
+        if has_children {
+            return false;
         }
+        let report = self.evict_task_state(task_id);
+        let existed = report.snapshot.is_some();
+        report.signal();
         if existed {
-            let _ = std::fs::remove_dir_all(self.store.task_dir(task_id));
+            if let Err(err) = std::fs::remove_dir_all(self.store.task_dir(task_id)) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("[task_archive] storage reclaim failed for {task_id}: {err}");
+                    return false;
+                }
+            }
         }
         existed
     }
@@ -42,7 +43,7 @@ impl KernelRuntime {
         task_id: &str,
         archived: bool,
     ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
-        if !self.read_state().tasks.contains_key(task_id) {
+        if !self.read_state().contains(task_id) {
             return Err(ha_types::KernelError::UnknownTask(task_id.to_string()));
         }
         let kind = if archived {
@@ -50,22 +51,16 @@ impl KernelRuntime {
         } else {
             "task.unarchived"
         };
-        let _ = self
-            .store
-            .append(&self.store.journal_path(task_id), kind, BTreeMap::new())?;
-        if let Some(mut rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            if archived {
-                rebuilt.images.clear();
-                if rebuilt.output.chars().count() > 512 {
-                    rebuilt.output = rebuilt.output.chars().take(512).collect();
-                }
-            }
-            self.write_state().tasks.insert(task_id.to_string(), rebuilt);
-        }
-        self.broadcast_update(
-            "task.updated",
-            json!({ "taskId": task_id, "archived": archived }),
-        );
+        // One commit for the archive event. The projection is whatever the Journal rebuilds;
+        // trimming images/output is a read-time concern, not a second in-memory write.
+        self.commit_task_state_and_broadcast(
+            task_id,
+            TaskEvent::new(kind).sse(
+                "task.updated",
+                json!({ "taskId": task_id, "archived": archived }),
+            ),
+            CommitEffect::keep(),
+        )?;
         Ok(self.get_task(task_id).unwrap())
     }
 
@@ -103,10 +98,9 @@ impl KernelRuntime {
         incoming: Vec<ha_types::PlanStep>,
     ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
         let prev_steps = {
-            let st = self.read_task_or_config();
+            let st = self.read_state();
             let snap = st
-                .tasks
-                .get(task_id)
+                .snapshot(task_id)
                 .ok_or_else(|| ha_types::KernelError::UnknownTask(task_id.to_string()))?;
             snap.plan_steps.clone()
         };
@@ -152,16 +146,14 @@ impl KernelRuntime {
         if let Ok(v) = serde_json::to_value(&merged) {
             data.insert("steps".into(), v);
         }
-        let _ = self
-            .store
-            .append(&self.store.journal_path(task_id), "task.plan_updated", data)?;
-        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.write_state().tasks.insert(task_id.to_string(), rebuilt);
-        }
-        self.broadcast_update(
-            "task.updated",
-            json!({ "taskId": task_id, "planUpdated": true }),
-        );
+        self.commit_task_state_and_broadcast(
+            task_id,
+            TaskEvent::new("task.plan_updated").data(data).sse(
+                "task.updated",
+                json!({ "taskId": task_id, "planUpdated": true }),
+            ),
+            CommitEffect::keep(),
+        )?;
         if merged.iter().any(|s| s.status == ha_types::PlanStepStatus::Done) {
             self.notify_dag_reevaluation(task_id, "checklist_checked");
         }
@@ -172,8 +164,8 @@ impl KernelRuntime {
     /// terminates so a finished/closed task never displays dangling unfinished checklist items.
     pub(crate) fn reconcile_plan_steps_on_terminal(&self, task_id: &str, outcome: &str) {
         let current_steps = {
-            let st = self.read_task_or_config();
-            st.tasks.get(task_id).map(|t| t.plan_steps.clone())
+            let st = self.read_state();
+            st.tasks().get(task_id).map(|t| t.plan_steps.clone())
         };
         let Some(mut steps) = current_steps else {
             return;
@@ -202,15 +194,14 @@ impl KernelRuntime {
         if let Ok(v) = serde_json::to_value(&steps) {
             data.insert("steps".into(), v);
         }
-        if self
-            .store
-            .append(&self.store.journal_path(task_id), "task.plan_updated", data)
-            .is_ok()
-        {
-            if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                self.write_task_state().tasks
-                    .insert(task_id.to_string(), rebuilt);
-            }
+        if let Err(err) = self.commit_task_state_and_broadcast(
+            task_id,
+            TaskEvent::new("task.plan_updated").data(data),
+            CommitEffect::keep(),
+        ) {
+            eprintln!(
+                "[reconcile_plan_steps_on_terminal] plan reconciliation commit failed for {task_id}: {err}"
+            );
         }
     }
 
@@ -255,7 +246,7 @@ impl KernelRuntime {
             "完成验收并关闭任务",
             &[],
         );
-        let closed = ha_operators::task_ops::task_close_op(
+        ha_operators::task_ops::task_close_op(
             &self.store,
             task_id,
             actor,
@@ -263,18 +254,17 @@ impl KernelRuntime {
             "succeeded",
             note,
         )?;
-        let abort_tx = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            st.tasks.insert(task_id.to_string(), closed);
-            st.queue.retain(|id| id != task_id);
-            st.active.remove(task_id);
-            st.abort_txs.remove(task_id)
-        };
-        if let Some(tx) = abort_tx {
-            let _ = tx.send(true);
-        }
+        // The close event is already on the Journal; commit the projection once and release the run
+        // slot in the same step.
+        self.commit_task_state_and_broadcast(
+            task_id,
+            TaskEvent::new("task.updated").sse(
+                "task.updated",
+                json!({ "taskId": task_id, "closed": true }),
+            ),
+            CommitEffect::terminate(),
+        )?;
         self.cascade_close_reviewed_children(task_id, "succeeded");
-        self.broadcast_update("task.updated", json!({ "taskId": task_id, "closed": true }));
         self.notify_dag_reevaluation(task_id, "task_closed");
         let _ = self.inspect_task_anomalies();
         self.drain_queue();
@@ -348,8 +338,8 @@ impl KernelRuntime {
         if auto_archive_after_days > 0 {
             let cutoff = now - chrono::Duration::days(auto_archive_after_days as i64);
             let archive_candidates: Vec<String> = {
-                let st = self.read_task_or_config();
-                st.tasks
+                let st = self.read_state();
+                st.tasks()
                     .values()
                     .filter(|t| !t.archived && t.status.is_terminal())
                     .filter(|t| {
@@ -362,8 +352,8 @@ impl KernelRuntime {
             };
             for tid in archive_candidates {
                 let snap_opt = {
-                    let st = self.read_task_or_config();
-                    st.tasks.get(&tid).cloned()
+                    let st = self.read_state();
+                    st.tasks().get(&tid).cloned()
                 };
                 if let Some(snap) = snap_opt {
                     let pid = snap
@@ -410,13 +400,13 @@ impl KernelRuntime {
                     break;
                 }
                 let mut candidates: Vec<(bool, String, String)> = {
-                    let st = self.read_task_or_config();
+                    let st = self.read_state();
                     let parents_with_children: HashSet<&str> = st
-                        .tasks
+                        .tasks()
                         .values()
                         .filter_map(|t| t.parent_task_id.as_deref())
                         .collect();
-                    st.tasks
+                    st.tasks()
                         .values()
                         .filter(|t| t.status.is_terminal())
                         .filter(|t| !parents_with_children.contains(t.task_id.as_str()))
@@ -435,15 +425,15 @@ impl KernelRuntime {
                         break;
                     }
                     let snap_opt = {
-                        let st = self.read_task_or_config();
+                        let st = self.read_state();
                         let still_has_child = st
-                            .tasks
+                            .tasks()
                             .values()
                             .any(|t| t.task_id != tid && t.parent_task_id.as_deref() == Some(tid.as_str()));
                         if still_has_child {
                             None
                         } else {
-                            st.tasks.get(&tid).cloned()
+                            st.snapshot(&tid).cloned()
                         }
                     };
                     let Some(snap) = snap_opt else {
@@ -636,7 +626,7 @@ mod tests {
             }))
             .unwrap();
             snap.status = st;
-            rt.write_state().tasks.insert(tid.to_string(), snap);
+            rt.hydrate_task_state(tid, snap);
         }
 
         // Run sweep with 60KB cap: old done task is auto-archived -> written to memory -> evicted with summary; live task stays untouched!
@@ -714,7 +704,7 @@ mod tests {
             }))
             .unwrap();
             snap.status = st;
-            rt.write_state().tasks.insert(tid.to_string(), snap);
+            rt.hydrate_task_state(tid, snap);
         }
 
         // Direct removal of parent while child exists MUST be rejected

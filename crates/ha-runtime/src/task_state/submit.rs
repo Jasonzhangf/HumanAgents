@@ -25,8 +25,9 @@ use super::CommitReport;
 use crate::KernelRuntime;
 use ha_types::{KernelError, TaskSnapshot};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use tokio::sync::{watch, Notify};
 
 impl KernelRuntime {
     /// THE single task-state write entry.
@@ -94,33 +95,67 @@ impl KernelRuntime {
         report
     }
 
-    /// Reserve the next run slot atomically: remove the chosen queue entry and mark it active.
-    /// Returns the claimed task id, or `None` when the queue no longer holds that index.
-    pub(crate) fn reserve_next_queued(&self, index: usize) -> Option<String> {
-        let mut st = self.write_task_state();
-        let fields = &mut st.task_state;
-        fields.reserve(index)
+    /// The committed snapshot of one task, read under the state lock.
+    pub(crate) fn committed_snapshot(&self, task_id: &str) -> Option<TaskSnapshot> {
+        self.read_state().snapshot(task_id).cloned()
     }
 
-    /// Attach the execution handles for a claimed task. Called only by the scheduler claim path,
-    /// inside the same state lock that removed the task from the run queue.
-    pub(crate) fn claim_task_slot(
+    /// Detach a task's abort channel so the caller can fire it outside the state lock. The run slot
+    /// itself stays: a watchdog abort must not silently free the executor before its stop lands.
+    pub(crate) fn detach_abort_channel(&self, task_id: &str) -> Option<watch::Sender<bool>> {
+        let mut st = self.write_task_state();
+        let fields = &mut st.task_state;
+        fields.detach_abort(task_id)
+    }
+
+    /// Record a deferred requeue intent for a task that still owns its run slot, so its completion
+    /// re-arms the follow-up scheduling instead of dropping it.
+    pub(crate) fn defer_requeue(&self, task_id: &str) {
+        let mut st = self.write_task_state();
+        let fields = &mut st.task_state;
+        fields.defer_requeue(task_id);
+    }
+
+    /// Drop every queued and deferred-requeue entry (global emergency brake).
+    pub(crate) fn clear_run_queue(&self) {
+        let mut st = self.write_task_state();
+        let fields = &mut st.task_state;
+        fields.clear_queue();
+    }
+
+    /// Select and claim from one consistent state while holding the sole task-state write lock.
+    /// `select` only reads its arguments; it must not re-enter the runtime or perform I/O.
+    pub(crate) fn claim_next_queued<T>(
+        &self,
+        select: impl FnOnce(
+            &HashMap<String, TaskSnapshot>,
+            &HashSet<String>,
+            &VecDeque<String>,
+        ) -> (Option<usize>, T),
+    ) -> (Option<(String, watch::Receiver<bool>, Arc<Notify>)>, T) {
+        let mut st = self.write_task_state();
+        let fields = &mut st.task_state;
+        let (index, result) = select(fields.tasks(), fields.active(), fields.queue());
+        let claim = index.and_then(|index| {
+            let (abort_tx, abort_rx) = watch::channel(false);
+            let done = Arc::new(Notify::new());
+            fields.reserve(index, abort_tx, Arc::clone(&done))
+                .map(|tid| (tid, abort_rx, done))
+        });
+        (claim, result)
+    }
+
+    /// Request cancellation without advertising a free run slot before the executor exits.
+    pub(crate) fn begin_stop_task(
         &self,
         task_id: &str,
-        abort_tx: tokio::sync::watch::Sender<bool>,
-        done_notify: Arc<tokio::sync::Notify>,
-    ) {
-        let mut st = self.write_task_state();
-        let fields = &mut st.task_state;
-        fields.claim(task_id, abort_tx, done_notify);
+    ) -> (Option<watch::Sender<bool>>, Option<tokio::sync::futures::OwnedNotified>) {
+        self.write_task_state().task_state.begin_stop(task_id)
     }
 
-    /// The claim decision must see one consistent version of the task map, the run queue and the
-    /// active set. The closure receives the read-only projection; the reservation that follows is
-    /// [`KernelRuntime::reserve_next_queued`].
-    pub(crate) fn with_scheduler_view<T>(&self, f: impl FnOnce(&TaskState<'_>) -> T) -> T {
-        let view = self.read_task_or_config();
-        f(&view)
+    /// Release only the matching executor claim; a stale guard cannot release a newer run.
+    pub(crate) fn release_task_claim(&self, task_id: &str, done: &Arc<Notify>) -> CommitReport {
+        self.write_task_state().task_state.release_claim(task_id, done)
     }
 }
 
@@ -151,5 +186,23 @@ impl TaskEvent {
         self.sse_kind = kind;
         self.sse_payload = payload;
         self
+    }
+}
+
+#[cfg(test)]
+impl KernelRuntime {
+    /// Test-only: mark a task as holding its run slot, as if a turn were executing.
+    /// Goes through the same private field owner as the scheduler claim path.
+    pub(crate) fn claim_active_for_test(&self, task_id: &str) {
+        let mut st = self.write_task_state();
+        let fields = &mut st.task_state;
+        fields.claim_active(task_id);
+    }
+
+    /// Test-only: release a task's run slot, as if its turn finished.
+    pub(crate) fn release_active_for_test(&self, task_id: &str) {
+        let mut st = self.write_task_state();
+        let fields = &mut st.task_state;
+        fields.release(task_id);
     }
 }

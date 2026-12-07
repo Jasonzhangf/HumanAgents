@@ -68,10 +68,9 @@ impl KernelRuntime {
     }
 
     pub fn is_agent_busy_for_user_input(&self, agent_key: &str) -> bool {
-        let st = self.read_task_or_config();
-        st.active.iter().any(|aid| {
-            st.tasks
-                .get(aid)
+        let st = self.read_state();
+        st.active().iter().any(|aid| {
+            st.snapshot(aid)
                 .map(|t| {
                     t.agent_key.as_deref() == Some(agent_key)
                         || t.current_owner.as_deref() == Some(agent_key)
@@ -426,11 +425,7 @@ impl KernelRuntime {
                         m,
                     );
                     if let Some(r) = self.store.rebuild_task_snapshot(&created.snapshot.task_id) {
-                        self.state
-                            .write()
-                            .unwrap()
-                            .tasks
-                            .insert(created.snapshot.task_id.clone(), r);
+                        self.hydrate_task_state(&created.snapshot.task_id, r);
                     }
                     self.append_chat(
                         "assistant",

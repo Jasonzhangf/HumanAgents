@@ -262,7 +262,7 @@ impl KernelRuntime {
             st.patrol_jobs
                 .get(id)
                 .and_then(|j| j.last_task_id.as_deref())
-                .and_then(|tid| st.tasks.get(tid))
+                .and_then(|tid| st.task_state.snapshot(tid))
                 .and_then(|t| {
                     let is_open = !t.archived
                         && t.stage != Some(ha_types::TaskStage::Closed)

@@ -16,9 +16,9 @@ impl KernelRuntime {
         let tasks = self.list_tasks(project_id);
         let proj_cfg = self.get_project_concurrency(project_id);
         let (global_busy, active_snapshot, queued_snapshot) = {
-            let st = self.read_task_or_config();
-            let qset: HashSet<String> = st.queue.iter().cloned().collect();
-            (st.active.len(), st.active.clone(), qset)
+            let st = self.read_state();
+            let qset: HashSet<String> = st.queue().iter().cloned().collect();
+            (st.active().len(), st.active().clone(), qset)
         };
         let project_busy = tasks
             .iter()
@@ -96,15 +96,14 @@ impl KernelRuntime {
                 continue;
             }
             let existing_diag_id: Option<(String, bool)> = {
-                let st = self.read_task_or_config();
-                st.tasks.values().find_map(|t| {
+                let st = self.read_state();
+                st.tasks().values().find_map(|t| {
                     if !t.archived
                         && t.stage != Some(TaskStage::Closed)
                         && t.title.starts_with("[启动诊断]")
                         && t.agent_key.as_deref() == Some(manager_key.as_str())
                     {
-                        let busy = st.active.contains(&t.task_id)
-                            || st.queue.iter().any(|q| q == &t.task_id);
+                        let busy = st.is_active(&t.task_id) || st.is_queued(&t.task_id);
                         Some((t.task_id.clone(), busy))
                     } else {
                         None

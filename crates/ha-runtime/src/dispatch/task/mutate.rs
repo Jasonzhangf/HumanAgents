@@ -39,11 +39,11 @@ impl KernelRuntime {
                                 .unwrap_or(0)
                         };
                         let (is_active, is_queued, children_obs) = {
-                            let st = self.read_task_or_config();
-                            let active = st.active.contains(tid);
-                            let queued = st.queue.iter().any(|q| q == tid);
+                            let st = self.read_state();
+                            let active = st.is_active(tid);
+                            let queued = st.is_queued(tid);
                             let kids: Vec<serde_json::Value> = st
-                                .tasks
+                                .tasks()
                                 .values()
                                 .filter(|c| !c.archived && c.parent_task_id.as_deref() == Some(tid))
                                 .map(|c| {
@@ -60,8 +60,8 @@ impl KernelRuntime {
                                         "agentKey": c.agent_key,
                                         "status": c.status,
                                         "stage": c.stage,
-                                        "isActivelyRunning": st.active.contains(&c.task_id),
-                                        "isQueued": st.queue.iter().any(|q| q == &c.task_id),
+                                        "isActivelyRunning": st.is_active(&c.task_id),
+                                        "isQueued": st.is_queued(&c.task_id),
                                         "idleSeconds": calc_idle_secs(&c.updated_at),
                                         "blockedReason": c_blocked_reason,
                                     })
@@ -165,7 +165,7 @@ impl KernelRuntime {
                     .unwrap_or(1);
                 match task_handoff_op(&self.store, tid, holder, to, epoch, stage, reason, None) {
                     Ok(s) => {
-                        self.cache_task_snapshot(tid, s.clone());
+                        self.hydrate_task_state(tid, s.clone());
                         self.broadcast_update(
                             "task.updated",
                             json!({ "taskId": tid, "handedTo": to, "stage": stage }),
@@ -293,8 +293,8 @@ impl KernelRuntime {
                             // behind `tid` under the same parent & write_scope, update it in place
                             // instead of spawning duplicate clones that stall on write_scope mutex.
                             let existing_queued_followup = {
-                                let st = self.read_task_or_config();
-                                st.tasks.values().find_map(|t| {
+                                let st = self.read_state();
+                                st.tasks().values().find_map(|t| {
                                     if !t.archived
                                         && t.stage != Some(TaskStage::Closed)
                                         && matches!(
@@ -325,8 +325,7 @@ impl KernelRuntime {
                                     return Some(err(e.to_string()));
                                 }
                                 if let Some(rebuilt) = self.store.rebuild_task_snapshot(&dup_id) {
-                                    self.write_task_state().tasks
-                                        .insert(dup_id.clone(), rebuilt);
+                                    self.hydrate_task_state(&dup_id, rebuilt);
                                 }
                                 self.broadcast_update(
                                     "task.updated",

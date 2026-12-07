@@ -142,8 +142,8 @@ impl KernelRuntime {
             return Vec::new();
         };
         let task_map: BTreeMap<String, (String, String, Option<String>)> = {
-            let st = self.read_task_or_config();
-            st.tasks
+            let st = self.read_state();
+            st.tasks()
                 .iter()
                 .map(|(tid, snap)| {
                     let owner = snap

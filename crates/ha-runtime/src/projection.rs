@@ -111,9 +111,9 @@ impl KernelRuntime {
     /// Framework-authoritative task projection: `active` & `queue` override any stale journal state.
     pub fn project_task(&self, snap: &TaskSnapshot) -> ProjectedTask {
         let (is_active, is_queued) = {
-            let st = self.read_task_or_config();
-            let act = st.active.contains(&snap.task_id) && snap.status != TaskStatus::Waiting;
-            let q = st.queue.iter().any(|id| id == &snap.task_id) && !act;
+            let st = self.read_state();
+            let act = st.is_active(&snap.task_id) && snap.status != TaskStatus::Waiting;
+            let q = st.queue().iter().any(|id| id == &snap.task_id) && !act;
             (act, q)
         };
         let mut effective = snap.clone();
@@ -219,8 +219,8 @@ impl KernelRuntime {
     pub fn runtime_status(&self) -> Value {
         let tasks = self.list_tasks(None);
         let (active_count, queued_count) = {
-            let st = self.read_task_or_config();
-            (st.active.len(), st.queue.len())
+            let st = self.read_state();
+            (st.active().len(), st.queue().len())
         };
         let def = &self.config.default_endpoint;
         let (default_id, providers) = {
@@ -303,7 +303,13 @@ impl KernelRuntime {
                     .find(|p| p.id == pid)
                     .map(|p| json!({ "id": p.id, "name": p.name, "cwd": p.cwd }))
             });
-            (st.active.len(), st.active.clone(), meta, st.workspaces.workspaces.clone())
+            let (active_len, active_owned) = {
+                drop(st);
+                let task_state = self.read_state();
+                (task_state.active().len(), task_state.active().clone())
+            };
+            let workspaces_snapshot = self.read_task_or_config().workspaces.workspaces.clone();
+            (active_len, active_owned, meta, workspaces_snapshot)
         };
         let project_busy = tasks
             .iter()
@@ -334,7 +340,7 @@ impl KernelRuntime {
                 .map(|t| (t.snapshot.task_id.clone(), t.snapshot.clone()))
                 .collect();
             let qset: HashSet<String> = self.read_state()
-                .queue
+                .queue()
                 .iter()
                 .cloned()
                 .collect();

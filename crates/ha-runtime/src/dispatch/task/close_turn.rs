@@ -140,7 +140,9 @@ impl KernelRuntime {
                 self.reconcile_plan_steps_on_terminal(tid, outcome);
                 match task_close_op(&self.store, tid, holder, close_roles, outcome, summary) {
                     Ok(s) => {
-                        self.apply_closed_task(tid, s.clone(), tid != task_id);
+                        if let Err(e) = self.apply_closed_task(tid, tid != task_id) {
+                            eprintln!("[close_turn] terminal commit failed for {tid}: {e}");
+                        }
                         // If the closed top-level task was bound to a Ticket, resolve/reject the
                         // Ticket cleanly so linked Bugs and originator callbacks never stall.
                         if s.subagent_role.is_none() {
@@ -357,7 +359,12 @@ impl KernelRuntime {
                             &outcome,
                             Some(&user_summary),
                         ) {
-                            self.cache_task_snapshot_and_dequeue(task_id, closed_mem);
+                            self.evict_task_state(task_id).signal();
+                            self.broadcast_update(
+                                "task.updated",
+                                json!({ "taskId": task_id, "closed": true }),
+                            );
+                            drop(closed_mem);
                         }
                         self.broadcast_update(
                             "task.updated",
@@ -376,7 +383,9 @@ impl KernelRuntime {
                     } else {
                         // Ensure finished task is immediately removed from pending queue so parent
                         // `has_inflight_delegations` accurately reflects that this child has completed.
-                        self.dequeue_task(task_id);
+                        if let Err(err) = self.dequeue_task(task_id) {
+                            eprintln!("[close_turn] dequeue commit failed for {task_id}: {err}");
+                        }
                         // Reconcile any remaining open plan steps before returning ownership
                         self.reconcile_plan_steps_on_terminal(task_id, &outcome);
                         // Return ownership back to creator FIRST so Reviewer ReviewReceipt is minted
