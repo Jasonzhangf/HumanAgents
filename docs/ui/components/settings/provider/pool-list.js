@@ -417,7 +417,7 @@ export function createPoolListRenderer(state) {
     };
 
     const roleBuiltInEffortLabel = (slotKey) => {
-      if (slotKey === 'task_review' || slotKey === 'memory_review' || slotKey === 'auditor' || slotKey === 'reviewer') {
+      if (slotKey === 'planner' || slotKey === 'task_review' || slotKey === 'memory_review' || slotKey === 'auditor' || slotKey === 'reviewer') {
         return '默认: medium';
       }
       if (slotKey === 'worker') return '默认: high';

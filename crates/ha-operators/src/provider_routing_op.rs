@@ -278,11 +278,11 @@ pub fn normalize_thinking_effort(raw: Option<&str>) -> Option<&'static str> {
 }
 
 /// Built-in default thinking effort per role when neither role config nor provider config specifies one:
-/// - All review/audit roles (`reviewer`, `task_review`, `memory_review`, `auditor`) default to `"medium"`.
+/// - Planner and all review/audit roles (`planner`, `reviewer`, `task_review`, `memory_review`, `auditor`) default to `"medium"`.
 /// - Coding (`worker`) defaults to `"high"` (capped at high by default; user can override in config).
 pub fn default_thinking_effort_for_role(role_key: &str) -> Option<&'static str> {
     match role_key {
-        "reviewer" | "task_review" | "memory_review" | "auditor" => Some("medium"),
+        "planner" | "reviewer" | "task_review" | "memory_review" | "auditor" => Some("medium"),
         "worker" => Some("high"),
         _ => None,
     }
@@ -380,7 +380,11 @@ mod tests {
         let mut agy_entry = make_entry("agy-native", "agy", Some("gemini-4-neon-medium"), &["gemini-4-neon-medium"]);
         agy_entry.effort = Some("high".into());
 
-        // Built-in role defaults: reviewer/task_review/memory_review/auditor -> medium, worker -> high.
+        // Built-in role defaults: planner/reviewer/task_review/memory_review/auditor -> medium, worker -> high.
+        assert_eq!(
+            resolve_effective_thinking_effort("planner", None, &codex_entry).as_deref(),
+            Some("medium")
+        );
         assert_eq!(
             resolve_effective_thinking_effort("reviewer", None, &codex_entry).as_deref(),
             Some("medium")
