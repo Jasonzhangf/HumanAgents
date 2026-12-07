@@ -24,6 +24,7 @@ import {
 } from './win-tree.js';
 import { renderDiffLines } from './changes-modal.js';
 import { formatDurationMs } from '../operators/shell-tool.js';
+import { isHumanApprovalRequired } from '../operators/status-selector.js';
 
 export function renderStepItem(s) {
   if (s.action === 'model.text') {
@@ -286,38 +287,49 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
     : '';
   const allowUserAction = opts.allowUserAction !== false;
   const approval = t.pendingApproval || null;
-  const isInternalAdjudication = Boolean(
-    approval && approval.requiresHuman === false && approval.currentApprover && approval.currentApprover !== 'human',
-  );
+  const requiresHumanAction = isHumanApprovalRequired(t);
   const isPureProviderError = Boolean(t.error && !approval && !t.waitingQuestion && !t.pendingAsk);
   const showApprovalCard = !isPureProviderError && (t.status === 'blocked' || (approval && approval.kind === 'permission'));
-  const approvalChainText = approval && Array.isArray(approval.escalationChain) && approval.escalationChain.length > 0
-    ? approval.escalationChain.map((layer) => (layer === 'human' ? '人类审批' : formatOwnerLabel(layer))).join(' → ')
-    : '';
-  const initiatorLabel = approval?.originInitiator
-    ? formatOwnerLabel(approval.originInitiator)
-    : (t.creatorDisplayName || formatOwnerLabel(t.creatorId || '系统'));
   const relayOwnerLabel = approval?.currentApprover && approval.currentApprover !== 'human'
     ? formatOwnerLabel(approval.currentApprover)
     : (approval?.originInitiator
       ? formatOwnerLabel(approval.originInitiator)
       : (t.proxyAgent ? formatOwnerLabel(t.proxyAgent) : '显式 Agent'));
+  const audit = t.auditAdvice || null;
+  const auditRunning = audit && audit.status === 'running';
+  const auditFailed = audit && audit.status === 'failed';
+  const auditDone = audit && !auditRunning && !auditFailed && Boolean(String(audit.advice || '').trim());
+  const taskAuditHtml = auditRunning
+    ? `<div class="muted" style="margin:6px 0;padding:8px 10px;border-radius:8px;border:1px solid rgba(56,189,248,0.35);background:rgba(56,189,248,0.08);font-size:12px;">🔍 独立 Reviewer 正在核查代码与事实并生成裁决建议，请稍候...</div>`
+    : (auditDone
+      ? `<div style="margin:6px 0;padding:9px 11px;border-radius:8px;border:1px solid rgba(56,189,248,0.45);background:rgba(56,189,248,0.09);font-size:12px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
+            <strong style="color:#7dd3fc;">🔍 独立审计建议</strong>
+            <button type="button" class="subtle-btn" style="padding:2px 8px;font-size:11.5px;" data-inbox-apply-audit="${esc(t.taskId)}" data-audit-advice="${esc(encodeURIComponent(audit.advice))}">填入「其他」并打回</button>
+          </div>
+          <div style="white-space:pre-wrap;line-height:1.5;color:#e2e8f0;">${esc(audit.advice)}</div>
+        </div>`
+      : (auditFailed
+        ? `<div class="muted" style="margin:6px 0;padding:8px 10px;border-radius:8px;border:1px solid rgba(248,113,113,0.4);background:rgba(248,113,113,0.08);font-size:12px;">⚠️ 独立审计未完成：${esc(audit.advice || '未知错误')}</div>`
+        : ''));
+  const taskAuditBtnHtml = `<button type="button" class="subtle-btn" data-inbox-audit-task="${esc(t.taskId)}"${auditRunning ? ' disabled' : ''}>${auditRunning ? '独立审计中...' : (auditDone ? '重新独立审计' : '独立审计')}</button>`;
   const approvalCardHtml = showApprovalCard
-    ? (allowUserAction && !isInternalAdjudication
+    ? (allowUserAction && requiresHumanAction
       ? `<div class="task-approval-card" data-approval-task="${esc(t.taskId)}">
           <div class="approval-head">
             <strong>${approval?.kind === 'permission' ? '待审批' : '需要确认'}</strong>
           </div>
           <div class="approval-reason md-body">${renderMarkdown(approval?.reason || normalizedReason || t.waitingQuestion || '需要你的确认后继续执行')}</div>
+          ${taskAuditHtml}
           <div class="approval-actions">
             <input type="text" class="approval-note-input" placeholder="补充说明（可选）..." />
+            ${taskAuditBtnHtml}
             <button type="button" class="send-btn" data-approve-task="${esc(t.taskId)}">批准并继续</button>
             <button type="button" class="subtle-btn danger-btn" data-reject-task="${esc(t.taskId)}">拒绝并关闭</button>
           </div>
         </div>`
       : `<div class="task-approval-card readonly-relay" data-approval-task="${esc(t.taskId)}">
-          <div class="approval-head"><strong>内部审批（非人工）· ${esc(formatOwnerLabel(approval?.requestedBy || t.agentKey || '执行 Agent'))} → ${esc(relayOwnerLabel)} 自动处理中</strong></div>
-          <div class="approval-reason md-body">${renderMarkdown(approval?.reason || normalizedReason || t.waitingQuestion || '内部审批流转中，无需用户操作')}</div>
+          <div class="approval-head"><strong>内部协调中（无需人工审批）· 由 ${esc(relayOwnerLabel)} 自动处理</strong></div>
         </div>`)
     : '';
   const referencedDocs = (showApprovalCard || t.status === 'waiting')
@@ -339,14 +351,16 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
     : '';
   const waitingQuestionRaw = t.waitingQuestion || t.pendingAsk?.question || '请选择下一步';
   const waitingHtml = t.status === 'waiting'
-    ? (allowUserAction
-      ? `<div class="task-waiting">
+    ? (allowUserAction && requiresHumanAction
+      ? `<div class="task-waiting" data-approval-task="${esc(t.taskId)}">
           <div class="ask-question-label">${isMultiSelect ? '请确认（可多选，亦可补充自定义输入）' : '请确认'}</div>
           ${approvalDocsHtml}
           <div class="ask-question-body md-body">${renderMarkdown(waitingQuestionRaw)}</div>
+          ${taskAuditHtml}
           ${askOptsHtml}
           <form class="waiting-form" data-waiting-task="${esc(t.taskId)}" data-ask-multi="${isMultiSelect ? '1' : '0'}">
             <input type="text" value="${esc(savedDraft)}" placeholder="${isMultiSelect ? '可选：输入额外自定义选项或补充说明...' : (hasAskMenu ? '或直接输入自定义回复（输入即默认选最后一项）...' : '请输入补充说明...')}"${isMultiSelect ? '' : ' required'} />
+            ${taskAuditBtnHtml}
             ${isMultiSelect
               ? `<button type="button" class="send-btn" data-ask-multi-submit="${esc(t.taskId)}">提交已选${multiSelSet.size > 0 ? ` (${multiSelSet.size})` : ''}</button>`
               : '<button type="submit" class="send-btn">提交</button>'}
@@ -354,8 +368,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
           </form>
         </div>`
       : `<div class="task-waiting readonly-relay">
-          <div class="ask-question-label">已通过 ask.agent 回传至 ${esc(relayOwnerLabel)} 等待确认</div>
-          <div class="ask-question-body md-body">${renderMarkdown(waitingQuestionRaw)}</div>
+          <div class="ask-question-label">内部协调中（无需人工审批）· 已回传至 ${esc(relayOwnerLabel)} 自动处理</div>
         </div>`)
     : '';
   const canStop = ['created', 'queued', 'running', 'waiting'].includes(t.status);

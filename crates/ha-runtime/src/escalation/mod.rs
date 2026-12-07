@@ -57,6 +57,51 @@ impl KernelRuntime {
             .collect()
     }
 
+    /// Single canonical predicate: whether a task genuinely requires HUMAN approval/decision.
+    /// Internal agent-to-agent coordination (`requires_human == false`, or non-user-facing
+    /// `implicit`/`memory`/`reviewer` tasks without an explicit `requires_human == true` approval)
+    /// MUST return `false` and never surface in human approval dialogs or the Approval Inbox.
+    pub(crate) fn is_human_approval_required(snap: &TaskSnapshot) -> bool {
+        if snap.archived || snap.subagent_role == Some(ha_types::SubagentRole::Reviewer) {
+            return false;
+        }
+        let is_mem = snap
+            .agent_key
+            .as_deref()
+            .map(|k| {
+                ha_types::ConsoleAgentRole::from_agent_key(k) == ha_types::ConsoleAgentRole::Memory
+            })
+            .unwrap_or(false)
+            || snap.creator_id.as_deref() == Some("framework-memory-auditor");
+        if is_mem {
+            return false;
+        }
+        if !matches!(snap.status, TaskStatus::Blocked | TaskStatus::Waiting) {
+            return false;
+        }
+        if snap.error.is_some()
+            && snap.pending_approval.is_none()
+            && snap.waiting_question.is_none()
+            && snap.pending_ask.is_none()
+        {
+            return false;
+        }
+        if let Some(ap) = snap.pending_approval.as_ref() {
+            return ap.requires_human;
+        }
+        let is_user_facing = snap
+            .agent_key
+            .as_deref()
+            .map(|k| {
+                matches!(
+                    ha_types::ConsoleAgentRole::from_agent_key(k),
+                    ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+                )
+            })
+            .unwrap_or(false);
+        is_user_facing && (snap.waiting_question.is_some() || snap.pending_ask.is_some())
+    }
+
     /// Unified Email-Style Approval Inbox:
     /// Groups all pending approvals across all projects by canonical Project/Workspace name ->
     /// canonical root Ticket (deduplicating cross-project CEO + project restart escalations
@@ -65,40 +110,7 @@ impl KernelRuntime {
         let pending_tasks: Vec<ProjectedTask> = self
             .list_tasks(None)
             .into_iter()
-            .filter(|t| !t.snapshot.archived)
-            .filter(|t| {
-                let is_mem = t
-                    .snapshot
-                    .agent_key
-                    .as_deref()
-                    .map(|k| {
-                        ha_types::ConsoleAgentRole::from_agent_key(k)
-                            == ha_types::ConsoleAgentRole::Memory
-                    })
-                    .unwrap_or(false)
-                    || t.snapshot.creator_id.as_deref() == Some("framework-memory-auditor");
-                !is_mem
-            })
-            .filter(|t| t.snapshot.subagent_role != Some(ha_types::SubagentRole::Reviewer))
-            .filter(|t| matches!(t.snapshot.status, TaskStatus::Blocked | TaskStatus::Waiting))
-            // Provider/runtime errors without an explicit approval or question are errors,
-            // NEVER human approvals (they trigger failover or escalate as errors to parent/issuer).
-            .filter(|t| {
-                !(t.snapshot.error.is_some()
-                    && t.snapshot.pending_approval.is_none()
-                    && t.snapshot.waiting_question.is_none()
-                    && t.snapshot.pending_ask.is_none())
-            })
-            // Only surface approvals that genuinely require human approval (`requires_human != false`).
-            // Internal Implicit -> Explicit/CEO triage requests stay with Explicit/CEO and do NOT
-            // disturb the human Approval Inbox.
-            .filter(|t| {
-                t.snapshot
-                    .pending_approval
-                    .as_ref()
-                    .map(|a| a.requires_human)
-                    .unwrap_or(true)
-            })
+            .filter(|t| Self::is_human_approval_required(&t.snapshot))
             .collect();
 
         // Prefer human-readable Workspace name (e.g. `routecodex`, `humanagent`, `全局总控处理中心`)

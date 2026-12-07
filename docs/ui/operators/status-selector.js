@@ -19,6 +19,24 @@ export function isAttentionTaskStatus(status) {
   return status === 'waiting' || status === 'blocked';
 }
 
+/**
+ * Single authoritative frontend predicate: whether a task genuinely requires HUMAN approval/decision.
+ * Internal agent-to-agent coordination (`requiresHuman === false`, or non-user-facing
+ * `implicit`/`memory`/`reviewer` tasks without an explicit `requiresHuman === true` approval)
+ * MUST return `false` and never render human approval dialogs or attention badges.
+ */
+export function isHumanApprovalRequired(t) {
+  if (!t || !isAttentionTaskStatus(t.status)) return false;
+  if (t.archived || t.subagentRole === 'reviewer') return false;
+  if (t.error && !t.pendingApproval && !t.waitingQuestion && !t.pendingAsk) return false;
+  const ap = t.pendingApproval;
+  if (ap) return ap.requiresHuman === true;
+  const key = String(t.agentKey || '').toLowerCase();
+  const isUserFacingRole = key.endsWith(':explicit') || key.endsWith(':ceo') || key === 'gp-mvp:ceo' || key === 'global:ceo';
+  if (!isUserFacingRole) return false;
+  return Boolean(t.waitingQuestion || t.pendingAsk);
+}
+
 function projectIdFromAgentKey(agentKey) {
   const s = String(agentKey || '').trim();
   const idx = s.indexOf(':');
@@ -147,7 +165,7 @@ export function computeStatusSnapshot(allTasks = [], globalProjects = [], worksp
       if (!agentActiveTasks.has(agentKey)) agentActiveTasks.set(agentKey, []);
       agentActiveTasks.get(agentKey).push(t);
     }
-    const isHumanWait = wait && t?.pendingApproval?.requiresHuman !== false;
+    const isHumanWait = isHumanApprovalRequired(t);
     if (isHumanWait) {
       // Strict User-Interaction Boundary: non-explicit agents (Implicit / Memory) NEVER
       // flash or interact directly with the user. Route all waiting/approval attention to
@@ -286,10 +304,10 @@ export function selectTaskTreeStatus(rootTask, allTasks = []) {
     }
   }
   const liveChildren = descendants.filter((d) => isLiveTaskStatus(d.status));
-  const waitingChildren = descendants.filter((d) => isAttentionTaskStatus(d.status));
+  const waitingChildren = descendants.filter((d) => isHumanApprovalRequired(d));
   const effectiveStatus = isLiveTaskStatus(rootTask.status) || liveChildren.length > 0
     ? 'running'
-    : (isAttentionTaskStatus(rootTask.status) || waitingChildren.length > 0
+    : (isHumanApprovalRequired(rootTask) || waitingChildren.length > 0
       ? (rootTask.status === 'blocked' || waitingChildren.some((d) => d.status === 'blocked') ? 'blocked' : 'waiting')
       : rootTask.status);
   return {

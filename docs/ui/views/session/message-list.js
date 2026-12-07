@@ -5,7 +5,7 @@
 
 import { apiClient } from '../../api/client.js';
 import { state, findCurrentSelection } from '../../state/store.js';
-import { isAttentionTaskStatus } from '../../operators/status-selector.js';
+import { isHumanApprovalRequired } from '../../operators/status-selector.js';
 import { esc, formatOwnerLabel } from '../../operators/task-tree.js';
 import { formatElapsed, renderMarkdown } from '../../operators/checkpoint-view.js';
 import { captureFoldState, restoreFoldState } from '../../operators/fold-state.js';
@@ -283,7 +283,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       // (after the latest message), so long-running tasks are NEVER buried hours up in scrollback.
       sortMs: Math.max(latestTimelineMsgMs + 1, Date.parse(t.updatedAt || t.createdAt || '') || Date.now()),
       order: stableTasks.length + idx,
-      html: `<div class="live-timeline-card"><div class="live-zone-head"><span class="pulse-dot"></span><span>${esc((isAttentionTaskStatus(t.status) && t?.pendingApproval?.requiresHuman !== false) ? '待审批' : '进行中')}</span></div>${renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: true, allowUserAction: isUserFacingAgent })}</div>`,
+      html: `<div class="live-timeline-card"><div class="live-zone-head"><span class="pulse-dot"></span><span>${esc(isHumanApprovalRequired(t) ? '待审批' : '进行中')}</span></div>${renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: true, allowUserAction: isUserFacingAgent })}</div>`,
     })),
   ].sort((a, b) => {
     if (a.sortMs !== b.sortMs) return a.sortMs - b.sortMs;

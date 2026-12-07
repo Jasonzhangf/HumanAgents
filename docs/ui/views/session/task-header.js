@@ -7,6 +7,7 @@ import { state, findCurrentSelection } from '../../state/store.js';
 import {
   computeStatusSnapshot,
   isAttentionTaskStatus,
+  isHumanApprovalRequired,
   selectTaskTreeStatus,
 } from '../../operators/status-selector.js';
 import { esc, formatOwnerLabel } from '../../operators/task-tree.js';
@@ -360,10 +361,8 @@ function isMemoryAgentTask(t) {
 }
 
 function isHumanAttentionTask(t) {
-  if (!t || !isAttentionTaskStatus(t.status)) return false;
-  if (t.error && !t.pendingApproval && !t.waitingQuestion && !t.pendingAsk) return false;
-  if (isMemoryAgentTask(t)) return false;
-  return t?.pendingApproval?.requiresHuman !== false;
+  if (!t || isMemoryAgentTask(t)) return false;
+  return isHumanApprovalRequired(t);
 }
 
 export function collectUserFacingScopedTasks(agent, proj, excludeIds = new Set()) {

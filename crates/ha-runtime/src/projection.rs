@@ -34,6 +34,8 @@ pub struct ProjectedTask {
     pub waiting_on_timer: bool,
     #[serde(default)]
     pub live_stats: TaskLiveStats,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_advice: Option<crate::ApprovalAuditAdvice>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -235,12 +237,20 @@ impl KernelRuntime {
             to_semantic_stage(effective.status, effective.stage).to_string()
         };
         let live_stats = self.resolve_task_live_stats(&effective);
+        let audit_advice = self
+            .state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .approval_audits
+            .get(&effective.task_id)
+            .cloned();
         ProjectedTask {
             snapshot: effective,
             runtime_status,
             semantic_stage,
             waiting_on_timer,
             live_stats,
+            audit_advice,
         }
     }
 
