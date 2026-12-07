@@ -52,19 +52,21 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
   const scopedTasks = isImplicitFocused
     ? mergedTasks.filter((t) => t.taskId === state.selectedTaskId || t.parentTaskId === state.selectedTaskId)
     : mergedTasks;
-  const { roots: rootTasks, childrenByParent } = buildTaskHierarchy(scopedTasks);
-  const isLiveSt = (st) => ['running', 'queued', 'waiting', 'blocked'].includes(st);
-  const hasLiveDescendant = (t, seen = new Set()) => {
-    if (seen.has(t.taskId)) return false;
-    seen.add(t.taskId);
-    const kids = childrenByParent.get(t.taskId) || [];
-    return kids.some((c) => isLiveSt(c.status) || hasLiveDescendant(c, seen));
-  };
+  const { childrenByParent } = buildTaskHierarchy(scopedTasks);
+  const liveStatusSet = new Set(['running', 'waiting', 'blocked']);
+  const pendingStatusSet = new Set(['queued', 'created', 'ready_for_review']);
+  const activeScoped = scopedTasks.filter((t) => !t.archived);
+  const liveIds = new Set(activeScoped.filter((t) => liveStatusSet.has(t.status)).map((t) => t.taskId));
+  const pendingIds = new Set(activeScoped.filter((t) => pendingStatusSet.has(t.status)).map((t) => t.taskId));
+  // Strict single-bucket partition by each task's OWN status:
+  // A succeeded parent NEVER enters `inProgressTasks` just because it has a running child —
+  // the running child itself is promoted to `inProgressTasks`, while the succeeded parent
+  // stays cleanly in `completedTasks` (zero duplicate cards, zero "已完成" under "在线运行中").
   const inProgressTasks = sortNewestFirst(
-    rootTasks.filter((t) => ['running', 'waiting', 'blocked'].includes(t.status) || hasLiveDescendant(t)),
+    activeScoped.filter((t) => liveStatusSet.has(t.status) && (!t.parentTaskId || !liveIds.has(t.parentTaskId))),
   );
   const pendingTasks = sortNewestFirst(
-    rootTasks.filter((t) => !inProgressTasks.includes(t) && ['queued', 'created', 'ready_for_review'].includes(t.status)),
+    activeScoped.filter((t) => pendingStatusSet.has(t.status) && (!t.parentTaskId || (!liveIds.has(t.parentTaskId) && !pendingIds.has(t.parentTaskId)))),
   );
   const historyWindow = targetContentEl.dataset.boardHistoryWindow || 'today';
   const nowDate = new Date();
