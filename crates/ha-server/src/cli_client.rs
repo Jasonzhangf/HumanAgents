@@ -123,9 +123,13 @@ pub fn ensure_explicit_only_target(raw_target: &str) -> Result<(), String> {
         return Err("必须通过 --project 指定目标项目（projectId、项目名或显式 Agent Key）。".into());
     }
     if trimmed.contains(':') {
-        let role = ha_types::ConsoleAgentRole::from_agent_key(trimmed);
+        // 外部通道只允许显式 Agent：形状判定必须走 fail-closed 唯一真源，
+        // 绝不复用历史兼容 fail-open 的 from_agent_key（BUG-0025 / BUG-0074）。
+        let Ok(canonical) = ha_types::parse_canonical_agent_key(trimmed) else {
+            return Err(format!("外部 CLI 边界拒绝：目标 Agent Key 形状不合法（{trimmed}）。"));
+        };
         if !matches!(
-            role,
+            canonical.role,
             ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
         ) {
             return Err(format!(
@@ -892,5 +896,30 @@ mod tests {
             parse_send_args(&v(&["--project", "routecodex", "-m", "hi", "--wait"]), false),
             ("routecodex".into(), "hi".into())
         );
+    }
+
+    #[test]
+    fn explicit_only_target_fails_closed_on_malformed_or_internal_keys() {
+        // 形状不合法必须 fail-closed（BUG-0074）：不得沿用 fail-open 的后缀匹配。
+        for bad in ["a:b:c", "proj:", ":", "::"] {
+            assert!(
+                ensure_explicit_only_target(bad).is_err(),
+                "malformed target `{bad}` must be rejected"
+            );
+        }
+        // 非显式角色的合法形状也必须拒绝。
+        for internal in ["proj-demo:implicit", "proj-demo:memory", "p1:worker"] {
+            assert!(
+                ensure_explicit_only_target(internal).is_err(),
+                "internal role target `{internal}` must be rejected"
+            );
+        }
+        // 显式角色与裸别名（交给项目查找）保持放行。
+        for ok in ["proj-demo:explicit", "gp-mvp:ceo", "routecodex"] {
+            assert!(
+                ensure_explicit_only_target(ok).is_ok(),
+                "explicit/bare target `{ok}` must be allowed"
+            );
+        }
     }
 }
