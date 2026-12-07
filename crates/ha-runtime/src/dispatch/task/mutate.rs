@@ -1,5 +1,4 @@
 use super::*;
-use crate::CreateTrustLevel;
 
 impl KernelRuntime {
     pub(super) async fn handle_task_mutate_tool(
@@ -272,142 +271,62 @@ impl KernelRuntime {
                     .or_else(|| call.arguments.get("delivery_mode"))
                     .and_then(|v| v.as_str())
                     .map(|s| s.trim().to_ascii_lowercase());
-                let is_currently_running = matches!(
-                    existing_task.snapshot.status,
-                    ha_types::TaskStatus::Running | ha_types::TaskStatus::Waiting
-                );
-                // If target is Running and caller provides a new directive:
-                // - deliveryMode="queue": append a follow-up queued task behind `tid` without interrupting;
-                // - deliveryMode="steer" (or default): actually preempt & steer `tid` immediately!
-                if is_currently_running && tid != task_id {
-                    if let Some(dir_text) = new_directive {
-                        if update_mode.as_deref() == Some("queue") {
-                            let raw_for_title = new_directive_raw.unwrap_or(dir_text);
-                            let follow_title = call
-                                .arguments
-                                .get("title")
-                                .and_then(|v| v.as_str())
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(ToString::to_string)
-                                .unwrap_or_else(|| {
-                                    let clean_line = raw_for_title
-                                        .lines()
-                                        .map(str::trim)
-                                        .find(|l| !l.is_empty() && !l.starts_with("[原始需求锚点"))
-                                        .unwrap_or(raw_for_title);
-                                    format!(
-                                        "后续排队：{}",
-                                        clean_line.chars().take(48).collect::<String>()
-                                    )
-                                });
-                            // Idempotency guard: if a Created/Queued follow-up task already exists
-                            // behind `tid` under the same parent & write_scope, update it in place
-                            // instead of spawning duplicate clones that stall on write_scope mutex.
-                            let existing_queued_followup = {
-                                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                                st.tasks.values().find_map(|t| {
-                                    if !t.archived
-                                        && t.stage != Some(TaskStage::Closed)
-                                        && matches!(
-                                            t.status,
-                                            ha_types::TaskStatus::Created
-                                                | ha_types::TaskStatus::Queued
-                                        )
-                                        && t.parent_task_id == existing_task.snapshot.parent_task_id
-                                        && t.depends_on.iter().any(|d| d == tid)
-                                        && t.write_scope == existing_task.snapshot.write_scope
-                                    {
-                                        Some(t.task_id.clone())
-                                    } else {
-                                        None
-                                    }
-                                })
-                            };
-                            if let Some(dup_id) = existing_queued_followup {
-                                let mut um = std::collections::BTreeMap::new();
-                                um.insert("updatedBy".into(), serde_json::Value::String(holder.to_string()));
-                                um.insert("title".into(), serde_json::Value::String(follow_title));
-                                um.insert("directive".into(), serde_json::Value::String(dir_text.to_string()));
-                                if let Err(e) = self.store.append(
-                                    &self.store.journal_path(&dup_id),
-                                    "task.updated",
-                                    um,
-                                ) {
-                                    return Some(err(e.to_string()));
-                                }
-                                if let Some(rebuilt) = self.store.rebuild_task_snapshot(&dup_id) {
-                                    self.state
-                                        .write()
-                                        .unwrap_or_else(|e| e.into_inner())
-                                        .tasks
-                                        .insert(dup_id.clone(), rebuilt);
-                                }
-                                self.broadcast_update(
-                                    "task.updated",
-                                    json!({ "taskId": dup_id, "dedupedQueuedFollowup": true }),
-                                );
-                                return Some(ok(json!({
-                                    "updated": true,
-                                    "deduped": true,
-                                    "deliveryMode": "queue",
-                                    "queuedAfterTaskId": tid,
-                                    "taskId": dup_id,
-                                    "editableInQueue": true,
-                                })
-                                .to_string()));
-                            }
-                            match self.create_task(
-                                TaskCreateInput {
-                                    title: follow_title,
-                                    directive: dir_text.to_string(),
-                                    project_id: existing_task.snapshot.project_id.clone(),
-                                    parent_task_id: existing_task.snapshot.parent_task_id.clone(),
-                                    ticket_id: existing_task.snapshot.ticket_id.clone(),
-                                    creator_id: Some(holder.to_string()),
-                                    initial_owner: existing_task.snapshot.agent_key.clone(),
-                                    agent_key: existing_task.snapshot.agent_key.clone(),
-                                    workspace_cwd: existing_task.snapshot.workspace_cwd.clone(),
-                                    subagent_role: existing_task.snapshot.subagent_role,
-                                    task_kind: existing_task.snapshot.task_kind,
-                                    depends_on: vec![tid.to_string()],
-                                    write_scope: existing_task.snapshot.write_scope.clone(),
-                                    ..Default::default()
-                                },
-                                true,
-                                CreateTrustLevel::Internal,
-                            ) {
-                                Ok(created) => {
-                                    return Some(ok(json!({
-                                        "updated": true,
-                                        "deliveryMode": "queue",
-                                        "queuedAfterTaskId": tid,
-                                        "taskId": created.snapshot.task_id,
-                                        "editableInQueue": true,
-                                    })
-                                    .to_string()));
-                                }
-                                Err(e) => return Some(err(e.to_string())),
-                            }
-                        } else {
-                            return match self.steer_task(tid, dir_text, Vec::new()).await {
-                                Ok(steered) => Some(ok(json!({
-                                    "updated": true,
-                                    "steered": true,
-                                    "deliveryMode": "steer",
-                                    "taskId": tid,
-                                    "task": steered,
-                                })
-                                .to_string())),
-                                Err(e) => Some(err(e.to_string())),
-                            };
-                        }
-                    }
-                }
                 let edited_in_queue = matches!(
                     existing_task.snapshot.status,
                     ha_types::TaskStatus::Queued | ha_types::TaskStatus::Created
                 );
+                if let Some(dir_text) = new_directive {
+                    let mode = update_mode.as_deref().unwrap_or("steer");
+                    if !matches!(mode, "queue" | "steer") {
+                        return Some(err(format!(
+                            "task.update({tid}): unsupported deliveryMode={mode}; use queue or steer"
+                        )));
+                    }
+                    if existing_task.snapshot.archived
+                        || existing_task.snapshot.stage == Some(TaskStage::Closed)
+                        || (!edited_in_queue
+                            && !matches!(
+                                existing_task.snapshot.status,
+                                ha_types::TaskStatus::Running | ha_types::TaskStatus::Waiting
+                            ))
+                    {
+                        return Some(err(format!(
+                            "task.update({tid}): directive delivery is unsupported in state \
+                             {:?} (stage={:?}, archived={})",
+                            existing_task.snapshot.status,
+                            existing_task.snapshot.stage,
+                            existing_task.snapshot.archived
+                        )));
+                    }
+                    if !edited_in_queue {
+                        // An update always addresses `tid`. Dependency edges do not identify an
+                        // instruction queue: never edit or create another task as a follow-up.
+                        if mode == "queue" {
+                            return Some(err(format!(
+                                "task.update({tid}): deliveryMode=queue is unsupported for {:?}; \
+                                 use deliveryMode=steer or update the task when Created/Queued",
+                                existing_task.snapshot.status
+                            )));
+                        }
+                        if tid == task_id {
+                            return Some(err(format!(
+                                "task.update({tid}): cannot steer the task executing this tool; \
+                                 ask its issuer to steer it"
+                            )));
+                        }
+                        return match self.steer_task(tid, dir_text, Vec::new()).await {
+                            Ok(steered) => Some(ok(json!({
+                                "updated": true,
+                                "steered": true,
+                                "deliveryMode": "steer",
+                                "taskId": tid,
+                                "task": steered,
+                            })
+                            .to_string())),
+                            Err(e) => Some(err(e.to_string())),
+                        };
+                    }
+                }
                 let mut upd = std::collections::BTreeMap::new();
                 if let Some(t) = call
                     .arguments
@@ -824,5 +743,247 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // BUG-0040 exercises the public dispatcher against real, isolated task journals. The
+    // scheduler gate prevents model turns from racing the routing assertions.
+    struct Bug0040Runtime {
+        rt: Arc<KernelRuntime>,
+        dir: std::path::PathBuf,
+    }
+
+    impl Bug0040Runtime {
+        fn new() -> Self {
+            let (rt, dir) = isolated_runtime();
+            rt.write_state().startup_inference_gate.paused = true;
+            let fixture = Self { rt, dir };
+            fixture.install("bug-0040-caller", TaskStatus::Running, &[]);
+            fixture
+        }
+
+        fn append(&self, tid: &str, kind: &str, data: serde_json::Value) {
+            let data: BTreeMap<String, serde_json::Value> =
+                serde_json::from_value(data).expect("journal event object");
+            self.rt.store.append(&self.rt.store.journal_path(tid), kind, data)
+                .expect("persist fixture event");
+            let snap = self.rt.store.rebuild_task_snapshot(tid).expect("replay fixture");
+            self.rt.cache_task_snapshot(tid, snap);
+        }
+
+        fn install(&self, tid: &str, status: TaskStatus, deps: &[&str]) {
+            self.append(tid, "task.created", json!({
+                "title": format!("Title {tid}"),
+                "directive": format!("original directive for {tid}"),
+                "projectId": "p-bug-0040",
+                "parentTaskId": "bug-0040-parent",
+                "creatorId": "p-bug-0040:explicit",
+                "agentKey": "p-bug-0040:implicit",
+                "currentOwner": "p-bug-0040:implicit",
+                "dependsOn": deps,
+                "writeScope": ["src/bug_0040.rs"],
+            }));
+            match status {
+                TaskStatus::Created => {}
+                TaskStatus::Queued => self.append(tid, "task.queued", json!({})),
+                TaskStatus::Running => self.append(tid, "task.started", json!({})),
+                TaskStatus::Waiting => self.append(tid, "task.waiting", json!({
+                    "question": "fixture waiting", "askedBy": "p-bug-0040:explicit"
+                })),
+                TaskStatus::Blocked => self.append(tid, "task.blocked", json!({
+                    "reason": "fixture blocked"
+                })),
+                TaskStatus::ReadyForReview => self.append(tid, "task.handoff", json!({
+                    "toOwner": "p-bug-0040:explicit", "stage": "ready_for_review"
+                })),
+                TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed => {
+                    self.append(tid, "task.closed", json!({"outcome": status}));
+                }
+            }
+            if status == TaskStatus::Running {
+                self.rt.write_state().active.insert(tid.to_string());
+            }
+            assert_eq!(self.rt.get_task(tid).unwrap().snapshot.status, status);
+        }
+
+        fn evidence(&self, tid: &str) -> (Vec<u8>, serde_json::Value) {
+            (
+                std::fs::read(self.rt.store.journal_path(tid)).expect("read real journal"),
+                serde_json::to_value(self.rt.read_state().tasks.get(tid).unwrap())
+                    .expect("serialize cached task"),
+            )
+        }
+
+        fn assert_directive_consumed(&self, tid: &str, directive: &str) {
+            let persisted = self.rt.store.rebuild_task_snapshot(tid).expect("replay target");
+            let cached = self.rt.get_task(tid).unwrap().snapshot;
+            assert!(persisted.directive.ends_with(directive), "{}", persisted.directive);
+            assert_eq!(cached.directive, persisted.directive);
+            let holder = cached.current_owner.clone().expect("fixture owner");
+            let (messages, _) = self.rt.assemble_turn_context(
+                tid, &cached, &holder, ha_types::ConsoleAgentRole::Implicit,
+            );
+            assert!(messages.iter().any(|m| m.content == persisted.directive),
+                "the targeted task must consume its persisted directive");
+        }
+
+        async fn update_as(&self, caller: &str, tid: &str, fields: serde_json::Value) -> ha_types::ToolResult {
+            let mut arguments: BTreeMap<String, serde_json::Value> =
+                serde_json::from_value(fields).expect("tool arguments");
+            arguments.insert("taskId".into(), json!(tid));
+            let call = ToolCall { call_id: "bug-0040-update".into(), name: "task.update".into(), arguments };
+            let snap = self.rt.get_task(caller).unwrap().snapshot;
+            self.rt.handle_kernel_tool(caller, &snap, "p-bug-0040:implicit", &call, &[])
+                .await.expect("public task.update dispatcher must handle the call")
+        }
+
+        async fn update(&self, tid: &str, fields: serde_json::Value) -> ha_types::ToolResult {
+            self.update_as("bug-0040-caller", tid, fields).await
+        }
+    }
+
+    impl Drop for Bug0040Runtime {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.dir).expect("remove isolated BUG-0040 data root");
+        }
+    }
+
+    #[tokio::test]
+    async fn task_update_tool_bug_0040_running_queue_rejects_existing_dependent_without_writes() {
+        let f = Bug0040Runtime::new();
+        f.install("target-a", TaskStatus::Running, &[]);
+        f.install("target-b", TaskStatus::Queued, &["target-a"]);
+        let a = f.evidence("target-a");
+        let b = f.evidence("target-b");
+        let task_count = f.rt.read_state().tasks.len();
+        for directive in ["first correction", "second correction", "third correction"] {
+            let res = f.update("target-a", json!({
+                "deliveryMode": "queue", "directive": directive,
+                "title": "must not write", "progressNote": "must not write"
+            })).await;
+            assert!(!res.ok, "unsupported running queue must fail: {}", res.output);
+            assert!(res.output.contains("target-a") && res.output.contains("queue"), "{}", res.output);
+            assert_eq!(f.evidence("target-a"), a, "rejected target must not change");
+            assert_eq!(f.evidence("target-b"), b, "dependent journal/directive/ownership must not change");
+            assert_eq!(f.rt.read_state().tasks.len(), task_count);
+        }
+    }
+
+    #[tokio::test]
+    async fn task_update_tool_bug_0040_running_queue_does_not_create_followup() {
+        let f = Bug0040Runtime::new();
+        f.install("target-a", TaskStatus::Running, &[]);
+        let a = f.evidence("target-a");
+        let task_count = f.rt.read_state().tasks.len();
+        let res = f.update("target-a", json!({"deliveryMode": "queue", "directive": "correction"})).await;
+        assert!(!res.ok, "queue must not silently create another task: {}", res.output);
+        assert_eq!(f.evidence("target-a"), a);
+        assert_eq!(f.rt.read_state().tasks.len(), task_count);
+    }
+
+    #[tokio::test]
+    async fn task_update_tool_bug_0040_editable_directives_stay_on_each_requested_task() {
+        let f = Bug0040Runtime::new();
+        f.install("target-a", TaskStatus::Created, &[]);
+        f.install("target-b", TaskStatus::Queued, &["target-a"]);
+        for mode in ["queue", "steer"] {
+            for (target, other) in [("target-a", "target-b"), ("target-b", "target-a")] {
+                for directive in ["first targeted correction", "second targeted correction"] {
+                    let peer = f.evidence(other);
+                    let owner = f.rt.get_task(target).unwrap().snapshot.current_owner;
+                    let epoch = f.rt.get_task(target).unwrap().snapshot.owner_epoch;
+                    let res = f.update(target, json!({"deliveryMode": mode, "directive": directive})).await;
+                    assert!(res.ok, "{}", res.output);
+                    let out: serde_json::Value = serde_json::from_str(&res.output).unwrap();
+                    assert_eq!(out["taskId"], target);
+                    f.assert_directive_consumed(target, directive);
+                    assert_eq!(f.rt.get_task(target).unwrap().snapshot.current_owner, owner);
+                    assert_eq!(f.rt.get_task(target).unwrap().snapshot.owner_epoch, epoch);
+                    assert_eq!(f.evidence(other), peer, "the other task must remain byte-for-byte unchanged");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn task_update_tool_bug_0040_steer_targets_each_running_or_waiting_task() {
+        for status in [TaskStatus::Running, TaskStatus::Waiting] {
+            for (target, other) in [("target-a", "target-b"), ("target-b", "target-a")] {
+                let f = Bug0040Runtime::new();
+                f.install("target-a", status, &[]);
+                f.install("target-b", status, &["target-a"]);
+                let peer = f.evidence(other);
+                let res = f.update(target, json!({"deliveryMode": "steer", "directive": "steer requested target"})).await;
+                assert!(res.ok, "{}", res.output);
+                let out: serde_json::Value = serde_json::from_str(&res.output).unwrap();
+                assert_eq!(out["taskId"], target);
+                assert_eq!(out["steered"], true);
+                f.assert_directive_consumed(target, "steer requested target");
+                assert_eq!(f.evidence(other), peer, "steer must not mutate the dependency or dependent");
+                assert!(f.rt.read_task_journal_tail(target, 100).iter().any(|e| e.kind == "checkpoint" && e.data.get("outcome") == Some(&json!("stopped"))),
+                    "steer must use the standard stop/checkpoint operation");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn task_update_tool_bug_0040_title_only_preserves_requested_id_and_peer() {
+        let f = Bug0040Runtime::new();
+        f.install("target-a", TaskStatus::Running, &[]);
+        f.install("target-b", TaskStatus::Queued, &["target-a"]);
+        for (target, other) in [("target-a", "target-b"), ("target-b", "target-a")] {
+            let peer = f.evidence(other);
+            let res = f.update(target, json!({"title": "edited title"})).await;
+            assert!(res.ok, "{}", res.output);
+            let out: serde_json::Value = serde_json::from_str(&res.output).unwrap();
+            assert_eq!(out["taskId"], target);
+            let journal = f.rt.read_task_journal_tail(target, 100);
+            assert_eq!(journal.last().unwrap().data.get("title"), Some(&json!("edited title")));
+            assert_eq!(f.evidence(other), peer);
+        }
+    }
+
+    #[tokio::test]
+    async fn task_update_tool_bug_0040_unsupported_directive_states_and_modes_are_explicit() {
+        for status in [TaskStatus::Blocked, TaskStatus::ReadyForReview, TaskStatus::Succeeded, TaskStatus::Stopped, TaskStatus::Failed] {
+            let f = Bug0040Runtime::new();
+            f.install("target-a", status, &[]);
+            f.install("target-b", TaskStatus::Queued, &["target-a"]);
+            let a = f.evidence("target-a");
+            let b = f.evidence("target-b");
+            for mode in ["queue", "steer"] {
+                let res = f.update("target-a", json!({
+                    "deliveryMode": mode, "directive": "must not write", "title": "must not write"
+                })).await;
+                assert!(!res.ok && res.output.contains("target-a"), "{}", res.output);
+                assert_eq!(f.evidence("target-a"), a);
+                assert_eq!(f.evidence("target-b"), b);
+            }
+        }
+        let f = Bug0040Runtime::new();
+        f.install("target-a", TaskStatus::Queued, &[]);
+        let before = f.evidence("target-a");
+        let res = f.update("target-a", json!({"deliveryMode": "invalid", "directive": "must not write"})).await;
+        assert!(!res.ok && res.output.contains("invalid"), "{}", res.output);
+        assert_eq!(f.evidence("target-a"), before);
+        f.append("target-a", "task.archived", json!({}));
+        let before = f.evidence("target-a");
+        let res = f.update("target-a", json!({"deliveryMode": "queue", "directive": "must not write"})).await;
+        assert!(!res.ok && res.output.contains("target-a"), "{}", res.output);
+        assert_eq!(f.evidence("target-a"), before);
+    }
+
+    #[tokio::test]
+    async fn task_update_tool_bug_0040_self_update_cannot_bypass_running_delivery_guard() {
+        let f = Bug0040Runtime::new();
+        f.install("target-a", TaskStatus::Running, &[]);
+        f.install("target-b", TaskStatus::Queued, &["target-a"]);
+        let a = f.evidence("target-a");
+        let b = f.evidence("target-b");
+        for mode in ["queue", "steer"] {
+            let res = f.update_as("target-a", "target-a", json!({"deliveryMode": mode, "directive": "must not write"})).await;
+            assert!(!res.ok && res.output.contains("target-a"), "{}", res.output);
+            assert_eq!(f.evidence("target-a"), a);
+            assert_eq!(f.evidence("target-b"), b);
+        }
     }
 }
