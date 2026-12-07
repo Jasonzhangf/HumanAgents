@@ -289,6 +289,7 @@ impl KernelRuntime {
         let mut seen_tool_calls: HashSet<String> = HashSet::new();
         let mut seen_file_changes: HashSet<String> = HashSet::new();
         let mut file_changes: Vec<FileChangeRecord> = Vec::new();
+        let mut pending_model_timing: Option<Value> = None;
 
         loop {
             tokio::select! {
@@ -362,6 +363,9 @@ impl KernelRuntime {
                                                 rm.insert("durationMs".into(), Value::from(tool_ev.duration_ms));
                                                 rm.insert("output".into(), Value::String(output_preview));
                                                 rm.insert("backend".into(), Value::String("agy".into()));
+                                                if let Some(mt) = pending_model_timing.take() {
+                                                    rm.insert("modelTiming".into(), mt);
+                                                }
                                                 let _ = self.store.append(
                                                     &self.store.journal_path(task_id),
                                                     "tool.result",
@@ -388,6 +392,9 @@ impl KernelRuntime {
                                                 streamed_text.push_str(delta);
                                                 let mut m = BTreeMap::new();
                                                 m.insert("text".into(), Value::String(delta.to_string()));
+                                                if let Some(mt) = pending_model_timing.take() {
+                                                    m.insert("modelTiming".into(), mt);
+                                                }
                                                 let _ = self.store.append(&self.store.journal_path(task_id), "model.text", m);
                                                 self.broadcast_update("model.text", json!({ "taskId": task_id }));
                                             }
@@ -411,6 +418,37 @@ impl KernelRuntime {
                                                             .and_then(|v| v.as_f64())
                                                             .map(|s| (s.max(0.0) * 1000.0).round() as u64)
                                                             .unwrap_or(0);
+                                                        let cache_hit_rate = if step_usage.input_tokens > 0 {
+                                                            Some(
+                                                                ((step_usage.cached_input_tokens as f64
+                                                                    / step_usage.input_tokens as f64)
+                                                                    * 1000.0)
+                                                                    .round()
+                                                                    / 10.0,
+                                                            )
+                                                        } else {
+                                                            None
+                                                        };
+                                                        let tokens_per_sec = if step_latency_ms > 0
+                                                            && step_usage.output_tokens > 0
+                                                        {
+                                                            Some(
+                                                                ((step_usage.output_tokens as f64
+                                                                    / (step_latency_ms as f64 / 1000.0))
+                                                                    * 10.0)
+                                                                    .round()
+                                                                    / 10.0,
+                                                            )
+                                                        } else {
+                                                            None
+                                                        };
+                                                        pending_model_timing = Some(json!({
+                                                            "durationMs": step_latency_ms,
+                                                            "outputTokens": step_usage.output_tokens,
+                                                            "tokensPerSec": tokens_per_sec,
+                                                            "cacheHitRate": cache_hit_rate,
+                                                            "model": effective_model,
+                                                        }));
                                                         emit_usage_record(
                                                             &effective_model,
                                                             &step_usage,

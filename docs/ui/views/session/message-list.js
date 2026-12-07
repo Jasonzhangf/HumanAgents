@@ -548,7 +548,12 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       const liveModel = String(ls.model || focusedTask?.modelOverride || '').trim();
       const liveProv = String(ls.providerId || focusedTask?.providerId || '').trim();
       const liveCalls = Number(ls.modelCalls || focusedTask?.turnCount || 0);
+      const liveInTok = Number(ls.inputTokens || 0);
+      const liveCachedTok = Number(ls.cachedInputTokens || 0);
       const liveTok = Number(ls.totalTokens || 0);
+      const liveCacheStr = liveInTok > 0
+        ? `${Math.min(100, (liveCachedTok / liveInTok) * 100).toFixed(1).replace(/\.0$/, '')}%`
+        : '';
       const fmtTok = (n) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(2)}M` : (n >= 1_000 ? `${(n / 1_000).toFixed(1)}K` : String(n)));
       const modelHint = liveModel
         ? `模型：${liveModel}${liveProv && liveProv !== 'default' ? ` (${liveProv})` : ''}`
@@ -556,12 +561,14 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       const emptyFallback = focusedTask?.status === 'queued'
         ? `<div class="muted" style="font-size:11.5px;">排队待执行${focusedTask.updatedAt ? `（已等待 ${esc(formatElapsed(focusedTask.updatedAt))}）` : ''}${modelHint ? ` · ${esc(modelHint)}` : ''}</div>`
         : (focusedTask?.status === 'running'
-          ? `<div class="muted" style="font-size:11.5px;">等待模型与工具响应中…${modelHint ? `（${esc(modelHint)} · 调用 ${liveCalls} 次 · Token ${esc(fmtTok(liveTok))}）` : ''}</div>`
+          ? `<div class="muted" style="font-size:11.5px;">等待模型与工具响应中…${modelHint ? `（${esc(modelHint)} · 调用 ${liveCalls} 次 · Token ${esc(fmtTok(liveTok))}${liveCacheStr ? ` · 缓存 ${esc(liveCacheStr)}` : ''}）` : ''}</div>`
           : '<div class="muted" style="font-size:11.5px;">暂无执行记录</div>');
       const rowsHtml = rows.slice(-60).join('') || emptyFallback;
       const metaParts = [`共 ${rows.length} 步`];
       if (liveModel) metaParts.push(liveModel);
-      if (liveCalls > 0 || liveTok > 0) metaParts.push(`调用 ${liveCalls} 次 · ${fmtTok(liveTok)} tok`);
+      if (liveCalls > 0 || liveTok > 0) {
+        metaParts.push(`调用 ${liveCalls} 次 · ${fmtTok(liveTok)} tok${liveCacheStr ? ` · 缓存 ${liveCacheStr}` : ''}`);
+      }
       metaParts.push(`最近活动 ${agoLabel}`);
       const metaText = metaParts.join(' · ');
       const existingList = container.querySelector('.live-stream-list');

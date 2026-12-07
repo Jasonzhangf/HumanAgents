@@ -472,15 +472,22 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
     const outTok = Number(ls.outputTokens || 0);
     const cachedTok = Number(ls.cachedInputTokens || 0);
     const totTok = Number(ls.totalTokens || (inTok + outTok));
+    const hasCacheRate = inTok > 0;
+    const cacheRatePct = hasCacheRate ? Math.min(100, (cachedTok / inTok) * 100) : null;
+    const cacheRateStr = cacheRatePct !== null
+      ? `${cacheRatePct.toFixed(1).replace(/\.0$/, '')}%`
+      : '';
+    const cacheChipCls = cacheRatePct !== null && cacheRatePct >= 50 ? ' is-cache-high' : ' is-cache-low';
     const modelLabel = liveModel
       ? (liveProvider && liveProvider !== 'default' ? `${liveProvider} / ${liveModel}` : liveModel)
       : (liveProvider || '默认模型');
-    const tokTitle = `输入 ${inTok.toLocaleString()} · 输出 ${outTok.toLocaleString()} · 缓存 ${cachedTok.toLocaleString()}`;
+    const tokTitle = `输入 ${inTok.toLocaleString()} · 输出 ${outTok.toLocaleString()} · 缓存 ${cachedTok.toLocaleString()}${cacheRateStr ? `（命中率 ${cacheRateStr}）` : ''}`;
     const callsLabel = toolCalls > 0 ? `${modelCalls} 次模型 / ${toolCalls} 次工具` : `${modelCalls} 次`;
     const liveStatsBarHtml = `
       <div class="task-live-stats-bar" aria-label="执行统计">
         <span class="task-live-stat-chip is-model" title="${esc(modelLabel)}">模型：<code>${esc(liveModel || liveProvider || '默认')}</code></span>
         <span class="task-live-stat-chip" title="${esc(tokTitle)}">Token：<strong>${esc(fmtCompactTok(totTok))}</strong></span>
+        ${cacheRateStr ? `<span class="task-live-stat-chip${cacheChipCls}" title="输入 ${inTok.toLocaleString()} · 缓存命中 ${cachedTok.toLocaleString()}">缓存：<strong>${esc(cacheRateStr)}</strong></span>` : ''}
         <span class="task-live-stat-chip" title="累计模型调用与工具调用次数">调用：<strong>${esc(callsLabel)}</strong></span>
         ${stageTimer ? `<span class="task-live-stat-chip">耗时：${stageTimer}</span>` : ''}
       </div>

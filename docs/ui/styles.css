@@ -4567,6 +4567,12 @@ html[data-ui-density="tablet"] .mem-preview-body {
 .task-live-stat-chip.is-model code {
   color: #93c5fd;
 }
+.task-live-stat-chip.is-cache-high strong {
+  color: #86efac;
+}
+.task-live-stat-chip.is-cache-low strong {
+  color: #fbbf24;
+}
 .codex-branch-bar {
   display: flex;
   flex-wrap: wrap;
