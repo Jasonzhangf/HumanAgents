@@ -474,18 +474,28 @@ setInterval(() => {
 
 void refreshAll().then(async () => {
   const params = new URLSearchParams(window.location.search || '');
-  const forceOpen = params.get('setup') === 'permissions';
+  const hasSetupParam = params.get('setup') === 'permissions';
   const isRemoteUiOnly = Boolean(window.__HA_CLIENT_BOOTSTRAP__?.capabilities?.remoteUiOnly);
   // Remote mobile clients (e.g. Android) should open directly on CEO without popping up host macOS TCC setup.
-  if (!forceOpen && isRemoteUiOnly) return;
-  // Never stack the Settings permissions modal on top of the global startup-gate modal.
-  if (!forceOpen && document.getElementById('startup-gate-modal')) return;
+  if (!hasSetupParam && isRemoteUiOnly) return;
   const perms = await apiClient.getDaemonPermissions().catch(() => null);
   const pendingRequiredCount = Array.isArray(perms?.items)
     ? perms.items.filter((it) => it?.required && it?.status !== 'granted').length
     : (perms?.pendingSystemCount || 0);
-  if (forceOpen || (perms && !perms.setupCompleted && pendingRequiredCount > 0)) {
-    if (!forceOpen && document.getElementById('startup-gate-modal')) return;
+  // Never pop up the permissions modal once all required permissions are already granted,
+  // even if `?setup=permissions` remained in the browser address bar.
+  if (pendingRequiredCount === 0) {
+    if (hasSetupParam && typeof window.history?.replaceState === 'function') {
+      params.delete('setup');
+      const qs = params.toString();
+      const cleanUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash || ''}`;
+      window.history.replaceState(null, '', cleanUrl);
+    }
+    return;
+  }
+  // Never stack the Settings permissions modal on top of the global startup-gate modal.
+  if (document.getElementById('startup-gate-modal')) return;
+  if (hasSetupParam || (perms && !perms.setupCompleted)) {
     void lazyOpenSettingsModal({ tab: 'permissions', initialPerms: perms, onChanged: refreshAll });
   }
 });
