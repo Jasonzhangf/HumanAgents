@@ -892,12 +892,11 @@ pub async fn post_task_audit(
     };
     let snap = &target.snapshot;
     let project_id = snap.project_id.clone();
-    let board_agent_key = project_id
+    let audit_agent_key = project_id
         .as_deref()
         .filter(|pid| !pid.is_empty() && *pid != ha_types::DEFAULT_GLOBAL_PROJECT_ID)
-        .map(|pid| format!("{pid}:explicit"))
-        .or_else(|| snap.agent_key.clone())
-        .or_else(|| Some(ha_types::DEFAULT_CEO_AGENT_KEY.to_string()));
+        .map(|pid| format!("{pid}:auditor"))
+        .unwrap_or_else(|| "global:auditor".to_string());
     let summary_text = snap
         .checkpoint
         .as_ref()
@@ -960,12 +959,16 @@ pub async fn post_task_audit(
         extra_focus = extra_focus,
     );
 
+    let audit_task_id = format!("audit-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
     match st.runtime.create_task(
         ha_operators::task_ops::TaskCreateInput {
+            task_id: Some(audit_task_id),
             title: audit_title,
             directive,
             project_id,
-            agent_key: board_agent_key,
+            parent_task_id: None,
+            ticket_id: None,
+            agent_key: Some(audit_agent_key),
             workspace_cwd: snap.workspace_cwd.clone(),
             creator_id: Some("user".to_string()),
             subagent_role: Some(ha_types::SubagentRole::Auditor),
