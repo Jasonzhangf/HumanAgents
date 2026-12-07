@@ -159,13 +159,20 @@ export function registerSidebarEvents(ctx) {
   const androidFooter = document.getElementById('android-drawer-footer');
   if (androidFooter && typeof window !== 'undefined' && window.HumanAgentAndroid) {
     androidFooter.classList.remove('hidden');
+    const postAndroidCmd = (action) => {
+      if (typeof window.HumanAgentAndroid?.postCommand === 'function') {
+        window.HumanAgentAndroid.postCommand(JSON.stringify({ action }));
+      } else if (typeof window.HumanAgentAndroid?.[action] === 'function') {
+        window.HumanAgentAndroid[action]();
+      }
+    };
     document.getElementById('android-switch-node-btn')?.addEventListener('click', () => {
       setSidebarOpen(false);
-      window.HumanAgentAndroid?.openEndpointPicker?.();
+      postAndroidCmd('openEndpointPicker');
     });
     document.getElementById('android-check-update-btn')?.addEventListener('click', () => {
       setSidebarOpen(false);
-      window.HumanAgentAndroid?.checkUpdate?.();
+      postAndroidCmd('checkUpdate');
     });
     document.getElementById('android-reload-btn')?.addEventListener('click', () => {
       setSidebarOpen(false);
