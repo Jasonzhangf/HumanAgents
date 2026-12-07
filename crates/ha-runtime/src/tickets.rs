@@ -617,12 +617,33 @@ impl KernelRuntime {
         // When a Ticket carrying Bug/Feature IDs resolves/rejects, update linked Bugs ONLY when
         // no other Open/InProgress tickets still reference the same Bug (multi-ticket safety).
         if !updated.bug_ids.is_empty() {
+            let live_task_ids: std::collections::HashSet<String> = self
+                .list_tasks(None)
+                .into_iter()
+                .filter(|t| {
+                    matches!(
+                        t.snapshot.status,
+                        ha_types::TaskStatus::Created
+                            | ha_types::TaskStatus::Queued
+                            | ha_types::TaskStatus::Running
+                            | ha_types::TaskStatus::Waiting
+                            | ha_types::TaskStatus::Blocked
+                    )
+                })
+                .map(|t| t.snapshot.task_id)
+                .collect();
             let remaining_open_tickets = self.list_structured_tickets(None);
             for bid in &updated.bug_ids {
+                // Only count another Open/InProgress ticket as active if its linked task is actually live;
+                // zombie sibling tickets with no live task must NOT block resolving the Bug.
                 let has_other_active = remaining_open_tickets.iter().any(|t| {
                     t.ticket_id != ticket_id
                         && matches!(t.status, TicketStatus::Open | TicketStatus::InProgress)
                         && t.bug_ids.iter().any(|b| b.eq_ignore_ascii_case(bid))
+                        && t.linked_task_id
+                            .as_deref()
+                            .map(|tid| live_task_ids.contains(tid))
+                            .unwrap_or(false)
                 });
                 if !rejected {
                     let next_status = if has_other_active {
@@ -630,12 +651,17 @@ impl KernelRuntime {
                     } else {
                         Some(ha_types::BugStatus::Resolved)
                     };
+                    let bug_resolution = if has_other_active {
+                        None
+                    } else {
+                        Some(trimmed_res)
+                    };
                     let _ = self.update_bug(
                         bid,
                         next_status,
                         Some(&format!("Ticket {ticket_id} 已解决")),
                         None,
-                        Some(trimmed_res),
+                        bug_resolution,
                         Some(ticket_id),
                         actor,
                     );
