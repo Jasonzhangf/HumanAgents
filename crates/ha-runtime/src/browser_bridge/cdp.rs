@@ -1,5 +1,23 @@
 use super::*;
 impl KernelRuntime {
+    pub(crate) fn resolve_browser_peer_http_url(&self, target: &str) -> Option<String> {
+        let clean = target.trim();
+        if clean.is_empty() {
+            return None;
+        }
+        let cluster = self.read_cluster();
+        cluster
+            .peers
+            .iter()
+            .find(|(k, p)| {
+                p.online
+                    && (k.eq_ignore_ascii_case(clean) || p.node_id.eq_ignore_ascii_case(clean))
+            })
+            .and_then(|(_, p)| p.endpoint_url.as_deref())
+            .map(|u| u.trim().trim_end_matches('/').to_string())
+            .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+    }
+
     pub async fn browser_exec(
         &self,
         target_device_id: Option<&str>,
@@ -16,6 +34,27 @@ impl KernelRuntime {
 
         if is_local {
             return Ok(self.execute_local_browser_op(req).await);
+        }
+
+        // Fast path: direct Tailscale/LAN Cluster HTTP RPC (~150ms vs ~20s ZTerm relay).
+        // Falls through cleanly to ZTerm App Channel when peer has no direct HTTP endpoint.
+        if let Some(base_url) = self.resolve_browser_peer_http_url(target) {
+            let wait_ms = req.timeout_ms.unwrap_or(35_000).clamp(5_000, 180_000) + 5_000;
+            let url = format!("{base_url}/api/browser/op");
+            if let Ok(resp) = self
+                .client
+                .post(&url)
+                .timeout(std::time::Duration::from_millis(wait_ms))
+                .json(&req)
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(parsed) = resp.json::<BrowserOpResponse>().await {
+                        return Ok(parsed);
+                    }
+                }
+            }
         }
 
         let Some(rt) = zt else {
@@ -205,6 +244,29 @@ impl KernelRuntime {
                 .unwrap_or(false);
         if is_local {
             return Ok(self.execute_local_browser_frame(req).await);
+        }
+        // Fast path: direct Tailscale/LAN Cluster HTTP frame fetch (~150ms, no ZTerm payload/poll delay).
+        if let Some(base_url) = self.resolve_browser_peer_http_url(target) {
+            let url = format!("{base_url}/api/browser/frame");
+            let mut query_params: Vec<(&str, String)> =
+                vec![("sessionId", req.session_id.clone())];
+            if let Some(q) = req.quality {
+                query_params.push(("quality", q.to_string()));
+            }
+            if let Ok(resp) = self
+                .client
+                .get(&url)
+                .query(&query_params)
+                .timeout(std::time::Duration::from_secs(15))
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(parsed) = resp.json::<BrowserFrameResponse>().await {
+                        return Ok(parsed);
+                    }
+                }
+            }
         }
         let Some(rt) = zt else {
             return Err("zterm-daemon is not available locally".into());
