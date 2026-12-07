@@ -135,6 +135,11 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok())
         .unwrap_or(DEFAULT_AUTO_ARCHIVE_AFTER_DAYS);
+    let mut sessions_backup_dir = std::env::var("HUMANAGENT_SESSIONS_BACKUP_DIR")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| expand_home_path(&s, &home));
 
     if let Ok(raw) = fs::read_to_string(data_root.join("internal.toml")) {
         let internal = parse_simple_toml(&raw);
@@ -256,6 +261,14 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
                 .or_else(|| get_usize(storage, "autoArchiveAfterDays"))
             {
                 auto_archive_after_days = n as u64;
+            }
+            if let Some(raw_dir) = get_str(storage, "sessions_backup_dir")
+                .or_else(|| get_str(storage, "sessionsBackupDir"))
+            {
+                let trimmed = raw_dir.trim();
+                if !trimmed.is_empty() {
+                    sessions_backup_dir = Some(expand_home_path(trimmed, &home));
+                }
             }
         }
         if let Some(Value::Object(exec)) = toml.get("execution") {
@@ -424,6 +437,9 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
     if let Some(d) = ov.auto_archive_after_days {
         auto_archive_after_days = d;
     }
+    if let Some(dir) = ov.sessions_backup_dir {
+        sessions_backup_dir = Some(dir);
+    }
     if let Some(u) = ov.rcc_base_url {
         rcc_base_url = u;
     }
@@ -515,6 +531,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         advertise_url,
         max_sessions_mb,
         auto_archive_after_days,
+        sessions_backup_dir,
         max_concurrent_tasks,
         context_window_tokens,
         default_project_high_concurrency,

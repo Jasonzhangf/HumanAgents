@@ -7,7 +7,7 @@ pub const DEFAULT_CONTEXT_WINDOW_TOKENS: usize = 262_144;
 pub const DEFAULT_GLOBAL_MAX_CONCURRENCY: usize = 32;
 pub const DEFAULT_PROJECT_HIGH_CONCURRENCY: bool = true;
 pub const DEFAULT_PROJECT_MAX_CONCURRENCY: usize = 8;
-pub const DEFAULT_MAX_SESSIONS_MB: u64 = 1024;
+pub const DEFAULT_MAX_SESSIONS_MB: u64 = 10240;
 pub const DEFAULT_AUTO_ARCHIVE_AFTER_DAYS: u64 = 7;
 
 fn default_max_sessions_mb() -> u64 {
@@ -118,6 +118,8 @@ pub struct KernelRuntimeConfig {
     pub max_sessions_mb: u64,
     #[serde(default = "default_auto_archive_after_days")]
     pub auto_archive_after_days: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions_backup_dir: Option<PathBuf>,
     pub max_concurrent_tasks: usize,
     pub context_window_tokens: usize,
     pub default_project_high_concurrency: bool,
@@ -156,4 +158,5 @@ pub struct ConfigOverrides {
     pub advertise_url: Option<String>,
     pub max_sessions_mb: Option<u64>,
     pub auto_archive_after_days: Option<u64>,
+    pub sessions_backup_dir: Option<PathBuf>,
 }
