@@ -289,6 +289,12 @@ async fn blackbox_bug_0024_debug_context_matches_runtime_role_tools_and_prompt()
             sys_prompt.contains("Sandbox Permissions (DSH Policy"),
             "systemPrompt for {agent_key} must document DSH sandbox permissions explicitly"
         );
+        if role == ha_types::ConsoleAgentRole::Explicit {
+            assert!(
+                sys_prompt.contains("Obsolete / Non-Existent Issues & Tasks (Close as `obsolete`, NOT Resolved)"),
+                "explicit systemPrompt must instruct closing obsolete issues with status=closed and obsolete note"
+            );
+        }
     }
 
     handle.abort();
