@@ -35,6 +35,7 @@ impl KernelRuntime {
         mut turn_tool_trace: Vec<String>,
         mut last_failed_tool: Option<String>,
         mut consecutive_tool_failures: u8,
+        journal_consumed_bound: usize,
     ) -> (
         bool,
         Vec<ModelMessage>,
@@ -454,6 +455,12 @@ impl KernelRuntime {
         }
         // Persist live turn messages after every completed tool round so sudden
         // daemon restarts or emergency stops can resume in-place with KV cache intact.
+        // `journal_consumed_bound` is the upper bound this turn's messages were assembled
+        // against. Re-deriving the cursor from `replay().len()` here would mark the tool
+        // entries appended below plus any concurrently committed `task.updated` as already
+        // consumed, and the next assembly would skip that directive forever (`BUG-0040`).
+        // Entries appended after the bound are re-scanned next turn; only `task.input` /
+        // `task.updated` / `provider.escalation` are consumed, so tool entries are inert.
         self.save_live_turn_context(
             task_id,
             crate::LiveTurnContext {
@@ -461,7 +468,7 @@ impl KernelRuntime {
                 role,
                 workspace_cwd: snap.workspace_cwd.clone(),
                 checkpoint_count: snap.checkpoints.len(),
-                seen_journal_len: self.store.replay(&self.store.journal_path(task_id)).len(),
+                seen_journal_len: journal_consumed_bound,
                 messages: messages.clone(),
             },
         );

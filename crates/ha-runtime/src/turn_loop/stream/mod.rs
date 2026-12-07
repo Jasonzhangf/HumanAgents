@@ -278,6 +278,7 @@ impl KernelRuntime {
                 role,
                 allowed,
                 is_reviewer_subagent,
+                journal_len_at_start,
             )
             .await;
         Ok(crate::LiveTurnContext {
