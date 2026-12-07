@@ -72,6 +72,26 @@ fn is_default_allowed_path(target_canon: &Path, is_write: bool) -> bool {
     if !is_write {
         return true;
     }
+    // User home directory (except sensitive credential subdirs checked above) and HumanAgent data_root
+    // are writable by default so agents can write runtime reports, skills, and project files under $HOME.
+    if let Ok(home) = std::env::var("HOME") {
+        let trimmed = home.trim();
+        if !trimmed.is_empty() && trimmed != "/" {
+            let home_canon = canonicalize_or_normalize(Path::new(trimmed));
+            if target_canon.starts_with(&home_canon) {
+                return true;
+            }
+        }
+    }
+    if let Ok(data_root) = std::env::var("HUMANAGENT_DATA_ROOT") {
+        let trimmed = data_root.trim();
+        if !trimmed.is_empty() && trimmed != "/" {
+            let dr_canon = canonicalize_or_normalize(Path::new(trimmed));
+            if target_canon.starts_with(&dr_canon) {
+                return true;
+            }
+        }
+    }
     let playground = PathBuf::from("/Volumes/extension/playground");
     let pg_canon = canonicalize_or_normalize(&playground);
     if target_canon.starts_with(&pg_canon) {
@@ -379,7 +399,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
     #[test]
-    fn resolve_target_path_allows_global_skill_reads_and_playground_worktrees_and_blocks_traversal() {
+    fn resolve_target_path_allows_home_writes_and_playground_worktrees_and_blocks_system_and_secrets() {
         let ro_sb = SandboxConfig {
             mode: SandboxMode::ReadOnly,
             ..SandboxConfig::default()
@@ -387,8 +407,12 @@ mod tests {
         let ws = Path::new("/tmp/fake-workspace");
         if let Ok(home) = std::env::var("HOME") {
             let skill_path = format!("{home}/.agents/skills/nn-code/SKILL.md");
+            let report_path = format!("{home}/.humanagent/reports/audit.md");
+            let ssh_path = format!("{home}/.ssh/id_rsa");
             assert!(check_workspace_boundary(ws, &skill_path, &ro_sb, false).is_ok());
-            assert!(check_workspace_boundary(ws, &skill_path, &ro_sb, true).is_err());
+            assert!(check_workspace_boundary(ws, &report_path, &ro_sb, true).is_ok());
+            assert!(check_workspace_boundary(ws, &ssh_path, &ro_sb, false).is_err());
+            assert!(check_workspace_boundary(ws, &ssh_path, &ro_sb, true).is_err());
         }
         assert!(check_workspace_boundary(ws, "/Volumes/extension/playground/humanagent/wt-demo/foo.rs", &ro_sb, true).is_ok());
         assert!(check_workspace_boundary(ws, "/Volumes/extension/playground/../../../etc/passwd", &ro_sb, true).is_err());
@@ -396,11 +420,11 @@ mod tests {
     }
 
     #[test]
-    fn shell_workspace_guard_allows_readonly_external_paths_and_blocks_outside_writes_until_approved() {
+    fn shell_workspace_guard_allows_readonly_and_home_writes_and_blocks_system_writes_until_approved() {
         let ws = Path::new("/Volumes/extension/code/humanagent");
         let mut sb = SandboxConfig::default(); // Turbo mode
 
-        // Non-sensitive external reads are allowed immediately (no unnecessary path approval)
+        // Non-sensitive external reads and $HOME writes are allowed immediately
         assert!(check_shell_command_workspace_paths(
             "cat /etc/router_patrol.sh && ls -la /Users/fanzhang/Documents/github/ 2>/dev/null",
             ws,
@@ -408,25 +432,32 @@ mod tests {
         )
         .is_ok());
         assert!(check_workspace_boundary(ws, "/etc/router_patrol.sh", &sb, false).is_ok());
+        assert!(check_shell_command_workspace_paths(
+            "echo hi > ~/.humanagent/reports/out.txt",
+            ws,
+            &sb,
+        )
+        .is_ok());
 
-        // Sensitive credential paths remain blocked even for reads
+        // Sensitive credential paths remain blocked even for reads/writes
         assert!(check_shell_command_workspace_paths("cat ~/.ssh/id_rsa", ws, &sb).is_err());
+        assert!(check_shell_command_workspace_paths("echo x > ~/.ssh/authorized_keys", ws, &sb).is_err());
 
-        // Writes outside workspace still require approval until granted
+        // System writes outside $HOME and workspace still require approval until granted
         let err = check_shell_command_workspace_paths(
-            "echo hi > /Users/fanzhang/Documents/projects/humanagent/out.txt",
+            "echo hi > /opt/custom-service/out.txt",
             ws,
             &sb,
         )
         .unwrap_err();
         assert!(err.starts_with("sandbox: path outside workspace (approval required): "));
         let extracted = extract_outside_workspace_path(&err).unwrap();
-        assert_eq!(extracted, "/Users/fanzhang/Documents/projects/humanagent/out.txt");
+        assert_eq!(extracted, "/opt/custom-service/out.txt");
 
         // After approval grants that path in extra_allowed_paths, it is permitted
         sb.extra_allowed_paths.push(extracted);
         assert!(check_shell_command_workspace_paths(
-            "echo hi > /Users/fanzhang/Documents/projects/humanagent/out.txt",
+            "echo hi > /opt/custom-service/out.txt",
             ws,
             &sb,
         )
