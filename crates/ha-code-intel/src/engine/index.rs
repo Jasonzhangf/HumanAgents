@@ -43,8 +43,24 @@ fn should_skip_dir(name: &str) -> bool {
             | ".venv"
             | "venv"
             | "coverage"
+            | ".worktrees"
+            | "worktrees"
+            | "playground"
+            | "backups"
+            | "evidence"
+            | "sessions"
+            | "tasks"
+            | "releases"
+            | ".gradle"
+            | "DerivedData"
+            | "Pods"
+            | "vendor"
     )
 }
+
+const MAX_SCANNED_DIRS: usize = 5_000;
+const MAX_COLLECTED_FILES: usize = 15_000;
+const MAX_SCAN_SECS: u64 = 15;
 
 pub(super) fn collect_files(
     repo: &Path,
@@ -81,8 +97,30 @@ pub(super) fn collect_files(
 
     let mut stack = roots;
     let mut seen = HashSet::new();
+    let mut visited_dirs: HashSet<PathBuf> = HashSet::new();
+    let mut scanned_dirs: usize = 0;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(MAX_SCAN_SECS);
     while let Some(cur) = stack.pop() {
-        if cur.is_dir() {
+        if out.len() >= MAX_COLLECTED_FILES
+            || scanned_dirs >= MAX_SCANNED_DIRS
+            || std::time::Instant::now() >= deadline
+        {
+            break;
+        }
+        let Ok(meta) = fs::symlink_metadata(&cur) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            let Ok(canon_dir) = fs::canonicalize(&cur) else {
+                continue;
+            };
+            if !visited_dirs.insert(canon_dir) {
+                continue;
+            }
+            scanned_dirs += 1;
             let Ok(entries) = fs::read_dir(&cur) else {
                 continue;
             };
@@ -90,12 +128,18 @@ pub(super) fn collect_files(
                 entries.filter_map(|e| e.ok().map(|x| x.path())).collect();
             children.sort();
             for child in children {
+                let Ok(cmeta) = fs::symlink_metadata(&child) else {
+                    continue;
+                };
+                if cmeta.file_type().is_symlink() {
+                    continue;
+                }
                 let name = child.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                if child.is_dir() {
+                if cmeta.is_dir() {
                     if !should_skip_dir(name) {
                         stack.push(child);
                     }
-                } else {
+                } else if cmeta.is_file() {
                     stack.push(child);
                 }
             }
@@ -593,5 +637,34 @@ pub fn execute_raw(raw_args: &[String]) -> Result<String, String> {
             ))
         }
         other => Err(format!("unknown subcommand: {}", other)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collect_files_never_loops_on_symlink_cycle_and_skips_heavy_dirs() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-ci-symlink-guard-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::create_dir_all(dir.join(".worktrees").join("wt1")).unwrap();
+        fs::create_dir_all(dir.join("sessions")).unwrap();
+        fs::write(dir.join("src").join("ok.rs"), "pub fn ok() {}\n").unwrap();
+        fs::write(dir.join(".worktrees").join("wt1").join("skip.rs"), "pub fn skip() {}\n").unwrap();
+        fs::write(dir.join("sessions").join("skip2.rs"), "pub fn skip2() {}\n").unwrap();
+        #[cfg(unix)]
+        {
+            let _ = std::os::unix::fs::symlink(&dir, dir.join("src").join("loop_back"));
+        }
+
+        let files = collect_files(&dir, &[], None, false, "all");
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].1, "src/ok.rs");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
