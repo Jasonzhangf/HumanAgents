@@ -147,6 +147,8 @@ pub fn build_router_with_options(
             patch(routes::api::patch_project).delete(routes::api::delete_project),
         )
         .route("/api/projects/{id}/overview", get(routes::api::get_project_overview))
+        .route("/api/projects/{id}/review", post(routes::api::post_project_review))
+        .route("/api/system/reconcile-states", post(routes::api::post_system_reconcile_states))
         .route("/api/projects/{id}/concurrency", post(routes::api::set_project_concurrency))
         .route("/api/agents/{key}/state", get(routes::api::get_agent_state))
         .route("/api/agents/{key}/debug-context", get(routes::api::get_agent_debug_context))

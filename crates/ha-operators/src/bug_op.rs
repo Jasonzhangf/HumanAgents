@@ -60,6 +60,9 @@ pub fn fold_bug_journal(
                     if let Some(rec) = by_id.get_mut(&bid) {
                         rec.status = BugStatus::Reopened;
                         rec.reopen_count = rec.reopen_count.saturating_add(1);
+                        // Clear stale resolution from prior resolved/closed attempt so reopened
+                        // bugs never show outdated green closure notes or falsely auto-resolve.
+                        rec.resolution = None;
                         if let Some(reason) = str_f("reason").filter(|s| !s.trim().is_empty()) {
                             rec.evidence
                                 .push(format!("[Reopen #{}] {}", rec.reopen_count, reason.trim()));
@@ -74,11 +77,14 @@ pub fn fold_bug_journal(
             "bug.updated" => {
                 if let Some(bid) = str_f("bugId") {
                     if let Some(rec) = by_id.get_mut(&bid) {
-                        if let Some(st) = d
+                        let new_status = d
                             .get("status")
-                            .and_then(|v| serde_json::from_value::<BugStatus>(v.clone()).ok())
-                        {
+                            .and_then(|v| serde_json::from_value::<BugStatus>(v.clone()).ok());
+                        if let Some(st) = new_status {
                             rec.status = st;
+                            if matches!(rec.status, BugStatus::Open | BugStatus::Reopened) {
+                                rec.resolution = None;
+                            }
                         }
                         if let Some(res) = str_f("resolution").filter(|s| !s.trim().is_empty()) {
                             rec.resolution = Some(res.trim().to_string());

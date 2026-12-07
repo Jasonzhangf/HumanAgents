@@ -8,6 +8,7 @@ impl KernelRuntime {
     /// 2) Detects parents whose dispatched child wave has all reached terminal state and notifies
     ///    the dispatcher once per wave so it never dead-waits.
     pub fn inspect_task_anomalies(self: &Arc<Self>) -> Value {
+        let reconcile = self.reconcile_global_ticket_and_bug_states();
         let mut anomaly_ids: Vec<String> = Vec::new();
         let mut woken_parents: Vec<String> = Vec::new();
 
@@ -598,6 +599,7 @@ impl KernelRuntime {
 
         json!({
             "ok": true,
+            "reconcile": reconcile,
             "anomalyIds": anomaly_ids,
             "wokenParents": woken_parents,
             "wokenReviewers": woken_reviewers,

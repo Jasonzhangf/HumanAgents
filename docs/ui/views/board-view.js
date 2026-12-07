@@ -348,8 +348,16 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     ...renderGroupedHumanApprovals(),
   ];
 
+  const projectReviewBarHtml = (!isGlobalCeoBoard && projId)
+    ? `<div class="sub-card" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 10px;">
+        <span class="muted" style="font-size:12px;">独立 Reviewer 审查本项目最新提交（架构一致性、代码冗余与整改建议）</span>
+        <button type="button" class="send-btn" data-project-code-review="${esc(projId)}" style="padding:4px 12px;font-size:12px;">项目 Review</button>
+      </div>`
+    : '';
+
   const nextBoardHtml = [
     sessionHeader,
+    projectReviewBarHtml,
     ...approvalsSectionHtml,
     `<div class="debug-section-title">一、在线运行中（${inProgressTasks.length}）</div>`,
     inProgressTasks.length > 0 ? `<ul class="win-tree">${inProgressTasks.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: true })).join('')}</ul>` : '<div class="muted">暂无进行中的任务</div>',
@@ -385,6 +393,32 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
       targetContentEl.dataset.boardHistoryWindow = nextWin;
       delete targetContentEl.dataset.lastBoardHtml;
       renderBoardView({ targetTitleEl, targetContentEl, agent, agentState, sessionHeader, openPanel });
+    });
+  });
+
+  targetContentEl.querySelectorAll('button[data-project-code-review]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const pid = btn.getAttribute('data-project-code-review');
+      if (!pid) return;
+      btn.disabled = true;
+      btn.textContent = '启动项目 Review 中...';
+      try {
+        const res = await apiClient.reviewProject(pid);
+        const rtTask = res?.task?.snapshot || res?.task;
+        if (rtTask?.taskId) {
+          btn.textContent = '已启动独立 Review（见侧栏独立 Reviewer）';
+          setTimeout(() => {
+            btn.disabled = false;
+            btn.textContent = '项目 Review';
+          }, 3000);
+        } else {
+          btn.disabled = false;
+          btn.textContent = '项目 Review';
+        }
+      } catch {
+        btn.disabled = false;
+        btn.textContent = '项目 Review';
+      }
     });
   });
 

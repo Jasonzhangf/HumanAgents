@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 impl KernelRuntime {
-    pub(crate) fn bugs_journal_path(&self) -> PathBuf {
+    fn bugs_journal_path(&self) -> PathBuf {
         self.config.data_root.join("bugs.jsonl")
     }
 
@@ -445,6 +445,47 @@ impl KernelRuntime {
                 agent_key: Some(auditor_key),
                 workspace_cwd: cwd,
                 subagent_role: Some(ha_types::SubagentRole::Auditor),
+                task_kind: Some(ha_types::TaskKind::Search),
+                ..Default::default()
+            },
+            true,
+            crate::CreateTrustLevel::Internal,
+        )
+    }
+
+    /// Launches an independent read-only Reviewer (`<projectId>:reviewer`) to review the latest
+    /// commits of a project for architecture conformance, code redundancy, and concrete refactor recommendations.
+    pub fn create_project_code_review_task(
+        self: &std::sync::Arc<Self>,
+        project_id: &str,
+        focus: Option<&str>,
+    ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
+        let pid = project_id.trim();
+        if pid.is_empty() {
+            return Err(ha_types::KernelError::Invalid("projectId 不能为空".into()));
+        }
+        let cwd = self.find_project_cwd(pid).ok_or_else(|| {
+            ha_types::KernelError::Invalid(format!("未找到项目 {pid} 的有效工作目录"))
+        })?;
+        let reviewer_key = format!("{pid}:reviewer");
+        let focus_line = focus
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("\n- 用户重点关注：{s}"))
+            .unwrap_or_default();
+        let directive = format!(
+            "[项目最新提交架构与冗余 Review · 独立只读 Reviewer]\n请作为独立只读架构审查者（Reviewer），审查项目 `{pid}`（工作目录：`{cwd}`）的最新提交代码（严禁修改任何文件或提交代码）：{focus_line}\n\n审查步骤：\n1. 在 `{cwd}` 下先执行只读 `git log -n 10 --oneline` 与 `git show --stat` / `git diff` 核查最近提交（默认重点审查最新 5 次提交及变更文件），并对照项目 `AGENTS.md` 核对架构边界。\n2. 围绕以下三项输出结构化报告：\n   - **一、架构一致性核查**：是否遵守单一入口/单一出口、唯一 owner、分层边界与控制面/业务隔离；是否存在越层穿透、旁路补丁、静默吞错或状态漂移。\n   - **二、代码冗余与消融审查**：是否存在同义重复实现、冗余包装/转发层、死代码、无消费的历史字段或可合并算子。\n   - **三、分级整改建议（P0 / P1 / P2）**：每条必须给出确切 `file:line` 锚点、问题根因与最小可执行消融/修复建议。\n3. 结束时调用 `turn.end(outcome=\"succeeded\", verdict=\"ok\"|\"rejected\", summary=\"...\")` 返回完整 Markdown 审查报告与建议。"
+        );
+        self.create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: format!("[项目代码 Review] {pid} 最新提交架构与冗余审查"),
+                directive,
+                project_id: Some(pid.to_string()),
+                creator_id: Some("user".to_string()),
+                initial_owner: Some(reviewer_key.clone()),
+                agent_key: Some(reviewer_key),
+                workspace_cwd: Some(cwd),
+                subagent_role: Some(ha_types::SubagentRole::Reviewer),
                 task_kind: Some(ha_types::TaskKind::Search),
                 ..Default::default()
             },

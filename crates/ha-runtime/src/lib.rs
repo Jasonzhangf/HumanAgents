@@ -2591,7 +2591,7 @@ mod tests {
         data.insert("createdAt".into(), Value::String(now.clone()));
         data.insert("updatedAt".into(), Value::String(now));
         rt.store
-            .append(&rt.tickets_journal_path(), "ticket.created", data)
+            .append(&rt.tickets_journal_path_for_test(), "ticket.created", data)
             .unwrap();
 
         let res = rt.inspect_task_anomalies();
