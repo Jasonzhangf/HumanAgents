@@ -371,13 +371,48 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
     await refreshAll();
   }
 
+  document.addEventListener('input', (e) => {
+    const waitingInput = e.target?.closest?.('form[data-waiting-task] input');
+    if (waitingInput) {
+      const formEl = waitingInput.closest('form[data-waiting-task]');
+      const tid = formEl?.getAttribute('data-waiting-task');
+      if (tid) {
+        state.waitingDrafts.set(tid, waitingInput.value);
+        state.customAskOpenTaskIds?.add?.(tid);
+      }
+    }
+  });
+
+  document.addEventListener('focusin', (e) => {
+    const waitingInput = e.target?.closest?.('form[data-waiting-task] input');
+    if (waitingInput) {
+      const formEl = waitingInput.closest('form[data-waiting-task]');
+      const tid = formEl?.getAttribute('data-waiting-task');
+      if (tid) {
+        state.customAskOpenTaskIds?.add?.(tid);
+        const customBtn = formEl.parentElement?.querySelector(`button[data-ask-task="${CSS.escape(tid)}"][data-ask-custom="true"]`);
+        if (customBtn) customBtn.classList.add('is-selected');
+      }
+    }
+  });
+
   document.addEventListener('submit', async (e) => {
     const waitingForm = e.target.closest('form[data-waiting-task]');
     if (waitingForm) {
       e.preventDefault();
       const taskId = waitingForm.getAttribute('data-waiting-task');
-      const input = waitingForm.querySelector('input')?.value?.trim();
-      await submitWaitingAnswer(taskId, input);
+      const isMulti = waitingForm.getAttribute('data-ask-multi') === '1';
+      const rawInput = waitingForm.querySelector('input')?.value?.trim() || '';
+      if (isMulti) {
+        const picked = Array.from(state.askMultiSelectedByTask?.get?.(taskId) || []);
+        if (rawInput) picked.push(rawInput);
+        if (picked.length === 0) return;
+        state.askMultiSelectedByTask?.delete?.(taskId);
+        await submitWaitingAnswer(taskId, picked.length === 1 ? picked[0] : `已选择：\n${picked.map((x) => `- ${x}`).join('\n')}`);
+        return;
+      }
+      if (!rawInput) return;
+      await submitWaitingAnswer(taskId, rawInput);
       return;
     }
     const editCkptForm = e.target.closest('form[data-edit-ckpt-form]');
@@ -423,9 +458,44 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
 
 
   async function sessionStart(e, next) {
+    const multiSubmitBtn = e.target.closest('button[data-ask-multi-submit]');
+    if (multiSubmitBtn) {
+      const tid = multiSubmitBtn.getAttribute('data-ask-multi-submit');
+      if (!tid) return;
+      const formEl = multiSubmitBtn.closest('form[data-waiting-task]');
+      const extraText = formEl?.querySelector('input')?.value?.trim() || String(state.waitingDrafts?.get?.(tid) || '').trim();
+      const picked = Array.from(state.askMultiSelectedByTask?.get?.(tid) || []);
+      if (extraText) picked.push(extraText);
+      if (picked.length === 0) {
+        formEl?.querySelector('input')?.focus();
+        return;
+      }
+      multiSubmitBtn.disabled = true;
+      state.askMultiSelectedByTask?.delete?.(tid);
+      await submitWaitingAnswer(tid, picked.length === 1 ? picked[0] : `已选择：\n${picked.map((x) => `- ${x}`).join('\n')}`);
+      return;
+    }
     const askOptBtn = e.target.closest('button[data-ask-opt][data-ask-task]');
     if (askOptBtn) {
       const tid = askOptBtn.getAttribute('data-ask-task');
+      if (askOptBtn.getAttribute('data-ask-multi-toggle') === 'true') {
+        const label = askOptBtn.getAttribute('data-ask-opt') || '';
+        if (!state.askMultiSelectedByTask) state.askMultiSelectedByTask = new Map();
+        const set = state.askMultiSelectedByTask.get(tid) || new Set();
+        if (set.has(label)) set.delete(label);
+        else set.add(label);
+        state.askMultiSelectedByTask.set(tid, set);
+        const isSel = set.has(label);
+        askOptBtn.classList.toggle('is-selected', isSel);
+        askOptBtn.setAttribute('aria-pressed', isSel ? 'true' : 'false');
+        const idxEl = askOptBtn.querySelector('.ask-choice-idx');
+        const arrEl = askOptBtn.querySelector('.ask-choice-arrow');
+        if (idxEl) idxEl.textContent = isSel ? '☑' : '☐';
+        if (arrEl) arrEl.textContent = isSel ? '✓' : '+';
+        const submitBtn = document.querySelector(`button[data-ask-multi-submit="${CSS.escape(tid)}"]`);
+        if (submitBtn) submitBtn.textContent = `提交已选${set.size > 0 ? ` (${set.size})` : ''}`;
+        return;
+      }
       if (askOptBtn.getAttribute('data-ask-custom') === 'true') {
         state.customAskOpenTaskIds?.add?.(tid);
         const formEl = document.querySelector(`form[data-waiting-task="${CSS.escape(tid)}"]`);

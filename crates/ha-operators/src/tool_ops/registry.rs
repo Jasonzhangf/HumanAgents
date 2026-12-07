@@ -161,6 +161,10 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
                         "type": "array",
                         "items": { "type": "string" },
                         "description": "2-4 concrete, context-specific clickable option labels (e.g. ['仅只读审计', '授权同步修改并提交']). A trailing custom option is appended automatically."
+                    },
+                    "multiSelect": {
+                        "type": "boolean",
+                        "description": "Set true when the user may select multiple options together (and optionally add custom text) before submitting."
                     }
                 },
                 "required": ["question", "options"]

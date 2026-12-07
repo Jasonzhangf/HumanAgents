@@ -231,6 +231,18 @@ impl KernelRuntime {
         options: &[String],
         requested_by: &str,
     ) -> Result<ProjectedTask, KernelError> {
+        self.escalate_task_blocked_with_options_ex(task_id, kind, reason, options, requested_by, false)
+    }
+
+    pub fn escalate_task_blocked_with_options_ex(
+        self: &Arc<Self>,
+        task_id: &str,
+        kind: ApprovalKind,
+        reason: &str,
+        options: &[String],
+        requested_by: &str,
+        multi_select: bool,
+    ) -> Result<ProjectedTask, KernelError> {
         let snap = self
             .state
             .read()
@@ -274,6 +286,9 @@ impl KernelRuntime {
         m.insert("question".into(), Value::String(reason.to_string()));
         m.insert("askedBy".into(), Value::String(requested_by.to_string()));
         m.insert("proxyAgent".into(), Value::String(current_approver.clone()));
+        if multi_select {
+            m.insert("multiSelect".into(), Value::Bool(true));
+        }
         if !normalized_options.is_empty() {
             let opt_vals: Vec<Value> = normalized_options
                 .iter()

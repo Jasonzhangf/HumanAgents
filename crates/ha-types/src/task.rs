@@ -216,6 +216,8 @@ pub struct PendingAsk {
     pub options: Vec<AskOption>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_by: Option<String>,
+    #[serde(default, rename = "multiSelect")]
+    pub multi_select: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

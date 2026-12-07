@@ -351,14 +351,22 @@ impl KernelRuntime {
                             .collect()
                     })
                     .unwrap_or_default();
-                match self.escalate_task_blocked_with_options(
+                let multi_select = call
+                    .arguments
+                    .get("multiSelect")
+                    .or_else(|| call.arguments.get("isMultiSelect"))
+                    .or_else(|| call.arguments.get("multi_select"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                match self.escalate_task_blocked_with_options_ex(
                     task_id,
                     ha_types::ApprovalKind::Feedback,
                     q,
                     &options,
                     holder,
+                    multi_select,
                 ) {
-                    Ok(_) => Some(ok(json!({ "waiting": true, "question": q, "options": options }).to_string())),
+                    Ok(_) => Some(ok(json!({ "waiting": true, "question": q, "options": options, "multiSelect": multi_select }).to_string())),
                     Err(e) => Some(err(e.to_string())),
                 }
             }

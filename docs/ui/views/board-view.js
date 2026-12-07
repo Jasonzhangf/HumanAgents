@@ -197,20 +197,32 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
       : (isPermission
         ? `<div class="muted" style="font-size:11.5px;color:#93c5fd;margin:2px 0;">权限申请${ap?.toolName ? ` · 工具：${esc(ap.toolName)}` : ''}${ap?.path ? ` · 路径：${esc(ap.path)}` : ''}</div>`
         : '');
-    const customInputVisible = Boolean(state.customAskOpenTaskIds?.has?.(apTask.taskId));
+    const isMultiSelect = Boolean(apTask.pendingAsk?.multiSelect);
+    const multiSelSet = state.askMultiSelectedByTask?.get?.(apTask.taskId) || new Set();
+    const savedDraft = String(state.waitingDrafts?.get?.(apTask.taskId) || '');
     const askMenuHtml = hasAskOpts
       ? `<div class="ask-choice-menu" role="menu" aria-label="请选择裁决方案" style="margin-top:6px;">${askOpts.map((o, idx) => {
           const label = String(o?.label || '');
           const isCustom = label.includes('自定义') || label.startsWith('其他');
+          if (isMultiSelect && !isCustom) {
+            const checked = multiSelSet.has(label);
+            return `<button type="button" class="ask-choice-item${checked ? ' is-selected' : ''}" data-ask-task="${esc(apTask.taskId)}" data-ask-opt="${esc(label)}" data-ask-multi-toggle="true" aria-pressed="${checked ? 'true' : 'false'}">
+              <span class="ask-choice-idx">${checked ? '☑' : '☐'}</span>
+              <span class="ask-choice-label">${esc(label)}</span>
+              <span class="ask-choice-arrow">${checked ? '✓' : '+'}</span>
+            </button>`;
+          }
           return `<button type="button" class="ask-choice-item${isCustom ? ' ask-choice-custom' : ''}" data-ask-task="${esc(apTask.taskId)}" data-ask-opt="${esc(label)}"${isCustom ? ' data-ask-custom="true"' : ''}>
             <span class="ask-choice-idx">${idx + 1}</span>
             <span class="ask-choice-label">${esc(label)}</span>
             <span class="ask-choice-arrow">${isCustom ? '✎' : '›'}</span>
           </button>`;
         }).join('')}</div>
-        <form class="waiting-form" data-waiting-task="${esc(apTask.taskId)}"${customInputVisible ? '' : ' hidden'} style="margin-top:6px;">
-          <input type="text" placeholder="请输入你的自定义裁决或补充说明..." required />
-          <button type="submit" class="send-btn">提交</button>
+        <form class="waiting-form" data-waiting-task="${esc(apTask.taskId)}" data-ask-multi="${isMultiSelect ? '1' : '0'}" style="margin-top:6px;">
+          <input type="text" value="${esc(savedDraft)}" placeholder="${isMultiSelect ? '可选：输入额外自定义选项或补充说明...' : '或直接输入自定义裁决（输入即默认选最后一项）...'}"${isMultiSelect ? '' : ' required'} />
+          ${isMultiSelect
+            ? `<button type="button" class="send-btn" data-ask-multi-submit="${esc(apTask.taskId)}">提交已选${multiSelSet.size > 0 ? ` (${multiSelSet.size})` : ''}</button>`
+            : '<button type="submit" class="send-btn">提交</button>'}
         </form>`
       : '';
     const actionButtonsHtml = hasAskOpts
