@@ -1,10 +1,12 @@
 package ai.humanagent.remote
 
 import android.content.Context
+import org.json.JSONArray
 
 object EndpointStore {
     private const val PREFS_NAME = "humanagent_remote_prefs"
     private const val KEY_ACTIVE_ENDPOINT = "active_endpoint"
+    private const val KEY_CANDIDATE_ENDPOINTS = "candidate_endpoints"
     const val DEFAULT_PORT = 10086
 
     /**
@@ -30,8 +32,47 @@ object EndpointStore {
         return normalize(prefs.getString(KEY_ACTIVE_ENDPOINT, null))
     }
 
-    fun saveActive(context: Context, normalizedUrl: String) {
+    fun loadCandidates(context: Context): List<String> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putString(KEY_ACTIVE_ENDPOINT, normalizedUrl).apply()
+        val out = LinkedHashSet<String>()
+        loadActive(context)?.let { out.add(it) }
+        val raw = prefs.getString(KEY_CANDIDATE_ENDPOINTS, null)
+        if (!raw.isNullOrBlank()) {
+            runCatching {
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    normalize(arr.optString(i))?.let { out.add(it) }
+                }
+            }
+        }
+        return out.toList()
+    }
+
+    fun saveActive(context: Context, normalizedUrl: String) {
+        val norm = normalize(normalizedUrl) ?: return
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val merged = LinkedHashSet<String>()
+        merged.add(norm)
+        merged.addAll(loadCandidates(context))
+        val arr = JSONArray()
+        merged.take(12).forEach { arr.put(it) }
+        prefs.edit()
+            .putString(KEY_ACTIVE_ENDPOINT, norm)
+            .putString(KEY_CANDIDATE_ENDPOINTS, arr.toString())
+            .apply()
+    }
+
+    fun mergeCandidates(context: Context, urls: List<String>) {
+        if (urls.isEmpty()) return
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val merged = LinkedHashSet<String>()
+        loadActive(context)?.let { merged.add(it) }
+        for (u in urls) {
+            normalize(u)?.let { merged.add(it) }
+        }
+        merged.addAll(loadCandidates(context))
+        val arr = JSONArray()
+        merged.take(12).forEach { arr.put(it) }
+        prefs.edit().putString(KEY_CANDIDATE_ENDPOINTS, arr.toString()).apply()
     }
 }

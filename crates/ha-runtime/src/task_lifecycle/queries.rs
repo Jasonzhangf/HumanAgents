@@ -116,6 +116,25 @@ impl KernelRuntime {
                     break;
                 };
                 if let Some(parent_snap) = st.tasks.get(parent_id) {
+                    // Stop walking across Ticket boundaries: if the current node has its own
+                    // distinct ticket_id that differs from the parent's ticket_id, keep the
+                    // current Ticket as the immutable Origin Anchor instead of bleeding an
+                    // unrelated older Ticket (e.g. BUG-0001 into BUG-0006).
+                    let cur_tkt = root_snap
+                        .ticket_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let par_tkt = parent_snap
+                        .ticket_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    if let (Some(ct), Some(pt)) = (cur_tkt, par_tkt) {
+                        if ct != pt {
+                            break;
+                        }
+                    }
                     cur_id = parent_id.to_string();
                     root_snap = parent_snap;
                 } else {

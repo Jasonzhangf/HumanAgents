@@ -4,6 +4,7 @@
  */
 
 import { apiClient } from '../api/client.js';
+import { state } from '../state/store.js';
 import { esc, formatOwnerLabel, buildTaskHierarchy, computeProjectStats } from '../operators/task-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
 
@@ -22,6 +23,45 @@ function classifyBugSeverity(text, status = '') {
   if (/\bP0\b|严重|致命|阻断|crash|panic|死锁|阻塞/i.test(s) || status === 'blocked') return 'P0';
   if (/\bP1\b|失败|异常|error|bug|回归/i.test(s) || status === 'failed') return 'P1';
   return 'P2';
+}
+
+const ACTIVE_TASK_STATUSES = new Set(['running', 'queued', 'created', 'waiting', 'blocked', 'ready_for_review']);
+const FAILED_TASK_STATUSES = new Set(['failed', 'stopped']);
+
+function parseTaskTimeMs(iso) {
+  const ms = Date.parse(String(iso || ''));
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function formatWindowTime(iso, isToday) {
+  const ms = parseTaskTimeMs(iso);
+  if (!ms) return '--:--';
+  const d = new Date(ms);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  if (isToday) return `${hh}:${mm}`;
+  const mo = String(d.getMonth() + 1).padStart(2, '0');
+  const da = String(d.getDate()).padStart(2, '0');
+  return `${mo}-${da} ${hh}:${mm}`;
+}
+
+function filterTasksByWindow(tasks, windowKey) {
+  const now = new Date();
+  const cutoffMs = windowKey === '7d'
+    ? now.getTime() - (7 * 24 * 60 * 60 * 1000)
+    : new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  return tasks
+    .filter((tk) => {
+      const createdMs = parseTaskTimeMs(tk.createdAt);
+      const updatedMs = parseTaskTimeMs(tk.updatedAt);
+      if (createdMs >= cutoffMs || updatedMs >= cutoffMs) return true;
+      return windowKey === 'today' && !tk.archived && ACTIVE_TASK_STATUSES.has(tk.status);
+    })
+    .sort((a, b) => {
+      const ta = Math.max(parseTaskTimeMs(a.updatedAt), parseTaskTimeMs(a.createdAt));
+      const tb = Math.max(parseTaskTimeMs(b.updatedAt), parseTaskTimeMs(b.createdAt));
+      return tb - ta;
+    });
 }
 
 let projOverviewSeq = 0;
@@ -57,6 +97,80 @@ export async function renderProjectOverview(containerEl, proj) {
     }
     return tk.agentKey || defaultExplicitKey || '';
   };
+
+  const overviewWindow = containerEl.dataset.overviewWindow === '7d' ? '7d' : 'today';
+  const windowLabel = overviewWindow === '7d' ? '近 7 天' : '今日';
+  const windowTasks = filterTasksByWindow(tasks, overviewWindow);
+  const workingTasks = windowTasks.filter((tk) => ACTIVE_TASK_STATUSES.has(tk.status));
+  const doneTasks = windowTasks.filter((tk) => tk.status === 'succeeded');
+  const failedTasks = windowTasks.filter((tk) => FAILED_TASK_STATUSES.has(tk.status));
+
+  const renderWindowTaskRow = (tk) => {
+    const targetAgent = resolveTaskEntryAgent(tk);
+    const isWait = tk.status === 'waiting' || tk.status === 'blocked';
+    const isFail = FAILED_TASK_STATUSES.has(tk.status);
+    const timeText = formatWindowTime(tk.updatedAt || tk.createdAt, overviewWindow === 'today');
+    const detailLine = cleanOneLine(
+      (isWait ? (tk.pendingApproval?.reason || tk.waitingQuestion || tk.blockerDiagnosis?.diagnosis) : '')
+        || (isFail ? (tk.error?.message || tk.blockerDiagnosis?.diagnosis) : '')
+        || tk.summary
+        || tk.semanticStage
+        || '',
+      100,
+    );
+    return `
+      <div class="dash-task-row${isWait ? ' is-attention' : ''}${isFail ? ' is-failed' : ''}" data-enter-task="${esc(tk.taskId)}" data-agent-key="${esc(targetAgent)}" data-proj-id="${esc(proj.id)}" title="点击进入任务详情与会话">
+        <div class="dash-task-main">
+          <div class="dash-task-title-line">
+            <span class="dash-time-tag">${esc(timeText)}</span>
+            <span class="dash-task-title">${esc(cleanOneLine(tk.title, 96))}</span>
+          </div>
+          <div class="dash-task-meta">
+            <span>${esc(formatOwnerLabel(tk.currentOwner || tk.agentKey, tk.ownerDisplayName))}</span>
+            ${detailLine ? `<span>·</span><span class="${isWait ? 'dash-task-blocker' : (isFail ? 'dash-task-err' : 'dash-task-summary')}">${esc(detailLine)}</span>` : ''}
+          </div>
+        </div>
+        <div class="dash-task-right">
+          ${formatTaskTrackingBadge(tk)}
+          <span class="dash-row-go">${isWait ? '审批 →' : '会话 →'}</span>
+        </div>
+      </div>
+    `;
+  };
+
+  const renderWindowBucket = (title, dotClass, list, limit = 16) => {
+    if (list.length === 0) return '';
+    return `
+      <div class="dash-window-bucket">
+        <div class="dash-bucket-head">
+          <span class="dash-dot ${dotClass}"></span>
+          <span class="dash-bucket-title">${esc(title)}</span>
+          <span class="dash-bucket-count">${list.length}</span>
+        </div>
+        <div class="dash-task-list">
+          ${list.slice(0, limit).map((tk) => renderWindowTaskRow(tk)).join('')}
+        </div>
+      </div>
+    `;
+  };
+
+  const windowOverviewHtml = `
+    <div class="dash-window-summary">
+      <span class="dash-summary-pill">部署 ${windowTasks.length}</span>
+      <span class="dash-summary-pill is-working">进行中 ${workingTasks.length}</span>
+      <span class="dash-summary-pill is-done">已完成 ${doneTasks.length}</span>
+      <span class="dash-summary-pill${failedTasks.length > 0 ? ' is-failed' : ''}">失败 / 停止 ${failedTasks.length}</span>
+    </div>
+    ${windowTasks.length === 0
+      ? `<div class="dash-empty">${overviewWindow === '7d' ? '近 7 天暂无任务记录' : '今日暂无部署或活跃任务'}</div>`
+      : `
+        <div class="dash-window-buckets">
+          ${renderWindowBucket('进行中 · Working', 'working', workingTasks, 16)}
+          ${renderWindowBucket('已完成 · Done', 'done', doneTasks, overviewWindow === '7d' ? 20 : 14)}
+          ${renderWindowBucket('失败 / 已停止 · Failed', 'fail', failedTasks, 12)}
+        </div>
+      `}
+  `;
 
   // Waiting / Blocked tasks that need immediate user approval or input
   const attentionTasks = tasks
@@ -184,18 +298,10 @@ export async function renderProjectOverview(containerEl, proj) {
   const bottlenecks = Array.isArray(dag.bottlenecks) ? dag.bottlenecks : [];
   const blockedByFailure = Array.isArray(dag.blockedByFailure) ? dag.blockedByFailure : [];
   const dagStatusHtml = `
-    <form id="proj-concurrency-form" class="dash-concurrency-bar">
-      <label class="dash-inline-label">
-        <input type="checkbox" id="proj-high-concurrency" ${highConcurrency ? 'checked' : ''} />
-        <span>高并发 DAG</span>
-      </label>
-      <label class="dash-inline-label">
-        <span>上限</span>
-        <input type="number" id="proj-max-concurrency" min="1" max="${globalMax}" value="${maxConcurrency}" class="dash-num-input" />
-      </label>
-      <button type="submit" class="subtle-btn">保存</button>
-      <span class="dash-slot-pill">可用槽位 ${availableSlots} / ${globalMax}</span>
-    </form>
+    <div class="dash-concurrency-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+      <span class="dash-inline-label" style="font-size:12px;color:var(--muted);">全局共享并发池 · 单项目不单独限流（最高可用全局上限 ${globalMax}）</span>
+      <span class="dash-slot-pill">全局可用槽位 ${availableSlots} / ${globalMax}</span>
+    </div>
     ${bottlenecks.length > 0
       ? `<div class="dash-compact-list">${bottlenecks.slice(0, 3).map((b) => `
           <div class="dash-info-row"${b.taskId ? ` data-enter-task="${esc(b.taskId)}" data-agent-key="${esc(defaultExplicitKey)}" data-proj-id="${esc(proj.id)}"` : ''}>
@@ -239,6 +345,19 @@ export async function renderProjectOverview(containerEl, proj) {
 
       <div class="dash-main-grid">
         <div class="dash-col-primary">
+          <section class="dash-card">
+            <div class="dash-card-head">
+              <h3>${windowLabel}任务进展</h3>
+              <div class="dash-card-actions">
+                <div class="dash-seg-toggle" role="tablist" aria-label="任务时间范围">
+                  <button type="button" class="dash-seg-btn${overviewWindow === 'today' ? ' is-active' : ''}" data-overview-window="today">今日</button>
+                  <button type="button" class="dash-seg-btn${overviewWindow === '7d' ? ' is-active' : ''}" data-overview-window="7d">近 7 天</button>
+                </div>
+              </div>
+            </div>
+            ${windowOverviewHtml}
+          </section>
+
           <section class="dash-card">
             <div class="dash-card-head">
               <h3>任务跟踪</h3>
@@ -301,6 +420,16 @@ export async function renderProjectOverview(containerEl, proj) {
   if (sameProjMounted) {
     containerEl.scrollTop = prevScrollTop;
   }
+
+  containerEl.querySelectorAll('[data-overview-window]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const nextWin = btn.getAttribute('data-overview-window') === '7d' ? '7d' : 'today';
+      if (containerEl.dataset.overviewWindow === nextWin) return;
+      containerEl.dataset.overviewWindow = nextWin;
+      delete containerEl.dataset.lastOverviewHtml;
+      await renderProjectOverview(containerEl, proj);
+    });
+  });
 
   document.getElementById('proj-concurrency-form')?.addEventListener('submit', async (ev) => {
     ev.preventDefault();

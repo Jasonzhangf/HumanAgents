@@ -58,7 +58,7 @@ echo "$VERIFY_OUT" | head -n 6
 echo "$VERIFY_OUT" | grep -q "Verified using v1 scheme (JAR signing): true"
 echo "$VERIFY_OUT" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true"
 echo "$VERIFY_OUT" | grep -q "Verified using v3 scheme (APK Signature Scheme v3): true"
-unzip -l "$APK_OUT" | grep -qE "META-INF/.*\.RSA"
+unzip -l "$APK_OUT" | grep -E "META-INF/.*\.RSA" >/dev/null
 
 MAC_ZIP="$(ls -1 "$OUT_DIR"/HumanAgent-macOS-*.zip 2>/dev/null | sort -V | tail -n 1 | xargs -I{} basename {} || echo "HumanAgent-macOS-0.2.2.zip")"
 cat > "$OUT_DIR/latest.json" <<EOF

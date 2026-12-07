@@ -179,11 +179,11 @@ export function renderSubtasksHtml(subtasks) {
     const ckptTitle50 = ckptTitleRaw.length > 50 ? `${ckptTitleRaw.slice(0, 49)}…` : ckptTitleRaw;
     const kids = byParent.get(sub.taskId) || [];
     const headContent = `
-      <span style="display:inline-flex;align-items:center;gap:6px;flex:1;min-width:0;">
+      <span class="subtask-node-main">
         <span class="board-role-pill">${esc(roleTag)}</span>
-        <strong style="overflow:hidden;text-overflow:ellipsis;">${esc(sub.title)}</strong>
+        <strong class="subtask-node-title">${esc(sub.title)}</strong>
       </span>
-      <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
+      <span class="subtask-node-actions">
         ${formatTaskTrackingBadge(sub)}
         <button type="button" class="subtle-btn" data-open-callchain-task="${esc(sub.taskId)}">调用链</button>
         <button type="button" class="subtle-btn" data-ckpt-task="${esc(sub.taskId)}">Checkpoint</button>
