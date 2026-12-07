@@ -282,6 +282,29 @@ impl ApprovalOutcome {
     }
 }
 
+/// Which ingress an approval decision arrived on. This — not an `actor` string supplied in the
+/// payload — is what may confer human authority for human-only capabilities.
+///
+/// `Human`   : the authenticated local Owner surface (HTTP UI / local console). An `actor` value
+///             there cannot weaken it: the channel itself is already the human.
+/// `Agent`   : in-process agent-layer resolution (Implicit / Explicit / CEO, dispatch receipts).
+/// `External`: any external protocol channel (ACP / peers) whose `actor` field is caller-supplied
+///             text, so it never confers human capability authority on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalChannel {
+    Human,
+    Agent,
+    External,
+}
+
+impl ApprovalChannel {
+    /// True only for an ingress that *is* the human layer by construction.
+    pub fn is_human_authority(&self) -> bool {
+        matches!(self, Self::Human)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FailedAttempt {
     #[serde(rename = "checkpointId")]

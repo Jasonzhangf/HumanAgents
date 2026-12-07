@@ -10,8 +10,9 @@ use ha_operators::escalation_op::{
 };
 use ha_operators::task_ops::task_close_op;
 use ha_types::{
-    default_explicit_agent_for_project, is_global_project, ApprovalKind, CompressedCheckpoint,
-    ImageAttachment, KernelError, PendingApproval, TaskSnapshot, TaskStatus, DEFAULT_CEO_AGENT_KEY,
+    default_explicit_agent_for_project, is_global_project, ApprovalKind, ApprovalOutcome,
+    CompressedCheckpoint, ImageAttachment, KernelError, PendingApproval, TaskSnapshot, TaskStatus,
+    DEFAULT_CEO_AGENT_KEY,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -350,32 +351,63 @@ impl KernelRuntime {
     }
 
     /// Resolve 1..N approval items for a ticket in a single batch submission from the Approval Inbox.
+    ///
+    /// Each receipt reports the outcome's own decision label, never the decision that was *requested*:
+    /// an agent approving a human-only capability is `approve_refused_capability`, not `approved`.
+    /// The three states stay distinguishable — `refused ≠ resolved ≠ failed`.
     pub async fn resolve_approval_inbox_batch(
         self: &Arc<Self>,
         items: Vec<(String, String, Option<String>)>,
         actor: &str,
+        channel: ha_types::ApprovalChannel,
     ) -> Value {
         let mut results = Vec::new();
         let mut resolved = 0usize;
+        let mut refused = 0usize;
         let mut failed = 0usize;
         for (task_id, decision, note) in items {
             match self
-                .resolve_task_approval(&task_id, &decision, actor, note.as_deref())
+                .resolve_task_approval_decision(
+                    &task_id,
+                    &decision,
+                    actor,
+                    note.as_deref(),
+                    channel,
+                )
                 .await
             {
-                Ok(_) => {
-                    resolved += 1;
-                    results.push(json!({ "taskId": task_id, "decision": decision, "ok": true }));
+                Ok(resolution) => {
+                    let mut receipt = json!({
+                        "taskId": task_id,
+                        "decision": resolution.outcome.decision_label(),
+                        "ok": matches!(resolution.outcome, ApprovalOutcome::Approved),
+                    });
+                    if let Some(cap) = resolution.outcome.refused_capability() {
+                        refused += 1;
+                        receipt["refused"] = json!(true);
+                        receipt["capability"] = serde_json::to_value(cap)
+                            .unwrap_or_else(|_| json!("bulk_delete"));
+                        receipt["reason"] = json!(cap.agent_approval_limitation());
+                    } else {
+                        resolved += 1;
+                    }
+                    results.push(receipt);
                 }
                 Err(e) => {
                     failed += 1;
-                    results.push(json!({ "taskId": task_id, "decision": decision, "ok": false, "error": e.to_string() }));
+                    results.push(json!({
+                        "taskId": task_id,
+                        "decision": "failed",
+                        "ok": false,
+                        "error": e.to_string(),
+                    }));
                 }
             }
         }
         json!({
-            "ok": failed == 0,
+            "ok": failed == 0 && refused == 0,
             "resolvedCount": resolved,
+            "refusedCount": refused,
             "failedCount": failed,
             "results": results,
         })

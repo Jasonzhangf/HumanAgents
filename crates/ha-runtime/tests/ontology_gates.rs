@@ -3354,6 +3354,7 @@ async fn gate_unified_state_single_role_chain_and_approval_inbox_batch() {
                 (c2.snapshot.task_id.clone(), "reject".into(), Some("保持默认".into())),
             ],
             "human",
+            ha_types::ApprovalChannel::Human,
         )
         .await;
     assert_eq!(batch_res["ok"], true);

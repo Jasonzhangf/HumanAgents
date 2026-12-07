@@ -69,7 +69,13 @@ impl KernelRuntime {
                 // caller asked for: an agent-layer approval of a human-only capability is a refusal,
                 // so it must not come back as `decision: "approve"`.
                 match self
-                    .resolve_task_approval_decision(target_tid, decision, holder, note)
+                    .resolve_task_approval_decision(
+                        target_tid,
+                        decision,
+                        holder,
+                        note,
+                        ha_types::ApprovalChannel::Agent,
+                    )
                     .await
                 {
                     Ok(resolution) => {

@@ -157,6 +157,19 @@ pub async fn run_tool_operator_with_cancel(
             {
                 return readonly_plan::readonly_refusal(call);
             }
+            // The command-class guard runs FIRST: a bulk/recursive/wildcard/multi-target delete is a
+            // human-only capability, and this guard is the single source that knows it. Letting the
+            // generic safety guard answer first would replace the capability-tagged refusal with an
+            // untagged `rm -rf` rule hit, so the approval layer would fall back to the ordinary
+            // implicit→explicit chain and the `approve → retry → blocked` loop would survive.
+            // Both guards still refuse; only the *attribution* of the refusal is ordered here.
+            match check_shell_command_workspace_paths(cmd, ctx.workspace_root, ctx.sandbox) {
+                Err(rejection) if rejection.capability.is_some() => {
+                    return fail_result_with_capability(call, &rejection);
+                }
+                Err(_) => {}
+                Ok(()) => {}
+            }
             if let Some(reason) = detect_dangerous_shell_command_with_config(cmd, &ctx.sandbox.safety_guard) {
                 return fail_result(
                     call,
@@ -447,6 +460,66 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Regression for the real macOS fault: `std::env::temp_dir()` is `/var/folders/.../T/`, whose
+    /// `/var` prefix also matches the generic safety guard's protected-dir rule. The refusal must
+    /// still be attributed to the bulk-delete capability, otherwise the approval layer falls back to
+    /// the ordinary implicit→explicit chain and the human still cannot resolve it.
+    #[tokio::test]
+    async fn bulk_delete_under_real_temp_dir_keeps_human_only_capability() {
+        let tmpdir = std::env::temp_dir();
+        assert!(
+            tmpdir.starts_with("/var")
+                || tmpdir.starts_with("/private/var")
+                || !cfg!(target_os = "macos"),
+            "probe assumption: macOS $TMPDIR lives under /var (got {})",
+            tmpdir.display()
+        );
+        let dir = tmpdir.join(format!("ha-bulk-tmpdir-{}", uuid::Uuid::new_v4().simple()));
+        let target = dir.join("victim");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("file.txt"), "keep").unwrap();
+        let sb = SandboxConfig::default(); // Turbo mode
+        let ctx = ToolContext {
+            task_id: "t-bulk-tmpdir",
+            agent_key: Some("proj:implicit"),
+            workspace_root: &dir,
+            logs_root: None,
+            sandbox: &sb,
+        };
+
+        // Forms that the generic safety guard would otherwise claim first under `/var`.
+        for command in [
+            format!("rm -rf {}", target.display()),
+            format!("rm -f {}/*", target.display()),
+        ] {
+            let mut args = BTreeMap::new();
+            args.insert("command".into(), Value::String(command.clone()));
+            let res = run_tool_operator(
+                &ctx,
+                &ToolCall { call_id: "c-bulk-tmpdir".into(), name: "exec_command".into(), arguments: args },
+            )
+            .await;
+
+            let semantic = res.semantic.as_ref().unwrap();
+            assert!(!res.ok, "`{command}` must stay refused (got: {})", res.output);
+            assert!(semantic.permission_blocked, "`{command}` must stay a permission block");
+            assert_eq!(
+                semantic.blocked_capability,
+                Some(ha_types::BlockedCapability::BulkDelete),
+                "`{command}` must keep the human-only capability under $TMPDIR (got: {})",
+                res.output
+            );
+            assert!(
+                res.output.contains("approval.escalate") && res.output.contains("不会授予删除能力"),
+                "`{command}` refusal must name the only real path out: {}",
+                res.output
+            );
+        }
+        // Nothing ran: the target and its file are intact.
+        assert!(target.join("file.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Scope boundary: single-file deletes still pass, every bulk form still fails.
     #[tokio::test]
     async fn single_file_delete_passes_while_all_bulk_forms_stay_blocked() {
@@ -484,10 +557,18 @@ mod tests {
         for bulk in ["rm a.txt b.txt", "rm -rf ./nested", "rm *.log"] {
             let bad = run(bulk.to_string()).await;
             assert!(!bad.ok, "`{bulk}` must stay blocked");
+            let semantic = bad.semantic.as_ref().expect("failed tool results carry semantics");
             assert_eq!(
-                bad.semantic.as_ref().unwrap().blocked_capability,
+                semantic.blocked_capability,
                 Some(ha_types::BlockedCapability::BulkDelete),
                 "`{bulk}` must report the human-only capability (got: {})",
+                bad.output
+            );
+            // The receipt must name the capability truth, not just carry the tag: agent approve does
+            // not grant deletion, and `approval.escalate` is the only real path out.
+            assert!(
+                bad.output.contains("approval.escalate") && bad.output.contains("不会授予删除能力"),
+                "`{bulk}` refusal must state the human-only rule (got: {})",
                 bad.output
             );
         }

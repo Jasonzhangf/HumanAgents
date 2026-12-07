@@ -1,5 +1,5 @@
 use super::*;
-use ha_types::ApprovalOutcome;
+use ha_types::{ApprovalChannel, ApprovalOutcome};
 
 /// A resolved approval plus the authoritative outcome that produced it.
 ///
@@ -15,15 +15,19 @@ impl KernelRuntime {
     /// - `approve`: grant permission / feedback and resume execution on the same taskId.
     /// - `reject`: mark task as `failed` and close it (`stage = closed`), releasing any lease.
     /// - `escalate`: bump `current_approver` to the next layer in `escalation_chain` (up to `human`).
+    ///
+    /// `channel` is the ingress the decision arrived on and is the only source of human capability
+    /// authority; `actor` is a descriptive label that never elevates it.
     pub async fn resolve_task_approval(
         self: &Arc<Self>,
         task_id: &str,
         decision: &str,
         actor: &str,
         note: Option<&str>,
+        channel: ApprovalChannel,
     ) -> Result<ProjectedTask, KernelError> {
         Ok(self
-            .resolve_task_approval_decision(task_id, decision, actor, note)
+            .resolve_task_approval_decision(task_id, decision, actor, note, channel)
             .await?
             .task)
     }
@@ -35,8 +39,9 @@ impl KernelRuntime {
         decision: &str,
         actor: &str,
         note: Option<&str>,
+        channel: ApprovalChannel,
     ) -> Result<ApprovalResolution, KernelError> {
-        self.resolve_task_approval_with_images(task_id, decision, actor, note, Vec::new())
+        self.resolve_task_approval_with_images(task_id, decision, actor, note, Vec::new(), channel)
             .await
     }
 
@@ -47,6 +52,7 @@ impl KernelRuntime {
         actor: &str,
         note: Option<&str>,
         images: Vec<ImageAttachment>,
+        channel: ApprovalChannel,
     ) -> Result<ApprovalResolution, KernelError> {
         let snap = self
             .state
@@ -160,10 +166,7 @@ impl KernelRuntime {
         }
 
         if norm == "reject" || norm == "rejected" {
-            let is_human_actor = matches!(
-                actor_label.trim().to_ascii_lowercase().as_str(),
-                "human" | "user" | "admin"
-            );
+            let is_human_actor = channel.is_human_authority();
             let is_permission_approval = snap
                 .pending_approval
                 .as_ref()
@@ -319,10 +322,10 @@ impl KernelRuntime {
                 .pending_approval
                 .as_ref()
                 .and_then(|p| p.blocked_capability);
-            let is_human_actor = matches!(
-                actor_label.trim().to_ascii_lowercase().as_str(),
-                "human" | "user" | "admin"
-            );
+            // Human capability authority comes from the ingress (`channel`), never from a caller-
+            // supplied `actor` string: an external channel can claim `actor="human"` but still
+            // cannot grant a human-only capability.
+            let is_human_actor = channel.is_human_authority();
             // A capability request (`BulkDelete`) CANNOT be granted by any agent layer: the sandbox
             // guard stays the enforcement point, so resuming execution on an agent approval only
             // reproduces "approve → retry → blocked". Hand it to the human layer instead.
@@ -384,6 +387,13 @@ impl KernelRuntime {
             let mut am = BTreeMap::new();
             am.insert("decision".into(), Value::String("approved".into()));
             am.insert("actor".into(), Value::String(actor_label.to_string()));
+            am.insert(
+                "channel".into(),
+                serde_json::to_value(channel).unwrap_or_else(|_| Value::String("agent".into())),
+            );
+            // Approval resolves the request; it never grants the capability. Record that explicitly
+            // so no reader of this journal entry can mistake "approved" for "deletion was allowed".
+            am.insert("grantedDeletion".into(), Value::Bool(false));
             am.insert("note".into(), Value::String(approve_note.clone()));
             if let Some(reason) = snap.pending_approval.as_ref().map(|p| p.reason.as_str()) {
                 if let Some(granted_path) = ha_operators::tool_ops::extract_outside_workspace_path(reason) {

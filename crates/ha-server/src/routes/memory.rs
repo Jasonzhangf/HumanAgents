@@ -3,6 +3,7 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use ha_types::{ApprovalChannel, ApprovalOutcome};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use super::api::compact_projected_task;
@@ -205,7 +206,13 @@ pub async fn post_approvals_inbox_resolve(
         .into_iter()
         .map(|i| (i.task_id, i.decision, i.note))
         .collect();
-    Json(st.runtime.resolve_approval_inbox_batch(batch, actor).await)
+    // The local Owner UI is the human surface: identity comes from this channel, and an `actor`
+    // label in the body can neither grant nor withhold human capability authority.
+    Json(
+        st.runtime
+            .resolve_approval_inbox_batch(batch, actor, ApprovalChannel::Human)
+            .await,
+    )
 }
 
 #[derive(Deserialize)]
@@ -241,15 +248,23 @@ pub async fn post_task_approval(
 ) -> Response {
     match st
         .runtime
-        .resolve_task_approval(
+        .resolve_task_approval_decision(
             &id,
             &body.decision,
             body.actor.as_deref().unwrap_or("human"),
             body.note.as_deref(),
+            ApprovalChannel::Human,
         )
         .await
     {
-        Ok(task) => Json(json!({ "ok": true, "task": task })).into_response(),
+        // Report what the decision actually did: a capability refusal is not an approval.
+        Ok(resolution) => Json(json!({
+            "ok": matches!(resolution.outcome, ApprovalOutcome::Approved),
+            "decision": resolution.outcome.decision_label(),
+            "capability": resolution.outcome.refused_capability(),
+            "task": resolution.task,
+        }))
+        .into_response(),
         Err(err) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "ok": false, "error": err.to_string() })),

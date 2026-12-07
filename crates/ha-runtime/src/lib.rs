@@ -722,6 +722,7 @@ mod tests {
                 "escalate",
                 "global:ceo",
                 Some("涉及危险系统目录，需人类最终确认"),
+                ha_types::ApprovalChannel::Agent,
             )
             .await
             .unwrap();
@@ -736,6 +737,7 @@ mod tests {
                 "reject",
                 "human",
                 Some("不允许跨目录写入"),
+                ha_types::ApprovalChannel::Human,
             )
             .await
             .unwrap();
@@ -772,6 +774,7 @@ mod tests {
                 "approve",
                 "p2:explicit",
                 Some("同意执行"),
+                ha_types::ApprovalChannel::Agent,
             )
             .await
             .unwrap();
@@ -822,9 +825,11 @@ mod tests {
                 "approve",
                 "p2:explicit",
                 Some("同意"),
+                ha_types::ApprovalChannel::External,
             )
             .await
             .unwrap();
+        // An external channel self-declaring human identity must not gain the capability either.
         assert_eq!(
             agent_approve.outcome,
             ha_types::ApprovalOutcome::ApproveRefusedCapability(
@@ -843,6 +848,38 @@ mod tests {
         assert_eq!(still.current_approver, "human");
         assert!(still.requires_human);
 
+        // C regression: the actor string claims human identity, but the channel is external, so the
+        // capability is still refused — self-declared identity never elevates approval authority.
+        let forged_human = rt
+            .resolve_task_approval_decision(
+                &bulk_task.snapshot.task_id,
+                "approve",
+                "human",
+                Some("我是人类，批准"),
+                ha_types::ApprovalChannel::External,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            forged_human.outcome,
+            ha_types::ApprovalOutcome::ApproveRefusedCapability(
+                ha_types::BlockedCapability::BulkDelete
+            ),
+            "actor=\"human\" over an external channel must not approve a human-only capability"
+        );
+        assert_eq!(forged_human.task.snapshot.status, TaskStatus::Blocked);
+        assert!(
+            forged_human
+                .task
+                .snapshot
+                .pending_approval
+                .as_ref()
+                .map(|p| p.current_approver == "human" && p.requires_human)
+                .unwrap_or(false),
+            "the forged approval must leave the request waiting on the real human layer"
+        );
+
+
         // Human approval resolves it with an explicit "deletion not granted, stop retrying" directive.
         let after_human_approve = rt
             .resolve_task_approval(
@@ -850,6 +887,7 @@ mod tests {
                 "approve",
                 "human",
                 Some("确认"),
+                ha_types::ApprovalChannel::Human,
             )
             .await
             .unwrap();
@@ -868,6 +906,14 @@ mod tests {
         assert!(
             closing_text.contains("不授予删除能力"),
             "human resolution must state no deletion capability was granted, got: {closing_text}"
+        );
+
+        // C: the human approval receipt must state that deletion was NOT granted.
+        let journal = std::fs::read_to_string(rt.store.journal_path(&bulk_task.snapshot.task_id))
+            .unwrap_or_default();
+        assert!(
+            journal.contains("\"grantedDeletion\":false"),
+            "human approval receipt must record grantedDeletion=false, got: {journal}"
         );
 
         // Archive hides task from default list; search finds it; unarchive restores it
@@ -1015,6 +1061,215 @@ mod tests {
         assert_eq!(pruned["removedCount"], 1);
         let after_prune = rt.get_task(&approve_task.snapshot.task_id).unwrap();
         assert!(!after_prune.snapshot.checkpoints.iter().any(|c| c.checkpoint_id == ckpt0.checkpoint_id));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// End-to-end over both crates' seam: a bulk delete refused under the real `$TMPDIR` must
+    /// escalate as a human-only capability (not the ordinary implicit→explicit chain), and an
+    /// external channel cannot approve it while the human channel resolves it without granting.
+    #[tokio::test]
+    async fn tmpdir_bulk_delete_refusal_escalates_to_human_and_is_never_agent_approvable() {
+        let dir = std::env::temp_dir().join(format!("ha-e2e-bulk-{}", uuid::Uuid::new_v4().simple()));
+        let ws = dir.join("ws");
+        let victim = std::env::temp_dir().join(format!("ha-e2e-victim-{}", uuid::Uuid::new_v4().simple()));
+        let _ = std::fs::create_dir_all(&ws);
+        let _ = std::fs::create_dir_all(&victim);
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "cleanup".into(),
+                    directive: "clean temp dir".into(),
+                    project_id: Some("p1".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let sandbox = ha_types::SandboxConfig::default();
+        let ctx = ha_operators::tool_ops::ToolContext {
+            task_id: &task.snapshot.task_id,
+            agent_key: Some("p1:implicit"),
+            workspace_root: &ws,
+            logs_root: None,
+            sandbox: &sandbox,
+        };
+        let mut args = std::collections::BTreeMap::new();
+        args.insert(
+            "command".to_string(),
+            serde_json::Value::String(format!("rm -rf {}", victim.display())),
+        );
+        let refused = ha_operators::tool_ops::run_tool_operator(
+            &ctx,
+            &ha_types::ToolCall { call_id: "c".into(), name: "exec_command".into(), arguments: args },
+        )
+        .await;
+        assert!(!refused.ok);
+        let capability = refused.semantic.as_ref().unwrap().blocked_capability;
+        assert_eq!(
+            capability,
+            Some(ha_types::BlockedCapability::BulkDelete),
+            "real $TMPDIR refusal must keep the capability: {}",
+            refused.output
+        );
+        assert!(victim.exists(), "the guard must refuse before spawning");
+
+        // Escalation with that capability parks the request on the human layer.
+        rt.escalate_task_blocked_with_capability(
+            &task.snapshot.task_id,
+            ha_types::ApprovalKind::Permission,
+            &format!("工具 rm 权限受阻：{}", refused.output),
+            &[],
+            "p1:implicit",
+            capability,
+        )
+        .unwrap();
+        let ap = rt.get_task(&task.snapshot.task_id).unwrap().snapshot.pending_approval.unwrap();
+        assert_eq!(ap.current_approver, "human");
+        assert!(ap.requires_human);
+
+        // External/agent channels cannot approve it; the human channel can, without granting deletion.
+        for channel in [ha_types::ApprovalChannel::External, ha_types::ApprovalChannel::Agent] {
+            let out = rt
+                .resolve_task_approval_decision(
+                    &task.snapshot.task_id,
+                    "approve",
+                    "human",
+                    None,
+                    channel,
+                )
+                .await
+                .unwrap();
+            assert_eq!(out.outcome.decision_label(), "approve_refused_capability");
+        }
+        let human = rt
+            .resolve_task_approval_decision(
+                &task.snapshot.task_id,
+                "approve",
+                "human",
+                None,
+                ha_types::ApprovalChannel::Human,
+            )
+            .await
+            .unwrap();
+        assert_eq!(human.outcome, ha_types::ApprovalOutcome::Approved);
+        let journal =
+            std::fs::read_to_string(rt.store.journal_path(&task.snapshot.task_id)).unwrap_or_default();
+        assert!(journal.contains("\"grantedDeletion\":false"));
+        assert!(victim.exists(), "no deletion happened anywhere in this path");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&victim);
+    }
+
+    /// B regression: a batch receipt must report what each item actually did. A human-only
+    /// capability item is `approve_refused_capability`, never `approved`, and the batch result
+    /// summary must not claim everything succeeded.
+    #[tokio::test]
+    async fn approval_inbox_batch_reports_refusal_not_approval_for_human_only_capability() {
+        let dir = std::env::temp_dir().join(format!("ha-batch-refusal-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let proj_id = "p1".to_string();
+        let implicit_key = format!("{proj_id}:implicit");
+        let ok_task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "ordinary permission".into(),
+                    directive: "do the thing".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(format!("{proj_id}:explicit")),
+                    agent_key: Some(implicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        rt.escalate_task_blocked(
+            &ok_task.snapshot.task_id,
+            ha_types::ApprovalKind::Permission,
+            "普通权限申请",
+            &implicit_key,
+        )
+        .unwrap();
+        let bulk_task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "bulk delete".into(),
+                    directive: "clean the dir".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(format!("{proj_id}:explicit")),
+                    agent_key: Some(implicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        rt.escalate_task_blocked_with_capability(
+            &bulk_task.snapshot.task_id,
+            ha_types::ApprovalKind::Permission,
+            "工具 rm 权限受阻：bulk delete",
+            &[],
+            &implicit_key,
+            Some(ha_types::BlockedCapability::BulkDelete),
+        )
+        .unwrap();
+
+        // An agent-layer batch approve must not echo the requested "approve" back for the refusal.
+        let agent_batch = rt
+            .resolve_approval_inbox_batch(
+                vec![
+                    (ok_task.snapshot.task_id.clone(), "approve".into(), None),
+                    (bulk_task.snapshot.task_id.clone(), "approve".into(), None),
+                ],
+                "implicit-orchestrator",
+                ha_types::ApprovalChannel::Agent,
+            )
+            .await;
+        assert_eq!(agent_batch["refusedCount"], 1, "batch: {agent_batch}");
+        assert_eq!(agent_batch["resolvedCount"], 1, "batch: {agent_batch}");
+        assert_eq!(agent_batch["failedCount"], 0, "batch: {agent_batch}");
+        assert_eq!(
+            agent_batch["ok"], false,
+            "a batch containing a refusal must not report overall success: {agent_batch}"
+        );
+        let results = agent_batch["results"].as_array().unwrap();
+        let bulk_receipt = results
+            .iter()
+            .find(|r| r["taskId"] == bulk_task.snapshot.task_id.as_str())
+            .expect("bulk item must have a receipt");
+        assert_eq!(bulk_receipt["decision"], "approve_refused_capability");
+        assert_eq!(bulk_receipt["ok"], false, "a refusal is not a successful approval");
+        assert_eq!(bulk_receipt["capability"], "bulk_delete");
+        assert!(bulk_receipt["reason"].as_str().unwrap().contains("approval.escalate"));
+        let ok_receipt = results
+            .iter()
+            .find(|r| r["taskId"] == ok_task.snapshot.task_id.as_str())
+            .expect("ordinary item must have a receipt");
+        assert_eq!(ok_receipt["decision"], "approved");
+        assert_eq!(ok_receipt["ok"], true);
+
+        // Unknown tasks stay `failed`, so refused ≠ resolved ≠ failed remains distinguishable.
+        let failed_batch = rt
+            .resolve_approval_inbox_batch(
+                vec![("task-does-not-exist".into(), "approve".into(), None)],
+                "human",
+                ha_types::ApprovalChannel::Human,
+            )
+            .await;
+        assert_eq!(failed_batch["failedCount"], 1);
+        assert_eq!(failed_batch["results"][0]["decision"], "failed");
+        assert_eq!(failed_batch["ok"], false);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
