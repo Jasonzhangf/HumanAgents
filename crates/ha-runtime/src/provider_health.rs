@@ -1,5 +1,6 @@
 use crate::cluster::now_epoch_ms;
 use crate::codex_oauth::ProviderProbeReq;
+use crate::turn_loop::stream::{ModelCallPurpose, ModelGatewayCall};
 use crate::KernelRuntime;
 use ha_config::canonical_provider_id;
 use ha_operators::provider_health_op::{
@@ -11,6 +12,14 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
+
+/// Typed probe result. `json` is the API projection rendered once at the HTTP boundary;
+/// `health` is the state the unified model gateway recorded while running the probe. Callers must
+/// treat it as read-only — no code may re-record an outcome for a probe.
+pub(crate) struct ProviderProbeOutcome {
+    pub(crate) json: Value,
+    pub(crate) health: Option<ProviderHealthState>,
+}
 
 impl KernelRuntime {
     pub fn record_provider_outcome(
@@ -206,8 +215,99 @@ impl KernelRuntime {
         Ok(())
     }
 
-    /// Executes a real minimal 1-message prompt probe (`"Reply with OK only."`) against
-    /// a configured provider in `provider_pool` and updates its circuit-breaker state.
+    /// HTTP/draft-facing probe entry: probes a provider draft through the unified model gateway and
+    /// serializes the result for the API boundary.
+    ///
+    /// Draft providers that are not yet in `provider_pool` are gated and accounted exactly like pool
+    /// providers, because the probe runs inside `invoke_model_gateway`.
+    pub async fn probe_provider(
+        self: &Arc<Self>,
+        req: &ProviderProbeReq,
+    ) -> Result<Value, crate::KernelError> {
+        Ok(self.run_provider_probe(req).await?.json)
+    }
+
+    /// Runs the single provider-health probe (`"Reply with OK only."`) for `req`.
+    ///
+    /// This is the **only** probe execution path: the inference goes through
+    /// `invoke_model_gateway(purpose = ProviderProbe)`, so the startup-storm gate, provider health
+    /// accounting, usage ledger and sample capture all happen once at one exit. `Err` is reserved
+    /// for probe *configuration* problems (missing credentials, unresolvable target); a provider
+    /// that fails inference is reported as `ok: false` in `json` with the gateway-recorded health.
+    pub(crate) async fn run_provider_probe(
+        self: &Arc<Self>,
+        req: &ProviderProbeReq,
+    ) -> Result<ProviderProbeOutcome, crate::KernelError> {
+        let started = std::time::Instant::now();
+        let endpoint = self.resolve_provider_probe_endpoint(req).await?;
+        let model = endpoint.model.clone();
+        let kind = req.kind.trim().to_ascii_lowercase();
+        let account_id = endpoint
+            .extra_headers
+            .get("chatgpt-account-id")
+            .map(String::as_str);
+        let key_id = ha_operators::stats_op::redact_key_identifier(
+            &kind,
+            endpoint.api_key.as_deref(),
+            account_id,
+        );
+        let provider_id = req
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|id| canonical_provider_id(id).to_string());
+        let probe_req = Self::provider_probe_model_request(endpoint);
+
+        let call = ModelGatewayCall {
+            purpose: ModelCallPurpose::ProviderProbe,
+            task_id: None,
+            agent_key: None,
+            project_id: None,
+            cache_key: None,
+            session_id: None,
+            resolved_provider_id: provider_id.as_deref(),
+            resolved_key_id: Some(&key_id),
+            max_retries: 1,
+        };
+
+        let result = self.invoke_model_gateway(&call, &probe_req).await;
+        let latency_ms = started.elapsed().as_millis() as u64;
+        // The gateway already recorded the outcome; read it back instead of recording again.
+        let health = provider_id
+            .as_deref()
+            .and_then(|pid| self.get_provider_health_state(pid));
+        let health_json = serde_json::to_value(&health).unwrap_or(Value::Null);
+        let json = match result {
+            Ok(outcome) => json!({
+                "ok": true,
+                "model": outcome.model,
+                "latencyMs": latency_ms,
+                "replyPreview": outcome.text.trim().chars().take(80).collect::<String>(),
+                "providerHealth": health_json,
+            }),
+            Err(e) => json!({
+                "ok": false,
+                "model": model,
+                "latencyMs": latency_ms,
+                "error": format!("[{}] {}", e.code, e.message),
+                "providerHealth": health_json,
+            }),
+        };
+        Ok(ProviderProbeOutcome { json, health })
+    }
+
+    /// Read-only view of the health entry the model gateway recorded for `provider_id`.
+    fn get_provider_health_state(&self, provider_id: &str) -> Option<ProviderHealthState> {
+        let canon = canonical_provider_id(provider_id);
+        self.read_state().provider_health.get(canon).cloned()
+    }
+
+    /// Executes a real minimal 1-message prompt probe (`"Reply with OK only."`) against a provider
+    /// in `provider_pool` and returns the state the unified model gateway recorded for it.
+    ///
+    /// A startup-storm gate rejection surfaces as an `Err` and records nothing, so a gated probe is
+    /// never mistaken for a provider fault.
     pub async fn probe_provider_health_now(
         self: &Arc<Self>,
         provider_id: &str,
@@ -229,29 +329,21 @@ impl KernelRuntime {
             headers: entry.headers.clone(),
         };
 
-        let started = std::time::Instant::now();
-        match self.probe_provider(&probe_req).await {
-            Ok(v) => {
-                let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
-                let latency_ms = v
-                    .get("latencyMs")
-                    .and_then(|x| x.as_u64())
-                    .unwrap_or_else(|| started.elapsed().as_millis() as u64);
-                let model = v.get("model").and_then(|x| x.as_str());
-                let err = v.get("error").and_then(|x| x.as_str());
-                Ok(self.record_provider_outcome(&canon, ok, latency_ms, model, err))
-            }
-            Err(e) => {
-                let latency_ms = started.elapsed().as_millis() as u64;
-                Ok(self.record_provider_outcome(
-                    &canon,
-                    false,
-                    latency_ms,
-                    entry.model.as_deref(),
-                    Some(&e.to_string()),
-                ))
-            }
+        let outcome = self
+            .run_provider_probe(&probe_req)
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Some(h) = outcome.health {
+            return Ok(h);
         }
+        // Fail closed: the gateway refused the probe before any provider was contacted (for example
+        // a paused startup-storm gate). Keep the last recorded state and surface the reason.
+        let reason = outcome
+            .json
+            .get("error")
+            .and_then(|x| x.as_str())
+            .unwrap_or("provider probe failed");
+        Err(format!("{reason}（探活被拒绝，未发起推理）"))
     }
 
     /// Probes all enabled providers in parallel (bounded) using real minimal prompts.
@@ -408,7 +500,11 @@ impl KernelRuntime {
             // Brief startup delay so daemon HTTP & OAuth tokens settle first
             tokio::time::sleep(Duration::from_secs(12)).await;
             loop {
-                let _ = rt.probe_all_providers_health().await;
+                // A paused startup-storm gate blocks inference; probing through the unified gateway
+                // would only be rejected, so skip the round instead of manufacturing failures.
+                if !rt.get_startup_inference_gate().paused {
+                    let _ = rt.probe_all_providers_health().await;
+                }
                 let base_secs = rt.config.provider_probe_interval_secs.max(30);
                 let interval_secs = if rt.power_mode_config().enabled {
                     base_secs.saturating_mul(2)
@@ -418,5 +514,126 @@ impl KernelRuntime {
                 tokio::time::sleep(Duration::from_secs(interval_secs)).await;
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::KernelRuntime;
+    use ha_config::{resolve_kernel_config, ConfigOverrides, ProviderPoolEntry};
+    use std::sync::Arc;
+
+    /// A provider that is unreachable by construction: the probe must never reach it while the
+    /// startup-storm gate is paused.
+    fn unreachable_provider_pool() -> BTreeMap<String, ProviderPoolEntry> {
+        let mut pool = BTreeMap::new();
+        pool.insert(
+            "probe-gate".into(),
+            ProviderPoolEntry {
+                id: "probe-gate".into(),
+                kind: "http".into(),
+                label: Some("Probe Gate".into()),
+                enabled: true,
+                protocol: Some("responses".into()),
+                // Reserved TEST-NET address: any real HTTP attempt would hang until timeout.
+                base_url: Some("http://192.0.2.1:9".into()),
+                api_key: Some("sk-probe-gate-test-key".into()),
+                profile: None,
+                model: Some("probe-test-model".into()),
+                models: vec!["probe-test-model".into()],
+                headers: BTreeMap::new(),
+                effort: None,
+                prompt_mode: None,
+                custom_system_prompt: None,
+                timeout_ms: Some(30_000),
+            },
+        );
+        pool
+    }
+
+    fn probe_gate_runtime(tag: &str) -> (Arc<KernelRuntime>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-probe-{tag}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let mut cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            // Real (non-fake) provider mode: the fake guard must not be what blocks the probe.
+            provider: Some("rcc".into()),
+            ..Default::default()
+        }));
+        cfg.provider_pool = unreachable_provider_pool();
+        cfg.default_provider_id = Some("probe-gate".into());
+        cfg.default_endpoint.base_url = "http://192.0.2.1:9".into();
+        cfg.default_endpoint.model = "probe-test-model".into();
+        let rt = KernelRuntime::new(cfg, false);
+        (rt, dir)
+    }
+
+    #[tokio::test]
+    async fn probe_is_blocked_by_startup_gate() {
+        let (rt, dir) = probe_gate_runtime("gate");
+        {
+            let mut st = rt.write_state();
+            st.startup_inference_gate.paused = true;
+        }
+
+        let started = std::time::Instant::now();
+        let res = Arc::clone(&rt).probe_provider_health_now("probe-gate").await;
+        let elapsed = started.elapsed();
+
+        let err = res.expect_err("paused startup gate must fail the probe, not bypass it");
+        assert!(
+            err.contains("startup_gate_paused"),
+            "probe must be rejected by the startup gate, got: {err}"
+        );
+        // No real HTTP happened: an actual connection attempt to 192.0.2.1:9 would consume the
+        // 30s configured timeout (or at least far longer than the gate rejection path).
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "probe must not attempt real HTTP while gated; took {elapsed:?}"
+        );
+        // Nothing was recorded: the gate blocked before the provider was ever contacted.
+        let health = rt.read_state().provider_health.get("probe-gate").cloned();
+        assert!(
+            health.map(|h| h.last_success_at_ms.is_none() && h.total_probes == 0)
+                .unwrap_or(true),
+            "gated probe must not record any provider outcome"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn probe_does_not_double_record_health() {
+        let (rt, dir) = probe_gate_runtime("double");
+        // Deterministic connection refusal without network egress.
+        {
+            let mut st = rt.write_state();
+            st.provider_pool
+                .get_mut("probe-gate")
+                .expect("probe provider present")
+                .base_url = Some("http://127.0.0.1:1".into());
+        }
+
+        let _ = Arc::clone(&rt).probe_provider_health_now("probe-gate").await;
+
+        let health = rt
+            .read_state()
+            .provider_health
+            .get("probe-gate")
+            .cloned()
+            .expect("failed probe must be recorded exactly once");
+        assert_eq!(
+            health.consecutive_failures, 1,
+            "probe must be accounted once (double accounting would yield 2)"
+        );
+        assert_eq!(
+            health.total_probes, 1,
+            "probe must be accounted once (double accounting would yield 2)"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

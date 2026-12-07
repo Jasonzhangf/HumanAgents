@@ -6,7 +6,7 @@ use ha_operators::codex_oauth_op::{
     CODEX_DEFAULT_BASE_URL, CODEX_OAUTH_CALLBACK_PORT, CODEX_OAUTH_REDIRECT_URI,
 };
 use ha_types::{
-    MessageRole, ModelEndpointConfig, ModelEvent, ModelMessage, ModelRequest, ProviderProtocol,
+    MessageRole, ModelEndpointConfig, ModelMessage, ModelRequest, ProviderProtocol,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -531,9 +531,17 @@ impl KernelRuntime {
         Ok(usage)
     }
 
-    /// Runs a minimal live 1-message probe against a provider draft to verify connectivity, auth, and protocol.
-    pub async fn probe_provider(&self, req: &ProviderProbeReq) -> Result<Value, KernelError> {
-        let started = Instant::now();
+    /// Resolves the `(protocol, base_url, api_key, model, extra_headers)` execution target of a provider
+    /// probe draft, including Codex OAuth token exchange and the `agy://` CLI marker derivation.
+    ///
+    /// This is a pure resolution step: it performs no model inference, so no startup-storm gate and no
+    /// provider health accounting applies here. Inference itself belongs to
+    /// `provider_health::probe_provider_health_now`, the single probe entry that routes through
+    /// `invoke_model_gateway`.
+    pub(crate) async fn resolve_provider_probe_endpoint(
+        &self,
+        req: &ProviderProbeReq,
+    ) -> Result<ModelEndpointConfig, KernelError> {
         let kind = req.kind.trim().to_ascii_lowercase();
         let stored_entry = req
             .id
@@ -602,20 +610,30 @@ impl KernelRuntime {
                 .filter(|s| !s.is_empty())
                 .or_else(|| stored_entry.as_ref().and_then(|e| e.models.first().map(String::as_str)))
                 .or_else(|| stored_entry.as_ref().and_then(|e| e.model.as_deref()))
-                .ok_or_else(|| KernelError::Invalid("请先从 `agy models` 选择要测试的模型".into()))?;
+                .ok_or_else(|| KernelError::Invalid("请先从 `agy models` 选择要测试的模型".into()))?
+                .to_string();
+            // AGY is a gateway provider adapter, not a direct subprocess call: encode the same
+            // `agy://<prompt_mode>?effort=<effort>` marker the live path uses so the gateway routes
+            // into the AGY adapter (with its `init.model` verification) under the startup gate.
+            let prompt_mode = stored_entry
+                .as_ref()
+                .and_then(|e| e.prompt_mode.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("humanagent");
             let effort = stored_entry
                 .as_ref()
-                .and_then(|e| e.effort.as_deref());
-            match crate::agy_backend::probe_agy_model(model, effort).await {
-                Ok((preview, latency_ms)) => {
-                    return Ok(json!({
-                        "ok": true,
-                        "model": model,
-                        "latencyMs": latency_ms,
-                        "replyPreview": preview,
-                    }));
-                }
-                Err(e) => return Err(KernelError::Invalid(format!("AGY 探针失败：{e}"))),
+                .and_then(|e| e.effort.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("medium");
+            ModelEndpointConfig {
+                protocol: ProviderProtocol::Responses,
+                base_url: format!("agy://{prompt_mode}?effort={effort}"),
+                api_key: None,
+                model,
+                timeout_ms: stored_entry.as_ref().and_then(|e| e.timeout_ms),
+                extra_headers: BTreeMap::new(),
             }
         } else {
             let proto_str = req
@@ -673,8 +691,13 @@ impl KernelRuntime {
             }
         };
 
-        let model_name = endpoint.model.clone();
-        let probe_req = ModelRequest {
+        Ok(endpoint)
+    }
+
+    /// Builds the single-message probe request for a resolved probe endpoint.
+    /// Inert (no I/O): the caller owns execution through the unified model gateway.
+    pub(crate) fn provider_probe_model_request(endpoint: ModelEndpointConfig) -> ModelRequest {
+        ModelRequest {
             endpoint,
             messages: vec![ModelMessage {
                 role: MessageRole::User,
@@ -687,39 +710,7 @@ impl KernelRuntime {
             stream: true,
             cache_key: None,
             session_id: None,
-        };
-
-        let mut reply = String::new();
-        let mut err_msg: Option<String> = None;
-        ha_operators::invoke_model_codec(&self.client, &probe_req, |ev| match ev {
-            ModelEvent::TextDelta { delta } => reply.push_str(&delta),
-            ModelEvent::Completed { text, .. } => {
-                if reply.is_empty() {
-                    reply = text;
-                }
-            }
-            ModelEvent::Error { code, message, .. } => {
-                err_msg = Some(format!("[{code}] {message}"));
-            }
-            _ => {}
-        })
-        .await;
-
-        let latency_ms = started.elapsed().as_millis() as u64;
-        if let Some(err) = err_msg {
-            return Ok(json!({
-                "ok": false,
-                "model": model_name,
-                "latencyMs": latency_ms,
-                "error": err,
-            }));
         }
-        Ok(json!({
-            "ok": true,
-            "model": model_name,
-            "latencyMs": latency_ms,
-            "replyPreview": reply.trim().chars().take(80).collect::<String>(),
-        }))
     }
 
 }
