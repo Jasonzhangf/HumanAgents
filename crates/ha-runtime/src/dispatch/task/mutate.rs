@@ -239,11 +239,18 @@ impl KernelRuntime {
                 Some(ok(json!({ "resumed": true, "taskId": tid, "previousStatus": previous_status }).to_string()))
             }
             "task.update" => {
-                let tid = call
+                // An update always names its target. A missing or non-string taskId must not be
+                // silently rewritten to the task that issued the tool call (`BUG-0040`).
+                let Some(tid) = call
                     .arguments
                     .get("taskId")
                     .and_then(|v| v.as_str())
-                    .unwrap_or(task_id);
+                    .filter(|v| !v.trim().is_empty())
+                else {
+                    return Some(err(
+                        "task.update: taskId must be a non-empty string naming the task to update".to_string()
+                    ));
+                };
                 let Some(existing_task) = self.get_task(tid) else {
                     return Some(err(format!("unknown task: {tid}")));
                 };
@@ -371,6 +378,23 @@ impl KernelRuntime {
                 }
                 if let Err(e) = self.persist_task_update(tid, upd) {
                     return Some(err(e.to_string()));
+                }
+                if new_directive.is_some() && edited_in_queue {
+                    // A retained live turn context resumes its own message prefix and only
+                    // consumes newly appended `task.input` entries; without this delivery the
+                    // next turn would keep running the previous directive. Reuse the existing
+                    // coalesced `task.input` channel instead of clearing that context
+                    // (`BUG-0040`).
+                    let coalesced = format!(
+                        "[任务指令更新 · {}]\n{}",
+                        existing_task.snapshot.title,
+                        new_directive.unwrap().trim()
+                    );
+                    let mut inp = std::collections::BTreeMap::new();
+                    inp.insert("text".into(), serde_json::Value::String(coalesced));
+                    if let Err(e) = self.store.append(&self.store.journal_path(tid), "task.input", inp) {
+                        return Some(err(e.to_string()));
+                    }
                 }
 
                 self.broadcast_update("task.updated", json!({ "taskId": tid }));
@@ -822,18 +846,30 @@ mod tests {
             let (messages, _) = self.rt.assemble_turn_context(
                 tid, &cached, &holder, ha_types::ConsoleAgentRole::Implicit,
             );
-            assert!(messages.iter().any(|m| m.content == persisted.directive),
-                "the targeted task must consume its persisted directive");
+            assert!(
+                messages.iter().any(|m| m.content == persisted.directive)
+                    || messages.iter().any(|m| m.content.contains(directive)),
+                "the targeted task must consume its persisted directive: {messages:?}"
+            );
+        }
+
+        async fn update_raw(
+            &self,
+            caller: &str,
+            arguments: BTreeMap<String, serde_json::Value>,
+        ) -> ha_types::ToolResult {
+            let call = ToolCall { call_id: "bug-0040-update".into(), name: "task.update".into(), arguments };
+            let snap = self.rt.get_task(caller).unwrap().snapshot;
+            self.rt.handle_kernel_tool(caller, &snap, "p-bug-0040:implicit", &call, &[])
+                .await.expect("public task.update dispatcher must handle the call")
         }
 
         async fn update_as(&self, caller: &str, tid: &str, fields: serde_json::Value) -> ha_types::ToolResult {
             let mut arguments: BTreeMap<String, serde_json::Value> =
                 serde_json::from_value(fields).expect("tool arguments");
-            arguments.insert("taskId".into(), json!(tid));
-            let call = ToolCall { call_id: "bug-0040-update".into(), name: "task.update".into(), arguments };
-            let snap = self.rt.get_task(caller).unwrap().snapshot;
-            self.rt.handle_kernel_tool(caller, &snap, "p-bug-0040:implicit", &call, &[])
-                .await.expect("public task.update dispatcher must handle the call")
+            arguments.entry("taskId".to_string())
+                .or_insert_with(|| json!(tid));
+            self.update_raw(caller, arguments).await
         }
 
         async fn update(&self, tid: &str, fields: serde_json::Value) -> ha_types::ToolResult {
@@ -970,6 +1006,80 @@ mod tests {
         let res = f.update("target-a", json!({"deliveryMode": "queue", "directive": "must not write"})).await;
         assert!(!res.ok && res.output.contains("target-a"), "{}", res.output);
         assert_eq!(f.evidence("target-a"), before);
+    }
+
+    #[tokio::test]
+    async fn task_update_tool_bug_0040_invalid_task_id_never_rewrites_current_task() {
+        let f = Bug0040Runtime::new();
+        f.install("target-a", TaskStatus::Running, &[]);
+        f.install("target-b", TaskStatus::Queued, &["target-a"]);
+        let caller = f.evidence("bug-0040-caller");
+        let a = f.evidence("target-a");
+        let b = f.evidence("target-b");
+        let mut cases: Vec<BTreeMap<String, serde_json::Value>> = vec![BTreeMap::new()];
+        for bad in [json!(7), json!(" "), json!(""), json!(["target-a"]), json!(null)] {
+            let mut args: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+            args.insert("taskId".into(), bad);
+            args.insert("directive".into(), json!("must not write"));
+            cases.push(args);
+        }
+        for args in cases {
+            let res = f.update_raw("bug-0040-caller", args).await;
+            assert!(!res.ok && res.output.contains("taskId"), "{}", res.output);
+        }
+        assert_eq!(f.evidence("bug-0040-caller"), caller, "caller must not absorb the update");
+        assert_eq!(f.evidence("target-a"), a);
+        assert_eq!(f.evidence("target-b"), b);
+        assert_eq!(f.rt.read_state().tasks.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn task_update_tool_bug_0040_saved_live_context_consumes_queued_directive() {
+        let f = Bug0040Runtime::new();
+        f.install("target-a", TaskStatus::Queued, &[]);
+        f.install("target-b", TaskStatus::Queued, &["target-a"]);
+        let target = f.rt.get_task("target-a").unwrap().snapshot;
+        let ctx = crate::LiveTurnContext {
+            holder: "p-bug-0040:implicit".into(),
+            role: ha_types::ConsoleAgentRole::Implicit,
+            workspace_cwd: target.workspace_cwd.clone(),
+            checkpoint_count: 0,
+            seen_journal_len: f.rt.store.replay(&f.rt.store.journal_path("target-a")).len(),
+            messages: vec![ha_types::ModelMessage {
+                role: ha_types::MessageRole::User,
+                content: "original directive for target-a".into(),
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            }],
+        };
+        f.rt.save_live_turn_context("target-a", ctx);
+        let peer = f.evidence("target-b");
+        let res = f.update("target-a", json!({"deliveryMode": "queue", "directive": "new directive"})).await;
+        assert!(res.ok, "{}", res.output);
+        let out: serde_json::Value = serde_json::from_str(&res.output).unwrap();
+        assert_eq!(out["taskId"], "target-a");
+        assert_eq!(f.evidence("target-b"), peer, "the dependent must not change");
+        let persisted = f.rt.store.rebuild_task_snapshot("target-a").expect("replay target");
+        assert!(persisted.directive.ends_with("new directive"), "{}", persisted.directive);
+        // ONE real assembly: it takes the retained live context and must both keep the old
+        // prefix byte-identical AND surface the update through the appended `task.input`.
+        let (messages, _) = f.rt.assemble_turn_context(
+            "target-a",
+            &f.rt.get_task("target-a").unwrap().snapshot,
+            &"p-bug-0040:implicit".to_string(),
+            ha_types::ConsoleAgentRole::Implicit,
+        );
+        assert_eq!(
+            messages[0].content, "original directive for target-a",
+            "the retained live prefix must stay byte-identical: {messages:?}"
+        );
+        assert!(
+            messages.iter().any(|m| m.content.contains("new directive")),
+            "the resumed turn must consume the new directive: {messages:?}"
+        );
+        assert!(!f.rt.read_state().live_turn_contexts.contains_key("target-a"),
+            "the assembly consumed the in-memory live context");
     }
 
     #[tokio::test]

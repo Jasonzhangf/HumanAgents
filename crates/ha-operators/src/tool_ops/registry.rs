@@ -147,8 +147,8 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
         },
         ToolDefinition {
             name: "task.update".into(),
-            description: "Update a task: if the task is still Queued/Created, edits its directive/title/progressNote in-place with zero interruption; if Running, deliveryMode=\"steer\" (default when directive is given) preempts & steers it immediately, while deliveryMode=\"queue\" queues a follow-up behind it without interrupting.".into(),
-            parameters: json!({ "type": "object", "properties": { "taskId": { "type": "string" }, "title": { "type": "string" }, "progressNote": { "type": "string" }, "directive": { "type": "string" }, "deliveryMode": { "type": "string", "enum": ["steer", "queue"], "description": "When target task is Running and directive is provided: steer (preempt & redirect immediately) or queue (queue follow-up behind current task)." }, "stage": { "type": "string" } }, "required": ["taskId"] }),
+            description: "Update a task by `taskId` (never edits another task): if the task is still Queued/Created, edits its directive/title/progressNote in-place with zero interruption; if Running/Waiting, deliveryMode=\"steer\" (default when directive is given) stops the current turn, records a checkpoint and steers it immediately. deliveryMode=\"queue\" is not a follow-up queue: for a Running/Waiting task it fails explicitly, use steer or wait until the task is Created/Queued.".into(),
+            parameters: json!({ "type": "object", "properties": { "taskId": { "type": "string" }, "title": { "type": "string" }, "progressNote": { "type": "string" }, "directive": { "type": "string" }, "deliveryMode": { "type": "string", "enum": ["steer", "queue"], "description": "Directive delivery for Running/Waiting targets: steer (default; preempt & redirect immediately via the standard stop/checkpoint operation). queue is unsupported there and fails explicitly; it only edits a Created/Queued task in place." }, "stage": { "type": "string" } }, "required": ["taskId"] }),
         },
         ToolDefinition {
             name: "ask.user".into(),
