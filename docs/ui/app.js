@@ -502,6 +502,14 @@ void refreshAll().then(async () => {
   }
 });
 
+// Unified click-to-expand toggle for all 2-line clamped card previews across Board/Bug/Ticket/Inbox/Patrol.
+document.addEventListener('click', (ev) => {
+  const clampEl = ev.target?.closest?.('.card-clamp-2');
+  if (!clampEl) return;
+  if (ev.target?.closest?.('a, button, input, textarea, select')) return;
+  clampEl.classList.toggle('is-expanded');
+});
+
 function syncStartupGateModal(gate) {
   const existing = document.getElementById('startup-gate-modal');
   if (!gate || !gate.paused) {

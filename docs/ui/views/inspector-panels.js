@@ -713,7 +713,7 @@ export async function openPanel(kind, taskId, els) {
             ? `<div class="bug-ticket-links">关联 Ticket：${b.linkedTicketIds.map((tid) => `<span class="bug-tkt-chip">${esc(tid)}</span>`).join('')}</div>`
             : '';
           const lastEvidence = Array.isArray(b.evidence) && b.evidence.length > 0
-            ? `<div class="bug-evidence-line">最近记录：${esc(b.evidence[b.evidence.length - 1])}</div>`
+            ? `<div class="bug-evidence-line card-clamp-2" title="点击展开或收起全文">最近记录：${esc(b.evidence[b.evidence.length - 1])}</div>`
             : '';
           const selectChk = !isClosed
             ? `<input type="checkbox" class="bug-select-chk" data-bug-chk="${esc(b.bugId)}" aria-label="选择 ${esc(b.bugId)}" ${state.selectedBugIds.has(b.bugId) ? 'checked' : ''} style="margin-right:4px;cursor:pointer;" />`
@@ -738,8 +738,8 @@ export async function openPanel(kind, taskId, els) {
                     `}
                 </div>
               </div>
-              ${b.description && b.description !== b.title ? `<div class="bug-card-desc">${esc(b.description)}</div>` : ''}
-              ${b.resolution ? `<div class="bug-card-res">结案说明：${esc(b.resolution)}</div>` : ''}
+              ${b.description && b.description !== b.title ? `<div class="bug-card-desc card-clamp-2" title="点击展开或收起全文">${esc(b.description)}</div>` : ''}
+              ${b.resolution ? `<div class="bug-card-res card-clamp-2" title="点击展开或收起全文">结案说明：${esc(b.resolution)}</div>` : ''}
               ${lastEvidence}
               ${ticketPills}
             </article>
@@ -926,7 +926,7 @@ export async function openPanel(kind, taskId, els) {
                 ${timeLabel ? `<span class="timeline-time-pill">${esc(timeLabel)}</span>` : ''}
               </span>
             </div>
-            <div class="md-body inbox-msg-body">${renderMarkdown(formatInboxBodyMarkdown(rawBody))}</div>
+            <div class="md-body inbox-msg-body card-clamp-2" title="点击展开或收起全文">${renderMarkdown(formatInboxBodyMarkdown(rawBody))}</div>
           </div>`;
         }).join('')}</div>`;
     targetContentEl.innerHTML = [
@@ -1022,7 +1022,7 @@ export async function openPanel(kind, taskId, els) {
               <strong>${esc(j.title)}</strong>
               <span class="subtle-btn" style="font-size:10.5px;padding:1px 7px;color:${j.enabled ? '#4ade80' : 'var(--muted)'};">${j.enabled ? '● 运行中' : '○ 已暂停'}</span>
             </div>
-            <div class="muted" style="font-size:12px;">${esc(j.description || j.checkPrompt || '')}</div>
+            <div class="muted card-clamp-2" style="font-size:12px;" title="点击展开或收起全文">${esc(j.description || j.checkPrompt || '')}</div>
             <div style="display:flex;flex-wrap:wrap;gap:10px;font-size:11.5px;color:var(--muted);">
               <span>周期：${esc(fmtSchedule(j.schedule))}</span>
               <span>问题投递：<code>${esc(j.deliverToAgentKey)}</code></span>

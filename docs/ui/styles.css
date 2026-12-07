@@ -2009,6 +2009,21 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
   white-space: nowrap;
   flex-shrink: 0;
 }
+.card-clamp-2 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  word-break: break-word;
+  line-height: 1.45;
+  cursor: pointer;
+}
+.card-clamp-2.is-expanded {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+}
 @media (max-width: 720px) {
   .win-tree-children {
     padding-left: 14px;

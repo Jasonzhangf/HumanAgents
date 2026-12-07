@@ -121,7 +121,7 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
         </span>
       `;
       const bodyHtml = `
-        ${brief ? `<div class="muted" style="font-size:11px;padding-left:22px;">${esc(brief.slice(0, 88))}${brief.length > 88 ? '…' : ''}</div>` : ''}
+        ${brief ? `<div class="muted card-clamp-2" style="font-size:11px;padding-left:22px;" title="点击展开或收起全文">${esc(brief)}</div>` : ''}
         ${renderPlanChecklistHtml(t.planSteps, isLiveTaskStatus(t.status), t.status)}
       `;
       return renderWinTreeNode({ cardClass: 'board-tree-child', headHtml, bodyHtml, childrenHtml, open: openNode });
@@ -153,7 +153,7 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
       </span>
     `;
     const rootBody = `
-      ${brief ? `<div class="muted" style="font-size:11.5px;padding-left:22px;">${esc(brief.slice(0, 100))}${brief.length > 100 ? '…' : ''}</div>` : ''}
+      ${brief ? `<div class="muted card-clamp-2" style="font-size:11.5px;padding-left:22px;" title="点击展开或收起全文">${esc(brief)}</div>` : ''}
       ${internalFlowHint}
       <div class="board-chain-flow" style="padding-left:22px;">
         <span>派发：${esc(formatOwnerLabel(t.creatorId))} → 责任人：${esc(ownerRole)}</span>
@@ -303,7 +303,7 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
         ${sourceAgentLabel ? `<span class="badge">来源：${esc(sourceAgentLabel)}</span>` : ''}
       </div>
       ${kindBanner}
-      <div class="muted" style="font-size:11.5px;white-space:pre-wrap;">${esc(reason)}</div>
+      <div class="muted card-clamp-2" style="font-size:11.5px;white-space:pre-wrap;" title="点击展开或收起全文">${esc(reason)}</div>
       ${auditHtml}
       ${askMenuHtml}
       <div class="approval-actions" style="margin-top:6px;">
