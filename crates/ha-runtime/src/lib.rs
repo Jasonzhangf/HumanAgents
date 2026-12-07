@@ -1024,7 +1024,7 @@ mod tests {
         assert!(mem_prompt.contains("memory.propose_approval"));
         assert!(mem_prompt.contains("comm.send"));
         let mem_tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Memory);
-        assert!(mem_tools.contains(&"file.read"));
+        assert!(mem_tools.contains(&"read_file"));
         assert!(mem_tools.contains(&"code.query"));
         assert!(mem_tools.contains(&"task.inspect"));
         assert!(mem_tools.contains(&"memory.propose_approval"));

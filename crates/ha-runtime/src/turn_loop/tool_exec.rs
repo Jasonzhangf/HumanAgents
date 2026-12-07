@@ -180,7 +180,7 @@ impl KernelRuntime {
                         || (is_reviewer_subagent
                             && matches!(
                                 call.name.as_str(),
-                                "ask.agent" | "ask.user" | "permission.request"
+                                "ask.user" | "permission.request"
                             )) {
                         ha_types::ToolResult {
                             call_id: call.call_id.clone(),

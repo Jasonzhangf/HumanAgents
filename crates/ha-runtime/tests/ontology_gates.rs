@@ -1419,20 +1419,20 @@ async fn gate_manager_startup_diagnostics_and_repair_authority() {
 
 #[tokio::test]
 async fn gate_explicit_forbids_write_tools_and_subagent_spawn() {
-    // 1. Explicit has full file-edit tools (soft prompt boundary for specs/contracts/docs),
-    //    CEO remains read-only, and NEITHER `task.create` schema exposes subagentRole/dependsOn/writeScope.
+    // 1. Explicit & CEO are strictly read-only for code (NO write_file/edit_file/exec_command/shell),
+    //    and NEITHER `task.create` schema exposes subagentRole/dependsOn/writeScope.
     let explicit_tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Explicit);
-    for required_edit in ["write_file", "edit_file", "file.write", "file.edit"] {
+    for forbidden in ["write_file", "edit_file", "file.write", "file.edit", "exec_command", "shell"] {
         assert!(
-            explicit_tools.contains(&required_edit),
-            "Explicit must retain full file-edit tool {required_edit} (soft boundary only)"
+            !explicit_tools.contains(&forbidden),
+            "Explicit must NOT expose direct write/shell tool {forbidden}"
         );
     }
     let ceo_tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Ceo);
-    for forbidden in ["write_file", "edit_file", "file.write", "file.edit"] {
+    for forbidden in ["write_file", "edit_file", "file.write", "file.edit", "exec_command", "shell"] {
         assert!(
             !ceo_tools.contains(&forbidden),
-            "Ceo must not have direct file write tool {forbidden}"
+            "Ceo must not have direct file write/shell tool {forbidden}"
         );
     }
     for role in [ha_types::ConsoleAgentRole::Explicit, ha_types::ConsoleAgentRole::Ceo] {

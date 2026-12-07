@@ -64,6 +64,61 @@ mod tests {
     }
 
     #[test]
+    fn role_tool_allowlists_enforce_human_isolation_and_exact_boundaries() {
+        use ha_types::ConsoleAgentRole;
+        let human_only = ["ask.user", "browser.takeover", "vault.request_credential"];
+        for role in [
+            ConsoleAgentRole::Patrol,
+            ConsoleAgentRole::Implicit,
+            ConsoleAgentRole::Memory,
+        ] {
+            let tools = default_allowed_tools(role);
+            for h in human_only {
+                assert!(
+                    !tools.contains(&h),
+                    "non-human-facing role {role:?} must NOT expose human-interactive tool `{h}`"
+                );
+            }
+            assert!(
+                tools.contains(&"ask.agent"),
+                "non-human-facing role {role:?} must expose `ask.agent`"
+            );
+        }
+        for sub in [
+            SubagentRole::Planner,
+            SubagentRole::Reviewer,
+            SubagentRole::Auditor,
+            SubagentRole::Worker,
+        ] {
+            let tools = read_only_subagent_tools(sub).expect("subagent allowlist");
+            for h in human_only {
+                assert!(
+                    !tools.contains(&h),
+                    "subagent {sub:?} must NOT expose human-interactive tool `{h}`"
+                );
+            }
+        }
+        // Explicit and CEO: no shell command, no file write, keep ask.user
+        for role in [ConsoleAgentRole::Explicit, ConsoleAgentRole::Ceo] {
+            let tools = default_allowed_tools(role);
+            assert!(tools.contains(&"ask.user"));
+            for forbidden in ["write_file", "edit_file", "exec_command", "shell", "permission.request"] {
+                assert!(
+                    !tools.contains(&forbidden),
+                    "{role:?} must NOT expose `{forbidden}`"
+                );
+            }
+        }
+        // Reviewer keeps ask.agent and is strictly read-only
+        let rev = read_only_subagent_tools(SubagentRole::Reviewer).unwrap();
+        assert!(rev.contains(&"ask.agent"));
+        assert!(rev.contains(&"task.inspect"));
+        for forbidden in ["write_file", "edit_file", "bug.create", "ask.user", "permission.request"] {
+            assert!(!rev.contains(&forbidden), "Reviewer must NOT expose `{forbidden}`");
+        }
+    }
+
+    #[test]
     fn resolves_256k_and_per_project_concurrency_from_toml() {
         let dir = std::env::temp_dir().join(format!("ha-cfg-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);

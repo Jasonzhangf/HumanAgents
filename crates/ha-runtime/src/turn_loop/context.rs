@@ -19,11 +19,12 @@ impl KernelRuntime {
         let allowed = subagent_role
             .and_then(ha_config::read_only_subagent_tools)
             .unwrap_or_else(|| default_allowed_tools(role));
-        let is_reviewer_or_auditor = matches!(
+        let is_reviewer = subagent_role == Some(ha_types::SubagentRole::Reviewer);
+        let is_auditor = subagent_role == Some(ha_types::SubagentRole::Auditor);
+        let tool_source_role = if matches!(
             subagent_role,
-            Some(ha_types::SubagentRole::Reviewer | ha_types::SubagentRole::Auditor)
-        );
-        let tool_source_role = if subagent_role == Some(ha_types::SubagentRole::Auditor) {
+            Some(ha_types::SubagentRole::Auditor | ha_types::SubagentRole::Reviewer | ha_types::SubagentRole::Planner)
+        ) {
             ConsoleAgentRole::Implicit
         } else {
             role
@@ -31,14 +32,16 @@ impl KernelRuntime {
         core_tool_definitions_for_role(tool_source_role)
             .into_iter()
             .filter(|t| allowed.contains(&t.name.as_str()))
-            // Standard Framework Flow: read-only independent Reviewer/Auditor subagents return
-            // directly via `turn.end` and NEVER receive approval/ask tools.
+            // Independent Reviewer may use `ask.agent` for clarification, never `ask.user`/`permission.request`.
+            // Deep Auditor returns directly via `turn.end` and never uses ask/permission tools.
             .filter(|t| {
-                !is_reviewer_or_auditor
-                    || !matches!(
-                        t.name.as_str(),
-                        "ask.agent" | "ask.user" | "permission.request"
-                    )
+                if is_auditor {
+                    !matches!(t.name.as_str(), "ask.agent" | "ask.user" | "permission.request")
+                } else if is_reviewer {
+                    !matches!(t.name.as_str(), "ask.user" | "permission.request")
+                } else {
+                    true
+                }
             })
             .collect()
     }
