@@ -33,7 +33,11 @@ fn read_project_flag(args: &[String]) -> Option<String> {
 /// Extract positional arguments after the subcommand, skipping known flags and their values.
 fn collect_positional_args(args: &[String]) -> Vec<String> {
     let mut out = Vec::new();
-    let mut i = 0;
+    let mut i = if args.first().map(|s| s.as_str()) == Some("send") {
+        1
+    } else {
+        0
+    };
     while i < args.len() {
         let a = args[i].as_str();
         if matches!(
@@ -866,14 +870,14 @@ mod tests {
         let ceo = resolve_project_target(&projects, "ceo").unwrap();
         assert_eq!(ceo.explicit_agent_key, "gp-mvp:ceo");
 
-        // One-liner positional send forms
+        // One-liner positional send forms (including leading "send" subcommand passed by main.rs)
         let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         assert_eq!(
-            parse_send_args(&v(&["routecodex", "检查主线"]), false),
+            parse_send_args(&v(&["send", "routecodex", "检查主线"]), false),
             ("routecodex".into(), "检查主线".into())
         );
         assert_eq!(
-            parse_send_args(&v(&["汇报全局状态"]), false),
+            parse_send_args(&v(&["send", "汇报全局状态"]), false),
             ("ceo".into(), "汇报全局状态".into())
         );
         assert_eq!(
