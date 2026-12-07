@@ -80,7 +80,7 @@ pub struct StartupInferenceGateState {
 }
 
 const STARTUP_STORM_WINDOW_SECS: i64 = 300; // 5 minutes
-const STARTUP_STORM_THRESHOLD: usize = 3;   // >= 3 starts within 5 minutes -> single global gate
+const STARTUP_STORM_THRESHOLD: usize = 10;  // >= 10 starts within 5 minutes -> single global gate
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -604,11 +604,21 @@ impl KernelRuntime {
         if let Err(e) = ha_store::write_json_document(&path, &vec![chrono::Utc::now().timestamp()]) {
             eprintln!("[ha-runtime] reset startup-history.json failed: {e}");
         }
-        if allow_inference {
-            for tid in pending_ids {
-                let _ = self.enqueue(&tid);
+        if allow_inference && !pending_ids.is_empty() {
+            let rt = Arc::clone(self);
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    for tid in pending_ids {
+                        let _ = rt.enqueue(&tid);
+                    }
+                    rt.drain_queue();
+                });
+            } else {
+                for tid in pending_ids {
+                    let _ = self.enqueue(&tid);
+                }
+                self.drain_queue();
             }
-            self.drain_queue();
         }
         let updated = self.get_startup_inference_gate();
         self.broadcast_update("runtime.startup_gate_updated", json!(updated));

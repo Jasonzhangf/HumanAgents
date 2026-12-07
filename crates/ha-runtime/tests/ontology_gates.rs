@@ -3605,11 +3605,12 @@ async fn gate_global_startup_restart_storm_pauses_once_without_per_task_approval
     ));
     let _ = std::fs::create_dir_all(&dir);
 
-    // Seed 2 recent startups within the last 5 minutes so the 3rd startup hits the global storm gate
+    // Seed 9 recent startups within the last 5 minutes so the 10th startup hits the global storm gate
     let now = chrono::Utc::now().timestamp();
+    let seeded: Vec<i64> = (1..=9).map(|i| now - i * 10).collect();
     std::fs::write(
         dir.join("startup-history.json"),
-        serde_json::to_string(&vec![now - 30, now - 10]).unwrap(),
+        serde_json::to_string(&seeded).unwrap(),
     )
     .unwrap();
 
@@ -3642,7 +3643,7 @@ async fn gate_global_startup_restart_storm_pauses_once_without_per_task_approval
             .append(&rt0.store.journal_path(&t.snapshot.task_id), "task.started", lease);
     }
 
-    // 3rd startup within 5 minutes with skip_recovery = false
+    // 10th startup within 5 minutes with skip_recovery = false
     let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
         data_root: Some(dir.clone()),
         provider: Some("fake".into()),
@@ -3650,8 +3651,8 @@ async fn gate_global_startup_restart_storm_pauses_once_without_per_task_approval
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg, false);
     let gate = rt.get_startup_inference_gate();
-    assert!(gate.paused, "3rd rapid startup must pause inference via single global gate");
-    assert!(gate.recent_restarts >= 3);
+    assert!(gate.paused, "10th rapid startup must pause inference via single global gate");
+    assert!(gate.recent_restarts >= 10);
     assert_eq!(gate.pending_task_ids.len(), 1);
 
     // CRITICAL: Approval Inbox must have ZERO per-task fake restart-storm approvals!
