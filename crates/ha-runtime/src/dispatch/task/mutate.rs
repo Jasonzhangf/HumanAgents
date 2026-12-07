@@ -1180,6 +1180,163 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn task_update_tool_bug_0040_fresh_order_keeps_newest_directive_last() {
+        let f = Bug0040Runtime::new();
+        f.install("target-a", TaskStatus::Queued, &[]);
+        // A snapshot captured BEFORE the update commits: the caller of `run_task` reads
+        // `state.tasks` first, so this stale snapshot is a real production shape.
+        let stale_snap = f.rt.get_task("target-a").unwrap().snapshot;
+        let first = f.update("target-a", json!({"deliveryMode": "queue", "directive": "first update"})).await;
+        assert!(first.ok, "{}", first.output);
+        let second = f.update("target-a", json!({"deliveryMode": "queue", "directive": "second update"})).await;
+        assert!(second.ok, "{}", second.output);
+
+        // Case 1: STALE snapshot (captured before both updates). The newest committed directive
+        // must still be visible AND ordered last.
+        f.rt.clear_live_turn_context("target-a");
+        let (stale_msgs, _) = f.rt.assemble_turn_context(
+            "target-a",
+            &stale_snap,
+            &"p-bug-0040:implicit".to_string(),
+            ha_types::ConsoleAgentRole::Implicit,
+        );
+        let stale_joined = stale_msgs
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\u{0}\n");
+        assert!(
+            stale_snap.directive.ends_with("original directive for target-a"),
+            "fixture must really pass the pre-update snapshot: {}",
+            stale_snap.directive
+        );
+        let stale_newest = stale_joined
+            .rfind("second update")
+            .expect("the stale-snapshot turn must still receive the newest directive");
+        if let Some(stale_old) = stale_joined.rfind("first update") {
+            assert!(
+                stale_old < stale_newest,
+                "a superseded directive must never be ordered after the newest one: {stale_joined}"
+            );
+        }
+
+        // Case 2: CURRENT snapshot (already carries the newest directive). A superseded historical
+        // update must never be appended after it; the prefix already states the newest instruction.
+        let current = f.rt.get_task("target-a").unwrap().snapshot;
+        assert!(current.directive.ends_with("second update"), "{}", current.directive);
+        let (cur_msgs, _) = f.rt.assemble_turn_context(
+            "target-a",
+            &current,
+            &"p-bug-0040:implicit".to_string(),
+            ha_types::ConsoleAgentRole::Implicit,
+        );
+        let cur_joined = cur_msgs
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\u{0}\n");
+        let cur_newest = cur_joined
+            .rfind("second update")
+            .expect("the prefix must carry the newest directive");
+        if let Some(cur_old) = cur_joined.rfind("first update") {
+            assert!(
+                cur_old < cur_newest,
+                "a superseded directive must never follow the newest prefix directive: {cur_joined}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn task_update_tool_bug_0040_identical_directive_twice_consumes_each_entry() {
+        let f = Bug0040Runtime::new();
+        f.install("target-a", TaskStatus::Queued, &[]);
+        let target = f.rt.get_task("target-a").unwrap().snapshot;
+        let bound = f.rt.store.replay(&f.rt.store.journal_path("target-a")).len();
+        f.rt.save_live_turn_context("target-a", crate::LiveTurnContext {
+            holder: "p-bug-0040:implicit".into(),
+            role: ha_types::ConsoleAgentRole::Implicit,
+            workspace_cwd: target.workspace_cwd.clone(),
+            checkpoint_count: 0,
+            seen_journal_len: bound,
+            messages: vec![ha_types::ModelMessage {
+                role: ha_types::MessageRole::User,
+                content: "original directive for target-a".into(),
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            }],
+        });
+
+        // Two successful commits of the SAME text are two distinct entries.
+        for _ in 0..2 {
+            let res = f.update("target-a", json!({"deliveryMode": "queue", "directive": "repeat me"})).await;
+            assert!(res.ok, "{}", res.output);
+        }
+        let (first_messages, first_bound) = f.rt.assemble_turn_context(
+            "target-a",
+            &f.rt.get_task("target-a").unwrap().snapshot,
+            &"p-bug-0040:implicit".to_string(),
+            ha_types::ConsoleAgentRole::Implicit,
+        );
+        // Count consumption by ENTRY marker, not by text: the origin-anchor prefix nests an
+        // already-anchored directive (pre-existing baseline behaviour, out of BUG-0040 scope),
+        // so raw text occurrence is not a valid entry counter. Two committed entries must
+        // surface as two update markers; text equality must never merge them into one.
+        let joined = first_messages
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let consumed = joined.matches("[任务指令更新 @").count();
+        assert_eq!(
+            consumed, 2,
+            "each committed entry must be consumed, never deduplicated by text: {first_messages:?}"
+        );
+        let committed = f
+            .rt
+            .read_task_journal_tail("target-a", 100)
+            .iter()
+            .filter(|e| {
+                e.kind == "task.updated"
+                    && e.data
+                        .get("directive")
+                        .and_then(|v| v.as_str())
+                        .map(|d| d.contains("repeat me"))
+                        .unwrap_or(false)
+            })
+            .count();
+        assert_eq!(committed, 2, "the fixture must really commit two identical directives");
+
+        // Persist with the assembled bound, then assemble again: no replay of consumed entries.
+        f.rt.save_live_turn_context("target-a", crate::LiveTurnContext {
+            holder: "p-bug-0040:implicit".into(),
+            role: ha_types::ConsoleAgentRole::Implicit,
+            workspace_cwd: target.workspace_cwd.clone(),
+            checkpoint_count: 0,
+            seen_journal_len: first_bound,
+            messages: first_messages,
+        });
+        // Second assembly reuses the retained live prefix, so the already-consumed block stays
+        // in the prefix. What must NOT happen is a further append: the count must not grow.
+        let (next_messages, _) = f.rt.assemble_turn_context(
+            "target-a",
+            &f.rt.get_task("target-a").unwrap().snapshot,
+            &"p-bug-0040:implicit".to_string(),
+            ha_types::ConsoleAgentRole::Implicit,
+        );
+        let next_joined = next_messages
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            next_joined.matches("[任务指令更新 @").count(),
+            2,
+            "already-consumed entries must not be re-appended: {next_messages:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn task_update_tool_bug_0040_self_update_cannot_bypass_running_delivery_guard() {
         let f = Bug0040Runtime::new();
         f.install("target-a", TaskStatus::Running, &[]);

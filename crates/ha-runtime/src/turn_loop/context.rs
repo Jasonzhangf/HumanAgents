@@ -106,21 +106,6 @@ impl KernelRuntime {
         let journal_entries = self.store.replay(&self.store.journal_path(task_id));
         let journal_len_at_start = journal_entries.len();
         let saved_ctx = self.take_live_turn_context(task_id);
-        // Captured BEFORE `saved_ctx` is consumed: this is the newest user message already
-        // inside the reused context. `snap.directive` is rebuilt to the NEW directive before
-        // this turn assembles, so comparing `task.updated` against it would filter out the
-        // very update the resumed turn must consume (`BUG-0040`). The fresh path already
-        // carries `snap.directive`, so it dedups against that instead.
-        let resumed_latest_directive: String = saved_ctx
-            .as_ref()
-            .and_then(|ctx| {
-                ctx.messages
-                    .iter()
-                    .rev()
-                    .find(|m| m.role == MessageRole::User)
-                    .map(|m| m.content.trim().to_string())
-            })
-            .unwrap_or_default();
         let can_resume_live = saved_ctx
             .as_ref()
             .map(|ctx| {
@@ -222,25 +207,27 @@ impl KernelRuntime {
         // retained live prefix byte-identical, and does not clear any approval/waiting state.
         // When resuming an active (non-ended) turn, only append entries newly added since
         // `journal_scan_start` so the entire prior KV-cache prefix stays byte-identical.
+        //
+        // Consumption is decided by this assembly's Journal WINDOW, never by comparing message
+        // text: every entry inside the window was not folded into `messages` yet, so it must be
+        // consumed exactly once, and two identical directives committed as two entries are two
+        // distinct instructions (`BUG-0040`). The returned upper bound is the cursor the save
+        // points must persist — they must never advance it to `replay().len()` on their own.
         let mut followup_inputs: Vec<String> = Vec::new();
         let mut followup_images: Vec<ha_types::ImageAttachment> = Vec::new();
         let mut active_provider_notices: Vec<String> = Vec::new();
-        // Dedup baseline: the retained live path compares against the newest user message already
-        // inside the reused context (captured above, before `saved_ctx` was consumed); the fresh
-        // path already carries `snap.directive`, so it dedups against that.
-        let snap_directive = snap.directive.trim();
-        let resumed_latest_directive = resumed_latest_directive.trim().to_string();
-        let directive_baseline = if resumed_live {
-            resumed_latest_directive.as_str()
-        } else {
-            snap_directive
-        };
+        // The newest committed directive inside this assembly's window. On the fresh path the
+        // message prefix already carries `snap.directive`, but `snap` may have been captured
+        // BEFORE this window (`turn_loop/mod.rs`); the newest in-window update is then newer and
+        // must be the last directive the model sees. Only that single newest entry is appended,
+        // so a superseded directive can never land after the current one.
+        let mut newest_window_directive: Option<(String, String)> = None;
         for entry in &journal_entries[journal_scan_start..] {
             if entry.kind == "task.input" {
                 if let Some(txt) = entry.data.get("text").and_then(|v| v.as_str()) {
                     let t = txt.trim();
                     if !t.is_empty()
-                        && t != directive_baseline
+                        && t != snap.directive.trim()
                         && !t.starts_with("[Provider 失败闭合上报")
                     {
                         followup_inputs.push(format!("[最新回复/输入 @ {}]\n{}", entry.ts, t));
@@ -256,11 +243,15 @@ impl KernelRuntime {
             } else if entry.kind == "task.updated" {
                 if let Some(d) = entry.data.get("directive").and_then(|v| v.as_str()) {
                     let t = d.trim();
-                    if !t.is_empty() && t != directive_baseline {
-                        followup_inputs.push(format!(
-                            "[任务指令更新 @ {}]\n{}",
-                            entry.ts, t
-                        ));
+                    if !t.is_empty() {
+                        if resumed_live {
+                            // Every in-window entry is unconsumed by construction; Journal order
+                            // is commit order, so appending them preserves monotonic time order.
+                            followup_inputs.push(format!("[任务指令更新 @ {}]\n{}", entry.ts, t));
+                        } else {
+                            newest_window_directive =
+                                Some((entry.ts.clone(), t.to_string()));
+                        }
                     }
                 }
             } else if entry.kind == "provider.escalation" {
@@ -284,6 +275,19 @@ impl KernelRuntime {
                     if let Some(txt) = entry.data.get("text").and_then(|v| v.as_str()) {
                         active_provider_notices.push(txt.trim().to_string());
                     }
+                }
+            }
+        }
+        // Fresh path: `snap` is captured before this assembly (`turn_loop/mod.rs`), so the window
+        // can already hold a newer committed directive. Only the NEWEST in-window update is
+        // appended, and it is appended after the prefix directive, so a superseded directive can
+        // never land after the current one. The text comparison here only suppresses restating an
+        // instruction that is already present verbatim in the prefix; it never decides consumption
+        // (the returned cursor advances past the entry either way).
+        if !resumed_live {
+            if let Some((ts, d)) = newest_window_directive {
+                if d != snap.directive.trim() {
+                    followup_inputs.push(format!("[任务指令更新 @ {}]\n{}", ts, d));
                 }
             }
         }

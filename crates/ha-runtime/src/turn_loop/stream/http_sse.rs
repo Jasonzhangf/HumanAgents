@@ -21,6 +21,7 @@ impl KernelRuntime {
         role: ConsoleAgentRole,
         allowed: &'static [&'static str],
         is_reviewer_subagent: bool,
+        journal_consumed_bound: usize,
     ) -> Vec<ModelMessage> {
         let mut turn_file_changes: Vec<FileChangeRecord> = Vec::new();
         let mut turn_tool_trace: Vec<String> = Vec::new();
@@ -595,6 +596,7 @@ impl KernelRuntime {
                             turn_tool_trace,
                             last_failed_tool,
                             consecutive_tool_failures,
+                            journal_consumed_bound,
                         )
                         .await;
                     if turn_ended {
