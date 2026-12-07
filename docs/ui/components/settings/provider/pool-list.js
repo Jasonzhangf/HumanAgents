@@ -92,8 +92,8 @@ export function createPoolListRenderer(state) {
                 : `<div style="margin-top:6px;padding:5px 8px;border-radius:6px;font-size:11.5px;background:rgba(239,68,68,0.12);border:1px solid rgba(248,113,113,0.4);color:#fca5a5;word-break:break-all;">✗ 探针验证失败（${esc(formatDurationMs(rowProbe.latencyMs || 0))}）：${esc(rowProbe.error || '未知错误')}</div>`))
             : '';
           const rowQuotaHtml = supportsQuota ? renderQuotaBarHtml(state.rowQuotaMap[p.id]) : '';
-          return `<div class="acct-machine-row" style="flex-direction:column;align-items:stretch;gap:0;padding:9px 11px;">
-            <div style="display:flex;align-items:center;gap:8px;">
+          return `<div class="acct-machine-row prov-pool-row">
+            <div class="prov-pool-row-head">
               <div style="flex:1;min-width:0;">
                 <div class="acct-machine-main" style="gap:6px;flex-wrap:wrap;">
                   <span class="acct-dot ${p.enabled !== false ? 'ok' : 'off'}"></span>
@@ -105,12 +105,12 @@ export function createPoolListRenderer(state) {
                 </div>
                 <div class="muted" style="font-size:11px;margin-top:3px;word-break:break-all;">${esc(details)}</div>
               </div>
-              <span style="display:inline-flex;gap:4px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;">
-                ${supportsQuota ? `<button type="button" class="subtle-btn" data-prov-row-quota="${esc(p.id)}" ${state.rowQuotaMap[p.id]?.loading ? 'disabled' : ''} style="font-size:11px;padding:2px 7px;">刷新额度</button>` : ''}
-                <button type="button" class="subtle-btn" data-prov-row-probe="${esc(p.id)}" ${rowProbe?.running ? 'disabled' : ''} style="font-size:11px;padding:2px 7px;">${rowProbe?.running ? '验证中…' : '验证探针'}</button>
-                <button type="button" class="subtle-btn" data-prov-edit="${esc(p.id)}" style="font-size:11px;padding:2px 7px;">编辑</button>
-                <button type="button" class="subtle-btn" data-prov-toggle="${esc(p.id)}" style="font-size:11px;padding:2px 7px;">${p.enabled !== false ? '停用' : '启用'}</button>
-                <button type="button" class="subtle-btn danger-btn" data-prov-delete="${esc(p.id)}" style="font-size:11px;padding:2px 7px;">移除</button>
+              <span class="prov-pool-actions">
+                ${supportsQuota ? `<button type="button" class="subtle-btn" data-prov-row-quota="${esc(p.id)}" ${state.rowQuotaMap[p.id]?.loading ? 'disabled' : ''}>刷新额度</button>` : ''}
+                <button type="button" class="subtle-btn" data-prov-row-probe="${esc(p.id)}" ${rowProbe?.running ? 'disabled' : ''}>${rowProbe?.running ? '验证中…' : '验证探针'}</button>
+                <button type="button" class="subtle-btn" data-prov-edit="${esc(p.id)}">编辑</button>
+                <button type="button" class="subtle-btn" data-prov-toggle="${esc(p.id)}">${p.enabled !== false ? '停用' : '启用'}</button>
+                <button type="button" class="subtle-btn danger-btn" data-prov-delete="${esc(p.id)}">移除</button>
               </span>
             </div>
             ${rowQuotaHtml}
@@ -413,7 +413,7 @@ export function createPoolListRenderer(state) {
         if (Number.isFinite(num)) parts.push(`Credits ${num >= 1000 ? `${(num / 1000).toFixed(1)}K` : num.toFixed(0)}`);
       }
       if (parts.length === 0) return '';
-      return `<div style="grid-column:2 / 4;font-size:11px;color:${q.limitReached ? '#fca5a5' : '#86efac'};margin-top:-3px;">订阅额度：${esc(parts.join(' · '))}</div>`;
+      return `<div class="prov-route-quota" style="color:${q.limitReached ? '#fca5a5' : '#86efac'};">订阅额度：${esc(parts.join(' · '))}</div>`;
     };
 
     const roleBuiltInEffortLabel = (slotKey) => {
@@ -465,18 +465,37 @@ export function createPoolListRenderer(state) {
           ...(fbModel && !fbModels.includes(fbModel) ? [`<option value="${esc(fbModel)}" selected>${esc(fbModel)}</option>`] : []),
         ].join('');
         fbRow = `
-          <span style="font-size:11px;color:var(--muted);padding-left:10px;">↳ 失效备用</span>
-          <select class="ws-modal-input" data-route-fb-prov="${slotKey}" style="font-size:11.5px;opacity:0.88;">${fbProvOpts}</select>
-          <select class="ws-modal-input" data-route-fb-model="${slotKey}" style="font-size:11.5px;opacity:0.88;">${fbModelOpts}</select>
-          <span></span>
+          <div class="prov-route-fb-row">
+            <span class="prov-route-fb-label">↳ 失效备用</span>
+            <label class="prov-route-cell">
+              <span class="prov-route-field-label">备用 Provider</span>
+              <select class="ws-modal-input prov-route-select prov-route-fb-select" data-route-fb-prov="${slotKey}">${fbProvOpts}</select>
+            </label>
+            <label class="prov-route-cell">
+              <span class="prov-route-field-label">备用模型</span>
+              <select class="ws-modal-input prov-route-select prov-route-fb-select" data-route-fb-model="${slotKey}">${fbModelOpts}</select>
+            </label>
+            <span class="prov-route-fb-spacer"></span>
+          </div>
         `;
       }
       return `
-        <div style="display:grid;grid-template-columns:140px 1fr 1fr 112px;gap:6px 8px;align-items:center;padding-bottom:6px;border-bottom:1px solid rgba(255,255,255,0.05);">
-          <span style="font-size:12px;color:#cbd5e1;">${esc(title)}</span>
-          <select class="ws-modal-input" data-route-prov="${slotKey}">${provOptions}</select>
-          <select class="ws-modal-input" data-route-model="${slotKey}">${modelOptions}</select>
-          ${effortSelectHtml}
+        <div class="prov-route-card">
+          <div class="prov-route-main-row">
+            <span class="prov-route-role-title">${esc(title)}</span>
+            <label class="prov-route-cell">
+              <span class="prov-route-field-label">Provider ID</span>
+              <select class="ws-modal-input prov-route-select" data-route-prov="${slotKey}">${provOptions}</select>
+            </label>
+            <label class="prov-route-cell">
+              <span class="prov-route-field-label">选用模型</span>
+              <select class="ws-modal-input prov-route-select" data-route-model="${slotKey}">${modelOptions}</select>
+            </label>
+            <label class="prov-route-cell prov-route-effort-cell">
+              <span class="prov-route-field-label">思考档位</span>
+              ${effortSelectHtml}
+            </label>
+          </div>
           ${renderInlineRouteQuota(effectiveProv)}
           ${fbRow}
         </div>
@@ -486,18 +505,18 @@ export function createPoolListRenderer(state) {
     const bodyHtml = `
       <div class="muted" style="font-size:11.5px;">配置文件真源：${esc(configPath)} · Provider 只管理连接凭据与可用模型目录，具体选用模型在下方「默认与角色路由」中配置。</div>
       ${shared.feedbackText ? `<div class="msg system" style="margin:0;padding:7px 10px;font-size:12px;">${esc(shared.feedbackText)}</div>` : ''}
-      <div class="acct-section-head" style="display:flex;justify-content:space-between;align-items:center;">
+      <div class="acct-section-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
         <span>一、Provider 配置池（${pool.length}）</span>
         ${!state.cardMode ? '<button type="button" class="send-btn" id="prov-open-add" style="font-size:11.5px;padding:4px 10px;">+ 添加 Provider</button>' : ''}
       </div>
-      <div class="acct-machines-list" style="max-height:200px;overflow-y:auto;">${poolRowsHtml}</div>
+      <div class="acct-machines-list prov-pool-list">${poolRowsHtml}</div>
       ${renderWizardCard()}
-      <form id="prov-defaults-form" class="ws-modal-form" style="padding:11px;border:1px solid rgba(255,255,255,0.1);border-radius:8px;gap:8px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;">
+      <form id="prov-defaults-form" class="ws-modal-form prov-route-form">
+        <div class="prov-route-head">
           <strong style="font-size:12.5px;">二、默认选择与子 Agent 角色路由（Provider + 模型）</strong>
           <span class="muted" style="font-size:11px;">先选 Provider ID，再从该 Provider 的模型列表选择模型</span>
         </div>
-        <div style="display:grid;grid-template-columns:140px 1fr 1fr 112px;gap:8px;font-size:11px;" class="muted">
+        <div class="prov-route-col-header muted">
           <span>作用域 / 角色</span>
           <span>Provider ID</span>
           <span>选用模型</span>

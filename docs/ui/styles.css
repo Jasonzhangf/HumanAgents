@@ -5412,3 +5412,173 @@ body.is-col-resizing {
   border-color: rgba(56, 189, 248, 0.72);
   background: rgba(56, 189, 248, 0.14);
 }
+
+/* Provider Settings: responsive pool list & role-routing cards */
+.prov-pool-list {
+  max-height: 220px;
+  overflow-y: auto;
+}
+.prov-pool-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: 9px 11px;
+}
+.prov-pool-row-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.prov-pool-actions {
+  display: inline-flex;
+  gap: 4px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.prov-pool-actions > button {
+  font-size: 11px;
+  padding: 2px 7px;
+}
+.prov-route-form {
+  padding: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+  gap: 8px;
+}
+.prov-route-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+}
+.prov-route-col-header {
+  display: grid;
+  grid-template-columns: 148px 1fr 1fr 112px;
+  gap: 8px;
+  font-size: 11px;
+}
+.prov-route-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+.prov-route-main-row,
+.prov-route-fb-row {
+  display: grid;
+  grid-template-columns: 148px 1fr 1fr 112px;
+  gap: 6px 8px;
+  align-items: center;
+}
+.prov-route-role-title {
+  font-size: 12px;
+  color: #cbd5e1;
+  font-weight: 500;
+}
+.prov-route-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.prov-route-field-label {
+  display: none;
+  font-size: 11px;
+  color: var(--muted);
+}
+.prov-route-select {
+  width: 100%;
+  min-width: 0;
+}
+.prov-route-fb-label {
+  font-size: 11px;
+  color: var(--muted);
+  padding-left: 10px;
+}
+.prov-route-fb-select {
+  font-size: 11.5px;
+  opacity: 0.9;
+}
+.prov-route-quota {
+  font-size: 11px;
+  padding-left: 156px;
+}
+
+@media (max-width: 759px) {
+  .prov-pool-list {
+    max-height: none;
+    overflow: visible;
+  }
+  .prov-pool-row-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .prov-pool-actions {
+    justify-content: flex-start;
+    gap: 6px;
+  }
+  .prov-pool-actions > button {
+    font-size: 12px;
+    padding: 5px 10px;
+  }
+  .prov-route-form {
+    padding: 10px;
+    gap: 10px;
+  }
+  .prov-route-col-header,
+  .prov-route-fb-spacer {
+    display: none;
+  }
+  .prov-route-card {
+    padding: 10px 11px;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.025);
+    gap: 8px;
+  }
+  .prov-route-main-row,
+  .prov-route-fb-row {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .prov-route-role-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: #f8fafc;
+    padding-bottom: 4px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  .prov-route-field-label {
+    display: block;
+  }
+  .prov-route-select {
+    font-size: 13.5px;
+    padding: 8px 10px;
+    min-height: 38px;
+  }
+  .prov-route-quota {
+    padding-left: 0;
+    font-size: 11.5px;
+  }
+  .prov-route-fb-row {
+    margin-top: 2px;
+    padding-top: 8px;
+    border-top: 1px dashed rgba(255, 255, 255, 0.1);
+  }
+  .prov-route-fb-label {
+    padding-left: 0;
+    font-size: 11.5px;
+    font-weight: 500;
+  }
+  #prov-defaults-form .ws-modal-footer > button[type="submit"] {
+    width: 100%;
+    min-height: 40px;
+    font-size: 13.5px;
+  }
+}
