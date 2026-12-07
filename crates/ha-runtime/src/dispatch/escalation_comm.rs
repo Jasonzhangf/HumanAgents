@@ -366,19 +366,30 @@ impl KernelRuntime {
                             .to_string(),
                     ));
                 }
-                // Unified Human Adjudication Gateway: Project Explicit Agents act as autonomous Managers
-                // during execution/startup-diagnosis/CEO-originated work and NEVER disturb the user directly
-                // for execution-phase exceptions — route unresolvable exceptions through CEO (`gp-mvp:ceo`).
+                // Unified Human Adjudication Gateway: Project Explicit Agents act as autonomous Managers.
+                // NEVER allow Explicit to call `ask.user` on internal/agent-created/implicit/child tasks
+                // or during execution/startup-diagnosis/CEO-originated work — adjudicate directly!
                 if caller_role == ha_types::ConsoleAgentRole::Explicit {
+                    let is_internal_or_non_user_task = snap
+                        .creator_id
+                        .as_deref()
+                        .map(|c| c != "user")
+                        .unwrap_or(false)
+                        || snap.parent_task_id.is_some()
+                        || snap
+                            .agent_key
+                            .as_deref()
+                            .map(|k| k.ends_with(":implicit") || k.ends_with(":patrol") || k.ends_with(":memory"))
+                            .unwrap_or(false);
                     let originated_from_ceo = snap.creator_id.as_deref() == Some(ha_types::DEFAULT_CEO_AGENT_KEY)
                         || snap.ticket_id.as_deref().map(|t| t.starts_with("tkt-ceo-")).unwrap_or(false);
                     let is_system_diag = snap.title.contains("[启动诊断]")
                         || snap.title.contains("[生命周期守护")
                         || snap.creator_id.as_deref() == Some("framework-monitor");
                     let has_dispatched_execution = self.has_inflight_delegations(task_id);
-                    if originated_from_ceo || is_system_diag || has_dispatched_execution {
+                    if is_internal_or_non_user_task || originated_from_ceo || is_system_diag || has_dispatched_execution {
                         return Some(err(format!(
-                            "执行期裁决与统一出口红线：当前任务已处于执行/启动诊断阶段（或源自 CEO），项目显式 Agent 禁止直接调用 ask.user 打扰人类。请先按最正规、合架构、安全的方式自主裁决推进；仅当确实无法在正常正规安全条件下执行时，调用 approval.escalate 或 comm.send(to=\"{}\", ...) 上报 CEO，由 CEO 统一评估并决定是否向人类寻求裁决。",
+                            "内部工程裁决红线：当前任务属于内部执行/子任务/系统诊断或源自 CEO，严禁通过 ask.user 甩给人类。请先核实代码与任务事实（复杂时可派 task.create(subagentRole=\"reviewer\") 独立审查）后直接自主裁决（approval.approve / approval.reject / task.update / task.close）；仅当确实无法判断且影响全局时，调用 approval.escalate 或 ask.agent 上报 CEO（{}）。",
                             ha_types::DEFAULT_CEO_AGENT_KEY
                         )));
                     }

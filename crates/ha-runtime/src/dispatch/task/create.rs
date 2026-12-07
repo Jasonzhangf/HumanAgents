@@ -202,31 +202,6 @@ impl KernelRuntime {
                 {
                     parsed_subagent_role = Some(ha_types::SubagentRole::Worker);
                 }
-                // Narrow Duplicate-Dispatch Guard: only prevent spawning an identical live sibling
-                // under the exact same parent task (never globally block follow-up phases).
-                let norm_title = title.trim().to_lowercase();
-                if !norm_title.is_empty() {
-                    let dup_same_parent = {
-                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                        st.tasks.values().find(|t| {
-                            !t.archived
-                                && t.stage != Some(TaskStage::Closed)
-                                && t.parent_task_id.as_deref() == Some(task_id)
-                                && matches!(
-                                    t.status,
-                                    ha_types::TaskStatus::Created
-                                        | ha_types::TaskStatus::Queued
-                                        | ha_types::TaskStatus::Running
-                                )
-                                && t.title.trim().to_lowercase() == norm_title
-                        }).map(|t| (t.task_id.clone(), t.title.clone()))
-                    };
-                    if let Some((dup_id, dup_title)) = dup_same_parent {
-                        return Some(err(format!(
-                            "同父任务重复派发拦截：当前任务下已存在相同标题的在途子任务（{dup_id}：「{dup_title}」），请等待其完成或使用不同标题。"
-                        )));
-                    }
-                }
                 // Mint a hierarchical Ticket / Sub-Ticket for every dispatch so the full chain
                 // (`tkt-0001` -> `tkt-0001.1` -> `tkt-0001.1.1`) is deterministically coded and
                 // every returned summary flows strictly back to its issuer.
