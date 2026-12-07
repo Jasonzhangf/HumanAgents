@@ -165,16 +165,34 @@ impl KernelRuntime {
                         | ha_types::ConsoleAgentRole::Ceo
                         | ha_types::ConsoleAgentRole::Patrol
                 ) && !is_cross_project;
+                let explicit_requested_reviewer = matches!(
+                    caller_role,
+                    ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+                ) && !is_cross_project
+                    && raw_subagent_role
+                        .map(|s| s.eq_ignore_ascii_case("reviewer"))
+                        .unwrap_or(false);
                 if is_explicit_local_dispatch {
                     depends_on.clear();
                     write_scope.clear();
                 }
-                let mut parsed_subagent_role: Option<ha_types::SubagentRole> = if is_explicit_local_dispatch {
-                    None
+                let mut parsed_subagent_role: Option<ha_types::SubagentRole> =
+                    if explicit_requested_reviewer {
+                        Some(ha_types::SubagentRole::Reviewer)
+                    } else if is_explicit_local_dispatch {
+                        None
+                    } else {
+                        raw_subagent_role.and_then(|s| {
+                            serde_json::from_value(serde_json::Value::String(s.to_lowercase())).ok()
+                        })
+                    };
+                let to_agent = if explicit_requested_reviewer {
+                    let rev_proj = target_proj_id
+                        .as_deref()
+                        .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
+                    Some(format!("{rev_proj}:reviewer"))
                 } else {
-                    raw_subagent_role.and_then(|s| {
-                        serde_json::from_value(serde_json::Value::String(s.to_lowercase())).ok()
-                    })
+                    to_agent
                 };
                 // Default omitted `subagentRole` for Implicit local subtasks to `Worker` so
                 // dispatch never deadlocks on a missing enum field.

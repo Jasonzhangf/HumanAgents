@@ -126,6 +126,10 @@ mod tests {
         assert!(worker.contains("Strict Mechanical Execution") && !worker.contains("Swarm Scheduler"));
         let reviewer = reviewer_system_prompt();
         assert!(reviewer.contains("Result Correctness") && reviewer.contains("Plan Conformance") && reviewer.contains("verdict=\"rejected\""));
+        let explicit = role_system_prompt(ha_types::ConsoleAgentRole::Explicit);
+        assert!(explicit.contains("subagentRole=\"reviewer\"") && explicit.contains("Verify Truth First"));
+        let ceo = role_system_prompt(ha_types::ConsoleAgentRole::Ceo);
+        assert!(ceo.contains("subagentRole=\"reviewer\"") && ceo.contains("Verify Truth First"));
     }
 
     #[test]
