@@ -49,7 +49,7 @@ impl KernelRuntime {
 
         let is_readonly_role = matches!(
             snap.subagent_role,
-            Some(SubagentRole::Planner | SubagentRole::Reviewer)
+            Some(SubagentRole::Planner | SubagentRole::Reviewer | SubagentRole::Auditor)
         ) || matches!(
             ConsoleAgentRole::from_agent_key(holder),
             ConsoleAgentRole::Ceo | ConsoleAgentRole::Memory

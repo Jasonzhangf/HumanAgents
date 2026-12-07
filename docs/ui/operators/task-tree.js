@@ -20,6 +20,8 @@ const ROLE_SUFFIX_LABELS = {
   explicit: '显式 Agent',
   implicit: '隐式编排 Agent',
   memory: '记忆 Agent',
+  reviewer: '独立 Reviewer',
+  auditor: '深度审计 Auditor',
   ceo: 'CEO',
 };
 
