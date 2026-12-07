@@ -29,11 +29,21 @@ export function captureScrollState(root) {
     rootTop: root.scrollTop || 0,
     rootLeft: root.scrollLeft || 0,
     descendants: new Map(),
+    expandedClamps: new Set(),
   };
   const bucketCounts = new Map();
+  const clampCounts = new Map();
   const nodes = root.querySelectorAll('*');
   for (let i = 0; i < nodes.length; i += 1) {
     const el = nodes[i];
+    if (el.classList && el.classList.contains('card-clamp-2')) {
+      const textSig = String(el.textContent || '').trim().slice(0, 64);
+      const cIdx = clampCounts.get(textSig) || 0;
+      clampCounts.set(textSig, cIdx + 1);
+      if (el.classList.contains('is-expanded')) {
+        saved.expandedClamps.add(`${textSig}#${cIdx}`);
+      }
+    }
     const top = el.scrollTop || 0;
     const left = el.scrollLeft || 0;
     if (top === 0 && left === 0) continue;
@@ -47,6 +57,19 @@ export function captureScrollState(root) {
 
 export function restoreScrollState(root, saved, opts = {}) {
   if (!root || !saved) return;
+  if (saved.expandedClamps && saved.expandedClamps.size > 0) {
+    const clampCounts = new Map();
+    const clamps = root.querySelectorAll('.card-clamp-2');
+    for (let i = 0; i < clamps.length; i += 1) {
+      const el = clamps[i];
+      const textSig = String(el.textContent || '').trim().slice(0, 64);
+      const cIdx = clampCounts.get(textSig) || 0;
+      clampCounts.set(textSig, cIdx + 1);
+      if (saved.expandedClamps.has(`${textSig}#${cIdx}`)) {
+        el.classList.add('is-expanded');
+      }
+    }
+  }
   if (opts.restoreRootTop !== false) {
     root.scrollTop = saved.rootTop;
   }
