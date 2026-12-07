@@ -1,4 +1,14 @@
 use super::*;
+use ha_types::ApprovalOutcome;
+
+/// A resolved approval plus the authoritative outcome that produced it.
+///
+/// Callers that report the decision back (tool receipts, HTTP, UI) read `outcome` instead of
+/// inferring success from a task snapshot, so "approved" can never be reported for a refusal.
+pub struct ApprovalResolution {
+    pub task: ProjectedTask,
+    pub outcome: ApprovalOutcome,
+}
 
 impl KernelRuntime {
     /// Resolve a pending approval or escalation:
@@ -12,6 +22,20 @@ impl KernelRuntime {
         actor: &str,
         note: Option<&str>,
     ) -> Result<ProjectedTask, KernelError> {
+        Ok(self
+            .resolve_task_approval_decision(task_id, decision, actor, note)
+            .await?
+            .task)
+    }
+
+    /// Same as [`Self::resolve_task_approval`] but also returns what the decision actually did.
+    pub async fn resolve_task_approval_decision(
+        self: &Arc<Self>,
+        task_id: &str,
+        decision: &str,
+        actor: &str,
+        note: Option<&str>,
+    ) -> Result<ApprovalResolution, KernelError> {
         self.resolve_task_approval_with_images(task_id, decision, actor, note, Vec::new())
             .await
     }
@@ -23,7 +47,7 @@ impl KernelRuntime {
         actor: &str,
         note: Option<&str>,
         images: Vec<ImageAttachment>,
-    ) -> Result<ProjectedTask, KernelError> {
+    ) -> Result<ApprovalResolution, KernelError> {
         let snap = self
             .state
             .read()
@@ -129,7 +153,10 @@ impl KernelRuntime {
                 );
             }
             self.broadcast_update("task.escalation", json!({ "taskId": task_id }));
-            return Ok(self.get_task(task_id).unwrap());
+            return Ok(ApprovalResolution {
+                task: self.get_task(task_id).unwrap(),
+                outcome: ApprovalOutcome::Escalated,
+            });
         }
 
         if norm == "reject" || norm == "rejected" {
@@ -195,7 +222,10 @@ impl KernelRuntime {
                     json!({ "taskId": task_id, "decision": "permission_rejected_continue" }),
                 );
                 let _ = self.enqueue(task_id);
-                return Ok(self.get_task(task_id).unwrap());
+                return Ok(ApprovalResolution {
+                    task: self.get_task(task_id).unwrap(),
+                    outcome: ApprovalOutcome::Rejected,
+                });
             }
 
             let reject_reason = note
@@ -278,7 +308,10 @@ impl KernelRuntime {
             self.notify_dag_reevaluation(task_id, "approval_rejected");
             let _ = self.inspect_task_anomalies();
             self.drain_queue();
-            return Ok(self.get_task(task_id).unwrap());
+            return Ok(ApprovalResolution {
+                task: self.get_task(task_id).unwrap(),
+                outcome: ApprovalOutcome::Rejected,
+            });
         }
 
         if norm == "approve" || norm == "approved" {
@@ -325,7 +358,12 @@ impl KernelRuntime {
                     "task.updated",
                     json!({ "taskId": task_id, "decision": "approve_refused_capability", "capability": cap }),
                 );
-                return Ok(self.get_task(task_id).unwrap());
+                // The call itself was accepted (the request is now on the human's desk), but the
+                // approval did NOT grant anything. Report that truth instead of `approved`.
+                return Ok(ApprovalResolution {
+                    task: self.get_task(task_id).unwrap(),
+                    outcome: ApprovalOutcome::ApproveRefusedCapability(cap),
+                });
             }
 
             let mut approve_note = note
@@ -414,7 +452,10 @@ impl KernelRuntime {
                 self.notify_dag_reevaluation(task_id, "approval_approved");
                 let _ = self.inspect_task_anomalies();
                 self.drain_queue();
-                return Ok(self.get_task(task_id).unwrap());
+                return Ok(ApprovalResolution {
+                    task: self.get_task(task_id).unwrap(),
+                    outcome: ApprovalOutcome::Approved,
+                });
             }
 
             // Restore execution ownership back to the task's executor (`agent_key`, e.g. `:implicit`)
@@ -463,7 +504,10 @@ impl KernelRuntime {
                 "task.updated",
                 json!({ "taskId": task_id, "decision": "approved" }),
             );
-            return Ok(self.get_task(task_id).unwrap());
+            return Ok(ApprovalResolution {
+                task: self.get_task(task_id).unwrap(),
+                outcome: ApprovalOutcome::Approved,
+            });
         }
 
         Err(KernelError::Invalid(format!(

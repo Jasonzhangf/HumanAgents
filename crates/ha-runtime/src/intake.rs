@@ -218,7 +218,8 @@ impl KernelRuntime {
                 }
                 let t = self
                     .resolve_task_approval_with_images(&wtid, "approve", "human", Some(text), images)
-                    .await?;
+                    .await?
+                    .task;
                 return Ok(json!({ "decision": { "kind": "resumed", "taskId": wtid }, "task": t }));
             }
         }

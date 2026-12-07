@@ -1,6 +1,22 @@
 use super::*;
 use ha_operators::tool_ops::{is_permission_block_error, is_pure_readonly_tool};
 
+/// Attaches a failed escalation to the tool result so the failure cannot be swallowed.
+///
+/// A failed escalation means the task is NOT waiting for any approver: ending the turn on it
+/// would drop the block with no human approval, no hand-off and no recovery owner. The result is
+/// therefore forced to `ok = false` and carries the real error to the model.
+fn record_escalation_failure(
+    res: &mut ha_types::ToolResult,
+    hint: &str,
+    err: &ha_types::KernelError,
+) {
+    res.ok = false;
+    res.output.push_str(&format!(
+        "\n（{hint}失败：{err}。本任务未进入待审批状态，请立即调用 turn.end(outcome=\"failed\", summary=\"审批升级失败：{err}\") 把该阻塞交回责任人，不要重试该命令。）"
+    ));
+}
+
 impl KernelRuntime {
     pub(super) async fn execute_turn_tools(
         self: &Arc<Self>,
@@ -229,7 +245,7 @@ impl KernelRuntime {
                             let capability_hint = capability
                                 .map(|c| format!("\n{}", c.agent_approval_limitation()))
                                 .unwrap_or_default();
-                            let _ = self.escalate_task_blocked_with_capability(
+                            match self.escalate_task_blocked_with_capability(
                                 task_id,
                                 ha_types::ApprovalKind::Permission,
                                 &format!(
@@ -240,8 +256,14 @@ impl KernelRuntime {
                                 &[],
                                 &holder,
                                 capability,
-                            );
-                            turn_ended = true;
+                            ) {
+                                Ok(_) => turn_ended = true,
+                                // Never swallow this: the journal append inside can fail, and a
+                                // failed escalation means the task is NOT waiting for anyone.
+                                Err(e) => {
+                                    record_escalation_failure(&mut res, "升级审批", &e)
+                                }
+                            }
                         }
                         res
                     };
@@ -451,4 +473,92 @@ impl KernelRuntime {
             consecutive_tool_failures,
         )
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    /// A failed escalation must surface on the tool result, never be dropped into `turn_ended`.
+    ///
+    /// The failure is injected for real: the task journal is made read-only so the escalation's
+    /// authoritative `journal append` fails, proving the `Err` branch is reachable — then the
+    /// handler is asserted to flip `ok=false` and carry the error plus the required next step.
+    #[tokio::test]
+    async fn failed_capability_escalation_is_surfaced_not_swallowed() {
+        let dir = std::env::temp_dir()
+            .join(format!("ha-esc-fail-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "esc-failure".into(),
+                    directive: "clean dir".into(),
+                    project_id: Some("p1".into()),
+                    agent_key: Some("p1:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let tid = task.snapshot.task_id.clone();
+
+        let journal = rt.store.journal_path(&tid);
+        let readonly = std::fs::metadata(&journal).unwrap().permissions();
+        let mut locked = readonly.clone();
+        locked.set_readonly(true);
+        std::fs::set_permissions(&journal, locked).unwrap();
+
+        let resolved = rt
+            .escalate_task_blocked_with_capability(
+                &tid,
+                ha_types::ApprovalKind::Permission,
+                "工具 exec_command 权限受阻：sandbox: bulk delete requires prior permission approval",
+                &[],
+                "p1:implicit",
+                Some(ha_types::BlockedCapability::BulkDelete),
+            );
+        std::fs::set_permissions(&journal, readonly).unwrap();
+        let err = resolved.expect_err(
+            "a journal append failure must surface as Err — otherwise the block is lost silently",
+        );
+
+        let mut res = ha_types::ToolResult {
+            call_id: "c-esc".into(),
+            name: "exec_command".into(),
+            ok: false,
+            output: "sandbox: bulk delete requires prior permission approval".into(),
+            semantic: None,
+        };
+        record_escalation_failure(&mut res, "升级人类审批", &err);
+        assert!(!res.ok, "an escalation failure must never look like a successful block");
+        assert!(
+            res.output.contains("升级人类审批失败"),
+            "the real error must reach the model: {}",
+            res.output
+        );
+        assert!(
+            res.output.contains(&err.to_string()),
+            "the error text must be preserved verbatim: {}",
+            res.output
+        );
+        assert!(
+            res.output.contains("turn.end(outcome=\"failed\""),
+            "the model must be told to hand the block back, not to stop: {}",
+            res.output
+        );
+        assert!(
+            res.output.contains("本任务未进入待审批状态"),
+            "the failure must state no approver is waiting: {}",
+            res.output
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }

@@ -814,9 +814,10 @@ mod tests {
             .to_string()
             .contains(&bulk_task.snapshot.task_id));
 
-        // Agent-layer approve must NOT resume the task into another doomed retry.
-        let after_agent_approve = rt
-            .resolve_task_approval(
+        // Agent-layer approve must NOT report success and must NOT resume the task into another
+        // doomed retry: the outcome says the capability was refused and the human now holds it.
+        let agent_approve = rt
+            .resolve_task_approval_decision(
                 &bulk_task.snapshot.task_id,
                 "approve",
                 "p2:explicit",
@@ -824,6 +825,15 @@ mod tests {
             )
             .await
             .unwrap();
+        assert_eq!(
+            agent_approve.outcome,
+            ha_types::ApprovalOutcome::ApproveRefusedCapability(
+                ha_types::BlockedCapability::BulkDelete
+            ),
+            "agent approval of a human-only capability is a refusal, not an approval"
+        );
+        assert_eq!(agent_approve.outcome.decision_label(), "approve_refused_capability");
+        let after_agent_approve = agent_approve.task;
         assert_eq!(
             after_agent_approve.snapshot.status,
             TaskStatus::Blocked,

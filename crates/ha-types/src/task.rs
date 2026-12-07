@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use crate::{FileChangeRecord, ImageAttachment, KernelError};
+use crate::{BlockedCapability, FileChangeRecord, ImageAttachment, KernelError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -243,6 +243,43 @@ pub struct PendingApproval {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_capability: Option<crate::BlockedCapability>,
     pub created_at: String,
+}
+
+/// Authoritative outcome of resolving a pending approval.
+///
+/// This is the single source of truth for what a decision actually did. Callers derive the
+/// `decision` they report (tool receipts, HTTP, UI) from it instead of re-reading the task
+/// snapshot, so a receipt can never claim a grant that never happened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalOutcome {
+    /// Permission/feedback granted; the task resumes (or completes) on the same taskId.
+    Approved,
+    /// A human-only capability was requested and an agent layer tried to approve it: nothing was
+    /// granted, execution is not resumed, and the request now waits on the human layer.
+    ApproveRefusedCapability(BlockedCapability),
+    Rejected,
+    Escalated,
+}
+
+impl ApprovalOutcome {
+    /// Stable decision label reported to callers.
+    pub fn decision_label(&self) -> &'static str {
+        match self {
+            Self::Approved => "approved",
+            Self::ApproveRefusedCapability(_) => "approve_refused_capability",
+            Self::Rejected => "rejected",
+            Self::Escalated => "escalated",
+        }
+    }
+
+    /// The capability that was refused, when this outcome is a refusal.
+    pub fn refused_capability(&self) -> Option<BlockedCapability> {
+        match self {
+            Self::ApproveRefusedCapability(cap) => Some(*cap),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
