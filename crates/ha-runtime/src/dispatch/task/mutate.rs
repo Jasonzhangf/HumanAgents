@@ -430,11 +430,12 @@ impl KernelRuntime {
                 if let Some(s) = call.arguments.get("stage").and_then(|v| v.as_str()) {
                     // Terminal state gate (`BUG-0025`): `task.update` must not be a second way to
                     // revive a closed/terminal task. The judge is the one owned by
-                    // `task_lifecycle::transitions::resume_task_by_actor` — same expression, same
-                    // ordering (decide before any journal append); it is not a third rule.
-                    // Only the "revive" stages are gated: e.g. re-writing a display-only stage on
-                    // a closed task stays allowed so the entry cannot become a blanket ban.
-                    let revives = false; // COUNTER-PROOF
+                    // `task_lifecycle::transitions::resume_task_by_actor`
+                    // (`crates/ha-runtime/src/task_lifecycle/transitions.rs:515`) — same
+                    // expression, same ordering (decide before any journal append); it is not a
+                    // third rule. Keep the two literal expressions identical and update both
+                    // together.
+                    let revives = matches!(s, "executing" | "dispatching");
                     if revives
                         && (existing_task.snapshot.stage == Some(TaskStage::Closed)
                             || existing_task.snapshot.status.is_terminal())
