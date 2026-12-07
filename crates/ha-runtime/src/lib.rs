@@ -3465,4 +3465,174 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// Ticket close must install the closed projection and clear the run queue in ONE commit.
+    ///
+    /// The regression this pins: installing the rebuilt snapshot first and dequeuing separately
+    /// left a window where a failed dequeue still broadcast `closed`, so a closed task stayed in
+    /// the run queue and could be dispatched again.
+    #[tokio::test]
+    async fn ticket_close_commits_closed_projection_and_dequeue_together() {
+        let dir = std::env::temp_dir().join(format!("ha-tkt-close-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "ticket bound task".into(),
+                    directive: "close through ticket".into(),
+                    project_id: Some("p1".into()),
+                    creator_id: Some("p1:implicit".into()),
+                    initial_owner: Some("p1:implicit".into()),
+                    agent_key: Some("p1:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let tid = task.snapshot.task_id.clone();
+        let tkt = rt
+            .mint_dispatch_ticket(
+                "p1",
+                None,
+                "bound ticket",
+                "close me",
+                "p1:implicit",
+                None,
+                "p1:implicit",
+                Some(&tid),
+            )
+            .unwrap();
+        // Put the task in the run queue through the single entry, without starting an executor.
+        rt.commit_task_state_and_broadcast(
+            &tid,
+            TaskEvent::new("task.updated").sse("task.updated", json!({ "taskId": tid })),
+            CommitEffect::enqueue(),
+        )
+        .unwrap();
+        assert!(rt.read_state().is_queued(&tid), "precondition: task is queued");
+
+        rt.resolve_or_reject_ticket(&tkt.ticket_id, "p1:implicit", false, "已完成并验收")
+            .expect("ticket resolution must commit the bound task close");
+
+        let closed = rt.get_task(&tid).expect("closed snapshot must stay visible");
+        assert_eq!(closed.snapshot.stage, Some(TaskStage::Closed));
+        assert!(
+            !rt.read_state().is_queued(&tid),
+            "the same close commit must remove the task from the run queue"
+        );
+        // A ticket whose bound task cannot close must surface the failure. Baseline skipped it
+        // (`if let Ok(..)` with no else) while the ticket still reported itself resolved.
+        let blocked = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "ticket bound task 2".into(),
+                    directive: "close must fail".into(),
+                    project_id: Some("p1".into()),
+                    creator_id: Some("p1:implicit".into()),
+                    initial_owner: Some("p1:implicit".into()),
+                    agent_key: Some("p1:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let blocked_tid = blocked.snapshot.task_id.clone();
+        let blocked_tkt = rt
+            .mint_dispatch_ticket(
+                "p1",
+                None,
+                "bound ticket 2",
+                "close must fail",
+                "p1:implicit",
+                None,
+                "p1:implicit",
+                Some(&blocked_tid),
+            )
+            .unwrap();
+        let blocked_journal = rt.store.journal_path(&blocked_tid);
+        std::fs::remove_file(&blocked_journal).expect("journal exists before breaking it");
+        std::fs::create_dir(&blocked_journal).expect("create blocking directory");
+        let failed = rt.resolve_or_reject_ticket(
+            &blocked_tkt.ticket_id,
+            "p1:implicit",
+            false,
+            "不得静默结案",
+        );
+        assert!(
+            failed.is_err(),
+            "a bound task that cannot close must surface the failure, got {failed:?}"
+        );
+        assert!(
+            !matches!(
+                rt.get_task(&blocked_tid).map(|t| t.snapshot.stage),
+                Some(Some(TaskStage::Closed))
+            ),
+            "no in-memory projection may claim a close that never committed"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A failed ownership handback must surface as an error, never as a completed return.
+    ///
+    /// The regression this pins: `return_ownership_to_creator` folded a failed commit into
+    /// `Ok(None)`, so callers saw a legal-looking handback while the creator was never told.
+    #[tokio::test]
+    async fn ownership_handback_surfaces_journal_failure_instead_of_reporting_success() {
+        let dir = std::env::temp_dir().join(format!("ha-handback-fail-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "handback failure".into(),
+                    directive: "must fail loud".into(),
+                    project_id: Some("p1".into()),
+                    creator_id: Some("global:ceo".into()),
+                    initial_owner: Some("p1:implicit".into()),
+                    agent_key: Some("p1:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let tid = task.snapshot.task_id.clone();
+        // Break the task journal for real: a directory cannot be opened as an append-only file.
+        let journal = rt.store.journal_path(&tid);
+        std::fs::remove_file(&journal).expect("journal exists before breaking it");
+        std::fs::create_dir(&journal).expect("create blocking directory");
+
+        let res = rt.return_ownership_to_creator(
+            &tid,
+            &task.snapshot,
+            "p1:implicit",
+            "succeeded",
+            None,
+            "done",
+        );
+        assert!(
+            res.is_err(),
+            "a handback that never reached the Journal must return Err, got {res:?}"
+        );
+        assert!(
+            !matches!(
+                rt.get_task(&tid).map(|t| t.snapshot.stage),
+                Some(Some(TaskStage::ReadyForReview))
+            ),
+            "no projection may claim the handback succeeded"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

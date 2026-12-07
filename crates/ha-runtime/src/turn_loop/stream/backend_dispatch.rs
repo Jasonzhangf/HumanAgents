@@ -17,7 +17,7 @@ impl KernelRuntime {
         agy_effort: Option<String>,
         abort_rx: &mut watch::Receiver<bool>,
     ) -> (
-        std::ops::ControlFlow<()>,
+        std::ops::ControlFlow<Result<(), ha_types::KernelError>>,
         ha_types::ModelEndpointConfig,
         String,
         String,
@@ -142,14 +142,16 @@ impl KernelRuntime {
                                 || ConsoleAgentRole::from_agent_key(&holder)
                                     == ConsoleAgentRole::Implicit;
                             if is_sub_or_implicit {
-                                let _ = self.return_ownership_to_creator(
+                                if let Err(err) = self.return_ownership_to_creator(
                                     task_id,
                                     &latest_snap,
                                     &holder,
                                     "succeeded",
                                     None,
                                     &agy_out.response_text,
-                                );
+                                ) {
+                                    return std::ops::ControlFlow::Break(Err(err));
+                                }
                             } else {
                                 self.ensure_terminal_checkpoint_and_summary(
                                     task_id,
@@ -170,11 +172,11 @@ impl KernelRuntime {
                                 }
                             }
                         }
-                        return std::ops::ControlFlow::Break(());
+                        return std::ops::ControlFlow::Break(Ok(()));
                     }
                     Err(e) => {
                         if *abort_rx.borrow() || e.code == "task.aborted" {
-                            return std::ops::ControlFlow::Break(());
+                            return std::ops::ControlFlow::Break(Ok(()));
                         }
                         self.record_provider_outcome(
                             &resolved_provider_id,
@@ -228,7 +230,7 @@ impl KernelRuntime {
                             &tried_providers,
                             Some(json!({ "backend": "agy", "directive": snap.directive.chars().take(600).collect::<String>() })),
                         );
-                        return std::ops::ControlFlow::Break(());
+                        return std::ops::ControlFlow::Break(Ok(()));
                     }
                 }
         }.await;

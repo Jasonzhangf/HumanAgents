@@ -260,7 +260,7 @@ impl KernelRuntime {
                 allowed,
                 is_reviewer_subagent,
             )
-            .await;
+            .await?;
         Ok(crate::LiveTurnContext {
             holder: holder.clone(),
             role,

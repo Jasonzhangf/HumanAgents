@@ -153,12 +153,14 @@ impl KernelRuntime {
                         if s.subagent_role.is_none() {
                             if let Some(ref bound_tkt) = s.ticket_id {
                                 let is_rej = matches!(outcome, "failed" | "stopped");
-                                let _ = self.resolve_or_reject_ticket(
+                                if let Err(e) = self.resolve_or_reject_ticket(
                                     bound_tkt,
                                     holder,
                                     is_rej,
                                     raw_summary,
-                                );
+                                ) {
+                                    return Some(err(format!("Ticket {bound_tkt} 收口失败：{e}")));
+                                }
                             }
                         }
                         self.cascade_close_reviewed_children(tid, outcome);
@@ -414,33 +416,37 @@ impl KernelRuntime {
                     } else {
                         // Ensure finished task is immediately removed from pending queue so parent
                         // `has_inflight_delegations` accurately reflects that this child has completed.
-                        if let Err(err) = self.dequeue_task(task_id) {
-                            eprintln!("[close_turn] dequeue commit failed for {task_id}: {err}");
+                        if let Err(e) = self.dequeue_task(task_id) {
+                            return Some(err(format!("任务 {task_id} 出队提交失败：{e}；未完成本轮交还")));
                         }
                         // Reconcile any remaining open plan steps before returning ownership
                         self.reconcile_plan_steps_on_terminal(task_id, &outcome);
                         // Return ownership back to creator FIRST so Reviewer ReviewReceipt is minted
                         // cleanly using the typed `explicit_verdict` directly (no outcome hack).
-                        let _ = self.return_ownership_to_creator(
+                        if let Err(e) = self.return_ownership_to_creator(
                             task_id,
                             snap,
                             holder,
                             &outcome,
                             explicit_verdict.as_deref(),
                             &user_summary,
-                        );
+                        ) {
+                            return Some(err(format!("任务 {task_id} 所有权交还失败：{e}；请核对持久化状态后重试")));
+                        }
                         // Record mandatory return summary on the bound hierarchical Ticket/Sub-Ticket:
                         // for top-level ticket-bound tasks, route through `resolve_or_reject_ticket`
                         // so Bug propagation, SSE broadcast, and originator wakeup are never bypassed.
                         if let Some(ref bound_tkt) = snap.ticket_id {
                             let is_rej = matches!(outcome.as_str(), "failed" | "stopped");
                             if snap.subagent_role.is_none() {
-                                let _ = self.resolve_or_reject_ticket(
+                                if let Err(e) = self.resolve_or_reject_ticket(
                                     bound_tkt,
                                     holder,
                                     is_rej,
                                     &user_summary,
-                                );
+                                ) {
+                                    return Some(err(format!("Ticket {bound_tkt} 收口失败：{e}")));
+                                }
                             } else {
                                 let mut tdata = std::collections::BTreeMap::new();
                                 tdata.insert(

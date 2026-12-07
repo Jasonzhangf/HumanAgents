@@ -24,7 +24,7 @@ use super::fields::CommitEffect;
 use super::CommitReport;
 use crate::KernelRuntime;
 use ha_types::{KernelError, TaskSnapshot};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use tokio::sync::{watch, Notify};
@@ -67,6 +67,30 @@ impl KernelRuntime {
         // 5. Detached channels fire outside the state lock.
         report.signal();
         Ok(rebuilt)
+    }
+
+    /// Report a task-state commit failure that a background path cannot return to a caller.
+    ///
+    /// Such a failure means the Journal holds a fact the in-memory projection does not: the creator
+    /// may never learn the turn finished, or a closed task may still sit in the run queue. The error
+    /// is published on the existing anomaly channel (`task.state_anomaly`, consumed by the watchdog
+    /// repair loop and fanned out to holder and creator) with the real cause, instead of being
+    /// folded into a success result.
+    pub(crate) fn report_task_state_commit_failure(
+        &self,
+        task_id: &str,
+        reason: &str,
+        err: &KernelError,
+    ) {
+        eprintln!("[task_state] {reason} for {task_id}: {err}");
+        self.broadcast_update(
+            "task.state_anomaly",
+            json!({
+                "taskId": task_id,
+                "reason": reason,
+                "error": err.to_string(),
+            }),
+        );
     }
 
     /// Install an already-persisted snapshot at startup. Hydration, not a transition: it touches no

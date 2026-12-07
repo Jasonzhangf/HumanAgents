@@ -550,7 +550,7 @@ impl KernelRuntime {
             .rebuild_task_snapshot(task_id)
             .map(|s| s.owner_epoch)
             .unwrap_or(snap.owner_epoch);
-        let handed_ok = if let Ok(_) = task_handoff_op(
+        task_handoff_op(
             &self.store,
             task_id,
             holder,
@@ -559,25 +559,16 @@ impl KernelRuntime {
             target_stage,
             Some(reason),
             Some(summary_note),
-        ) {
-            // Project the already-persisted handoff through the single commit entry.
-            match self.commit_task_state_and_broadcast(
-                task_id,
-                TaskEvent::new("task.updated").sse(
-                    "task.updated",
-                    json!({ "taskId": task_id, "handedTo": target, "stage": target_stage }),
-                ),
-                CommitEffect::keep(),
-            ) {
-                Ok(_) => true,
-                Err(err) => {
-                    eprintln!("[review_gate] ownership return commit failed for {task_id}: {err}");
-                    false
-                }
-            }
-        } else {
-            false
-        };
+        )?;
+        // Publish the persisted handoff only after projection and index reconciliation succeed.
+        self.commit_task_state_and_broadcast(
+            task_id,
+            TaskEvent::new("task.updated").sse(
+                "task.updated",
+                json!({ "taskId": task_id, "handedTo": target, "stage": target_stage }),
+            ),
+            CommitEffect::keep(),
+        )?;
 
         self.record_dispatch_event(
             task_id,
@@ -648,11 +639,7 @@ impl KernelRuntime {
             }
         }
 
-        if handed_ok {
-            Ok(Some(target))
-        } else {
-            Ok(None)
-        }
+        Ok(Some(target))
     }
 
     pub(crate) fn live_child_ids(&self, parent_task_id: &str) -> Vec<String> {

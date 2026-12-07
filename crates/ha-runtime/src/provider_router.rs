@@ -857,7 +857,9 @@ impl KernelRuntime {
             None,
             Some(err_summary),
         );
-        let _ = self.return_ownership_to_creator(task_id, snap, holder, "failed", None, err_summary);
+        if let Err(err) = self.return_ownership_to_creator(task_id, snap, holder, "failed", None, err_summary) {
+            self.report_task_state_commit_failure(task_id, "terminal_failure_handback_failed", &err);
+        }
     }
 
 }

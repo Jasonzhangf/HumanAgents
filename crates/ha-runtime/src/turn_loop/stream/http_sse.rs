@@ -21,7 +21,7 @@ impl KernelRuntime {
         role: ConsoleAgentRole,
         allowed: &'static [&'static str],
         is_reviewer_subagent: bool,
-    ) -> Vec<ModelMessage> {
+    ) -> Result<Vec<ModelMessage>, ()> {
         let mut turn_file_changes: Vec<FileChangeRecord> = Vec::new();
         let mut turn_tool_trace: Vec<String> = Vec::new();
         let mut step_index: usize = 0;
@@ -69,7 +69,15 @@ impl KernelRuntime {
                     )
                     .await;
                 match flow {
-                    std::ops::ControlFlow::Break(()) => break,
+                    std::ops::ControlFlow::Break(Ok(())) => break,
+                    std::ops::ControlFlow::Break(Err(err)) => {
+                        self.report_task_state_commit_failure(
+                            task_id,
+                            "agy_completion_handback_failed",
+                            &err,
+                        );
+                        return Err(());
+                    }
                     std::ops::ControlFlow::Continue(()) => continue,
                 }
             }
@@ -543,14 +551,21 @@ impl KernelRuntime {
                             est_tokens,
                             self.config.context_window_tokens,
                         );
-                        let _ = self.return_ownership_to_creator(
+                        if let Err(err) = self.return_ownership_to_creator(
                             task_id,
                             &snap,
                             &holder,
                             "succeeded",
                             None,
                             &summary,
-                        );
+                        ) {
+                            self.report_task_state_commit_failure(
+                                task_id,
+                                "turn_completion_handback_failed",
+                                &err,
+                            );
+                            return Err(());
+                        }
                         // Strict Issuer-Only User Display Law: ONLY Explicit / CEO agents
                         // present final text directly as "assistant" to the user. Non-explicit
                         // agents (Implicit / Sub-agents) return `summary` to their issuer via
@@ -743,6 +758,6 @@ impl KernelRuntime {
                 }
             }
         }
-        messages
+        Ok(messages)
     }
 }

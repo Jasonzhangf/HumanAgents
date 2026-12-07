@@ -1,5 +1,5 @@
 use crate::CreateTrustLevel;
-use crate::KernelRuntime;
+use crate::{CommitEffect, KernelRuntime, TaskEvent};
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
     default_explicit_agent_for_project, project_id_from_agent_key, ConsoleAgentRole, KernelError,
@@ -709,25 +709,26 @@ impl KernelRuntime {
             if should_close_triage {
                 let outcome = if rejected { "stopped" } else { "succeeded" };
                 let close_summary = format!("Ticket {ticket_id} {verb}：{resolution}");
-                if let Ok(closed_snap) = ha_operators::task_ops::task_close_op(
+                // A ticket may only report itself resolved once its bound task really closed:
+                // skipping a failed close here would leave an open task behind a resolved ticket.
+                ha_operators::task_ops::task_close_op(
                     &self.store,
                     linked_tid,
                     actor,
                     &[ha_types::TaskAuthorityRole::Admin],
                     outcome,
                     Some(&close_summary),
-                ) {
-                    self.hydrate_task_state(linked_tid, closed_snap.clone());
-                    if let Err(err) = self.dequeue_task(linked_tid) {
-                        eprintln!("[tickets] dequeue commit failed for {linked_tid}: {err}");
-                    }
-                    if !rejected {
-                        let _ = self.activate_memory_agent_for_closed_task(&closed_snap, outcome);
-                    }
-                    self.broadcast_update(
+                )?;
+                let closed_snap = self.commit_task_state_and_broadcast(
+                    linked_tid,
+                    TaskEvent::new("task.updated").sse(
                         "task.updated",
                         json!({ "taskId": linked_tid, "closed": true, "outcome": outcome }),
-                    );
+                    ),
+                    CommitEffect::dequeue(),
+                )?;
+                if !rejected {
+                    let _ = self.activate_memory_agent_for_closed_task(&closed_snap, outcome);
                 }
             }
         }
