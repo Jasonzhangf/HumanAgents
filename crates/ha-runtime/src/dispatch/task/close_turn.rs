@@ -140,8 +140,13 @@ impl KernelRuntime {
                 self.reconcile_plan_steps_on_terminal(tid, outcome);
                 match task_close_op(&self.store, tid, holder, close_roles, outcome, summary) {
                     Ok(s) => {
+                        // The close event is on the Journal, but memory/index reconciliation is not:
+                        // reporting success here would hand the caller a "closed" task whose run
+                        // slot and snapshot still say otherwise. Propagate instead of pretending.
                         if let Err(e) = self.apply_closed_task(tid, tid != task_id) {
-                            eprintln!("[close_turn] terminal commit failed for {tid}: {e}");
+                            return Some(err(format!(
+                                "任务 {tid} 已写入关闭事件，但状态提交失败（{e}）；运行位与快照可能不一致，请重试或由管理员核对"
+                            )));
                         }
                         // If the closed top-level task was bound to a Ticket, resolve/reject the
                         // Ticket cleanly so linked Bugs and originator callbacks never stall.
