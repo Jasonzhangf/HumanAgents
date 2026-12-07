@@ -138,60 +138,91 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
   `;
 
   const pendingApprovals = Array.isArray(agentState.approvals) ? agentState.approvals : [];
+  const isHumanActionNeeded = (apTask) => {
+    const ap = apTask.pendingApproval;
+    const hasAskOpts = Array.isArray(apTask.pendingAsk?.options) && apTask.pendingAsk.options.length > 0;
+    if (hasAskOpts) return true;
+    if (!ap) return apTask.status === 'waiting';
+    return Boolean(ap.requiresHuman || ap.currentApprover === 'human');
+  };
+  const humanApprovals = pendingApprovals.filter(isHumanActionNeeded);
+  const internalApprovals = pendingApprovals.filter((t) => !isHumanActionNeeded(t));
+
+  const renderHumanApprovalCard = (apTask) => {
+    const ap = apTask.pendingApproval;
+    const askOpts = Array.isArray(apTask.pendingAsk?.options) ? apTask.pendingAsk.options : [];
+    const hasAskOpts = askOpts.length > 0;
+    const isPermission = ap?.kind === 'permission' && !hasAskOpts;
+    const reason = apTask.pendingAsk?.question || ap?.reason || apTask.waitingQuestion || apTask.error?.message || '等待审批或补充信息';
+    const kindBanner = hasAskOpts
+      ? `<div class="muted" style="font-size:11.5px;color:#fcd34d;margin:2px 0;">需要你裁决以下 ${askOpts.length} 个方案（点击任意选项直接提交）：</div>`
+      : (isPermission
+        ? `<div class="muted" style="font-size:11.5px;color:#93c5fd;margin:2px 0;">权限申请${ap?.toolName ? ` · 工具：${esc(ap.toolName)}` : ''}${ap?.path ? ` · 路径：${esc(ap.path)}` : ''}</div>`
+        : '');
+    const customInputVisible = Boolean(state.customAskOpenTaskIds?.has?.(apTask.taskId));
+    const askMenuHtml = hasAskOpts
+      ? `<div class="ask-choice-menu" role="menu" aria-label="请选择裁决方案" style="margin-top:6px;">${askOpts.map((o, idx) => {
+          const label = String(o?.label || '');
+          const isCustom = label.includes('自定义') || label.startsWith('其他');
+          return `<button type="button" class="ask-choice-item${isCustom ? ' ask-choice-custom' : ''}" data-ask-task="${esc(apTask.taskId)}" data-ask-opt="${esc(label)}"${isCustom ? ' data-ask-custom="true"' : ''}>
+            <span class="ask-choice-idx">${idx + 1}</span>
+            <span class="ask-choice-label">${esc(label)}</span>
+            <span class="ask-choice-arrow">${isCustom ? '✎' : '›'}</span>
+          </button>`;
+        }).join('')}</div>
+        <form class="waiting-form" data-waiting-task="${esc(apTask.taskId)}"${customInputVisible ? '' : ' hidden'} style="margin-top:6px;">
+          <input type="text" placeholder="请输入你的自定义裁决或补充说明..." required />
+          <button type="submit" class="send-btn">提交</button>
+        </form>`
+      : '';
+    const actionButtonsHtml = hasAskOpts
+      ? `<button type="button" class="subtle-btn danger-btn" data-reject-task="${esc(apTask.taskId)}">拒绝并关闭</button>
+         <button type="button" class="subtle-btn" data-enter-task="${esc(apTask.taskId)}" data-agent-key="${esc(apTask.proxyAgent || apTask.pendingAsk?.askedBy || apTask.agentKey || state.agentKey || '')}" data-proj-id="${esc(apTask.projectId || projId || '')}">查看详情 / 会话 →</button>`
+      : `<button type="button" class="send-btn" data-approve-task="${esc(apTask.taskId)}">批准并继续</button>
+         <button type="button" class="subtle-btn danger-btn" data-reject-task="${esc(apTask.taskId)}">拒绝并关闭</button>
+         <button type="button" class="subtle-btn" data-enter-task="${esc(apTask.taskId)}" data-agent-key="${esc(apTask.proxyAgent || apTask.agentKey || state.agentKey || '')}" data-proj-id="${esc(apTask.projectId || projId || '')}">直达审批 / 反馈 →</button>`;
+    return `<div class="sub-card board-chain-card" data-approval-task="${esc(apTask.taskId)}">
+      <div class="board-chain-head">
+        <strong>${esc(apTask.title)}</strong>
+        ${formatTaskTrackingBadge(apTask)}
+      </div>
+      ${kindBanner}
+      <div class="muted" style="font-size:11.5px;white-space:pre-wrap;">${esc(reason)}</div>
+      ${askMenuHtml}
+      <div class="approval-actions" style="margin-top:6px;">
+        ${actionButtonsHtml}
+      </div>
+    </div>`;
+  };
+
+  const renderInternalCoordinationCard = (apTask) => {
+    const ap = apTask.pendingApproval;
+    const approverLabel = formatOwnerLabel(ap?.currentApprover || apTask.proxyAgent || '显式 Agent');
+    const requesterLabel = formatOwnerLabel(ap?.requestedBy || apTask.agentKey || '隐式编排 Agent');
+    const summary = String(ap?.reason || apTask.waitingQuestion || '内部协调中').replace(/\s+/g, ' ').slice(0, 140);
+    return `<div class="sub-card" style="opacity:0.86;border-style:dashed;">
+      <div class="board-chain-head">
+        <strong>${esc(apTask.title)}</strong>
+        <span class="badge">Agent 内部裁决中</span>
+      </div>
+      <div class="muted" style="font-size:11.5px;">${esc(requesterLabel)} → 当前由 ${esc(approverLabel)} 自动处理（无需你操作）：${esc(summary)}${summary.length >= 140 ? '…' : ''}</div>
+      <div class="approval-actions" style="margin-top:4px;">
+        <button type="button" class="subtle-btn" data-enter-task="${esc(apTask.taskId)}" data-agent-key="${esc(ap?.currentApprover || apTask.proxyAgent || apTask.agentKey || state.agentKey || '')}" data-proj-id="${esc(apTask.projectId || projId || '')}">查看详情 →</button>
+      </div>
+    </div>`;
+  };
+
   const approvalsSectionHtml = [
-    `<div class="debug-section-title">受阻与待审批（需处理）（${pendingApprovals.length}）</div>`,
-    ...(pendingApprovals.length > 0
-      ? pendingApprovals.map((apTask) => {
-          const ap = apTask.pendingApproval;
-          const askOpts = Array.isArray(apTask.pendingAsk?.options) ? apTask.pendingAsk.options : [];
-          const hasAskOpts = askOpts.length > 0;
-          const isPermission = ap?.kind === 'permission' && !hasAskOpts;
-          const reason = apTask.pendingAsk?.question || ap?.reason || apTask.waitingQuestion || apTask.error?.message || '等待审批或补充信息';
-          const chain = ap && Array.isArray(ap.escalationChain)
-            ? ap.escalationChain.map((l) => (l === 'human' ? '人类审批' : formatOwnerLabel(l))).join(' → ')
-            : '';
-          const kindBanner = hasAskOpts
-            ? `<div class="muted" style="font-size:11.5px;color:#fcd34d;margin:2px 0;">需要你裁决以下 ${askOpts.length} 个方案（点击任意选项直接提交）：</div>`
-            : (isPermission
-              ? `<div class="muted" style="font-size:11.5px;color:#93c5fd;margin:2px 0;">权限申请${ap?.toolName ? ` · 工具：${esc(ap.toolName)}` : ''}${ap?.path ? ` · 路径：${esc(ap.path)}` : ''}</div>`
-              : '');
-          const customInputVisible = Boolean(state.customAskOpenTaskIds?.has?.(apTask.taskId));
-          const askMenuHtml = hasAskOpts
-            ? `<div class="ask-choice-menu" role="menu" aria-label="请选择裁决方案" style="margin-top:6px;">${askOpts.map((o, idx) => {
-                const label = String(o?.label || '');
-                const isCustom = label.includes('自定义') || label.startsWith('其他');
-                return `<button type="button" class="ask-choice-item${isCustom ? ' ask-choice-custom' : ''}" data-ask-task="${esc(apTask.taskId)}" data-ask-opt="${esc(label)}"${isCustom ? ' data-ask-custom="true"' : ''}>
-                  <span class="ask-choice-idx">${idx + 1}</span>
-                  <span class="ask-choice-label">${esc(label)}</span>
-                  <span class="ask-choice-arrow">${isCustom ? '✎' : '›'}</span>
-                </button>`;
-              }).join('')}</div>
-              <form class="waiting-form" data-waiting-task="${esc(apTask.taskId)}"${customInputVisible ? '' : ' hidden'} style="margin-top:6px;">
-                <input type="text" placeholder="请输入你的自定义裁决或补充说明..." required />
-                <button type="submit" class="send-btn">提交</button>
-              </form>`
-            : '';
-          const actionButtonsHtml = hasAskOpts
-            ? `<button type="button" class="subtle-btn danger-btn" data-reject-task="${esc(apTask.taskId)}">拒绝并关闭</button>
-               <button type="button" class="subtle-btn" data-enter-task="${esc(apTask.taskId)}" data-agent-key="${esc(apTask.proxyAgent || apTask.pendingAsk?.askedBy || apTask.agentKey || state.agentKey || '')}" data-proj-id="${esc(apTask.projectId || projId || '')}">查看详情 / 会话 →</button>`
-            : `<button type="button" class="send-btn" data-approve-task="${esc(apTask.taskId)}">批准并继续</button>
-               <button type="button" class="subtle-btn danger-btn" data-reject-task="${esc(apTask.taskId)}">拒绝并关闭</button>
-               <button type="button" class="subtle-btn" data-enter-task="${esc(apTask.taskId)}" data-agent-key="${esc(apTask.proxyAgent || apTask.agentKey || state.agentKey || '')}" data-proj-id="${esc(apTask.projectId || projId || '')}">直达审批 / 反馈 →</button>`;
-          return `<div class="sub-card board-chain-card" data-approval-task="${esc(apTask.taskId)}">
-            <div class="board-chain-head">
-              <strong>${esc(apTask.title)}</strong>
-              ${formatTaskTrackingBadge(apTask)}
-            </div>
-            ${kindBanner}
-            <div class="muted" style="font-size:11.5px;white-space:pre-wrap;">${esc(reason)}</div>
-            ${askMenuHtml}
-            ${chain ? `<div class="approval-chain">上报链路：${esc(chain)}</div>` : ''}
-            <div class="approval-actions" style="margin-top:6px;">
-              ${actionButtonsHtml}
-            </div>
-          </div>`;
-        })
-      : ['<div class="muted">当前无待审批或受阻项</div>']),
+    `<div class="debug-section-title">需要你处理的审批 / 裁决（${humanApprovals.length}）</div>`,
+    ...(humanApprovals.length > 0
+      ? humanApprovals.map(renderHumanApprovalCard)
+      : ['<div class="muted">当前无需你处理的审批项</div>']),
+    ...(internalApprovals.length > 0
+      ? [
+          `<div class="debug-section-title" style="margin-top:8px;">Agent 内部协调中 · 自动裁决（${internalApprovals.length}）</div>`,
+          ...internalApprovals.map(renderInternalCoordinationCard),
+        ]
+      : []),
   ];
 
   const nextBoardHtml = [
