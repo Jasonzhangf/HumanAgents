@@ -15,7 +15,7 @@ impl KernelRuntime {
             .or_else(|| extract_ticket_id_from_text(&snap.title));
 
         let (root_task_id, root_task_title) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             let mut cur = snap;
             let mut visited = HashSet::new();
             visited.insert(cur.task_id.clone());
@@ -78,7 +78,7 @@ impl KernelRuntime {
             }
         }
         if let Some(parent_id) = snap.parent_task_id.as_deref() {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             if let Some(parent) = st.tasks.get(parent_id) {
                 if let Some(ak) = parent
                     .agent_key
@@ -161,7 +161,7 @@ impl KernelRuntime {
         }
 
         // 2) Fallback: walk `parent_task_id` chain
-        let st = self.read_state();
+        let st = self.read_task_or_config();
         let mut cur = snap;
         let mut visited = HashSet::new();
         visited.insert(cur.task_id.clone());
@@ -271,10 +271,7 @@ impl KernelRuntime {
         multi_select: bool,
         capability: Option<ha_types::BlockedCapability>,
     ) -> Result<ProjectedTask, KernelError> {
-        let snap = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        let snap = self.read_state()
             .tasks
             .get(task_id)
             .cloned()
@@ -358,10 +355,7 @@ impl KernelRuntime {
         }
 
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.state
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .tasks
+            self.write_task_state().tasks
                 .insert(task_id.to_string(), rebuilt);
         }
 
@@ -450,7 +444,7 @@ impl KernelRuntime {
         opts_suffix: &str,
     ) {
         let is_turbo = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             st.sandbox_mode == ha_types::SandboxMode::Turbo
         };
         let mode_hint = if is_turbo {
@@ -473,7 +467,7 @@ impl KernelRuntime {
         // Single-Runtime Explicit/CEO Coalescing: if manager already has a live runtime task,
         // inject `task.input` instead of spawning extra runtimes.
         let existing_live = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             st.tasks
                 .values()
                 .find(|t| {
@@ -538,7 +532,7 @@ impl KernelRuntime {
     /// `Waiting` on the same millisecond.
     pub(crate) fn waive_failed_depends_on(&self, task_id: &str, reason: &str) -> Vec<String> {
         let (failed_deps, remaining_deps) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             let Some(snap) = st.tasks.get(task_id) else {
                 return Vec::new();
             };
@@ -581,10 +575,7 @@ impl KernelRuntime {
             .store
             .append(&self.store.journal_path(task_id), "task.updated", upd);
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.state
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .tasks
+            self.write_task_state().tasks
                 .insert(task_id.to_string(), rebuilt);
         }
         failed_deps

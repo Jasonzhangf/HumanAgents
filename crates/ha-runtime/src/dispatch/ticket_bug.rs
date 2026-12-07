@@ -92,7 +92,7 @@ impl KernelRuntime {
                         .ok()
                         .map(|t| t.ticket_id);
                     let (ws_id, ws_name, ws_cwd, proj_name) = {
-                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                        let st = self.read_task_or_config();
                         st.workspaces
                             .workspaces
                             .iter()

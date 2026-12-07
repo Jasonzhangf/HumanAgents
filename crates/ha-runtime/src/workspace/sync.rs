@@ -408,9 +408,7 @@ impl KernelRuntime {
     /// Returns whether normal/successful request-response debug logs should be persisted.
     /// Error logs/samples are ALWAYS persisted separately under `<data_root>/logs/errors/`.
     pub fn save_success_logs_enabled(&self) -> bool {
-        self.state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        self.read_task_or_config()
             .save_success_logs
     }
 
@@ -425,9 +423,7 @@ impl KernelRuntime {
     }
 
     pub fn busy_input_mode(&self) -> ha_types::BusyInputMode {
-        self.state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        self.read_task_or_config()
             .busy_input_mode
     }
 
@@ -443,7 +439,7 @@ impl KernelRuntime {
     }
 
     pub fn list_queued_prompts(&self, agent_key: Option<&str>) -> Vec<ha_types::QueuedPromptItem> {
-        let st = self.read_state();
+        let st = self.read_task_or_config();
         st.queued_prompts
             .iter()
             .filter(|it| agent_key.map(|ak| it.agent_key == ak).unwrap_or(true))
@@ -626,7 +622,7 @@ impl KernelRuntime {
     }
 
     pub fn find_project_cwd(&self, project_id: &str) -> Option<String> {
-        let st = self.read_state();
+        let st = self.read_task_or_config();
         st.workspaces
             .global_projects
             .iter()
@@ -636,7 +632,7 @@ impl KernelRuntime {
     }
 
     pub fn list_project_tickets(&self, project_id: &str) -> Vec<String> {
-        let st = self.read_state();
+        let st = self.read_task_or_config();
         st.workspaces
             .global_projects
             .iter()
@@ -682,7 +678,7 @@ impl KernelRuntime {
     pub fn get_project_concurrency(&self, project_id: Option<&str>) -> ProjectConcurrencyConfig {
         let global_max = self.config.max_concurrent_tasks.max(1);
         if let Some(pid) = project_id {
-            if let Some(ov) = self.read_state().project_overrides.get(pid) {
+            if let Some(ov) = self.read_task_or_config().project_overrides.get(pid) {
                 return ProjectConcurrencyConfig {
                     high_concurrency: ov.high_concurrency,
                     max_concurrency: ov.max_concurrency.clamp(1, global_max),

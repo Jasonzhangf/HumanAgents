@@ -3,19 +3,14 @@ use super::*;
 impl KernelRuntime {
     /// Returns `true` if `task_id` currently has an active built-in timer scheduled.
     pub fn has_pending_timer(&self, task_id: &str) -> bool {
-        self.state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        self.read_task_or_config()
             .pending_timers
             .values()
             .any(|tmr| tmr.task_id.as_deref() == Some(task_id))
     }
 
     fn save_pending_timers(&self) {
-        let items: Vec<TimerScheduleRecord> = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        let items: Vec<TimerScheduleRecord> = self.read_task_or_config()
             .pending_timers
             .values()
             .cloned()
@@ -140,10 +135,7 @@ impl KernelRuntime {
                         .store
                         .append(&rt.store.journal_path(tid), "task.updated", upd);
                     if let Some(rebuilt) = rt.store.rebuild_task_snapshot(tid) {
-                        rt.state
-                            .write()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .tasks
+                        rt.self.write_task_state().task_state.tasks
                             .insert(tid.clone(), rebuilt);
                     }
                     let _ = rt.enqueue(tid);

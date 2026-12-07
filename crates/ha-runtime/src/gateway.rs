@@ -122,10 +122,7 @@ impl OrchestrationGateway for KernelRuntime {
         self.broadcast_update(kind, payload)
     }
     fn has_active_tasks(&self) -> bool {
-        !self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        !self.read_state()
             .active
             .is_empty()
     }
@@ -192,7 +189,7 @@ impl OrchestrationGateway for KernelRuntime {
     }
 
     fn read_cluster(&self) -> ClusterReadGuard<'_> {
-        ClusterReadGuard(self.state.read().unwrap_or_else(|e| e.into_inner()))
+        ClusterReadGuard(self.read_task_or_config())
     }
 
     fn write_cluster(&self) -> ClusterWriteGuard<'_> {
@@ -200,7 +197,7 @@ impl OrchestrationGateway for KernelRuntime {
     }
 
     fn task_and_cluster_snapshot(&self) -> (Vec<TaskSnapshot>, ClusterState) {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_task_or_config();
         (st.tasks.values().cloned().collect(), st.cluster.clone())
     }
 

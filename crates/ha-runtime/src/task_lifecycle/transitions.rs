@@ -30,7 +30,7 @@ impl KernelRuntime {
     }
 
     fn collect_live_descendants(&self, root_ids: &[String]) -> Vec<String> {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_task_or_config();
         let mut seen: HashSet<String> = root_ids.iter().cloned().collect();
         let mut bfs: VecDeque<String> = root_ids.iter().cloned().collect();
         let mut descendants = Vec::new();
@@ -118,10 +118,7 @@ impl KernelRuntime {
         }
         let mut stopped = Vec::new();
         for tid in &unique_ids {
-            let snap_before = self
-                .state
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
+            let snap_before = self.read_state()
                 .tasks
                 .get(tid)
                 .cloned();
@@ -149,10 +146,7 @@ impl KernelRuntime {
                 },
             );
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(tid) {
-                self.state
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .tasks
+                self.write_task_state().tasks
                     .insert(tid.clone(), rebuilt);
             }
             if reconcile_plan {
@@ -171,7 +165,7 @@ impl KernelRuntime {
         reason: &str,
     ) -> Result<ProjectedTask, KernelError> {
         {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             if !st.tasks.contains_key(task_id) {
                 return Err(KernelError::UnknownTask(task_id.to_string()));
             }
@@ -194,7 +188,7 @@ impl KernelRuntime {
     /// AND automatically cascade-stop all of their descendant sub-agent tasks.
     pub async fn stop_agent_cascade(self: &Arc<Self>, agent_key: &str, reason: &str) -> Value {
         let root_ids: Vec<String> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             st.tasks
                 .values()
                 .filter(|t| !t.archived && t.stage != Some(TaskStage::Closed))
@@ -341,7 +335,7 @@ impl KernelRuntime {
         let mut target_ids: Vec<String> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
         {
-            let st = self.read_state();
+            let st = self.read_task_or_config();
             for tid in saved_ids {
                 if let Some(t) = st.tasks.get(&tid) {
                     if !t.archived
@@ -448,29 +442,6 @@ impl KernelRuntime {
         let _ = self.waive_failed_depends_on(task_id, corrected_directive);
         self.enqueue(task_id)?;
         Ok(self.get_task(task_id).unwrap())
-    }
-
-    pub(crate) fn cache_task_snapshot(&self, task_id: &str, snapshot: TaskSnapshot) {
-        self.state
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .tasks
-            .insert(task_id.to_string(), snapshot);
-    }
-
-    /// Single authoritative task state commit funnel (`BUG-0017` / `BUG-0020`):
-    /// rebuilds the `TaskSnapshot` from the append-only `ha-store` Journal, atomically updates
-    /// `RuntimeState.tasks`, and broadcasts the SSE update event through one exit.
-    pub fn commit_task_state_and_broadcast(
-        &self,
-        task_id: &str,
-        event_kind: &str,
-        event_payload: Value,
-    ) -> Option<TaskSnapshot> {
-        let rebuilt = self.store.rebuild_task_snapshot(task_id)?;
-        self.cache_task_snapshot(task_id, rebuilt.clone());
-        self.broadcast_update(event_kind, event_payload);
-        Some(rebuilt)
     }
 
     /// Standard guarded task resume transition (`BUG-0025`): validates task existence and

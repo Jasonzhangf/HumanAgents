@@ -12,7 +12,7 @@ impl KernelRuntime {
 
         // Phase 1: detect persisted Running/Queued tasks missing from live active/queue
         let orphans: Vec<(String, String, Option<String>, String)> = {
-            let st = self.read_state();
+            let st = self.read_task_or_config();
             st.tasks
                 .values()
                 .filter(|t| {
@@ -79,7 +79,7 @@ impl KernelRuntime {
         // Phase 1.5: immediately notify parent whenever ANY individual child enters Stopped/Failed
         // (do NOT wait for all sibling tasks to finish before alerting the dispatcher).
         let abnormal_children: Vec<(String, String, String, TaskStatus, String)> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             st.tasks
                 .values()
                 .filter_map(|child| {
@@ -142,7 +142,7 @@ impl KernelRuntime {
         // Phase 2: wake parents whose child wave has all finished (succeeded/failed/stopped/blocked)
         let mut active_requeue_parents: Vec<String> = Vec::new();
         let parent_candidates: Vec<(TaskSnapshot, Vec<TaskSnapshot>, String)> = {
-            let st = self.read_state();
+            let st = self.read_task_or_config();
             let mut by_parent: HashMap<String, Vec<TaskSnapshot>> = HashMap::new();
             for t in st.tasks.values() {
                 if t.archived {
@@ -288,10 +288,7 @@ impl KernelRuntime {
                 upd,
             );
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(&parent.task_id) {
-                self.state
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .tasks
+                self.write_task_state().tasks
                     .insert(parent.task_id.clone(), rebuilt);
             }
             let target_agent = parent
@@ -389,7 +386,7 @@ impl KernelRuntime {
         // fall back and hand it off to the project's registered Explicit Agent so Explicit can re-dispatch
         // to Implicit or close it cleanly.
         let review_candidates: Vec<(TaskSnapshot, String, String, bool)> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             st.tasks
                 .values()
                 .filter(|t| {
@@ -466,10 +463,7 @@ impl KernelRuntime {
                     Some("orphan_subagent_fallback_to_explicit"),
                     Some("父任务已关闭或不存在，自动兜底回流给显式 Agent 核查并重派或收口"),
                 ) {
-                    self.state
-                        .write()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .tasks
+                    self.write_task_state().tasks
                         .insert(task.task_id.clone(), handed);
                 }
                 fallback_hub
@@ -510,10 +504,7 @@ impl KernelRuntime {
                 .store
                 .append(&self.store.journal_path(&task.task_id), "task.updated", upd);
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(&task.task_id) {
-                self.state
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .tasks
+                self.write_task_state().tasks
                     .insert(task.task_id.clone(), rebuilt);
             }
             self.broadcast_update(
@@ -541,7 +532,7 @@ impl KernelRuntime {
                 }
             }
             let has_live_linked_task = tkt.linked_task_id.as_deref().map_or(false, |ltid| {
-                let st = self.read_state();
+                let st = self.read_task_or_config();
                 st.tasks.get(ltid).map_or(false, |snap| {
                     !snap.archived && snap.stage != Some(TaskStage::Closed)
                 })

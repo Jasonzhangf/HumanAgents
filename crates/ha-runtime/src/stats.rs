@@ -142,7 +142,7 @@ impl KernelRuntime {
             return Vec::new();
         };
         let task_map: BTreeMap<String, (String, String, Option<String>)> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             st.tasks
                 .iter()
                 .map(|(tid, snap)| {
@@ -289,7 +289,7 @@ impl KernelRuntime {
         let mut project_names = BTreeMap::<String, String>::new();
         project_names.insert(ha_types::DEFAULT_GLOBAL_PROJECT_ID.into(), ha_types::DEFAULT_GLOBAL_PROJECT_NAME.into());
         {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             for ws in &st.workspaces.workspaces {
                 for p in &ws.projects {
                     project_names.insert(p.id.clone(), format!("{} / {}", ws.name, p.name));

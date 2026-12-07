@@ -104,7 +104,7 @@ impl KernelRuntime {
                 }
             }
             {
-                let st = self.read_state();
+                let st = self.read_task_or_config();
                 for t in st.tasks.values() {
                     if let Some(ptid) = t.parent_task_id.as_deref() {
                         if probe_tids.iter().any(|p| p == ptid) {
@@ -127,7 +127,7 @@ impl KernelRuntime {
         let hay = format!("{title}\n{content}").to_ascii_lowercase();
         let mut matched_projects: Vec<String> = Vec::new();
         {
-            let st = self.read_state();
+            let st = self.read_task_or_config();
             for ws in &st.workspaces.workspaces {
                 let ws_base = std::path::Path::new(&ws.cwd)
                     .file_name()

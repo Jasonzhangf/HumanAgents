@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 
 impl KernelRuntime {
     pub fn has_remaining_children(&self, task_id: &str) -> bool {
-        let st = self.read_state();
+        let st = self.read_task_or_config();
         st.tasks
             .values()
             .any(|t| t.task_id != task_id && t.parent_task_id.as_deref() == Some(task_id))
@@ -103,7 +103,7 @@ impl KernelRuntime {
         incoming: Vec<ha_types::PlanStep>,
     ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
         let prev_steps = {
-            let st = self.read_state();
+            let st = self.read_task_or_config();
             let snap = st
                 .tasks
                 .get(task_id)
@@ -172,7 +172,7 @@ impl KernelRuntime {
     /// terminates so a finished/closed task never displays dangling unfinished checklist items.
     pub(crate) fn reconcile_plan_steps_on_terminal(&self, task_id: &str, outcome: &str) {
         let current_steps = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             st.tasks.get(task_id).map(|t| t.plan_steps.clone())
         };
         let Some(mut steps) = current_steps else {
@@ -208,10 +208,7 @@ impl KernelRuntime {
             .is_ok()
         {
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                self.state
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .tasks
+                self.write_task_state().tasks
                     .insert(task_id.to_string(), rebuilt);
             }
         }
@@ -351,7 +348,7 @@ impl KernelRuntime {
         if auto_archive_after_days > 0 {
             let cutoff = now - chrono::Duration::days(auto_archive_after_days as i64);
             let archive_candidates: Vec<String> = {
-                let st = self.read_state();
+                let st = self.read_task_or_config();
                 st.tasks
                     .values()
                     .filter(|t| !t.archived && t.status.is_terminal())
@@ -365,7 +362,7 @@ impl KernelRuntime {
             };
             for tid in archive_candidates {
                 let snap_opt = {
-                    let st = self.read_state();
+                    let st = self.read_task_or_config();
                     st.tasks.get(&tid).cloned()
                 };
                 if let Some(snap) = snap_opt {
@@ -413,7 +410,7 @@ impl KernelRuntime {
                     break;
                 }
                 let mut candidates: Vec<(bool, String, String)> = {
-                    let st = self.read_state();
+                    let st = self.read_task_or_config();
                     let parents_with_children: HashSet<&str> = st
                         .tasks
                         .values()
@@ -438,7 +435,7 @@ impl KernelRuntime {
                         break;
                     }
                     let snap_opt = {
-                        let st = self.read_state();
+                        let st = self.read_task_or_config();
                         let still_has_child = st
                             .tasks
                             .values()

@@ -39,7 +39,7 @@ impl KernelRuntime {
                                 .unwrap_or(0)
                         };
                         let (is_active, is_queued, children_obs) = {
-                            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                            let st = self.read_task_or_config();
                             let active = st.active.contains(tid);
                             let queued = st.queue.iter().any(|q| q == tid);
                             let kids: Vec<serde_json::Value> = st
@@ -293,7 +293,7 @@ impl KernelRuntime {
                             // behind `tid` under the same parent & write_scope, update it in place
                             // instead of spawning duplicate clones that stall on write_scope mutex.
                             let existing_queued_followup = {
-                                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                                let st = self.read_task_or_config();
                                 st.tasks.values().find_map(|t| {
                                     if !t.archived
                                         && t.stage != Some(TaskStage::Closed)
@@ -325,10 +325,7 @@ impl KernelRuntime {
                                     return Some(err(e.to_string()));
                                 }
                                 if let Some(rebuilt) = self.store.rebuild_task_snapshot(&dup_id) {
-                                    self.state
-                                        .write()
-                                        .unwrap_or_else(|e| e.into_inner())
-                                        .tasks
+                                    self.write_task_state().tasks
                                         .insert(dup_id.clone(), rebuilt);
                                 }
                                 self.broadcast_update(

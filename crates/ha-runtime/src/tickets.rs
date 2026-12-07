@@ -742,10 +742,7 @@ impl KernelRuntime {
                     .store
                     .append(&self.store.journal_path(origin_tid), "task.input", inp);
                 if let Some(rebuilt) = self.store.rebuild_task_snapshot(origin_tid) {
-                    self.state
-                        .write()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .tasks
+                    self.write_task_state().tasks
                         .insert(origin_tid.clone(), rebuilt);
                 }
                 let _ = self.enqueue(origin_tid);

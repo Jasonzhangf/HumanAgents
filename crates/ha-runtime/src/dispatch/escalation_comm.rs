@@ -307,7 +307,7 @@ impl KernelRuntime {
                         target_role,
                         ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
                     ) {
-                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                        let st = self.read_task_or_config();
                         st.tasks
                             .values()
                             .find(|t| {

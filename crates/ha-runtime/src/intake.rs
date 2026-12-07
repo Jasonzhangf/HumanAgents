@@ -68,7 +68,7 @@ impl KernelRuntime {
     }
 
     pub fn is_agent_busy_for_user_input(&self, agent_key: &str) -> bool {
-        let st = self.read_state();
+        let st = self.read_task_or_config();
         st.active.iter().any(|aid| {
             st.tasks
                 .get(aid)

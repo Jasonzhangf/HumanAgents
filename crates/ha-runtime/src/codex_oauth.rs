@@ -417,7 +417,7 @@ impl KernelRuntime {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .and_then(|id| {
-                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                let st = self.read_task_or_config();
                 st.provider_pool.get(id).cloned()
             });
         let protocol = req
@@ -463,7 +463,7 @@ impl KernelRuntime {
     pub async fn get_provider_quota(&self, provider_id: &str, force_refresh: bool) -> Result<Value, KernelError> {
         let clean_id = ha_config::sanitize_provider_id(provider_id).map_err(KernelError::Invalid)?;
         if !force_refresh {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             if let Some((cached_at, cached_val)) = st.quota_cache.get(&clean_id) {
                 if cached_at.elapsed() < Duration::from_secs(60) {
                     return Ok(cached_val.clone());
@@ -471,7 +471,7 @@ impl KernelRuntime {
             }
         }
         let entry = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             st.provider_pool.get(&clean_id).cloned()
         };
         let kind = entry
@@ -541,7 +541,7 @@ impl KernelRuntime {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .and_then(|id| {
-                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                let st = self.read_task_or_config();
                 st.provider_pool.get(id).cloned()
             });
 

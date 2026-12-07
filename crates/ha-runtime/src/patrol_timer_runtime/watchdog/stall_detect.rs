@@ -52,7 +52,7 @@ impl KernelRuntime {
             String,
             String,
         )> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             st.tasks
                 .values()
                 .filter_map(|t| {
@@ -217,7 +217,7 @@ impl KernelRuntime {
                 .filter(|c| !c.trim().is_empty() && c != "user" && c != &holder);
             if parent_agent_opt.is_none() {
                 if let Some(ref pid) = parent_tid_opt {
-                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                    let st = self.read_task_or_config();
                     if let Some(pt) = st.tasks.get(pid) {
                         parent_agent_opt = pt
                             .current_owner
@@ -249,7 +249,7 @@ impl KernelRuntime {
             let mut woke_parent = false;
             if let Some(ref pid) = parent_tid_opt {
                 let should_wake_parent = {
-                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                    let st = self.read_task_or_config();
                     st.tasks.get(pid).map(|p| {
                         !p.archived
                             && p.stage != Some(TaskStage::Closed)
@@ -272,10 +272,7 @@ impl KernelRuntime {
                         .store
                         .append(&self.store.journal_path(pid), "task.updated", upd);
                     if let Some(rebuilt) = self.store.rebuild_task_snapshot(pid) {
-                        self.state
-                            .write()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .tasks
+                        self.write_task_state().tasks
                             .insert(pid.clone(), rebuilt);
                     }
                     let _ = self.enqueue(pid);
@@ -284,9 +281,7 @@ impl KernelRuntime {
             }
             if !woke_parent {
                 let snap_for_hub = {
-                    self.state
-                        .read()
-                        .unwrap_or_else(|e| e.into_inner())
+                    self.read_state()
                         .tasks
                         .get(&tid)
                         .cloned()
@@ -372,10 +367,7 @@ impl KernelRuntime {
                 .store
                 .append(&self.store.journal_path(&tid), "task.updated", upd);
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(&tid) {
-                self.state
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .tasks
+                self.write_task_state().tasks
                     .insert(tid.clone(), rebuilt);
             }
             let _ = self.enqueue(&tid);
@@ -411,7 +403,7 @@ impl KernelRuntime {
             return Vec::new();
         }
         let snapshot_list: Vec<(TaskSnapshot, bool, bool)> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             st.tasks
                 .values()
                 .filter(|t| !t.archived && t.stage != Some(TaskStage::Closed))
@@ -502,7 +494,7 @@ impl KernelRuntime {
                         st.patrol_woken_parents.insert(dedup_key, "woken".into());
                     }
                     let parent_alive = snap.parent_task_id.as_deref().and_then(|pid| {
-                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                        let st = self.read_task_or_config();
                         st.tasks.get(pid).and_then(|p| {
                             if !p.archived && p.stage != Some(TaskStage::Closed) {
                                 Some(pid.to_string())
@@ -523,10 +515,7 @@ impl KernelRuntime {
                             self.store
                                 .append(&self.store.journal_path(&pid), "task.updated", upd);
                         if let Some(rebuilt) = self.store.rebuild_task_snapshot(&pid) {
-                            self.state
-                                .write()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .tasks
+                            self.write_task_state().tasks
                                 .insert(pid.clone(), rebuilt);
                         }
                         let _ = self.enqueue(&pid);
@@ -548,7 +537,7 @@ impl KernelRuntime {
                 }
                 TaskStatus::Queued => {
                     let failed_deps: Vec<String> = {
-                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                        let st = self.read_task_or_config();
                         snap.depends_on
                             .iter()
                             .filter(|dep| {

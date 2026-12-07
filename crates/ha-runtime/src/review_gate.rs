@@ -6,7 +6,7 @@ impl KernelRuntime {
         if key.is_empty() {
             return false;
         }
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_task_or_config();
         let mut any_registered = false;
         for proj in st
             .workspaces
@@ -29,7 +29,7 @@ impl KernelRuntime {
     /// an unregistered orphan key).
     pub(crate) fn resolve_registered_explicit_hub(&self, snap: &TaskSnapshot) -> String {
         let registered_agents: HashSet<String> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             st.workspaces
                 .global_projects
                 .iter()
@@ -63,7 +63,7 @@ impl KernelRuntime {
             return;
         }
         let (snap_opt, has_live_parent) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             let snap = st.tasks.get(task_id).cloned();
             let live_parent = snap
                 .as_ref()
@@ -103,10 +103,7 @@ impl KernelRuntime {
         process_label: &str,
         file_changes: &[ha_types::FileChangeRecord],
     ) {
-        let snap_opt = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        let snap_opt = self.read_state()
             .tasks
             .get(task_id)
             .cloned();
@@ -163,10 +160,7 @@ impl KernelRuntime {
                 },
             );
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                self.state
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .tasks
+                self.write_task_state().tasks
                     .insert(task_id.to_string(), rebuilt);
             }
         }
@@ -178,7 +172,7 @@ impl KernelRuntime {
     /// orphan agent key. Falls back to the project's registered Explicit agent or `global:ceo`.
     fn resolve_registered_return_target(&self, snap: &TaskSnapshot, holder: &str) -> String {
         let registered_agents: HashSet<String> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             st.workspaces
                 .global_projects
                 .iter()
@@ -193,7 +187,7 @@ impl KernelRuntime {
 
         // 1. Live parent task's agent_key
         if let Some(pid) = snap.parent_task_id.as_deref() {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             if let Some(parent) = st.tasks.get(pid) {
                 if let Some(ak) = parent.agent_key.as_deref() {
                     if is_valid_receiver(ak) {
@@ -240,7 +234,7 @@ impl KernelRuntime {
 
     /// Walks `parent_task_id` chain up to find the root task ID for full concurrent dispatch correlation.
     pub fn resolve_root_task_id(&self, task_id: &str) -> String {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_task_or_config();
         let mut cur = task_id.to_string();
         for _ in 0..16 {
             let Some(parent) = st
@@ -330,10 +324,7 @@ impl KernelRuntime {
                 .store
                 .append(&self.store.journal_path(parent_tid), "review.receipt", bm);
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(parent_tid) {
-                self.state
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .tasks
+                self.write_task_state().tasks
                     .insert(parent_tid.to_string(), rebuilt);
             }
         }
@@ -357,7 +348,7 @@ impl KernelRuntime {
     /// runtime receipt (`Coding` or `Debug` tasks, OR any task that declared non-empty
     /// `writeScope` or recorded actual `file_changes`). Pure `Search`/`Simple` tasks return `false`.
     pub fn task_requires_plan_and_review(&self, tid: &str) -> bool {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_task_or_config();
         let Some(task) = st.tasks.get(tid) else {
             return false;
         };
@@ -406,7 +397,7 @@ impl KernelRuntime {
         if !self.task_requires_plan_and_review(tid) {
             return Ok(None);
         }
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_task_or_config();
         let Some(task) = st.tasks.get(tid) else {
             return Ok(None);
         };
@@ -551,10 +542,7 @@ impl KernelRuntime {
             Some(reason),
             Some(summary_note),
         ) {
-            self.state
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .tasks
+            self.write_task_state().tasks
                 .insert(task_id.to_string(), handed);
             true
         } else {
@@ -601,7 +589,7 @@ impl KernelRuntime {
                     _ => "succeeded",
                 };
                 let project_has_other_live = snap.project_id.as_deref().map(|pid| {
-                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                    let st = self.read_task_or_config();
                     st.tasks.values().any(|t| {
                         t.task_id != task_id
                             && !t.archived
@@ -638,7 +626,7 @@ impl KernelRuntime {
     }
 
     pub(crate) fn live_child_ids(&self, parent_task_id: &str) -> Vec<String> {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_task_or_config();
         let mut ids: Vec<String> = st
             .tasks
             .values()
@@ -670,7 +658,7 @@ impl KernelRuntime {
     pub(crate) fn live_outgoing_ticket_ids(&self, from_task_id: &str) -> Vec<String> {
         // Read tickets.jsonl BEFORE acquiring self.state.read() so we never hold RwLock across disk I/O.
         let tickets = self.list_structured_tickets(None);
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_task_or_config();
         let mut ids: Vec<String> = tickets
             .into_iter()
             .filter(|t| {
@@ -717,7 +705,7 @@ impl KernelRuntime {
 
     pub(crate) fn cascade_close_reviewed_children(&self, parent_task_id: &str, outcome: &str) {
         let child_ids: Vec<String> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             st.tasks
                 .values()
                 .filter(|t| {
@@ -738,10 +726,7 @@ impl KernelRuntime {
                 outcome,
                 Some("父任务已正式关闭，级联收口待验收子任务"),
             ) {
-                self.state
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .tasks
+                self.write_task_state().tasks
                     .insert(cid.clone(), closed);
                 self.broadcast_update(
                     "task.updated",
@@ -813,7 +798,7 @@ impl KernelRuntime {
     }
 
     pub(crate) fn project_exists(&self, project_id: &str) -> bool {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_task_or_config();
         st.workspaces
             .global_projects
             .iter()
@@ -823,7 +808,7 @@ impl KernelRuntime {
 
     pub(crate) fn notify_dag_reevaluation(&self, trigger_task_id: &str, trigger_kind: &str) {
         let (summary, parent_owner, task_title, task_status) = {
-            let st = self.read_state();
+            let st = self.read_task_or_config();
             let snap = st.tasks.get(trigger_task_id);
             let proj_id = snap.and_then(|s| s.project_id.clone());
             let scoped: HashMap<String, TaskSnapshot> = st

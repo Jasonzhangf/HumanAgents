@@ -55,11 +55,8 @@ impl KernelRuntime {
         channel: ApprovalChannel,
     ) -> Result<ApprovalResolution, KernelError> {
         let snap = self
-            .state
-            .read()
-            .unwrap()
-            .tasks
-            .get(task_id)
+            .read_state()
+            .snapshot(task_id)
             .cloned()
             .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
 
@@ -151,15 +148,13 @@ impl KernelRuntime {
             if let Ok(v) = serde_json::to_value(&next_approval) {
                 m.insert("approval".into(), v);
             }
-            self.store
-                .append(&self.store.journal_path(task_id), "task.blocked", m)?;
-            if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                self.state
-                    .write()
-                    .unwrap()
-                    .tasks
-                    .insert(task_id.to_string(), rebuilt);
-            }
+            self.commit_task_state_and_broadcast(
+                task_id,
+                TaskEvent::new("task.blocked")
+                    .data(m)
+                    .sse("task.blocked", json!({ "taskId": task_id })),
+                CommitEffect::defer(),
+            )?;
             if next_approval.requires_human {
                 let notice = format!(
                     "任务「{}」({task_id}) 已由 {actor_label} 上报人类审批：{reason}",
@@ -255,15 +250,7 @@ impl KernelRuntime {
                 .map(|n| format!("审批被 {actor_label} 明确拒绝：{n}"))
                 .unwrap_or_else(|| format!("审批被 {actor_label} 明确拒绝，任务执行失败并关闭"));
 
-            let tx_opt = {
-                let mut st = self.write_state();
-                st.active.remove(task_id);
-                st.queue.retain(|id| id != task_id);
-                st.abort_txs.remove(task_id)
-            };
-            if let Some(tx) = tx_opt {
-                let _ = tx.send(true);
-            }
+            self.release_run_slot(task_id);
 
             let mut rm = BTreeMap::new();
             rm.insert("decision".into(), Value::String("rejected".into()));
@@ -298,23 +285,23 @@ impl KernelRuntime {
                     recovery_state: None,
                 },
             );
-            if let Err(err) = task_close_op(
+            let closed = task_close_op(
                 &self.store,
                 task_id,
                 "admin",
                 &[],
                 "failed",
                 Some(&reject_reason),
-            ) {
-                eprintln!("[approval.reject] task_close_op failed for {task_id}: {err}");
-            }
-            if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                self.state
-                    .write()
-                    .unwrap()
-                    .tasks
-                    .insert(task_id.to_string(), rebuilt);
-            }
+            )?;
+            self.commit_task_state_and_broadcast(
+                task_id,
+                TaskEvent::new("task.updated").sse(
+                    "task.updated",
+                    json!({ "taskId": task_id, "closed": true, "outcome": "failed" }),
+                ),
+                CommitEffect::terminate(),
+            )?;
+            let _ = closed;
             let origin = snap
                 .pending_approval
                 .as_ref()
@@ -498,17 +485,14 @@ impl KernelRuntime {
                 ) {
                     eprintln!("[approval.approve] task_close_op failed for {task_id}: {err}");
                 }
-                if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                    self.state
-                        .write()
-                        .unwrap()
-                        .tasks
-                        .insert(task_id.to_string(), rebuilt);
-                }
-                self.broadcast_update(
-                    "task.updated",
-                    json!({ "taskId": task_id, "decision": "approved" }),
-                );
+                self.commit_task_state_and_broadcast(
+                    task_id,
+                    TaskEvent::new("task.updated").sse(
+                        "task.updated",
+                        json!({ "taskId": task_id, "decision": "approved", "closed": true }),
+                    ),
+                    CommitEffect::terminate(),
+                )?;
                 self.notify_dag_reevaluation(task_id, "approval_approved");
                 let _ = self.inspect_task_anomalies();
                 self.drain_queue();
@@ -552,18 +536,15 @@ impl KernelRuntime {
                 }
             }
 
-            if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                self.state
-                    .write()
-                    .unwrap()
-                    .tasks
-                    .insert(task_id.to_string(), rebuilt);
-            }
+            self.commit_task_state_and_broadcast(
+                task_id,
+                TaskEvent::new("task.updated").sse(
+                    "task.updated",
+                    json!({ "taskId": task_id, "decision": "approved" }),
+                ),
+                CommitEffect::keep(),
+            )?;
             self.enqueue(task_id)?;
-            self.broadcast_update(
-                "task.updated",
-                json!({ "taskId": task_id, "decision": "approved" }),
-            );
             return Ok(ApprovalResolution {
                 task: self.get_task(task_id).unwrap(),
                 outcome: ApprovalOutcome::Approved,

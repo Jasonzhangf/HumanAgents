@@ -44,10 +44,7 @@ impl KernelRuntime {
         if let Some(incoming_tkt) = ticket_id.filter(|s| !s.trim().is_empty()) {
             // Preserve any existing active ticket_id on the reused Main Session so concurrent
             // tickets do not clobber earlier ticket lineage.
-            let already_has_tkt = self
-                .state
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
+            let already_has_tkt = self.read_state()
                 .tasks
                 .get(existing_tid)
                 .and_then(|t| t.ticket_id.as_deref())
@@ -62,10 +59,7 @@ impl KernelRuntime {
             }
         }
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(existing_tid) {
-            self.state
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .tasks
+            self.write_task_state().tasks
                 .insert(existing_tid.to_string(), rebuilt);
         }
         if !matches!(existing_status, TaskStatus::Waiting | TaskStatus::Blocked) {
@@ -127,7 +121,7 @@ impl KernelRuntime {
                 ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
             ) {
                 let existing_main = {
-                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                    let st = self.read_task_or_config();
                     let is_for_target = |t: &&TaskSnapshot| {
                         !t.archived && t.agent_key.as_deref() == Some(target_key)
                     };
@@ -185,7 +179,7 @@ impl KernelRuntime {
                     }
                 });
                 let reusable = {
-                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                    let st = self.read_task_or_config();
                     let same_implicit = |t: &&TaskSnapshot| {
                         !t.archived
                             && t.subagent_role.is_none()
@@ -239,7 +233,7 @@ impl KernelRuntime {
             }
         }
         {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             if !input.depends_on.is_empty() {
                 ha_operators::dag_sched_op::validate_dag_dependencies(
                     None,

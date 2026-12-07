@@ -107,7 +107,7 @@ impl KernelRuntime {
             std::collections::HashMap<String, String>,
             HashSet<String>,
         ) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             let mut names = std::collections::HashMap::new();
             let mut reg = HashSet::new();
             for p in &st.workspaces.global_projects {

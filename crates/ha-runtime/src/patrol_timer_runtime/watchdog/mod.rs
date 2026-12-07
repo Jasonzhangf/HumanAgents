@@ -16,7 +16,7 @@ impl KernelRuntime {
         let tasks = self.list_tasks(project_id);
         let proj_cfg = self.get_project_concurrency(project_id);
         let (global_busy, active_snapshot, queued_snapshot) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             let qset: HashSet<String> = st.queue.iter().cloned().collect();
             (st.active.len(), st.active.clone(), qset)
         };
@@ -47,7 +47,7 @@ impl KernelRuntime {
     /// diagnosis task (1. Locate state -> 2. Repair anomalies -> 3. Rank runnable tasks -> 4. Run concurrently).
     pub fn dispatch_manager_startup_diagnostics(self: &Arc<Self>) -> Vec<String> {
         let managers: Vec<(String, String, String, Option<String>)> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             let mut out = Vec::new();
             for gp in &st.workspaces.global_projects {
                 let key = if gp.id == ha_types::DEFAULT_GLOBAL_PROJECT_ID {
@@ -96,7 +96,7 @@ impl KernelRuntime {
                 continue;
             }
             let existing_diag_id: Option<(String, bool)> = {
-                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                let st = self.read_task_or_config();
                 st.tasks.values().find_map(|t| {
                     if !t.archived
                         && t.stage != Some(TaskStage::Closed)

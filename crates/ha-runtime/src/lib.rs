@@ -20,6 +20,7 @@ pub mod stats;
 mod storage;
 pub mod system_metrics;
 mod task_archive;
+mod task_state;
 mod browser_bridge;
 mod tickets;
 mod turn_loop;
@@ -34,6 +35,7 @@ mod projection;
 
 pub use patrol_timer_runtime::{PatrolSubscription, PatrolTickOutcome, TimerScheduleRecord};
 pub use projection::{AgentNode, ProjectNode, ProjectedTask, WorkspaceNode, WorkspaceRegistry};
+pub(crate) use task_state::{CommitEffect, TaskEvent};
 pub use turn_loop::AgentDebugContextProjection;
 
 use crate::workspace::{load_or_init_workspaces, load_runtime_settings, write_file_atomic};
@@ -81,12 +83,10 @@ pub(crate) struct LiveTurnContext {
 }
 
 pub(crate) struct RuntimeState {
-    pub(crate) tasks: HashMap<String, TaskSnapshot>,
-    pub(crate) active: HashSet<String>,
-    pub(crate) queue: VecDeque<String>,
-    pub(crate) pending_requeue: HashSet<String>,
-    pub(crate) abort_txs: HashMap<String, watch::Sender<bool>>,
-    pub(crate) done_notifies: HashMap<String, Arc<Notify>>,
+    /// Task snapshots and their derived run indexes live in `task_state::TaskStateFields`, a module
+    /// with no descendants. Its fields are therefore unreachable here: this crate root cannot write
+    /// `tasks` / `active` / `queue` either. Use `KernelRuntime::commit_task_state_and_broadcast`.
+    pub(crate) task_state: task_state::TaskStateFields,
     pub(crate) live_turn_contexts: HashMap<String, LiveTurnContext>,
     pub(crate) project_overrides: HashMap<String, ProjectConcurrencyConfig>,
     pub(crate) workspaces: WorkspaceRegistry,
@@ -118,6 +118,8 @@ pub struct KernelRuntime {
     pub store: JsonlStore,
     pub(crate) client: Client,
     pub(crate) state: RwLock<RuntimeState>,
+    /// Per-task serialization for the single state commit entry.
+    pub(crate) task_commits: task_state::TaskCommitLocks,
     event_tx: broadcast::Sender<Value>,
     pub(crate) pending_http_tunnels: std::sync::Mutex<
         HashMap<String, tokio::sync::oneshot::Sender<ha_operators::zterm_bridge_op::ZTermHttpTunnelResponse>>,
@@ -172,12 +174,7 @@ impl KernelRuntime {
             store,
             client,
             state: RwLock::new(RuntimeState {
-                tasks: HashMap::new(),
-                active: HashSet::new(),
-                queue: VecDeque::new(),
-                pending_requeue: HashSet::new(),
-                abort_txs: HashMap::new(),
-                done_notifies: HashMap::new(),
+                task_state: task_state::TaskStateFields::new(),
                 live_turn_contexts: HashMap::new(),
                 project_overrides: saved_overrides,
                 workspaces,
@@ -203,6 +200,7 @@ impl KernelRuntime {
                 startup_inference_gate: StartupInferenceGateState::default(),
                 task_error_backoff: HashMap::new(),
             }),
+            task_commits: task_state::TaskCommitLocks::new(),
             event_tx,
             pending_http_tunnels: std::sync::Mutex::new(HashMap::new()),
             sse_tunnel_tx,
@@ -230,11 +228,27 @@ impl KernelRuntime {
         runtime
     }
 
-    pub(crate) fn read_state(&self) -> std::sync::RwLockReadGuard<'_, RuntimeState> {
+    /// Read-only task-state projection. Task fields are owned by `task_state`, so this is the only
+    /// way to observe them and it never yields `&mut`.
+    pub(crate) fn read_state(&self) -> task_state::TaskState<'_> {
+        task_state::TaskState::new(self.state.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Read access to the whole runtime state, for the non-task domains (config, cluster, patrol,
+    /// timers, provider pool). Task fields reached through it are still immutable, because
+    /// `task_state::TaskStateFields` exposes nothing outside its own module.
+    pub(crate) fn read_task_or_config(&self) -> std::sync::RwLockReadGuard<'_, RuntimeState> {
         self.state.read().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Write access to the non-task runtime domains (config, cluster, patrol, timers, gateways).
     pub(crate) fn write_state(&self) -> std::sync::RwLockWriteGuard<'_, RuntimeState> {
+        self.state.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Write access to the whole runtime state. Task fields are still unreachable through it: they
+    /// live in `task_state::TaskStateFields`, whose private fields no other module can name.
+    pub(crate) fn write_task_state(&self) -> std::sync::RwLockWriteGuard<'_, RuntimeState> {
         self.state.write().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -269,7 +283,7 @@ impl KernelRuntime {
     }
 
     pub(crate) fn remaining_task_error_backoff(&self, task_id: &str) -> Option<(u32, std::time::Duration)> {
-        let st = self.read_state();
+        let st = self.read_task_or_config();
         let &(count, until) = st.task_error_backoff.get(task_id)?;
         let now = Instant::now();
         if until > now {
@@ -372,7 +386,7 @@ impl KernelRuntime {
                     snap.title.clone(),
                 ));
             }
-            self.state.write().unwrap_or_else(|e| e.into_inner()).tasks.insert(tid, snap);
+            self.write_task_state().tasks.insert(tid, snap);
         }
 
         // Global Startup Restart-Storm Gate (replaces per-task/per-agent restart approvals):
@@ -482,9 +496,7 @@ impl KernelRuntime {
     }
 
     pub fn get_safety_guard(&self) -> ha_types::SafetyGuardConfig {
-        self.state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        self.read_task_or_config()
             .safety_guard
             .clone()
     }
@@ -520,10 +532,7 @@ impl KernelRuntime {
         tool_name: &str,
         arguments: BTreeMap<String, Value>,
     ) -> Result<ha_types::ToolResult, KernelError> {
-        let snap = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        let snap = self.read_state()
             .tasks
             .get(task_id)
             .cloned()
@@ -562,9 +571,7 @@ impl KernelRuntime {
     }
 
     pub fn get_startup_inference_gate(&self) -> StartupInferenceGateState {
-        self.state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        self.read_task_or_config()
             .startup_inference_gate
             .clone()
     }

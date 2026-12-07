@@ -55,10 +55,7 @@ impl KernelRuntime {
     }
 
     fn save_patrol_jobs(&self) {
-        let mut jobs: Vec<PatrolJob> = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        let mut jobs: Vec<PatrolJob> = self.read_task_or_config()
             .patrol_jobs
             .values()
             .cloned()
@@ -71,10 +68,7 @@ impl KernelRuntime {
 
     pub fn list_patrol_jobs(&self, project_id: Option<&str>) -> Vec<PatrolJob> {
         let pid_filter = project_id.map(str::trim).filter(|s| !s.is_empty());
-        let mut jobs: Vec<PatrolJob> = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        let mut jobs: Vec<PatrolJob> = self.read_task_or_config()
             .patrol_jobs
             .values()
             .filter(|j| match pid_filter {
@@ -89,9 +83,7 @@ impl KernelRuntime {
     }
 
     pub fn get_patrol_job(&self, id: &str) -> Option<PatrolJob> {
-        self.state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        self.read_task_or_config()
             .patrol_jobs
             .get(id)
             .cloned()
@@ -266,7 +258,7 @@ impl KernelRuntime {
         let now = Utc::now();
         // Prevent overlapping patrol runs from fighting with an in-flight patrol task.
         let prev_in_flight = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             st.patrol_jobs
                 .get(id)
                 .and_then(|j| j.last_task_id.as_deref())

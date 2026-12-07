@@ -113,7 +113,7 @@ impl KernelRuntime {
         }
         let marker = format!("[记忆审计:{}]", closed.task_id);
         {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             if st
                 .tasks
                 .values()

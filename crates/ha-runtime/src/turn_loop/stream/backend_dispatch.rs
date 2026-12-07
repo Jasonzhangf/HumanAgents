@@ -30,7 +30,7 @@ impl KernelRuntime {
         let mut resolved_key_id = resolved_key_id;
         let flow = async {
                 let custom_prompt_opt = {
-                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                    let st = self.read_task_or_config();
                     st.provider_pool
                         .get(&resolved_provider_id)
                         .and_then(|e| e.custom_system_prompt.clone())

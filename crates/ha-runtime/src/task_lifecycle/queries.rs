@@ -104,7 +104,7 @@ impl KernelRuntime {
     /// against the original user intent without scope drift.
     pub fn resolve_origin_anchor_for_task(&self, task_id: &str) -> Option<String> {
         let (root_task_id, root_project_id, root_title, root_directive, ticket_id) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             let mut cur_id = task_id.to_string();
             let mut seen = HashSet::new();
             let mut root_snap = st.tasks.get(&cur_id)?;
@@ -185,7 +185,7 @@ impl KernelRuntime {
         ))
     }
     pub(crate) fn task_ancestor_depth(&self, snap: &TaskSnapshot) -> usize {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_task_or_config();
         let mut depth = 0usize;
         let mut cur = snap.parent_task_id.as_deref();
         let mut guard = 0usize;
@@ -205,7 +205,7 @@ impl KernelRuntime {
         target_proj_id: &Option<String>,
         norm_title: &str,
     ) -> Option<(String, String)> {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_task_or_config();
         st.tasks
             .values()
             .find(|t| {
@@ -230,7 +230,7 @@ impl KernelRuntime {
         task_id: &str,
         sub_role: ha_types::SubagentRole,
     ) -> (bool, usize, usize) {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_task_or_config();
         let lp = st.power_mode.enabled;
         let mut total = 0usize;
         let mut same = 0usize;
@@ -252,7 +252,7 @@ impl KernelRuntime {
         &self,
         task_id: &str,
     ) -> (Option<(String, String, String)>, bool) {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_task_or_config();
         let contract = st
             .tasks
             .values()
@@ -284,7 +284,7 @@ impl KernelRuntime {
     }
 
     pub(crate) fn subagent_role_has_provider(&self, rk: &str) -> bool {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_task_or_config();
         ha_operators::provider_routing_op::resolve_role_default_config(rk, &st.subagent_defaults)
             .and_then(|c| c.provider.as_deref())
             .map(str::trim)

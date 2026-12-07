@@ -4,7 +4,7 @@ use ha_operators::codex_oauth_op::CODEX_DEFAULT_BASE_URL;
 
 impl KernelRuntime {
     pub fn get_provider_pool_config(&self) -> Value {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_task_or_config();
         let pool: Vec<Value> = st
             .provider_pool
             .values()
@@ -145,7 +145,7 @@ impl KernelRuntime {
         let max_probes = if role_key == "ceo" { 16 } else { 1 };
         for _ in 0..max_probes {
             let fallback_spec = {
-                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                let st = self.read_task_or_config();
                 ha_operators::provider_routing_op::resolve_next_fallback_provider_spec(
                     role_key,
                     tried_providers,
@@ -204,7 +204,7 @@ impl KernelRuntime {
             "explicit"
         };
         let (candidate_entry, chosen_model) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             let role_cfg = ha_operators::provider_routing_op::resolve_role_default_config(
                 role_key,
                 &st.subagent_defaults,
@@ -335,10 +335,7 @@ impl KernelRuntime {
         }
 
         if self.config.provider_mode == "fake" || !self.config.default_endpoint.base_url.trim().is_empty() {
-            let fallback_pid = self
-                .state
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
+            let fallback_pid = self.read_task_or_config()
                 .default_provider_id
                 .clone()
                 .unwrap_or_else(|| "default".into());
@@ -360,7 +357,7 @@ impl KernelRuntime {
         let ep = self.resolve_live_endpoint_for_task(snap).await?;
         let role_key = Self::role_routing_key_for_task(snap);
         let (provider_id, kind) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             let role_cfg = ha_operators::provider_routing_op::resolve_role_default_config(
                 role_key,
                 &st.subagent_defaults,
@@ -428,7 +425,7 @@ impl KernelRuntime {
         let role_key = Self::role_routing_key_for_task(snap);
 
         let (entry_opt, chosen_model) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             let role_cfg = ha_operators::provider_routing_op::resolve_role_default_config(
                 role_key,
                 &st.subagent_defaults,
