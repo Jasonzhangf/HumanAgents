@@ -75,11 +75,11 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
         },
         ToolDefinition {
             name: "qqbot.send".into(),
-            description: "Send text, image (imagePath), or file (filePath) directly to the paired QQ Bot user (bidirectional CEO QQBot channel, no Collab needed).".into(),
+            description: "External QQ Bot gateway (External Gate): once loaded, every project's Explicit Agent (<project>:explicit), Patrol Agent (<project>:patrol / global:patrol), and global CEO can directly send text, image (imagePath), or file (filePath) to the paired QQ user.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "text": { "type": "string", "description": "Text message or caption (prefix with [CEO] for CEO replies)." },
+                    "text": { "type": "string", "description": "Text message or caption (first line MUST carry sender header: [CEO], [<project>], or [<machine>.<project>])." },
                     "imagePath": { "type": "string", "description": "Optional local absolute path to an image file to send." },
                     "filePath": { "type": "string", "description": "Optional local absolute path to a file attachment to send." },
                     "fileName": { "type": "string", "description": "Optional display filename when sending filePath." }
@@ -432,7 +432,7 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
         },
         ToolDefinition {
             name: "patrol.create".into(),
-            description: "Create and activate a persistent periodic Patrol Job after confirming the semantic objective, schedule, and delivery target with the user. checkPrompt MUST include concrete action items specifying (1) what action to take for each condition encountered and (2) when to call patrol.update / plan.update to update the patrol objective, prompt, or task plan. Runs on Explicit Agent by default; set independentPatrolAgent=true to run on a dedicated parallel <projectId>:patrol runtime.".into(),
+            description: "Create and activate a persistent periodic Patrol Job. Every project can own periodic patrols (not only health checks, primarily for frequent external input polling such as emails, external APIs, webhooks, and recurring checks). Within a project, patrol refers to that project's own patrol (<projectId>:patrol); CEO MUST NEVER hardcode a specific project and should ask the user via ask.user when target project is unspecified (defaulting to CEO's own local global patrol gp-mvp if user does not pick a project). checkPrompt MUST include concrete action items specifying (1) what action to take for each condition encountered and (2) when to call patrol.update / plan.update. Set independentPatrolAgent=true to run on a dedicated parallel <projectId>:patrol runtime.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
