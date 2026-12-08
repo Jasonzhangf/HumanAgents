@@ -160,26 +160,56 @@ impl KernelRuntime {
         self.project_task_owned(snap.clone())
     }
 
+    /// Single Authoritative In-Memory Execution Truth (唯一内存态运行状态出口):
+    /// A task is `Running` ONLY when present in `st.active` (this process's live turn pool),
+    /// and `Queued` ONLY when present in `st.queue` (this process's scheduler queue).
+    /// Persisted `Running`/`Queued` statuses from a dead/restarted process that are NOT in
+    /// `st.active` or `st.queue` always project to `Stopped`.
+    pub(crate) fn effective_task_status_in_state(
+        st: &crate::RuntimeState,
+        t: &TaskSnapshot,
+    ) -> TaskStatus {
+        if st.active.contains(&t.task_id) && t.status != TaskStatus::Waiting {
+            TaskStatus::Running
+        } else if st.queue.iter().any(|id| id == &t.task_id) {
+            TaskStatus::Queued
+        } else if matches!(t.status, TaskStatus::Running | TaskStatus::Queued) {
+            TaskStatus::Stopped
+        } else {
+            t.status
+        }
+    }
+
+    /// True iff the task is genuinely executing or queued in THIS process's memory right now.
+    /// Matches frontend `status-selector.js::isLiveTaskStatus` 1:1.
+    pub(crate) fn is_task_running_or_queued_in_state(
+        st: &crate::RuntimeState,
+        t: &TaskSnapshot,
+    ) -> bool {
+        !t.archived
+            && t.stage != Some(TaskStage::Closed)
+            && matches!(
+                Self::effective_task_status_in_state(st, t),
+                TaskStatus::Running | TaskStatus::Queued
+            )
+    }
+
     pub(crate) fn project_task_owned(&self, mut effective: TaskSnapshot) -> ProjectedTask {
-        let (is_active, is_queued, waiting_on_timer, audit_advice) = {
+        let (eff_status, waiting_on_timer, audit_advice) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let act = st.active.contains(&effective.task_id) && effective.status != TaskStatus::Waiting;
-            let q = !act && st.queue.iter().any(|id| id == &effective.task_id);
-            let wot = !act
+            let eff = Self::effective_task_status_in_state(&st, &effective);
+            let is_active = eff == TaskStatus::Running;
+            let wot = !is_active
                 && st
                     .pending_timers
                     .values()
                     .any(|tmr| tmr.task_id.as_deref() == Some(effective.task_id.as_str()));
             let audit = st.approval_audits.get(&effective.task_id).cloned();
-            (act, q, wot, audit)
+            (eff, wot, audit)
         };
-        if is_active {
-            effective.status = TaskStatus::Running;
-        } else if is_queued {
-            effective.status = TaskStatus::Queued;
-        } else if effective.status == TaskStatus::Running {
-            effective.status = TaskStatus::Stopped;
-        }
+        effective.status = eff_status;
+        let is_active = eff_status == TaskStatus::Running;
+        let is_queued = eff_status == TaskStatus::Queued;
         if effective.status != TaskStatus::Waiting
             && effective
                 .current_owner

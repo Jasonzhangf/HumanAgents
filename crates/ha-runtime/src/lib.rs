@@ -511,6 +511,10 @@ impl KernelRuntime {
                     snap.status,
                     snap.title.clone(),
                 ));
+                // Memory truth on daemon restart: the old process is gone, so no task is
+                // running or holding a live lease until explicitly re-enqueued below.
+                snap.status = TaskStatus::Stopped;
+                snap.active_lease = None;
             }
             self.state.write().unwrap_or_else(|e| e.into_inner()).tasks.insert(tid, snap);
         }

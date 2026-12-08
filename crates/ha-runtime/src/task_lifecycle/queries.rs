@@ -72,17 +72,7 @@ impl KernelRuntime {
         refs.len().hash(&mut hasher);
         for t in refs {
             t.task_id.hash(&mut hasher);
-            let is_active = st.active.contains(&t.task_id) && t.status != TaskStatus::Waiting;
-            let is_queued = !is_active && st.queue.iter().any(|q| q == &t.task_id);
-            let eff_status = if is_active {
-                TaskStatus::Running
-            } else if is_queued {
-                TaskStatus::Queued
-            } else if t.status == TaskStatus::Running {
-                TaskStatus::Stopped
-            } else {
-                t.status
-            };
+            let eff_status = Self::effective_task_status_in_state(&st, t);
             std::mem::discriminant(&eff_status).hash(&mut hasher);
             t.updated_at.hash(&mut hasher);
             t.owner_epoch.hash(&mut hasher);

@@ -201,6 +201,13 @@ impl KernelRuntime {
             .max(30);
         let rt = Arc::clone(self);
         tokio::spawn(async move {
+            // Fast initial post-boot pass (3s settle): immediately reconcile any dead-process
+            // ghost states and trigger enabled project auto-dispatch if idle & not storm-gated.
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            if !rt.read_state().startup_inference_gate.paused {
+                let _ = rt.inspect_task_anomalies();
+                let _ = rt.evaluate_project_automations();
+            }
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
             interval.tick().await;
             loop {
@@ -208,7 +215,9 @@ impl KernelRuntime {
                 let _ = rt.detect_stalled_active_tasks(threshold_secs);
                 let _ = rt.detect_zombie_lifecycle_tasks(threshold_secs);
                 let _ = rt.inspect_task_anomalies();
-                let _ = rt.evaluate_project_automations();
+                if !rt.read_state().startup_inference_gate.paused {
+                    let _ = rt.evaluate_project_automations();
+                }
             }
         });
     }

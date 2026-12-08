@@ -378,46 +378,30 @@ impl KernelRuntime {
         }
     }
 
-    /// Returns `true` iff the target project's Explicit Main Session is currently active/queued.
+    /// Returns `true` iff the target project's Explicit Main Session is genuinely Running or Queued
+    /// in THIS process's memory right now (`st.active` / `st.queue`).
     pub(crate) fn is_project_explicit_session_live(&self, project_id: &str) -> bool {
         let explicit_key = default_explicit_agent_for_project(project_id);
         let st = self.read_state();
         st.tasks.values().any(|t| {
-            !t.archived
-                && t.stage != Some(TaskStage::Closed)
-                && t.agent_key.as_deref() == Some(explicit_key.as_str())
-                && matches!(
-                    t.status,
-                    ha_types::TaskStatus::Created
-                        | ha_types::TaskStatus::Queued
-                        | ha_types::TaskStatus::Running
-                )
+            t.agent_key.as_deref() == Some(explicit_key.as_str())
+                && Self::is_task_running_or_queued_in_state(&st, t)
         })
     }
 
-    /// Single Source of Truth for Ticket in-flight liveness shared by `list_bugs`,
-    /// `reconcile_global_ticket_and_bug_states`, and `evaluate_project_automations`:
-    /// - Phase B (dedicated execution task bound): live iff that dedicated task is live.
+    /// Single Source of Truth for Ticket in-flight liveness (pure in-memory runtime truth,
+    /// zero fake time-window grace hacks) shared by `list_bugs`, `reconcile_global_ticket_and_bug_states`,
+    /// `get_auto_dispatch_status_map`, and `evaluate_project_automations`:
+    /// - Phase B (dedicated execution task bound): live iff that dedicated task's effective
+    ///   in-memory status is Running / Queued / Waiting / Blocked / ReadyForReview.
     /// - Phase A (awaiting Explicit triage, `linked_task_id == None` or historical shared session):
-    ///   live iff target Explicit Main Session is live OR has a live child ticket OR `Open`/`Triaged`
-    ///   updated within the 15-minute triage grace window.
+    ///   live ONLY iff the target project's Explicit Main Session is genuinely Running/Queued in
+    ///   `st.active`/`st.queue` RIGHT NOW (or has an in-flight child ticket).
     pub(crate) fn compute_in_flight_ticket_ids(
         &self,
         tickets: &[TicketRecord],
-        now_utc: chrono::DateTime<chrono::Utc>,
     ) -> std::collections::HashSet<String> {
         use ha_types::TaskStatus;
-        let is_live_status = |st: &TaskStatus| {
-            matches!(
-                st,
-                TaskStatus::Created
-                    | TaskStatus::Queued
-                    | TaskStatus::Running
-                    | TaskStatus::Waiting
-                    | TaskStatus::Blocked
-                    | TaskStatus::ReadyForReview
-            )
-        };
         let (live_dedicated_tasks, shared_main_tasks, live_explicit_projects) = {
             let st = self.read_state();
             let mut live_ded = std::collections::HashSet::<String>::new();
@@ -427,18 +411,23 @@ impl KernelRuntime {
                 if t.archived || t.stage == Some(TaskStage::Closed) {
                     continue;
                 }
+                let eff = Self::effective_task_status_in_state(&st, t);
                 let is_shared = Self::is_shared_main_session_task(t);
                 if is_shared {
                     shared_main.insert(t.task_id.clone());
-                    if matches!(
-                        t.status,
-                        TaskStatus::Created | TaskStatus::Queued | TaskStatus::Running
-                    ) {
+                    if matches!(eff, TaskStatus::Running | TaskStatus::Queued) {
                         if let Some(ref pid) = t.project_id {
                             live_exp_projs.insert(pid.clone());
                         }
                     }
-                } else if is_live_status(&t.status) {
+                } else if matches!(
+                    eff,
+                    TaskStatus::Running
+                        | TaskStatus::Queued
+                        | TaskStatus::Waiting
+                        | TaskStatus::Blocked
+                        | TaskStatus::ReadyForReview
+                ) {
                     live_ded.insert(t.task_id.clone());
                 }
             }
@@ -446,7 +435,7 @@ impl KernelRuntime {
         };
 
         let mut in_flight = std::collections::HashSet::<String>::new();
-        // Pass 1: direct dedicated-task or triage-phase tickets
+        // Pass 1: direct dedicated-task or active-triage tickets (strict memory truth)
         for t in tickets {
             if !matches!(
                 t.status,
@@ -461,16 +450,9 @@ impl KernelRuntime {
                     }
                 }
                 _ => {
-                    // Phase A: awaiting Explicit triage (no dedicated execution task bound yet)
-                    let explicit_busy = live_explicit_projects.contains(&t.project_id);
-                    let within_grace = chrono::DateTime::parse_from_rfc3339(&t.updated_at)
-                        .ok()
-                        .map(|dt| (now_utc - dt.with_timezone(&chrono::Utc)).num_minutes() < 15)
-                        .unwrap_or(false);
-                    if explicit_busy
-                        || (within_grace
-                            && matches!(t.status, TicketStatus::Open | TicketStatus::Triaged))
-                    {
+                    // Phase A: ONLY in-flight while target project's Explicit Main Session is
+                    // genuinely Running or Queued in memory right now.
+                    if live_explicit_projects.contains(&t.project_id) {
                         in_flight.insert(t.ticket_id.clone());
                     }
                 }
@@ -1187,8 +1169,10 @@ impl KernelRuntime {
                 }
                 match task_meta_by_id.get(ltid) {
                     // Historical or externally-written link to a shared Explicit/CEO Main Session
-                    // or a foreign ticket's task: NEVER auto-resolve or auto-reject from its turns;
-                    // fall through to Phase A triage timeout only if stale > 15m and explicit idle.
+                    // or a foreign ticket's task: NEVER auto-resolve as Succeeded.
+                    // When the project's Explicit Main Session is idle (not Running/Queued in memory),
+                    // immediately converge Bug-linked tickets (and stale >15m manual tickets) so
+                    // idle projects never show ghost "InProgress" after restart or empty triage.
                     Some((_, bound_tid, is_shared_main))
                         if *is_shared_main
                             || bound_tid
@@ -1196,17 +1180,18 @@ impl KernelRuntime {
                                 .map(|bt| !bt.is_empty() && bt != t.ticket_id.as_str())
                                 .unwrap_or(false) =>
                     {
+                        let explicit_live = self.is_project_explicit_session_live(&t.project_id);
                         let stale_over_15m = chrono::DateTime::parse_from_rfc3339(&t.updated_at)
                             .ok()
                             .map(|dt| (now_utc - dt.with_timezone(&chrono::Utc)).num_minutes() >= 15)
                             .unwrap_or(false);
-                        if stale_over_15m && !self.is_project_explicit_session_live(&t.project_id) {
+                        if !explicit_live && (!t.bug_ids.is_empty() || stale_over_15m) {
                             if self
                                 .resolve_or_reject_ticket(
                                     &t.ticket_id,
                                     "system:reconcile",
                                     true,
-                                    "显式分诊超时且未建立独立执行任务，系统自动收口",
+                                    "显式会话已空闲且未建立独立执行任务，系统自动收口",
                                 )
                                 .is_ok()
                             {
@@ -1311,13 +1296,16 @@ impl KernelRuntime {
                     .map(|dt| (now_utc - dt.with_timezone(&chrono::Utc)).num_minutes() >= 15)
                     .unwrap_or(false);
                 let explicit_live = self.is_project_explicit_session_live(&t.project_id);
-                if parent_terminal || (stale_over_15m && !explicit_live) {
+                // Pure memory truth: when Explicit is idle and no dedicated execution task was spawned,
+                // Bug-linked tickets immediately converge (no ghost InProgress after restart/empty turn).
+                // Manual non-bug tickets keep a 15m window so Phase 4 can nudge once before converging.
+                if parent_terminal || (!explicit_live && (!t.bug_ids.is_empty() || stale_over_15m)) {
                     if self
                         .resolve_or_reject_ticket(
                             &t.ticket_id,
                             "system:reconcile",
                             true,
-                            "无关联执行任务且显式分诊超时，系统自动收口",
+                            "显式会话已空闲且未建立独立执行任务，系统自动收口",
                         )
                         .is_ok()
                     {
@@ -1329,7 +1317,7 @@ impl KernelRuntime {
 
         // Pass 2: Reconcile Bugs using the EXACT SAME `compute_in_flight_ticket_ids` operator as `list_bugs`
         let fresh_tickets = self.list_structured_tickets(None);
-        let in_flight_ticket_ids = self.compute_in_flight_ticket_ids(&fresh_tickets, now_utc);
+        let in_flight_ticket_ids = self.compute_in_flight_ticket_ids(&fresh_tickets);
         let live_task_texts: Vec<String> = all_tasks
             .iter()
             .filter(|t| is_live_task_status(&t.snapshot.status) && !Self::is_shared_main_session_task(&t.snapshot))
