@@ -28,6 +28,10 @@ function resolveSelectTitle(sel) {
   return '请选择';
 }
 
+export function isMobileSelectSheetOpen() {
+  return Boolean(activeSheetEl && activeSheetEl.isConnected);
+}
+
 function closeActiveSheet() {
   if (activeSheetEl) {
     activeSheetEl.remove();
@@ -132,7 +136,14 @@ function openMobileSelectSheet(sel) {
     if (listEl) listEl.innerHTML = renderListHtml(searchEl.value || '');
   });
 
+  const openedAt = Date.now();
   overlay.addEventListener('click', (ev) => {
+    // Guard against trailing synthetic/ghost clicks from the same tap that opened the sheet on mobile WebViews.
+    if (Date.now() - openedAt < 250) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      return;
+    }
     if (ev.target.closest('[data-sheet-close]')) {
       closeActiveSheet();
       return;
@@ -141,7 +152,7 @@ function openMobileSelectSheet(sel) {
     if (!itemBtn || itemBtn.disabled) return;
     const nextVal = itemBtn.getAttribute('data-sheet-val') ?? '';
     closeActiveSheet();
-    if (sel.value !== nextVal) {
+    if (sel.isConnected && sel.value !== nextVal) {
       sel.value = nextVal;
       sel.dispatchEvent(new Event('input', { bubbles: true }));
       sel.dispatchEvent(new Event('change', { bubbles: true }));
@@ -162,7 +173,21 @@ export function installMobileSelectSheet() {
   document.__haMobileSelectSheetInstalled = true;
 
   let lastOpenedAt = 0;
-  const intercept = (ev) => {
+  // On pointerdown/mousedown, ONLY suppress the native Android/WebView white AlertDialog;
+  // do NOT open the bottom sheet yet, otherwise the tap's trailing `click` event lands on
+  // `.ha-select-sheet-backdrop[data-sheet-close]` and immediately closes the sheet.
+  const suppressNativePicker = (ev) => {
+    if (!isMobilePickerEnv()) return;
+    const sel = ev.target?.closest?.('select');
+    if (!sel || sel.disabled || sel.multiple || sel.dataset.nativeSelect === '1') return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    sel.blur();
+  };
+
+  document.addEventListener('mousedown', suppressNativePicker, true);
+  document.addEventListener('pointerdown', suppressNativePicker, true);
+  document.addEventListener('click', (ev) => {
     if (!isMobilePickerEnv()) return;
     const sel = ev.target?.closest?.('select');
     if (!sel || sel.disabled || sel.multiple || sel.dataset.nativeSelect === '1') return;
@@ -173,16 +198,6 @@ export function installMobileSelectSheet() {
     if (now - lastOpenedAt < 250) return;
     lastOpenedAt = now;
     openMobileSelectSheet(sel);
-  };
-
-  document.addEventListener('mousedown', intercept, true);
-  document.addEventListener('pointerdown', intercept, true);
-  document.addEventListener('click', (ev) => {
-    if (!isMobilePickerEnv()) return;
-    const sel = ev.target?.closest?.('select');
-    if (!sel || sel.disabled || sel.multiple || sel.dataset.nativeSelect === '1') return;
-    ev.preventDefault();
-    ev.stopPropagation();
   }, true);
   document.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape' && activeSheetEl) {

@@ -81,6 +81,10 @@ export function syncProviderSelector(rtStatusRes) {
   state.contextWindowTokens = rtStatusRes.contextWindowTokens || 262144;
   const selEl = document.getElementById('provider-select');
   if (!selEl) return;
+  // Never mutate `<select>` options while the user has the native dropdown or mobile sheet open.
+  if (document.activeElement === selEl || document.querySelector('.ha-select-sheet-overlay')) {
+    return;
+  }
   const currentVal = state.selectedProviderId || selEl.value || '';
   const optsHtml = rtStatusRes.providers.map((p) => {
     const kindPrefix = (p.kind === 'codex-oauth' || p.kind === 'codex') ? '[Codex] ' : (p.kind === 'agy' ? '[AGY] ' : '');

@@ -9,16 +9,27 @@ export function createRoleDefaultsBinder(state) {
   const bind = (result) => {
     const pool = result.pool || [];
 
+    const patchRowQuotaDom = (pid) => {
+      const box = modal.querySelector(`[data-prov-quota-box="${CSS.escape(pid)}"]`);
+      if (box) {
+        box.innerHTML = state.renderQuotaBarHtml(state.rowQuotaMap[pid]);
+      }
+      const btn = modal.querySelector(`[data-prov-row-quota="${CSS.escape(pid)}"]`);
+      if (btn) {
+        btn.disabled = Boolean(state.rowQuotaMap[pid]?.loading);
+      }
+    };
+
     const fetchRowQuota = async (pid, forceRefresh = false) => {
       state.rowQuotaMap[pid] = { loading: true };
-      await renderModal(result.data);
+      patchRowQuotaDom(pid);
       try {
         const q = await apiClient.getProviderQuota(pid, forceRefresh);
         state.rowQuotaMap[pid] = { loading: false, ...q };
       } catch (err) {
         state.rowQuotaMap[pid] = { loading: false, error: err?.message || String(err) };
       }
-      await renderModal(result.data);
+      patchRowQuotaDom(pid);
     };
 
     for (const p of pool) {

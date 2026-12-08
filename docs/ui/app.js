@@ -204,6 +204,12 @@ function scheduleBackgroundRefresh(delayMs = 500) {
   if (sseRefreshTimer) return;
   sseRefreshTimer = setTimeout(() => {
     sseRefreshTimer = null;
+    // Defer background DOM refresh while a native `<select>` or mobile bottom-sheet picker is open
+    // so live SSE updates never destroy the active picker mid-selection.
+    if (document.querySelector('.ha-select-sheet-overlay') || document.activeElement?.tagName === 'SELECT') {
+      scheduleBackgroundRefresh(1000);
+      return;
+    }
     void refreshAll();
   }, delayMs);
 }

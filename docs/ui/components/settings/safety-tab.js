@@ -146,6 +146,10 @@ export function createSafetyTab(shared, { modal, renderModal, onChanged, closeSe
       });
       shared.permPollTimer = setInterval(async () => {
         if (restarting || shared.activeTab !== 'permissions') return;
+        const ae = document.activeElement;
+        if (document.querySelector('.ha-select-sheet-overlay') || (ae && modal.contains(ae) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ae.tagName))) {
+          return;
+        }
         const fresh = await apiClient.getDaemonPermissions().catch(() => null);
         if (fresh && permsSignature(fresh) !== lastPermSig) {
           await renderModal(fresh);

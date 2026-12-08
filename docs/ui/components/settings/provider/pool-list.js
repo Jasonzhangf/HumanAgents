@@ -113,7 +113,7 @@ export function createPoolListRenderer(state) {
                 <button type="button" class="subtle-btn danger-btn" data-prov-delete="${esc(p.id)}">移除</button>
               </span>
             </div>
-            ${rowQuotaHtml}
+            <div data-prov-quota-box="${esc(p.id)}">${rowQuotaHtml}</div>
             ${rowProbeHtml}
           </div>`;
         }).join('')
