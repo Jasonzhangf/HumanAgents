@@ -108,7 +108,7 @@ impl KernelRuntime {
         name: Option<&str>,
         cwd: Option<&str>,
     ) -> Result<ProjectNode, KernelError> {
-        self.update_project_with_automation(proj_id, name, cwd, None, None, None, None)
+        self.update_project_with_automation(proj_id, name, cwd, None, None, None, None, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -121,6 +121,7 @@ impl KernelRuntime {
         auto_audit_bug_threshold: Option<usize>,
         auto_dispatch_bugs_enabled: Option<bool>,
         auto_dispatch_idle_threshold: Option<usize>,
+        auto_dispatch_cooldown_secs: Option<u64>,
     ) -> Result<ProjectNode, KernelError> {
         let mut st = self.write_state();
         let mut found: Option<ProjectNode> = None;
@@ -135,7 +136,10 @@ impl KernelRuntime {
                 p.auto_dispatch_bugs_enabled = v;
             }
             if let Some(v) = auto_dispatch_idle_threshold {
-                p.auto_dispatch_idle_threshold = v.clamp(1, 32);
+                p.auto_dispatch_idle_threshold = v.clamp(1, 50);
+            }
+            if let Some(v) = auto_dispatch_cooldown_secs {
+                p.auto_dispatch_cooldown_secs = v.clamp(30, 3600);
             }
         };
         for p in &mut st.workspaces.global_projects {

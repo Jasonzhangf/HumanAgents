@@ -658,7 +658,8 @@ export async function openPanel(kind, taskId, els) {
         const auditOn = Boolean(p.autoAuditEnabled);
         const auditTh = Number.isFinite(Number(p.autoAuditBugThreshold)) ? Number(p.autoAuditBugThreshold) : 2;
         const dispOn = Boolean(p.autoDispatchBugsEnabled);
-        const dispTh = Number.isFinite(Number(p.autoDispatchIdleThreshold)) ? Number(p.autoDispatchIdleThreshold) : 3;
+        const dispTh = Number.isFinite(Number(p.autoDispatchIdleThreshold)) ? Number(p.autoDispatchIdleThreshold) : 10;
+        const dispCooldownMin = Math.max(1, Math.min(60, Math.round((Number(p.autoDispatchCooldownSecs) || 300) / 60)));
         const isAuditDetail = detailMode !== 'dispatch';
         targetTitleEl.textContent = `${isAuditDetail ? '自动启动项目审计' : 'Bug 空闲自动开发'} · ${detailItem._displayName}`;
         const detailHtml = `
@@ -685,15 +686,21 @@ export async function openPanel(kind, taskId, els) {
                 </label>
                 <input type="checkbox" data-proj-auto-dispatch="${esc(pid)}"${dispOn ? ' checked' : ''} style="display:none;" />
                 <input type="number" value="${esc(String(dispTh))}" data-proj-auto-dispatch-threshold="${esc(pid)}" style="display:none;" />
+                <input type="number" value="${esc(String(dispCooldownMin))}" data-proj-auto-dispatch-cooldown="${esc(pid)}" style="display:none;" />
               ` : `
                 <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12.5px;">
                   <input type="checkbox" data-proj-auto-dispatch="${esc(pid)}"${dispOn ? ' checked' : ''} />
-                  <span>开启 Bug 空闲自动开发</span>
+                  <span>开启 Bug 自动补齐派发</span>
                 </label>
                 <label style="display:inline-flex;align-items:center;gap:6px;color:#cbd5e1;font-size:12.5px;">
-                  <span>全局运行任务 &lt;</span>
-                  <input type="number" min="1" max="32" value="${esc(String(dispTh))}" data-proj-auto-dispatch-threshold="${esc(pid)}" style="width:60px;padding:3px 6px;border-radius:6px;border:1px solid rgba(148,163,184,0.35);background:rgba(15,23,42,0.75);color:#e2e8f0;font-size:12.5px;" />
-                  <span>时自动派发</span>
+                  <span>处理中 Bug &lt;</span>
+                  <input type="number" min="1" max="50" value="${esc(String(dispTh))}" data-proj-auto-dispatch-threshold="${esc(pid)}" style="width:60px;padding:3px 6px;border-radius:6px;border:1px solid rgba(148,163,184,0.35);background:rgba(15,23,42,0.75);color:#e2e8f0;font-size:12.5px;" />
+                  <span>条时自动补齐</span>
+                </label>
+                <label style="display:inline-flex;align-items:center;gap:6px;color:#cbd5e1;font-size:12.5px;">
+                  <span>冷却间隔</span>
+                  <input type="number" min="1" max="60" value="${esc(String(dispCooldownMin))}" data-proj-auto-dispatch-cooldown="${esc(pid)}" style="width:56px;padding:3px 6px;border-radius:6px;border:1px solid rgba(148,163,184,0.35);background:rgba(15,23,42,0.75);color:#e2e8f0;font-size:12.5px;" />
+                  <span>分钟</span>
                 </label>
                 <input type="checkbox" data-proj-auto-audit="${esc(pid)}"${auditOn ? ' checked' : ''} style="display:none;" />
                 <input type="number" value="${esc(String(auditTh))}" data-proj-auto-audit-threshold="${esc(pid)}" style="display:none;" />
@@ -727,25 +734,26 @@ export async function openPanel(kind, taskId, els) {
               </div>
             ` : `
               <div class="sub-card" style="padding:10px 12px;line-height:1.65;font-size:12.5px;">
-                <div style="font-weight:600;color:#86efac;margin-bottom:6px;">一、空闲判定与并发槽位计算</div>
+                <div style="font-weight:600;color:#86efac;margin-bottom:6px;">一、派发依据（按处理中 Bug 数，不按运行任务数）</div>
                 <ul style="margin:0;padding-left:18px;color:#cbd5e1;">
-                  <li>开关默认为关闭；仅当显式勾选开启后，后台 30 秒巡检周期才会评估本项目。</li>
-                  <li>当系统全局正在运行和排队中的任务总数 <strong>&lt; 设定空闲阈值</strong>（默认 3）时判定为空闲。</li>
-                  <li>本轮最多补派 <code>slots = 空闲阈值 - 当前活跃任务数</code> 条 Bug，避免瞬间打满并发槽位。</li>
+                  <li>开关默认为关闭；仅当显式勾选开启后，后台巡检周期才会评估本项目。</li>
+                  <li>派发只看本项目当前处于 <code>in_progress</code>（正在处理中）的 Bug 条数，不再看全局运行任务数——避免显式 Agent 尚在审计与分发阶段时被误判为空闲。</li>
+                  <li>当本项目 <code>in_progress</code> Bug 数 <strong>&lt; 设定阈值</strong>（默认 10 条）时，本轮仅补派差额 <code>slots = 阈值 - 当前处理中 Bug 数</code>。</li>
                 </ul>
               </div>
               <div class="sub-card" style="padding:10px 12px;line-height:1.65;font-size:12.5px;">
-                <div style="font-weight:600;color:#86efac;margin-bottom:6px;">二、Bug 筛选与优先级排序规则</div>
+                <div style="font-weight:600;color:#86efac;margin-bottom:6px;">二、延迟补齐与冷却防抖</div>
                 <ul style="margin:0;padding-left:18px;color:#cbd5e1;">
-                  <li>只选取本项目状态为 <code>open</code> 或 <code>reopened</code> 的待处理单据，自动跳过已 <code>in_progress</code>、<code>resolved</code>、<code>closed</code> 的单据，防止重复派发。</li>
-                  <li>严格按严重级别 <strong>P0 → P1 → P2 → P3</strong> 排序，同级别按最近更新时间优先。</li>
+                  <li>每次自动补派完成后，本项目立即进入冷却期（默认 <strong>5 分钟</strong>，可按项目配置 1–60 分钟）。</li>
+                  <li>冷却期内即使 <code>in_progress</code> 仍存在缺口，系统也不会重复触发派发，给显式 Agent 留足审计、拆分与分发时间，防止在缺口内循环拉满派发队列。</li>
+                  <li>若全局模型池处于故障（Outage）状态则自动暂停；处于降级（Degraded）状态时自动限流至最多维持 1 条处理中。</li>
                 </ul>
               </div>
               <div class="sub-card" style="padding:10px 12px;line-height:1.65;font-size:12.5px;">
-                <div style="font-weight:600;color:#86efac;margin-bottom:6px;">三、派发与自动开发闭环链路</div>
+                <div style="font-weight:600;color:#86efac;margin-bottom:6px;">三、筛选排序与闭环链路</div>
                 <ul style="margin:0;padding-left:18px;color:#cbd5e1;">
-                  <li>系统调用标准 <code>dispatch_bugs_to_explicit</code> 为每条选中 Bug 创建结构化 Ticket，并将 Bug 状态置为 <code>in_progress</code>。</li>
-                  <li>唤醒本项目显式 Agent（<code>&lt;projectId&gt;:explicit</code>），由显式 Agent 为每个单据分配独立的隐式 Agent 并发执行根因修复、测试验收与关闭闭环。</li>
+                  <li>只选取本项目状态为 <code>open</code> 或 <code>reopened</code> 的待处理单据，严格按 <strong>P0 → P1 → P2 → P3</strong> 排序。</li>
+                  <li>调用标准 <code>dispatch_bugs_to_explicit</code> 创建结构化 Ticket 并将 Bug 置为 <code>in_progress</code>，唤醒本项目显式 Agent（<code>&lt;projectId&gt;:explicit</code>）按架构标准审计分发并推进闭环。</li>
                 </ul>
               </div>
             `}
@@ -770,13 +778,16 @@ export async function openPanel(kind, taskId, els) {
           const auditNum = row.querySelector(`[data-proj-auto-audit-threshold="${pid}"]`);
           const dispCb = row.querySelector(`[data-proj-auto-dispatch="${pid}"]`);
           const dispNum = row.querySelector(`[data-proj-auto-dispatch-threshold="${pid}"]`);
+          const dispCooldownNum = row.querySelector(`[data-proj-auto-dispatch-cooldown="${pid}"]`);
           const statusEl = row.querySelector(`[data-proj-auto-status="${pid}"]`);
           const saveAutomation = async () => {
+            const cooldownMin = Math.max(1, Math.min(60, Number.parseInt(dispCooldownNum?.value || '5', 10) || 5));
             const payload = {
               autoAuditEnabled: Boolean(auditCb?.checked),
               autoAuditBugThreshold: Math.max(0, Math.min(100, Number.parseInt(auditNum?.value || '2', 10) || 0)),
               autoDispatchBugsEnabled: Boolean(dispCb?.checked),
-              autoDispatchIdleThreshold: Math.max(1, Math.min(32, Number.parseInt(dispNum?.value || '3', 10) || 3)),
+              autoDispatchIdleThreshold: Math.max(1, Math.min(50, Number.parseInt(dispNum?.value || '10', 10) || 10)),
+              autoDispatchCooldownSecs: cooldownMin * 60,
             };
             if (statusEl) statusEl.textContent = '保存中...';
             try {
@@ -786,6 +797,7 @@ export async function openPanel(kind, taskId, els) {
               p.autoAuditBugThreshold = Number(updated?.autoAuditBugThreshold ?? payload.autoAuditBugThreshold);
               p.autoDispatchBugsEnabled = Boolean(updated?.autoDispatchBugsEnabled ?? payload.autoDispatchBugsEnabled);
               p.autoDispatchIdleThreshold = Number(updated?.autoDispatchIdleThreshold ?? payload.autoDispatchIdleThreshold);
+              p.autoDispatchCooldownSecs = Number(updated?.autoDispatchCooldownSecs ?? payload.autoDispatchCooldownSecs);
               if (statusEl) {
                 statusEl.textContent = (isAuditDetail ? p.autoAuditEnabled : p.autoDispatchBugsEnabled)
                   ? '已保存 · 已开启'
@@ -799,6 +811,7 @@ export async function openPanel(kind, taskId, els) {
           auditNum?.addEventListener('change', saveAutomation);
           dispCb?.addEventListener('change', saveAutomation);
           dispNum?.addEventListener('change', saveAutomation);
+          dispCooldownNum?.addEventListener('change', saveAutomation);
         }
         return;
       }
@@ -810,7 +823,8 @@ export async function openPanel(kind, taskId, els) {
       const auditOn = Boolean(p.autoAuditEnabled);
       const auditTh = Number.isFinite(Number(p.autoAuditBugThreshold)) ? Number(p.autoAuditBugThreshold) : 2;
       const dispOn = Boolean(p.autoDispatchBugsEnabled);
-      const dispTh = Number.isFinite(Number(p.autoDispatchIdleThreshold)) ? Number(p.autoDispatchIdleThreshold) : 3;
+      const dispTh = Number.isFinite(Number(p.autoDispatchIdleThreshold)) ? Number(p.autoDispatchIdleThreshold) : 10;
+      const dispCooldownMin = Math.max(1, Math.min(60, Math.round((Number(p.autoDispatchCooldownSecs) || 300) / 60)));
       return `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:6px 0;border-top:1px solid rgba(148,163,184,0.14);font-size:12px;" data-bug-automation-row="${esc(pid)}">
         ${isGlobalScope ? `<strong style="min-width:120px;color:#e2e8f0;">${esc(item._displayName)}</strong>` : ''}
         <span style="display:inline-flex;align-items:center;gap:5px;">
@@ -825,12 +839,17 @@ export async function openPanel(kind, taskId, els) {
         <span style="color:rgba(148,163,184,0.35);">|</span>
         <span style="display:inline-flex;align-items:center;gap:5px;">
           <input type="checkbox" data-proj-auto-dispatch="${esc(pid)}"${dispOn ? ' checked' : ''} style="cursor:pointer;" />
-          <button type="button" class="subtle-btn" data-open-automation-detail="dispatch:${esc(pid)}" title="点击查看 Bug 空闲自动开发的筛选排序规则与派发链路" style="padding:1px 6px;font-size:12px;">Bug 空闲自动开发 ›</button>
+          <button type="button" class="subtle-btn" data-open-automation-detail="dispatch:${esc(pid)}" title="点击查看 Bug 自动补齐派发的处理中阈值、冷却间隔与派发链路" style="padding:1px 6px;font-size:12px;">Bug 自动补齐派发 ›</button>
         </span>
         <label style="display:inline-flex;align-items:center;gap:4px;color:#94a3b8;">
-          <span>运行任务 &lt;</span>
-          <input type="number" min="1" max="32" value="${esc(String(dispTh))}" data-proj-auto-dispatch-threshold="${esc(pid)}" style="width:52px;padding:2px 6px;border-radius:6px;border:1px solid rgba(148,163,184,0.3);background:rgba(15,23,42,0.65);color:#e2e8f0;font-size:12px;" />
-          <span>时派给显式 Agent</span>
+          <span>处理中 Bug &lt;</span>
+          <input type="number" min="1" max="50" value="${esc(String(dispTh))}" data-proj-auto-dispatch-threshold="${esc(pid)}" style="width:52px;padding:2px 6px;border-radius:6px;border:1px solid rgba(148,163,184,0.3);background:rgba(15,23,42,0.65);color:#e2e8f0;font-size:12px;" />
+          <span>时补齐</span>
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:4px;color:#94a3b8;">
+          <span>冷却</span>
+          <input type="number" min="1" max="60" value="${esc(String(dispCooldownMin))}" data-proj-auto-dispatch-cooldown="${esc(pid)}" style="width:48px;padding:2px 6px;border-radius:6px;border:1px solid rgba(148,163,184,0.3);background:rgba(15,23,42,0.65);color:#e2e8f0;font-size:12px;" />
+          <span>分钟</span>
         </label>
         <span class="muted" data-proj-auto-status="${esc(pid)}" style="font-size:11px;margin-left:auto;">${(auditOn || dispOn) ? '已开启' : '默认关闭'}</span>
       </div>`;
@@ -852,7 +871,7 @@ export async function openPanel(kind, taskId, els) {
       qVal,
       ...automationTargets.map((item) => {
         const p = item._ref;
-        return `${p.id}:${p.autoAuditEnabled ? 1 : 0}:${p.autoAuditBugThreshold ?? 2}:${p.autoDispatchBugsEnabled ? 1 : 0}:${p.autoDispatchIdleThreshold ?? 3}`;
+        return `${p.id}:${p.autoAuditEnabled ? 1 : 0}:${p.autoAuditBugThreshold ?? 2}:${p.autoDispatchBugsEnabled ? 1 : 0}:${p.autoDispatchIdleThreshold ?? 10}:${p.autoDispatchCooldownSecs ?? 300}`;
       }),
       ...ledgerBugs.map((b) => `${b.bugId}:${b.status}:${(b.linkedTicketIds || []).join(',')}:${b.reopenCount || 0}`),
     ].join('\u001e');
@@ -1234,13 +1253,16 @@ export async function openPanel(kind, taskId, els) {
       const auditNum = row.querySelector(`[data-proj-auto-audit-threshold="${pid}"]`);
       const dispCb = row.querySelector(`[data-proj-auto-dispatch="${pid}"]`);
       const dispNum = row.querySelector(`[data-proj-auto-dispatch-threshold="${pid}"]`);
+      const dispCooldownNum = row.querySelector(`[data-proj-auto-dispatch-cooldown="${pid}"]`);
       const statusEl = row.querySelector(`[data-proj-auto-status="${pid}"]`);
       const saveAutomation = async () => {
+        const cooldownMin = Math.max(1, Math.min(60, Number.parseInt(dispCooldownNum?.value || '5', 10) || 5));
         const payload = {
           autoAuditEnabled: Boolean(auditCb?.checked),
           autoAuditBugThreshold: Math.max(0, Math.min(100, Number.parseInt(auditNum?.value || '2', 10) || 0)),
           autoDispatchBugsEnabled: Boolean(dispCb?.checked),
-          autoDispatchIdleThreshold: Math.max(1, Math.min(32, Number.parseInt(dispNum?.value || '3', 10) || 3)),
+          autoDispatchIdleThreshold: Math.max(1, Math.min(50, Number.parseInt(dispNum?.value || '10', 10) || 10)),
+          autoDispatchCooldownSecs: cooldownMin * 60,
         };
         if (statusEl) statusEl.textContent = '保存中...';
         try {
@@ -1252,6 +1274,7 @@ export async function openPanel(kind, taskId, els) {
             found.autoAuditBugThreshold = Number(updated?.autoAuditBugThreshold ?? payload.autoAuditBugThreshold);
             found.autoDispatchBugsEnabled = Boolean(updated?.autoDispatchBugsEnabled ?? payload.autoDispatchBugsEnabled);
             found.autoDispatchIdleThreshold = Number(updated?.autoDispatchIdleThreshold ?? payload.autoDispatchIdleThreshold);
+            found.autoDispatchCooldownSecs = Number(updated?.autoDispatchCooldownSecs ?? payload.autoDispatchCooldownSecs);
           }
           if (statusEl) {
             statusEl.textContent = (payload.autoAuditEnabled || payload.autoDispatchBugsEnabled)
@@ -1266,6 +1289,7 @@ export async function openPanel(kind, taskId, els) {
       auditNum?.addEventListener('change', saveAutomation);
       dispCb?.addEventListener('change', saveAutomation);
       dispNum?.addEventListener('change', saveAutomation);
+      dispCooldownNum?.addEventListener('change', saveAutomation);
     });
     return;
   }

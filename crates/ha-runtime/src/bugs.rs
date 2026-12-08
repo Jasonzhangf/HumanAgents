@@ -843,10 +843,15 @@ impl KernelRuntime {
 
         static LAST_AUTO_AUDIT: OnceLock<Mutex<std::collections::HashMap<String, Instant>>> =
             OnceLock::new();
+        static LAST_AUTO_DISPATCH: OnceLock<Mutex<std::collections::HashMap<String, Instant>>> =
+            OnceLock::new();
         let cooldown_secs = std::env::var("HA_AUTO_AUDIT_COOLDOWN_SECS")
             .ok()
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(1800);
+        let dispatch_cooldown_env = std::env::var("HA_AUTO_DISPATCH_COOLDOWN_SECS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok());
 
         // Snapshot projects with at least one automation switch explicitly enabled.
         let enabled_projects: Vec<crate::ProjectNode> = {
@@ -946,39 +951,62 @@ impl KernelRuntime {
                 }
             }
 
-            // 2. Auto-Dispatch Bugs: when system live running/queued tasks < effective idle threshold,
-            //    automatically dispatch highest-priority Open/Reopened bugs to `<projectId>:explicit`.
-            //    When provider pool is degraded, throttle idle threshold down to at most 1 slot.
+            // 2. Auto-Dispatch Bugs:
+            //    - Criterion: count this project's `InProgress` bugs (NOT global running tasks),
+            //      because Explicit Agent needs time to audit & route dispatched bugs into tasks.
+            //    - Delayed Replenishment (cooldown): enforce a per-project cooldown window between
+            //      consecutive auto-dispatches so patrol ticks never spin in the gap and flood
+            //      Explicit Agent before it finishes routing the previous batch.
+            //    - When provider pool is degraded, throttle target in-progress bugs to at most 1.
             if proj.auto_dispatch_bugs_enabled {
-                let effective_idle_threshold = if degraded_mode {
+                let target_in_progress = if degraded_mode {
                     proj.auto_dispatch_idle_threshold.min(1)
                 } else {
                     proj.auto_dispatch_idle_threshold
                 };
-                let live_count = {
-                    let st = self.read_state();
-                    st.active.len() + st.queue.len()
+                let dispatch_cooldown_secs =
+                    dispatch_cooldown_env.unwrap_or(proj.auto_dispatch_cooldown_secs.max(30));
+                let within_dispatch_cooldown = {
+                    let map = LAST_AUTO_DISPATCH
+                        .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    map.get(&proj.id)
+                        .map(|t| t.elapsed() < Duration::from_secs(dispatch_cooldown_secs))
+                        .unwrap_or(false)
                 };
-                if live_count < effective_idle_threshold {
-                    let slots = effective_idle_threshold - live_count;
-                    let candidate_ids: Vec<String> = self
-                        .list_bugs(Some(&proj.id), None, false)
-                        .into_iter()
-                        .filter(|b| matches!(b.status, BugStatus::Open | BugStatus::Reopened))
-                        .take(slots)
-                        .map(|b| b.bug_id)
-                        .collect();
-                    if !candidate_ids.is_empty() {
-                        if let Ok(res) =
-                            self.dispatch_bugs_to_explicit(&candidate_ids, "auto-dispatch")
-                        {
-                            bugs_dispatched.push(json!({
-                                "projectId": proj.id,
-                                "bugIds": candidate_ids,
-                                "liveCount": live_count,
-                                "idleThreshold": proj.auto_dispatch_idle_threshold,
-                                "result": res,
-                            }));
+                if !within_dispatch_cooldown {
+                    let proj_bugs = self.list_bugs(Some(&proj.id), None, false);
+                    let in_progress_count = proj_bugs
+                        .iter()
+                        .filter(|b| b.status == BugStatus::InProgress)
+                        .count();
+                    if in_progress_count < target_in_progress {
+                        let slots = target_in_progress - in_progress_count;
+                        let candidate_ids: Vec<String> = proj_bugs
+                            .into_iter()
+                            .filter(|b| matches!(b.status, BugStatus::Open | BugStatus::Reopened))
+                            .take(slots)
+                            .map(|b| b.bug_id)
+                            .collect();
+                        if !candidate_ids.is_empty() {
+                            if let Ok(res) =
+                                self.dispatch_bugs_to_explicit(&candidate_ids, "auto-dispatch")
+                            {
+                                LAST_AUTO_DISPATCH
+                                    .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .insert(proj.id.clone(), Instant::now());
+                                bugs_dispatched.push(json!({
+                                    "projectId": proj.id,
+                                    "bugIds": candidate_ids,
+                                    "inProgressBugs": in_progress_count,
+                                    "targetInProgress": target_in_progress,
+                                    "cooldownSecs": dispatch_cooldown_secs,
+                                    "result": res,
+                                }));
+                            }
                         }
                     }
                 }
@@ -1140,11 +1168,22 @@ mod tests {
             )
             .unwrap();
         let updated = rt
-            .update_project_with_automation(&proj_id, None, None, Some(true), Some(2), Some(false), Some(3))
+            .update_project_with_automation(
+                &proj_id,
+                None,
+                None,
+                Some(true),
+                Some(2),
+                Some(false),
+                Some(10),
+                Some(300),
+            )
             .unwrap();
         assert!(updated.auto_audit_enabled);
         assert_eq!(updated.auto_audit_bug_threshold, 2);
         assert!(!updated.auto_dispatch_bugs_enabled);
+        assert_eq!(updated.auto_dispatch_idle_threshold, 10);
+        assert_eq!(updated.auto_dispatch_cooldown_secs, 300);
 
         let r1 = rt.evaluate_project_automations();
         assert_eq!(r1["auditsTriggered"].as_array().unwrap().len(), 1);
@@ -1154,14 +1193,50 @@ mod tests {
         let r1b = rt.evaluate_project_automations();
         assert_eq!(r1b["auditsTriggered"].as_array().unwrap().len(), 0);
 
-        // 3) Enable auto-dispatch with idle threshold 3 -> dispatches the open bug to `<proj_id>:explicit`
-        rt.update_project_with_automation(&proj_id, None, None, Some(false), None, Some(true), Some(3))
-            .unwrap();
+        // 3) Enable auto-dispatch with target in-progress bugs = 2, cooldown = 300s
+        //    Even though an audit task is already live, `in_progress_bugs == 0 < 2`,
+        //    so the open bug MUST be dispatched.
+        rt.update_project_with_automation(
+            &proj_id,
+            None,
+            None,
+            Some(false),
+            None,
+            Some(true),
+            Some(2),
+            Some(300),
+        )
+        .unwrap();
         let r2 = rt.evaluate_project_automations();
         assert_eq!(r2["bugsDispatched"].as_array().unwrap().len(), 1);
         assert_eq!(r2["bugsDispatched"][0]["bugIds"][0], bug.bug_id);
+        assert_eq!(r2["bugsDispatched"][0]["inProgressBugs"], 0);
+        assert_eq!(r2["bugsDispatched"][0]["targetInProgress"], 2);
         let after = rt.get_bug(&bug.bug_id).unwrap();
         assert_eq!(after.status, BugStatus::InProgress);
+
+        // 3b) Delayed replenishment (cooldown): adding a second Open bug while `in_progress == 1 < 2`
+        //     MUST NOT immediately fire another dispatch during the cooldown window.
+        let bug2 = rt
+            .create_bug(
+                Some(&proj_id),
+                BugKind::Bug,
+                "示例缺陷2",
+                "等待冷却期后再补齐",
+                Some("p1"),
+                Some("test"),
+                vec![],
+                vec![],
+                "user",
+            )
+            .unwrap();
+        let r2_cooldown = rt.evaluate_project_automations();
+        assert_eq!(
+            r2_cooldown["bugsDispatched"].as_array().unwrap().len(),
+            0,
+            "must not re-trigger auto-dispatch during cooldown gap"
+        );
+        assert_eq!(rt.get_bug(&bug2.bug_id).unwrap().status, BugStatus::Open);
 
         // 4) Provider health throttling:
         //    - When ALL enabled providers are circuit-open (`Outage`), both auto-audit and auto-dispatch halt.
@@ -1185,8 +1260,17 @@ mod tests {
             rt.provider_pool_health_tier(),
             ha_operators::provider_health_op::ProviderPoolHealthTier::Outage
         );
-        rt.update_project_with_automation(&proj_id, None, None, Some(true), Some(5), Some(true), Some(3))
-            .unwrap();
+        rt.update_project_with_automation(
+            &proj_id,
+            None,
+            None,
+            Some(true),
+            Some(5),
+            Some(true),
+            Some(3),
+            None,
+        )
+        .unwrap();
         let r_outage = rt.evaluate_project_automations();
         assert_eq!(r_outage["pausedByProviderHealth"], "outage");
         assert_eq!(r_outage["auditsTriggered"].as_array().unwrap().len(), 0);

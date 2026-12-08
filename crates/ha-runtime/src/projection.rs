@@ -74,6 +74,8 @@ pub struct ProjectNode {
     pub auto_dispatch_bugs_enabled: bool,
     #[serde(default = "default_auto_dispatch_idle_threshold")]
     pub auto_dispatch_idle_threshold: usize,
+    #[serde(default = "default_auto_dispatch_cooldown_secs")]
+    pub auto_dispatch_cooldown_secs: u64,
     #[serde(default)]
     pub todos: Vec<String>,
     #[serde(default)]
@@ -94,7 +96,10 @@ fn default_auto_audit_bug_threshold() -> usize {
     2
 }
 fn default_auto_dispatch_idle_threshold() -> usize {
-    3
+    10
+}
+fn default_auto_dispatch_cooldown_secs() -> u64 {
+    300
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

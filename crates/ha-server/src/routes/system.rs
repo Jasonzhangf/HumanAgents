@@ -320,6 +320,7 @@ pub struct UpdateProjectBody {
     auto_audit_bug_threshold: Option<usize>,
     auto_dispatch_bugs_enabled: Option<bool>,
     auto_dispatch_idle_threshold: Option<usize>,
+    auto_dispatch_cooldown_secs: Option<u64>,
 }
 
 pub async fn patch_project(
@@ -335,6 +336,7 @@ pub async fn patch_project(
         body.auto_audit_bug_threshold,
         body.auto_dispatch_bugs_enabled,
         body.auto_dispatch_idle_threshold,
+        body.auto_dispatch_cooldown_secs,
     ) {
         Ok(p) => Json(json!({ "ok": true, "project": p })).into_response(),
         Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
