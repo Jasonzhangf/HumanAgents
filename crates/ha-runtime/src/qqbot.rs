@@ -269,6 +269,12 @@ impl KernelRuntime {
             }
         }
 
+        let stderr_cfg = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(state_dir.join("gateway.log"))
+            .map(std::process::Stdio::from)
+            .unwrap_or_else(|_| std::process::Stdio::null());
         let node = resolve_node_bin();
         let child = tokio::process::Command::new(&node)
             .arg(&script)
@@ -279,7 +285,7 @@ impl KernelRuntime {
             .arg(&daemon_url)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stderr(stderr_cfg)
             .kill_on_drop(true)
             .spawn()
             .map_err(|e| format!("failed to spawn qqbot gateway: {e}"))?;

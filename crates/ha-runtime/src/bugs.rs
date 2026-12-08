@@ -604,6 +604,57 @@ impl KernelRuntime {
         )
     }
 
+    /// Spawn N independent concurrent read-only Deep Audit (`SubagentRole::Auditor`) tasks in parallel
+    /// for a project (one dedicated audit task per checked dimension, no monolithic merge or serial queue).
+    pub fn dispatch_auditor_batch(
+        self: &std::sync::Arc<Self>,
+        project_id: &str,
+        workspace_cwd: Option<&str>,
+        items: &[(String, String)],
+    ) -> Result<Vec<crate::ProjectedTask>, KernelError> {
+        if items.is_empty() {
+            return Err(KernelError::Invalid("至少需要勾选 1 项审计维度".into()));
+        }
+        let pid = ha_types::canonical_project_id(project_id).to_string();
+        let audit_agent_key =
+            ha_types::agent_key_for_project(&pid, ha_types::ConsoleAgentRole::Auditor);
+        let resolved_cwd = workspace_cwd
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| self.find_project_cwd(&pid));
+        let mut created = Vec::with_capacity(items.len());
+        for (title, directive) in items {
+            let clean_title = title.trim();
+            let clean_dir = directive.trim();
+            if clean_title.is_empty() || clean_dir.is_empty() {
+                continue;
+            }
+            let audit_task_id =
+                format!("audit-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+            let task = self.create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    task_id: Some(audit_task_id),
+                    title: format!("[深度审计] {clean_title}"),
+                    directive: clean_dir.to_string(),
+                    project_id: Some(pid.clone()),
+                    parent_task_id: None,
+                    ticket_id: None,
+                    agent_key: Some(audit_agent_key.clone()),
+                    workspace_cwd: resolved_cwd.clone(),
+                    creator_id: Some("user".to_string()),
+                    subagent_role: Some(ha_types::SubagentRole::Auditor),
+                    task_kind: Some(ha_types::TaskKind::Search),
+                    ..Default::default()
+                },
+                true,
+                crate::CreateTrustLevel::Internal,
+            )?;
+            created.push(task);
+        }
+        Ok(created)
+    }
+
     /// Spawn an independent read-only Deep Audit (`SubagentRole::Auditor`) for a Ticket.
     pub fn create_ticket_audit(
         self: &std::sync::Arc<Self>,

@@ -50,6 +50,7 @@ impl KernelRuntime {
             String,
             Option<String>,
             Option<String>,
+            bool,
             String,
             String,
         )> = {
@@ -81,6 +82,7 @@ impl KernelRuntime {
                         holder,
                         t.creator_id.clone(),
                         t.parent_task_id.clone(),
+                        t.subagent_role.is_some(),
                         t.title.clone(),
                         t.updated_at.clone(),
                     ))
@@ -89,7 +91,7 @@ impl KernelRuntime {
         };
 
         let mut stalled = Vec::new();
-        for (tid, holder, creator_opt, parent_tid_opt, title, fallback_updated_at) in candidates {
+        for (tid, holder, creator_opt, parent_tid_opt, is_subagent, title, fallback_updated_at) in candidates {
             let Some((last_dt, last_ts)) =
                 self.last_real_progress_timestamp(&tid, &fallback_updated_at)
             else {
@@ -116,6 +118,7 @@ impl KernelRuntime {
                     holder,
                     creator_opt,
                     parent_tid_opt,
+                    is_subagent,
                     title,
                     idle_secs,
                     last_ts,
@@ -124,7 +127,7 @@ impl KernelRuntime {
         }
 
         let mut alerted = Vec::new();
-        for (tid, holder, creator_opt, parent_tid_opt, title, idle_secs, updated_at) in stalled {
+        for (tid, holder, creator_opt, parent_tid_opt, is_subagent, title, idle_secs, updated_at) in stalled {
             let count_key = format!("stall-count:{tid}");
             let escalated_key = format!("stall-escalated:{tid}:{updated_at}");
             let attempt: u32 = {
@@ -228,7 +231,10 @@ impl KernelRuntime {
             let _ = self
                 .store
                 .append(&self.store.journal_path(&tid), "task.error", err_data);
-            if parent_tid_opt.is_none() {
+            let is_direct_user_chat = parent_tid_opt.is_none()
+                && !is_subagent
+                && creator_opt.as_deref() == Some("user");
+            if is_direct_user_chat {
                 self.append_chat("assistant", &notice, Some(&holder), Some(&tid), &[]);
             }
             let mut parent_agent_opt = creator_opt

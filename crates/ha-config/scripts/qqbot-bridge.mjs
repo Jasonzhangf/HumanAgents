@@ -941,8 +941,10 @@ async function cmdGateway(stateDir, flags) {
     void writeGwStatus("error", false, { error: e?.message || String(e) });
   });
 
-  bot.on("message", async (msg) => {
-    const kind = msg?.kind || (msg?.groupOpenid ? "group" : "c2c");
+  bot.on("message", async (ctxOrMsg, maybeMsg) => {
+    const msg = maybeMsg || ctxOrMsg?.message || ctxOrMsg;
+    if (!msg || typeof msg !== "object") return;
+    const kind = msg?.replyTarget?.scope || msg?.kind || (msg?.groupOpenid ? "group" : "c2c");
     if (kind !== "c2c") return;
     const msgId = String(msg?.id || msg?.messageId || `${Date.now()}-${Math.random()}`);
     if (seenIds.has(msgId)) return;
@@ -952,7 +954,13 @@ async function cmdGateway(stateDir, flags) {
       if (first) seenIds.delete(first);
     }
 
-    const senderId = String(msg?.sender?.id || msg?.author?.user_openid || msg?.senderId || "").trim();
+    const senderId = String(
+      msg?.sender?.id
+      || msg?.author?.user_openid
+      || msg?.replyTarget?.targetId
+      || msg?.senderId
+      || "",
+    ).trim();
     if (!senderId) return;
     const content = String(msg?.content || "").trim();
 

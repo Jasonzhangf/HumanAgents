@@ -4,6 +4,7 @@
  * architecture notes, and one-click fill or submit structured audit prompts to the project Auditor.
  */
 
+import { apiClient } from '../api/client.js';
 import { esc } from '../operators/task-tree.js';
 import {
   AUDIT_SCOPES,
@@ -16,6 +17,7 @@ import {
   loadProjectArchNote,
   saveProjectArchNote,
   buildAuditPrompt,
+  buildSingleAuditItemPrompt,
 } from '../operators/audit-templates.js';
 
 let editingItemId = null;
@@ -103,9 +105,10 @@ export function renderAuditWorkbenchHtml({ projectId, projectName, projectCwd })
         <textarea class="ws-modal-input audit-arch-textarea" rows="3" data-audit-arch-note="${esc(projectId || 'global')}" placeholder="在此写下本项目的通用架构约定、唯一 owner 边界或本次重点关注的模块，套用时自动拼入提示词...">${esc(archNote)}</textarea>
       </details>
 
+      <div class="audit-wb-status muted" data-audit-wb-status="1" style="font-size:11px;display:none;"></div>
       <div class="audit-wb-actions">
-        <button type="button" class="subtle-btn audit-act-btn" data-audit-apply="fill">填入输入框</button>
-        <button type="button" class="send-btn audit-act-btn" data-audit-apply="send">一键直接发送 (${checkedCount})</button>
+        <button type="button" class="subtle-btn audit-act-btn" data-audit-apply="fill" title="将已勾选项合并填入下方输入框供手动微调">合并填入</button>
+        <button type="button" class="send-btn audit-act-btn" data-audit-apply="send" title="为每个已勾选维度分别启动 1 个独立并发深度审计任务（共 ${checkedCount} 个并行）">一键并发审计 (${checkedCount} 项)</button>
       </div>
     </div>
   `;
@@ -250,22 +253,61 @@ export function bindAuditWorkbenchEvents(containerEl, onRerender) {
       const projectCwd = root?.getAttribute('data-audit-project-cwd') || '';
       const archTa = root?.querySelector('textarea[data-audit-arch-note]');
       const archNote = archTa ? archTa.value : loadProjectArchNote(projectId);
-      const promptText = buildAuditPrompt({
-        projectName,
-        projectCwd,
-        scopeId: loadSelectedScope(),
-        items: loadAuditItems(),
-        archNote,
-      });
-      const chatInput = document.getElementById('chat-input');
-      const chatForm = document.getElementById('chat-form');
-      if (!chatInput) return;
-      chatInput.value = promptText;
-      chatInput.dispatchEvent(new Event('input', { bubbles: true }));
-      chatInput.focus();
-      if (mode === 'send' && chatForm) {
-        chatForm.requestSubmit();
+      const scopeId = loadSelectedScope();
+      const items = loadAuditItems();
+      const checkedItems = items.filter((it) => it.checked);
+
+      if (mode === 'fill') {
+        const promptText = buildAuditPrompt({ projectName, projectCwd, scopeId, items, archNote });
+        const chatInput = document.getElementById('chat-input');
+        if (!chatInput) return;
+        chatInput.value = promptText;
+        chatInput.dispatchEvent(new Event('input', { bubbles: true }));
+        chatInput.focus();
+        return;
       }
+
+      if (checkedItems.length === 0) {
+        const statusEl = root?.querySelector('[data-audit-wb-status]');
+        if (statusEl) {
+          statusEl.style.display = 'block';
+          statusEl.textContent = '请至少勾选 1 项审计维度后再发起并发审计。';
+        }
+        return;
+      }
+
+      const dispatchItems = checkedItems.map((item) => ({
+        title: item.title,
+        directive: buildSingleAuditItemPrompt({ projectName, projectCwd, scopeId, item, archNote }),
+      }));
+      const statusEl = root?.querySelector('[data-audit-wb-status]');
+      const origLabel = applyBtn.textContent;
+      applyBtn.disabled = true;
+      applyBtn.textContent = `并发派发中 (${dispatchItems.length})…`;
+      if (statusEl) {
+        statusEl.style.display = 'block';
+        statusEl.textContent = `正在并行启动 ${dispatchItems.length} 个独立深度审计任务…`;
+      }
+      void apiClient.dispatchAuditorBatch({
+        projectId,
+        workspaceCwd: projectCwd || undefined,
+        items: dispatchItems,
+      }).then((res) => {
+        if (statusEl) {
+          statusEl.style.display = 'block';
+          statusEl.textContent = res?.ok
+            ? `已并行启动 ${res.count || dispatchItems.length} 个独立深度审计任务，可在左侧「深度审计 Auditor」下实时查看每项进度。`
+            : `并发派发失败：${res?.error || '未知错误'}`;
+        }
+      }).catch((err) => {
+        if (statusEl) {
+          statusEl.style.display = 'block';
+          statusEl.textContent = `并发派发失败：${err?.message || err}`;
+        }
+      }).finally(() => {
+        applyBtn.disabled = false;
+        applyBtn.textContent = origLabel;
+      });
     }
   });
 }

@@ -196,6 +196,25 @@ export function saveProjectArchNote(projectId, text) {
   } catch { /* ignore */ }
 }
 
+export function buildSingleAuditItemPrompt({ projectName, projectCwd, scopeId, item, archNote }) {
+  const scope = AUDIT_SCOPES.find((s) => s.id === scopeId) || AUDIT_SCOPES[0];
+  const archSection = String(archNote || '').trim()
+    ? `\n\n本项目补充架构规范与重点关注要求：\n${String(archNote).trim()}`
+    : '';
+  const locLine = projectCwd ? `（工作区：${projectCwd}）` : '';
+  return [
+    `请作为独立只读深度审计 Agent（Auditor），对项目「${projectName || '当前项目'}」${locLine}执行专项深度审计。`,
+    `审计范围：${scope.directive}。`,
+    '',
+    `本次专项审计维度：${item.title}${item.detail ? `\n具体检查标准：${item.detail}` : ''}`,
+    archSection,
+    '',
+    '审计要求：',
+    '1. 仅聚焦上述单一维度深入排查真实代码与只读 git 历史，每条结论必须附精确 file:line 或真实只读命令证据，严禁修改代码或工单。',
+    '2. 结束时调用 turn.end(outcome="succeeded", summary="...") 输出结构化中文专项审计报告：先给出一句话结论（最终结论：通过 / 有风险需关注 / 必须返工），再列出发现的问题（含 file:line、根因、级别 P0/P1/P2）与最小根因整改建议；无问题请明确说明核查范围与依据。',
+  ].join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
 export function buildAuditPrompt({ projectName, projectCwd, scopeId, items, archNote }) {
   const scope = AUDIT_SCOPES.find((s) => s.id === scopeId) || AUDIT_SCOPES[0];
   const selected = (items || []).filter((it) => it.checked);

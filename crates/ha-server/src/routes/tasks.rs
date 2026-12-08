@@ -875,6 +875,53 @@ pub struct AuditTaskBody {
     focus: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditorDispatchItem {
+    title: String,
+    directive: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditorDispatchBatchBody {
+    project_id: Option<String>,
+    workspace_cwd: Option<String>,
+    items: Vec<AuditorDispatchItem>,
+}
+
+pub async fn post_auditor_dispatch(
+    State(st): State<AppState>,
+    Json(body): Json<AuditorDispatchBatchBody>,
+) -> Response {
+    let pid = body
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
+    let pairs: Vec<(String, String)> = body
+        .items
+        .into_iter()
+        .map(|it| (it.title, it.directive))
+        .collect();
+    match st
+        .runtime
+        .dispatch_auditor_batch(pid, body.workspace_cwd.as_deref(), &pairs)
+    {
+        Ok(tasks) => (
+            StatusCode::CREATED,
+            Json(json!({ "ok": true, "count": tasks.len(), "tasks": tasks })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 pub async fn post_task_audit(
     State(st): State<AppState>,
     AxumPath(id): AxumPath<String>,

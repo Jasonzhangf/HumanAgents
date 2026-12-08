@@ -419,6 +419,11 @@ export const apiClient = {
   auditApprovalTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/approval/audit`, {
     method: 'POST',
   }),
+  dispatchAuditorBatch: ({ projectId, workspaceCwd, items }) => requestJson('/api/auditor/dispatch', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ projectId, workspaceCwd, items }),
+  }),
   resolveApprovalInbox: (items, actor = 'human') => requestJson('/api/approvals/inbox/resolve', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
