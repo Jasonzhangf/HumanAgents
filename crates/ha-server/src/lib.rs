@@ -188,6 +188,16 @@ pub fn build_router_with_options(
             post(routes::api::post_memory_reconcile_resolve),
         )
         .route("/api/bugs", get(routes::api::get_bugs).post(routes::api::post_bug))
+        .route("/api/designs", get(routes::api::list_designs).post(routes::api::post_design))
+        .route("/api/designs/{design_id}", get(routes::api::get_design))
+        .route("/api/designs/{design_id}/interject", post(routes::api::post_design_interject))
+        .route("/api/designs/{design_id}/continue", post(routes::api::post_design_continue))
+        .route("/api/designs/{design_id}/stop", post(routes::api::post_design_stop))
+        .route("/api/designs/{design_id}/finalize", post(routes::api::post_design_finalize))
+        .route(
+            "/api/designs/{design_id}/deliver-ticket",
+            post(routes::api::post_design_deliver_ticket),
+        )
         .route("/api/bugs/dispatch", post(routes::api::post_bugs_dispatch))
         .route("/api/bugs/{id}/reopen", post(routes::api::post_bug_reopen))
         .route("/api/bugs/{id}/review", post(routes::api::post_bug_review))

@@ -12,6 +12,7 @@ pub mod qqbot;
 mod qqbot_native;
 pub mod codex_oauth;
 mod escalation;
+mod design;
 mod intake;
 mod dispatch;
 mod memory;
@@ -166,6 +167,7 @@ pub(crate) struct RuntimeState {
     pub(crate) pending_requeue: HashSet<String>,
     pub(crate) recent_turn_starts: HashMap<String, VecDeque<i64>>,
     pub(crate) abort_txs: HashMap<String, watch::Sender<bool>>,
+    pub(crate) design_abort_txs: HashMap<String, watch::Sender<bool>>,
     pub(crate) done_notifies: HashMap<String, Arc<Notify>>,
     pub(crate) project_overrides: HashMap<String, ProjectConcurrencyConfig>,
     pub(crate) workspaces: WorkspaceRegistry,
@@ -266,6 +268,7 @@ impl KernelRuntime {
                 pending_requeue: HashSet::new(),
                 recent_turn_starts: HashMap::new(),
                 abort_txs: HashMap::new(),
+                design_abort_txs: HashMap::new(),
                 done_notifies: HashMap::new(),
                 project_overrides: saved_overrides,
                 workspaces,

@@ -13,6 +13,7 @@ pub mod codec_responses;
 pub mod codex_oauth_op;
 pub mod context_op;
 pub mod dag_sched_op;
+pub mod design_op;
 pub mod dispatch_log_op;
 pub mod error_sample_op;
 pub mod escalation_op;
@@ -40,6 +41,7 @@ pub mod pure {
     pub use crate::acp_op;
     pub use crate::bug_op;
     pub use crate::context_op;
+    pub use crate::design_op;
     pub use crate::escalation_op;
     pub use crate::intake_op;
     pub use crate::ota_op;

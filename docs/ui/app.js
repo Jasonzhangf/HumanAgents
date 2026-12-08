@@ -143,7 +143,7 @@ function renderView() {
   }
 
   els.projectOverviewEl.classList.add('hidden');
-  if (state.activePanel && ['board', 'tickets', 'inbox', 'patrol', 'bugs', 'browser'].includes(state.activePanel)) {
+  if (state.activePanel && ['board', 'tickets', 'design', 'inbox', 'patrol', 'bugs', 'browser'].includes(state.activePanel)) {
     els.agentSessionEl.classList.add('hidden');
     els.agentTabPanelEl?.classList.remove('hidden');
   } else {
@@ -476,6 +476,9 @@ sse.addEventListener('update', (ev) => {
       && ['workspaces.updated', 'ticket.created', 'ticket.resolved', 'cluster.updated'].includes(parsed?.kind)
     ) {
       void refreshExpandedRemoteNodes();
+    }
+    if (parsed?.kind === 'design.updated' || parsed?.kind === 'design.approved') {
+      window.dispatchEvent(new CustomEvent('ha:design-updated', { detail: parsed?.data || {} }));
     }
     if (parsed?.kind === 'vault.credential_required' && parsed?.data) {
       const payload = parsed.data;

@@ -754,4 +754,30 @@ export const apiClient = {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(providerId ? { providerId } : {}),
   }),
+  listDesigns: (projectId = '') => requestJson(`/api/designs${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
+  createDesign: (payload) => requestJson('/api/designs', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  }),
+  getDesign: (designId) => requestJson(`/api/designs/${encodeURIComponent(designId)}`),
+  interjectDesign: (designId, content) => requestJson(`/api/designs/${encodeURIComponent(designId)}/interject`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ content }),
+  }),
+  continueDesign: (designId, extraRounds = 3, guidance = '') => requestJson(`/api/designs/${encodeURIComponent(designId)}/continue`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ extraRounds, guidance: guidance || null }),
+  }),
+  stopDesign: (designId) => requestJson(`/api/designs/${encodeURIComponent(designId)}/stop`, {
+    method: 'POST',
+  }),
+  finalizeDesign: (designId) => requestJson(`/api/designs/${encodeURIComponent(designId)}/finalize`, {
+    method: 'POST',
+  }),
+  deliverDesignToTicket: (designId) => requestJson(`/api/designs/${encodeURIComponent(designId)}/deliver-ticket`, {
+    method: 'POST',
+  }),
 };

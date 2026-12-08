@@ -3,7 +3,7 @@
  * Exports state, MAIN_TAB_PANELS, findCurrentSelection, and project lookup helpers.
  */
 
-export const MAIN_TAB_PANELS = new Set(['board', 'tickets', 'inbox', 'patrol', 'bugs', 'browser']);
+export const MAIN_TAB_PANELS = new Set(['board', 'tickets', 'design', 'inbox', 'patrol', 'bugs', 'browser']);
 
 export const state = {
   globalProjects: [],
@@ -23,6 +23,7 @@ export const state = {
   pinnedReqId: null,
   debugOpen: true,
   activePanel: 'board',
+  activeDesignId: null,
   pendingIntakeStartedAt: null,
   pendingText: null,
   openPillTaskId: null,

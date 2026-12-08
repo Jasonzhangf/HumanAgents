@@ -1,6 +1,7 @@
 //! Compatibility facade for the route assembly in `crate::build_router_with_options`.
 //! Domain handlers and their request types retain their existing `api::*` paths.
 
+pub use super::design::*;
 pub use super::memory::*;
 pub use super::patrol_cluster::*;
 pub use super::providers::*;

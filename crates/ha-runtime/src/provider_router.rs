@@ -633,6 +633,156 @@ impl KernelRuntime {
             reasoning_effort: effective_effort,
         })
     }
+
+    /// Resolves a live ModelEndpointConfig for an explicit `(provider_id, model, effort)` triple
+    /// without role-override interception. Used by Multi-Model Design Mode participants.
+    pub async fn resolve_live_endpoint_for_provider_model(
+        &self,
+        provider_id: &str,
+        model: &str,
+        effort: Option<&str>,
+    ) -> Result<ModelEndpointConfig, String> {
+        let pid_trimmed = provider_id.trim();
+        let model_trimmed = model.trim();
+        if self.config.provider_mode == "fake" {
+            return Ok(ModelEndpointConfig {
+                protocol: ProviderProtocol::Responses,
+                base_url: "fake://design".to_string(),
+                api_key: None,
+                model: if model_trimmed.is_empty() {
+                    "fake-model".to_string()
+                } else {
+                    model_trimmed.to_string()
+                },
+                timeout_ms: Some(30_000),
+                extra_headers: BTreeMap::new(),
+                reasoning_effort: effort.map(ToString::to_string),
+            });
+        }
+        let entry = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.provider_pool
+                .get(pid_trimmed)
+                .or_else(|| st.provider_pool.get(ha_config::canonical_provider_id(pid_trimmed)))
+                .cloned()
+        }
+        .ok_or_else(|| format!("未找到 Provider '{}'", pid_trimmed))?;
+
+        if !entry.enabled {
+            return Err(format!("Provider '{}' 已被停用。", entry.id));
+        }
+
+        let effective_effort = effort
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| entry.effort.clone());
+
+        if entry.kind == "codex-oauth" {
+            let token = self.get_fresh_codex_oauth_token(&entry.id).await?;
+            let account_id = token.account_id.clone().ok_or_else(|| {
+                format!(
+                    "Codex OAuth provider '{}' 的令牌缺少 chatgpt_account_id，请重新授权。",
+                    entry.id
+                )
+            })?;
+            let mut extra_headers = entry.headers.clone();
+            extra_headers.insert("chatgpt-account-id".to_string(), account_id);
+            let resolved_model = if !model_trimmed.is_empty() {
+                model_trimmed.to_string()
+            } else {
+                entry
+                    .model
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| entry.models.first().cloned())
+                    .unwrap_or_else(|| "gpt-5.4".to_string())
+            };
+            let base_url = entry
+                .base_url
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| CODEX_DEFAULT_BASE_URL.to_string());
+            return Ok(ModelEndpointConfig {
+                protocol: ProviderProtocol::CodexResponses,
+                base_url,
+                api_key: Some(token.access_token),
+                model: resolved_model,
+                timeout_ms: entry.timeout_ms.or(self.config.default_endpoint.timeout_ms),
+                extra_headers,
+                reasoning_effort: effective_effort,
+            });
+        }
+
+        if entry.kind == "agy" {
+            let resolved_model = if !model_trimmed.is_empty() {
+                model_trimmed.to_string()
+            } else {
+                entry
+                    .model
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| entry.models.first().cloned())
+                    .ok_or_else(|| format!("AGY provider '{}' 未配置模型", entry.id))?
+            };
+            let pm = entry
+                .prompt_mode
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("humanagent");
+            let agy_eff = effective_effort
+                .as_deref()
+                .and_then(ha_operators::provider_routing_op::map_agy_thinking_effort);
+            let base_url = match agy_eff {
+                Some(eff) => format!("agy://{pm}?effort={eff}"),
+                None => format!("agy://{pm}"),
+            };
+            return Ok(ModelEndpointConfig {
+                protocol: ProviderProtocol::Responses,
+                base_url,
+                api_key: None,
+                model: resolved_model,
+                timeout_ms: entry.timeout_ms,
+                extra_headers: BTreeMap::new(),
+                reasoning_effort: agy_eff.map(ToString::to_string),
+            });
+        }
+
+        let protocol = match entry.protocol.as_deref() {
+            Some("anthropic") => ProviderProtocol::Anthropic,
+            Some("codex-responses") => ProviderProtocol::CodexResponses,
+            Some("responses") => ProviderProtocol::Responses,
+            _ => self.config.default_endpoint.protocol,
+        };
+        let base_url = entry
+            .base_url
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| self.config.default_endpoint.base_url.clone());
+        if base_url.trim().is_empty() {
+            return Err(format!("Provider '{}' 未配置有效 baseUrl。", entry.id));
+        }
+        let resolved_model = if !model_trimmed.is_empty() {
+            model_trimmed.to_string()
+        } else {
+            entry
+                .model
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| entry.models.first().cloned())
+                .unwrap_or_else(|| self.config.default_endpoint.model.clone())
+        };
+        Ok(ModelEndpointConfig {
+            protocol,
+            base_url,
+            api_key: entry.api_key.clone(),
+            model: resolved_model,
+            timeout_ms: entry.timeout_ms.or(self.config.default_endpoint.timeout_ms),
+            extra_headers: entry.headers.clone(),
+            reasoning_effort: effective_effort,
+        })
+    }
     /// Unified closed-loop terminal failure escalation operator.
     /// Guarantees that ANY unrecovered error (provider resolution failure, exhausted retries after failover,
     /// consecutive empty responses, or unexpected error) ALWAYS closes cleanly without ever silently dropping

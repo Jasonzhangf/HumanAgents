@@ -3,6 +3,7 @@
 //! ui serves the frontend; crate-level router assembly remains the single routing entry.
 //! Handlers adapt requests to runtime services rather than owning the runtime state machine.
 pub mod api;
+mod design;
 mod memory;
 mod patrol_cluster;
 mod providers;

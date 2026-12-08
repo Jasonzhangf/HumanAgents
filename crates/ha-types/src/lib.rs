@@ -2,12 +2,14 @@
 //! Re-exports cluster, identity, provider, task, and ticket/bug types at the crate root.
 //! This foundation depends on serialization and error support, not runtime or I/O layers.
 mod cluster;
+mod design;
 mod identity;
 mod provider;
 mod task;
 mod ticket_bug;
 
 pub use cluster::*;
+pub use design::*;
 pub use identity::*;
 pub use provider::*;
 pub use task::*;
