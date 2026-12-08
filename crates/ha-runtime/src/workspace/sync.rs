@@ -407,12 +407,11 @@ impl KernelRuntime {
                 .chain(ws.workspaces.iter_mut().flat_map(|w| w.projects.iter_mut()))
             {
                 if let Some(a) = p.agents.iter_mut().find(|a| a.key == agent_key) {
-                    a.live = live;
-                    a.runtime_status = Some(if live {
-                        AgentRuntimeStatus::Idle
-                    } else {
-                        AgentRuntimeStatus::Offline
-                    });
+                    // Local in-process agents never enter a synthetic offline state; they only transition
+                    // between Idle and Busy. Keeping `live = true` avoids stuck persisted offline flags.
+                    let _ = live;
+                    a.live = true;
+                    a.runtime_status = Some(AgentRuntimeStatus::Idle);
                     changed = true;
                     break;
                 }

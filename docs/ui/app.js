@@ -129,18 +129,20 @@ function renderView() {
   }
 
   for (const b of document.querySelectorAll('.tool-tab')) b.classList.remove('hidden');
-  els.toggleRuntimeBtn.classList.remove('hidden');
 
   if (state.viewMode === 'project' && proj) {
     const wsLabel = ws?.name || String(proj.name || '').replace(/\s*项目$/, '');
     els.headerTitleEl.textContent = wsLabel;
     els.headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
     els.livenessBadgeEl.textContent = 'Workspace 总览';
+    els.toggleRuntimeBtn.classList.remove('hidden');
     els.toggleRuntimeBtn.textContent = '进入显式 Agent';
     showOverviewShell(false);
     void lazyRenderProjectOverview(els.projectOverviewEl, proj, refreshAll);
     return;
   }
+
+  els.toggleRuntimeBtn.classList.add('hidden');
 
   els.projectOverviewEl.classList.add('hidden');
   if (state.activePanel && ['board', 'tickets', 'design', 'inbox', 'patrol', 'bugs', 'browser'].includes(state.activePanel)) {
@@ -169,7 +171,6 @@ function renderView() {
     const statusSnap = computeStatusSnapshot(state.allTasks, state.globalProjects, state.workspaces);
     const agentStatus = selectAgentStatus(statusSnap, agent);
     els.livenessBadgeEl.textContent = `Runtime：${agentStatus.headerLabel} · 巡检：${agent.patrol?.intervalMinutes ?? 20} 分钟`;
-    els.toggleRuntimeBtn.textContent = agent.live ? '停止 Runtime' : '启动 Runtime';
     if (roBar && !isUserInputAllowed) {
       const roText = document.getElementById('non-explicit-readonly-text');
       const jumpBtn = document.getElementById('jump-back-explicit-btn');

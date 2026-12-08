@@ -32,9 +32,10 @@ impl KernelRuntime {
             p.live_task_count = *summary.project_live_counts.get(&p.id).unwrap_or(&0);
             for a in &mut p.agents {
                 let cnt = *summary.agent_live_counts.get(&a.key).unwrap_or(&0);
+                a.live = true;
                 a.live_task_count = cnt;
                 a.runtime_status = Some(
-                    ha_operators::status_projection_op::derive_agent_runtime_status(a.live, cnt),
+                    ha_operators::status_projection_op::derive_agent_runtime_status(true, cnt),
                 );
             }
         }
@@ -43,9 +44,10 @@ impl KernelRuntime {
                 p.live_task_count = *summary.project_live_counts.get(&p.id).unwrap_or(&0);
                 for a in &mut p.agents {
                     let cnt = *summary.agent_live_counts.get(&a.key).unwrap_or(&0);
+                    a.live = true;
                     a.live_task_count = cnt;
                     a.runtime_status = Some(
-                        ha_operators::status_projection_op::derive_agent_runtime_status(a.live, cnt),
+                        ha_operators::status_projection_op::derive_agent_runtime_status(true, cnt),
                     );
                 }
             }

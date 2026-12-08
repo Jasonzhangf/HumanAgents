@@ -247,23 +247,18 @@ export function selectAgentStatus(snap, agent) {
   const key = agent?.key || '';
   const liveCount = snap.agentLive.get(key) || 0;
   const waitingCount = snap.agentWaiting.get(key) || 0;
-  const isOffline = Boolean(agent && (agent.runtimeStatus === 'offline' || agent.live === false));
-  const runtimeStatus = isOffline ? 'offline' : (liveCount > 0 ? 'busy' : 'idle');
+  const runtimeStatus = liveCount > 0 ? 'busy' : 'idle';
   const isSingleSession = agent?.role === 'ceo' || agent?.role === 'explicit';
-  const shortLabel = runtimeStatus === 'offline'
-    ? '离线'
-    : (liveCount > 0 && waitingCount > 0
-      ? (isSingleSession ? `忙碌 · 待审 ${waitingCount}` : `忙碌 ${liveCount} · 待审 ${waitingCount}`)
-      : (liveCount > 0
-        ? (isSingleSession ? '忙碌' : `忙碌 (${liveCount})`)
-        : (waitingCount > 0 ? `待审 (${waitingCount})` : '空闲')));
-  const headerLabel = runtimeStatus === 'offline'
-    ? '离线 (OFFLINE)'
-    : (liveCount > 0 && waitingCount > 0
-      ? (isSingleSession ? `忙碌 (BUSY · 待审 ${waitingCount})` : `忙碌 (BUSY · ${liveCount} / 待审 ${waitingCount})`)
-      : (liveCount > 0
-        ? (isSingleSession ? '忙碌 (BUSY)' : `忙碌 (BUSY · ${liveCount})`)
-        : (waitingCount > 0 ? `待审 (WAITING · ${waitingCount})` : '空闲 (IDLE)')));
+  const shortLabel = liveCount > 0 && waitingCount > 0
+    ? (isSingleSession ? `忙碌 · 待审 ${waitingCount}` : `忙碌 ${liveCount} · 待审 ${waitingCount}`)
+    : (liveCount > 0
+      ? (isSingleSession ? '忙碌' : `忙碌 (${liveCount})`)
+      : (waitingCount > 0 ? `待审 (${waitingCount})` : '空闲'));
+  const headerLabel = liveCount > 0 && waitingCount > 0
+    ? (isSingleSession ? `忙碌 (BUSY · 待审 ${waitingCount})` : `忙碌 (BUSY · ${liveCount} / 待审 ${waitingCount})`)
+    : (liveCount > 0
+      ? (isSingleSession ? '忙碌 (BUSY)' : `忙碌 (BUSY · ${liveCount})`)
+      : (waitingCount > 0 ? `待审 (WAITING · ${waitingCount})` : '空闲 (IDLE)'));
   const activeTasks = (snap.agentActiveTasks.get(key) || []).slice().sort((x, y) => {
     const xb = isLiveTaskStatus(x.status) ? 0 : 1;
     const yb = isLiveTaskStatus(y.status) ? 0 : 1;
