@@ -702,22 +702,23 @@ impl KernelRuntime {
                             .unwrap_or(false)
                 });
                 if !rejected {
-                    let next_status = if has_other_active {
-                        None
+                    // Strict Domain Separation (Bug/Feature -> Ticket -> Task):
+                    // Resolving a process Ticket (intake, triage, coordination, verification, or sub-slice)
+                    // MUST NEVER automatically mark a Bug/Feature as `Resolved` or overwrite `bug.resolution`.
+                    // Only an explicit `bug.update(status="resolved"|"closed", ...)` after verified delivery
+                    // may transition a Bug/Feature to terminal status.
+                    let note = if trimmed_res.is_empty() {
+                        format!("Ticket {ticket_id} 已收口（未自动关闭 Bug，待显式验收后调用 bug.update 结案）")
                     } else {
-                        Some(ha_types::BugStatus::Resolved)
-                    };
-                    let bug_resolution = if has_other_active {
-                        None
-                    } else {
-                        Some(trimmed_res)
+                        let preview: String = trimmed_res.chars().take(180).collect();
+                        format!("Ticket {ticket_id} 已收口：{preview}")
                     };
                     let _ = self.update_bug(
                         bid,
-                        next_status,
-                        Some(&format!("Ticket {ticket_id} 已解决")),
                         None,
-                        bug_resolution,
+                        Some(&note),
+                        None,
+                        None,
                         Some(ticket_id),
                         actor,
                     );
@@ -1106,79 +1107,22 @@ impl KernelRuntime {
                     .iter()
                     .any(|txt| txt.contains(&b.bug_id.to_lowercase()));
             let has_live_work = has_live_ticket || has_live_task_ref;
-            let all_linked_terminal = !linked.is_empty()
-                && linked
-                    .iter()
-                    .all(|t| matches!(t.status, TicketStatus::Resolved | TicketStatus::Rejected));
-            let resolved_summary = linked
-                .iter()
-                .find(|t| t.status == TicketStatus::Resolved)
-                .and_then(|t| t.summary.as_deref().or(t.resolution.as_deref()))
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let has_res = b
-                .resolution
-                .as_deref()
-                .map(|s| !s.trim().is_empty())
-                .unwrap_or(false);
-
+            // Reconcile MUST NEVER auto-promote a Bug/Feature to `Resolved` when tasks/tickets end;
+            // stagnant `InProgress` bugs with no live work always roll back to `Open`/`Reopened`
+            // until an agent explicitly calls `bug.update(status="resolved"|"closed", ...)` with real evidence.
             if b.status == BugStatus::InProgress && !has_live_work {
-                if has_res || (all_linked_terminal && resolved_summary.is_some()) {
-                    let res = b
-                        .resolution
-                        .as_deref()
-                        .filter(|s| !s.trim().is_empty())
-                        .or(resolved_summary)
-                        .unwrap_or("关联工单已全部解决，系统自动收口");
-                    if self
-                        .update_bug(
-                            &b.bug_id,
-                            Some(BugStatus::Resolved),
-                            Some("关联任务已结束且工单已解决，系统自动收口为已解决"),
-                            None,
-                            Some(res),
-                            None,
-                            "system:reconcile",
-                        )
-                        .is_ok()
-                    {
-                        reconciled_bugs.push(b.bug_id.clone());
-                    }
+                let next_st = if b.reopen_count > 0 {
+                    BugStatus::Reopened
                 } else {
-                    let next_st = if b.reopen_count > 0 {
-                        BugStatus::Reopened
-                    } else {
-                        BugStatus::Open
-                    };
-                    if self
-                        .update_bug(
-                            &b.bug_id,
-                            Some(next_st),
-                            Some("关联任务已结束且无活动工单，系统自动回退待处理"),
-                            None,
-                            None,
-                            None,
-                            "system:reconcile",
-                        )
-                        .is_ok()
-                    {
-                        reconciled_bugs.push(b.bug_id.clone());
-                    }
-                }
-            } else if b.status == BugStatus::Open && !has_live_work && has_res && all_linked_terminal && resolved_summary.is_some() {
-                let res = b
-                    .resolution
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .or(resolved_summary)
-                    .unwrap_or("关联工单已全部解决，系统自动收口");
+                    BugStatus::Open
+                };
                 if self
                     .update_bug(
                         &b.bug_id,
-                        Some(BugStatus::Resolved),
-                        Some("所有关联工单已解决且已有结案说明，系统自动收口为已解决"),
+                        Some(next_st),
+                        Some("关联任务已结束且无活动工单，系统自动回退待处理（未自动标记为已解决）"),
                         None,
-                        Some(res),
+                        None,
                         None,
                         "system:reconcile",
                     )

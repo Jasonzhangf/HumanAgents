@@ -126,14 +126,7 @@ impl KernelRuntime {
                     let needle = b.bug_id.to_lowercase();
                     let has_live_task = live_task_texts.iter().any(|txt| txt.contains(&needle));
                     if !has_active_ticket && !has_live_task {
-                        let has_resolution = b
-                            .resolution
-                            .as_deref()
-                            .map(|s| !s.trim().is_empty())
-                            .unwrap_or(false);
-                        b.status = if has_resolution {
-                            BugStatus::Resolved
-                        } else if b.reopen_count > 0 {
+                        b.status = if b.reopen_count > 0 {
                             BugStatus::Reopened
                         } else {
                             BugStatus::Open
