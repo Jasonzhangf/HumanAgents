@@ -477,7 +477,7 @@ sse.addEventListener('update', (ev) => {
     ) {
       void refreshExpandedRemoteNodes();
     }
-    if (parsed?.kind === 'design.updated' || parsed?.kind === 'design.approved') {
+    if (parsed?.kind === 'design.updated' || parsed?.kind === 'design.approved' || parsed?.kind === 'design.trace.updated') {
       window.dispatchEvent(new CustomEvent('ha:design-updated', { detail: parsed?.data || {} }));
     }
     if (parsed?.kind === 'providers.updated') {

@@ -193,15 +193,16 @@ function renderGroupChatFeed(session) {
     } else if (round.status === 'authoring' && isLiveRound) {
       items.push(`
         <div class="design-chat-msg is-author">
-          <div class="design-chat-avatar is-author is-thinking-avatar">${ICON_AUTHOR}</div>
+          <button type="button" class="design-chat-avatar is-author is-thinking-avatar" data-trace-round="${round.round}" data-trace-pid="${esc(round.authorId)}" title="点击查看 ${esc(round.authorName)} 实时推理与工具调用过程">${ICON_AUTHOR}</button>
           <div class="design-chat-body">
             <div class="design-chat-meta">
-              <span class="design-chat-sender-static">${esc(round.authorName)}</span>
+              <button type="button" class="design-chat-sender" data-trace-round="${round.round}" data-trace-pid="${esc(round.authorId)}">${esc(round.authorName)}</button>
               <span class="design-role-mini is-author">主笔·构建权</span>
               <span class="design-model-tag">${esc(round.authorProviderId)} / ${esc(round.authorModel)}</span>
               <span class="design-live-elapsed" data-since="${esc(sinceIso)}">${esc(formatElapsedSince(sinceIso))}</span>
+              <button type="button" class="design-trace-link" data-trace-round="${round.round}" data-trace-pid="${esc(round.authorId)}">查看实时推理过程 ›</button>
             </div>
-            <div class="design-thinking-card is-author">
+            <div class="design-thinking-card is-author" data-trace-round="${round.round}" data-trace-pid="${esc(round.authorId)}" style="cursor:pointer;">
               <div class="design-thinking-icon-wrap is-author">${ICON_AUTHOR}</div>
               <div class="design-thinking-copy">
                 <div class="design-thinking-title">
@@ -209,7 +210,7 @@ function renderGroupChatFeed(session) {
                   ${THINKING_DOTS_HTML}
                 </div>
                 <div class="design-thinking-sub">
-                  <span>持有本轮构建权（只读查阅代码库，其余成员静默等待）</span>
+                  <span>持有本轮构建权（点击可实时查看每一步工具调用与思考过程）</span>
                 </div>
               </div>
             </div>
@@ -296,15 +297,16 @@ function renderGroupChatFeed(session) {
         if (activeHolder === p.id) {
           items.push(`
             <div class="design-chat-msg is-reviewer">
-              <div class="design-chat-avatar is-reviewer is-thinking-avatar">${ICON_REVIEWER}</div>
+              <button type="button" class="design-chat-avatar is-reviewer is-thinking-avatar" data-trace-round="${round.round}" data-trace-pid="${esc(p.id)}" title="点击查看 ${esc(p.name)} 实时推理与工具调用过程">${ICON_REVIEWER}</button>
               <div class="design-chat-body">
                 <div class="design-chat-meta">
-                  <span class="design-chat-sender-static">${esc(p.name)}</span>
+                  <button type="button" class="design-chat-sender" data-trace-round="${round.round}" data-trace-pid="${esc(p.id)}">${esc(p.name)}</button>
                   <span class="design-role-mini is-reviewer">评审</span>
                   <span class="design-model-tag">${esc(p.providerId)} / ${esc(p.model)}</span>
                   <span class="design-live-elapsed" data-since="${esc(sinceIso)}">${esc(formatElapsedSince(sinceIso))}</span>
+                  <button type="button" class="design-trace-link" data-trace-round="${round.round}" data-trace-pid="${esc(p.id)}">查看实时推理过程 ›</button>
                 </div>
-                <div class="design-thinking-card is-reviewer">
+                <div class="design-thinking-card is-reviewer" data-trace-round="${round.round}" data-trace-pid="${esc(p.id)}" style="cursor:pointer;">
                   <div class="design-thinking-icon-wrap is-reviewer">${ICON_REVIEWER}</div>
                   <div class="design-thinking-copy">
                     <div class="design-thinking-title">
@@ -312,7 +314,7 @@ function renderGroupChatFeed(session) {
                       ${THINKING_DOTS_HTML}
                     </div>
                     <div class="design-thinking-sub">
-                      <span>持有当前评审推理权（阅读方案 v${round.round} 与项目代码）</span>
+                      <span>持有当前评审推理权（点击可实时查看每一步工具调用与思考过程）</span>
                     </div>
                   </div>
                 </div>
@@ -695,7 +697,16 @@ export async function renderDesignView(container, proj) {
   let providers = [];
   let designs = [];
   let draftParticipants = [];
-  let traceState = { open: false, loading: false, title: '', traces: [], error: '' };
+  let traceState = {
+    open: false,
+    loading: false,
+    designId: null,
+    participantId: null,
+    round: null,
+    title: '',
+    traces: [],
+    error: '',
+  };
   let lastRenderedSig = '';
   let inFlightRefresh = false;
 
@@ -733,8 +744,10 @@ export async function renderDesignView(container, proj) {
       draftParticipants: showCreator ? draftParticipants : null,
       traceOpen: traceState.open,
       traceLoading: traceState.loading,
-      traceCount: (traceState.traces || []).length,
       traceTitle: traceState.title,
+      traceSig: traceState.open
+        ? (traceState.traces || []).map((t) => `${t.round}:${t.participantId}:${(t.steps || []).length}:${t.updatedAt}`).join('|')
+        : '',
     });
   }
 
@@ -756,6 +769,7 @@ export async function renderDesignView(container, proj) {
     }
     const prevMainScroll = container.querySelector('.design-main')?.scrollTop || 0;
     const prevSideScroll = container.querySelector('.design-sidebar')?.scrollTop || 0;
+    const prevTraceScroll = container.querySelector('.design-trace-drawer-body')?.scrollTop || 0;
     const prevDraftInput = container.querySelector('#design-interject-input')?.value || '';
     lastRenderedSig = sig;
 
@@ -794,8 +808,10 @@ export async function renderDesignView(container, proj) {
 
     const mainEl = container.querySelector('.design-main');
     const sideEl = container.querySelector('.design-sidebar');
+    const traceBodyEl = container.querySelector('.design-trace-drawer-body');
     if (mainEl && prevMainScroll > 0) mainEl.scrollTop = prevMainScroll;
     if (sideEl && prevSideScroll > 0) sideEl.scrollTop = prevSideScroll;
+    if (traceBodyEl && prevTraceScroll > 0) traceBodyEl.scrollTop = prevTraceScroll;
     const restoredInput = container.querySelector('#design-interject-input');
     if (restoredInput && prevDraftInput) restoredInput.value = prevDraftInput;
 
@@ -809,6 +825,9 @@ export async function renderDesignView(container, proj) {
     traceState = {
       open: true,
       loading: true,
+      designId: activeSession.designId,
+      participantId,
+      round,
       title: round != null ? `${label} · 第 ${round} 轮推理过程` : `${label} · 全部轮次推理过程`,
       traces: [],
       error: '',
@@ -959,14 +978,14 @@ export async function renderDesignView(container, proj) {
     }
 
     if (activeSession) {
-      // Trace drawer triggers (member chips, avatars, sender names, "查看推理过程")
-      for (const el of container.querySelectorAll('[data-trace-pid]')) {
-        el.addEventListener('click', () => {
-          const pid = el.dataset.tracePid;
-          const round = el.dataset.traceRound ? Number(el.dataset.traceRound) : null;
-          void openMemberTrace(activeSession, pid, round);
-        });
-      }
+      // Reliable delegated trace trigger for member chips, avatars, sender names, thinking cards, and trace links
+      container.querySelector('.design-detail-wrap')?.addEventListener('click', (ev) => {
+        const trigger = ev.target?.closest?.('[data-trace-pid]');
+        if (!trigger) return;
+        const pid = trigger.dataset.tracePid;
+        const round = trigger.dataset.traceRound ? Number(trigger.dataset.traceRound) : null;
+        void openMemberTrace(activeSession, pid, round);
+      });
       container.querySelector('#design-trace-close-btn')?.addEventListener('click', () => {
         traceState.open = false;
         paint(true);
@@ -1109,6 +1128,14 @@ export async function renderDesignView(container, proj) {
     inFlightRefresh = true;
     try {
       await loadData(false);
+      if (traceState.open && traceState.designId && traceState.participantId) {
+        const res = await apiClient
+          .getDesignTraces(traceState.designId, traceState.round, traceState.participantId)
+          .catch(() => null);
+        if (res && Array.isArray(res.traces)) {
+          traceState = { ...traceState, loading: false, traces: res.traces };
+        }
+      }
       paint(false);
     } finally {
       inFlightRefresh = false;

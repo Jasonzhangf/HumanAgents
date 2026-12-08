@@ -211,6 +211,20 @@ impl KernelRuntime {
             .map_err(|e| KernelError::Invalid(format!("解析 Design 会话失败: {e}")))
     }
 
+    fn persist_and_broadcast_design_trace(&self, trace: &DesignTurnTrace) {
+        save_design_turn_trace(&self.config.data_root, trace);
+        self.broadcast_update(
+            "design.trace.updated",
+            json!({
+                "designId": trace.design_id,
+                "round": trace.round,
+                "participantId": trace.participant_id,
+                "stepCount": trace.steps.len(),
+                "updatedAt": trace.updated_at,
+            }),
+        );
+    }
+
     fn persist_and_broadcast_design(&self, session: &DesignSession, event_type: &str) {
         if let Err(err) = save_design_session_to_disk(&self.config.data_root, session) {
             eprintln!("[design] failed to persist {}: {err}", session.design_id);
@@ -1251,6 +1265,39 @@ impl KernelRuntime {
         let mut total_cached: u64 = 0;
         let mut saw_usage = false;
 
+        let build_http_trace = |steps: &[DesignTraceStep],
+                                saw_u: bool,
+                                t_in: u64,
+                                t_out: u64,
+                                t_cached: u64|
+         -> DesignTurnTrace {
+            DesignTurnTrace {
+                design_id: session.design_id.clone(),
+                round,
+                participant_id: participant.id.clone(),
+                participant_name: participant.name.clone(),
+                role: role_str.clone(),
+                provider_id: participant.provider_id.clone(),
+                model: participant.model.clone(),
+                conversation_id: None,
+                resumed_conversation: false,
+                latency_ms: started.elapsed().as_millis() as u64,
+                input_tokens: saw_u.then_some(t_in),
+                output_tokens: saw_u.then_some(t_out),
+                cached_input_tokens: saw_u.then_some(t_cached),
+                steps: steps.to_vec(),
+                updated_at: chrono::Utc::now().to_rfc3339(),
+            }
+        };
+        // Persist initial trace immediately so clicking the live avatar shows input context right away
+        self.persist_and_broadcast_design_trace(&build_http_trace(
+            &trace_steps,
+            false,
+            0,
+            0,
+            0,
+        ));
+
         for step in 0..DESIGN_MAX_TOOL_STEPS {
             if *abort_rx.borrow() {
                 return Err("已取消".to_string());
@@ -1319,6 +1366,13 @@ impl KernelRuntime {
                     duration_ms: None,
                     created_at: chrono::Utc::now().to_rfc3339(),
                 });
+                self.persist_and_broadcast_design_trace(&build_http_trace(
+                    &trace_steps,
+                    saw_usage,
+                    total_in,
+                    total_out,
+                    total_cached,
+                ));
             }
 
             if let Some(err) = err_out {
@@ -1412,6 +1466,13 @@ impl KernelRuntime {
                     duration_ms: None,
                     created_at: chrono::Utc::now().to_rfc3339(),
                 });
+                self.persist_and_broadcast_design_trace(&build_http_trace(
+                    &trace_steps,
+                    saw_usage,
+                    total_in,
+                    total_out,
+                    total_cached,
+                ));
                 let res = if is_pure_readonly_tool(&call.name) {
                     run_tool_operator_with_cancel(&tool_ctx, &call, Some(abort_rx.clone()), None)
                         .await
@@ -1437,6 +1498,13 @@ impl KernelRuntime {
                     duration_ms: Some(t0.elapsed().as_millis() as u64),
                     created_at: chrono::Utc::now().to_rfc3339(),
                 });
+                self.persist_and_broadcast_design_trace(&build_http_trace(
+                    &trace_steps,
+                    saw_usage,
+                    total_in,
+                    total_out,
+                    total_cached,
+                ));
                 messages.push(ModelMessage {
                     role: MessageRole::Tool,
                     content: res.output,
@@ -1525,6 +1593,39 @@ impl KernelRuntime {
         let mut usage_out: Option<u64> = None;
         let mut usage_cached: Option<u64> = None;
 
+        let build_agy_trace = |steps: &[DesignTraceStep],
+                               cid: Option<String>,
+                               u_in: Option<u64>,
+                               u_out: Option<u64>,
+                               u_cached: Option<u64>|
+         -> DesignTurnTrace {
+            DesignTurnTrace {
+                design_id: session.design_id.clone(),
+                round,
+                participant_id: participant.id.clone(),
+                participant_name: participant.name.clone(),
+                role: role_str.to_string(),
+                provider_id: participant.provider_id.clone(),
+                model: participant.model.clone(),
+                conversation_id: cid,
+                resumed_conversation: resume_conversation_id.is_some(),
+                latency_ms: started.elapsed().as_millis() as u64,
+                input_tokens: u_in,
+                output_tokens: u_out,
+                cached_input_tokens: u_cached,
+                steps: steps.to_vec(),
+                updated_at: chrono::Utc::now().to_rfc3339(),
+            }
+        };
+        // Persist initial AGY trace immediately so clicking the live avatar shows real-time progress
+        self.persist_and_broadcast_design_trace(&build_agy_trace(
+            &trace_steps,
+            observed_cid.clone(),
+            None,
+            None,
+            None,
+        ));
+
         loop {
             tokio::select! {
                 _ = abort_rx.changed() => {
@@ -1572,6 +1673,13 @@ impl KernelRuntime {
                                                         duration_ms: Some(tool_ev.duration_ms),
                                                         created_at: chrono::Utc::now().to_rfc3339(),
                                                     });
+                                                    self.persist_and_broadcast_design_trace(&build_agy_trace(
+                                                        &trace_steps,
+                                                        observed_cid.clone(),
+                                                        usage_in,
+                                                        usage_out,
+                                                        usage_cached,
+                                                    ));
                                                 }
                                             } else if su.get("step_type").and_then(|x| x.as_str()) == Some("thought") {
                                                 if let Some(thought) = su.get("thought").or_else(|| su.get("text")).and_then(|x| x.as_str()) {
@@ -1584,6 +1692,13 @@ impl KernelRuntime {
                                                             duration_ms: None,
                                                             created_at: chrono::Utc::now().to_rfc3339(),
                                                         });
+                                                        self.persist_and_broadcast_design_trace(&build_agy_trace(
+                                                            &trace_steps,
+                                                            observed_cid.clone(),
+                                                            usage_in,
+                                                            usage_out,
+                                                            usage_cached,
+                                                        ));
                                                     }
                                                 }
                                             }
