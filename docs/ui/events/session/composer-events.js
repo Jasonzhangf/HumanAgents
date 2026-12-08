@@ -443,7 +443,8 @@ export function createComposerEvents(ctx) {
         await refreshAll();
         return;
       }
-      const selectedProvider = state.selectedProviderId || document.getElementById('provider-select')?.value || '';
+      const isAuditorAgent = agent?.role === 'auditor';
+      const selectedProvider = isAuditorAgent ? '' : (state.selectedProviderId || '');
       const focusedLiveTask = state.selectedTaskId
         ? (state.tasks.find((t) => t.taskId === state.selectedTaskId) || state.allTasks.find((t) => t.taskId === state.selectedTaskId))
         : null;

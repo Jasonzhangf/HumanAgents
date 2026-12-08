@@ -13,6 +13,8 @@ import {
 } from '../operators/task-tree.js';
 import { captureFoldState, restoreFoldState } from '../operators/fold-state.js';
 import { withPreservedScroll } from '../operators/scroll-preserve.js';
+import { deferIfEditing } from '../operators/render-guard.js';
+import { renderAuditWorkbenchHtml, bindAuditWorkbenchEvents } from '../components/audit-workbench.js';
 import {
   resolveToolDisplay,
   formatParsedShellPayload,
@@ -64,6 +66,7 @@ function roleLabelForAgent(a) {
   if (a.role === 'ceo') return 'CEO';
   if (a.role === 'explicit') return '显式';
   if (a.role === 'implicit') return '隐式';
+  if (a.role === 'auditor') return '审计';
   return '记忆';
 }
 
@@ -329,14 +332,26 @@ export async function renderDebugPane(debugPaneEl, _agent, _taskId) {
   const prevChainScroll = debugPaneEl.querySelector('.debug-chain-pane')?.scrollTop || 0;
   const prevDebugFolds = captureFoldState(debugPaneEl);
 
-  const paneMode = state.debugPaneMode === 'context' ? 'context' : 'callchain';
+  const isAuditorAgent = _agent?.role === 'auditor';
+  let paneMode;
+  if (isAuditorAgent) {
+    if (state.debugPaneModeForAgentKey === _agent.key && (state.debugPaneMode === 'callchain' || state.debugPaneMode === 'context' || state.debugPaneMode === 'audit')) {
+      paneMode = state.debugPaneMode;
+    } else {
+      paneMode = 'audit';
+      state.debugPaneMode = 'audit';
+      state.debugPaneModeForAgentKey = _agent.key;
+    }
+  } else {
+    paneMode = state.debugPaneMode === 'context' ? 'context' : 'callchain';
+  }
   const selectedAgentKey = state.debugSelectedAgentKey || state.agentKey || null;
   const selectedTaskId = state.debugSelectedTaskId || state.selectedTaskId || null;
   const followLatest = state.debugFollowLatest !== false;
   const topTreeHtml = buildTopFolderTreeHtml(selectedAgentKey, selectedTaskId);
 
   let bottomHtml = '';
-  const data = selectedAgentKey
+  const data = (paneMode !== 'audit' && selectedAgentKey)
     ? await apiClient.getAgentDebugContext(selectedAgentKey, selectedTaskId, followLatest ? null : state.debugReqIndex).catch(() => null)
     : null;
   const reqIndexList = Array.isArray(data?.requestIndex) ? data.requestIndex : [];
@@ -364,7 +379,13 @@ export async function renderDebugPane(debugPaneEl, _agent, _taskId) {
       </div>`
     : '<div class="muted" style="font-size:11px;padding:6px 2px;">暂无模型请求记录</div>';
 
-  if (paneMode === 'callchain') {
+  if (paneMode === 'audit' && isAuditorAgent) {
+    const sel = findCurrentSelection();
+    const projectId = sel.proj?.id || 'global';
+    const projectName = sel.ws?.name || String(sel.proj?.name || '当前项目').replace(/\s*项目$/, '');
+    const projectCwd = sel.ws?.cwd || sel.proj?.cwd || '';
+    bottomHtml = renderAuditWorkbenchHtml({ projectId, projectName, projectCwd });
+  } else if (paneMode === 'callchain') {
     const chainHtml = buildCallChainPaneHtml(selectedTaskId, selectedAgentKey);
     const reqDrawerHtml = `
       <details class="debug-req-drawer" data-fold-key="dbg-req-drawer">
@@ -448,6 +469,7 @@ export async function renderDebugPane(debugPaneEl, _agent, _taskId) {
   const nextDebugHtml = `
     <div class="debug-pane-head">
       <span class="debug-mode-tabs">
+        ${isAuditorAgent ? `<button type="button" class="debug-mode-tab${paneMode === 'audit' ? ' active' : ''}" data-debug-mode="audit">审计模板</button>` : ''}
         <button type="button" class="debug-mode-tab${paneMode === 'callchain' ? ' active' : ''}" data-debug-mode="callchain">调用链</button>
         <button type="button" class="debug-mode-tab${paneMode === 'context' ? ' active' : ''}" data-debug-mode="context">上下文</button>
       </span>
@@ -456,16 +478,23 @@ export async function renderDebugPane(debugPaneEl, _agent, _taskId) {
         <button type="button" class="subtle-btn" data-debug-close="1" title="关闭">×</button>
       </span>
     </div>
-    <details class="debug-folder-drawer" data-fold-key="dbg-folder-tree">
+    ${paneMode === 'audit' ? '' : `<details class="debug-folder-drawer" data-fold-key="dbg-folder-tree">
       <summary>全部项目与任务目录</summary>
       ${topTreeHtml}
-    </details>
+    </details>`}
     ${bottomHtml}
   `;
   if (debugPaneEl.dataset.lastHtml === nextDebugHtml) return;
+  if (deferIfEditing(debugPaneEl, () => { void renderDebugPane(debugPaneEl, _agent, _taskId); })) return;
   debugPaneEl.dataset.lastHtml = nextDebugHtml;
   withPreservedScroll(debugPaneEl, () => {
     debugPaneEl.innerHTML = nextDebugHtml;
     restoreFoldState(debugPaneEl, prevDebugFolds);
   });
+  if (isAuditorAgent) {
+    bindAuditWorkbenchEvents(debugPaneEl, () => {
+      delete debugPaneEl.dataset.lastHtml;
+      void renderDebugPane(debugPaneEl, _agent, _taskId);
+    });
+  }
 }

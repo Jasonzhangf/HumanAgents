@@ -189,6 +189,7 @@ function renderView() {
   els.debugPaneEl?.classList.toggle('hidden', !state.debug || state.activePanel === 'trace' || state.activePanel === 'context' || state.activePanel === 'comm');
   els.debugPaneEl?.classList.toggle('collapsed', Boolean(state.debugCollapsed));
   if (els.debugToggleBtn) els.debugToggleBtn.textContent = state.debug ? 'Debug：开' : '打开 Debug';
+  syncProviderSelector();
   renderChat(agent, { chatFeedEl: els.chatFeedEl, activeTasksEl: els.activeTasksEl });
   renderTaskPills(els.taskPillBarEl);
   // Skip loading/fetching the hidden debug pane on narrow mobile viewports (<= 960px)
@@ -309,8 +310,13 @@ async function refreshAll() {
     void Promise.all([
       apiClient.getRuntimeStatus().catch(() => null),
       apiClient.getChatQueue(shardAgentKey).catch(() => null),
-    ]).then(([rtStatusRes, queueRes]) => {
+      apiClient.getProviders().catch(() => null),
+    ]).then(([rtStatusRes, queueRes, providersRes]) => {
+      if (providersRes?.subagentDefaults && typeof providersRes.subagentDefaults === 'object') {
+        state.roleRouting = providersRes.subagentDefaults;
+      }
       if (rtStatusRes) syncProviderSelector(rtStatusRes);
+      else if (providersRes) syncProviderSelector();
       if (queueRes) {
         state.queuedPrompts = Array.isArray(queueRes.items) ? queueRes.items : [];
         if (queueRes.busyInputMode) state.busyInputMode = queueRes.busyInputMode;

@@ -49,7 +49,8 @@ export function createDebugPaneEvents(ctx) {
       e.preventDefault();
       e.stopPropagation();
       const mode = debugModeBtn.getAttribute('data-debug-mode');
-      state.debugPaneMode = mode === 'context' ? 'context' : 'callchain';
+      state.debugPaneMode = (mode === 'context' || mode === 'audit') ? mode : 'callchain';
+      state.debugPaneModeForAgentKey = state.agentKey || '';
       const sel = findCurrentSelection();
       void renderDebugPane(debugPaneEl, sel.agent, state.selectedTaskId);
       return;

@@ -4,7 +4,7 @@
  */
 
 import { apiClient } from '../../api/client.js';
-import { state } from '../../state/store.js';
+import { state, findCurrentSelection } from '../../state/store.js';
 import { esc } from '../../operators/task-tree.js';
 import { deferIfEditing } from '../../operators/render-guard.js';
 
@@ -75,33 +75,72 @@ export async function refreshComposerQuotaPill(providerId, force = false) {
   }
 }
 
-export function syncProviderSelector(rtStatusRes) {
-  if (!rtStatusRes || !Array.isArray(rtStatusRes.providers)) return;
-  state.providers = rtStatusRes.providers;
-  state.defaultProvider = rtStatusRes.defaultProvider || '';
-  state.contextWindowTokens = rtStatusRes.contextWindowTokens || 262144;
+export function syncProviderSelector(rtStatusRes = null) {
+  if (rtStatusRes && Array.isArray(rtStatusRes.providers)) {
+    state.providers = rtStatusRes.providers;
+    state.defaultProvider = rtStatusRes.defaultProvider || '';
+    state.contextWindowTokens = rtStatusRes.contextWindowTokens || 262144;
+  }
+  const providers = Array.isArray(state.providers) ? state.providers : [];
   const selEl = document.getElementById('provider-select');
   if (!selEl) return;
   // Never mutate `<select>` options while the user has the native dropdown or mobile sheet open.
   if (document.activeElement === selEl || document.querySelector('.ha-select-sheet-overlay')) {
     return;
   }
-  const currentVal = state.selectedProviderId || selEl.value || '';
-  const optsHtml = rtStatusRes.providers.map((p) => {
-    const kindPrefix = (p.kind === 'codex-oauth' || p.kind === 'codex') ? '[Codex] ' : (p.kind === 'agy' ? '[AGY] ' : '');
-    const title = p.label || p.id;
-    const label = p.model ? `${kindPrefix}${title} · ${p.model}` : `${kindPrefix}${title}`;
-    return `<option value="${esc(p.id)}">${esc(label)}${p.isDefault ? ' (默认)' : ''}</option>`;
-  }).join('');
+  const { agent } = findCurrentSelection();
+  const activeRole = agent?.role || '';
+  const routing = state.roleRouting || {};
+
+  // Deep Audit Agent (`auditor`) is strictly pinned to its configured independent Auditor model
+  // and must never allow switching to (or accidentally inheriting) the global default provider.
+  if (activeRole === 'auditor') {
+    const slot = routing.auditor || null;
+    const slotPid = slot?.provider || '';
+    const slotModel = slot?.model || '';
+    const matchedProv = providers.find((p) => p.id === slotPid);
+    const provLabel = matchedProv ? (matchedProv.label || matchedProv.id) : slotPid;
+    const displayText = slotPid
+      ? `深度审计固定 · ${provLabel}${slotModel ? ` · ${slotModel}` : ''}`
+      : '深度审计固定 · 请在系统设置配置 Auditor 模型';
+    const lockedHtml = `<option value="${esc(slotPid)}">${esc(displayText)}</option>`;
+    if (selEl.innerHTML !== lockedHtml) selEl.innerHTML = lockedHtml;
+    selEl.value = slotPid;
+    selEl.disabled = true;
+    selEl.title = '深度审计 Auditor 固定使用系统设置中配置的独立审计模型，不跟随全局默认 Provider';
+    void refreshComposerQuotaPill(slotPid, false);
+    return;
+  }
+
+  selEl.disabled = false;
+  selEl.title = '选择执行 Provider / 模型（留默认则按系统设置中的角色路由执行）';
+  if (providers.length === 0) return;
+
+  const roleSlot = (activeRole === 'ceo' || activeRole === 'explicit') ? routing[activeRole] : null;
+  const roleDefaultPid = roleSlot?.provider || state.defaultProvider || '';
+  const roleDefaultProv = providers.find((p) => p.id === roleDefaultPid);
+  const roleDefaultLabel = roleSlot?.provider
+    ? `按角色路由 (${roleDefaultProv?.label || roleSlot.provider}${roleSlot.model ? ` · ${roleSlot.model}` : ''})`
+    : '按系统角色路由（默认）';
+  const optsHtml = [
+    `<option value="">${esc(roleDefaultLabel)}</option>`,
+    ...providers.map((p) => {
+      const kindPrefix = (p.kind === 'codex-oauth' || p.kind === 'codex') ? '[Codex] ' : (p.kind === 'agy' ? '[AGY] ' : '');
+      const title = p.label || p.id;
+      const label = p.model ? `${kindPrefix}${title} · ${p.model}` : `${kindPrefix}${title}`;
+      return `<option value="${esc(p.id)}">${esc(label)}${p.isDefault ? ' (全局默认)' : ''}</option>`;
+    }),
+  ].join('');
   if (selEl.innerHTML !== optsHtml) {
-    selEl.innerHTML = optsHtml || '<option value="">默认 Provider</option>';
+    selEl.innerHTML = optsHtml;
   }
-  if (currentVal && rtStatusRes.providers.some((p) => p.id === currentVal)) {
+  const currentVal = state.selectedProviderId || '';
+  if (currentVal && providers.some((p) => p.id === currentVal)) {
     selEl.value = currentVal;
-  } else if (state.defaultProvider) {
-    selEl.value = state.defaultProvider;
+  } else {
+    selEl.value = '';
   }
-  void refreshComposerQuotaPill(selEl.value || state.defaultProvider, false);
+  void refreshComposerQuotaPill(selEl.value || roleDefaultPid || state.defaultProvider, false);
 }
 export function renderComposerQueueBar(agent) {
   const bar = document.getElementById('composer-queue-bar');
