@@ -129,10 +129,67 @@ pub fn writable_roots(workspace_root: &Path, sandbox: &SandboxConfig) -> Vec<Pat
     roots
 }
 
+/// Returns `true` when `cleaned` is a prefixed wildcard target strictly inside a system temp root
+/// (`/tmp`, `/private/tmp`, or `std::env::temp_dir()`).
+///
+/// Safety invariants:
+/// - Parent directory must contain NO wildcards and must resolve inside a system temp root.
+/// - Bare root/directory wipes (`/tmp/*`, `/tmp/**`, `/tmp/*.log`, `/tmp/sub/*`) are ALWAYS refused:
+///   the basename before the first wildcard (`*`, `?`, `[`) MUST have at least 2 concrete
+///   alphanumeric/`_`/`-` characters (e.g. `/tmp/bug0002-*.log` has prefix `bug0002-`).
+/// - Traversal (`..`, `~`), `.git`, and sensitive credential paths are always refused.
+fn is_safe_temp_prefixed_wildcard_target(cleaned: &str, workspace_root: &Path) -> bool {
+    let expanded = expand_home_token(cleaned);
+    let eb = expanded.as_bytes();
+    let is_windows_drive_abs =
+        eb.len() >= 2 && eb[0].is_ascii_alphabetic() && eb[1] == b':';
+    let p = Path::new(&expanded);
+    if !(p.is_absolute() || is_windows_drive_abs) {
+        return false;
+    }
+    let Some(parent) = p.parent() else {
+        return false;
+    };
+    let Some(file_name) = p.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let parent_str = parent.to_string_lossy();
+    if parent_str.contains('*') || parent_str.contains('?') || parent_str.contains('[') {
+        return false;
+    }
+    let prefix = file_name
+        .split(|c| matches!(c, '*' | '?' | '['))
+        .next()
+        .unwrap_or("");
+    let concrete_prefix_chars = prefix
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        .count();
+    if concrete_prefix_chars < 2 || prefix.starts_with('.') {
+        return false;
+    }
+    let parent_canon = canonicalize_or_normalize(parent);
+    if is_sensitive_credential_path(&parent_canon) {
+        return false;
+    }
+    let ws_git = canonicalize_or_normalize(workspace_root).join(".git");
+    if path_starts_with_root(&parent_canon, &ws_git) {
+        return false;
+    }
+    let mut temp_roots: Vec<PathBuf> = Vec::new();
+    #[cfg(unix)]
+    temp_roots.push(canonicalize_or_normalize(Path::new("/tmp")));
+    temp_roots.push(canonicalize_or_normalize(&std::env::temp_dir()));
+    temp_roots
+        .iter()
+        .any(|root| path_starts_with_root(&parent_canon, root))
+}
+
 /// Returns `true` when `raw` is a concrete, non-wildcard, strict descendant of a preset
 /// auto-cleanup root (`/tmp`, `$TMPDIR`/`%TEMP%`, current `workspace_root` excluding `.git`,
-/// or an explicit `extra_allowed_paths` entry). Never allows deleting a root itself or `$HOME`
-/// outside workspace/pre-approved paths.
+/// or an explicit `extra_allowed_paths` entry), OR a prefixed wildcard target strictly inside
+/// a system temp root (e.g. `/tmp/bug0002-*.log`). Never allows deleting a root itself, bare
+/// `/tmp/*` wipes, or `$HOME` outside workspace/pre-approved paths.
 fn is_safe_preset_cleanup_target(
     raw: &str,
     workspace_root: &Path,
@@ -140,9 +197,6 @@ fn is_safe_preset_cleanup_target(
 ) -> bool {
     let cleaned = raw.trim().trim_matches(|c| matches!(c, '"' | '\'' | '`'));
     if cleaned.is_empty()
-        || cleaned.contains('*')
-        || cleaned.contains('?')
-        || cleaned.contains('[')
         || cleaned == "."
         || cleaned == ".."
         || cleaned.starts_with("../")
@@ -151,6 +205,9 @@ fn is_safe_preset_cleanup_target(
         || cleaned.contains("\\..\\")
     {
         return false;
+    }
+    if cleaned.contains('*') || cleaned.contains('?') || cleaned.contains('[') {
+        return is_safe_temp_prefixed_wildcard_target(cleaned, workspace_root);
     }
     let expanded = expand_home_token(cleaned);
     let eb = expanded.as_bytes();
@@ -268,10 +325,7 @@ pub fn detect_bulk_delete_shell_command_for_sandbox(
             let has_wildcard = path_args
                 .iter()
                 .any(|p| p.contains('*') || p.contains('?') || p.contains('['));
-            if has_wildcard {
-                return Some(seg.to_string());
-            }
-            if has_recursive || path_args.len() >= 2 {
+            if has_wildcard || has_recursive || path_args.len() >= 2 {
                 if !all_targets_safe_preset(&path_args) {
                     return Some(seg.to_string());
                 }
@@ -286,10 +340,7 @@ pub fn detect_bulk_delete_shell_command_for_sandbox(
             let has_wildcard = path_args
                 .iter()
                 .any(|p| p.contains('*') || p.contains('?') || p.contains('['));
-            if has_wildcard {
-                return Some(seg.to_string());
-            }
-            if has_recursive || path_args.len() >= 2 {
+            if has_wildcard || has_recursive || path_args.len() >= 2 {
                 if !all_targets_safe_preset(&path_args) {
                     return Some(seg.to_string());
                 }
@@ -931,5 +982,46 @@ mod tests {
             &sb,
         )
         .is_ok());
+    }
+
+    #[test]
+    fn temp_prefixed_wildcard_cleanup_auto_allowed_while_bare_wipes_stay_blocked() {
+        let ws = Path::new("/Volumes/extension/code/routecodex");
+        let sb = SandboxConfig::default();
+
+        // Prefixed wildcard & multi-target cleanup under /tmp must be auto-allowed without approval
+        assert!(
+            check_shell_command_workspace_paths(
+                "rm -f /tmp/gemini_rt_backup.rs /tmp/exec_backup.rs /tmp/bug0002-*.log /tmp/mt.out",
+                ws,
+                &sb,
+            )
+            .is_ok(),
+            "prefixed wildcard cleanup under /tmp should not require approval"
+        );
+        assert!(
+            check_shell_command_workspace_paths("rm -rf /tmp/ha-run-123/out-*.log", ws, &sb)
+                .is_ok(),
+            "prefixed wildcard inside /tmp subdir should not require approval"
+        );
+
+        // Bare wipes, single-char prefixes, dot-prefixes, traversal, or mixed non-tmp targets MUST stay blocked
+        for blocked in [
+            "rm -rf /tmp/*",
+            "rm -rf /tmp/**",
+            "rm -f /tmp/*.log",
+            "rm -f /tmp/a*",
+            "rm -f /tmp/.hidden*",
+            "rm -f /tmp/../etc/bug0002-*",
+            "rm -f /tmp/bug0002-*.log ~/Documents/bug0002-*.log",
+        ] {
+            let err = check_shell_command_workspace_paths(blocked, ws, &sb)
+                .expect_err(&format!("`{blocked}` must stay blocked"));
+            assert_eq!(
+                err.capability,
+                Some(ha_types::BlockedCapability::BulkDelete),
+                "`{blocked}` must retain BulkDelete capability"
+            );
+        }
     }
 }
