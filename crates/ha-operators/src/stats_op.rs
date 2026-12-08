@@ -192,7 +192,7 @@ pub fn agent_category_label(cat: &str) -> &'static str {
         "implicit" => "隐式编排 Agent",
         "subagent" => "子 Agent",
         "memory" => "记忆 Agent",
-        "auditor" => "Auditor",
+        "auditor" => "深度审计 Auditor",
         _ => "其他 Agent",
     }
 }

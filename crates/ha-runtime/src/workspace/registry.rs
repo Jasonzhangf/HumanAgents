@@ -320,7 +320,7 @@ pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> 
             AgentNode {
                 key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Auditor),
                 role: "auditor".into(),
-                name: "Auditor".into(),
+                name: "深度审计 Auditor".into(),
                 live: true,
                 runtime_status: Some(AgentRuntimeStatus::Idle),
                 live_task_count: 0,
@@ -350,7 +350,7 @@ pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> 
             AgentNode {
                 key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Auditor),
                 role: "auditor".into(),
-                name: "Auditor".into(),
+                name: "深度审计 Auditor".into(),
                 live: true,
                 runtime_status: Some(AgentRuntimeStatus::Idle),
                 live_task_count: 0,
@@ -430,11 +430,16 @@ pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceReg
                         migrated = true;
                     }
                     let aud_key = ha_types::agent_key_for_project(&p.id, ha_types::ConsoleAgentRole::Auditor);
-                    if !p.agents.iter().any(|a| a.key == aud_key || a.role == "auditor") {
+                    if let Some(existing) = p.agents.iter_mut().find(|a| a.key == aud_key || a.role == "auditor") {
+                        if existing.name == "Auditor" {
+                            existing.name = "深度审计 Auditor".into();
+                            migrated = true;
+                        }
+                    } else {
                         p.agents.push(AgentNode {
                             key: aud_key,
                             role: "auditor".into(),
-                            name: "Auditor".into(),
+                            name: "深度审计 Auditor".into(),
                             live: true,
                             runtime_status: Some(AgentRuntimeStatus::Idle),
                             live_task_count: 0,
@@ -446,7 +451,12 @@ pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceReg
                 for ws in &mut reg.workspaces {
                     for p in &mut ws.projects {
                         let aud_key = ha_types::agent_key_for_project(&p.id, ha_types::ConsoleAgentRole::Auditor);
-                        if !p.agents.iter().any(|a| a.key == aud_key || a.role == "auditor") {
+                        if let Some(existing) = p.agents.iter_mut().find(|a| a.key == aud_key || a.role == "auditor") {
+                            if existing.name == "Auditor" {
+                                existing.name = "深度审计 Auditor".into();
+                                migrated = true;
+                            }
+                        } else {
                             let insert_pos = p
                                 .agents
                                 .iter()
@@ -457,7 +467,7 @@ pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceReg
                                 AgentNode {
                                     key: aud_key,
                                     role: "auditor".into(),
-                                    name: "Auditor".into(),
+                                    name: "深度审计 Auditor".into(),
                                     live: true,
                                     runtime_status: Some(AgentRuntimeStatus::Idle),
                                     live_task_count: 0,

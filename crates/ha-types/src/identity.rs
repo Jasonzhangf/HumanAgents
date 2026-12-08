@@ -131,7 +131,7 @@ pub fn display_name_for_agent_key(agent_key: &str) -> String {
         return "记忆 Agent".to_string();
     }
     if agent_key.ends_with(":auditor") {
-        return "Auditor".to_string();
+        return "深度审计 Auditor".to_string();
     }
     if agent_key.ends_with(":ceo") {
         return "CEO".to_string();
