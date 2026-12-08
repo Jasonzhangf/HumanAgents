@@ -17,6 +17,7 @@ import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderWinTreeNode, renderPlanChecklistHtml } from '../components/win-tree.js';
 import { isHumanApprovalRequired } from '../operators/status-selector.js';
 import { withPreservedScroll } from '../operators/scroll-preserve.js';
+import { deferIfEditing } from '../operators/render-guard.js';
 
 export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentState, sessionHeader, openPanel }) {
   targetTitleEl.textContent = `Board · ${agent.name}`;
@@ -370,6 +371,9 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
   ].join('');
 
   if (targetContentEl.dataset.renderedPanelKind === 'board' && targetContentEl.dataset.lastBoardHtml === nextBoardHtml) {
+    return;
+  }
+  if (deferIfEditing(targetContentEl, () => renderBoardView({ targetTitleEl, targetContentEl, agent, agentState, projId, isGlobalCeoBoard }))) {
     return;
   }
   withPreservedScroll(targetContentEl, () => {

@@ -16,6 +16,7 @@ import {
   formatInboxBodyMarkdown,
 } from '../operators/task-tree.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
+import { deferIfEditing } from '../operators/render-guard.js';
 import {
   isShellWrapperTool,
   resolveToolDisplay,
@@ -570,6 +571,7 @@ export async function openPanel(kind, taskId, els) {
         : '<div class="muted" style="font-size:12px;">当前作用域暂无结构化 Ticket 协作单</div>',
     ].join('');
     if (targetContentEl.dataset.lastTicketsHtml !== nextTicketsHtml) {
+      if (deferIfEditing(targetContentEl, () => { void openPanel('tickets', taskId, els); })) return;
       targetContentEl.dataset.lastTicketsHtml = nextTicketsHtml;
       withPreservedScroll(targetContentEl, () => {
         targetContentEl.innerHTML = nextTicketsHtml;
@@ -811,6 +813,7 @@ export async function openPanel(kind, taskId, els) {
           `;
         }).join('')}</div>`;
 
+    if (deferIfEditing(targetContentEl, () => { void openPanel('bugs', taskId, els); })) return;
     targetContentEl.innerHTML = toolbarHtml + listHtml;
     targetContentEl.dataset.lastBugsSig = nextBugSig;
     targetContentEl.scrollTop = prevBugScrollTop;
@@ -1044,7 +1047,7 @@ export async function openPanel(kind, taskId, els) {
             <div class="md-body inbox-msg-body card-clamp-2" title="点击展开或收起全文">${renderMarkdown(formatInboxBodyMarkdown(rawBody))}</div>
           </div>`;
         }).join('')}</div>`;
-    targetContentEl.innerHTML = [
+    const nextInboxHtml = [
       sessionHeader,
       `<form class="sub-card" id="panel-comm-form">
         <strong>向其他 Agent 投递消息（寻址格式：machine.项目.名字）</strong>
@@ -1056,6 +1059,11 @@ export async function openPanel(kind, taskId, els) {
       `<div class="debug-section-title" style="margin-top:8px;">消息时间线（最新在上 → 历史在下 · ${items.length}）</div>`,
       inboxListHtml,
     ].join('');
+    if (targetContentEl.dataset.renderedPanelKind === 'inbox' && targetContentEl.dataset.lastInboxHtml === nextInboxHtml) return;
+    if (deferIfEditing(targetContentEl, () => { void openPanel('inbox', taskId, els); })) return;
+    targetContentEl.dataset.renderedPanelKind = 'inbox';
+    targetContentEl.dataset.lastInboxHtml = nextInboxHtml;
+    targetContentEl.innerHTML = nextInboxHtml;
     document.getElementById('panel-comm-form')?.addEventListener('submit', async (ev) => {
       ev.preventDefault();
       const toAgentKey = document.getElementById('comm-target')?.value;
@@ -1153,6 +1161,7 @@ export async function openPanel(kind, taskId, els) {
           </div>
         `).join('');
 
+    if (deferIfEditing(targetContentEl, () => { void openPanel('patrol', taskId, els); })) return;
     targetContentEl.innerHTML = [
       sessionHeader,
       `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
@@ -1267,6 +1276,7 @@ export async function openPanel(kind, taskId, els) {
     panelTitleEl.textContent = '通讯与权限边界';
     const paths = agentState.allowedPaths || [];
     const scopeDesc = agent.role === 'ceo' ? 'CEO 全项目权限（新路径申请一次后持久化）' : `默认限制在当前 cwd（${agentState.project?.cwd || ''}），可追加授权路径`;
+    if (deferIfEditing(panelContentEl, () => { void openPanel('comm', taskId, els); })) return;
     panelContentEl.innerHTML = [
       sessionHeader,
       `<div class="sub-card"><strong>报告渠道</strong><span>${esc(agent.reportChannel)}</span></div>`,

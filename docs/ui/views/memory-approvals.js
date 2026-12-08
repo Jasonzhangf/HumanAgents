@@ -8,6 +8,7 @@ import { state, resolveProjectName } from '../state/store.js';
 import { esc } from '../operators/task-tree.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
 import { withPreservedScroll } from '../operators/scroll-preserve.js';
+import { deferIfEditing } from '../operators/render-guard.js';
 
 let memoryRenderSeq = 0;
 
@@ -597,6 +598,9 @@ export async function renderMemoryApprovalsView(containerEl, projectId, forceRed
     && containerEl.dataset.memViewScope === scopeKey;
 
   if (!forceRedraw && stillSameScope && containerEl.dataset.memRenderSig === nextSig) {
+    return;
+  }
+  if (!forceRedraw && stillSameScope && deferIfEditing(containerEl, () => { void renderMemoryApprovalsView(containerEl, projectId, false); })) {
     return;
   }
 

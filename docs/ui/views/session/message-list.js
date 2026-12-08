@@ -10,6 +10,7 @@ import { esc, formatOwnerLabel } from '../../operators/task-tree.js';
 import { formatElapsed, renderMarkdown } from '../../operators/checkpoint-view.js';
 import { captureFoldState, restoreFoldState } from '../../operators/fold-state.js';
 import { captureScrollState, restoreScrollState } from '../../operators/scroll-preserve.js';
+import { deferIfEditing } from '../../operators/render-guard.js';
 import {
   resolveToolDisplay,
   formatParsedShellPayload,
@@ -376,21 +377,9 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     : '';
   const itemsHtml = navBarHtml + implicitRtBarHtml + archiveBarHtml + timelineParts.join('') + liveZoneHtml + focusedJournalPlaceholder;
   const chatFocus = captureWaitingInputFocus(chatFeedEl);
-  // Never destroy DOM under an actively focused input/textarea inside chatFeedEl (prevents SSE
-  // re-renders from wiping user keystrokes or breaking Chinese IME composition).
-  if (chatFocus && chatFocus.el && document.activeElement === chatFocus.el) {
-    if (!chatFocus.el.dataset.deferBlurBound) {
-      chatFocus.el.dataset.deferBlurBound = '1';
-      chatFocus.el.addEventListener('blur', () => {
-        setTimeout(() => {
-          const stillInside = document.activeElement && chatFeedEl.contains(document.activeElement)
-            && (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA');
-          if (!stillInside) {
-            renderChat(agent, { chatFeedEl, activeTasksEl });
-          }
-        }, 60);
-      }, { once: true });
-    }
+  // Never destroy DOM under an actively focused input/textarea or active Chinese IME composition
+  // inside chatFeedEl (prevents SSE re-renders from wiping user keystrokes or aborting IME).
+  if (deferIfEditing(chatFeedEl, () => renderChat(agent, { chatFeedEl, activeTasksEl }))) {
     return;
   }
   const bindStreamScroll = (listEl, tid) => {

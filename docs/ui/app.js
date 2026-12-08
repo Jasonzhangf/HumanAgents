@@ -12,6 +12,7 @@ import { computeStatusSnapshot, selectAgentStatus } from './operators/status-sel
 import { renderChat, renderTaskPills, syncProviderSelector } from './views/session-view.js';
 import { registerDomEvents } from './dom-events.js';
 import { installMobileSelectSheet } from './components/mobile-select-sheet.js';
+import { isGlobalBackgroundRefreshPaused, onGlobalEditingIdle } from './operators/render-guard.js';
 
 // On-demand lazy chunk loader: secondary views, inspector panels, debug pane, and modals
 // are fetched only when opened, keeping initial mobile cold-start minimal.
@@ -204,10 +205,11 @@ function scheduleBackgroundRefresh(delayMs = 500) {
   if (sseRefreshTimer) return;
   sseRefreshTimer = setTimeout(() => {
     sseRefreshTimer = null;
-    // Defer background DOM refresh while a native `<select>` or mobile bottom-sheet picker is open
-    // so live SSE updates never destroy the active picker mid-selection.
-    if (document.querySelector('.ha-select-sheet-overlay') || document.activeElement?.tagName === 'SELECT') {
-      scheduleBackgroundRefresh(1000);
+    // Defer background DOM refresh while the user is composing Chinese/CJK IME or actively
+    // typing/selecting inside any dynamically re-rendered view (Board, Approval Inbox, Memory,
+    // Session forms, Inspector tabs, modals) so live SSE updates never destroy focus or keystrokes.
+    if (isGlobalBackgroundRefreshPaused()) {
+      onGlobalEditingIdle(() => scheduleBackgroundRefresh(250));
       return;
     }
     void refreshAll();
@@ -506,7 +508,7 @@ window.addEventListener('beforeunload', () => {
   sse.close();
 });
 setInterval(() => {
-  if (document.hidden) return;
+  if (document.hidden || isGlobalBackgroundRefreshPaused()) return;
   const hasActive = state.tasks.some((t) => ['created', 'queued', 'running'].includes(t.status));
   if (hasActive || sse.readyState !== EventSource.OPEN) scheduleBackgroundRefresh(200);
 }, 3000);

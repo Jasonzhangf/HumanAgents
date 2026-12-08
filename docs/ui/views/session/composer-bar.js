@@ -6,6 +6,7 @@
 import { apiClient } from '../../api/client.js';
 import { state } from '../../state/store.js';
 import { esc } from '../../operators/task-tree.js';
+import { deferIfEditing } from '../../operators/render-guard.js';
 
 let lastQuotaPillProviderId = '';
 let lastQuotaPillFetchedAt = 0;
@@ -105,6 +106,7 @@ export function syncProviderSelector(rtStatusRes) {
 export function renderComposerQueueBar(agent) {
   const bar = document.getElementById('composer-queue-bar');
   if (!bar) return;
+  if (deferIfEditing(bar, () => renderComposerQueueBar(agent))) return;
   const isUserFacing = Boolean(agent && (agent.role === 'ceo' || agent.role === 'explicit'));
   const items = isUserFacing
     ? (state.queuedPrompts || []).filter((q) => !q.agentKey || q.agentKey === agent.key)

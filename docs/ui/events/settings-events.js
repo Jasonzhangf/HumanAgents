@@ -26,6 +26,28 @@ export function registerSettingsEvents(ctx) {
 
   let memSearchTimer = null;
   projectOverviewEl?.addEventListener('input', (e) => {
+    const inboxNoteInp = e.target.closest?.('input[data-inbox-item-note]');
+    if (inboxNoteInp) {
+      const tid = inboxNoteInp.getAttribute('data-inbox-item-note');
+      if (tid) {
+        if (!state.inboxDrafts) state.inboxDrafts = new Map();
+        const prev = state.inboxDrafts.get(tid) || { decision: 'approve', selectedOption: '', note: '' };
+        state.inboxDrafts.set(tid, { ...prev, note: inboxNoteInp.value || '' });
+      }
+      return;
+    }
+    const searchInp = e.target.closest?.('input[data-mem-search]');
+    if (!searchInp) return;
+    if (e.isComposing) return;
+    state.memoryCenterSearch = searchInp.value || '';
+    if (memSearchTimer) clearTimeout(memSearchTimer);
+    memSearchTimer = setTimeout(() => {
+      if (state.viewMode === 'memory-approvals') {
+        void renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId, true);
+      }
+    }, 180);
+  });
+  projectOverviewEl?.addEventListener('compositionend', (e) => {
     const searchInp = e.target.closest?.('input[data-mem-search]');
     if (!searchInp) return;
     state.memoryCenterSearch = searchInp.value || '';
