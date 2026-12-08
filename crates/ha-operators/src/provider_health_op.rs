@@ -5,6 +5,16 @@ use std::collections::{BTreeMap, HashSet};
 pub const FAILURE_THRESHOLD_OPEN: u32 = 3;
 pub const BASE_COOLDOWN_MS: u64 = 60_000;
 pub const MAX_COOLDOWN_MS: u64 = 600_000;
+pub const DEGRADED_LATENCY_MS: u64 = 10_000;
+pub const HEALTHY_PROBE_MIN_INTERVAL_MS: u64 = 180_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderPoolHealthTier {
+    Healthy,
+    Degraded,
+    Outage,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -70,6 +80,71 @@ pub fn effective_circuit_state(st: &ProviderHealthState, now_ms: u64) -> Circuit
 
 pub fn is_provider_routable(st: &ProviderHealthState, now_ms: u64) -> bool {
     effective_circuit_state(st, now_ms) != CircuitState::Open
+}
+
+/// Anti-ban background probe gate:
+/// - Never probe a provider whose circuit is still `Open` (respects exponential cooldown 60s..600s).
+/// - Avoid redundant probes on already-healthy providers probed within `HEALTHY_PROBE_MIN_INTERVAL_MS`.
+pub fn should_background_probe_provider(st: Option<&ProviderHealthState>, now_ms: u64) -> bool {
+    let Some(h) = st else {
+        return true;
+    };
+    let eff = effective_circuit_state(h, now_ms);
+    if eff == CircuitState::Open {
+        return false;
+    }
+    if eff == CircuitState::Healthy {
+        if let Some(last) = h.last_probe_at_ms {
+            if now_ms.saturating_sub(last) < HEALTHY_PROBE_MIN_INTERVAL_MS {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Evaluates global provider pool health tier across all enabled providers:
+/// - `Outage`: at least one enabled provider has been probed AND ALL enabled providers are circuit-open.
+/// - `Degraded`: at least one enabled provider is Open/Degraded/HalfOpen OR a healthy provider has high latency (`>= 10s`).
+/// - `Healthy`: all probed enabled providers are healthy with normal latency.
+pub fn evaluate_pool_health_tier(
+    enabled_ids: &[String],
+    health_map: &BTreeMap<String, ProviderHealthState>,
+    now_ms: u64,
+) -> ProviderPoolHealthTier {
+    if enabled_ids.is_empty() {
+        return ProviderPoolHealthTier::Healthy;
+    }
+    let mut probed_count = 0usize;
+    let mut open_count = 0usize;
+    let mut degraded_count = 0usize;
+    for raw_id in enabled_ids {
+        let canon = canonical_provider_id(raw_id);
+        let Some(h) = health_map.get(canon) else {
+            continue;
+        };
+        if h.total_probes == 0 && h.consecutive_failures == 0 && h.last_success_at_ms.is_none() {
+            continue;
+        }
+        probed_count += 1;
+        match effective_circuit_state(h, now_ms) {
+            CircuitState::Open => open_count += 1,
+            CircuitState::Degraded | CircuitState::HalfOpen => degraded_count += 1,
+            CircuitState::Healthy => {
+                if h.last_latency_ms.unwrap_or(0) >= DEGRADED_LATENCY_MS {
+                    degraded_count += 1;
+                }
+            }
+            CircuitState::Unknown => {}
+        }
+    }
+    if probed_count > 0 && open_count == enabled_ids.len() {
+        ProviderPoolHealthTier::Outage
+    } else if open_count > 0 || degraded_count > 0 {
+        ProviderPoolHealthTier::Degraded
+    } else {
+        ProviderPoolHealthTier::Healthy
+    }
 }
 
 pub fn record_probe_success(

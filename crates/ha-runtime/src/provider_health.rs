@@ -3,8 +3,9 @@ use crate::codex_oauth::ProviderProbeReq;
 use crate::KernelRuntime;
 use ha_config::canonical_provider_id;
 use ha_operators::provider_health_op::{
-    effective_circuit_state, is_provider_routable, record_probe_failure, record_probe_success,
-    resolve_ordered_fallback_chain, CircuitState, ProviderHealthState,
+    effective_circuit_state, evaluate_pool_health_tier, is_provider_routable, record_probe_failure,
+    record_probe_success, resolve_ordered_fallback_chain, should_background_probe_provider,
+    CircuitState, ProviderHealthState, ProviderPoolHealthTier,
 };
 use ha_types::{ModelEndpointConfig, TaskSnapshot};
 use serde_json::{json, Value};
@@ -70,6 +71,20 @@ impl KernelRuntime {
             .get(canon)
             .map(|h| !is_provider_routable(h, now))
             .unwrap_or(false)
+    }
+
+    /// Global provider pool health tier (`Healthy` / `Degraded` / `Outage`).
+    /// Always `Healthy` when no real providers are probed (e.g., `fake` test mode with empty health map).
+    pub fn provider_pool_health_tier(&self) -> ProviderPoolHealthTier {
+        let now = now_epoch_ms();
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let enabled_ids: Vec<String> = st
+            .provider_pool
+            .values()
+            .filter(|e| e.enabled)
+            .map(|e| e.id.clone())
+            .collect();
+        evaluate_pool_health_tier(&enabled_ids, &st.provider_health, now)
     }
 
     /// Returns `true` iff the provider exists, is enabled, has valid credentials
@@ -254,7 +269,43 @@ impl KernelRuntime {
         }
     }
 
-    /// Probes all enabled providers in parallel (bounded) using real minimal prompts.
+    /// Anti-ban background probe: skips providers still in `Open` cooldown and recently-probed
+    /// healthy providers; during a global `Outage`, probes at most 1 canary provider per tick.
+    pub async fn probe_background_providers_health(self: &Arc<Self>) -> Vec<ProviderHealthState> {
+        let now = now_epoch_ms();
+        let tier = self.provider_pool_health_tier();
+        let due_ids: Vec<String> = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let mut list: Vec<String> = st
+                .provider_pool
+                .values()
+                .filter(|e| e.enabled)
+                .filter(|e| should_background_probe_provider(st.provider_health.get(&e.id), now))
+                .map(|e| e.id.clone())
+                .collect();
+            if tier == ProviderPoolHealthTier::Outage && list.len() > 1 {
+                // Single canary probe during full outage to avoid rate-limit bans across all accounts.
+                list.truncate(1);
+            }
+            list
+        };
+        let mut results = Vec::with_capacity(due_ids.len());
+        let mut any_recovered = false;
+        for pid in due_ids {
+            if let Ok(state) = self.probe_provider_health_now(&pid).await {
+                if state.circuit == CircuitState::Healthy {
+                    any_recovered = true;
+                }
+                results.push(state);
+            }
+        }
+        if any_recovered {
+            self.drain_queue();
+        }
+        results
+    }
+
+    /// Probes all enabled providers in parallel (bounded) using real minimal prompts (manual UI trigger).
     pub async fn probe_all_providers_health(self: &Arc<Self>) -> Vec<ProviderHealthState> {
         let ids: Vec<String> = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
@@ -348,8 +399,11 @@ impl KernelRuntime {
             );
         }
 
+        let pool_tier = self.provider_pool_health_tier();
         json!({
             "ok": true,
+            "poolHealthTier": pool_tier,
+            "outageGatePaused": pool_tier == ProviderPoolHealthTier::Outage,
             "probeEnabled": self.config.provider_probe_enabled && self.config.provider_mode != "fake",
             "probeIntervalSecs": self.config.provider_probe_interval_secs,
             "globalFallbackProviders": self.config.global_fallback_providers,
@@ -407,13 +461,29 @@ impl KernelRuntime {
         tokio::spawn(async move {
             // Brief startup delay so daemon HTTP & OAuth tokens settle first
             tokio::time::sleep(Duration::from_secs(12)).await;
+            let mut outage_backoff_step: u32 = 0;
             loop {
-                let _ = rt.probe_all_providers_health().await;
-                let base_secs = rt.config.provider_probe_interval_secs.max(30);
-                let interval_secs = if rt.power_mode_config().enabled {
-                    base_secs.saturating_mul(2)
-                } else {
-                    base_secs
+                let _ = rt.probe_background_providers_health().await;
+                let base_secs = rt.config.provider_probe_interval_secs.max(60);
+                let tier = rt.provider_pool_health_tier();
+                let interval_secs = match tier {
+                    ProviderPoolHealthTier::Outage => {
+                        let shift = outage_backoff_step.min(3);
+                        outage_backoff_step = outage_backoff_step.saturating_add(1);
+                        base_secs.saturating_mul(1u64 << shift).min(600)
+                    }
+                    ProviderPoolHealthTier::Degraded => {
+                        outage_backoff_step = 0;
+                        base_secs.saturating_mul(2).min(300)
+                    }
+                    ProviderPoolHealthTier::Healthy => {
+                        outage_backoff_step = 0;
+                        if rt.power_mode_config().enabled {
+                            base_secs.saturating_mul(3).min(360)
+                        } else {
+                            base_secs.max(120)
+                        }
+                    }
                 };
                 tokio::time::sleep(Duration::from_secs(interval_secs)).await;
             }

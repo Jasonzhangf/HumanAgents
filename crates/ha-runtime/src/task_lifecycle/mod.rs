@@ -93,9 +93,21 @@ impl KernelRuntime {
         {
             return;
         }
+        let pool_tier = self.provider_pool_health_tier();
+        if pool_tier == ha_operators::provider_health_op::ProviderPoolHealthTier::Outage {
+            // Global Outage Gate: all enabled providers are circuit-open — keep tasks safely
+            // queued without firing doomed requests or retry storms; recovery probe will call drain_queue().
+            return;
+        }
         loop {
             // Minimum worker concurrency floor is ALWAYS 2 (never 0 or 1), so nodes never deadlock.
-            let effective_max = self.effective_max_concurrency().max(2);
+            // When providers are degraded (high latency or partial circuit-open), cap worker concurrency to 2.
+            let base_max = self.effective_max_concurrency().max(2);
+            let effective_max = if pool_tier == ha_operators::provider_health_op::ProviderPoolHealthTier::Degraded {
+                base_max.min(2)
+            } else {
+                base_max
+            };
             let (next_task_id, failed_dep_blocks) = {
                 let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
                 let is_control_plane_role = |r: ha_types::ConsoleAgentRole| {

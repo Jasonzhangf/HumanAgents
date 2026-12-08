@@ -181,7 +181,32 @@ impl KernelRuntime {
                         );
                         Some(fb_meta)
                     } else {
-                        Some(ep_meta)
+                        // All enabled providers are circuit-open / unavailable: DO NOT hammer the
+                        // broken provider. Pause cleanly and re-queue until recovery probe succeeds.
+                        let mut om = BTreeMap::new();
+                        om.insert("provider".into(), Value::String(ep_meta.1.clone()));
+                        om.insert(
+                            "reason".into(),
+                            Value::String("all_providers_circuit_open".into()),
+                        );
+                        let _ = self.store.append(
+                            &self.store.journal_path(task_id),
+                            "provider.outage_paused",
+                            om,
+                        );
+                        {
+                            let mut st = self.write_state();
+                            st.active.remove(task_id);
+                            st.abort_txs.remove(task_id);
+                            if !st.queue.iter().any(|id| id == task_id) {
+                                st.queue.push_back(task_id.to_string());
+                            }
+                        }
+                        self.broadcast_update(
+                            "task.updated",
+                            json!({ "taskId": task_id, "reason": "provider_outage_paused" }),
+                        );
+                        return Err(());
                     }
                 } else {
                     tried_providers.insert(ep_meta.1.clone());

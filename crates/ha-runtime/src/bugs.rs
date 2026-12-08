@@ -863,13 +863,27 @@ impl KernelRuntime {
             return json!({ "ok": true, "evaluated": 0, "auditsTriggered": [], "bugsDispatched": [] });
         }
 
+        // Global provider health gate for background automation:
+        // - `Outage`: halt ALL background automation (auto-audit & auto-dispatch) completely.
+        // - `Degraded`: pause non-essential auto-audit and throttle auto-dispatch to max 1 live slot.
+        let pool_tier = self.provider_pool_health_tier();
+        if pool_tier == ha_operators::provider_health_op::ProviderPoolHealthTier::Outage {
+            return json!({
+                "ok": true,
+                "pausedByProviderHealth": "outage",
+                "auditsTriggered": [],
+                "bugsDispatched": [],
+            });
+        }
+        let degraded_mode =
+            pool_tier == ha_operators::provider_health_op::ProviderPoolHealthTier::Degraded;
+
         let mut audits_triggered: Vec<Value> = Vec::new();
         let mut bugs_dispatched: Vec<Value> = Vec::new();
 
         for proj in enabled_projects {
-            // 1. Auto-Audit: when active Bug count <= auto_audit_bug_threshold, trigger read-only
-            //    framework/architecture/functional audit that files violations/bugs via bug.create.
-            if proj.auto_audit_enabled {
+            // 1. Auto-Audit: paused automatically when provider pool is degraded or in outage.
+            if proj.auto_audit_enabled && !degraded_mode {
                 let active_bug_count = self
                     .list_bugs(Some(&proj.id), Some(BugKind::Bug), false)
                     .len();
@@ -932,15 +946,21 @@ impl KernelRuntime {
                 }
             }
 
-            // 2. Auto-Dispatch Bugs: when system live running/queued tasks < auto_dispatch_idle_threshold,
+            // 2. Auto-Dispatch Bugs: when system live running/queued tasks < effective idle threshold,
             //    automatically dispatch highest-priority Open/Reopened bugs to `<projectId>:explicit`.
+            //    When provider pool is degraded, throttle idle threshold down to at most 1 slot.
             if proj.auto_dispatch_bugs_enabled {
+                let effective_idle_threshold = if degraded_mode {
+                    proj.auto_dispatch_idle_threshold.min(1)
+                } else {
+                    proj.auto_dispatch_idle_threshold
+                };
                 let live_count = {
                     let st = self.read_state();
                     st.active.len() + st.queue.len()
                 };
-                if live_count < proj.auto_dispatch_idle_threshold {
-                    let slots = proj.auto_dispatch_idle_threshold - live_count;
+                if live_count < effective_idle_threshold {
+                    let slots = effective_idle_threshold - live_count;
                     let candidate_ids: Vec<String> = self
                         .list_bugs(Some(&proj.id), None, false)
                         .into_iter()
@@ -1142,6 +1162,44 @@ mod tests {
         assert_eq!(r2["bugsDispatched"][0]["bugIds"][0], bug.bug_id);
         let after = rt.get_bug(&bug.bug_id).unwrap();
         assert_eq!(after.status, BugStatus::InProgress);
+
+        // 4) Provider health throttling:
+        //    - When ALL enabled providers are circuit-open (`Outage`), both auto-audit and auto-dispatch halt.
+        //    - When providers are `Degraded`, auto-audit pauses while auto-dispatch throttles to max 1 slot.
+        let enabled_pids: Vec<String> = {
+            let st = rt.read_state();
+            st.provider_pool
+                .values()
+                .filter(|e| e.enabled)
+                .map(|e| e.id.clone())
+                .collect()
+        };
+        assert!(!enabled_pids.is_empty());
+        // Trip ALL enabled providers to Open (3 consecutive failures each)
+        for pid in &enabled_pids {
+            for _ in 0..3 {
+                rt.record_provider_outcome(pid, false, 5000, None, Some("network down"));
+            }
+        }
+        assert_eq!(
+            rt.provider_pool_health_tier(),
+            ha_operators::provider_health_op::ProviderPoolHealthTier::Outage
+        );
+        rt.update_project_with_automation(&proj_id, None, None, Some(true), Some(5), Some(true), Some(3))
+            .unwrap();
+        let r_outage = rt.evaluate_project_automations();
+        assert_eq!(r_outage["pausedByProviderHealth"], "outage");
+        assert_eq!(r_outage["auditsTriggered"].as_array().unwrap().len(), 0);
+        assert_eq!(r_outage["bugsDispatched"].as_array().unwrap().len(), 0);
+
+        // Recover one provider with high latency (15s -> Degraded): auto-audit must stay paused
+        rt.record_provider_outcome(&enabled_pids[0], true, 15_000, None, None);
+        assert_eq!(
+            rt.provider_pool_health_tier(),
+            ha_operators::provider_health_op::ProviderPoolHealthTier::Degraded
+        );
+        let r_deg = rt.evaluate_project_automations();
+        assert_eq!(r_deg["auditsTriggered"].as_array().unwrap().len(), 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
