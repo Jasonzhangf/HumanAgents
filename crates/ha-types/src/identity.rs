@@ -454,4 +454,18 @@ mod canonical_agent_key_tests {
             );
         }
     }
+
+    #[test]
+    fn canonical_project_id_and_agent_key_never_emit_empty_project_prefix() {
+        assert_eq!(canonical_project_id(""), DEFAULT_GLOBAL_PROJECT_ID);
+        assert_eq!(canonical_project_id("   "), DEFAULT_GLOBAL_PROJECT_ID);
+        assert_eq!(
+            agent_key_for_project("", ConsoleAgentRole::Implicit),
+            "global:implicit"
+        );
+        assert_eq!(
+            agent_key_for_project("  ", ConsoleAgentRole::Explicit),
+            DEFAULT_CEO_AGENT_KEY
+        );
+    }
 }

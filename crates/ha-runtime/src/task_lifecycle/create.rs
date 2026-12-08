@@ -773,4 +773,26 @@ mod tests {
         .expect("internal orchestration must be able to target :implicit");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// Regression test: internal task creation with bare `:implicit` + valid `project_id` MUST
+    /// normalize to `<project_id>:implicit` so usage stats and prompt_cache_key never fall into
+    /// empty `未归属项目`.
+    #[tokio::test]
+    async fn internal_create_normalizes_bare_colon_agent_key_using_project_id() {
+        let (rt, dir) = isolated_runtime();
+        let mut inp = input_with_target(Some(":implicit"), Some(":implicit"));
+        inp.project_id = Some("proj-demo".into());
+        let created = rt
+            .create_task(inp, false, CreateTrustLevel::Internal)
+            .expect("internal create should normalize :implicit");
+        assert_eq!(
+            created.snapshot.agent_key.as_deref(),
+            Some("proj-demo:implicit")
+        );
+        assert_eq!(
+            created.snapshot.current_owner.as_deref(),
+            Some("proj-demo:implicit")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

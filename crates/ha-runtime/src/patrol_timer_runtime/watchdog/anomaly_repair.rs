@@ -616,3 +616,166 @@ impl KernelRuntime {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    fn isolated_runtime(tag: &str) -> (Arc<KernelRuntime>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("ha-{tag}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        (KernelRuntime::new(cfg, true), dir)
+    }
+
+    /// Regression test: Phase 3 review wakeup MUST NOT overwrite `snap.directive` (which would
+    /// invalidate KV-cache prefixes for all historical checkpoints); it must append a `task.input`.
+    #[tokio::test]
+    async fn review_wakeup_preserves_original_directive_and_appends_task_input() {
+        let (rt, dir) = isolated_runtime("review-wakeup-kv");
+        let original_directive = "ORIGINAL_STABLE_DIRECTIVE_FOR_KV_CACHE";
+        let created = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "KV stability test".into(),
+                    directive: original_directive.into(),
+                    project_id: Some("proj-demo".into()),
+                    agent_key: Some("proj-demo:explicit".into()),
+                    initial_owner: Some("proj-demo:explicit".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .expect("create task");
+        let tid = created.snapshot.task_id.clone();
+        {
+            let mut st = rt.write_state();
+            if let Some(t) = st.tasks.get_mut(&tid) {
+                t.status = TaskStatus::ReadyForReview;
+                t.stage = Some(TaskStage::ReadyForReview);
+                t.current_owner = Some("proj-demo:explicit".into());
+            }
+        }
+
+        let res = rt.inspect_task_anomalies();
+        let woken = res["wokenReviewers"]
+            .as_array()
+            .expect("wokenReviewers array");
+        assert!(
+            woken.iter().any(|v| v.as_str() == Some(tid.as_str())),
+            "task should be woken for review: {res}"
+        );
+
+        let rebuilt = rt
+            .store
+            .rebuild_task_snapshot(&tid)
+            .expect("rebuild snapshot");
+        assert_eq!(
+            rebuilt.directive, original_directive,
+            "review wakeup MUST NOT mutate snap.directive"
+        );
+        let journal = rt.store.replay(&rt.store.journal_path(&tid));
+        assert!(
+            journal.iter().any(|e| {
+                e.kind == "task.input"
+                    && e.data
+                        .get("text")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|s| s.contains("[待验收回执"))
+            }),
+            "review wakeup must append wakeup notice as append-only task.input"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Regression test: Phase 2 active-parent wakeup MUST check `patrol_woken_parents` wave
+    /// signature and terminal parent status BEFORE inserting into `pending_requeue`, preventing
+    /// the 10-second infinite self-restart spin loop.
+    #[tokio::test]
+    async fn active_parent_with_already_woken_wave_never_requeues_again() {
+        let (rt, dir) = isolated_runtime("anti-spin-phase2");
+        let parent = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Parent wave".into(),
+                    directive: "Coordinate children".into(),
+                    project_id: Some("proj-demo".into()),
+                    agent_key: Some("proj-demo:implicit".into()),
+                    initial_owner: Some("proj-demo:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .expect("create parent");
+        let pid = parent.snapshot.task_id.clone();
+
+        let child = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Child worker".into(),
+                    directive: "Do work".into(),
+                    project_id: Some("proj-demo".into()),
+                    parent_task_id: Some(pid.clone()),
+                    agent_key: Some("proj-demo:implicit".into()),
+                    initial_owner: Some("proj-demo:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .expect("create child");
+        let cid = child.snapshot.task_id.clone();
+
+        {
+            let mut st = rt.write_state();
+            if let Some(c) = st.tasks.get_mut(&cid) {
+                c.status = TaskStatus::Succeeded;
+                c.stage = Some(TaskStage::Closed);
+            }
+            if let Some(p) = st.tasks.get_mut(&pid) {
+                p.status = TaskStatus::Running;
+            }
+            st.active.insert(pid.clone());
+        }
+
+        // First anomaly inspection records wave signature and marks pending_requeue once.
+        let _ = rt.inspect_task_anomalies();
+        assert!(
+            rt.read_state().pending_requeue.contains(&pid),
+            "first unseen terminal wave should schedule one pending_requeue for active parent"
+        );
+
+        // Simulate ActiveTaskGuard consuming pending_requeue while parent stays active on next turn.
+        rt.write_state().pending_requeue.remove(&pid);
+
+        // Second inspection with the EXACT SAME child wave MUST NOT re-insert pending_requeue!
+        let _ = rt.inspect_task_anomalies();
+        assert!(
+            !rt.read_state().pending_requeue.contains(&pid),
+            "already-woken wave signature MUST NOT re-insert active parent into pending_requeue"
+        );
+
+        // A terminal (Succeeded) parent MUST NEVER be inserted into pending_requeue even on a fresh wave.
+        {
+            let mut st = rt.write_state();
+            st.patrol_woken_parents.remove(&pid);
+            if let Some(p) = st.tasks.get_mut(&pid) {
+                p.status = TaskStatus::Succeeded;
+            }
+        }
+        let _ = rt.inspect_task_anomalies();
+        assert!(
+            !rt.read_state().pending_requeue.contains(&pid),
+            "terminal parent MUST NEVER be inserted into pending_requeue"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
