@@ -19,7 +19,9 @@ impl KernelRuntime {
         let Some(stamp) = Self::file_stamp(&path) else {
             return Vec::new();
         };
-        if let Some((cached_stamp, cached)) = &self.read_state().bugs_cache {
+        if let Some((cached_stamp, cached)) =
+            &*self.bugs_cache.read().unwrap_or_else(|e| e.into_inner())
+        {
             if *cached_stamp == stamp {
                 return cached
                     .iter()
@@ -39,7 +41,7 @@ impl KernelRuntime {
             .filter(|b| include_closed || !b.status.is_closed_like())
             .cloned()
             .collect();
-        self.write_state().bugs_cache = Some((stamp, all));
+        *self.bugs_cache.write().unwrap_or_else(|e| e.into_inner()) = Some((stamp, all));
         out
     }
 

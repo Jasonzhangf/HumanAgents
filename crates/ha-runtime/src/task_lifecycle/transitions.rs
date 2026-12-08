@@ -336,12 +336,15 @@ impl KernelRuntime {
             }
         }
         // Evict any stale in-RAM copy since disk is now authoritative for this running turn.
-        self.write_state().live_turn_contexts.remove(task_id);
+        self.live_turn_contexts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(task_id);
     }
 
     /// Persists a task's live turn message history atomically on disk
-    /// (`~/.humanagent/tasks/<task_id>/live-turn-context.json`) and keeps a tiny bounded
-    /// hot cache (max 4 entries) in memory so paused tasks do not pin RAM indefinitely.
+    /// (`~/.humanagent/tasks/<task_id>/live-turn-context.json`) and keeps a hardware-adaptive
+    /// bounded hot cache in memory (4 entries on compact devices, up to 48 on desktop).
     pub(crate) fn save_live_turn_context(&self, task_id: &str, mut ctx: LiveTurnContext) {
         while ctx
             .messages
@@ -364,18 +367,24 @@ impl KernelRuntime {
                 let _ = std::fs::rename(&tmp, &path);
             }
         }
-        let mut st = self.write_state();
-        if st.live_turn_contexts.len() >= 4 && !st.live_turn_contexts.contains_key(task_id) {
-            if let Some(evict_key) = st.live_turn_contexts.keys().next().cloned() {
-                st.live_turn_contexts.remove(&evict_key);
+        let cap = self.live_turn_cache_cap.max(1);
+        let mut map = self.live_turn_contexts.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() >= cap && !map.contains_key(task_id) {
+            if let Some(evict_key) = map.keys().next().cloned() {
+                map.remove(&evict_key);
             }
         }
-        st.live_turn_contexts.insert(task_id.to_string(), ctx);
+        map.insert(task_id.to_string(), ctx);
     }
 
     /// Loads a saved live turn context from memory first, falling back to disk after a daemon restart.
     pub(crate) fn take_live_turn_context(&self, task_id: &str) -> Option<LiveTurnContext> {
-        if let Some(ctx) = self.write_state().live_turn_contexts.remove(task_id) {
+        if let Some(ctx) = self
+            .live_turn_contexts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(task_id)
+        {
             return Some(ctx);
         }
         let path = self.live_turn_context_path(task_id);
@@ -385,7 +394,10 @@ impl KernelRuntime {
 
     /// Clears persisted live turn context (called ONLY when a task ends terminally: Closed/Succeeded/Failed).
     pub(crate) fn clear_live_turn_context(&self, task_id: &str) {
-        self.write_state().live_turn_contexts.remove(task_id);
+        self.live_turn_contexts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(task_id);
         let _ = std::fs::remove_file(self.live_turn_context_path(task_id));
     }
 

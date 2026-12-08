@@ -9,6 +9,7 @@ mod bugs;
 mod checkpoint_mgmt;
 pub mod cluster;
 pub mod qqbot;
+mod qqbot_native;
 pub mod codex_oauth;
 mod escalation;
 mod intake;
@@ -94,6 +95,70 @@ pub(crate) struct LiveTurnContext {
     pub(crate) messages: Vec<ha_types::ModelMessage>,
 }
 
+/// Detects host total physical memory in MiB without spawning any subprocesses.
+pub fn detect_host_memory_mb() -> u64 {
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn sysctlbyname(
+                name: *const std::ffi::c_char,
+                oldp: *mut std::ffi::c_void,
+                oldlenp: *mut usize,
+                newp: *mut std::ffi::c_void,
+                newlen: usize,
+            ) -> i32;
+        }
+        let mut mem_bytes: u64 = 0;
+        let mut size = std::mem::size_of::<u64>();
+        let name = b"hw.memsize\0";
+        let rc = unsafe {
+            sysctlbyname(
+                name.as_ptr() as *const std::ffi::c_char,
+                &mut mem_bytes as *mut u64 as *mut std::ffi::c_void,
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc == 0 && mem_bytes > 0 {
+            return mem_bytes / (1024 * 1024);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(raw) = std::fs::read_to_string("/proc/meminfo") {
+            for line in raw.lines() {
+                if let Some(rest) = line.strip_prefix("MemTotal:") {
+                    if let Some(kb) = rest.split_whitespace().next().and_then(|s| s.parse::<u64>().ok()) {
+                        return kb / 1024;
+                    }
+                }
+            }
+        }
+    }
+    8_192
+}
+
+/// Hardware-adaptive Tokio thread sizing and hot cache limits:
+/// - Low-memory / low-core / `--low-power`: tight bounds to conserve RAM & threads.
+/// - Medium: balanced half-core async workers.
+/// - High-memory multi-core desktop (`>= 24 GB` RAM & `>= 16` cores): unleash multi-core parallelism.
+pub fn adaptive_host_profile(low_power: bool) -> (&'static str, usize, usize, usize) {
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    let mem_mb = detect_host_memory_mb();
+    if low_power {
+        ("low-power", 2, 8, 4)
+    } else if mem_mb < 4_096 || cores <= 4 {
+        ("compact", cores.clamp(2, 4), 8, 4)
+    } else if mem_mb < 24_576 || cores < 16 {
+        ("balanced", (cores / 2).clamp(4, 8), 24, 16)
+    } else {
+        ("desktop-multicore", cores.clamp(8, 16), (cores * 2).clamp(32, 64), 48)
+    }
+}
+
 pub(crate) struct RuntimeState {
     pub(crate) tasks: HashMap<String, TaskSnapshot>,
     pub(crate) active: HashSet<String>,
@@ -102,7 +167,6 @@ pub(crate) struct RuntimeState {
     pub(crate) recent_turn_starts: HashMap<String, VecDeque<i64>>,
     pub(crate) abort_txs: HashMap<String, watch::Sender<bool>>,
     pub(crate) done_notifies: HashMap<String, Arc<Notify>>,
-    pub(crate) live_turn_contexts: HashMap<String, LiveTurnContext>,
     pub(crate) project_overrides: HashMap<String, ProjectConcurrencyConfig>,
     pub(crate) workspaces: WorkspaceRegistry,
     pub(crate) sandbox_mode: SandboxMode,
@@ -127,10 +191,7 @@ pub(crate) struct RuntimeState {
     pub(crate) system_metrics_history: VecDeque<ha_operators::system_metrics_op::SystemMetricsSnapshot>,
     pub(crate) startup_inference_gate: StartupInferenceGateState,
     pub(crate) task_error_backoff: HashMap<String, (u32, Instant)>,
-    pub(crate) task_live_stats: HashMap<String, TaskLiveStats>,
     pub(crate) approval_audits: HashMap<String, ApprovalAuditAdvice>,
-    pub(crate) tickets_cache: Option<((u64, u128), Vec<ha_types::TicketRecord>)>,
-    pub(crate) bugs_cache: Option<((u64, u128), Vec<ha_types::BugRecord>)>,
 }
 
 pub struct KernelRuntime {
@@ -138,6 +199,11 @@ pub struct KernelRuntime {
     pub store: JsonlStore,
     pub(crate) client: Client,
     pub(crate) state: RwLock<RuntimeState>,
+    pub(crate) live_turn_contexts: std::sync::Mutex<HashMap<String, LiveTurnContext>>,
+    pub(crate) live_turn_cache_cap: usize,
+    pub(crate) task_live_stats: RwLock<HashMap<String, TaskLiveStats>>,
+    pub(crate) tickets_cache: RwLock<Option<((u64, u128), Vec<ha_types::TicketRecord>)>>,
+    pub(crate) bugs_cache: RwLock<Option<((u64, u128), Vec<ha_types::BugRecord>)>>,
     event_tx: broadcast::Sender<Value>,
     pub(crate) pending_http_tunnels: std::sync::Mutex<
         HashMap<String, tokio::sync::oneshot::Sender<ha_operators::zterm_bridge_op::ZTermHttpTunnelResponse>>,
@@ -188,6 +254,7 @@ impl KernelRuntime {
             .ok()
             .and_then(|s| serde_json::from_str::<ha_types::SafetyGuardConfig>(&s).ok())
             .unwrap_or_default();
+        let (_, _, _, live_turn_cache_cap) = adaptive_host_profile(initial_power_mode.enabled);
         let runtime = Arc::new(Self {
             config,
             store,
@@ -200,7 +267,6 @@ impl KernelRuntime {
                 recent_turn_starts: HashMap::new(),
                 abort_txs: HashMap::new(),
                 done_notifies: HashMap::new(),
-                live_turn_contexts: HashMap::new(),
                 project_overrides: saved_overrides,
                 workspaces,
                 sandbox_mode,
@@ -225,11 +291,13 @@ impl KernelRuntime {
                 system_metrics_history: VecDeque::new(),
                 startup_inference_gate: StartupInferenceGateState::default(),
                 task_error_backoff: HashMap::new(),
-                task_live_stats: HashMap::new(),
                 approval_audits: HashMap::new(),
-                tickets_cache: None,
-                bugs_cache: None,
             }),
+            live_turn_contexts: std::sync::Mutex::new(HashMap::new()),
+            live_turn_cache_cap,
+            task_live_stats: RwLock::new(HashMap::new()),
+            tickets_cache: RwLock::new(None),
+            bugs_cache: RwLock::new(None),
             event_tx,
             pending_http_tunnels: std::sync::Mutex::new(HashMap::new()),
             sse_tunnel_tx,
@@ -2947,7 +3015,7 @@ mod tests {
         assert!(rt.live_turn_context_path(tid).is_file());
 
         // Simulate daemon restart by clearing in-memory map
-        rt.write_state().live_turn_contexts.clear();
+        rt.live_turn_contexts.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let restored = rt
             .take_live_turn_context(tid)
             .expect("must restore persisted LiveTurnContext from disk after restart");

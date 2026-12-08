@@ -25,7 +25,9 @@ impl KernelRuntime {
         let Some(stamp) = Self::file_stamp(&path) else {
             return Vec::new();
         };
-        if let Some((cached_stamp, cached)) = &self.read_state().tickets_cache {
+        if let Some((cached_stamp, cached)) =
+            &*self.tickets_cache.read().unwrap_or_else(|e| e.into_inner())
+        {
             if *cached_stamp == stamp {
                 return cached
                     .iter()
@@ -102,7 +104,7 @@ impl KernelRuntime {
             .filter(|t| project_id.map(|p| t.project_id == p).unwrap_or(true))
             .cloned()
             .collect();
-        self.write_state().tickets_cache = Some((stamp, all));
+        *self.tickets_cache.write().unwrap_or_else(|e| e.into_inner()) = Some((stamp, all));
         out
     }
 

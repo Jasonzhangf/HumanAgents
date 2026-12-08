@@ -252,8 +252,8 @@ impl KernelRuntime {
     }
 
     pub(crate) fn note_task_live_endpoint(&self, task_id: &str, provider_id: &str, model: &str) {
-        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-        let entry = st.task_live_stats.entry(task_id.to_string()).or_default();
+        let mut stats_map = self.task_live_stats.write().unwrap_or_else(|e| e.into_inner());
+        let entry = stats_map.entry(task_id.to_string()).or_default();
         if !provider_id.trim().is_empty() {
             entry.provider_id = Some(provider_id.trim().to_string());
         }
@@ -266,19 +266,21 @@ impl KernelRuntime {
         if count == 0 {
             return;
         }
-        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-        let entry = st.task_live_stats.entry(task_id.to_string()).or_default();
+        let mut stats_map = self.task_live_stats.write().unwrap_or_else(|e| e.into_inner());
+        let entry = stats_map.entry(task_id.to_string()).or_default();
         entry.tool_calls = entry.tool_calls.saturating_add(count);
     }
 
     fn resolve_task_live_stats(&self, snap: &TaskSnapshot) -> TaskLiveStats {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        let mut stats = st
+        let mut stats = self
             .task_live_stats
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
             .get(&snap.task_id)
             .cloned()
             .unwrap_or_default();
         if stats.provider_id.is_none() || stats.model.is_none() {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             let role_key = ha_operators::provider_routing_op::role_routing_key_for_task(snap);
             let role_cfg = ha_operators::provider_routing_op::resolve_role_default_config(
                 role_key,

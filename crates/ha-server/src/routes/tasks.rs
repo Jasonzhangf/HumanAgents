@@ -27,11 +27,15 @@ pub struct ScopeQuery {
 }
 
 pub async fn scope_status(State(st): State<AppState>, Query(q): Query<ScopeQuery>) -> Json<Value> {
+    let rt = std::sync::Arc::clone(&st.runtime);
     let agent = q
         .agent_key
-        .as_deref()
-        .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
-    Json(st.runtime.scope_status(agent, q.project_id.as_deref()))
+        .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
+    let pid = q.project_id;
+    let body = tokio::task::spawn_blocking(move || rt.scope_status(&agent, pid.as_deref()))
+        .await
+        .unwrap_or_else(|_| json!({ "ok": false, "error": "scope_status task failed" }));
+    Json(body)
 }
 
 pub async fn sse_events(
@@ -110,8 +114,16 @@ pub async fn list_tasks(
     if etag_matches(&headers, &etag) {
         return not_modified_with_etag(&etag);
     }
-    let raw_tasks = st.runtime.list_tasks(q.project_id.as_deref());
-    let tasks: Vec<Value> = raw_tasks.into_iter().map(compact_projected_task).collect();
+    let rt = std::sync::Arc::clone(&st.runtime);
+    let pid = q.project_id;
+    let tasks: Vec<Value> = tokio::task::spawn_blocking(move || {
+        rt.list_tasks(pid.as_deref())
+            .into_iter()
+            .map(compact_projected_task)
+            .collect()
+    })
+    .await
+    .unwrap_or_default();
     json_with_etag(json!({ "tasks": tasks }), &etag)
 }
 
@@ -175,12 +187,18 @@ fn inbound_create_error_response(err: KernelError) -> Response {
 }
 
 pub async fn get_task(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
-    match st.runtime.get_task_full(&id) {
-        Some(t) => {
-            let journal = st.runtime.read_task_journal_tail(&id, 200);
-            let trace = st.runtime.read_task_trace_tail(&id, 200);
-            Json(json!({ "task": t, "journal": journal, "trace": trace })).into_response()
-        }
+    let rt = std::sync::Arc::clone(&st.runtime);
+    let res = tokio::task::spawn_blocking(move || {
+        let t = rt.get_task_full(&id)?;
+        let journal = rt.read_task_journal_tail(&id, 200);
+        let trace = rt.read_task_trace_tail(&id, 200);
+        Some(json!({ "task": t, "journal": journal, "trace": trace }))
+    })
+    .await
+    .ok()
+    .flatten();
+    match res {
+        Some(body) => Json(body).into_response(),
         None => (StatusCode::NOT_FOUND, Json(json!({ "error": "unknown task" }))).into_response(),
     }
 }

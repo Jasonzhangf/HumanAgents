@@ -409,10 +409,14 @@ dependencies = [
  "ha-store",
  "ha-types",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "tokio",
+ "tokio-rustls",
+ "url",
  "uuid",
+ "webpki-roots",
 ]
 
 [[package]]
