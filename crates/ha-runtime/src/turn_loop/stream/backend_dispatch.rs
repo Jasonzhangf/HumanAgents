@@ -63,6 +63,7 @@ impl KernelRuntime {
                         agy_sys = format!("{agy_sys}\n\n[深度客制化提示词]\n{csp}");
                     }
                 }
+                let agy_started = std::time::Instant::now();
                 let agy_exec_res = ha_operators::retry_op::run_with_retry_cancelable(
                     10,
                     1_500,
@@ -123,6 +124,13 @@ impl KernelRuntime {
                 .await;
                 match agy_exec_res {
                     Ok(agy_out) => {
+                        self.record_provider_outcome(
+                            &resolved_provider_id,
+                            true,
+                            agy_started.elapsed().as_millis() as u64,
+                            Some(&endpoint.model),
+                            None,
+                        );
                         if !agy_out.file_changes.is_empty() {
                             turn_file_changes.extend(agy_out.file_changes.clone());
                         }
@@ -179,7 +187,7 @@ impl KernelRuntime {
                         self.record_provider_outcome(
                             &resolved_provider_id,
                             false,
-                            0,
+                            agy_started.elapsed().as_millis() as u64,
                             Some(&endpoint.model),
                             Some(&e.to_string()),
                         );

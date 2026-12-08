@@ -322,7 +322,6 @@ impl KernelRuntime {
             runtime.spawn_browser_bridge_loop();
             runtime.spawn_cluster_infra_loop();
             runtime.spawn_system_metrics_loop();
-            runtime.spawn_provider_health_probe_loop();
             runtime.spawn_subagent_stall_watchdog();
             runtime.spawn_storage_retention_loop();
             runtime.recover_running_design_sessions();
@@ -3210,24 +3209,26 @@ mod tests {
             .await;
         assert!(reject.is_err(), "unauthenticated codex-oauth must be rejected");
 
-        // Unauthenticated codex-oauth task automatically falls back to default (rcc-responses)
+        // Unauthenticated codex-oauth task must return explicit auth error instead of silently hijacking onto default
         let mut snap = rt
             .create_task(
                 TaskCreateInput {
                     title: "probe gate test".into(),
-                    directive: "check fallback".into(),
+                    directive: "check no silent fallback".into(),
                     project_id: Some("gp-mvp".into()),
                     ..Default::default()
                 },
                 false,
-            CreateTrustLevel::Internal,
+                CreateTrustLevel::Internal,
             )
             .unwrap()
             .snapshot;
         snap.provider_id = Some("codex-oauth".into());
-        let ep = rt.resolve_live_endpoint_for_task(&snap).await.unwrap();
-        assert_eq!(ep.base_url, "http://100.66.1.82:4444");
-        assert_eq!(ep.model, "deepseek-v4.1-flash");
+        let ep_err = rt.resolve_live_endpoint_for_task(&snap).await;
+        assert!(
+            ep_err.is_err(),
+            "explicitly selected unauthenticated codex-oauth must NOT silently fall back to rcc-responses"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

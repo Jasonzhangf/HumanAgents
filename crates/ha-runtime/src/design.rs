@@ -1550,5 +1550,12 @@ mod tests {
         assert_eq!(after.snapshot.stage, Some(ha_types::TaskStage::Closed));
         assert_eq!(after.snapshot.status, ha_types::TaskStatus::Succeeded);
         assert!(after.snapshot.pending_approval.is_none());
+
+        // Isolation law: Explicit Agent task list for project "demo" must NEVER leak `design:` tasks
+        let explicit_tasks = rt.list_tasks_for_agent(Some("demo:explicit"));
+        assert!(
+            !explicit_tasks.iter().any(|t| t.snapshot.task_id == tid),
+            "design task {tid} must not leak into demo:explicit task list"
+        );
     }
 }

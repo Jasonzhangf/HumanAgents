@@ -372,14 +372,21 @@ impl KernelRuntime {
                         "任务派生深度超限（depth={depth} > 5），拒绝递归派发以防死循环"
                     )));
                 }
-                let child_count = st
+                // Only count ACTIVE (non-terminal, non-closed) children toward the 32-child fan-out guard,
+                // so long-lived Explicit Main Sessions are never permanently deadlocked by historical finished tasks.
+                let active_child_count = st
                     .tasks
                     .values()
-                    .filter(|t| !t.archived && t.parent_task_id.as_deref() == Some(pid.as_str()))
+                    .filter(|t| {
+                        !t.archived
+                            && t.parent_task_id.as_deref() == Some(pid.as_str())
+                            && t.stage != Some(ha_types::TaskStage::Closed)
+                            && !t.status.is_terminal()
+                    })
                     .count();
-                if child_count >= 32 {
+                if active_child_count >= 32 {
                     return Err(KernelError::Invalid(format!(
-                        "父任务 {pid} 子任务数已达上限（32），请先收口已有波次后再派发"
+                        "父任务 {pid} 活跃子任务数已达上限（32），请先收口已有波次后再派发"
                     )));
                 }
             }

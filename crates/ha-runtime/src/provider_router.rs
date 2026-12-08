@@ -253,8 +253,8 @@ impl KernelRuntime {
         };
 
         let entry_opt = match candidate_entry {
-            Some(e) if self.is_provider_auth_and_probe_routable(&e.id) => Some((e, chosen_model)),
-            _ => self.resolve_first_routable_default_provider().map(|e| {
+            Some(e) => Some((e, chosen_model)),
+            None => self.resolve_first_routable_default_provider().map(|e| {
                 let m = e
                     .model
                     .clone()
@@ -500,18 +500,11 @@ impl KernelRuntime {
             (found, resolved_model, role_cfg.cloned())
         };
 
-        let Some(mut entry) = entry_opt else {
-            if let Some(routable_default) = self.resolve_first_routable_default_provider() {
-                let mut alt_snap = snap.clone();
-                alt_snap.subagent_role = None;
-                alt_snap.provider_id = Some(routable_default.id);
-                alt_snap.model_override = None;
-                return Box::pin(self.resolve_live_endpoint_for_task(&alt_snap)).await;
-            }
+        let Some(entry) = entry_opt else {
             if self.config.provider_mode != "fake"
                 && self.config.default_endpoint.base_url.trim().is_empty()
             {
-                return Err("未配置全局默认 Provider（或当前配置未通过 Probe 检测），请在系统设置中配置全局默认 Provider 并完成 Probe 验证。".to_string());
+                return Err("未配置全局默认 Provider，请在系统设置中配置全局默认 Provider。".to_string());
             }
             return Ok(snap
                 .provider_id
@@ -525,20 +518,6 @@ impl KernelRuntime {
                 .cloned()
                 .unwrap_or_else(|| self.config.default_endpoint.clone()));
         };
-
-        let mut chosen_model = chosen_model;
-        if !self.is_provider_auth_and_probe_routable(&entry.id) {
-            if let Some(routable_default) = self.resolve_first_routable_default_provider() {
-                if routable_default.id != entry.id {
-                    entry = routable_default;
-                    chosen_model = entry
-                        .model
-                        .clone()
-                        .filter(|s| !s.trim().is_empty())
-                        .or_else(|| entry.models.first().cloned());
-                }
-            }
-        }
 
         if !entry.enabled {
             return Err(format!("Provider '{}' 已被停用，请在系统设置中启用或切换默认 Provider。", entry.id));

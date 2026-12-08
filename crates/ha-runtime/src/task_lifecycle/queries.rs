@@ -154,11 +154,23 @@ impl KernelRuntime {
             return self.list_tasks_raw(None, include_archived);
         };
         let role = ha_types::ConsoleAgentRole::from_agent_key(key);
-        if matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit) {
-            return self.list_tasks_raw(
-                Some(ha_types::project_id_from_agent_key(key)),
-                include_archived,
-            );
+        if !key.starts_with("design:")
+            && matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit)
+        {
+            return self
+                .list_tasks_raw(
+                    Some(ha_types::project_id_from_agent_key(key)),
+                    include_archived,
+                )
+                .into_iter()
+                .filter(|t| {
+                    !t.snapshot
+                        .agent_key
+                        .as_deref()
+                        .map(|k| k.starts_with("design:"))
+                        .unwrap_or(false)
+                })
+                .collect();
         }
         if let Some((proj_id, _role)) = key.split_once(':') {
             return self

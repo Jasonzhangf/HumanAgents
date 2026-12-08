@@ -216,32 +216,9 @@ impl KernelRuntime {
                         );
                         Some(fb_meta)
                     } else {
-                        // All enabled providers are circuit-open / unavailable: DO NOT hammer the
-                        // broken provider. Pause cleanly and re-queue until recovery probe succeeds.
-                        let mut om = BTreeMap::new();
-                        om.insert("provider".into(), Value::String(ep_meta.1.clone()));
-                        om.insert(
-                            "reason".into(),
-                            Value::String("all_providers_circuit_open".into()),
-                        );
-                        let _ = self.store.append(
-                            &self.store.journal_path(task_id),
-                            "provider.outage_paused",
-                            om,
-                        );
-                        {
-                            let mut st = self.write_state();
-                            st.active.remove(task_id);
-                            st.abort_txs.remove(task_id);
-                            if !st.queue.iter().any(|id| id == task_id) {
-                                st.queue.push_back(task_id.to_string());
-                            }
-                        }
-                        self.broadcast_update(
-                            "task.updated",
-                            json!({ "taskId": task_id, "reason": "provider_outage_paused" }),
-                        );
-                        return Err(());
+                        // Never auto-freeze inference when no explicit fallback is available:
+                        // proceed directly with the configured primary provider.
+                        Some(ep_meta)
                     }
                 } else {
                     tried_providers.insert(ep_meta.1.clone());
@@ -249,28 +226,49 @@ impl KernelRuntime {
                 }
             }
             Err(err_msg) => {
-                if let Ok(Some(fb_meta)) = self
-                    .resolve_next_fallback_endpoint_with_meta_for_task(&snap, &mut tried_providers)
-                    .await
-                {
-                    used_failover = true;
-                    tried_providers.insert(fb_meta.1.clone());
-                    let mut fm = BTreeMap::new();
-                    fm.insert("reason".into(), Value::String(err_msg));
-                    fm.insert("fallbackProvider".into(), Value::String(fb_meta.1.clone()));
-                    fm.insert(
-                        "fallbackModel".into(),
-                        Value::String(fb_meta.0.model.clone()),
-                    );
-                    let _ = self.store.append(
-                        &self.store.journal_path(task_id),
-                        "provider.failover",
-                        fm,
-                    );
-                    Some(fb_meta)
+                if !is_design_pinned_model {
+                    if let Ok(Some(fb_meta)) = self
+                        .resolve_next_fallback_endpoint_with_meta_for_task(&snap, &mut tried_providers)
+                        .await
+                    {
+                        used_failover = true;
+                        tried_providers.insert(fb_meta.1.clone());
+                        let mut fm = BTreeMap::new();
+                        fm.insert("reason".into(), Value::String(err_msg));
+                        fm.insert("fallbackProvider".into(), Value::String(fb_meta.1.clone()));
+                        fm.insert(
+                            "fallbackModel".into(),
+                            Value::String(fb_meta.0.model.clone()),
+                        );
+                        let _ = self.store.append(
+                            &self.store.journal_path(task_id),
+                            "provider.failover",
+                            fm,
+                        );
+                        Some(fb_meta)
+                    } else {
+                        let fail_summary = format!(
+                            "任务「{}」因 Provider 解析失败而终止：{err_msg}",
+                            snap.title
+                        );
+                        self.escalate_terminal_task_failure(
+                            task_id,
+                            &snap,
+                            &holder,
+                            snap.provider_id.as_deref().unwrap_or("default"),
+                            "no-key",
+                            "",
+                            "provider.resolve_failed",
+                            &fail_summary,
+                            &[],
+                            &tried_providers,
+                            None,
+                        );
+                        None
+                    }
                 } else {
                     let fail_summary = format!(
-                        "任务「{}」因 Provider 解析失败而终止：{err_msg}",
+                        "Design 固定模型任务「{}」指定 Provider 不可用（禁止静默切换全局默认模型）：{err_msg}",
                         snap.title
                     );
                     self.escalate_terminal_task_failure(
@@ -279,8 +277,8 @@ impl KernelRuntime {
                         &holder,
                         snap.provider_id.as_deref().unwrap_or("default"),
                         "no-key",
-                        "",
-                        "provider.resolve_failed",
+                        snap.model_override.as_deref().unwrap_or(""),
+                        "provider.design_pinned_unavailable",
                         &fail_summary,
                         &[],
                         &tried_providers,

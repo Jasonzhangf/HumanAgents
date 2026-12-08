@@ -120,12 +120,17 @@ export async function openPanel(kind, taskId, els) {
     projectOverviewEl,
     debugPaneEl,
   } = els;
-  const isSideOverlayOnMainTab = !MAIN_TAB_PANELS.has(kind) && MAIN_TAB_PANELS.has(state.activePanel);
+  const prevActivePanel = state.activePanel;
+  const isMainTab = MAIN_TAB_PANELS.has(kind);
+  const isSideOverlayOnMainTab = !isMainTab && MAIN_TAB_PANELS.has(prevActivePanel);
+  const isSameMainTab = isMainTab
+    && prevActivePanel === kind
+    && Boolean(agentTabPanelEl && !agentTabPanelEl.classList.contains('hidden'));
   if (!isSideOverlayOnMainTab) {
     state.activePanel = kind;
   }
-  if (kind !== 'trace') stopTracePollLoop();
-  if (kind !== 'browser' && !isSideOverlayOnMainTab) stopBrowserStreamLoop();
+  if (kind !== 'trace' && !isSameMainTab) stopTracePollLoop();
+  if (kind !== 'browser' && !isSideOverlayOnMainTab && !isSameMainTab) stopBrowserStreamLoop();
   if (kind === 'doc') {
     const docReq = (taskId && typeof taskId === 'object') ? taskId : { path: String(taskId || ''), cwd: '' };
     state.activeDocPreview = docReq;
@@ -179,15 +184,16 @@ export async function openPanel(kind, taskId, els) {
     return;
   }
   if (taskId && !isSideOverlayOnMainTab) state.selectedTaskId = taskId;
-  const isMainTab = MAIN_TAB_PANELS.has(kind);
   const targetTitleEl = isMainTab && tabPanelTitleEl ? tabPanelTitleEl : panelTitleEl;
   const targetContentEl = isMainTab && tabPanelContentEl ? tabPanelContentEl : panelContentEl;
   if (isMainTab && agentTabPanelEl) {
-    sidePanelEl.classList.add('hidden');
+    if (!isSameMainTab) sidePanelEl.classList.add('hidden');
     agentSessionEl.classList.add('hidden');
     projectOverviewEl.classList.add('hidden');
     agentTabPanelEl.classList.remove('hidden');
-    if (state.debugOpen && state.viewMode === 'agent') debugPaneEl?.classList.remove('hidden');
+    if (state.debugOpen && state.viewMode === 'agent' && sidePanelEl.classList.contains('hidden')) {
+      debugPaneEl?.classList.remove('hidden');
+    }
     for (const b of document.querySelectorAll('.tool-tab')) b.classList.toggle('active', b.dataset.panel === kind);
   } else {
     sidePanelEl.classList.remove('hidden');

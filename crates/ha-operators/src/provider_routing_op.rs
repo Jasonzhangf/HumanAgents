@@ -56,29 +56,25 @@ pub fn resolve_role_default_config<'a>(
     }
 }
 
-/// Resolves the next untried backup `(provider_id, optional_model)` for a task role when
-/// the primary (or previous fallback) provider fails.
-///
-/// For `role_key == "ceo"` (Global CEO Emergency All-Provider Failover):
-/// CEO can be configured with its own dedicated provider, and ALL other enabled providers
-/// across the role defaults and `provider_pool` serve as its ordered emergency backup pool
-/// so CEO can always recover and handle emergencies even when its primary provider is down.
+/// Resolves the next untried EXPLICITLY CONFIGURED backup `(provider_id, optional_model)` for
+/// a task role when the primary provider fails.
+/// NEVER auto-falls back to unconfigured pool providers or unrelated roles' providers.
 pub fn resolve_next_fallback_provider_spec(
     role_key: &str,
     tried_providers: &HashSet<String>,
     subagent_defaults: &BTreeMap<String, SubagentDefaultConfig>,
     provider_pool: &BTreeMap<String, ProviderPoolEntry>,
-    default_provider_id: Option<&str>,
-    default_model_id: Option<&str>,
+    _default_provider_id: Option<&str>,
+    _default_model_id: Option<&str>,
 ) -> Option<(String, Option<String>)> {
-    let is_ceo = role_key == "ceo";
-    let role_cfg = resolve_role_default_config(role_key, subagent_defaults);
+    let role_cfg = resolve_role_default_config(role_key, subagent_defaults)?;
     let strategy = role_cfg
-        .and_then(|c| c.failover_strategy.as_deref())
+        .failover_strategy
+        .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("on_failure");
-    if !is_ceo && (strategy.eq_ignore_ascii_case("disabled") || strategy.eq_ignore_ascii_case("none")) {
+    if strategy.eq_ignore_ascii_case("disabled") || strategy.eq_ignore_ascii_case("none") {
         return None;
     }
 
@@ -93,86 +89,38 @@ pub fn resolve_next_fallback_provider_spec(
             .any(|(k, e)| canonical_provider_id(k) == canon && e.enabled)
     };
 
-    // 1. Explicit role fallback_provider (if configured & untried).
+    // 1. Explicit role fallback_providers list (configured only).
+    for item in &role_cfg.fallback_providers {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let (raw_p, raw_m) = match trimmed.split_once('/') {
+            Some((p, m)) => (p.trim(), Some(m.trim()).filter(|s| !s.is_empty()).map(ToString::to_string)),
+            None => (trimmed, None),
+        };
+        let canon = canonical_provider_id(raw_p).to_string();
+        if !canon.is_empty() && !is_tried(&canon) && (provider_pool.is_empty() || is_enabled(&canon)) {
+            return Some((canon, raw_m));
+        }
+    }
+
+    // 2. Explicit role legacy single fallback_provider (configured only).
     if let Some(fp) = role_cfg
-        .and_then(|c| c.fallback_provider.as_deref())
+        .fallback_provider
+        .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
         let canon = canonical_provider_id(fp).to_string();
         if !is_tried(&canon) && (provider_pool.is_empty() || is_enabled(&canon)) {
             let fm = role_cfg
-                .and_then(|c| c.fallback_model.as_deref())
+                .fallback_model
+                .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string);
             return Some((canon, fm));
-        }
-    }
-
-    // 2. Global default provider (if enabled & untried).
-    let global_def = default_provider_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(canonical_provider_id)
-        .unwrap_or("rcc-responses");
-    if !is_tried(global_def) && is_enabled(global_def) {
-        return Some((
-            global_def.to_string(),
-            default_model_id
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string),
-        ));
-    }
-
-    // 3. CEO Emergency All-Provider Failover: walk all role-configured providers (explicit/implicit/
-    //    planner/reviewer/worker), then every remaining enabled provider in `provider_pool`.
-    if is_ceo {
-        for other_role in [
-            "explicit",
-            "implicit",
-            "planner",
-            "task_review",
-            "memory_review",
-            "reviewer",
-            "worker",
-        ] {
-            if let Some(rcfg) = subagent_defaults.get(other_role) {
-                for cand in [
-                    (rcfg.provider.as_deref(), rcfg.model.as_deref()),
-                    (rcfg.fallback_provider.as_deref(), rcfg.fallback_model.as_deref()),
-                ] {
-                    if let Some(p) = cand.0.map(str::trim).filter(|s| !s.is_empty()) {
-                        let canon = canonical_provider_id(p).to_string();
-                        if !is_tried(&canon) && is_enabled(&canon) {
-                            let m = cand
-                                .1
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(ToString::to_string);
-                            return Some((canon, m));
-                        }
-                    }
-                }
-            }
-        }
-        for (pid, entry) in provider_pool {
-            if !entry.enabled {
-                continue;
-            }
-            let canon = canonical_provider_id(pid).to_string();
-            if canon == "fake" || is_tried(&canon) {
-                continue;
-            }
-            let m = entry
-                .model
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-                .or_else(|| entry.models.first().cloned());
-            return Some((canon, m));
         }
     }
 
@@ -608,16 +556,22 @@ mod tests {
     }
 
     #[test]
-    fn ceo_emergency_failover_walks_all_enabled_providers() {
+    fn fallback_spec_only_returns_explicitly_configured_fallbacks() {
         let mut pool = BTreeMap::new();
         pool.insert("rcc-responses".into(), make_entry("rcc-responses", "http", Some("gpt-5.4"), &[]));
         pool.insert("codex-oauth".into(), make_entry("codex-oauth", "codex-oauth", Some("gpt-6.2-sol"), &[]));
-        pool.insert("agy-gemini".into(), make_entry("agy-gemini", "agy", Some("gemini-3.1-pro"), &[]));
-        let mut disabled = make_entry("disabled-p", "http", Some("m"), &[]);
-        disabled.enabled = false;
-        pool.insert("disabled-p".into(), disabled);
+        pool.insert("rcc-anthropic".into(), make_entry("rcc-anthropic", "http", Some("claude"), &[]));
 
         let mut defaults = BTreeMap::new();
+        defaults.insert(
+            "ceo".into(),
+            SubagentDefaultConfig {
+                provider: Some("codex-oauth".into()),
+                model: Some("gpt-6.2-sol".into()),
+                fallback_providers: vec!["rcc-responses/gpt-5.4".into()],
+                ..Default::default()
+            },
+        );
         defaults.insert(
             "explicit".into(),
             SubagentDefaultConfig {
@@ -628,8 +582,20 @@ mod tests {
         );
 
         let mut tried = HashSet::new();
-        tried.insert("rcc-responses".to_string());
+        tried.insert("codex-oauth".to_string());
 
+        // Explicit role has NO configured fallback -> MUST return None (never rcc-anthropic or default)
+        let explicit_fb = resolve_next_fallback_provider_spec(
+            "explicit",
+            &tried,
+            &defaults,
+            &pool,
+            Some("rcc-responses"),
+            Some("gpt-5.4"),
+        );
+        assert_eq!(explicit_fb, None);
+
+        // CEO role has ONLY rcc-responses/gpt-5.4 configured -> returns it, then stops (never rcc-anthropic)
         let first = resolve_next_fallback_provider_spec(
             "ceo",
             &tried,
@@ -638,8 +604,8 @@ mod tests {
             Some("rcc-responses"),
             Some("gpt-5.4"),
         );
-        assert_eq!(first, Some(("codex-oauth".into(), Some("gpt-6.2-sol".into()))));
-        tried.insert("codex-oauth".into());
+        assert_eq!(first, Some(("rcc-responses".into(), Some("gpt-5.4".into()))));
+        tried.insert("rcc-responses".into());
 
         let second = resolve_next_fallback_provider_spec(
             "ceo",
@@ -649,17 +615,6 @@ mod tests {
             Some("rcc-responses"),
             Some("gpt-5.4"),
         );
-        assert_eq!(second, Some(("agy-gemini".into(), Some("gemini-3.1-pro".into()))));
-        tried.insert("agy-gemini".into());
-
-        let third = resolve_next_fallback_provider_spec(
-            "ceo",
-            &tried,
-            &defaults,
-            &pool,
-            Some("rcc-responses"),
-            Some("gpt-5.4"),
-        );
-        assert_eq!(third, None, "disabled providers must be skipped");
+        assert_eq!(second, None, "unconfigured pool providers must NEVER be used as fallback");
     }
 }

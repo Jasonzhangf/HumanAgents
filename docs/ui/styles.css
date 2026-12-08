@@ -5532,17 +5532,15 @@ body.is-col-resizing {
   max-width: 66.67%;
   border-left: 2px solid rgba(255, 255, 255, 0.2);
 }
-.msg.msg-side-right {
+.msg.msg-side-right,
+.msg.system.formal-report.msg-side-right,
+.msg.from-agent-msg.msg-side-right {
   align-self: flex-end;
   width: auto;
   max-width: 66.67%;
   background: var(--surface-2);
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-right: 2px solid rgba(255, 255, 255, 0.34);
-}
-.msg.from-agent-msg.msg-side-right {
-  width: auto;
-  max-width: 66.67%;
 }
 .msg-channel-bar {
   display: flex;

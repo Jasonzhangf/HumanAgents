@@ -9,7 +9,6 @@ pub const DEGRADED_LATENCY_MS: u64 = 45_000;
 pub const LATENCY_WINDOW_MS: u64 = 600_000; // 10-minute rolling window
 pub const MIN_LATENCY_SAMPLES_FOR_DEGRADE: usize = 3;
 pub const MAX_LATENCY_SAMPLES: usize = 128;
-pub const HEALTHY_PROBE_MIN_INTERVAL_MS: u64 = 180_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -59,9 +58,12 @@ pub struct ProviderHealthState {
     pub total_probes: u64,
     pub total_failures: u64,
     pub failover_count: u64,
-    /// Bounded 10-minute rolling window of `(ts_ms, latency_ms)` for successful probes/requests.
+    /// Bounded 10-minute rolling window of `(ts_ms, latency_ms)` for successful requests.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_latencies: Vec<(u64, u64)>,
+    /// Bounded 10-minute rolling window of `(ts_ms, ok, latency_ms)` for real inference outcomes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_outcomes: Vec<(u64, bool, u64)>,
 }
 
 impl ProviderHealthState {
@@ -73,7 +75,45 @@ impl ProviderHealthState {
     }
 }
 
+/// Evaluates provider circuit state STRICTLY from real inference outcomes within the past 10 minutes
+/// (`LATENCY_WINDOW_MS`). Outcomes older than 10 minutes automatically expire back to `Unknown`.
 pub fn effective_circuit_state(st: &ProviderHealthState, now_ms: u64) -> CircuitState {
+    let cutoff = now_ms.saturating_sub(LATENCY_WINDOW_MS);
+    let mut has_recent = false;
+    let mut tail_failures: u32 = 0;
+    for &(ts, ok, _) in &st.recent_outcomes {
+        if ts >= cutoff {
+            has_recent = true;
+            if ok {
+                tail_failures = 0;
+            } else {
+                tail_failures = tail_failures.saturating_add(1);
+            }
+        }
+    }
+    if has_recent {
+        if tail_failures == 0 {
+            return CircuitState::Healthy;
+        }
+        if tail_failures >= FAILURE_THRESHOLD_OPEN {
+            if let Some(until) = st.cooldown_until_ms {
+                if now_ms >= until {
+                    return CircuitState::HalfOpen;
+                }
+            }
+            return CircuitState::Open;
+        }
+        return CircuitState::Degraded;
+    }
+    // Backward-compat fallback when deserializing older snapshots without `recent_outcomes`:
+    // still enforce strict 10-minute expiry on `last_probe_at_ms`.
+    if let Some(last_ts) = st.last_probe_at_ms {
+        if last_ts < cutoff {
+            return CircuitState::Unknown;
+        }
+    } else {
+        return CircuitState::Unknown;
+    }
     if st.circuit == CircuitState::Open {
         if let Some(until) = st.cooldown_until_ms {
             if now_ms >= until {
@@ -84,29 +124,23 @@ pub fn effective_circuit_state(st: &ProviderHealthState, now_ms: u64) -> Circuit
     st.circuit
 }
 
-pub fn is_provider_routable(st: &ProviderHealthState, now_ms: u64) -> bool {
-    effective_circuit_state(st, now_ms) != CircuitState::Open
+pub fn rolling_10m_outcome_count(st: &ProviderHealthState, now_ms: u64) -> usize {
+    let cutoff = now_ms.saturating_sub(LATENCY_WINDOW_MS);
+    let n = st.recent_outcomes.iter().filter(|&&(ts, _, _)| ts >= cutoff).count();
+    if n > 0 {
+        return n;
+    }
+    if st.last_probe_at_ms.map(|ts| ts >= cutoff).unwrap_or(false)
+        && (st.total_probes > 0 || st.consecutive_failures > 0 || st.last_success_at_ms.is_some())
+    {
+        1
+    } else {
+        0
+    }
 }
 
-/// Anti-ban background probe gate:
-/// - Never probe a provider whose circuit is still `Open` (respects exponential cooldown 60s..600s).
-/// - Avoid redundant probes on already-healthy providers probed within `HEALTHY_PROBE_MIN_INTERVAL_MS`.
-pub fn should_background_probe_provider(st: Option<&ProviderHealthState>, now_ms: u64) -> bool {
-    let Some(h) = st else {
-        return true;
-    };
-    let eff = effective_circuit_state(h, now_ms);
-    if eff == CircuitState::Open {
-        return false;
-    }
-    if eff == CircuitState::Healthy {
-        if let Some(last) = h.last_probe_at_ms {
-            if now_ms.saturating_sub(last) < HEALTHY_PROBE_MIN_INTERVAL_MS {
-                return false;
-            }
-        }
-    }
-    true
+pub fn is_provider_routable(st: &ProviderHealthState, now_ms: u64) -> bool {
+    effective_circuit_state(st, now_ms) != CircuitState::Open
 }
 
 /// Computes `(avg_latency_ms, sample_count)` over the past 10 minutes (`LATENCY_WINDOW_MS`).
@@ -156,7 +190,7 @@ pub fn evaluate_pool_health_tier(
         let Some(h) = health_map.get(canon) else {
             continue;
         };
-        if h.total_probes == 0 && h.consecutive_failures == 0 && h.last_success_at_ms.is_none() {
+        if rolling_10m_outcome_count(h, now_ms) == 0 {
             continue;
         }
         probed_count += 1;
@@ -247,7 +281,7 @@ pub fn evaluate_role_health_tier(
             fast_healthy_count += 1;
             continue;
         };
-        if h.total_probes == 0 && h.consecutive_failures == 0 && h.last_success_at_ms.is_none() {
+        if rolling_10m_outcome_count(h, now_ms) == 0 {
             fast_healthy_count += 1;
             continue;
         }
@@ -291,6 +325,12 @@ pub fn record_probe_success(
         let drain_n = st.recent_latencies.len() - MAX_LATENCY_SAMPLES;
         st.recent_latencies.drain(0..drain_n);
     }
+    st.recent_outcomes.retain(|&(ts, _, _)| ts >= cutoff);
+    st.recent_outcomes.push((now_ms, true, latency_ms));
+    if st.recent_outcomes.len() > MAX_LATENCY_SAMPLES {
+        let drain_n = st.recent_outcomes.len() - MAX_LATENCY_SAMPLES;
+        st.recent_outcomes.drain(0..drain_n);
+    }
     if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {
         st.last_model = Some(m.to_string());
     }
@@ -317,6 +357,13 @@ pub fn record_probe_failure(
     st.last_error = Some(error.chars().take(240).collect());
     st.total_probes = st.total_probes.saturating_add(1);
     st.total_failures = st.total_failures.saturating_add(1);
+    let cutoff = now_ms.saturating_sub(LATENCY_WINDOW_MS);
+    st.recent_outcomes.retain(|&(ts, _, _)| ts >= cutoff);
+    st.recent_outcomes.push((now_ms, false, latency_ms));
+    if st.recent_outcomes.len() > MAX_LATENCY_SAMPLES {
+        let drain_n = st.recent_outcomes.len() - MAX_LATENCY_SAMPLES;
+        st.recent_outcomes.drain(0..drain_n);
+    }
 
     if st.consecutive_failures >= FAILURE_THRESHOLD_OPEN {
         st.circuit = CircuitState::Open;
@@ -407,24 +454,14 @@ pub fn resolve_ordered_fallback_chain(
         }
     }
 
-    // 3. Global fallback_providers chain
+    // 3. Global fallback_providers chain (explicitly configured only — NEVER auto-append
+    //    unconfigured default or unrelated pool providers such as `rcc-anthropic`).
     for item in global_fallback_providers {
         if let Some((pid, model)) = parse_fallback_entry(item) {
             push_if_valid(pid, model, &mut excluded);
         }
     }
-
-    // 4. Global default provider
-    if let Some(dp) = default_provider_id.map(str::trim).filter(|s| !s.is_empty()) {
-        push_if_valid(dp.to_string(), default_model_id.map(ToString::to_string), &mut excluded);
-    }
-
-    // 5. Remaining enabled providers in pool as last-resort backups
-    for (pid, entry) in provider_pool {
-        if entry.enabled {
-            push_if_valid(pid.clone(), None, &mut excluded);
-        }
-    }
+    let _ = (default_provider_id, default_model_id);
 
     // Partition: healthy/routable first, circuit-open last (preserving relative priority order)
     let mut routable = Vec::new();
@@ -489,11 +526,43 @@ mod tests {
         assert_eq!(effective_circuit_state(&h, 64_000), CircuitState::HalfOpen);
         assert!(is_provider_routable(&h, 64_000));
 
-        // Successful probe closes circuit back to Healthy
+        // Successful inference closes circuit back to Healthy
         record_probe_success(&mut h, 64_500, 85, Some("m1"));
         assert_eq!(effective_circuit_state(&h, 64_500), CircuitState::Healthy);
         assert_eq!(h.consecutive_failures, 0);
         assert!(h.last_error.is_none());
+
+        // Outcomes older than 10 minutes (600_000ms) automatically expire back to Unknown
+        assert_eq!(
+            effective_circuit_state(&h, 64_500 + LATENCY_WINDOW_MS + 1),
+            CircuitState::Unknown
+        );
+    }
+
+    #[test]
+    fn fallback_chain_never_invents_unconfigured_pool_providers() {
+        let mut pool = BTreeMap::new();
+        pool.insert("codex-oauth".into(), mk_pool_entry("codex-oauth", true));
+        pool.insert("rcc-anthropic".into(), mk_pool_entry("rcc-anthropic", true));
+        pool.insert("rcc-responses".into(), mk_pool_entry("rcc-responses", true));
+
+        let defaults = BTreeMap::new();
+        let health = BTreeMap::new();
+        let chain = resolve_ordered_fallback_chain(
+            "explicit",
+            &["codex-oauth".into()],
+            &defaults,
+            &pool,
+            &[],
+            Some("rcc-responses"),
+            Some("deepseek-v4.1-flash"),
+            &health,
+            10_000,
+        );
+        assert!(
+            chain.is_empty(),
+            "must NOT invent unconfigured fallbacks like rcc-anthropic or default provider"
+        );
     }
 
     #[test]

@@ -882,24 +882,17 @@ impl KernelRuntime {
         last_rec: Option<&(std::time::Instant, i64, usize)>,
         now_ms: i64,
     ) -> (&'static str, String, usize, u64, u64, Option<i64>) {
-        use ha_operators::provider_health_op::ProviderPoolHealthTier;
         let configured_target = proj.auto_dispatch_idle_threshold;
-        let effective_target = if pool_tier == ProviderPoolHealthTier::Degraded {
-            configured_target.min(1)
-        } else {
-            configured_target
-        };
+        // Never auto-freeze or throttle dispatch based on provider health.
+        let _ = pool_tier;
+        let effective_target = configured_target;
         let cooldown_secs =
             dispatch_cooldown_env.unwrap_or(proj.auto_dispatch_cooldown_secs.max(30));
-        // When project has active in-progress work, use full replenishment cooldown;
-        // when completely idle (in_progress == 0 && pending_triage == 0), only apply a short 30s anti-spin debounce.
-        let effective_cooldown_secs = if in_progress > 0 {
-            cooldown_secs
-        } else {
-            cooldown_secs.min(30)
-        };
+        // Fresh daemon boot has `last_rec == None` (cooldown_remaining_secs == 0 -> dispatches immediately).
+        // Once dispatched in this process, ALWAYS honor full `cooldown_secs` even when `in_progress == 0`
+        // to prevent 30s spin-flooding the Explicit Main Session.
         let cooldown_remaining_secs = last_rec
-            .map(|(inst, _, _)| effective_cooldown_secs.saturating_sub(inst.elapsed().as_secs()))
+            .map(|(inst, _, _)| cooldown_secs.saturating_sub(inst.elapsed().as_secs()))
             .unwrap_or(0);
         let next_eligible_at_ms = if cooldown_remaining_secs > 0 {
             Some(now_ms + (cooldown_remaining_secs as i64) * 1000)
@@ -909,16 +902,6 @@ impl KernelRuntime {
 
         let (phase, label) = if !proj.auto_dispatch_bugs_enabled {
             ("disabled", "已关闭".to_string())
-        } else if pool_tier == ProviderPoolHealthTier::Outage {
-            ("outage_paused", "已暂停（模型池故障）".to_string())
-        } else if pool_tier == ProviderPoolHealthTier::Degraded
-            && in_progress >= effective_target
-            && in_progress < configured_target
-        {
-            (
-                "degraded_throttled",
-                format!("处理中 {in_progress}/{configured_target} · 显式链路降级限流(≤1)"),
-            )
         } else if in_progress >= effective_target {
             ("full", format!("处理中 {in_progress}/{effective_target} · 已满"))
         } else if pending_triage > 0 {
@@ -1080,30 +1063,14 @@ impl KernelRuntime {
             return json!({ "ok": true, "evaluated": 0, "auditsTriggered": [], "bugsDispatched": [] });
         }
 
-        // Role-scoped provider health gate for background automation:
-        // - Global `Outage`: halt ALL background automation (auto-audit & auto-dispatch) completely.
-        // - Role `Degraded`: only throttle the specific role whose entire candidate chain is impaired
-        //   (e.g., an impaired `worker` or `auditor` provider will NOT throttle `explicit` bug dispatch).
-        let pool_tier = self.provider_pool_health_tier();
-        if pool_tier == ha_operators::provider_health_op::ProviderPoolHealthTier::Outage {
-            return json!({
-                "ok": true,
-                "pausedByProviderHealth": "outage",
-                "auditsTriggered": [],
-                "bugsDispatched": [],
-            });
-        }
-        let auditor_degraded = self.role_health_tier("auditor")
-            != ha_operators::provider_health_op::ProviderPoolHealthTier::Healthy;
-        let dispatch_degraded = self.role_health_tier("explicit")
-            != ha_operators::provider_health_op::ProviderPoolHealthTier::Healthy;
-
+        // Never auto-freeze auto-audit or auto-dispatch based on provider health;
+        // real inference outcomes naturally drive observability in the 10-minute rolling window.
         let mut audits_triggered: Vec<Value> = Vec::new();
         let mut bugs_dispatched: Vec<Value> = Vec::new();
 
         for proj in enabled_projects {
-            // 1. Auto-Audit: paused automatically only when auditor's provider chain is degraded or in outage.
-            if proj.auto_audit_enabled && !auditor_degraded {
+            // 1. Auto-Audit
+            if proj.auto_audit_enabled {
                 let active_bug_count = self
                     .list_bugs(Some(&proj.id), Some(BugKind::Bug), false)
                     .len();
@@ -1187,11 +1154,7 @@ impl KernelRuntime {
                             && in_flight_ids.contains(&t.ticket_id)
                     })
                     .count();
-                let dispatch_tier = if dispatch_degraded {
-                    ha_operators::provider_health_op::ProviderPoolHealthTier::Degraded
-                } else {
-                    ha_operators::provider_health_op::ProviderPoolHealthTier::Healthy
-                };
+                let dispatch_tier = ha_operators::provider_health_op::ProviderPoolHealthTier::Healthy;
                 let (phase, _, target_in_progress, dispatch_cooldown_secs, _, _) = {
                     let map = auto_dispatch_runtime_map()
                         .lock()
@@ -1478,9 +1441,9 @@ mod tests {
         );
         assert_eq!(rt.get_bug(&bug2.bug_id).unwrap().status, BugStatus::Open);
 
-        // 4) Provider health throttling:
-        //    - When ALL enabled providers are circuit-open (`Outage`), both auto-audit and auto-dispatch halt.
-        //    - When providers are `Degraded`, auto-audit pauses while auto-dispatch throttles to max 1 slot.
+        // 4) Provider health observability MUST NOT auto-freeze background automation or inference:
+        //    Even when providers record failures within the 10-minute rolling window, automation
+        //    is never paused with `pausedByProviderHealth`.
         let enabled_pids: Vec<String> = {
             let st = rt.read_state();
             st.provider_pool
@@ -1490,7 +1453,6 @@ mod tests {
                 .collect()
         };
         assert!(!enabled_pids.is_empty());
-        // Trip ALL enabled providers to Open (3 consecutive failures each)
         for pid in &enabled_pids {
             for _ in 0..3 {
                 rt.record_provider_outcome(pid, false, 5000, None, Some("network down"));
@@ -1512,21 +1474,10 @@ mod tests {
         )
         .unwrap();
         let r_outage = rt.evaluate_project_automations();
-        assert_eq!(r_outage["pausedByProviderHealth"], "outage");
-        assert_eq!(r_outage["auditsTriggered"].as_array().unwrap().len(), 0);
-        assert_eq!(r_outage["bugsDispatched"].as_array().unwrap().len(), 0);
-
-        // Recover one provider with sustained 10-min slow latency (3 samples @ 50s -> Degraded):
-        // auto-audit must stay paused
-        for _ in 0..3 {
-            rt.record_provider_outcome(&enabled_pids[0], true, 50_000, None, None);
-        }
-        assert_eq!(
-            rt.provider_pool_health_tier(),
-            ha_operators::provider_health_op::ProviderPoolHealthTier::Degraded
+        assert!(
+            r_outage.get("pausedByProviderHealth").is_none(),
+            "provider health must NEVER auto-freeze automation or inference"
         );
-        let r_deg = rt.evaluate_project_automations();
-        assert_eq!(r_deg["auditsTriggered"].as_array().unwrap().len(), 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

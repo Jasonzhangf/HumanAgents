@@ -328,7 +328,10 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       || null)
     : null;
   const navBarHtml = renderNavBreadcrumbBar();
-  const visibleTasks = focusedTask ? [focusedTask] : state.tasks.slice(0, 12);
+  const nonDesignTasks = (state.tasks || []).filter(
+    (t) => !String(t?.agentKey || '').startsWith('design:'),
+  );
+  const visibleTasks = focusedTask ? [focusedTask] : nonDesignTasks.slice(0, 12);
   const baseMessages = state.messages.filter((m) => !isInternalAgentSystemMessage(m));
   const visibleMessages = focusedTask
     ? baseMessages.filter((m) => !m.data?.taskId || m.data.taskId === focusedTask.taskId)

@@ -242,6 +242,15 @@ impl KernelRuntime {
                         model_duration_ms,
                         first_token_ms,
                     );
+                    if !(tool_calls.is_empty() && text.trim().is_empty()) {
+                        self.record_provider_outcome(
+                            &resolved_provider_id,
+                            true,
+                            call_latency_ms,
+                            Some(&endpoint.model),
+                            None,
+                        );
+                    }
                     self.record_model_usage(&ha_operators::stats_op::UsageLedgerRecord {
                         ts: now_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
                         ts_ms: now_utc.timestamp_millis(),
