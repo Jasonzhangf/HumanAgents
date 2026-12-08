@@ -6,6 +6,9 @@ pub const FAILURE_THRESHOLD_OPEN: u32 = 3;
 pub const BASE_COOLDOWN_MS: u64 = 60_000;
 pub const MAX_COOLDOWN_MS: u64 = 600_000;
 pub const DEGRADED_LATENCY_MS: u64 = 45_000;
+pub const LATENCY_WINDOW_MS: u64 = 600_000; // 10-minute rolling window
+pub const MIN_LATENCY_SAMPLES_FOR_DEGRADE: usize = 3;
+pub const MAX_LATENCY_SAMPLES: usize = 128;
 pub const HEALTHY_PROBE_MIN_INTERVAL_MS: u64 = 180_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +59,9 @@ pub struct ProviderHealthState {
     pub total_probes: u64,
     pub total_failures: u64,
     pub failover_count: u64,
+    /// Bounded 10-minute rolling window of `(ts_ms, latency_ms)` for successful probes/requests.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_latencies: Vec<(u64, u64)>,
 }
 
 impl ProviderHealthState {
@@ -103,10 +109,37 @@ pub fn should_background_probe_provider(st: Option<&ProviderHealthState>, now_ms
     true
 }
 
+/// Computes `(avg_latency_ms, sample_count)` over the past 10 minutes (`LATENCY_WINDOW_MS`).
+pub fn rolling_10m_latency_stats(st: &ProviderHealthState, now_ms: u64) -> (Option<u64>, usize) {
+    let cutoff = now_ms.saturating_sub(LATENCY_WINDOW_MS);
+    let mut sum: u128 = 0;
+    let mut count: usize = 0;
+    for &(ts, lat) in &st.recent_latencies {
+        if ts >= cutoff {
+            sum += lat as u128;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        (None, 0)
+    } else {
+        (Some((sum / count as u128) as u64), count)
+    }
+}
+
+/// Returns true only when a provider has accumulated at least `MIN_LATENCY_SAMPLES_FOR_DEGRADE`
+/// samples in the past 10 minutes AND its 10-minute rolling average latency >= `DEGRADED_LATENCY_MS`.
+pub fn is_provider_latency_degraded(st: &ProviderHealthState, now_ms: u64) -> bool {
+    let (avg_opt, count) = rolling_10m_latency_stats(st, now_ms);
+    count >= MIN_LATENCY_SAMPLES_FOR_DEGRADE
+        && avg_opt.unwrap_or(0) >= DEGRADED_LATENCY_MS
+}
+
 /// Evaluates global provider pool health tier across all enabled providers:
 /// - `Outage`: at least one enabled provider has been probed AND ALL enabled providers are circuit-open.
-/// - `Degraded`: at least half of probed enabled providers are Open/Degraded/HalfOpen OR have severe latency (`>= 45s`).
-/// - `Healthy`: majority of probed enabled providers are healthy with normal latency.
+/// - `Degraded`: at least half of probed enabled providers are Open/Degraded/HalfOpen OR have
+///   sustained 10-minute rolling average latency `>= 45s` (>= 3 samples).
+/// - `Healthy`: majority of probed enabled providers are healthy with normal 10-minute latency.
 pub fn evaluate_pool_health_tier(
     enabled_ids: &[String],
     health_map: &BTreeMap<String, ProviderHealthState>,
@@ -131,7 +164,7 @@ pub fn evaluate_pool_health_tier(
             CircuitState::Open => open_count += 1,
             CircuitState::Degraded | CircuitState::HalfOpen => degraded_count += 1,
             CircuitState::Healthy => {
-                if h.last_latency_ms.unwrap_or(0) >= DEGRADED_LATENCY_MS {
+                if is_provider_latency_degraded(h, now_ms) {
                     degraded_count += 1;
                 }
             }
@@ -148,6 +181,97 @@ pub fn evaluate_pool_health_tier(
     }
 }
 
+/// Evaluates health tier strictly for a single role's configured provider chain (`role` primary +
+/// role fallbacks + global fallbacks, or `default_provider` when role has no override).
+/// An impaired provider in another role (or an impaired provider that still has a healthy,
+/// non-latency-degraded fallback in this role's configured chain) will NOT degrade this role.
+pub fn evaluate_role_health_tier(
+    role: &str,
+    subagent_defaults: &BTreeMap<String, SubagentDefaultConfig>,
+    provider_pool: &BTreeMap<String, ProviderPoolEntry>,
+    global_fallbacks: &[String],
+    default_provider: Option<&str>,
+    _default_model: Option<&str>,
+    health_map: &BTreeMap<String, ProviderHealthState>,
+    now_ms: u64,
+) -> ProviderPoolHealthTier {
+    let mut candidates: Vec<String> = Vec::new();
+    let push_enabled = |list: &mut Vec<String>, raw: &str| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let pid_part = trimmed.split('/').next().unwrap_or(trimmed).trim();
+        let canon = canonical_provider_id(pid_part).to_string();
+        let enabled = provider_pool
+            .get(&canon)
+            .map(|e| e.enabled)
+            .unwrap_or(false);
+        if enabled && !list.contains(&canon) {
+            list.push(canon);
+        }
+    };
+
+    if let Some(cfg) = subagent_defaults.get(role) {
+        if let Some(p) = cfg.provider.as_deref() {
+            push_enabled(&mut candidates, p);
+        }
+        for fb in &cfg.fallback_providers {
+            push_enabled(&mut candidates, fb);
+        }
+    }
+    if candidates.is_empty() {
+        if let Some(dp) = default_provider {
+            push_enabled(&mut candidates, dp);
+        }
+    }
+    for fb in global_fallbacks {
+        push_enabled(&mut candidates, fb);
+    }
+    if candidates.is_empty() {
+        for (pid, entry) in provider_pool {
+            if entry.enabled {
+                candidates.push(canonical_provider_id(pid).to_string());
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return ProviderPoolHealthTier::Healthy;
+    }
+
+    let mut probed_count = 0usize;
+    let mut open_count = 0usize;
+    let mut fast_healthy_count = 0usize;
+    for canon in &candidates {
+        let Some(h) = health_map.get(canon) else {
+            fast_healthy_count += 1;
+            continue;
+        };
+        if h.total_probes == 0 && h.consecutive_failures == 0 && h.last_success_at_ms.is_none() {
+            fast_healthy_count += 1;
+            continue;
+        }
+        probed_count += 1;
+        match effective_circuit_state(h, now_ms) {
+            CircuitState::Open => open_count += 1,
+            CircuitState::Healthy => {
+                if !is_provider_latency_degraded(h, now_ms) {
+                    fast_healthy_count += 1;
+                }
+            }
+            CircuitState::Unknown => fast_healthy_count += 1,
+            CircuitState::Degraded | CircuitState::HalfOpen => {}
+        }
+    }
+    if probed_count > 0 && open_count == candidates.len() {
+        ProviderPoolHealthTier::Outage
+    } else if fast_healthy_count > 0 {
+        ProviderPoolHealthTier::Healthy
+    } else {
+        ProviderPoolHealthTier::Degraded
+    }
+}
+
 pub fn record_probe_success(
     st: &mut ProviderHealthState,
     now_ms: u64,
@@ -160,6 +284,13 @@ pub fn record_probe_success(
     st.last_probe_at_ms = Some(now_ms);
     st.last_success_at_ms = Some(now_ms);
     st.last_latency_ms = Some(latency_ms);
+    let cutoff = now_ms.saturating_sub(LATENCY_WINDOW_MS);
+    st.recent_latencies.retain(|&(ts, _)| ts >= cutoff);
+    st.recent_latencies.push((now_ms, latency_ms));
+    if st.recent_latencies.len() > MAX_LATENCY_SAMPLES {
+        let drain_n = st.recent_latencies.len() - MAX_LATENCY_SAMPLES;
+        st.recent_latencies.drain(0..drain_n);
+    }
     if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {
         st.last_model = Some(m.to_string());
     }
@@ -432,11 +563,50 @@ mod tests {
             ProviderPoolHealthTier::Healthy
         );
 
-        // Two more providers impaired (3 of 5 >= half) -> Degraded
+        // Two more providers impaired: p1 fails, p2 has 3 consecutive slow samples (>=45s avg in 10m)
         record_probe_failure(map.get_mut("p1").unwrap(), 11_000, 5_000, None, "502");
+        // Single slow sample (50s) on p2 must NOT mark p2 latency-degraded yet (needs >= 3 samples with 10m avg >= 45s)
         record_probe_success(map.get_mut("p2").unwrap(), 11_000, 50_000, None);
         assert_eq!(
             evaluate_pool_health_tier(&enabled, &map, 11_000),
+            ProviderPoolHealthTier::Healthy
+        );
+        // Sustained slow samples over the 10-minute window raise p2's 10m rolling avg >= 45s -> 3 of 5 impaired -> Degraded
+        record_probe_success(map.get_mut("p2").unwrap(), 12_000, 55_000, None);
+        record_probe_success(map.get_mut("p2").unwrap(), 13_000, 60_000, None);
+        assert_eq!(
+            evaluate_pool_health_tier(&enabled, &map, 13_000),
+            ProviderPoolHealthTier::Degraded
+        );
+
+        // Role-scoped check: if explicit role uses p3 (healthy 1.3s), impaired worker/auditor providers
+        // must NOT degrade the explicit role!
+        let mut pool = BTreeMap::new();
+        for pid in &enabled {
+            pool.insert(pid.clone(), mk_pool_entry(pid, true));
+        }
+        let mut defaults = BTreeMap::new();
+        defaults.insert(
+            "explicit".into(),
+            SubagentDefaultConfig {
+                provider: Some("p3".into()),
+                ..Default::default()
+            },
+        );
+        defaults.insert(
+            "worker".into(),
+            SubagentDefaultConfig {
+                provider: Some("p1".into()),
+                fallback_providers: vec!["p2".into()],
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            evaluate_role_health_tier("explicit", &defaults, &pool, &[], Some("p3"), None, &map, 13_000),
+            ProviderPoolHealthTier::Healthy
+        );
+        assert_eq!(
+            evaluate_role_health_tier("worker", &defaults, &pool, &[], None, None, &map, 13_000),
             ProviderPoolHealthTier::Degraded
         );
 
