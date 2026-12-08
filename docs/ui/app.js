@@ -480,6 +480,9 @@ sse.addEventListener('update', (ev) => {
     if (parsed?.kind === 'design.updated' || parsed?.kind === 'design.approved') {
       window.dispatchEvent(new CustomEvent('ha:design-updated', { detail: parsed?.data || {} }));
     }
+    if (parsed?.kind === 'providers.updated') {
+      window.dispatchEvent(new CustomEvent('ha:providers-updated', { detail: parsed?.data || {} }));
+    }
     if (parsed?.kind === 'vault.credential_required' && parsed?.data) {
       const payload = parsed.data;
       void lazyOpenVaultModal({

@@ -29,6 +29,7 @@ const STATUS_META = {
 };
 
 let boundListener = null;
+let boundProvidersListener = null;
 let activeController = null;
 let elapsedTimerId = null;
 
@@ -897,10 +898,11 @@ export async function renderDesignView(container, proj) {
   }
 
   function wireEvents(activeSession) {
-    container.querySelector('#design-new-btn')?.addEventListener('click', () => {
+    container.querySelector('#design-new-btn')?.addEventListener('click', async () => {
       showCreator = true;
       editingModels = false;
       traceState.open = false;
+      await loadData(true);
       if (draftParticipants.length < 3) {
         draftParticipants = buildDefaultParticipants(providers);
       }
@@ -976,10 +978,10 @@ export async function renderDesignView(container, proj) {
         }
       });
 
-      // Pause-time model switching
+      // Pause-time model switching — always reload live provider pool so newly discovered models appear immediately
       const toggleEditModels = async () => {
         editingModels = !editingModels;
-        if (editingModels && providers.length === 0) {
+        if (editingModels) {
           await loadData(true);
         }
         paint(true);
@@ -1122,6 +1124,17 @@ export async function renderDesignView(container, proj) {
     void refreshIfChanged();
   };
   window.addEventListener('ha:design-updated', boundListener);
+
+  if (boundProvidersListener) {
+    window.removeEventListener('ha:providers-updated', boundProvidersListener);
+  }
+  boundProvidersListener = async () => {
+    await loadData(true);
+    if (state.activePanel === 'design' && container.isConnected && (showCreator || editingModels)) {
+      paint(true);
+    }
+  };
+  window.addEventListener('ha:providers-updated', boundProvidersListener);
 
   if (elapsedTimerId) {
     clearInterval(elapsedTimerId);
