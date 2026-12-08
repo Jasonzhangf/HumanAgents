@@ -349,56 +349,10 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     ...renderGroupedHumanApprovals(),
   ];
 
-  const findProjectNode = (pid) => {
-    if (!pid) return null;
-    for (const gp of state.globalProjects || []) {
-      if (gp.id === pid) return gp;
-    }
-    for (const ws of state.workspaces || []) {
-      for (const p of ws.projects || []) {
-        if (p.id === pid) return p;
-      }
-    }
-    return null;
-  };
-  const currentProjectNode = (!isGlobalCeoBoard && projId) ? findProjectNode(projId) : null;
-  const autoAuditEnabled = Boolean(currentProjectNode?.autoAuditEnabled);
-  const autoAuditBugThreshold = Number.isFinite(Number(currentProjectNode?.autoAuditBugThreshold))
-    ? Number(currentProjectNode.autoAuditBugThreshold)
-    : 2;
-  const autoDispatchBugsEnabled = Boolean(currentProjectNode?.autoDispatchBugsEnabled);
-  const autoDispatchIdleThreshold = Number.isFinite(Number(currentProjectNode?.autoDispatchIdleThreshold))
-    ? Number(currentProjectNode.autoDispatchIdleThreshold)
-    : 3;
-
   const projectReviewBarHtml = (!isGlobalCeoBoard && projId)
-    ? `<div class="sub-card" style="display:flex;flex-direction:column;gap:8px;padding:8px 10px;">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-          <span class="muted" style="font-size:12px;">独立 Reviewer 审查本项目最新提交（架构一致性、代码冗余与整改建议）</span>
-          <button type="button" class="send-btn" data-project-code-review="${esc(projId)}" style="padding:4px 12px;font-size:12px;">项目 Review</button>
-        </div>
-        <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding-top:6px;border-top:1px solid rgba(148,163,184,0.16);font-size:12px;" data-project-automation-bar="${esc(projId)}">
-          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
-            <input type="checkbox" data-proj-auto-audit="${esc(projId)}"${autoAuditEnabled ? ' checked' : ''} />
-            <span>自动审计</span>
-          </label>
-          <label style="display:inline-flex;align-items:center;gap:4px;color:#94a3b8;">
-            <span>活跃 Bug ≤</span>
-            <input type="number" min="0" max="100" value="${esc(String(autoAuditBugThreshold))}" data-proj-auto-audit-threshold="${esc(projId)}" style="width:52px;padding:2px 6px;border-radius:6px;border:1px solid rgba(148,163,184,0.3);background:rgba(15,23,42,0.65);color:#e2e8f0;font-size:12px;" />
-            <span>时触发</span>
-          </label>
-          <span style="color:rgba(148,163,184,0.35);">|</span>
-          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
-            <input type="checkbox" data-proj-auto-dispatch="${esc(projId)}"${autoDispatchBugsEnabled ? ' checked' : ''} />
-            <span>空闲自动派发 Bug</span>
-          </label>
-          <label style="display:inline-flex;align-items:center;gap:4px;color:#94a3b8;">
-            <span>运行任务 &lt;</span>
-            <input type="number" min="1" max="32" value="${esc(String(autoDispatchIdleThreshold))}" data-proj-auto-dispatch-threshold="${esc(projId)}" style="width:52px;padding:2px 6px;border-radius:6px;border:1px solid rgba(148,163,184,0.3);background:rgba(15,23,42,0.65);color:#e2e8f0;font-size:12px;" />
-            <span>时派给显式 Agent</span>
-          </label>
-          <span class="muted" data-proj-auto-status="${esc(projId)}" style="font-size:11px;margin-left:auto;">${(autoAuditEnabled || autoDispatchBugsEnabled) ? '已开启' : '默认关闭'}</span>
-        </div>
+    ? `<div class="sub-card" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 10px;">
+        <span class="muted" style="font-size:12px;">独立 Reviewer 审查本项目最新提交（架构一致性、代码冗余与整改建议）</span>
+        <button type="button" class="send-btn" data-project-code-review="${esc(projId)}" style="padding:4px 12px;font-size:12px;">项目 Review</button>
       </div>`
     : '';
 
@@ -470,49 +424,6 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
         btn.textContent = '项目 Review';
       }
     });
-  });
-
-  targetContentEl.querySelectorAll('[data-project-automation-bar]').forEach((bar) => {
-    const pid = bar.getAttribute('data-project-automation-bar');
-    if (!pid) return;
-    const auditCb = bar.querySelector(`[data-proj-auto-audit="${pid}"]`);
-    const auditNum = bar.querySelector(`[data-proj-auto-audit-threshold="${pid}"]`);
-    const dispCb = bar.querySelector(`[data-proj-auto-dispatch="${pid}"]`);
-    const dispNum = bar.querySelector(`[data-proj-auto-dispatch-threshold="${pid}"]`);
-    const statusEl = bar.querySelector(`[data-proj-auto-status="${pid}"]`);
-    const saveAutomation = async () => {
-      const payload = {
-        autoAuditEnabled: Boolean(auditCb?.checked),
-        autoAuditBugThreshold: Math.max(0, Math.min(100, Number.parseInt(auditNum?.value || '2', 10) || 0)),
-        autoDispatchBugsEnabled: Boolean(dispCb?.checked),
-        autoDispatchIdleThreshold: Math.max(1, Math.min(32, Number.parseInt(dispNum?.value || '3', 10) || 3)),
-      };
-      if (statusEl) statusEl.textContent = '保存中...';
-      try {
-        const res = await apiClient.updateProject(pid, payload);
-        const updated = res?.project;
-        if (updated) {
-          const target = findProjectNode(pid);
-          if (target) {
-            target.autoAuditEnabled = Boolean(updated.autoAuditEnabled);
-            target.autoAuditBugThreshold = Number(updated.autoAuditBugThreshold ?? payload.autoAuditBugThreshold);
-            target.autoDispatchBugsEnabled = Boolean(updated.autoDispatchBugsEnabled);
-            target.autoDispatchIdleThreshold = Number(updated.autoDispatchIdleThreshold ?? payload.autoDispatchIdleThreshold);
-          }
-        }
-        if (statusEl) {
-          statusEl.textContent = (payload.autoAuditEnabled || payload.autoDispatchBugsEnabled)
-            ? '已保存 · 已开启'
-            : '已保存 · 已关闭';
-        }
-      } catch (err) {
-        if (statusEl) statusEl.textContent = `保存失败：${err?.message || 'error'}`;
-      }
-    };
-    auditCb?.addEventListener('change', saveAutomation);
-    auditNum?.addEventListener('change', saveAutomation);
-    dispCb?.addEventListener('change', saveAutomation);
-    dispNum?.addEventListener('change', saveAutomation);
   });
 
   document.getElementById('panel-board-form')?.addEventListener('submit', async (ev) => {

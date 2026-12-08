@@ -634,11 +634,67 @@ export async function openPanel(kind, taskId, els) {
       if (!validDispatchableIds.has(id)) state.selectedBugIds.delete(id);
     }
 
+    const allProjectNodes = [
+      ...(state.globalProjects || []),
+      ...(state.workspaces || []).flatMap((w) => (w.projects || []).map((p) => ({
+        ...p,
+        _displayName: p.name || w.name || p.id,
+        _ref: p,
+      }))),
+    ].map((p) => (p._ref ? p : { ...p, _displayName: p.name || p.id, _ref: p }));
+    const automationTargets = isGlobalScope
+      ? allProjectNodes.filter((p) => p.id !== 'global')
+      : allProjectNodes.filter((p) => p.id === scopeProjId);
+    const renderAutomationRow = (item) => {
+      const p = item._ref;
+      const pid = p.id;
+      const auditOn = Boolean(p.autoAuditEnabled);
+      const auditTh = Number.isFinite(Number(p.autoAuditBugThreshold)) ? Number(p.autoAuditBugThreshold) : 2;
+      const dispOn = Boolean(p.autoDispatchBugsEnabled);
+      const dispTh = Number.isFinite(Number(p.autoDispatchIdleThreshold)) ? Number(p.autoDispatchIdleThreshold) : 3;
+      return `<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:6px 0;border-top:1px solid rgba(148,163,184,0.14);font-size:12px;" data-bug-automation-row="${esc(pid)}">
+        ${isGlobalScope ? `<strong style="min-width:120px;color:#e2e8f0;">${esc(item._displayName)}</strong>` : ''}
+        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+          <input type="checkbox" data-proj-auto-audit="${esc(pid)}"${auditOn ? ' checked' : ''} />
+          <span>自动启动项目审计</span>
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:4px;color:#94a3b8;">
+          <span>活跃 Bug ≤</span>
+          <input type="number" min="0" max="100" value="${esc(String(auditTh))}" data-proj-auto-audit-threshold="${esc(pid)}" style="width:52px;padding:2px 6px;border-radius:6px;border:1px solid rgba(148,163,184,0.3);background:rgba(15,23,42,0.65);color:#e2e8f0;font-size:12px;" />
+          <span>时触发</span>
+        </label>
+        <span style="color:rgba(148,163,184,0.35);">|</span>
+        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+          <input type="checkbox" data-proj-auto-dispatch="${esc(pid)}"${dispOn ? ' checked' : ''} />
+          <span>Bug 空闲自动开发</span>
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:4px;color:#94a3b8;">
+          <span>运行任务 &lt;</span>
+          <input type="number" min="1" max="32" value="${esc(String(dispTh))}" data-proj-auto-dispatch-threshold="${esc(pid)}" style="width:52px;padding:2px 6px;border-radius:6px;border:1px solid rgba(148,163,184,0.3);background:rgba(15,23,42,0.65);color:#e2e8f0;font-size:12px;" />
+          <span>时派给显式 Agent</span>
+        </label>
+        <span class="muted" data-proj-auto-status="${esc(pid)}" style="font-size:11px;margin-left:auto;">${(auditOn || dispOn) ? '已开启' : '默认关闭'}</span>
+      </div>`;
+    };
+    const automationPanelHtml = automationTargets.length > 0
+      ? `<div class="sub-card" style="margin-bottom:8px;padding:8px 10px;" data-bug-automation-panel="1">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
+            <strong style="font-size:12.5px;color:#93c5fd;">自动审计与 Bug 自动开发开关（按项目配置 · 默认关闭）</strong>
+            <span class="muted" style="font-size:11px;">修改即时保存</span>
+          </div>
+          ${automationTargets.map(renderAutomationRow).join('')}
+        </div>`
+      : '';
+
     const nextBugSig = [
       scopeProjId,
       kindFilter,
       statusFilter,
       qVal,
+      ...automationTargets.map((item) => {
+        const p = item._ref;
+        return `${p.id}:${p.autoAuditEnabled ? 1 : 0}:${p.autoAuditBugThreshold ?? 2}:${p.autoDispatchBugsEnabled ? 1 : 0}:${p.autoDispatchIdleThreshold ?? 3}`;
+      }),
       ...ledgerBugs.map((b) => `${b.bugId}:${b.status}:${(b.linkedTicketIds || []).join(',')}:${b.reopenCount || 0}`),
     ].join('\u001e');
     if (
@@ -650,6 +706,7 @@ export async function openPanel(kind, taskId, els) {
     const prevBugScrollTop = targetContentEl.scrollTop || 0;
 
     const toolbarHtml = `
+      ${automationPanelHtml}
       <div class="sub-card bug-toolbar">
         <div class="bug-summary-line">
           <span>共 <strong>${allLedgerBugs.length}</strong> 条 · 未关闭 <strong>${openCount}</strong> · 已关闭 ${closedCount} · Bug ${bugCount} · Feature ${featCount}</span>
@@ -1001,6 +1058,46 @@ export async function openPanel(kind, taskId, els) {
         await apiClient.updateBug(bid, { status: 'closed', resolution: '人工确认关闭' });
         await openPanel('bugs', taskId, els);
       });
+    });
+    targetContentEl.querySelectorAll('[data-bug-automation-row]').forEach((row) => {
+      const pid = row.getAttribute('data-bug-automation-row');
+      if (!pid) return;
+      const auditCb = row.querySelector(`[data-proj-auto-audit="${pid}"]`);
+      const auditNum = row.querySelector(`[data-proj-auto-audit-threshold="${pid}"]`);
+      const dispCb = row.querySelector(`[data-proj-auto-dispatch="${pid}"]`);
+      const dispNum = row.querySelector(`[data-proj-auto-dispatch-threshold="${pid}"]`);
+      const statusEl = row.querySelector(`[data-proj-auto-status="${pid}"]`);
+      const saveAutomation = async () => {
+        const payload = {
+          autoAuditEnabled: Boolean(auditCb?.checked),
+          autoAuditBugThreshold: Math.max(0, Math.min(100, Number.parseInt(auditNum?.value || '2', 10) || 0)),
+          autoDispatchBugsEnabled: Boolean(dispCb?.checked),
+          autoDispatchIdleThreshold: Math.max(1, Math.min(32, Number.parseInt(dispNum?.value || '3', 10) || 3)),
+        };
+        if (statusEl) statusEl.textContent = '保存中...';
+        try {
+          const r = await apiClient.updateProject(pid, payload);
+          const updated = r?.project;
+          const found = allProjectNodes.find((item) => item._ref.id === pid)?._ref;
+          if (found) {
+            found.autoAuditEnabled = Boolean(updated?.autoAuditEnabled ?? payload.autoAuditEnabled);
+            found.autoAuditBugThreshold = Number(updated?.autoAuditBugThreshold ?? payload.autoAuditBugThreshold);
+            found.autoDispatchBugsEnabled = Boolean(updated?.autoDispatchBugsEnabled ?? payload.autoDispatchBugsEnabled);
+            found.autoDispatchIdleThreshold = Number(updated?.autoDispatchIdleThreshold ?? payload.autoDispatchIdleThreshold);
+          }
+          if (statusEl) {
+            statusEl.textContent = (payload.autoAuditEnabled || payload.autoDispatchBugsEnabled)
+              ? '已保存 · 已开启'
+              : '已保存 · 已关闭';
+          }
+        } catch (err) {
+          if (statusEl) statusEl.textContent = `保存失败：${err?.message || 'error'}`;
+        }
+      };
+      auditCb?.addEventListener('change', saveAutomation);
+      auditNum?.addEventListener('change', saveAutomation);
+      dispCb?.addEventListener('change', saveAutomation);
+      dispNum?.addEventListener('change', saveAutomation);
     });
     return;
   }
