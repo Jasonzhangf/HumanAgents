@@ -8,11 +8,41 @@ use ha_types::{
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
+use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
+
+/// Creates an unlinked temporary file pre-populated with `line\n` and rewound to offset 0,
+/// returning it as `Stdio` for child `stdin`.
+///
+/// Why not `Stdio::piped()` + `tokio::io::AsyncWriteExt::write_all`?
+/// On macOS, POSIX pipes have a 16KB buffer and `tokio::process::ChildStdin` (`O_NONBLOCK` +
+/// `kqueue` `EVFILT_WRITE`) enters a 100% CPU `write()` -> `EAGAIN` busy-spin whenever a large
+/// (>16KB) prompt payload is written before `agy` drains stdin, and writing stdin before spawning
+/// stdout/stderr readers can also deadlock the child process. Passing a pre-populated unlinked
+/// file as `stdin` gives zero CPU overhead, arbitrary payload size, clean EOF, and zero leftover
+/// temp files on disk.
+pub(super) fn create_stdin_stdio_for_line(line: &str) -> Result<Stdio, String> {
+    let fname = format!("ha-agy-stdin-{}.jsonl", uuid::Uuid::new_v4().simple());
+    let path = std::env::temp_dir().join(fname);
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|e| format!("创建 agy stdin 临时文件失败：{e}"))?;
+    #[cfg(unix)]
+    let _ = std::fs::remove_file(&path);
+    file.write_all(line.as_bytes())
+        .and_then(|_| file.write_all(b"\n"))
+        .and_then(|_| file.flush())
+        .and_then(|_| file.seek(SeekFrom::Start(0)))
+        .map_err(|e| format!("写入 agy stdin 临时文件失败：{e}"))?;
+    Ok(Stdio::from(file))
+}
 
 mod cli_args;
 mod stream_parse;
@@ -236,6 +266,13 @@ impl KernelRuntime {
                 latency_ms,
             });
         };
+        let line = json!({
+            "event": "user",
+            "message": { "role": "user", "content": prompt_payload }
+        })
+        .to_string();
+        let stdin_stdio = create_stdin_stdio_for_line(&line).map_err(KernelError::Invalid)?;
+
         let mut cmd = Command::new(bin);
         cmd.current_dir(cwd)
             .args(build_agy_turn_args(
@@ -246,24 +283,14 @@ impl KernelRuntime {
                 prompt_mode,
                 resume_conversation_id,
             ))
-            .stdin(Stdio::piped())
+            .stdin(stdin_stdio)
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
 
         let mut child = cmd
             .spawn()
             .map_err(|e| KernelError::Invalid(format!("启动 agy CLI 失败：{e}")))?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            let line = json!({
-                "event": "user",
-                "message": { "role": "user", "content": prompt_payload }
-            })
-            .to_string();
-            let _ = stdin.write_all(format!("{line}\n").as_bytes()).await;
-            let _ = stdin.flush().await;
-            drop(stdin);
-        }
 
         let stdout = child
             .stdout

@@ -499,23 +499,20 @@ pub fn should_auto_close_after_agy_turn(
 pub async fn probe_agy_model(model: &str, effort: Option<&str>) -> Result<(String, u64), String> {
     let bin = resolve_agy_binary()?;
     let started = std::time::Instant::now();
+    let req = json!({
+        "event": "user",
+        "message": { "role": "user", "content": "Reply with exactly: OK" }
+    })
+    .to_string();
+    let stdin_stdio = super::create_stdin_stdio_for_line(&req)?;
     let mut cmd = Command::new(&bin);
     cmd.args(build_agy_probe_args(model, effort))
-        .stdin(Stdio::piped())
+        .stdin(stdin_stdio)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
 
-    let mut child = cmd.spawn().map_err(|e| format!("启动 agy 探针失败：{e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let req = json!({
-            "event": "user",
-            "message": { "role": "user", "content": "Reply with exactly: OK" }
-        })
-        .to_string();
-        let _ = stdin.write_all(format!("{req}\n").as_bytes()).await;
-        let _ = stdin.flush().await;
-        drop(stdin);
-    }
+    let child = cmd.spawn().map_err(|e| format!("启动 agy 探针失败：{e}"))?;
 
     let out = tokio::time::timeout(std::time::Duration::from_secs(45), child.wait_with_output())
         .await
