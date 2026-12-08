@@ -505,8 +505,14 @@ impl KernelRuntime {
                 "task.review_wakeup",
                 wm,
             );
+            // Append wakeup notice as append-only `task.input` instead of mutating `snap.directive`
+            // so the task's static prefix + directive + historical checkpoints remain KV-cache warm.
+            let mut inp = BTreeMap::new();
+            inp.insert("text".into(), Value::String(review_directive.clone()));
+            let _ = self
+                .store
+                .append(&self.store.journal_path(&task.task_id), "task.input", inp);
             let mut upd = BTreeMap::new();
-            upd.insert("directive".into(), Value::String(review_directive.clone()));
             upd.insert(
                 "progressNote".into(),
                 Value::String("已唤醒发起人向用户汇报并验收收口".into()),

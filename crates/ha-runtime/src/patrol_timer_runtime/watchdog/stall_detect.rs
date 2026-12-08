@@ -583,8 +583,14 @@ impl KernelRuntime {
                         snap.title
                     );
                     if let Some(pid) = parent_alive {
+                        // Append notice as append-only `task.input` instead of overwriting `directive`
+                        // to preserve KV-cache prefix stability across wakeups.
+                        let mut inp = BTreeMap::new();
+                        inp.insert("text".into(), Value::String(notice));
+                        let _ = self
+                            .store
+                            .append(&self.store.journal_path(&pid), "task.input", inp);
                         let mut upd = BTreeMap::new();
-                        upd.insert("directive".into(), Value::String(notice));
                         upd.insert("stage".into(), Value::String("executing".into()));
                         let _ =
                             self.store

@@ -62,10 +62,11 @@ pub fn is_global_project(project_id: &str) -> bool {
 }
 
 pub fn canonical_project_id(project_id: &str) -> &str {
-    if is_global_project(project_id) {
+    let trimmed = project_id.trim();
+    if trimmed.is_empty() || is_global_project(trimmed) {
         DEFAULT_GLOBAL_PROJECT_ID
     } else {
-        project_id
+        trimmed
     }
 }
 

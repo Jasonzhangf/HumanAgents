@@ -384,6 +384,25 @@ impl KernelRuntime {
                 }
             }
         }
+        let mut input = input;
+        if let Some(proj_id) = input
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+        {
+            if let Some(ak) = input.agent_key.as_deref() {
+                if ak.starts_with(':') {
+                    input.agent_key = Some(format!("{proj_id}{ak}"));
+                }
+            }
+            if let Some(owner) = input.initial_owner.as_deref() {
+                if owner.starts_with(':') {
+                    input.initial_owner = Some(format!("{proj_id}{owner}"));
+                }
+            }
+        }
         let snap = task_create_op(&self.store, input)?;
         let tid = snap.task_id.clone();
         self.write_state().tasks.insert(tid.clone(), snap.clone());

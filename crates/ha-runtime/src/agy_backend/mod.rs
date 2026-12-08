@@ -243,7 +243,20 @@ impl KernelRuntime {
     ) -> Result<(AgyTurnOutput, u64), KernelError> {
         let started = std::time::Instant::now();
         let (agy_agent_cat, agy_work_role) = crate::stats::classify_task_agent_and_role(holder, snap);
-        let agy_project_id = ha_types::project_id_from_agent_key(holder).to_string();
+        let holder_proj = ha_types::project_id_from_agent_key(holder);
+        let agy_project_id = if !holder_proj.is_empty()
+            && !ha_types::is_global_project(holder_proj)
+            && holder_proj != "framework-monitor"
+        {
+            holder_proj.to_string()
+        } else {
+            snap.project_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| ha_types::canonical_project_id(s).to_string())
+                .unwrap_or_else(|| holder_proj.to_string())
+        };
         let emit_usage_record = |eff_model: &str, u: &AgyUsage, latency_ms: u64| {
             let now_utc = chrono::Utc::now();
             self.record_model_usage(&ha_operators::stats_op::UsageLedgerRecord {

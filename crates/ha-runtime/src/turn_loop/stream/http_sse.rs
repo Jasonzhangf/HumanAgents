@@ -205,7 +205,20 @@ impl KernelRuntime {
             let call_latency_ms = call_started.elapsed().as_millis() as u64;
             let (stat_agent_cat, stat_work_role) =
                 crate::stats::classify_task_agent_and_role(&holder, &snap);
-            let stat_project_id = ha_types::project_id_from_agent_key(&holder).to_string();
+            let holder_proj = ha_types::project_id_from_agent_key(&holder);
+            let stat_project_id = if !holder_proj.is_empty()
+                && !ha_types::is_global_project(holder_proj)
+                && holder_proj != "framework-monitor"
+            {
+                holder_proj.to_string()
+            } else {
+                snap.project_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| ha_types::canonical_project_id(s).to_string())
+                    .unwrap_or_else(|| holder_proj.to_string())
+            };
 
             match res {
                 Ok((text, reasoning, tool_calls, usage, model_duration_ms, first_token_ms)) => {
