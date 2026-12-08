@@ -677,13 +677,15 @@ impl KernelRuntime {
             return Ok((fake_tid, out));
         }
 
+        let design_orch_key = format!("design:{}", session.design_id);
         let mut created = task_create_op(
             &self.store,
             TaskCreateInput {
                 title,
                 directive,
                 agent_key: Some(agent_key.clone()),
-                manager_id: Some(format!("design:{}", session.design_id)),
+                creator_id: Some(design_orch_key.clone()),
+                manager_id: Some(design_orch_key),
                 project_id: Some(session.project_id.clone()),
                 workspace_cwd: session.workspace_cwd.clone(),
                 provider_id: Some(participant.provider_id.clone()),
@@ -1506,5 +1508,47 @@ mod tests {
         assert_eq!(approved.status, DesignSessionStatus::Approved);
         assert_eq!(approved.human_messages.len(), 1);
         assert_eq!(approved.rounds.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn design_panelist_turn_end_self_closes_without_human_approval() {
+        let (rt, _dir) = make_fake_runtime();
+        let holder = "design:design-test-01:agent-2";
+        let created = task_create_op(
+            &rt.store,
+            TaskCreateInput {
+                title: "[Design R1] 评审 · 评审官 B".into(),
+                directive: "只读评审设计文档".into(),
+                agent_key: Some(holder.into()),
+                manager_id: Some("design:design-test-01".into()),
+                project_id: Some("demo".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let tid = created.task_id.clone();
+        rt.write_state().tasks.insert(tid.clone(), created.clone());
+
+        let mut args = std::collections::BTreeMap::new();
+        args.insert("outcome".into(), serde_json::json!("succeeded"));
+        args.insert("summary".into(), serde_json::json!("VERDICT: APPROVE"));
+        let call = ha_types::ToolCall {
+            call_id: "tc-turn-end".into(),
+            name: "turn.end".into(),
+            arguments: args,
+        };
+        let res = rt
+            .handle_task_close_turn_tool(&tid, &created, holder, &call, &[])
+            .await
+            .expect("turn.end handled");
+        assert!(
+            res.ok,
+            "design panelist turn.end must NOT be rejected by execution-authority guard: {}",
+            res.output
+        );
+        let after = rt.get_task(&tid).unwrap();
+        assert_eq!(after.snapshot.stage, Some(ha_types::TaskStage::Closed));
+        assert_eq!(after.snapshot.status, ha_types::TaskStatus::Succeeded);
+        assert!(after.snapshot.pending_approval.is_none());
     }
 }

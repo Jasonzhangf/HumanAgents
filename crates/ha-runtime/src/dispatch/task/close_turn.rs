@@ -1,7 +1,7 @@
 use super::*;
 
 impl KernelRuntime {
-    pub(super) async fn handle_task_close_turn_tool(
+    pub(crate) async fn handle_task_close_turn_tool(
         self: &Arc<Self>,
         task_id: &str,
         snap: &TaskSnapshot,
@@ -252,6 +252,12 @@ impl KernelRuntime {
                 // an agent creator_id on return, or the human user via ask.user/permission.request).
                 // Note: creator_id == "user" is NOT a valid silent turn.end target — returning to the
                 // human user MUST go through ask.user(options) or task.close.
+                let is_design_agent = holder.starts_with("design:")
+                    || snap
+                        .manager_id
+                        .as_deref()
+                        .map(|m| m.starts_with("design:"))
+                        .unwrap_or(false);
                 let has_agent_creator = snap
                     .creator_id
                     .as_deref()
@@ -263,9 +269,8 @@ impl KernelRuntime {
                     .map(|p| !p.trim().is_empty())
                     .unwrap_or(false)
                     || snap.subagent_role.is_some();
-                let is_design_turn = holder.starts_with("design:");
                 if !should_rollback
-                    && !is_design_turn
+                    && !is_design_agent
                     && !has_agent_creator
                     && !has_parent_task
                     && snap.stage != Some(TaskStage::Closed)
@@ -356,11 +361,12 @@ impl KernelRuntime {
                         self.config.context_window_tokens,
                     );
                     let has_inflight_children = self.has_inflight_delegations(task_id);
-                    if ha_types::ConsoleAgentRole::from_agent_key(holder)
-                        == ha_types::ConsoleAgentRole::Memory
+                    if is_design_agent
+                        || ha_types::ConsoleAgentRole::from_agent_key(holder)
+                            == ha_types::ConsoleAgentRole::Memory
                     {
-                        // Independent Memory Agent audit tasks self-close cleanly upon turn.end
-                        // without waking Explicit/CEO or leaving orphan ReadyForReview items.
+                        // Independent Memory Agent & Design panelist tasks self-close cleanly
+                        // upon turn.end without waking Explicit/CEO or leaving orphan ReadyForReview.
                         self.reconcile_plan_steps_on_terminal(task_id, &outcome);
                         if let Ok(closed_mem) = task_close_op(
                             &self.store,
