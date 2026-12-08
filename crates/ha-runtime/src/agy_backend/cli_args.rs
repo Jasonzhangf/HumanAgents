@@ -24,8 +24,8 @@ pub fn resolve_agy_session_scope<'a>(
     subagent_role: Option<SubagentRole>,
 ) -> AgySessionScope<'a> {
     if holder.starts_with("design:") {
-        // Design turns inherit ONLY published group-chat outputs, never prior turns' internal reasoning/tool steps.
-        return AgySessionScope::Task(task_id);
+        // AGY (ACP) keeps reusing the member's --conversation ID across rounds to preserve server-side KV cache.
+        return AgySessionScope::Agent(holder);
     }
     if !has_parent_task
         && subagent_role.is_none()
