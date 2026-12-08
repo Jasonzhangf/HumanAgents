@@ -670,7 +670,11 @@ impl KernelRuntime {
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
             loop {
-                let _ = rt.run_storage_retention_sweep();
+                let rt_bg = std::sync::Arc::clone(&rt);
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = rt_bg.run_storage_retention_sweep();
+                })
+                .await;
                 tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
             }
         });

@@ -28,6 +28,10 @@ function resolveSelectTitle(sel) {
   return '请选择';
 }
 
+export function isMobileSelectSheetOpen() {
+  return Boolean(activeSheetEl && activeSheetEl.isConnected);
+}
+
 function closeActiveSheet() {
   if (activeSheetEl) {
     activeSheetEl.remove();
@@ -132,7 +136,14 @@ function openMobileSelectSheet(sel) {
     if (listEl) listEl.innerHTML = renderListHtml(searchEl.value || '');
   });
 
+  const openedAt = Date.now();
   overlay.addEventListener('click', (ev) => {
+    // Guard against trailing synthetic/ghost clicks from the same tap that opened the sheet on mobile WebViews.
+    if (Date.now() - openedAt < 250) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      return;
+    }
     if (ev.target.closest('[data-sheet-close]')) {
       closeActiveSheet();
       return;
@@ -141,7 +152,7 @@ function openMobileSelectSheet(sel) {
     if (!itemBtn || itemBtn.disabled) return;
     const nextVal = itemBtn.getAttribute('data-sheet-val') ?? '';
     closeActiveSheet();
-    if (sel.value !== nextVal) {
+    if (sel.isConnected && sel.value !== nextVal) {
       sel.value = nextVal;
       sel.dispatchEvent(new Event('input', { bubbles: true }));
       sel.dispatchEvent(new Event('change', { bubbles: true }));
@@ -162,10 +173,50 @@ export function installMobileSelectSheet() {
   document.__haMobileSelectSheetInstalled = true;
 
   let lastOpenedAt = 0;
-  const intercept = (ev) => {
+
+  const resolveTargetSelect = (target) => {
+    if (!target || typeof target.closest !== 'function') return null;
+    if (target.closest('.ha-select-sheet-overlay')) return null;
+    const direct = target.closest('select');
+    if (direct) return direct;
+    const label = target.closest('label');
+    if (label) {
+      const inner = label.querySelector('select');
+      if (inner) return inner;
+    }
+    return null;
+  };
+
+  const isInterceptableSelect = (sel) => Boolean(
+    sel && !sel.disabled && !sel.multiple && sel.dataset.nativeSelect !== '1'
+  );
+
+  // On mousedown (which fires ONLY on a real tap after touchend, NOT during touch scroll),
+  // suppress Android/WebView's native white AlertDialog without interfering with touch scrolling.
+  document.addEventListener('mousedown', (ev) => {
     if (!isMobilePickerEnv()) return;
-    const sel = ev.target?.closest?.('select');
-    if (!sel || sel.disabled || sel.multiple || sel.dataset.nativeSelect === '1') return;
+    const sel = resolveTargetSelect(ev.target);
+    if (!isInterceptableSelect(sel)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    sel.blur();
+  }, true);
+
+  // Immediately blur any native `<select>` that receives programmatic or label-forwarded focus
+  // on mobile so Android WebView never pops out its native AlertDialog.
+  document.addEventListener('focus', (ev) => {
+    if (!isMobilePickerEnv()) return;
+    const sel = ev.target?.tagName === 'SELECT' ? ev.target : null;
+    if (!isInterceptableSelect(sel)) return;
+    sel.blur();
+  }, true);
+
+  // Open the dark bottom-sheet picker on `click` (after the tap's click is already consumed)
+  // for both direct `<select>` taps and wrapping `<label>` taps.
+  document.addEventListener('click', (ev) => {
+    if (!isMobilePickerEnv()) return;
+    const sel = resolveTargetSelect(ev.target);
+    if (!isInterceptableSelect(sel)) return;
     ev.preventDefault();
     ev.stopPropagation();
     sel.blur();
@@ -173,16 +224,6 @@ export function installMobileSelectSheet() {
     if (now - lastOpenedAt < 250) return;
     lastOpenedAt = now;
     openMobileSelectSheet(sel);
-  };
-
-  document.addEventListener('mousedown', intercept, true);
-  document.addEventListener('pointerdown', intercept, true);
-  document.addEventListener('click', (ev) => {
-    if (!isMobilePickerEnv()) return;
-    const sel = ev.target?.closest?.('select');
-    if (!sel || sel.disabled || sel.multiple || sel.dataset.nativeSelect === '1') return;
-    ev.preventDefault();
-    ev.stopPropagation();
   }, true);
   document.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape' && activeSheetEl) {

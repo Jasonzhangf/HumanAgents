@@ -673,12 +673,34 @@ export async function openPanel(kind, taskId, els) {
             <option value="bug">Bug（缺陷/异常）</option>
             <option value="feature">Feature（新需求）</option>
           </select>
+          <select id="panel-bug-severity" class="bug-select" title="重要程度优先级">
+            <option value="p0">P0 · 紧急阻断</option>
+            <option value="p1">P1 · 重要缺陷</option>
+            <option value="p2" selected>P2 · 一般问题</option>
+            <option value="p3">P3 · 轻微优化</option>
+          </select>
           <input type="text" id="panel-bug-title" placeholder="标题..." required />
           <input type="text" id="panel-bug-desc" placeholder="描述或复现路径（可选）" />
           <button type="submit" class="send-btn">登记</button>
         </form>
       </div>
     `;
+
+    const resolveBugSeverity = (b) => {
+      const raw = String(b?.severity || '').trim().toLowerCase();
+      if (['p0', 'p1', 'p2', 'p3'].includes(raw)) return raw;
+      const upper = String(b?.title || '').toUpperCase();
+      for (const lv of ['P0', 'P1', 'P2', 'P3']) {
+        if (upper.includes(`[${lv}]`)) return lv.toLowerCase();
+      }
+      return 'p2';
+    };
+    const bugSeverityRank = (b) => ({ p0: 0, p1: 1, p2: 2, p3: 3 }[resolveBugSeverity(b)] ?? 4);
+    const sortedLedgerBugs = [...ledgerBugs].sort((a, b) => {
+      const diff = bugSeverityRank(a) - bugSeverityRank(b);
+      if (diff !== 0) return diff;
+      return String(b?.updatedAt || '').localeCompare(String(a?.updatedAt || ''));
+    });
 
     const statusLabelMap = {
       open: '待处理',
@@ -687,14 +709,18 @@ export async function openPanel(kind, taskId, els) {
       resolved: '已解决',
       closed: '已关闭',
     };
-    const dispatchableBugs = ledgerBugs.filter((b) => !['resolved', 'closed'].includes(b.status));
+    const dispatchableBugs = sortedLedgerBugs.filter((b) => !['resolved', 'closed'].includes(b.status));
+    const top5Count = Math.min(5, dispatchableBugs.length);
     const batchBarHtml = dispatchableBugs.length > 0
       ? `
         <div class="bug-batch-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 10px;margin-bottom:8px;border-radius:8px;background:var(--surface);border:1px solid var(--divider);">
-          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;color:var(--text);">
-            <input type="checkbox" id="bug-select-all-chk" />
-            <span>全选可派发（${dispatchableBugs.length} 项）</span>
-          </label>
+          <div style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;color:var(--text);">
+              <input type="checkbox" id="bug-select-all-chk" />
+              <span>全选可派发（${dispatchableBugs.length} 项）</span>
+            </label>
+            <button type="button" class="subtle-btn" id="bug-select-top5-btn" title="按 P0→P1→P2→P3 重要程度自动选中前 ${top5Count} 项可派发 Bug">⚡ 选中前 ${top5Count} 项</button>
+          </div>
           <div style="display:inline-flex;align-items:center;gap:8px;">
             <span class="task-meta" id="bug-selected-count">已选 0 项</span>
             <button type="button" class="send-btn" id="bug-batch-dispatch-btn" disabled>批量派发处理</button>
@@ -702,11 +728,13 @@ export async function openPanel(kind, taskId, els) {
         </div>
       `
       : '';
-    const listHtml = ledgerBugs.length === 0
+    const listHtml = sortedLedgerBugs.length === 0
       ? '<div class="msg system">当前范围暂无匹配的 Bug / Feature 记录。</div>'
-      : `${batchBarHtml}<div class="bug-ledger-list">${ledgerBugs.map((b) => {
+      : `${batchBarHtml}<div class="bug-ledger-list">${sortedLedgerBugs.map((b) => {
           const isClosed = ['resolved', 'closed'].includes(b.status);
           const isInProgress = b.status === 'in_progress';
+          const sev = resolveBugSeverity(b);
+          const sevBadge = `<span class="bug-sev-pill is-${esc(sev)}">${esc(sev.toUpperCase())}</span>`;
           const kindBadge = b.kind === 'feature'
             ? '<span class="bug-kind-pill is-feat">FEAT</span>'
             : '<span class="bug-kind-pill is-bug">BUG</span>';
@@ -721,11 +749,41 @@ export async function openPanel(kind, taskId, els) {
           const selectChk = !isClosed
             ? `<input type="checkbox" class="bug-select-chk" data-bug-chk="${esc(b.bugId)}" aria-label="选择 ${esc(b.bugId)}" ${state.selectedBugIds.has(b.bugId) ? 'checked' : ''} style="margin-right:4px;cursor:pointer;" />`
             : '';
+          const bugAuditTasks = sortNewestFirst(
+            (Array.isArray(state.allTasks) ? state.allTasks : []).filter((t) => {
+              if (!t || t.archived || t.subagentRole !== 'auditor') return false;
+              const matchId = Array.isArray(t.bugIds) && t.bugIds.includes(b.bugId);
+              const matchTitle = String(t.title || '').includes(b.bugId);
+              return matchId || matchTitle;
+            }),
+          );
+          const latestAudit = bugAuditTasks[0] || null;
+          const auditRunning = latestAudit && ['created', 'queued', 'running'].includes(latestAudit.status);
+          const auditDone = latestAudit && latestAudit.status === 'succeeded';
+          const auditSummary = String(latestAudit?.checkpoint?.summary || latestAudit?.resultSummary || '').trim();
+          const auditPanelHtml = auditRunning
+            ? `<div class="muted" style="margin-top:6px;padding:7px 9px;border-radius:7px;border:1px solid rgba(56,189,248,0.35);background:rgba(56,189,248,0.08);font-size:11.5px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <span>🔍 深度审计进行中（Auditor 模型正在核查真实源码与效果）...</span>
+                <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(latestAudit.taskId)}" data-agent-key="${esc(latestAudit.agentKey || '')}" data-proj-id="${esc(b.projectId || '')}">查看进度 →</button>
+              </div>`
+            : (auditDone
+              ? `<div style="margin-top:6px;padding:8px 10px;border-radius:7px;border:1px solid rgba(56,189,248,0.4);background:rgba(56,189,248,0.08);font-size:11.5px;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
+                    <strong style="color:#7dd3fc;">🔍 深度审计报告</strong>
+                    <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                      <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(latestAudit.taskId)}" data-agent-key="${esc(latestAudit.agentKey || '')}" data-proj-id="${esc(b.projectId || '')}">查看完整报告 →</button>
+                      <button type="button" class="subtle-btn danger-btn" data-bug-audit-rework="${esc(latestAudit.taskId)}" data-bug-id="${esc(b.bugId)}" title="审计未通过时：重开该 Bug 并将深度审计报告直接发给项目显式 Agent 整改；审计通过则无需打回">打回显式 Agent 整改</button>
+                    </span>
+                  </div>
+                  ${auditSummary ? `<div class="card-clamp-2" style="color:var(--text);" title="点击展开或收起全文">${esc(auditSummary)}</div>` : '<div class="muted">审计已完成，点击「查看完整报告」查看详情；如审计通过保持关闭即可。</div>'}
+                </div>`
+              : '');
           return `
             <article class="bug-ledger-card ${isClosed ? 'is-closed' : ''}">
               <div class="bug-card-head">
                 <div class="bug-card-left">
                   ${selectChk}
+                  ${sevBadge}
                   ${kindBadge}
                   <code class="bug-id-code">${esc(b.bugId)}</code>
                   ${stBadge}
@@ -734,7 +792,10 @@ export async function openPanel(kind, taskId, els) {
                 </div>
                 <div class="bug-card-actions" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
                   ${isClosed
-                    ? `<button type="button" class="subtle-btn" data-bug-reopen="${esc(b.bugId)}">重新打开</button>`
+                    ? `
+                      <button type="button" class="subtle-btn" data-bug-audit="${esc(b.bugId)}"${auditRunning ? ' disabled' : ''} title="使用深度审计模型（Auditor）核查该已解决 Bug 的真实修复效果">${auditRunning ? '深度审计中...' : (auditDone ? '重新深度审计' : '深度审计')}</button>
+                      <button type="button" class="subtle-btn" data-bug-reopen="${esc(b.bugId)}">重新打开</button>
+                    `
                     : `
                       <button type="button" class="${isInProgress ? 'subtle-btn' : 'send-btn'}" data-bug-dispatch="${esc(b.bugId)}" title="派发给本项目显式 Agent，并分配独立隐式 Agent 执行修复">${isInProgress ? '再次派发' : '派发处理'}</button>
                       <button type="button" class="subtle-btn" data-bug-close="${esc(b.bugId)}">关闭</button>
@@ -745,6 +806,7 @@ export async function openPanel(kind, taskId, els) {
               ${b.resolution ? `<div class="bug-card-res card-clamp-2" title="点击展开或收起全文">结案说明：${esc(b.resolution)}</div>` : ''}
               ${lastEvidence}
               ${ticketPills}
+              ${auditPanelHtml}
             </article>
           `;
         }).join('')}</div>`;
@@ -785,6 +847,11 @@ export async function openPanel(kind, taskId, els) {
     document.getElementById('bug-select-all-chk')?.addEventListener('change', (ev) => {
       const checked = Boolean(ev.target?.checked);
       targetContentEl.querySelectorAll('input.bug-select-chk').forEach((c) => { c.checked = checked; });
+      syncBatchSelectionUi();
+    });
+    document.getElementById('bug-select-top5-btn')?.addEventListener('click', () => {
+      const chks = Array.from(targetContentEl.querySelectorAll('input.bug-select-chk'));
+      chks.forEach((c, idx) => { c.checked = idx < 5; });
       syncBatchSelectionUi();
     });
     targetContentEl.querySelectorAll('input.bug-select-chk').forEach((chk) => {
@@ -857,17 +924,62 @@ export async function openPanel(kind, taskId, els) {
     document.getElementById('panel-bug-create-form')?.addEventListener('submit', async (ev) => {
       ev.preventDefault();
       const kindVal = document.getElementById('panel-bug-kind')?.value || 'bug';
+      const sevVal = document.getElementById('panel-bug-severity')?.value || 'p2';
       const titleVal = document.getElementById('panel-bug-title')?.value.trim() || '';
       const descVal = document.getElementById('panel-bug-desc')?.value.trim() || '';
       if (!titleVal) return;
       await apiClient.createBug({
         projectId: scopeProjId || undefined,
         kind: kindVal,
+        severity: sevVal,
         title: titleVal,
         description: descVal || titleVal,
         source: 'user',
       });
       await openPanel('bugs', taskId, els);
+    });
+    targetContentEl.querySelectorAll('button[data-bug-audit]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const bid = btn.getAttribute('data-bug-audit');
+        if (!bid) return;
+        btn.disabled = true;
+        btn.textContent = '启动深度审计中...';
+        try {
+          const res = await apiClient.auditBug(bid);
+          const rtTask = res?.task?.snapshot || res?.task;
+          if (rtTask?.taskId) {
+            btn.textContent = '深度审计中...';
+            if (typeof refreshAll === 'function') await refreshAll();
+            await openPanel('bugs', taskId, els);
+          } else {
+            btn.disabled = false;
+            btn.textContent = '深度审计';
+          }
+        } catch {
+          btn.disabled = false;
+          btn.textContent = '深度审计';
+        }
+      });
+    });
+    targetContentEl.querySelectorAll('button[data-bug-audit-rework]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const auditTaskId = btn.getAttribute('data-bug-audit-rework');
+        const bid = btn.getAttribute('data-bug-id');
+        if (!auditTaskId) return;
+        btn.disabled = true;
+        btn.textContent = '打回显式 Agent 中...';
+        try {
+          if (bid) {
+            await apiClient.reopenBug(bid, `深度审计未通过（${auditTaskId}），已打回项目显式 Agent 整改`).catch(() => {});
+          }
+          await apiClient.reworkFromAudit(auditTaskId, `来自 Bug ${bid || ''} 深度审计打回整改`);
+          if (typeof refreshAll === 'function') await refreshAll();
+          await openPanel('bugs', taskId, els);
+        } catch {
+          btn.disabled = false;
+          btn.textContent = '打回显式 Agent 整改';
+        }
+      });
     });
     targetContentEl.querySelectorAll('button[data-bug-reopen]').forEach((btn) => {
       btn.addEventListener('click', async () => {

@@ -70,7 +70,6 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
   const pendingTasks = sortNewestFirst(
     activeScoped.filter((t) => pendingStatusSet.has(t.status) && (!t.parentTaskId || (!liveIds.has(t.parentTaskId) && !pendingIds.has(t.parentTaskId)))),
   );
-  const historyWindow = targetContentEl.dataset.boardHistoryWindow || 'today';
   const nowDate = new Date();
   const todayStartMs = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
   const weekStartMs = nowDate.getTime() - (7 * 24 * 60 * 60 * 1000);
@@ -83,6 +82,9 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
   );
   const todayCompletedCount = allCompletedPool.filter((t) => Math.max(parseTsMs(t.updatedAt), parseTsMs(t.createdAt)) >= todayStartMs).length;
   const weekCompletedCount = allCompletedPool.filter((t) => Math.max(parseTsMs(t.updatedAt), parseTsMs(t.createdAt)) >= weekStartMs).length;
+  const explicitHistoryWindow = targetContentEl.dataset.boardHistoryWindow;
+  const historyWindow = explicitHistoryWindow
+    || (todayCompletedCount > 0 ? 'today' : (weekCompletedCount > 0 ? '7d' : 'all'));
   const completedTasks = allCompletedPool.filter((t) => {
     if (historyWindow === 'all') return true;
     const ts = Math.max(parseTsMs(t.updatedAt), parseTsMs(t.createdAt));
@@ -117,7 +119,6 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
           ${formatTaskTrackingBadge(t)}
           <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
           <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">${isLiveNode ? '进入 Runtime →' : '查看'}</button>
-          ${(!isLiveNode && t.status === 'succeeded' && t.subagentRole !== 'auditor') ? `<button type="button" class="subtle-btn" data-audit-task="${esc(t.taskId)}">独立 Review</button>` : ''}
           ${(!isLiveNode && t.status === 'succeeded' && t.subagentRole === 'auditor') ? `<button type="button" class="subtle-btn danger-btn" data-audit-rework-task="${esc(t.taskId)}">打回整改</button>` : ''}
         </span>
       `;
@@ -160,7 +161,6 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
         <span>派发：${esc(formatOwnerLabel(t.creatorId))} → 责任人：${esc(ownerRole)}</span>
         <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
         <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">${isLiveNode ? '进入 Runtime →' : '查看会话 →'}</button>
-        ${(!isLiveNode && t.status === 'succeeded' && t.subagentRole !== 'auditor') ? `<label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--muted);cursor:pointer;"><input type="checkbox" data-board-batch-check="task:${esc(t.taskId)}" /> 选中</label><button type="button" class="subtle-btn" data-audit-task="${esc(t.taskId)}" title="启动独立只读 Review / 深度审计 Agent">独立 Review</button>` : ''}
         ${(!isLiveNode && t.status === 'succeeded' && t.subagentRole === 'auditor') ? `<button type="button" class="subtle-btn danger-btn" data-audit-rework-task="${esc(t.taskId)}" title="按本次审计意见打回项目负责人继续整改">按审计意见打回整改</button>` : ''}
         ${!isLiveNode ? `<button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>` : ''}
       </div>
@@ -348,8 +348,16 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     ...renderGroupedHumanApprovals(),
   ];
 
+  const projectReviewBarHtml = (!isGlobalCeoBoard && projId)
+    ? `<div class="sub-card" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 10px;">
+        <span class="muted" style="font-size:12px;">独立 Reviewer 审查本项目最新提交（架构一致性、代码冗余与整改建议）</span>
+        <button type="button" class="send-btn" data-project-code-review="${esc(projId)}" style="padding:4px 12px;font-size:12px;">项目 Review</button>
+      </div>`
+    : '';
+
   const nextBoardHtml = [
     sessionHeader,
+    projectReviewBarHtml,
     ...approvalsSectionHtml,
     `<div class="debug-section-title">一、在线运行中（${inProgressTasks.length}）</div>`,
     inProgressTasks.length > 0 ? `<ul class="win-tree">${inProgressTasks.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: true })).join('')}</ul>` : '<div class="muted">暂无进行中的任务</div>',
@@ -385,6 +393,32 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
       targetContentEl.dataset.boardHistoryWindow = nextWin;
       delete targetContentEl.dataset.lastBoardHtml;
       renderBoardView({ targetTitleEl, targetContentEl, agent, agentState, sessionHeader, openPanel });
+    });
+  });
+
+  targetContentEl.querySelectorAll('button[data-project-code-review]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const pid = btn.getAttribute('data-project-code-review');
+      if (!pid) return;
+      btn.disabled = true;
+      btn.textContent = '启动项目 Review 中...';
+      try {
+        const res = await apiClient.reviewProject(pid);
+        const rtTask = res?.task?.snapshot || res?.task;
+        if (rtTask?.taskId) {
+          btn.textContent = '已启动独立 Review（见侧栏独立 Reviewer）';
+          setTimeout(() => {
+            btn.disabled = false;
+            btn.textContent = '项目 Review';
+          }, 3000);
+        } else {
+          btn.disabled = false;
+          btn.textContent = '项目 Review';
+        }
+      } catch {
+        btn.disabled = false;
+        btn.textContent = '项目 Review';
+      }
     });
   });
 

@@ -9,16 +9,27 @@ export function createRoleDefaultsBinder(state) {
   const bind = (result) => {
     const pool = result.pool || [];
 
+    const patchRowQuotaDom = (pid) => {
+      const box = modal.querySelector(`[data-prov-quota-box="${CSS.escape(pid)}"]`);
+      if (box) {
+        box.innerHTML = state.renderQuotaBarHtml(state.rowQuotaMap[pid]);
+      }
+      const btn = modal.querySelector(`[data-prov-row-quota="${CSS.escape(pid)}"]`);
+      if (btn) {
+        btn.disabled = Boolean(state.rowQuotaMap[pid]?.loading);
+      }
+    };
+
     const fetchRowQuota = async (pid, forceRefresh = false) => {
       state.rowQuotaMap[pid] = { loading: true };
-      await renderModal(result.data);
+      patchRowQuotaDom(pid);
       try {
         const q = await apiClient.getProviderQuota(pid, forceRefresh);
         state.rowQuotaMap[pid] = { loading: false, ...q };
       } catch (err) {
         state.rowQuotaMap[pid] = { loading: false, error: err?.message || String(err) };
       }
-      await renderModal(result.data);
+      patchRowQuotaDom(pid);
     };
 
     for (const p of pool) {
@@ -140,6 +151,19 @@ export function createRoleDefaultsBinder(state) {
       });
     });
 
+    const rebuildModelSelectInPlace = (selEl, availModels, selectedModel, emptyFallback) => {
+      if (!selEl) return;
+      const opts = [
+        `<option value="">${availModels.length > 0 ? `（默认：${state.esc(availModels[0])}）` : emptyFallback}</option>`,
+        ...availModels.map((m) => `<option value="${state.esc(m)}" ${selectedModel === m ? 'selected' : ''}>${state.esc(m)}</option>`),
+        ...(selectedModel && !availModels.includes(selectedModel)
+          ? [`<option value="${state.esc(selectedModel)}" selected>${state.esc(selectedModel)} (自定义)</option>`]
+          : []),
+      ].join('');
+      selEl.innerHTML = opts;
+      selEl.value = selectedModel || '';
+    };
+
     modal.querySelectorAll('[data-route-prov]').forEach((sel) => {
       sel.addEventListener('change', () => {
         const slot = sel.getAttribute('data-route-prov');
@@ -147,12 +171,37 @@ export function createRoleDefaultsBinder(state) {
         if (!state.routingDraft) return;
         if (slot === 'global') {
           state.routingDraft.defaultProvider = val;
-          state.routingDraft.defaultModel = modelsForProvider(pool, val)[0] || '';
+          const avail = modelsForProvider(pool, val);
+          state.routingDraft.defaultModel = avail[0] || '';
+          rebuildModelSelectInPlace(
+            modal.querySelector('select[data-route-model="global"]'),
+            avail,
+            state.routingDraft.defaultModel,
+            '（跟随默认）',
+          );
+          // Also refresh any role slots that follow global default provider
+          for (const roleSlot of ['ceo', 'explicit', 'implicit', 'planner', 'worker', 'task_review', 'memory_review', 'auditor']) {
+            if (state.routingDraft[roleSlot] && !state.routingDraft[roleSlot].provider) {
+              rebuildModelSelectInPlace(
+                modal.querySelector(`select[data-route-model="${roleSlot}"]`),
+                avail,
+                state.routingDraft[roleSlot].model || '',
+                '（跟随默认）',
+              );
+            }
+          }
         } else if (state.routingDraft[slot]) {
           state.routingDraft[slot].provider = val;
-          state.routingDraft[slot].model = modelsForProvider(pool, val || state.routingDraft.defaultProvider)[0] || '';
+          const effectiveProv = val || state.routingDraft.defaultProvider;
+          const avail = modelsForProvider(pool, effectiveProv);
+          state.routingDraft[slot].model = avail[0] || '';
+          rebuildModelSelectInPlace(
+            modal.querySelector(`select[data-route-model="${slot}"]`),
+            avail,
+            state.routingDraft[slot].model,
+            '（跟随默认）',
+          );
         }
-        void renderModal(result.data);
       });
     });
 
@@ -179,7 +228,13 @@ export function createRoleDefaultsBinder(state) {
         if (!state.routingDraft || !state.routingDraft[slot]) return;
         state.routingDraft[slot].fallbackProvider = sel.value;
         state.routingDraft[slot].fallbackModel = '';
-        void renderModal(result.data);
+        const fbModels = modelsForProvider(pool, sel.value);
+        rebuildModelSelectInPlace(
+          modal.querySelector(`select[data-route-fb-model="${slot}"]`),
+          fbModels,
+          '',
+          '（自动）',
+        );
       });
     });
 

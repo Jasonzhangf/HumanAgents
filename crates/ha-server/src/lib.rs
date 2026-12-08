@@ -147,6 +147,8 @@ pub fn build_router_with_options(
             patch(routes::api::patch_project).delete(routes::api::delete_project),
         )
         .route("/api/projects/{id}/overview", get(routes::api::get_project_overview))
+        .route("/api/projects/{id}/review", post(routes::api::post_project_review))
+        .route("/api/system/reconcile-states", post(routes::api::post_system_reconcile_states))
         .route("/api/projects/{id}/concurrency", post(routes::api::set_project_concurrency))
         .route("/api/agents/{key}/state", get(routes::api::get_agent_state))
         .route("/api/agents/{key}/debug-context", get(routes::api::get_agent_debug_context))
@@ -180,6 +182,7 @@ pub fn build_router_with_options(
         .route("/api/bugs", get(routes::api::get_bugs).post(routes::api::post_bug))
         .route("/api/bugs/dispatch", post(routes::api::post_bugs_dispatch))
         .route("/api/bugs/{id}/reopen", post(routes::api::post_bug_reopen))
+        .route("/api/bugs/{id}/review", post(routes::api::post_bug_review))
         .route("/api/bugs/{id}/update", post(routes::api::post_bug_update))
         .route("/api/files/read", get(routes::api::get_file_read))
         .route("/api/files/open", post(routes::api::post_file_open))

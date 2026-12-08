@@ -4297,3 +4297,298 @@ async fn gate_acp_external_manager_reject_keeps_contract() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Ontology Gate (onto-bug-ticket-task-board-sese-20261207):
+/// Static source-level single-entry/single-exit lock:
+/// - `bugs_journal_path` may only be referenced inside `crates/ha-runtime/src/bugs.rs`.
+/// - `tickets_journal_path` (production) may only be referenced inside `crates/ha-runtime/src/tickets.rs`
+///   (test-only helper `tickets_journal_path_for_test` is allowed strictly inside `#[cfg(test)]`).
+#[test]
+fn gate_bug_ticket_single_entry_exit_no_direct_journal_bypass() {
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let crates_root = manifest_dir
+        .parent()
+        .expect("crates/ directory")
+        .to_path_buf();
+
+    fn walk_rs(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if path.file_name().and_then(|s| s.to_str()) == Some("target") {
+                    continue;
+                }
+                walk_rs(&path, out);
+            } else if path.extension().and_then(|s| s.to_str()) == Some("rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    let mut files = Vec::new();
+    walk_rs(&crates_root, &mut files);
+    assert!(!files.is_empty(), "must scan Rust sources under crates/");
+
+    let mut violations = Vec::new();
+    for path in files {
+        let rel = path
+            .strip_prefix(&crates_root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel.contains("/tests/") {
+            continue;
+        }
+        let Ok(content) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        for (idx, line) in content.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            if trimmed.contains("bugs_journal_path(") && rel != "ha-runtime/src/bugs.rs" {
+                violations.push(format!("{rel}:{} bypasses bugs.rs single entry: {trimmed}", idx + 1));
+            }
+            if trimmed.contains("tickets_journal_path(") && rel != "ha-runtime/src/tickets.rs" {
+                violations.push(format!("{rel}:{} bypasses tickets.rs single entry: {trimmed}", idx + 1));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "Bug/Ticket single-entry/single-exit gate violated:\n{}",
+        violations.join("\n")
+    );
+}
+
+/// Ontology Gate (onto-bug-ticket-task-board-sese-20261207):
+/// 1. `reopen_bug` clears stale `resolution` so reopened bugs never display outdated closure notes.
+/// 2. Explicit `update_bug(..., Some(BugStatus::Open), ...)` without new resolution also clears stale `resolution`.
+/// 3. Rejecting an obsolete sibling zombie ticket must NEVER revert an already `Resolved`/`Closed` bug.
+#[test]
+fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts_resolved() {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-gate-bug-reopen-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+
+    let bug = rt
+        .create_bug(
+            None,
+            ha_types::BugKind::Bug,
+            "gate-reopen-clears-resolution",
+            "initial description",
+            Some("p1"),
+            Some("gate"),
+            vec![],
+            vec![],
+            "user",
+        )
+        .expect("create_bug");
+
+    // Resolve with closure note
+    let resolved = rt
+        .update_bug(
+            &bug.bug_id,
+            Some(ha_types::BugStatus::Resolved),
+            Some("fixed in commit 1"),
+            None,
+            Some("旧结案说明"),
+            None,
+            "gp-mvp:explicit",
+        )
+        .expect("resolve bug");
+    assert_eq!(resolved.status, ha_types::BugStatus::Resolved);
+    assert_eq!(resolved.resolution.as_deref(), Some("旧结案说明"));
+
+    // Reopen must clear stale resolution
+    let reopened = rt
+        .reopen_bug(
+            &bug.bug_id,
+            "复审发现缺口仍存在",
+            None,
+            Some("auditor"),
+            "gp-mvp:auditor",
+        )
+        .expect("reopen bug");
+    assert_eq!(reopened.status, ha_types::BugStatus::Reopened);
+    assert_eq!(reopened.reopen_count, 1);
+    assert!(
+        reopened.resolution.is_none(),
+        "bug.reopened MUST clear stale resolution, got {:?}",
+        reopened.resolution
+    );
+
+    // Calling reopen_bug again while already Reopened must NOT inflate reopen_count
+    let dup_reopen = rt
+        .reopen_bug(
+            &bug.bug_id,
+            "重复复审备注（不应叠加重开次数）",
+            None,
+            Some("auditor"),
+            "gp-mvp:auditor",
+        )
+        .expect("idempotent reopen on already-reopened bug");
+    assert_eq!(dup_reopen.status, ha_types::BugStatus::Reopened);
+    assert_eq!(
+        dup_reopen.reopen_count, 1,
+        "calling reopen_bug on an already-active bug MUST NOT inflate reopen_count"
+    );
+
+    // Re-resolve, then verify rejecting an obsolete ticket does NOT revert the resolved bug
+    let tkt = rt
+        .create_structured_ticket_with_bugs(
+            ha_types::DEFAULT_GLOBAL_PROJECT_ID,
+            "task",
+            "obsolete sibling ticket",
+            "old attempt",
+            Some(ha_types::DEFAULT_CEO_AGENT_KEY),
+            ha_types::DEFAULT_CEO_AGENT_KEY,
+            None,
+            &[bug.bug_id.clone()],
+        )
+        .expect("create_structured_ticket_with_bugs");
+    let _ = rt
+        .update_bug(
+            &bug.bug_id,
+            Some(ha_types::BugStatus::Resolved),
+            Some("fixed in commit 2"),
+            None,
+            Some("最终结案说明"),
+            None,
+            "gp-mvp:explicit",
+        )
+        .expect("re-resolve bug");
+
+    let _ = rt
+        .resolve_or_reject_ticket(
+            &tkt.ticket_id,
+            "system:reconcile",
+            true,
+            "历史僵死工单自动驳回",
+        )
+        .expect("reject obsolete ticket");
+    let after = rt.get_bug(&bug.bug_id).expect("get_bug");
+    assert_eq!(
+        after.status,
+        ha_types::BugStatus::Resolved,
+        "rejecting an obsolete zombie ticket MUST NOT revert an already Resolved bug"
+    );
+    assert_eq!(after.resolution.as_deref(), Some("最终结案说明"));
+
+    // Explicit transition back to Open without resolution clears stale resolution
+    let back_open = rt
+        .update_bug(
+            &bug.bug_id,
+            Some(ha_types::BugStatus::Open),
+            Some("manual rollback to open"),
+            None,
+            None,
+            None,
+            "user",
+        )
+        .expect("rollback to open");
+    assert_eq!(back_open.status, ha_types::BugStatus::Open);
+    assert!(
+        back_open.resolution.is_none(),
+        "transition to Open without resolution MUST clear stale resolution"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Ontology Gate (onto-global-state-convergence-antistall-20261207):
+/// Proves `reconcile_global_ticket_and_bug_states` converges zombie `InProgress` tickets whose
+/// linked tasks are purged/missing and orphaned `InProgress` bugs with no live tasks, and is
+/// strictly idempotent on a second pass.
+#[test]
+fn gate_bug_global_state_reconciler_converges_zombie_tickets_and_orphaned_bugs() {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-gate-global-reconcile-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+
+    let bug = rt
+        .create_bug(
+            None,
+            ha_types::BugKind::Bug,
+            "gate-orphaned-inprogress-bug",
+            "desc",
+            Some("p1"),
+            Some("gate"),
+            vec![],
+            vec![],
+            "user",
+        )
+        .expect("create_bug");
+    let tkt = rt
+        .create_structured_ticket_with_bugs(
+            ha_types::DEFAULT_GLOBAL_PROJECT_ID,
+            "task",
+            "zombie in_progress ticket",
+            "linked to vanished task",
+            Some(ha_types::DEFAULT_CEO_AGENT_KEY),
+            ha_types::DEFAULT_CEO_AGENT_KEY,
+            None,
+            &[bug.bug_id.clone()],
+        )
+        .expect("create_structured_ticket_with_bugs");
+    // Bind ticket to a non-existent (purged) task and mark InProgress, and mark Bug InProgress
+    let _ = rt
+        .update_structured_ticket(
+            &tkt.ticket_id,
+            "gp-mvp:explicit",
+            Some(ha_types::TicketStatus::InProgress),
+            Some("task-purged-dead-0001"),
+            None,
+        )
+        .expect("mark ticket in_progress");
+    let _ = rt
+        .update_bug(
+            &bug.bug_id,
+            Some(ha_types::BugStatus::InProgress),
+            None,
+            None,
+            None,
+            Some(&tkt.ticket_id),
+            "gp-mvp:explicit",
+        )
+        .expect("mark bug in_progress");
+
+    // Pass 1: must converge zombie ticket -> Rejected and orphaned InProgress bug -> Open
+    let r1 = rt.reconcile_global_ticket_and_bug_states();
+    assert_eq!(r1["ok"], serde_json::json!(true));
+    assert!(
+        r1["reconciledTickets"].as_u64().unwrap_or(0) >= 1,
+        "zombie ticket must be reconciled: {r1}"
+    );
+    let tkt_after = rt
+        .list_structured_tickets(None)
+        .into_iter()
+        .find(|t| t.ticket_id == tkt.ticket_id)
+        .expect("ticket exists");
+    assert_eq!(tkt_after.status, ha_types::TicketStatus::Rejected);
+    let bug_after = rt.get_bug(&bug.bug_id).expect("bug exists");
+    assert_eq!(bug_after.status, ha_types::BugStatus::Open);
+
+    // Pass 2: strictly idempotent (0 further changes)
+    let r2 = rt.reconcile_global_ticket_and_bug_states();
+    assert_eq!(r2["reconciledTickets"], serde_json::json!(0));
+    assert_eq!(r2["reconciledBugs"], serde_json::json!(0));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

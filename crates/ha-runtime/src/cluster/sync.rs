@@ -613,6 +613,91 @@ impl KernelRuntime {
             }
         });
     }
+
+    /// Multi-level remote escalation: forwards an `ask.agent` question from a remote
+    /// `local_president` node up to the cluster's Primary Global CEO (`global:ceo`) so the
+    /// remote node never prompts a human directly.
+    pub fn forward_remote_ask_to_active_ceo(
+        self: &Arc<Self>,
+        task_id: &str,
+        task_title: &str,
+        agent_key: &str,
+        question: &str,
+        options: &[String],
+    ) {
+        let (is_ceo, source_node_id, active_ceo_id, ceo_http_url) = {
+            let cluster = self.read_cluster();
+            let is_ceo = cluster.role == ClusterNodeRole::ActiveCeo;
+            let source_node = cluster.local_node_id.clone();
+            let ceo_id = cluster.active_ceo_node_id.clone();
+            let http_url = self
+                .configured_ceo_url()
+                .or_else(|| {
+                    ceo_id
+                        .as_deref()
+                        .and_then(|id| cluster.peers.get(id).and_then(|p| p.endpoint_url.clone()))
+                })
+                .map(|u| u.trim().trim_end_matches('/').to_string())
+                .filter(|u| !u.is_empty());
+            (is_ceo, source_node, ceo_id, http_url)
+        };
+        if is_ceo {
+            return;
+        }
+        let opts_block = if options.is_empty() {
+            String::new()
+        } else {
+            format!("\n可选方案：{}", options.join(" / "))
+        };
+        let subject = format!("[远程节点请示 · {source_node_id}] {task_title}");
+        let body = format!(
+            "来源节点：{source_node_id}\n来源 Agent：{agent_key}\n远端任务：{task_id}\n\n请示内容：\n{question}{opts_block}\n\n请全局 CEO 按紧急程度自主裁决并回复/处置；做出决策后向用户简短汇报，仅在确实紧急或无法自决时再通知询问用户。"
+        );
+        let task_id_owned = task_id.to_string();
+        let task_title_owned = task_title.to_string();
+        let agent_key_owned = agent_key.to_string();
+        let question_owned = question.to_string();
+        let options_owned = options.to_vec();
+        let rt = Arc::clone(self);
+        tokio::spawn(async move {
+            if let Some(base_url) = ceo_http_url {
+                let url = format!("{base_url}/api/agents/global%3Aceo/comm");
+                if let Ok(resp) = rt
+                    .client
+                    .post(&url)
+                    .timeout(std::time::Duration::from_secs(8))
+                    .json(&json!({
+                        "toAgentKey": ha_types::DEFAULT_CEO_AGENT_KEY,
+                        "subject": subject,
+                        "body": body,
+                    }))
+                    .send()
+                    .await
+                {
+                    if resp.status().is_success() {
+                        return;
+                    }
+                }
+            }
+            if let Some(ceo_id) = active_ceo_id {
+                let _ = rt
+                    .send_remote_envelope(
+                        &ceo_id,
+                        "remote.ask_ceo",
+                        json!({
+                            "sourceNodeId": source_node_id,
+                            "taskId": task_id_owned,
+                            "taskTitle": task_title_owned,
+                            "agentKey": agent_key_owned,
+                            "question": question_owned,
+                            "options": options_owned,
+                        }),
+                        "durable_queue",
+                    )
+                    .await;
+            }
+        });
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

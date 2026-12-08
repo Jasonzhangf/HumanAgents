@@ -11,8 +11,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 impl KernelRuntime {
-    pub(crate) fn tickets_journal_path(&self) -> PathBuf {
+    fn tickets_journal_path(&self) -> PathBuf {
         self.config.data_root.join("tickets.jsonl")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tickets_journal_path_for_test(&self) -> PathBuf {
+        self.tickets_journal_path()
     }
 
     pub fn list_structured_tickets(&self, project_id: Option<&str>) -> Vec<TicketRecord> {
@@ -575,12 +580,42 @@ impl KernelRuntime {
         Ok(updated)
     }
 
+    /// Single-exit sub-ticket closure used by subagent `task.close`: writes to `tickets.jsonl`,
+    /// cascades linked Bug status, and broadcasts SSE `ticket.updated`, without spawning duplicate
+    /// top-level originator callback tasks.
+    pub fn close_sub_ticket(
+        self: &Arc<Self>,
+        ticket_id: &str,
+        actor: &str,
+        rejected: bool,
+        resolution: &str,
+    ) -> Result<TicketRecord, KernelError> {
+        self.resolve_or_reject_ticket_inner(ticket_id, actor, rejected, resolution, false)
+    }
+
     pub fn resolve_or_reject_ticket(
         self: &Arc<Self>,
         ticket_id: &str,
         actor: &str,
         rejected: bool,
         resolution: &str,
+    ) -> Result<TicketRecord, KernelError> {
+        self.resolve_or_reject_ticket_inner(
+            ticket_id,
+            actor,
+            rejected,
+            resolution,
+            actor != "system:reconcile",
+        )
+    }
+
+    fn resolve_or_reject_ticket_inner(
+        self: &Arc<Self>,
+        ticket_id: &str,
+        actor: &str,
+        rejected: bool,
+        resolution: &str,
+        emit_callback: bool,
     ) -> Result<TicketRecord, KernelError> {
         let trimmed_res = resolution.trim();
         if trimmed_res.is_empty() {
@@ -617,12 +652,36 @@ impl KernelRuntime {
         // When a Ticket carrying Bug/Feature IDs resolves/rejects, update linked Bugs ONLY when
         // no other Open/InProgress tickets still reference the same Bug (multi-ticket safety).
         if !updated.bug_ids.is_empty() {
+            let live_task_ids: std::collections::HashSet<String> = self
+                .list_tasks(None)
+                .into_iter()
+                .filter(|t| {
+                    matches!(
+                        t.snapshot.status,
+                        ha_types::TaskStatus::Created
+                            | ha_types::TaskStatus::Queued
+                            | ha_types::TaskStatus::Running
+                            | ha_types::TaskStatus::Waiting
+                            | ha_types::TaskStatus::Blocked
+                    )
+                })
+                .map(|t| t.snapshot.task_id)
+                .collect();
             let remaining_open_tickets = self.list_structured_tickets(None);
             for bid in &updated.bug_ids {
+                // Only count another Open/InProgress ticket as active if its linked task is actually live;
+                // zombie sibling tickets with no live task must NOT block resolving the Bug.
                 let has_other_active = remaining_open_tickets.iter().any(|t| {
                     t.ticket_id != ticket_id
-                        && matches!(t.status, TicketStatus::Open | TicketStatus::InProgress)
+                        && matches!(
+                            t.status,
+                            TicketStatus::Open | TicketStatus::Triaged | TicketStatus::InProgress
+                        )
                         && t.bug_ids.iter().any(|b| b.eq_ignore_ascii_case(bid))
+                        && t.linked_task_id
+                            .as_deref()
+                            .map(|tid| live_task_ids.contains(tid))
+                            .unwrap_or(false)
                 });
                 if !rejected {
                     let next_status = if has_other_active {
@@ -630,34 +689,47 @@ impl KernelRuntime {
                     } else {
                         Some(ha_types::BugStatus::Resolved)
                     };
+                    let bug_resolution = if has_other_active {
+                        None
+                    } else {
+                        Some(trimmed_res)
+                    };
                     let _ = self.update_bug(
                         bid,
                         next_status,
                         Some(&format!("Ticket {ticket_id} 已解决")),
                         None,
-                        Some(trimmed_res),
+                        bug_resolution,
                         Some(ticket_id),
                         actor,
                     );
                 } else if !has_other_active {
                     if let Some(existing_bug) = self.get_bug(bid) {
-                        let revert_status = if existing_bug.reopen_count > 0 {
-                            ha_types::BugStatus::Reopened
-                        } else {
-                            ha_types::BugStatus::Open
-                        };
-                        let _ = self.update_bug(
-                            bid,
-                            Some(revert_status),
-                            Some(&format!("Ticket {ticket_id} 已退回：{trimmed_res}")),
-                            None,
-                            None,
-                            Some(ticket_id),
-                            actor,
-                        );
+                        // Never revert an already Resolved/Closed bug when an obsolete zombie ticket is rejected.
+                        if !existing_bug.status.is_closed_like() {
+                            let revert_status = if existing_bug.reopen_count > 0 {
+                                ha_types::BugStatus::Reopened
+                            } else {
+                                ha_types::BugStatus::Open
+                            };
+                            let _ = self.update_bug(
+                                bid,
+                                Some(revert_status),
+                                Some(&format!("Ticket {ticket_id} 已退回：{trimmed_res}")),
+                                None,
+                                None,
+                                Some(ticket_id),
+                                actor,
+                            );
+                        }
                     }
                 }
             }
+        }
+
+        if !emit_callback {
+            self.broadcast_update("ticket.updated", json!({ "ticket": updated }));
+            return Ok(updated);
         }
 
         // Cross-machine return callback: use structured `remote_origin` (never string-splitting
@@ -803,5 +875,304 @@ impl KernelRuntime {
         }
         self.broadcast_update("ticket.updated", json!({ "ticket": updated }));
         Ok(updated)
+    }
+
+    /// Global state convergence across Task -> Ticket -> Bug/Feature.
+    /// Enforces canonical Ontology invariants:
+    /// 1. Non-terminal Ticket whose `linked_task_id` is Succeeded -> Resolved; Failed/Stopped -> Rejected.
+    /// 2. `InProgress`/`Triaged` Ticket whose `linked_task_id` is purged/missing -> Resolved (if resolution present) else Rejected.
+    /// 3. `InProgress`/`Triaged` Ticket with no `linked_task_id` and no live child tickets (all children terminal or stale >10m) -> converged.
+    /// 4. `InProgress` Bug with no live work -> Resolved (if resolution or resolved linked tickets) else Open/Reopened.
+    /// 5. `Open` Bug with non-empty resolution, no live work, and all linked tickets terminal (with >=1 Resolved) -> Resolved.
+    pub fn reconcile_global_ticket_and_bug_states(self: &Arc<Self>) -> Value {
+        use ha_types::{BugStatus, TaskStatus};
+        let all_tasks = self.list_tasks(None);
+        let task_status_by_id: HashMap<String, TaskStatus> = all_tasks
+            .iter()
+            .map(|t| (t.snapshot.task_id.clone(), t.snapshot.status.clone()))
+            .collect();
+        let is_live_task_status = |st: &TaskStatus| {
+            matches!(
+                st,
+                TaskStatus::Created
+                    | TaskStatus::Queued
+                    | TaskStatus::Running
+                    | TaskStatus::Waiting
+                    | TaskStatus::Blocked
+                    | TaskStatus::ReadyForReview
+            )
+        };
+        let live_task_ids: std::collections::HashSet<String> = all_tasks
+            .iter()
+            .filter(|t| is_live_task_status(&t.snapshot.status))
+            .map(|t| t.snapshot.task_id.clone())
+            .collect();
+
+        // Pass 1: Reconcile Tickets against Tasks
+        let initial_tickets = self.list_structured_tickets(None);
+        let tickets_by_id: HashMap<String, TicketRecord> = initial_tickets
+            .iter()
+            .map(|t| (t.ticket_id.clone(), t.clone()))
+            .collect();
+        let now_utc = chrono::Utc::now();
+        let mut reconciled_tickets: Vec<String> = Vec::new();
+
+        for t in &initial_tickets {
+            if !matches!(
+                t.status,
+                TicketStatus::Open | TicketStatus::Triaged | TicketStatus::InProgress
+            ) {
+                continue;
+            }
+            if let Some(ref ltid) = t.linked_task_id {
+                if live_task_ids.contains(ltid) {
+                    continue;
+                }
+                match task_status_by_id.get(ltid) {
+                    Some(TaskStatus::Succeeded) => {
+                        let summary = t
+                            .resolution
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or("关联任务已成功完成，系统自动收口");
+                        if self
+                            .resolve_or_reject_ticket(&t.ticket_id, "system:reconcile", false, summary)
+                            .is_ok()
+                        {
+                            reconciled_tickets.push(t.ticket_id.clone());
+                        }
+                    }
+                    Some(TaskStatus::Failed | TaskStatus::Stopped) => {
+                        let reason = t
+                            .resolution
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or("关联任务已失败或停止，系统自动收口");
+                        if self
+                            .resolve_or_reject_ticket(&t.ticket_id, "system:reconcile", true, reason)
+                            .is_ok()
+                        {
+                            reconciled_tickets.push(t.ticket_id.clone());
+                        }
+                    }
+                    None if matches!(t.status, TicketStatus::InProgress | TicketStatus::Triaged) => {
+                        let existing_res = t.resolution.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                        let (rejected, summary) = match existing_res {
+                            Some(res) => (false, res),
+                            None => (true, "关联任务已归档或不存在，系统自动收口"),
+                        };
+                        if self
+                            .resolve_or_reject_ticket(&t.ticket_id, "system:reconcile", rejected, summary)
+                            .is_ok()
+                        {
+                            reconciled_tickets.push(t.ticket_id.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            } else if matches!(t.status, TicketStatus::InProgress | TicketStatus::Triaged) {
+                let children: Vec<&TicketRecord> = initial_tickets
+                    .iter()
+                    .filter(|c| c.parent_ticket_id.as_deref() == Some(t.ticket_id.as_str()))
+                    .collect();
+                let has_live_child = children.iter().any(|c| {
+                    matches!(
+                        c.status,
+                        TicketStatus::Open | TicketStatus::Triaged | TicketStatus::InProgress
+                    ) && c
+                        .linked_task_id
+                        .as_deref()
+                        .map(|id| live_task_ids.contains(id))
+                        .unwrap_or(false)
+                });
+                if has_live_child {
+                    continue;
+                }
+                if !children.is_empty() {
+                    let all_children_terminal = children.iter().all(|c| {
+                        matches!(c.status, TicketStatus::Resolved | TicketStatus::Rejected)
+                            || c.linked_task_id
+                                .as_deref()
+                                .map(|id| !live_task_ids.contains(id))
+                                .unwrap_or(true)
+                    });
+                    if all_children_terminal {
+                        let any_resolved = children
+                            .iter()
+                            .any(|c| matches!(c.status, TicketStatus::Resolved));
+                        let (rejected, summary) = if any_resolved {
+                            (false, "所有子 Ticket 已终态，父票自动收口")
+                        } else {
+                            (true, "所有子 Ticket 已驳回或无活动任务，父票自动收口")
+                        };
+                        if self
+                            .resolve_or_reject_ticket(&t.ticket_id, "system:reconcile", rejected, summary)
+                            .is_ok()
+                        {
+                            reconciled_tickets.push(t.ticket_id.clone());
+                        }
+                        continue;
+                    }
+                }
+                // No linked task and no live children: if parent is terminal or stale > 10m, converge.
+                let parent_terminal = t
+                    .parent_ticket_id
+                    .as_deref()
+                    .and_then(|pid| tickets_by_id.get(pid))
+                    .map(|p| matches!(p.status, TicketStatus::Resolved | TicketStatus::Rejected))
+                    .unwrap_or(false);
+                let stale_over_10m = chrono::DateTime::parse_from_rfc3339(&t.updated_at)
+                    .ok()
+                    .map(|dt| (now_utc - dt.with_timezone(&chrono::Utc)).num_minutes() >= 10)
+                    .unwrap_or(true);
+                if parent_terminal || stale_over_10m {
+                    if self
+                        .resolve_or_reject_ticket(
+                            &t.ticket_id,
+                            "system:reconcile",
+                            true,
+                            "无关联活动任务且无在途子票，系统自动收口",
+                        )
+                        .is_ok()
+                    {
+                        reconciled_tickets.push(t.ticket_id.clone());
+                    }
+                }
+            }
+        }
+
+        // Pass 2: Reconcile Bugs against freshly converged Tickets and live Tasks
+        let fresh_tickets = self.list_structured_tickets(None);
+        let live_task_texts: Vec<String> = all_tasks
+            .iter()
+            .filter(|t| is_live_task_status(&t.snapshot.status))
+            .map(|t| format!("{} {}", t.snapshot.title, t.snapshot.directive).to_lowercase())
+            .collect();
+        let live_ticket_ids_from_tasks: std::collections::HashSet<String> = all_tasks
+            .iter()
+            .filter(|t| is_live_task_status(&t.snapshot.status))
+            .filter_map(|t| t.snapshot.ticket_id.clone())
+            .collect();
+        let mut reconciled_bugs: Vec<String> = Vec::new();
+
+        for b in self.list_bugs(None, None, true) {
+            if matches!(b.status, BugStatus::Resolved | BugStatus::Closed) {
+                continue;
+            }
+            let linked: Vec<&TicketRecord> = fresh_tickets
+                .iter()
+                .filter(|t| {
+                    b.linked_ticket_ids.iter().any(|id| id == &t.ticket_id)
+                        || t.bug_ids.iter().any(|id| id.eq_ignore_ascii_case(&b.bug_id))
+                })
+                .collect();
+            let has_live_ticket = linked.iter().any(|t| {
+                matches!(
+                    t.status,
+                    TicketStatus::Open | TicketStatus::Triaged | TicketStatus::InProgress
+                ) && t
+                    .linked_task_id
+                    .as_deref()
+                    .map(|id| live_task_ids.contains(id))
+                    .unwrap_or(false)
+            });
+            let has_live_task_ref = b
+                .linked_ticket_ids
+                .iter()
+                .any(|id| live_ticket_ids_from_tasks.contains(id))
+                || live_task_texts
+                    .iter()
+                    .any(|txt| txt.contains(&b.bug_id.to_lowercase()));
+            let has_live_work = has_live_ticket || has_live_task_ref;
+            let all_linked_terminal = !linked.is_empty()
+                && linked
+                    .iter()
+                    .all(|t| matches!(t.status, TicketStatus::Resolved | TicketStatus::Rejected));
+            let resolved_summary = linked
+                .iter()
+                .find(|t| t.status == TicketStatus::Resolved)
+                .and_then(|t| t.summary.as_deref().or(t.resolution.as_deref()))
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let has_res = b
+                .resolution
+                .as_deref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+
+            if b.status == BugStatus::InProgress && !has_live_work {
+                if has_res || (all_linked_terminal && resolved_summary.is_some()) {
+                    let res = b
+                        .resolution
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .or(resolved_summary)
+                        .unwrap_or("关联工单已全部解决，系统自动收口");
+                    if self
+                        .update_bug(
+                            &b.bug_id,
+                            Some(BugStatus::Resolved),
+                            Some("关联任务已结束且工单已解决，系统自动收口为已解决"),
+                            None,
+                            Some(res),
+                            None,
+                            "system:reconcile",
+                        )
+                        .is_ok()
+                    {
+                        reconciled_bugs.push(b.bug_id.clone());
+                    }
+                } else {
+                    let next_st = if b.reopen_count > 0 {
+                        BugStatus::Reopened
+                    } else {
+                        BugStatus::Open
+                    };
+                    if self
+                        .update_bug(
+                            &b.bug_id,
+                            Some(next_st),
+                            Some("关联任务已结束且无活动工单，系统自动回退待处理"),
+                            None,
+                            None,
+                            None,
+                            "system:reconcile",
+                        )
+                        .is_ok()
+                    {
+                        reconciled_bugs.push(b.bug_id.clone());
+                    }
+                }
+            } else if b.status == BugStatus::Open && !has_live_work && has_res && all_linked_terminal && resolved_summary.is_some() {
+                let res = b
+                    .resolution
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .or(resolved_summary)
+                    .unwrap_or("关联工单已全部解决，系统自动收口");
+                if self
+                    .update_bug(
+                        &b.bug_id,
+                        Some(BugStatus::Resolved),
+                        Some("所有关联工单已解决且已有结案说明，系统自动收口为已解决"),
+                        None,
+                        Some(res),
+                        None,
+                        "system:reconcile",
+                    )
+                    .is_ok()
+                {
+                    reconciled_bugs.push(b.bug_id.clone());
+                }
+            }
+        }
+
+        json!({
+            "ok": true,
+            "reconciledTickets": reconciled_tickets.len(),
+            "reconciledBugs": reconciled_bugs.len(),
+            "ticketIds": reconciled_tickets,
+            "bugIds": reconciled_bugs,
+        })
     }
 }

@@ -38,6 +38,32 @@ pub fn next_bug_id(existing: &[BugRecord], project_id: &str, kind: &BugKind) -> 
     format!("{prefix}{:04}", max_seq + 1)
 }
 
+pub fn normalize_bug_severity(severity: Option<&str>, title: &str) -> String {
+    if let Some(raw) = severity.map(str::trim).filter(|s| !s.is_empty()) {
+        let low = raw.to_ascii_lowercase();
+        if matches!(low.as_str(), "p0" | "p1" | "p2" | "p3") {
+            return low;
+        }
+    }
+    let upper = title.to_ascii_uppercase();
+    for (needle, norm) in [("[P0]", "p0"), ("[P1]", "p1"), ("[P2]", "p2"), ("[P3]", "p3")] {
+        if upper.contains(needle) {
+            return norm.to_string();
+        }
+    }
+    "p2".to_string()
+}
+
+pub fn bug_severity_rank(severity: Option<&str>, title: &str) -> u8 {
+    match normalize_bug_severity(severity, title).as_str() {
+        "p0" => 0,
+        "p1" => 1,
+        "p2" => 2,
+        "p3" => 3,
+        _ => 4,
+    }
+}
+
 pub fn fold_bug_journal(
     entries: Vec<JournalEntry>,
     project_id: Option<&str>,
@@ -58,11 +84,22 @@ pub fn fold_bug_journal(
             "bug.reopened" => {
                 if let Some(bid) = str_f("bugId") {
                     if let Some(rec) = by_id.get_mut(&bid) {
-                        rec.status = BugStatus::Reopened;
-                        rec.reopen_count = rec.reopen_count.saturating_add(1);
+                        // State-machine law: only a terminal (Resolved/Closed) bug can transition
+                        // into Reopened and increment `reopen_count`. Duplicate `bug.reopened`
+                        // events on an already-active bug append evidence without inflating count.
+                        let was_closed_like = rec.status.is_closed_like();
+                        if was_closed_like {
+                            rec.status = BugStatus::Reopened;
+                            rec.reopen_count = rec.reopen_count.saturating_add(1);
+                            rec.resolution = None;
+                        }
                         if let Some(reason) = str_f("reason").filter(|s| !s.trim().is_empty()) {
-                            rec.evidence
-                                .push(format!("[Reopen #{}] {}", rec.reopen_count, reason.trim()));
+                            let tag = if was_closed_like {
+                                format!("[Reopen #{}] {}", rec.reopen_count, reason.trim())
+                            } else {
+                                reason.trim().to_string()
+                            };
+                            rec.evidence.push(tag);
                         }
                         if let Some(ev) = str_f("evidence").filter(|s| !s.trim().is_empty()) {
                             rec.evidence.push(ev.trim().to_string());
@@ -74,11 +111,14 @@ pub fn fold_bug_journal(
             "bug.updated" => {
                 if let Some(bid) = str_f("bugId") {
                     if let Some(rec) = by_id.get_mut(&bid) {
-                        if let Some(st) = d
+                        let new_status = d
                             .get("status")
-                            .and_then(|v| serde_json::from_value::<BugStatus>(v.clone()).ok())
-                        {
+                            .and_then(|v| serde_json::from_value::<BugStatus>(v.clone()).ok());
+                        if let Some(st) = new_status {
                             rec.status = st;
+                            if matches!(rec.status, BugStatus::Open | BugStatus::Reopened) {
+                                rec.resolution = None;
+                            }
                         }
                         if let Some(res) = str_f("resolution").filter(|s| !s.trim().is_empty()) {
                             rec.resolution = Some(res.trim().to_string());
@@ -107,7 +147,11 @@ pub fn fold_bug_journal(
         .filter(|b| kind.as_ref().map(|k| &b.kind == k).unwrap_or(true))
         .filter(|b| include_closed || !b.status.is_closed_like())
         .collect();
-    out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    out.sort_by(|a, b| {
+        bug_severity_rank(a.severity.as_deref(), &a.title)
+            .cmp(&bug_severity_rank(b.severity.as_deref(), &b.title))
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+    });
     out
 }
 

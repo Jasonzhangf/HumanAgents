@@ -448,31 +448,11 @@ impl KernelRuntime {
                                     return Some(err(format!("Ticket {bound_tkt} 收口失败：{e}")));
                                 }
                             } else {
-                                let mut tdata = std::collections::BTreeMap::new();
-                                tdata.insert(
-                                    "ticketId".into(),
-                                    serde_json::Value::String(bound_tkt.clone()),
-                                );
-                                tdata.insert(
-                                    "actor".into(),
-                                    serde_json::Value::String(holder.to_string()),
-                                );
-                                tdata.insert(
-                                    "summary".into(),
-                                    serde_json::Value::String(user_summary.clone()),
-                                );
-                                tdata.insert(
-                                    if is_rej { "reason" } else { "resolution" }.into(),
-                                    serde_json::Value::String(user_summary.clone()),
-                                );
-                                let _ = self.store.append(
-                                    &self.tickets_journal_path(),
-                                    if is_rej {
-                                        "ticket.rejected"
-                                    } else {
-                                        "ticket.resolved"
-                                    },
-                                    tdata,
+                                let _ = self.close_sub_ticket(
+                                    bound_tkt,
+                                    holder,
+                                    is_rej,
+                                    &user_summary,
                                 );
                             }
                         }

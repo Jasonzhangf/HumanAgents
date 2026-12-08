@@ -497,6 +497,28 @@ impl KernelRuntime {
                     recovered.push(tid);
                 }
                 TaskStatus::ReadyForReview => {
+                    // Do not emit "ReadyForReview stale / call task.close" if this task still has
+                    // live child tasks (task.close would rightly reject closing a parent with live children).
+                    let has_live_children = {
+                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                        st.tasks.values().any(|child| {
+                            child.parent_task_id.as_deref() == Some(tid.as_str())
+                                && !child.archived
+                                && child.stage != Some(TaskStage::Closed)
+                                && matches!(
+                                    child.status,
+                                    TaskStatus::Created
+                                        | TaskStatus::Queued
+                                        | TaskStatus::Running
+                                        | TaskStatus::Waiting
+                                        | TaskStatus::Blocked
+                                        | TaskStatus::ReadyForReview
+                                )
+                        })
+                    };
+                    if has_live_children {
+                        continue;
+                    }
                     let dedup_key = format!("zombie-rfr:{tid}:{}", snap.updated_at);
                     {
                         let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());

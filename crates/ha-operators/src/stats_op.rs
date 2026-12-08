@@ -30,6 +30,8 @@ pub struct UsageLedgerRecord {
     pub latency_ms: u64,
 }
 
+pub const DEFAULT_STATS_TIMEZONE: &str = "Asia/Shanghai";
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatsFilter {
@@ -37,6 +39,12 @@ pub struct StatsFilter {
     pub end_ms: i64,
     /// `"hour"` | `"day"`
     pub bucket_unit: String,
+    /// Configured timezone name (defaults to `Asia/Shanghai`, Beijing UTC+8).
+    #[serde(default)]
+    pub timezone: Option<String>,
+    /// Resolved east-of-UTC offset in seconds used for daily/hourly bucketing.
+    #[serde(default)]
+    pub tz_offset_secs: Option<i32>,
     #[serde(default)]
     pub provider_id: Option<String>,
     #[serde(default)]
@@ -135,6 +143,7 @@ pub struct UsageStatsReport {
     pub start_ms: i64,
     pub end_ms: i64,
     pub bucket_unit: String,
+    pub timezone: String,
     pub summary: MetricTotals,
     pub time_series: Vec<TimeBucketPoint>,
     pub by_model: Vec<ModelStatsRow>,
@@ -277,11 +286,15 @@ impl Accum {
     }
 }
 
-fn bucket_start_and_label(ts_ms: i64, hourly: bool) -> (i64, String) {
+fn bucket_start_and_label(ts_ms: i64, hourly: bool, tz_offset_secs: i32) -> (i64, String) {
     let bucket_ms = if hourly { 3_600_000 } else { 86_400_000 };
-    let start = ts_ms.div_euclid(bucket_ms) * bucket_ms;
+    let offset_ms = (tz_offset_secs as i64) * 1000;
+    let start = (ts_ms + offset_ms).div_euclid(bucket_ms) * bucket_ms - offset_ms;
+    let offset = chrono::FixedOffset::east_opt(tz_offset_secs)
+        .unwrap_or_else(|| chrono::FixedOffset::east_opt(8 * 3600).expect("UTC+8"));
     let dt = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(start)
-        .unwrap_or_else(chrono::Utc::now);
+        .unwrap_or_else(chrono::Utc::now)
+        .with_timezone(&offset);
     let label = if hourly {
         dt.format("%m-%d %H:00").to_string()
     } else {
@@ -310,6 +323,18 @@ pub fn aggregate_usage_stats(
     let mut ts_acc = BTreeMap::<i64, TimeBucketPoint>::new();
 
     let hourly = filter.bucket_unit.eq_ignore_ascii_case("hour");
+    let tz_name = filter
+        .timezone
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_STATS_TIMEZONE)
+        .to_string();
+    let tz_offset_secs = filter.tz_offset_secs.unwrap_or_else(|| {
+        crate::patrol_op::resolve_timezone_offset(&tz_name, chrono::Utc::now())
+            .map(|o| o.local_minus_utc())
+            .unwrap_or(8 * 3600)
+    });
 
     for r in records {
         if r.ts_ms < filter.start_ms || r.ts_ms > filter.end_ms {
@@ -373,7 +398,7 @@ pub fn aggregate_usage_stats(
             .or_default()
             .add(r);
 
-        let (b_start, b_label) = bucket_start_and_label(r.ts_ms, hourly);
+        let (b_start, b_label) = bucket_start_and_label(r.ts_ms, hourly, tz_offset_secs);
         let eff_total = if r.total_tokens > 0 {
             r.total_tokens
         } else {
@@ -491,6 +516,7 @@ pub fn aggregate_usage_stats(
         start_ms: filter.start_ms,
         end_ms: filter.end_ms,
         bucket_unit: if hourly { "hour".into() } else { "day".into() },
+        timezone: tz_name,
         summary,
         time_series: ts_acc.into_values().collect(),
         by_model,
@@ -593,6 +619,61 @@ mod tests {
         assert_eq!(rep.by_agent_category.len(), 2);
         assert_eq!(rep.by_work_role.len(), 2);
         assert_eq!(rep.by_project_agent_role.len(), 2);
+    }
+
+    #[test]
+    fn daily_buckets_default_to_beijing_and_respect_configured_timezone() {
+        // 2026-12-07 17:00:00 UTC == 2026-12-08 01:00:00 Asia/Shanghai (UTC+8)
+        let ts_ms = 1_796_662_800_000i64;
+        let rec = UsageLedgerRecord {
+            ts: "2026-12-07T17:00:00Z".into(),
+            ts_ms,
+            provider_id: "p".into(),
+            key_id: "k".into(),
+            model: "m".into(),
+            project_id: "global".into(),
+            agent_key: "gp-mvp:ceo".into(),
+            agent_category: "ceo".into(),
+            work_role: "interaction".into(),
+            task_id: None,
+            ok: true,
+            error_code: None,
+            input_tokens: 100,
+            output_tokens: 50,
+            cached_input_tokens: 0,
+            total_tokens: 150,
+            latency_ms: 100,
+        };
+        let names = BTreeMap::new();
+        // Default timezone (Asia/Shanghai UTC+8) -> bucketed on 2026-12-08
+        let bj = aggregate_usage_stats(
+            std::slice::from_ref(&rec),
+            &StatsFilter {
+                start_ms: ts_ms - 1000,
+                end_ms: ts_ms + 1000,
+                bucket_unit: "day".into(),
+                ..Default::default()
+            },
+            &names,
+        );
+        assert_eq!(bj.timezone, "Asia/Shanghai");
+        assert_eq!(bj.time_series[0].label, "2026-12-08");
+
+        // Configured UTC -> bucketed on 2026-12-07
+        let utc = aggregate_usage_stats(
+            std::slice::from_ref(&rec),
+            &StatsFilter {
+                start_ms: ts_ms - 1000,
+                end_ms: ts_ms + 1000,
+                bucket_unit: "day".into(),
+                timezone: Some("UTC".into()),
+                tz_offset_secs: Some(0),
+                ..Default::default()
+            },
+            &names,
+        );
+        assert_eq!(utc.timezone, "UTC");
+        assert_eq!(utc.time_series[0].label, "2026-12-07");
     }
 }
 

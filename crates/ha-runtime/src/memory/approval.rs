@@ -286,10 +286,17 @@ impl KernelRuntime {
             return None;
         }
         let soul = Self::read_capped_md(&self.soul_md_path(), 4000);
-        let user = Self::read_capped_md(&self.user_md_path(), 4000).or_else(|| {
+        let mut user = Self::read_capped_md(&self.user_md_path(), 4000).or_else(|| {
             let legacy = self.memory_target_file(&MemoryTargetScope::UserPreference, None);
             Self::read_capped_md(&legacy, 4000)
         });
+        let proactive_path = self.config.data_root.join("memory").join("proactive-preferences.md");
+        if let Some(proactive) = Self::read_capped_md(&proactive_path, 2000) {
+            user = Some(match user {
+                Some(existing) => format!("{existing}\n\n## Proactive & Notification Preferences\n{proactive}"),
+                None => format!("## Proactive & Notification Preferences\n{proactive}"),
+            });
+        }
         ha_operators::context_op::build_persona_and_user_reference_message(
             soul.as_deref(),
             user.as_deref(),

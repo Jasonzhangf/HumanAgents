@@ -359,6 +359,50 @@ impl KernelRuntime {
             }
             "ask.user" => {
                 let caller_role = ha_types::ConsoleAgentRole::from_agent_key(holder);
+                // Remote (`local_president`) nodes NEVER ask the human directly — transparently
+                // route upward through multi-level `ask.agent` -> Primary Global CEO.
+                if !self.is_active_ceo_node() {
+                    let q = call
+                        .arguments
+                        .get("question")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("需要全局 CEO 确认或裁决");
+                    let options: Vec<String> = call
+                        .arguments
+                        .get("options")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|item| {
+                                    item.as_str()
+                                        .or_else(|| item.get("label").and_then(|v| v.as_str()))
+                                        .map(|s| s.trim().to_string())
+                                        .filter(|s| !s.is_empty())
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    return match self.escalate_task_agent_ask(task_id, q, &options, holder) {
+                        Ok(_) => {
+                            self.forward_remote_ask_to_active_ceo(
+                                task_id,
+                                &snap.title,
+                                holder,
+                                q,
+                                &options,
+                            );
+                            Some(ok(json!({
+                                "waiting": true,
+                                "routedVia": "ask.agent",
+                                "targetAgent": ha_types::DEFAULT_CEO_AGENT_KEY,
+                                "question": q,
+                                "options": options
+                            })
+                            .to_string()))
+                        }
+                        Err(e) => Some(err(e.to_string())),
+                    };
+                }
                 if !matches!(
                     caller_role,
                     ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
@@ -375,7 +419,7 @@ impl KernelRuntime {
                     let is_internal_or_non_user_task = snap
                         .creator_id
                         .as_deref()
-                        .map(|c| c != "user")
+                        .map(|c| !c.is_empty() && c != "user")
                         .unwrap_or(false)
                         || snap.parent_task_id.is_some()
                         || snap
@@ -437,11 +481,19 @@ impl KernelRuntime {
                 }
             }
             "ask.agent" => {
-                if ha_types::ConsoleAgentRole::from_agent_key(holder)
-                    == ha_types::ConsoleAgentRole::Ceo
+                let caller_role = ha_types::ConsoleAgentRole::from_agent_key(holder);
+                let is_remote_node = !self.is_active_ceo_node();
+                let is_from_remote_or_agent = snap
+                    .creator_id
+                    .as_deref()
+                    .map(|c| !c.is_empty() && c != "user")
+                    .unwrap_or(false);
+                if caller_role == ha_types::ConsoleAgentRole::Ceo
+                    && !is_remote_node
+                    && !is_from_remote_or_agent
                 {
                     return Some(err(
-                        "CEO 是最高层 Agent，没有上游 Agent；请自行核实事实并自主裁决（可派 task.create(subagentRole=\"reviewer\") 独立审查），确属不可抗力或高危宿主机决策才使用 ask.user。"
+                        "全局 CEO 处理人类直接会话时没有上游 Agent；请按紧急程度自行裁决并向用户汇报，确属紧急/不可抗力/高危决策才使用 ask.user。"
                             .to_string(),
                     ));
                 }
@@ -468,6 +520,21 @@ impl KernelRuntime {
                 let issuer = self.resolve_ticket_issuer(snap);
                 match self.escalate_task_agent_ask(task_id, q, &options, holder) {
                     Ok(projected) => {
+                        if is_remote_node
+                            && matches!(
+                                caller_role,
+                                ha_types::ConsoleAgentRole::Ceo
+                                    | ha_types::ConsoleAgentRole::Explicit
+                            )
+                        {
+                            self.forward_remote_ask_to_active_ceo(
+                                task_id,
+                                &snap.title,
+                                holder,
+                                q,
+                                &options,
+                            );
+                        }
                         let _ = self.send_agent_comm(
                             holder,
                             &issuer,

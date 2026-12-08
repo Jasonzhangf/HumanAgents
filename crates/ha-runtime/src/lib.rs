@@ -107,6 +107,7 @@ pub(crate) struct RuntimeState {
     pub(crate) sandbox_mode: SandboxMode,
     pub(crate) save_success_logs: bool,
     pub(crate) busy_input_mode: ha_types::BusyInputMode,
+    pub(crate) stats_timezone: String,
     pub(crate) queued_prompts: Vec<ha_types::QueuedPromptItem>,
     pub(crate) patrol_woken_parents: HashMap<String, String>,
     pub(crate) patrol_subscriptions: HashMap<String, PatrolSubscription>,
@@ -154,7 +155,7 @@ impl KernelRuntime {
         let (event_tx, _) = broadcast::channel(512);
         let (sse_tunnel_tx, _) = broadcast::channel(512);
         let workspaces = load_or_init_workspaces(&config);
-        let (saved_sandbox, saved_overrides, saved_save_success_logs, saved_busy_input_mode) =
+        let (saved_sandbox, saved_overrides, saved_save_success_logs, saved_busy_input_mode, saved_stats_timezone) =
             load_runtime_settings(&config.data_root);
         let initial_queued_prompts = workspace::load_queued_prompts(&config.data_root);
         let save_success_logs = std::env::var("HA_SAVE_SUCCESS_LOGS")
@@ -197,6 +198,7 @@ impl KernelRuntime {
                 sandbox_mode,
                 save_success_logs,
                 busy_input_mode: saved_busy_input_mode,
+                stats_timezone: saved_stats_timezone,
                 queued_prompts: initial_queued_prompts,
                 patrol_woken_parents: HashMap::new(),
                 patrol_subscriptions: HashMap::new(),
@@ -2616,7 +2618,7 @@ mod tests {
         data.insert("createdAt".into(), Value::String(now.clone()));
         data.insert("updatedAt".into(), Value::String(now));
         rt.store
-            .append(&rt.tickets_journal_path(), "ticket.created", data)
+            .append(&rt.tickets_journal_path_for_test(), "ticket.created", data)
             .unwrap();
 
         let res = rt.inspect_task_anomalies();

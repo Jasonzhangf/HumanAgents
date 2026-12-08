@@ -146,6 +146,18 @@
       "severity": "forbidden",
       "description": "Trip anti-ping-pong breaker (>=2 pair bounces or >=4 handoffs without human input) to escalate to user via ask.user; always provide concrete clickable options with a trailing custom-input option; commit a 3-layer recap checkpoint on every live turn end including task.close.",
       "ontology_clause": "clause-anti-pingpong-dag-and-ask-options"
+    },
+    {
+      "rule_id": "onto-bug-ticket-task-board-sese-20261207",
+      "severity": "forbidden",
+      "description": "Bug/Feature and Ticket journals must obey strict single-entry write and single-exit read boundaries (bugs.rs owns bugs.jsonl privately; tickets.rs owns tickets.jsonl privately and routes both main and sub-ticket closures through resolve_or_reject_ticket_inner); bug.reopened and open/reopened transitions must clear stale resolution; rejecting obsolete zombie tickets must never revert Resolved/Closed bugs.",
+      "ontology_clause": "clause-bug-ticket-task-board-sese"
+    },
+    {
+      "rule_id": "onto-global-state-convergence-antistall-20261207",
+      "severity": "forbidden",
+      "description": "Global state convergence (reconcile_global_ticket_and_bug_states) must run idempotently along Task -> Ticket -> Bug on watchdog cycles and POST /api/system/reconcile-states, closing zombie tickets bound to terminal/archived tasks and reconciling orphaned InProgress/Open bugs so workflows never deadlock.",
+      "ontology_clause": "clause-global-state-convergence-antistall"
     }
   ],
   "workflows": [],
@@ -863,6 +875,96 @@
           "edge": "turn-context-assembly-and-convergence",
           "gate_kind": "transition",
           "observation": "Active turn context assembly snapshot and post-turn Checkpoint state"
+        }
+      },
+      {
+        "clause_id": "clause-bug-ticket-task-board-sese",
+        "rule_id": "onto-bug-ticket-task-board-sese-20261207",
+        "axis": "relation",
+        "axis_id": "bug-ticket-task-board-sese",
+        "scope": "humanagent/bug-ticket-task-board-state",
+        "scenario": "Reading or mutating Bug/Feature or Ticket state across runtime, subagent closure, and UI projection.",
+        "trigger": "Any bug.create/update/reopen, ticket.create/update/resolve/reject, subagent task.close, or projection read.",
+        "allowed_actions": [
+          "Write bugs.jsonl exclusively through crates/ha-runtime/src/bugs.rs and fold via ha_operators::bug_op::fold_bug_journal",
+          "Write tickets.jsonl exclusively through crates/ha-runtime/src/tickets.rs (resolve_or_reject_ticket / close_sub_ticket)",
+          "Clear stale resolution whenever a Bug transitions to Reopened or Open without a new resolution",
+          "Keep Resolved/Closed bugs terminal when obsolete sibling zombie tickets are rejected"
+        ],
+        "forbidden_actions": [
+          "Bypass bugs.rs or tickets.rs to append directly to bugs.jsonl or tickets.jsonl from dispatch/routes/other modules",
+          "Retain old green resolution text on a Reopened bug",
+          "Revert an already Resolved/Closed bug back to Open/Reopened when rejecting an obsolete zombie ticket"
+        ],
+        "state_before": "Bug/Ticket state mutation or subagent closure",
+        "state_after": "Journal updated via single owner, Bug status cascaded cleanly, SSE broadcast emitted",
+        "effects": [
+          "Zero journal write bypasses across crates/",
+          "Reopened bugs never display stale resolution text"
+        ],
+        "owner": "crates/ha-runtime",
+        "approval": {
+          "state": "approved",
+          "source": "current conversation user approval (2026-12-07T15:42:26-08:00)",
+          "text": "他们的状态 读取和写入都必须是唯一的入口和出口 避免出现不一致的情况；这部分语义要加入我们的项目集 然后用gate的锁住"
+        },
+        "evidence": [
+          "docs/architecture/task-ticket-board-ontology.md",
+          "crates/ha-runtime/src/bugs.rs",
+          "crates/ha-runtime/src/tickets.rs",
+          "crates/ha-operators/src/bug_op.rs",
+          "crates/ha-runtime/tests/ontology_gates.rs"
+        ],
+        "governance": {
+          "allow_case": "All Bug/Ticket mutations pass through bugs.rs/tickets.rs single exit; reopen clears resolution; zombie reject preserves Resolved bug",
+          "check": "cargo test -p ha-runtime --test ontology_gates gate_bug_ticket_single_entry_exit_no_direct_journal_bypass gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts_resolved",
+          "deny_case": "Any production file outside bugs.rs/tickets.rs writes journal directly, or reopened bug retains stale resolution",
+          "edge": "bug-ticket-single-entry-exit",
+          "gate_kind": "identity",
+          "observation": "Static crate scan + runtime behavioral gate in ontology_gates.rs"
+        }
+      },
+      {
+        "clause_id": "clause-global-state-convergence-antistall",
+        "rule_id": "onto-global-state-convergence-antistall-20261207",
+        "axis": "behavior",
+        "axis_id": "global-state-convergence-antistall",
+        "scope": "humanagent/global-state-reconciliation",
+        "scenario": "A linked Task finishes, fails, or is purged while its Ticket or Bug remains stuck in an active state.",
+        "trigger": "Watchdog inspect_task_anomalies tick or POST /api/system/reconcile-states.",
+        "allowed_actions": [
+          "Converge Tickets bound to Succeeded/Failed/Stopped/missing tasks into Resolved/Rejected without flooding retroactive callback tasks",
+          "Converge orphaned InProgress/Open Bugs with no live work into Resolved (when resolution or resolved tickets exist) or Open/Reopened",
+          "Guarantee idempotent second-pass reconciliation returning 0 changes"
+        ],
+        "forbidden_actions": [
+          "Leave Tickets stuck in InProgress/Triaged after their linked Task is terminal or archived",
+          "Leave Bugs stuck in InProgress when zero live tasks or tickets are working on them"
+        ],
+        "state_before": "Orphaned InProgress/Triaged Tickets or InProgress/Open Bugs with dead linked tasks",
+        "state_after": "All Tickets and Bugs converged consistently along Task -> Ticket -> Bug",
+        "effects": [
+          "Zero zombie tickets and zero orphaned in_progress bugs across projects"
+        ],
+        "owner": "crates/ha-runtime",
+        "approval": {
+          "state": "approved",
+          "source": "current conversation user approval (2026-12-07T15:42:26-08:00)",
+          "text": "完整整理任务 ticket board关系的语义ontology 从几个object的状态机迁移图，触发事件流程整理DAG并且确保意外情况有统一流程不卡死；这部分语义要加入我们的项目集 然后用gate的锁住"
+        },
+        "evidence": [
+          "docs/architecture/task-ticket-board-ontology.md",
+          "crates/ha-runtime/src/tickets.rs",
+          "crates/ha-runtime/src/patrol_timer_runtime/watchdog/anomaly_repair.rs",
+          "crates/ha-runtime/tests/ontology_gates.rs"
+        ],
+        "governance": {
+          "allow_case": "reconcile_global_ticket_and_bug_states converges zombie tickets and orphaned bugs and is idempotent on replay",
+          "check": "cargo test -p ha-runtime --test ontology_gates gate_global_state_reconciler_converges_zombie_tickets_and_orphaned_bugs",
+          "deny_case": "Zombie ticket remains InProgress or orphaned Bug remains InProgress after reconciliation",
+          "edge": "global-state-convergence-antistall",
+          "gate_kind": "transition",
+          "observation": "Idempotent reconciliation result and post-reconcile Bug/Ticket projections"
         }
       }
     ]

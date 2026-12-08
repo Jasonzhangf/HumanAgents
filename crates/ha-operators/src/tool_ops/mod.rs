@@ -337,7 +337,45 @@ pub async fn run_tool_operator_with_cancel(
                 }
                 _ => unreachable!(),
             }
-            ha_code_intel::execute_with_logging(&cli_args, ctx.logs_root, Some(ctx.task_id), ctx.agent_key)
+            let logs_root_owned = ctx.logs_root.map(|p| p.to_path_buf());
+            let task_id_owned = ctx.task_id.to_string();
+            let agent_key_owned = ctx.agent_key.map(|s| s.to_string());
+            let mut handle = tokio::task::spawn_blocking(move || {
+                ha_code_intel::execute_with_logging(
+                    &cli_args,
+                    logs_root_owned.as_deref(),
+                    Some(&task_id_owned),
+                    agent_key_owned.as_deref(),
+                )
+            });
+            let timeout = tokio::time::sleep(std::time::Duration::from_secs(30));
+            tokio::pin!(timeout);
+            tokio::select! {
+                joined = &mut handle => {
+                    match joined {
+                        Ok(res) => res,
+                        Err(e) => Err(format!("code-intel worker join failed: {e}")),
+                    }
+                }
+                _ = &mut timeout => {
+                    handle.abort();
+                    Err("code-intel query timed out after 30s (narrow --scope or --file)".to_string())
+                }
+                _ = async {
+                    if let Some(rx) = abort_rx.as_mut() {
+                        while !*rx.borrow() {
+                            if rx.changed().await.is_err() {
+                                std::future::pending::<()>().await;
+                            }
+                        }
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {
+                    handle.abort();
+                    Err("code-intel query cancelled by steer/stop".to_string())
+                }
+            }
         }
         other => Err(format!("unknown tool: {other}")),
     };

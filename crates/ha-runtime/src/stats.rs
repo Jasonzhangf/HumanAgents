@@ -35,6 +35,13 @@ pub struct UsageStatsQuery {
     pub agent_category: Option<String>,
     #[serde(default)]
     pub work_role: Option<String>,
+    /// Optional timezone override (IANA name like `Asia/Shanghai`, `America/Los_Angeles`, `UTC`, or `+08:00`).
+    /// Defaults to persisted `statsTimezone` (`Asia/Shanghai`, Beijing UTC+8).
+    #[serde(default)]
+    pub timezone: Option<String>,
+    /// When `true` and `timezone` is supplied, persists `timezone` as the default `statsTimezone`.
+    #[serde(default)]
+    pub save_timezone: Option<bool>,
 }
 
 pub fn classify_task_agent_and_role(
@@ -74,36 +81,42 @@ fn parse_date_bounds(
     range: Option<&str>,
     from: Option<&str>,
     to: Option<&str>,
-) -> (i64, i64, String) {
-    let now = Utc::now();
-    let today_start = Utc
-        .with_ymd_and_hms(now.year(), now.month(), now.day(), 0, 0, 0)
+    tz: &str,
+) -> (i64, i64, String, i32) {
+    let now_utc = Utc::now();
+    let offset = ha_operators::patrol_op::resolve_timezone_offset(tz, now_utc)
+        .unwrap_or_else(|_| chrono::FixedOffset::east_opt(8 * 3600).expect("UTC+8"));
+    let offset_secs = offset.local_minus_utc();
+    let now_local = now_utc.with_timezone(&offset);
+    let today_start = offset
+        .with_ymd_and_hms(now_local.year(), now_local.month(), now_local.day(), 0, 0, 0)
         .single()
-        .unwrap_or(now);
+        .unwrap_or(now_local);
 
     match range.unwrap_or("today").trim().to_ascii_lowercase().as_str() {
         "last_week" | "7d" | "week" => {
             let start = today_start - Duration::days(6);
-            (start.timestamp_millis(), now.timestamp_millis(), "day".into())
+            (start.timestamp_millis(), now_utc.timestamp_millis(), "day".into(), offset_secs)
         }
         "custom" => {
             let start_dt = from
                 .and_then(|s| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok())
                 .and_then(|d| d.and_hms_opt(0, 0, 0))
-                .map(|ndt| Utc.from_utc_datetime(&ndt))
+                .and_then(|ndt| offset.from_local_datetime(&ndt).single())
                 .unwrap_or(today_start);
             let end_dt = to
                 .and_then(|s| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok())
                 .and_then(|d| d.and_hms_opt(23, 59, 59))
-                .map(|ndt| Utc.from_utc_datetime(&ndt) + Duration::milliseconds(999))
-                .unwrap_or(now);
+                .and_then(|ndt| offset.from_local_datetime(&ndt).single())
+                .map(|dt| dt + Duration::milliseconds(999))
+                .unwrap_or(now_local);
             let span_hours = (end_dt.timestamp_millis() - start_dt.timestamp_millis()) / 3_600_000;
             let unit = if span_hours <= 48 { "hour" } else { "day" };
-            (start_dt.timestamp_millis(), end_dt.timestamp_millis(), unit.into())
+            (start_dt.timestamp_millis(), end_dt.timestamp_millis(), unit.into(), offset_secs)
         }
         _ => {
-            // "today"
-            (today_start.timestamp_millis(), now.timestamp_millis(), "hour".into())
+            // "today" in configured timezone (defaults to Asia/Shanghai, Beijing UTC+8)
+            (today_start.timestamp_millis(), now_utc.timestamp_millis(), "hour".into(), offset_secs)
         }
     }
 }
@@ -282,8 +295,17 @@ impl KernelRuntime {
     }
 
     pub fn query_usage_stats(&self, q: &UsageStatsQuery) -> Value {
-        let (start_ms, end_ms, bucket_unit) =
-            parse_date_bounds(q.range.as_deref(), q.from.as_deref(), q.to.as_deref());
+        let effective_tz = if let Some(req_tz) = q.timezone.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if q.save_timezone == Some(true) {
+                self.set_stats_timezone(req_tz).unwrap_or_else(|_| self.stats_timezone())
+            } else {
+                req_tz.to_string()
+            }
+        } else {
+            self.stats_timezone()
+        };
+        let (start_ms, end_ms, bucket_unit, tz_offset_secs) =
+            parse_date_bounds(q.range.as_deref(), q.from.as_deref(), q.to.as_deref(), &effective_tz);
 
         let mut records = Vec::<UsageLedgerRecord>::new();
         let mut earliest_ledger_ms = i64::MAX;
@@ -318,6 +340,8 @@ impl KernelRuntime {
             start_ms,
             end_ms,
             bucket_unit,
+            timezone: Some(effective_tz),
+            tz_offset_secs: Some(tz_offset_secs),
             provider_id: q.provider_id.clone().filter(|s| !s.trim().is_empty()),
             model: q.model.clone().filter(|s| !s.trim().is_empty()),
             project_id: q.project_id.clone().filter(|s| !s.trim().is_empty()),

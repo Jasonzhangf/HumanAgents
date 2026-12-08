@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 impl KernelRuntime {
-    pub(crate) fn bugs_journal_path(&self) -> PathBuf {
+    fn bugs_journal_path(&self) -> PathBuf {
         self.config.data_root.join("bugs.jsonl")
     }
 
@@ -88,7 +88,14 @@ impl KernelRuntime {
                     let needle = b.bug_id.to_lowercase();
                     let has_live_task = live_task_texts.iter().any(|txt| txt.contains(&needle));
                     if !has_active_ticket && !has_live_task {
-                        b.status = if b.reopen_count > 0 {
+                        let has_resolution = b
+                            .resolution
+                            .as_deref()
+                            .map(|s| !s.trim().is_empty())
+                            .unwrap_or(false);
+                        b.status = if has_resolution {
+                            BugStatus::Resolved
+                        } else if b.reopen_count > 0 {
                             BugStatus::Reopened
                         } else {
                             BugStatus::Open
@@ -175,10 +182,10 @@ impl KernelRuntime {
                     desc_trimmed.to_string()
                 },
                 status: BugStatus::Open,
-                severity: severity
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| s.to_ascii_lowercase()),
+                severity: Some(ha_operators::bug_op::normalize_bug_severity(
+                    severity,
+                    title_trimmed,
+                )),
                 source: source
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
@@ -226,6 +233,20 @@ impl KernelRuntime {
         let Some(existing) = self.get_bug(bug_id) else {
             return Err(KernelError::Invalid(format!("bug not found: {bug_id}")));
         };
+        // State-machine law: `bug.reopened` is ONLY legal from a terminal state (Resolved/Closed).
+        // Calling reopen on an already-active bug (Open/InProgress/Reopened) must NOT emit a
+        // duplicate `bug.reopened` event or inflate `reopen_count`; record as a note instead.
+        if !existing.status.is_closed_like() {
+            return self.update_bug(
+                &existing.bug_id,
+                None,
+                Some(reason),
+                evidence,
+                None,
+                None,
+                updated_by,
+            );
+        }
         let mut data = BTreeMap::new();
         data.insert("bugId".into(), Value::String(existing.bug_id.clone()));
         data.insert("reason".into(), Value::String(reason.trim().to_string()));
@@ -377,6 +398,359 @@ impl KernelRuntime {
             "dispatched": dispatched,
             "errors": errors,
         }))
+    }
+
+    /// Launches an independent read-only Deep Audit Agent (`<projectId>:auditor`, `[subagents.auditor]`)
+    /// to audit whether a closed/resolved Bug's fix and evidence actually hold in the codebase.
+    pub fn create_bug_review_task(
+        self: &std::sync::Arc<Self>,
+        bug_id: &str,
+        focus: Option<&str>,
+    ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
+        let bug = self
+            .list_bugs(None, None, true)
+            .into_iter()
+            .find(|b| b.bug_id == bug_id.trim())
+            .ok_or_else(|| {
+                ha_types::KernelError::Invalid(format!("未找到 Bug 记录：{bug_id}"))
+            })?;
+        let target_proj = bug.project_id.clone();
+        let auditor_key = format!("{target_proj}:auditor");
+        let cwd = self.find_project_cwd(&target_proj);
+        let focus_line = focus
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("\n- 用户重点关注：{s}"))
+            .unwrap_or_default();
+        let evidence_block = if bug.evidence.is_empty() {
+            "（无）".to_string()
+        } else {
+            bug.evidence
+                .iter()
+                .rev()
+                .take(5)
+                .map(|e| format!("  - {e}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let tickets_line = if bug.linked_ticket_ids.is_empty() {
+            "（无）".to_string()
+        } else {
+            bug.linked_ticket_ids.join(", ")
+        };
+        let directive = format!(
+            "[Bug 深度审计 · 只读 Auditor]\n请作为独立只读深度审计 Agent（Auditor），对照当前仓库真实源码与提交历史，深度审计以下已解决/已关闭 Bug 的修复效果与真实闭合情况（严禁修改代码或工单）：\n- Bug ID：{}\n- 标题：{}\n- 当前状态：{:?}\n- 关联 Ticket：{}\n- 结案说明：{}\n- 原始描述：\n{}\n- 最近证据记录：\n{}{}\n\n深度审计要求：\n1. 使用内置 `code.search` / `code.symbols` / `read_file` 或只读 `git log` / `git show` 核实源码中该缺陷是否已从根因真正修复（或确已过时不存在），绝不盲信结案说明。\n2. 核查是否存在遗漏入口、旁路补丁、未合入主干、回归风险或未验证的问题。\n3. 结束时调用 `turn.end(outcome=\"succeeded\", verdict=\"ok\"|\"rejected\", summary=\"...\")`：审计通过则明确写明「审计通过，无需打回，可保持关闭」；若存在缺陷或伪闭合则写明「审计不通过，建议打回显式 Agent 整改」并列出具体 file:line 缺陷与整改建议。",
+            bug.bug_id,
+            bug.title,
+            bug.status,
+            tickets_line,
+            bug.resolution.as_deref().unwrap_or("（未填写）"),
+            bug.description,
+            evidence_block,
+            focus_line,
+        );
+        self.create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: format!("[深度审计] {} {}", bug.bug_id, bug.title),
+                directive,
+                project_id: Some(target_proj),
+                creator_id: Some("user".to_string()),
+                initial_owner: Some(auditor_key.clone()),
+                agent_key: Some(auditor_key),
+                workspace_cwd: cwd,
+                subagent_role: Some(ha_types::SubagentRole::Auditor),
+                task_kind: Some(ha_types::TaskKind::Search),
+                ..Default::default()
+            },
+            true,
+            crate::CreateTrustLevel::Internal,
+        )
+    }
+
+    /// Launches an independent read-only Reviewer (`<projectId>:reviewer`) to review the latest
+    /// commits of a project for architecture conformance, code redundancy, and concrete refactor recommendations.
+    pub fn create_project_code_review_task(
+        self: &std::sync::Arc<Self>,
+        project_id: &str,
+        focus: Option<&str>,
+    ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
+        let pid = project_id.trim();
+        if pid.is_empty() {
+            return Err(ha_types::KernelError::Invalid("projectId 不能为空".into()));
+        }
+        let cwd = self.find_project_cwd(pid).ok_or_else(|| {
+            ha_types::KernelError::Invalid(format!("未找到项目 {pid} 的有效工作目录"))
+        })?;
+        let reviewer_key = format!("{pid}:reviewer");
+        let focus_line = focus
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("\n- 用户重点关注：{s}"))
+            .unwrap_or_default();
+        let directive = format!(
+            "[项目最新提交架构与冗余 Review · 独立只读 Reviewer]\n请作为独立只读架构审查者（Reviewer），审查项目 `{pid}`（工作目录：`{cwd}`）的最新提交代码（严禁修改任何文件或提交代码）：{focus_line}\n\n审查步骤：\n1. 在 `{cwd}` 下先执行只读 `git log -n 10 --oneline` 与 `git show --stat` / `git diff` 核查最近提交（默认重点审查最新 5 次提交及变更文件），并对照项目 `AGENTS.md` 核对架构边界。\n2. 围绕以下三项输出结构化报告：\n   - **一、架构一致性核查**：是否遵守单一入口/单一出口、唯一 owner、分层边界与控制面/业务隔离；是否存在越层穿透、旁路补丁、静默吞错或状态漂移。\n   - **二、代码冗余与消融审查**：是否存在同义重复实现、冗余包装/转发层、死代码、无消费的历史字段或可合并算子。\n   - **三、分级整改建议（P0 / P1 / P2）**：每条必须给出确切 `file:line` 锚点、问题根因与最小可执行消融/修复建议。\n3. 结束时调用 `turn.end(outcome=\"succeeded\", verdict=\"ok\"|\"rejected\", summary=\"...\")` 返回完整 Markdown 审查报告与建议。"
+        );
+        self.create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: format!("[项目代码 Review] {pid} 最新提交架构与冗余审查"),
+                directive,
+                project_id: Some(pid.to_string()),
+                creator_id: Some("user".to_string()),
+                initial_owner: Some(reviewer_key.clone()),
+                agent_key: Some(reviewer_key),
+                workspace_cwd: Some(cwd),
+                subagent_role: Some(ha_types::SubagentRole::Reviewer),
+                task_kind: Some(ha_types::TaskKind::Search),
+                ..Default::default()
+            },
+            true,
+            crate::CreateTrustLevel::Internal,
+        )
+    }
+
+    /// Spawn an independent read-only Deep Audit (`SubagentRole::Auditor`) for a completed Task.
+    pub fn create_task_audit(
+        self: &std::sync::Arc<Self>,
+        task_id: &str,
+        focus: Option<&str>,
+    ) -> Result<crate::ProjectedTask, KernelError> {
+        let Some(target) = self.get_task(task_id) else {
+            return Err(KernelError::Invalid(format!("未找到目标任务 {task_id}")));
+        };
+        let snap = &target.snapshot;
+        let project_id = snap.project_id.clone();
+        let audit_agent_key = project_id
+            .as_deref()
+            .filter(|pid| !pid.is_empty() && *pid != DEFAULT_GLOBAL_PROJECT_ID)
+            .map(|pid| format!("{pid}:auditor"))
+            .unwrap_or_else(|| "global:auditor".to_string());
+        let summary_text = snap
+            .checkpoint
+            .as_ref()
+            .map(|c| c.summary.as_str())
+            .or_else(|| (!snap.output.trim().is_empty()).then_some(snap.output.as_str()))
+            .unwrap_or("（无交付摘要）");
+        let changed_files: Vec<String> = snap
+            .checkpoint
+            .as_ref()
+            .and_then(|c| c.compressed.as_ref())
+            .map(|comp| {
+                comp.file_changes
+                    .iter()
+                    .map(|f| f.path.clone())
+                    .take(24)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let files_block = if changed_files.is_empty() {
+            "（Checkpoint 未列出具体变更文件，请结合 git log / git diff / task.inspect 自行核查）".to_string()
+        } else {
+            changed_files
+                .iter()
+                .map(|p| format!("- {p}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let extra_focus = focus
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("\n\n## 用户补充审计关注点\n{s}"))
+            .unwrap_or_default();
+        let clean_title: String = snap.title.chars().take(72).collect();
+        let audit_title = format!("[深度审计] {clean_title}");
+        let directive = format!(
+            "你是独立的只读深度审计 Agent（Auditor），请使用独立视角对已完成任务进行严格、基于真实代码与运行证据的深度审查（严禁修改生产代码）。\n\n\
+## 被审计任务信息\n\
+- 任务 ID：{task_id}\n\
+- 标题：{title}\n\
+- 项目 ID：{proj}\n\
+- 工作目录：{cwd}\n\
+- 原始任务描述：\n{orig_directive}\n\n\
+- 交付摘要：\n{summary}\n\n\
+- 记录的变更文件：\n{files_block}{extra_focus}\n\n\
+## 必查审计维度（逐项给出真实文件:行号或命令实测证据）\n\
+1. 架构符合度：是否符合本项目的架构边界、唯一 owner、分层收口与「骨架 + 算子 + 配置」原则。\n\
+2. 硬编码与补丁排查：是否存在硬编码、魔法字符串、临时兜底、静默吞错或绕过式补丁。\n\
+3. 真实完成度核验：对照原始任务描述与源码/git 证据核实是否真实完成。\n\
+4. 潜在风险评估：给出明确结论（通过 / 有风险需关注 / 必须返工）与最小修复建议。\n\n\
+完成后直接通过 `turn.end(outcome=\"succeeded\", summary=\"...\")` 输出结构化中文审计报告。",
+            task_id = snap.task_id,
+            title = snap.title,
+            proj = project_id.as_deref().unwrap_or(DEFAULT_GLOBAL_PROJECT_ID),
+            cwd = snap.workspace_cwd.as_deref().unwrap_or("（未指定）"),
+            orig_directive = snap.directive.chars().take(2400).collect::<String>(),
+            summary = summary_text.chars().take(1600).collect::<String>(),
+            files_block = files_block,
+            extra_focus = extra_focus,
+        );
+        let audit_task_id = format!("audit-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        self.create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                task_id: Some(audit_task_id),
+                title: audit_title,
+                directive,
+                project_id,
+                parent_task_id: None,
+                ticket_id: None,
+                agent_key: Some(audit_agent_key),
+                workspace_cwd: snap.workspace_cwd.clone(),
+                creator_id: Some("user".to_string()),
+                subagent_role: Some(ha_types::SubagentRole::Auditor),
+                task_kind: Some(ha_types::TaskKind::Search),
+                ..Default::default()
+            },
+            true,
+            crate::CreateTrustLevel::Internal,
+        )
+    }
+
+    /// Spawn an independent read-only Deep Audit (`SubagentRole::Auditor`) for a Ticket.
+    pub fn create_ticket_audit(
+        self: &std::sync::Arc<Self>,
+        ticket_id: &str,
+        focus: Option<&str>,
+    ) -> Result<crate::ProjectedTask, KernelError> {
+        let Some(ticket) = self
+            .list_structured_tickets(None)
+            .into_iter()
+            .find(|t| t.ticket_id == ticket_id)
+        else {
+            return Err(KernelError::Invalid(format!("未找到目标 Ticket {ticket_id}")));
+        };
+        if let Some(existing) = self
+            .list_tasks(None)
+            .into_iter()
+            .find(|t| t.snapshot.ticket_id.as_deref() == Some(ticket_id))
+        {
+            return self.create_task_audit(&existing.snapshot.task_id, focus);
+        }
+        let project_id = ticket.project_id.clone();
+        let workspace_cwd = if !project_id.trim().is_empty() {
+            self.find_project_cwd(&project_id)
+        } else {
+            None
+        };
+        let audit_agent_key =
+            if !project_id.is_empty() && project_id != DEFAULT_GLOBAL_PROJECT_ID {
+                format!("{project_id}:auditor")
+            } else {
+                "global:auditor".to_string()
+            };
+        let extra_focus = focus
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("\n\n## 用户补充审计关注点\n{s}"))
+            .unwrap_or_default();
+        let clean_title: String = ticket.title.chars().take(72).collect();
+        let audit_title = format!("[深度审计] [{ticket_id}] {clean_title}");
+        let directive = format!(
+            "你是独立的只读深度审计 Agent（Auditor），请使用独立视角对已结案协作单及其代码交付进行严格审查（严禁修改生产代码）。\n\n\
+## 被审计 Ticket 信息\n\
+- Ticket ID：{ticket_id}\n\
+- 标题：{title}\n\
+- 状态：{status}\n\
+- 项目 ID：{proj}\n\
+- 工作目录：{cwd}\n\
+- 原始需求描述：\n{desc}\n\n\
+- 结案 / 交付摘要：\n{resolution}{extra_focus}\n\n\
+完成后直接通过 `turn.end(outcome=\"succeeded\", summary=\"...\")` 输出结构化中文审计报告。",
+            ticket_id = ticket.ticket_id,
+            title = ticket.title,
+            status = format!("{:?}", ticket.status),
+            proj = if project_id.is_empty() {
+                DEFAULT_GLOBAL_PROJECT_ID
+            } else {
+                project_id.as_str()
+            },
+            cwd = workspace_cwd.as_deref().unwrap_or("（未指定）"),
+            desc = ticket.description.chars().take(2400).collect::<String>(),
+            resolution = ticket
+                .resolution
+                .as_deref()
+                .unwrap_or("（无结案摘要）")
+                .chars()
+                .take(2000)
+                .collect::<String>(),
+            extra_focus = extra_focus,
+        );
+        let audit_task_id = format!("audit-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        self.create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                task_id: Some(audit_task_id),
+                title: audit_title,
+                directive,
+                project_id: (!project_id.is_empty()).then_some(project_id),
+                parent_task_id: None,
+                ticket_id: Some(ticket.ticket_id.clone()),
+                agent_key: Some(audit_agent_key),
+                workspace_cwd,
+                creator_id: Some("user".to_string()),
+                subagent_role: Some(ha_types::SubagentRole::Auditor),
+                task_kind: Some(ha_types::TaskKind::Search),
+                ..Default::default()
+            },
+            true,
+            crate::CreateTrustLevel::Internal,
+        )
+    }
+
+    /// Bounce a completed Audit task back to its project's Explicit Agent / CEO for rework.
+    pub fn create_audit_rework_task(
+        self: &std::sync::Arc<Self>,
+        audit_task_id: &str,
+        note: Option<&str>,
+    ) -> Result<crate::ProjectedTask, KernelError> {
+        let Some(audit_task) = self.get_task(audit_task_id) else {
+            return Err(KernelError::Invalid(format!("未找到审计任务 {audit_task_id}")));
+        };
+        let snap = &audit_task.snapshot;
+        let project_id = snap.project_id.clone();
+        let owner_agent_key = project_id
+            .as_deref()
+            .filter(|pid| !pid.is_empty() && *pid != DEFAULT_GLOBAL_PROJECT_ID)
+            .map(|pid| format!("{pid}:explicit"))
+            .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
+        let audit_report = snap
+            .checkpoint
+            .as_ref()
+            .map(|c| c.summary.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| (!snap.output.trim().is_empty()).then_some(snap.output.as_str()))
+            .unwrap_or("（审计任务未生成摘要，请查看原审计会话详情）");
+        let user_note = note
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("\n\n## 用户补充打回意见\n{s}"))
+            .unwrap_or_default();
+        let clean_title: String = snap.title.chars().take(68).collect();
+        let rework_title = format!("[审计打回整改] {clean_title}");
+        let directive = format!(
+            "用户已审阅独立深度审计报告（审计任务 `{audit_id}`），决定将任务打回项目负责人继续整改。\n\n\
+## 原审计任务标题\n{orig_title}\n\n\
+## 独立深度审计结论与意见\n{report}{user_note}\n\n\
+## 整改要求\n\
+1. 作为项目负责人，请立即逐条核查上述审计发现；\n\
+2. 派发具体修复任务给隐式编排与 worker，在独占 worktree 中完成根因修复与真实入口验证；\n\
+3. 通过独立复核并按项目标准流程完成 commit / push 后，再回报用户并关闭本整改任务。",
+            audit_id = snap.task_id,
+            orig_title = snap.title,
+            report = audit_report.chars().take(4000).collect::<String>(),
+            user_note = user_note,
+        );
+        self.create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: rework_title,
+                directive,
+                project_id,
+                agent_key: Some(owner_agent_key),
+                workspace_cwd: snap.workspace_cwd.clone(),
+                creator_id: Some("user".to_string()),
+                task_kind: Some(ha_types::TaskKind::Coding),
+                ..Default::default()
+            },
+            true,
+            crate::CreateTrustLevel::Internal,
+        )
     }
 }
 

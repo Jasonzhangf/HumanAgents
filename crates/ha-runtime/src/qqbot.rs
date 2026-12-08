@@ -138,7 +138,9 @@ impl KernelRuntime {
             .map(|existing| existing != ha_config::QQBOT_BRIDGE_SCRIPT)
             .unwrap_or(true);
         if needs_write {
-            let _ = std::fs::write(&script_path, ha_config::QQBOT_BRIDGE_SCRIPT);
+            if let Err(e) = ha_store::write_file_atomic(&script_path, ha_config::QQBOT_BRIDGE_SCRIPT) {
+                eprintln!("qqbot warning: failed to write bridge script {}: {e}", script_path.display());
+            }
         }
         script_path
     }
@@ -308,7 +310,10 @@ impl KernelRuntime {
             if let Ok(mut v) = serde_json::from_str::<Value>(&raw) {
                 v["connected"] = Value::Bool(false);
                 v["event"] = Value::String("stopped".into());
-                let _ = std::fs::write(&status_file, serde_json::to_string_pretty(&v).unwrap_or_default());
+                let json_body = serde_json::to_string_pretty(&v).unwrap_or_default();
+                if let Err(e) = ha_store::write_file_atomic(&status_file, &json_body) {
+                    eprintln!("qqbot warning: failed to write gateway status {}: {e}", status_file.display());
+                }
             }
         }
         json!({ "ok": true, "stopped": true })

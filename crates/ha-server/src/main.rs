@@ -199,7 +199,9 @@ async fn main() {
                                     if let Some(parent) = dest.parent() {
                                         let _ = std::fs::create_dir_all(parent);
                                     }
-                                    let _ = std::fs::write(&dest, content);
+                                    if let Err(e) = std::fs::write(&dest, content) {
+                                        eprintln!("enable-ui warning: failed to write {}: {e}", dest.display());
+                                    }
                                 }
                             }
                         }
