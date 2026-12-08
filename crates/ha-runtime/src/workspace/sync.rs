@@ -108,8 +108,36 @@ impl KernelRuntime {
         name: Option<&str>,
         cwd: Option<&str>,
     ) -> Result<ProjectNode, KernelError> {
+        self.update_project_with_automation(proj_id, name, cwd, None, None, None, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_project_with_automation(
+        &self,
+        proj_id: &str,
+        name: Option<&str>,
+        cwd: Option<&str>,
+        auto_audit_enabled: Option<bool>,
+        auto_audit_bug_threshold: Option<usize>,
+        auto_dispatch_bugs_enabled: Option<bool>,
+        auto_dispatch_idle_threshold: Option<usize>,
+    ) -> Result<ProjectNode, KernelError> {
         let mut st = self.write_state();
         let mut found: Option<ProjectNode> = None;
+        let apply_automation = |p: &mut ProjectNode| {
+            if let Some(v) = auto_audit_enabled {
+                p.auto_audit_enabled = v;
+            }
+            if let Some(v) = auto_audit_bug_threshold {
+                p.auto_audit_bug_threshold = v.min(100);
+            }
+            if let Some(v) = auto_dispatch_bugs_enabled {
+                p.auto_dispatch_bugs_enabled = v;
+            }
+            if let Some(v) = auto_dispatch_idle_threshold {
+                p.auto_dispatch_idle_threshold = v.clamp(1, 32);
+            }
+        };
         for p in &mut st.workspaces.global_projects {
             if p.id == proj_id {
                 if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
@@ -118,6 +146,7 @@ impl KernelRuntime {
                 if let Some(c) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
                     p.cwd = c.to_string();
                 }
+                apply_automation(p);
                 found = Some(p.clone());
                 break;
             }
@@ -133,6 +162,7 @@ impl KernelRuntime {
                         if let Some(c) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
                             p.cwd = c.to_string();
                         }
+                        apply_automation(p);
                         found = Some(p.clone());
                         break 'outer;
                     }
@@ -143,6 +173,7 @@ impl KernelRuntime {
         let ws_snap = st.workspaces.clone();
         drop(st);
         save_workspaces(&self.config.data_root, &ws_snap);
+        self.broadcast_update("workspaces.updated", serde_json::json!({ "projectId": proj_id }));
         Ok(updated)
     }
 

@@ -841,6 +841,143 @@ impl KernelRuntime {
             crate::CreateTrustLevel::Internal,
         )
     }
+
+    /// Evaluates per-project automation switches (`autoAuditEnabled` and `autoDispatchBugsEnabled`).
+    /// Both switches default to `false` (OFF), so projects without explicit opt-in are skipped.
+    pub fn evaluate_project_automations(self: &std::sync::Arc<Self>) -> Value {
+        use std::sync::{Mutex, OnceLock};
+        use std::time::{Duration, Instant};
+
+        static LAST_AUTO_AUDIT: OnceLock<Mutex<std::collections::HashMap<String, Instant>>> =
+            OnceLock::new();
+        let cooldown_secs = std::env::var("HA_AUTO_AUDIT_COOLDOWN_SECS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(1800);
+
+        // Snapshot projects with at least one automation switch explicitly enabled.
+        let enabled_projects: Vec<crate::ProjectNode> = {
+            let st = self.read_state();
+            st.workspaces
+                .global_projects
+                .iter()
+                .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
+                .filter(|p| p.auto_audit_enabled || p.auto_dispatch_bugs_enabled)
+                .cloned()
+                .collect()
+        };
+        if enabled_projects.is_empty() {
+            return json!({ "ok": true, "evaluated": 0, "auditsTriggered": [], "bugsDispatched": [] });
+        }
+
+        let mut audits_triggered: Vec<Value> = Vec::new();
+        let mut bugs_dispatched: Vec<Value> = Vec::new();
+
+        for proj in enabled_projects {
+            // 1. Auto-Audit: when active Bug count <= auto_audit_bug_threshold, trigger read-only
+            //    framework/architecture/functional audit that files violations/bugs via bug.create.
+            if proj.auto_audit_enabled {
+                let active_bug_count = self
+                    .list_bugs(Some(&proj.id), Some(BugKind::Bug), false)
+                    .len();
+                let has_live_audit = {
+                    let st = self.read_state();
+                    st.tasks.values().any(|t| {
+                        !t.archived
+                            && t.stage != Some(ha_types::TaskStage::Closed)
+                            && !t.status.is_terminal()
+                            && t.project_id.as_deref() == Some(proj.id.as_str())
+                            && (t.subagent_role == Some(ha_types::SubagentRole::Auditor)
+                                || t.title.starts_with("[深度审计]"))
+                    })
+                };
+                let within_cooldown = {
+                    let map = LAST_AUTO_AUDIT
+                        .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    map.get(&proj.id)
+                        .map(|t| t.elapsed() < Duration::from_secs(cooldown_secs))
+                        .unwrap_or(false)
+                };
+                if active_bug_count <= proj.auto_audit_bug_threshold
+                    && !has_live_audit
+                    && !within_cooldown
+                {
+                    let title = format!("{} 框架架构与功能合规自动审计", proj.name);
+                    let directive = format!(
+                        "你是项目「{}」（{}）的独立只读审计员（触发原因：当前活跃 Bug 数为 {}，已低于/等于自动审计阈值 {}）。\n\
+                         请对本项目执行框架架构合规性审计与核心功能缺陷审计：\n\
+                         1. 检查是否违反项目 AGENTS.md 硬红线、唯一 owner、分层收口、状态机不变量及控制面/业务面隔离；\n\
+                         2. 检查核心功能路径是否存在真实 Bug、竞态、静默吞错或资源泄漏；\n\
+                         3. 对每项有源码/日志实证确认的违规或缺陷，直接调用 `bug.create`（projectId=\"{}\"）入账登记，严禁猜测或空报；\n\
+                         4. 仅做只读排查与建单，不直接改代码，最后通过 `turn.end` 汇总本轮审计结论。",
+                        proj.name, proj.id, active_bug_count, proj.auto_audit_bug_threshold, proj.id
+                    );
+                    let cwd_opt = if proj.cwd.trim().is_empty() {
+                        None
+                    } else {
+                        Some(proj.cwd.as_str())
+                    };
+                    if let Ok(created) =
+                        self.dispatch_auditor_batch(&proj.id, cwd_opt, &[(title, directive)])
+                    {
+                        if let Some(first) = created.first() {
+                            LAST_AUTO_AUDIT
+                                .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(proj.id.clone(), Instant::now());
+                            audits_triggered.push(json!({
+                                "projectId": proj.id,
+                                "taskId": first.snapshot.task_id,
+                                "activeBugs": active_bug_count,
+                                "threshold": proj.auto_audit_bug_threshold,
+                            }));
+                        }
+                    }
+                }
+            }
+
+            // 2. Auto-Dispatch Bugs: when system live running/queued tasks < auto_dispatch_idle_threshold,
+            //    automatically dispatch highest-priority Open/Reopened bugs to `<projectId>:explicit`.
+            if proj.auto_dispatch_bugs_enabled {
+                let live_count = {
+                    let st = self.read_state();
+                    st.active.len() + st.queue.len()
+                };
+                if live_count < proj.auto_dispatch_idle_threshold {
+                    let slots = proj.auto_dispatch_idle_threshold - live_count;
+                    let candidate_ids: Vec<String> = self
+                        .list_bugs(Some(&proj.id), None, false)
+                        .into_iter()
+                        .filter(|b| matches!(b.status, BugStatus::Open | BugStatus::Reopened))
+                        .take(slots)
+                        .map(|b| b.bug_id)
+                        .collect();
+                    if !candidate_ids.is_empty() {
+                        if let Ok(res) =
+                            self.dispatch_bugs_to_explicit(&candidate_ids, "auto-dispatch")
+                        {
+                            bugs_dispatched.push(json!({
+                                "projectId": proj.id,
+                                "bugIds": candidate_ids,
+                                "liveCount": live_count,
+                                "idleThreshold": proj.auto_dispatch_idle_threshold,
+                                "result": res,
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+
+        json!({
+            "ok": true,
+            "auditsTriggered": audits_triggered,
+            "bugsDispatched": bugs_dispatched,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -948,6 +1085,70 @@ mod tests {
         let task = rt.get_task(&linked_task_id).unwrap();
         assert!(task.snapshot.directive.contains(&bug.bug_id));
         assert!(task.snapshot.directive.contains("重开 1 次"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn project_auto_audit_and_auto_dispatch_respect_toggles_and_thresholds() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-auto-pol-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("AutoProj", &dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+
+        // 1) Defaults MUST be OFF (false): evaluation does nothing even with 0 bugs and 0 running tasks
+        assert!(!ws.projects[0].auto_audit_enabled);
+        assert!(!ws.projects[0].auto_dispatch_bugs_enabled);
+        let r0 = rt.evaluate_project_automations();
+        assert_eq!(r0["auditsTriggered"].as_array().unwrap().len(), 0);
+        assert_eq!(r0["bugsDispatched"].as_array().unwrap().len(), 0);
+
+        // 2) Create 1 open bug (<= threshold 2) and enable auto-audit only
+        let bug = rt
+            .create_bug(
+                Some(&proj_id),
+                BugKind::Bug,
+                "示例缺陷",
+                "复现路径清晰",
+                Some("p1"),
+                Some("test"),
+                vec![],
+                vec![],
+                "user",
+            )
+            .unwrap();
+        let updated = rt
+            .update_project_with_automation(&proj_id, None, None, Some(true), Some(2), Some(false), Some(3))
+            .unwrap();
+        assert!(updated.auto_audit_enabled);
+        assert_eq!(updated.auto_audit_bug_threshold, 2);
+        assert!(!updated.auto_dispatch_bugs_enabled);
+
+        let r1 = rt.evaluate_project_automations();
+        assert_eq!(r1["auditsTriggered"].as_array().unwrap().len(), 1);
+        assert_eq!(r1["bugsDispatched"].as_array().unwrap().len(), 0);
+
+        // Second tick while audit task is still live must NOT double-trigger
+        let r1b = rt.evaluate_project_automations();
+        assert_eq!(r1b["auditsTriggered"].as_array().unwrap().len(), 0);
+
+        // 3) Enable auto-dispatch with idle threshold 3 -> dispatches the open bug to `<proj_id>:explicit`
+        rt.update_project_with_automation(&proj_id, None, None, Some(false), None, Some(true), Some(3))
+            .unwrap();
+        let r2 = rt.evaluate_project_automations();
+        assert_eq!(r2["bugsDispatched"].as_array().unwrap().len(), 1);
+        assert_eq!(r2["bugsDispatched"][0]["bugIds"][0], bug.bug_id);
+        let after = rt.get_bug(&bug.bug_id).unwrap();
+        assert_eq!(after.status, BugStatus::InProgress);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

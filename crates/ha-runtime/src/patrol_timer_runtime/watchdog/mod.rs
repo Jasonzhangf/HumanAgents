@@ -208,6 +208,7 @@ impl KernelRuntime {
                 let _ = rt.detect_stalled_active_tasks(threshold_secs);
                 let _ = rt.detect_zombie_lifecycle_tasks(threshold_secs);
                 let _ = rt.inspect_task_anomalies();
+                let _ = rt.evaluate_project_automations();
             }
         });
     }
