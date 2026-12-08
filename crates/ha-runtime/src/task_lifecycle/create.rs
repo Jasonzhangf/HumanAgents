@@ -108,6 +108,14 @@ impl KernelRuntime {
         images: &[ImageAttachment],
         banner_tag: &str,
     ) -> Result<ProjectedTask, KernelError> {
+        // Never append `task.input` onto a task currently `Blocked` or `Waiting` on an active
+        // approval/ask — `task.input` clears `pending_approval` without unblocking the task,
+        // which would orphan the approval and cause projection to synthesize a fallback card.
+        if !existing_closed && matches!(existing_status, TaskStatus::Waiting | TaskStatus::Blocked) {
+            return self
+                .get_task(existing_tid)
+                .ok_or_else(|| KernelError::UnknownTask(existing_tid.to_string()));
+        }
         if existing_closed
             || matches!(
                 existing_status,
@@ -800,6 +808,73 @@ mod tests {
             created.snapshot.current_owner.as_deref(),
             Some("proj-demo:implicit")
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Regression test: an internal `:implicit` task escalated (`Blocked`) to `:explicit` must
+    /// NEVER lose its `pending_approval` on `reuse_or_reopen_session` AND projection fallback
+    /// must NEVER fabricate `requires_human = true` when `current_owner` is `:explicit`.
+    #[tokio::test]
+    async fn blocked_implicit_task_never_fabricates_human_approval_or_wipes_pending_approval() {
+        let (rt, dir) = isolated_runtime();
+        let ws = rt.create_workspace("DemoProj", &dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+        let implicit_key = format!("{proj_id}:implicit");
+        let explicit_key = format!("{proj_id}:explicit");
+
+        let mut inp = input_with_target(Some(&implicit_key), Some(&implicit_key));
+        inp.project_id = Some(proj_id.clone());
+        inp.creator_id = Some(explicit_key.clone());
+        inp.ticket_id = Some("tkt-demo-0042".into());
+        let created = rt
+            .create_task(inp, false, CreateTrustLevel::Internal)
+            .expect("create implicit task");
+        let tid = created.snapshot.task_id.clone();
+
+        // Escalate via agent-to-agent `ask.agent` -> Blocked, current_owner = explicit, requires_human = false
+        let blocked = rt
+            .escalate_task_agent_ask(&tid, "内部方案阻塞，请显式 Manager 协调", &[], &implicit_key)
+            .expect("escalate agent ask");
+        let ap_before = blocked.snapshot.pending_approval.clone().expect("pending_approval set");
+        assert!(!ap_before.requires_human);
+        assert_eq!(ap_before.current_approver, explicit_key);
+
+        // Reusing the blocked implicit session MUST NOT wipe `pending_approval` via `task.input`
+        let reused = rt
+            .reuse_or_reopen_session(
+                &tid,
+                TaskStatus::Blocked,
+                false,
+                "repeat dispatch",
+                "should not wipe approval",
+                Some("tkt-demo-0042"),
+                &[],
+                "复用/唤醒隐式 Session",
+            )
+            .expect("reuse blocked session");
+        let ap_after = reused.snapshot.pending_approval.expect("pending_approval preserved");
+        assert_eq!(ap_after.approval_id, ap_before.approval_id);
+        assert!(!ap_after.requires_human);
+
+        // Even if a historical snapshot already has `status == Blocked`, `current_owner == explicit`,
+        // and `pending_approval == None`, projection fallback MUST NOT fabricate `requires_human = true`.
+        {
+            let mut st = rt.state.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(s) = st.tasks.get_mut(&tid) {
+                s.pending_approval = None;
+                s.current_owner = Some(explicit_key.clone());
+                s.status = TaskStatus::Blocked;
+            }
+        }
+        let proj = rt.get_task(&tid).expect("get projected task");
+        let fallback_ap = proj.snapshot.pending_approval.expect("fallback approval projected");
+        assert_eq!(fallback_ap.requested_by, implicit_key);
+        assert_eq!(fallback_ap.current_approver, explicit_key);
+        assert!(
+            !fallback_ap.requires_human,
+            "blocked :implicit task must NEVER escalate to requires_human=true in projection"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

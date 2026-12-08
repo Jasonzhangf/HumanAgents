@@ -245,13 +245,28 @@ impl KernelRuntime {
             } else {
                 ha_types::ApprovalKind::Feedback
             };
+            // Always identify the requester by the executing task's own `agent_key` first
+            // (NOT `current_owner`, which during `Blocked` points to the upstream Explicit approver!).
+            // Otherwise an internal `:implicit` task escalated to `:explicit` would falsely look like
+            // an Explicit Agent asking the human (`requires_human = true`).
             let req_by = effective
-                .current_owner
+                .agent_key
                 .clone()
-                .or_else(|| effective.agent_key.clone())
+                .or_else(|| effective.current_owner.clone())
                 .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
-            let (chain, origin, approver, req_human) =
+            let (chain, origin, approver, mut req_human) =
                 self.build_escalation_chain(&effective, &req_by, &kind);
+            // Hard invariant: read-only projection fallback MUST NEVER fabricate `requires_human = true`
+            // for non-explicit (`:implicit`, `:memory`, `design:`, or subagent) tasks.
+            let is_non_explicit_task = effective.subagent_role.is_some()
+                || req_by.starts_with("design:")
+                || !matches!(
+                    ha_types::ConsoleAgentRole::from_agent_key(&req_by),
+                    ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+                );
+            if is_non_explicit_task {
+                req_human = false;
+            }
             let reason = effective
                 .waiting_question
                 .clone()
