@@ -673,12 +673,34 @@ export async function openPanel(kind, taskId, els) {
             <option value="bug">Bug（缺陷/异常）</option>
             <option value="feature">Feature（新需求）</option>
           </select>
+          <select id="panel-bug-severity" class="bug-select" title="重要程度优先级">
+            <option value="p0">P0 · 紧急阻断</option>
+            <option value="p1">P1 · 重要缺陷</option>
+            <option value="p2" selected>P2 · 一般问题</option>
+            <option value="p3">P3 · 轻微优化</option>
+          </select>
           <input type="text" id="panel-bug-title" placeholder="标题..." required />
           <input type="text" id="panel-bug-desc" placeholder="描述或复现路径（可选）" />
           <button type="submit" class="send-btn">登记</button>
         </form>
       </div>
     `;
+
+    const resolveBugSeverity = (b) => {
+      const raw = String(b?.severity || '').trim().toLowerCase();
+      if (['p0', 'p1', 'p2', 'p3'].includes(raw)) return raw;
+      const upper = String(b?.title || '').toUpperCase();
+      for (const lv of ['P0', 'P1', 'P2', 'P3']) {
+        if (upper.includes(`[${lv}]`)) return lv.toLowerCase();
+      }
+      return 'p2';
+    };
+    const bugSeverityRank = (b) => ({ p0: 0, p1: 1, p2: 2, p3: 3 }[resolveBugSeverity(b)] ?? 4);
+    const sortedLedgerBugs = [...ledgerBugs].sort((a, b) => {
+      const diff = bugSeverityRank(a) - bugSeverityRank(b);
+      if (diff !== 0) return diff;
+      return String(b?.updatedAt || '').localeCompare(String(a?.updatedAt || ''));
+    });
 
     const statusLabelMap = {
       open: '待处理',
@@ -687,14 +709,18 @@ export async function openPanel(kind, taskId, els) {
       resolved: '已解决',
       closed: '已关闭',
     };
-    const dispatchableBugs = ledgerBugs.filter((b) => !['resolved', 'closed'].includes(b.status));
+    const dispatchableBugs = sortedLedgerBugs.filter((b) => !['resolved', 'closed'].includes(b.status));
+    const top5Count = Math.min(5, dispatchableBugs.length);
     const batchBarHtml = dispatchableBugs.length > 0
       ? `
         <div class="bug-batch-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 10px;margin-bottom:8px;border-radius:8px;background:var(--surface);border:1px solid var(--divider);">
-          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;color:var(--text);">
-            <input type="checkbox" id="bug-select-all-chk" />
-            <span>全选可派发（${dispatchableBugs.length} 项）</span>
-          </label>
+          <div style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;color:var(--text);">
+              <input type="checkbox" id="bug-select-all-chk" />
+              <span>全选可派发（${dispatchableBugs.length} 项）</span>
+            </label>
+            <button type="button" class="subtle-btn" id="bug-select-top5-btn" title="按 P0→P1→P2→P3 重要程度自动选中前 ${top5Count} 项可派发 Bug">⚡ 选中前 ${top5Count} 项</button>
+          </div>
           <div style="display:inline-flex;align-items:center;gap:8px;">
             <span class="task-meta" id="bug-selected-count">已选 0 项</span>
             <button type="button" class="send-btn" id="bug-batch-dispatch-btn" disabled>批量派发处理</button>
@@ -702,11 +728,13 @@ export async function openPanel(kind, taskId, els) {
         </div>
       `
       : '';
-    const listHtml = ledgerBugs.length === 0
+    const listHtml = sortedLedgerBugs.length === 0
       ? '<div class="msg system">当前范围暂无匹配的 Bug / Feature 记录。</div>'
-      : `${batchBarHtml}<div class="bug-ledger-list">${ledgerBugs.map((b) => {
+      : `${batchBarHtml}<div class="bug-ledger-list">${sortedLedgerBugs.map((b) => {
           const isClosed = ['resolved', 'closed'].includes(b.status);
           const isInProgress = b.status === 'in_progress';
+          const sev = resolveBugSeverity(b);
+          const sevBadge = `<span class="bug-sev-pill is-${esc(sev)}">${esc(sev.toUpperCase())}</span>`;
           const kindBadge = b.kind === 'feature'
             ? '<span class="bug-kind-pill is-feat">FEAT</span>'
             : '<span class="bug-kind-pill is-bug">BUG</span>';
@@ -755,6 +783,7 @@ export async function openPanel(kind, taskId, els) {
               <div class="bug-card-head">
                 <div class="bug-card-left">
                   ${selectChk}
+                  ${sevBadge}
                   ${kindBadge}
                   <code class="bug-id-code">${esc(b.bugId)}</code>
                   ${stBadge}
@@ -818,6 +847,11 @@ export async function openPanel(kind, taskId, els) {
     document.getElementById('bug-select-all-chk')?.addEventListener('change', (ev) => {
       const checked = Boolean(ev.target?.checked);
       targetContentEl.querySelectorAll('input.bug-select-chk').forEach((c) => { c.checked = checked; });
+      syncBatchSelectionUi();
+    });
+    document.getElementById('bug-select-top5-btn')?.addEventListener('click', () => {
+      const chks = Array.from(targetContentEl.querySelectorAll('input.bug-select-chk'));
+      chks.forEach((c, idx) => { c.checked = idx < 5; });
       syncBatchSelectionUi();
     });
     targetContentEl.querySelectorAll('input.bug-select-chk').forEach((chk) => {
@@ -890,12 +924,14 @@ export async function openPanel(kind, taskId, els) {
     document.getElementById('panel-bug-create-form')?.addEventListener('submit', async (ev) => {
       ev.preventDefault();
       const kindVal = document.getElementById('panel-bug-kind')?.value || 'bug';
+      const sevVal = document.getElementById('panel-bug-severity')?.value || 'p2';
       const titleVal = document.getElementById('panel-bug-title')?.value.trim() || '';
       const descVal = document.getElementById('panel-bug-desc')?.value.trim() || '';
       if (!titleVal) return;
       await apiClient.createBug({
         projectId: scopeProjId || undefined,
         kind: kindVal,
+        severity: sevVal,
         title: titleVal,
         description: descVal || titleVal,
         source: 'user',

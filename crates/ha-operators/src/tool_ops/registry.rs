@@ -257,12 +257,12 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
                     "kind": { "type": "string", "enum": ["bug", "feature"], "description": "Use 'bug' for defects/detected issues and 'feature' for new user requirements." },
                     "title": { "type": "string" },
                     "description": { "type": "string" },
-                    "severity": { "type": "string", "enum": ["p0", "p1", "p2", "p3"] },
+                    "severity": { "type": "string", "enum": ["p0", "p1", "p2", "p3"], "description": "Required priority/severity: p0 (blocker/data loss/security), p1 (major defect/core path broken), p2 (normal issue/feature), p3 (minor/cosmetic)." },
                     "source": { "type": "string", "enum": ["user", "patrol", "reviewer", "test", "runtime"] },
                     "tags": { "type": "array", "items": { "type": "string" } },
                     "evidence": { "type": "array", "items": { "type": "string" } }
                 },
-                "required": ["kind", "title", "description"]
+                "required": ["kind", "title", "description", "severity"]
             }),
         },
         ToolDefinition {

@@ -38,6 +38,32 @@ pub fn next_bug_id(existing: &[BugRecord], project_id: &str, kind: &BugKind) -> 
     format!("{prefix}{:04}", max_seq + 1)
 }
 
+pub fn normalize_bug_severity(severity: Option<&str>, title: &str) -> String {
+    if let Some(raw) = severity.map(str::trim).filter(|s| !s.is_empty()) {
+        let low = raw.to_ascii_lowercase();
+        if matches!(low.as_str(), "p0" | "p1" | "p2" | "p3") {
+            return low;
+        }
+    }
+    let upper = title.to_ascii_uppercase();
+    for (needle, norm) in [("[P0]", "p0"), ("[P1]", "p1"), ("[P2]", "p2"), ("[P3]", "p3")] {
+        if upper.contains(needle) {
+            return norm.to_string();
+        }
+    }
+    "p2".to_string()
+}
+
+pub fn bug_severity_rank(severity: Option<&str>, title: &str) -> u8 {
+    match normalize_bug_severity(severity, title).as_str() {
+        "p0" => 0,
+        "p1" => 1,
+        "p2" => 2,
+        "p3" => 3,
+        _ => 4,
+    }
+}
+
 pub fn fold_bug_journal(
     entries: Vec<JournalEntry>,
     project_id: Option<&str>,
@@ -121,7 +147,11 @@ pub fn fold_bug_journal(
         .filter(|b| kind.as_ref().map(|k| &b.kind == k).unwrap_or(true))
         .filter(|b| include_closed || !b.status.is_closed_like())
         .collect();
-    out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    out.sort_by(|a, b| {
+        bug_severity_rank(a.severity.as_deref(), &a.title)
+            .cmp(&bug_severity_rank(b.severity.as_deref(), &b.title))
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+    });
     out
 }
 

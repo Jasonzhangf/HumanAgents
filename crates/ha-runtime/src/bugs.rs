@@ -182,10 +182,10 @@ impl KernelRuntime {
                     desc_trimmed.to_string()
                 },
                 status: BugStatus::Open,
-                severity: severity
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| s.to_ascii_lowercase()),
+                severity: Some(ha_operators::bug_op::normalize_bug_severity(
+                    severity,
+                    title_trimmed,
+                )),
                 source: source
                     .map(str::trim)
                     .filter(|s| !s.is_empty())

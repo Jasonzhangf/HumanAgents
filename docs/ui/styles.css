@@ -4251,6 +4251,33 @@ html[data-ui-density="tablet"] .mem-preview-body {
   flex-wrap: wrap;
   min-width: 0;
 }
+.bug-sev-pill {
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 4px;
+  letter-spacing: 0.02em;
+}
+.bug-sev-pill.is-p0 {
+  background: rgba(239, 68, 68, 0.24);
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.55);
+}
+.bug-sev-pill.is-p1 {
+  background: rgba(249, 115, 22, 0.2);
+  color: #fdba74;
+  border: 1px solid rgba(249, 115, 22, 0.45);
+}
+.bug-sev-pill.is-p2 {
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.36);
+}
+.bug-sev-pill.is-p3 {
+  background: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+}
 .bug-kind-pill {
   font-size: 10.5px;
   font-weight: 700;
