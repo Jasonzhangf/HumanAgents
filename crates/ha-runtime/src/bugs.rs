@@ -68,70 +68,31 @@ impl KernelRuntime {
         // Ticket or live Task is actually handling the bug; otherwise fall back to `open`/`reopened`.
         let has_any_in_progress = bugs.iter().any(|b| b.status == BugStatus::InProgress);
         if has_any_in_progress {
-            let (live_task_ids, mut active_ticket_ids, live_task_texts) = {
+            // Single Source of Truth: reuse `compute_in_flight_ticket_ids` from `tickets.rs`
+            // so `list_bugs` and `reconcile_global_ticket_and_bug_states` never disagree.
+            let all_tickets = self.list_structured_tickets(None);
+            let active_ticket_ids =
+                self.compute_in_flight_ticket_ids(&all_tickets, chrono::Utc::now());
+            let live_task_texts: Vec<String> = {
                 let st = self.read_state();
-                let mut ids = std::collections::HashSet::new();
-                let mut tkts = std::collections::HashSet::new();
-                let mut texts = Vec::new();
-                for t in st.tasks.values() {
-                    if t.archived {
-                        continue;
-                    }
-                    let is_active = st.active.contains(&t.task_id)
-                        && t.status != ha_types::TaskStatus::Waiting;
-                    let is_queued = !is_active && st.queue.iter().any(|q| q == &t.task_id);
-                    let eff_status = if is_active {
-                        ha_types::TaskStatus::Running
-                    } else if is_queued {
-                        ha_types::TaskStatus::Queued
-                    } else if t.status == ha_types::TaskStatus::Running {
-                        ha_types::TaskStatus::Stopped
-                    } else {
-                        t.status
-                    };
-                    if matches!(
-                        eff_status,
-                        ha_types::TaskStatus::Created
-                            | ha_types::TaskStatus::Queued
-                            | ha_types::TaskStatus::Running
-                            | ha_types::TaskStatus::Waiting
-                            | ha_types::TaskStatus::Blocked
-                    ) {
-                        ids.insert(t.task_id.clone());
-                        if let Some(tid) = &t.ticket_id {
-                            tkts.insert(tid.clone());
-                        }
-                        texts.push(format!("{} {}", t.title, t.directive).to_lowercase());
-                    }
-                }
-                (ids, tkts, texts)
+                st.tasks
+                    .values()
+                    .filter(|t| {
+                        !t.archived
+                            && !Self::is_shared_main_session_task(t)
+                            && matches!(
+                                t.status,
+                                ha_types::TaskStatus::Created
+                                    | ha_types::TaskStatus::Queued
+                                    | ha_types::TaskStatus::Running
+                                    | ha_types::TaskStatus::Waiting
+                                    | ha_types::TaskStatus::Blocked
+                                    | ha_types::TaskStatus::ReadyForReview
+                            )
+                    })
+                    .map(|t| format!("{} {}", t.title, t.directive).to_lowercase())
+                    .collect()
             };
-            let now_utc = chrono::Utc::now();
-            for tkt in self.list_structured_tickets(None) {
-                let is_open_tkt = matches!(
-                    tkt.status,
-                    ha_types::TicketStatus::Open
-                        | ha_types::TicketStatus::Triaged
-                        | ha_types::TicketStatus::InProgress
-                );
-                if is_open_tkt {
-                    let has_live_linked_task = tkt
-                        .linked_task_id
-                        .as_deref()
-                        .map(|tid| live_task_ids.contains(tid))
-                        .unwrap_or(false);
-                    let fresh_triage_ticket = matches!(
-                        tkt.status,
-                        ha_types::TicketStatus::Open | ha_types::TicketStatus::Triaged
-                    ) && chrono::DateTime::parse_from_rfc3339(&tkt.updated_at)
-                        .ok()
-                        .map(|dt| (now_utc - dt.with_timezone(&chrono::Utc)).num_minutes() < 10)
-                        .unwrap_or(false);
-                    if has_live_linked_task || fresh_triage_ticket {
-                        active_ticket_ids.insert(tkt.ticket_id);
-                    }
-                }
-            }
             for b in &mut bugs {
                 if b.status == BugStatus::InProgress {
                     let has_active_ticket = b
@@ -390,6 +351,10 @@ impl KernelRuntime {
             "（若当前已有其他并发 Bug/需求在处理中，请为其分配独立的隐式 Agent 并发推进，避免相互阻塞）".to_string()
         };
 
+        let is_batch = unique_ids.len() > 1;
+        let mut batch_by_proj: std::collections::BTreeMap<String, Vec<(String, String, String, String)>> =
+            std::collections::BTreeMap::new();
+
         for bid in &unique_ids {
             let Some(bug) = self.get_bug(bid) else {
                 errors.push(json!({ "bugId": bid, "error": format!("未找到 Bug：{bid}") }));
@@ -413,7 +378,9 @@ impl KernelRuntime {
                 batch_hint,
                 bug.description
             );
-            match self.create_structured_ticket_with_bugs(
+            // When batching >1 bug, suppress per-ticket Explicit wakeup and send ONE consolidated
+            // batch wakeup per project after all independent Tickets are created.
+            match self.create_structured_ticket_with_wakeup_opt(
                 &target_proj,
                 kind_str,
                 &ticket_title,
@@ -422,8 +389,18 @@ impl KernelRuntime {
                 actor,
                 None,
                 &[bug.bug_id.clone()],
+                None,
+                is_batch,
             ) {
                 Ok(tkt) => {
+                    if is_batch {
+                        batch_by_proj.entry(target_proj.clone()).or_default().push((
+                            tkt.ticket_id.clone(),
+                            bug.bug_id.clone(),
+                            bug.title.clone(),
+                            bug.severity.clone().unwrap_or_else(|| "p2".into()),
+                        ));
+                    }
                     dispatched.push(json!({
                         "bugId": bug.bug_id,
                         "ticketId": tkt.ticket_id,
@@ -435,6 +412,40 @@ impl KernelRuntime {
                     errors.push(json!({ "bugId": bug.bug_id, "error": e.to_string() }));
                 }
             }
+        }
+
+        // Single consolidated wakeup per project for batch dispatches (zero N-times wakeup spam)
+        for (target_proj, items) in batch_by_proj {
+            let explicit_key = ha_types::default_explicit_agent_for_project(&target_proj);
+            let target_cwd = self.find_project_cwd(&target_proj);
+            let list_block = items
+                .iter()
+                .map(|(tid, bid, title, sev)| format!("- {tid} | [{bid}] ({sev}) {title}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let batch_directive = format!(
+                "[批量 Bug 派发清单 · 共 {} 单 · 来自 {}]\n{}\n\n请作为项目「{}」显式 Agent 一次性完成分诊并并发派发：\n1. 为每张独立 Ticket 分别调用 task.create 派发给独立隐式 Agent 并发执行（绑定对应 ticketId）；\n2. 若发现重复或已解决项，直接调用 ticket.reject / ticket.resolve 收口；\n3. 切勿串行阻塞。",
+                items.len(),
+                actor,
+                list_block,
+                target_proj
+            );
+            let _ = self.create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: format!("批量派发 Bug 分诊（{} 单）", items.len()),
+                    directive: batch_directive,
+                    project_id: Some(target_proj),
+                    parent_task_id: None,
+                    ticket_id: None,
+                    creator_id: Some(actor.to_string()),
+                    initial_owner: Some(explicit_key.clone()),
+                    agent_key: Some(explicit_key),
+                    workspace_cwd: target_cwd,
+                    ..Default::default()
+                },
+                true,
+                crate::CreateTrustLevel::Internal,
+            );
         }
 
         Ok(json!({
@@ -859,7 +870,92 @@ impl KernelRuntime {
             .remove(proj_id);
     }
 
-    /// Returns live per-project auto-dispatch status (in-progress count, target, cooldown countdown,
+    /// Single Source of Truth evaluating a project's auto-dispatch gate state.
+    /// Shared by both `get_auto_dispatch_status_map` (UI) and `evaluate_project_automations` (execution)
+    /// so UI status and execution gate never diverge.
+    fn compute_project_dispatch_gate(
+        proj: &crate::ProjectNode,
+        pool_tier: ha_operators::provider_health_op::ProviderPoolHealthTier,
+        in_progress: usize,
+        open_count: usize,
+        pending_triage: usize,
+        dispatch_cooldown_env: Option<u64>,
+        last_rec: Option<&(std::time::Instant, i64, usize)>,
+        now_ms: i64,
+    ) -> (&'static str, String, usize, u64, u64, Option<i64>) {
+        use ha_operators::provider_health_op::ProviderPoolHealthTier;
+        let configured_target = proj.auto_dispatch_idle_threshold;
+        let effective_target = if pool_tier == ProviderPoolHealthTier::Degraded {
+            configured_target.min(1)
+        } else {
+            configured_target
+        };
+        let cooldown_secs =
+            dispatch_cooldown_env.unwrap_or(proj.auto_dispatch_cooldown_secs.max(30));
+        // When project has active in-progress work, use full replenishment cooldown;
+        // when completely idle (in_progress == 0 && pending_triage == 0), only apply a short 30s anti-spin debounce.
+        let effective_cooldown_secs = if in_progress > 0 {
+            cooldown_secs
+        } else {
+            cooldown_secs.min(30)
+        };
+        let cooldown_remaining_secs = last_rec
+            .map(|(inst, _, _)| effective_cooldown_secs.saturating_sub(inst.elapsed().as_secs()))
+            .unwrap_or(0);
+        let next_eligible_at_ms = if cooldown_remaining_secs > 0 {
+            Some(now_ms + (cooldown_remaining_secs as i64) * 1000)
+        } else {
+            None
+        };
+
+        let (phase, label) = if !proj.auto_dispatch_bugs_enabled {
+            ("disabled", "已关闭".to_string())
+        } else if pool_tier == ProviderPoolHealthTier::Outage {
+            ("outage_paused", "已暂停（模型池故障）".to_string())
+        } else if pool_tier == ProviderPoolHealthTier::Degraded
+            && in_progress >= effective_target
+            && in_progress < configured_target
+        {
+            (
+                "degraded_throttled",
+                format!("处理中 {in_progress}/{configured_target} · 显式链路降级限流(≤1)"),
+            )
+        } else if in_progress >= effective_target {
+            ("full", format!("处理中 {in_progress}/{effective_target} · 已满"))
+        } else if pending_triage > 0 {
+            (
+                "awaiting_triage",
+                format!("处理中 {in_progress}/{effective_target} · 待显式分诊 {pending_triage} 单"),
+            )
+        } else if open_count == 0 {
+            (
+                "no_candidates",
+                format!("处理中 {in_progress}/{effective_target} · 无待派发 Bug"),
+            )
+        } else if cooldown_remaining_secs > 0 {
+            let mm = cooldown_remaining_secs / 60;
+            let ss = cooldown_remaining_secs % 60;
+            (
+                "cooldown",
+                format!("处理中 {in_progress}/{effective_target} · 补齐冷却 {mm:02}:{ss:02}"),
+            )
+        } else {
+            (
+                "ready",
+                format!("处理中 {in_progress}/{effective_target} · 即将补齐"),
+            )
+        };
+        (
+            phase,
+            label,
+            effective_target,
+            cooldown_secs,
+            cooldown_remaining_secs,
+            next_eligible_at_ms,
+        )
+    }
+
+    /// Returns live per-project auto-dispatch status (in-progress count, target, backpressure gate,
     /// provider health tier, and human-readable status label) for immediate UI visibility.
     pub fn get_auto_dispatch_status_map(&self) -> Value {
         let global_pool_tier = self.provider_pool_health_tier();
@@ -886,6 +982,7 @@ impl KernelRuntime {
                 .collect()
         };
         let all_active_bugs = self.list_bugs(None, None, false);
+        let all_tickets = self.list_structured_tickets(None);
         let now_ms = chrono::Utc::now().timestamp_millis();
         let map_guard = auto_dispatch_runtime_map()
             .lock()
@@ -903,69 +1000,28 @@ impl KernelRuntime {
                     }
                 }
             }
-            let configured_target = proj.auto_dispatch_idle_threshold;
-            let effective_target = if pool_tier
-                == ha_operators::provider_health_op::ProviderPoolHealthTier::Degraded
-            {
-                configured_target.min(1)
-            } else {
-                configured_target
-            };
-            let cooldown_secs =
-                dispatch_cooldown_env.unwrap_or(proj.auto_dispatch_cooldown_secs.max(30));
-            let rec = map_guard.get(&proj.id);
-            let cooldown_remaining_secs = rec
-                .map(|(inst, _, _)| {
-                    let elapsed = inst.elapsed().as_secs();
-                    cooldown_secs.saturating_sub(elapsed)
+            let pending_triage = all_tickets
+                .iter()
+                .filter(|t| {
+                    t.project_id == proj.id
+                        && t.status == ha_types::TicketStatus::Open
+                        && t.linked_task_id.as_deref().map(str::trim).unwrap_or("").is_empty()
                 })
-                .unwrap_or(0);
-            let next_eligible_at_ms = if cooldown_remaining_secs > 0 {
-                Some(now_ms + (cooldown_remaining_secs as i64) * 1000)
-            } else {
-                None
-            };
+                .count();
+            let rec = map_guard.get(&proj.id);
+            let (phase, label, effective_target, cooldown_secs, cooldown_remaining_secs, next_eligible_at_ms) =
+                Self::compute_project_dispatch_gate(
+                    &proj,
+                    pool_tier,
+                    in_progress,
+                    open_count,
+                    pending_triage,
+                    dispatch_cooldown_env,
+                    rec,
+                    now_ms,
+                );
             let last_dispatched_at_ms = rec.map(|(_, ts, _)| *ts);
             let last_dispatched_count = rec.map(|(_, _, cnt)| *cnt).unwrap_or(0);
-
-            let (phase, label) = if !proj.auto_dispatch_bugs_enabled {
-                ("disabled", "已关闭".to_string())
-            } else if pool_tier
-                == ha_operators::provider_health_op::ProviderPoolHealthTier::Outage
-            {
-                ("outage_paused", "已暂停（模型池故障）".to_string())
-            } else if cooldown_remaining_secs > 0 {
-                let mm = cooldown_remaining_secs / 60;
-                let ss = cooldown_remaining_secs % 60;
-                (
-                    "cooldown",
-                    format!("处理中 {in_progress}/{effective_target} · 冷却中 {mm:02}:{ss:02}"),
-                )
-            } else if pool_tier
-                == ha_operators::provider_health_op::ProviderPoolHealthTier::Degraded
-                && in_progress >= effective_target
-                && in_progress < configured_target
-            {
-                (
-                    "degraded_throttled",
-                    format!("处理中 {in_progress}/{configured_target} · 模型池降级限流(≤1)"),
-                )
-            } else if in_progress >= effective_target {
-                (
-                    "full",
-                    format!("处理中 {in_progress}/{effective_target} · 已满"),
-                )
-            } else if open_count == 0 {
-                (
-                    "no_candidates",
-                    format!("处理中 {in_progress}/{effective_target} · 无待派发 Bug"),
-                )
-            } else {
-                (
-                    "ready",
-                    format!("处理中 {in_progress}/{effective_target} · 即将补齐"),
-                )
-            };
 
             out.insert(
                 proj.id.clone(),
@@ -973,7 +1029,8 @@ impl KernelRuntime {
                     "enabled": proj.auto_dispatch_bugs_enabled,
                     "inProgressCount": in_progress,
                     "openCount": open_count,
-                    "configuredThreshold": configured_target,
+                    "pendingTriageCount": pending_triage,
+                    "configuredThreshold": proj.auto_dispatch_idle_threshold,
                     "effectiveThreshold": effective_target,
                     "cooldownSecs": cooldown_secs,
                     "cooldownRemainingSecs": cooldown_remaining_secs,
@@ -1106,67 +1163,76 @@ impl KernelRuntime {
                 }
             }
 
-            // 2. Auto-Dispatch Bugs:
-            //    - Criterion: count this project's `InProgress` bugs (NOT global running tasks),
-            //      because Explicit Agent needs time to audit & route dispatched bugs into tasks.
-            //    - Delayed Replenishment (cooldown): enforce a per-project cooldown window between
-            //      consecutive auto-dispatches so patrol ticks never spin in the gap and flood
-            //      Explicit Agent before it finishes routing the previous batch.
-            //    - When provider pool is degraded, throttle target in-progress bugs to at most 1.
+            // 2. Auto-Dispatch Bugs: driven strictly by `compute_project_dispatch_gate` (same gate as UI).
             if proj.auto_dispatch_bugs_enabled {
-                let target_in_progress = if dispatch_degraded {
-                    proj.auto_dispatch_idle_threshold.min(1)
+                let proj_bugs = self.list_bugs(Some(&proj.id), None, false);
+                let in_progress_count = proj_bugs
+                    .iter()
+                    .filter(|b| b.status == BugStatus::InProgress)
+                    .count();
+                let open_count = proj_bugs
+                    .iter()
+                    .filter(|b| matches!(b.status, BugStatus::Open | BugStatus::Reopened))
+                    .count();
+                let pending_triage = self
+                    .list_structured_tickets(Some(&proj.id))
+                    .into_iter()
+                    .filter(|t| {
+                        t.status == ha_types::TicketStatus::Open
+                            && t.linked_task_id.as_deref().map(str::trim).unwrap_or("").is_empty()
+                    })
+                    .count();
+                let dispatch_tier = if dispatch_degraded {
+                    ha_operators::provider_health_op::ProviderPoolHealthTier::Degraded
                 } else {
-                    proj.auto_dispatch_idle_threshold
+                    ha_operators::provider_health_op::ProviderPoolHealthTier::Healthy
                 };
-                let dispatch_cooldown_secs =
-                    dispatch_cooldown_env.unwrap_or(proj.auto_dispatch_cooldown_secs.max(30));
-                let within_dispatch_cooldown = {
+                let (phase, _, target_in_progress, dispatch_cooldown_secs, _, _) = {
                     let map = auto_dispatch_runtime_map()
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
-                    map.get(&proj.id)
-                        .map(|(t, _, _)| t.elapsed() < Duration::from_secs(dispatch_cooldown_secs))
-                        .unwrap_or(false)
+                    Self::compute_project_dispatch_gate(
+                        &proj,
+                        dispatch_tier,
+                        in_progress_count,
+                        open_count,
+                        pending_triage,
+                        dispatch_cooldown_env,
+                        map.get(&proj.id),
+                        chrono::Utc::now().timestamp_millis(),
+                    )
                 };
-                if !within_dispatch_cooldown {
-                    let proj_bugs = self.list_bugs(Some(&proj.id), None, false);
-                    let in_progress_count = proj_bugs
-                        .iter()
-                        .filter(|b| b.status == BugStatus::InProgress)
-                        .count();
-                    if in_progress_count < target_in_progress {
-                        let slots = target_in_progress - in_progress_count;
-                        let candidate_ids: Vec<String> = proj_bugs
-                            .into_iter()
-                            .filter(|b| matches!(b.status, BugStatus::Open | BugStatus::Reopened))
-                            .take(slots)
-                            .map(|b| b.bug_id)
-                            .collect();
-                        if !candidate_ids.is_empty() {
-                            if let Ok(res) =
-                                self.dispatch_bugs_to_explicit(&candidate_ids, "auto-dispatch")
-                            {
-                                auto_dispatch_runtime_map()
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .insert(
-                                        proj.id.clone(),
-                                        (
-                                            Instant::now(),
-                                            chrono::Utc::now().timestamp_millis(),
-                                            candidate_ids.len(),
-                                        ),
-                                    );
-                                bugs_dispatched.push(json!({
-                                    "projectId": proj.id,
-                                    "bugIds": candidate_ids,
-                                    "inProgressBugs": in_progress_count,
-                                    "targetInProgress": target_in_progress,
-                                    "cooldownSecs": dispatch_cooldown_secs,
-                                    "result": res,
-                                }));
-                            }
+                if phase == "ready" && in_progress_count < target_in_progress {
+                    let slots = target_in_progress - in_progress_count;
+                    let candidate_ids: Vec<String> = proj_bugs
+                        .into_iter()
+                        .filter(|b| matches!(b.status, BugStatus::Open | BugStatus::Reopened))
+                        .take(slots)
+                        .map(|b| b.bug_id)
+                        .collect();
+                    if !candidate_ids.is_empty() {
+                        if let Ok(res) =
+                            self.dispatch_bugs_to_explicit(&candidate_ids, "auto-dispatch")
+                        {
+                            auto_dispatch_runtime_map()
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(
+                                    proj.id.clone(),
+                                    (
+                                        Instant::now(),
+                                        chrono::Utc::now().timestamp_millis(),
+                                        candidate_ids.len(),
+                                    ),
+                                );
+                            bugs_dispatched.push(json!({
+                                "projectId": proj.id,
+                                "bugIds": candidate_ids,
+                                "inProgressBugs": in_progress_count,
+                                "targetInProgress": target_in_progress,
+                                "cooldownSecs": dispatch_cooldown_secs,
+                                "result": res,
+                            }));
                         }
                     }
                 }
@@ -1282,8 +1348,17 @@ mod tests {
         assert_eq!(after_tkt.status, BugStatus::InProgress);
         assert!(after_tkt.linked_ticket_ids.contains(&tkt.ticket_id));
 
-        let linked_task_id = tkt.linked_task_id.expect("ticket should create triage task");
-        let task = rt.get_task(&linked_task_id).unwrap();
+        // Cross-project ticket wakes the project's Explicit Main Session without misbinding `linked_task_id`
+        assert!(
+            tkt.linked_task_id.is_none(),
+            "shared Explicit Main Session must NOT be bound as Ticket.linked_task_id"
+        );
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+        let task = rt
+            .list_tasks(Some(&proj_id))
+            .into_iter()
+            .find(|t| t.snapshot.agent_key.as_deref() == Some(explicit_key.as_str()))
+            .expect("explicit triage session should be woken");
         assert!(task.snapshot.directive.contains(&bug.bug_id));
         assert!(task.snapshot.directive.contains("重开 1 次"));
 

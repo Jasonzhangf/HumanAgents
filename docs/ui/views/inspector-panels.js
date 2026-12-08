@@ -637,6 +637,7 @@ export async function openPanel(kind, taskId, els) {
       const effTarget = Number(st.effectiveThreshold || st.configuredThreshold || 10);
       const colorMap = {
         cooldown: { bg: 'rgba(56,189,248,0.14)', border: 'rgba(56,189,248,0.4)', fg: '#7dd3fc' },
+        awaiting_triage: { bg: 'rgba(139,92,246,0.15)', border: 'rgba(139,92,246,0.42)', fg: '#c4b5fd' },
         ready: { bg: 'rgba(34,197,94,0.14)', border: 'rgba(34,197,94,0.4)', fg: '#86efac' },
         full: { bg: 'rgba(16,185,129,0.12)', border: 'rgba(16,185,129,0.35)', fg: '#6ee7b7' },
         degraded_throttled: { bg: 'rgba(245,158,11,0.15)', border: 'rgba(245,158,11,0.45)', fg: '#fcd34d' },
@@ -644,7 +645,8 @@ export async function openPanel(kind, taskId, els) {
         no_candidates: { bg: 'rgba(148,163,184,0.12)', border: 'rgba(148,163,184,0.3)', fg: '#cbd5e1' },
       };
       const c = colorMap[phase] || colorMap.no_candidates;
-      return `<span data-proj-auto-status="${esc(pid)}" data-auto-dispatch-live="1" data-next-eligible-ms="${nextMs > 0 ? String(nextMs) : ''}" data-in-progress="${String(inProg)}" data-effective-target="${String(effTarget)}" style="font-size:11.5px;margin-left:auto;padding:2px 8px;border-radius:999px;background:${c.bg};border:1px solid ${c.border};color:${c.fg};font-variant-numeric:tabular-nums;white-space:nowrap;">${esc(label)}</span>`;
+      const countdownAttr = phase === 'cooldown' && nextMs > 0 ? String(nextMs) : '';
+      return `<span data-proj-auto-status="${esc(pid)}" data-auto-dispatch-live="1" data-next-eligible-ms="${countdownAttr}" data-in-progress="${String(inProg)}" data-effective-target="${String(effTarget)}" style="font-size:11.5px;margin-left:auto;padding:2px 8px;border-radius:999px;background:${c.bg};border:1px solid ${c.border};color:${c.fg};font-variant-numeric:tabular-nums;white-space:nowrap;">${esc(label)}</span>`;
     };
     const ensureAutoDispatchCountdownTicker = () => {
       if (window.__haAutoDispatchCountdownTimer) return;

@@ -2699,8 +2699,9 @@ mod tests {
         }));
         let rt = KernelRuntime::new(cfg, true);
 
-        // Append a legacy-style Open ticket with no linkedTaskId directly into tickets.jsonl
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        // Append a forgotten Open ticket (> 5m old) with no linkedTaskId directly into tickets.jsonl
+        let stale_ts = (chrono::Utc::now() - chrono::Duration::minutes(6))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let mut data = BTreeMap::new();
         data.insert("ticketId".into(), Value::String("tkt-orphan-0001".into()));
         data.insert("projectId".into(), Value::String(ha_types::DEFAULT_GLOBAL_PROJECT_ID.into()));
@@ -2710,8 +2711,8 @@ mod tests {
         data.insert("status".into(), Value::String("open".into()));
         data.insert("assigneeAgentKey".into(), Value::String("global:implicit".into()));
         data.insert("fromAgentKey".into(), Value::String(ha_types::DEFAULT_CEO_AGENT_KEY.into()));
-        data.insert("createdAt".into(), Value::String(now.clone()));
-        data.insert("updatedAt".into(), Value::String(now));
+        data.insert("createdAt".into(), Value::String(stale_ts.clone()));
+        data.insert("updatedAt".into(), Value::String(stale_ts));
         rt.store
             .append(&rt.tickets_journal_path_for_test(), "ticket.created", data)
             .unwrap();
@@ -2720,15 +2721,17 @@ mod tests {
         let woken = res["wokenOrphanTickets"].as_array().unwrap();
         assert!(
             woken.iter().any(|v| v.as_str() == Some("tkt-orphan-0001")),
-            "orphan open ticket must be recovered: {res}"
+            "stale orphan open ticket (>5m, idle explicit) must be woken: {res}"
         );
+        // Single-entry invariant: Phase 4 nudges Explicit without hijacking `status` or
+        // misbinding a shared Explicit Main Session into `linked_task_id`.
         let updated = rt
             .list_structured_tickets(None)
             .into_iter()
             .find(|t| t.ticket_id == "tkt-orphan-0001")
             .unwrap();
-        assert_eq!(updated.status, ha_types::TicketStatus::InProgress);
-        assert!(updated.linked_task_id.is_some());
+        assert_eq!(updated.status, ha_types::TicketStatus::Open);
+        assert!(updated.linked_task_id.is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

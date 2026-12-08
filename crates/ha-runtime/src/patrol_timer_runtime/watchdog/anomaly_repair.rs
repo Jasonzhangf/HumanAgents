@@ -535,29 +535,41 @@ impl KernelRuntime {
             woken_reviewers.push(task.task_id);
         }
 
-        // Phase 4: detect orphan Open Tickets (no live linked task) created within 24h and
-        // fall back to the project's Explicit Agent so no dispatched ticket is silently lost.
+        // Phase 4: detect genuinely forgotten Open Tickets (> 5m old, no dedicated linked task,
+        // AND target project's Explicit Main Session is currently idle) and nudge Explicit once.
+        // Single-entry law: NEVER mutate `linked_task_id` or force `InProgress` with a shared
+        // Explicit Main Session — only Explicit dispatching a dedicated Implicit task binds `linked_task_id`.
         let mut woken_orphan_tickets: Vec<String> = Vec::new();
+        let now_utc = chrono::Utc::now();
         let open_tickets: Vec<ha_types::TicketRecord> = self
             .list_structured_tickets(None)
             .into_iter()
             .filter(|t| t.status == ha_types::TicketStatus::Open)
             .collect();
+        let mut grouped_by_proj: std::collections::BTreeMap<String, Vec<ha_types::TicketRecord>> =
+            std::collections::BTreeMap::new();
         for tkt in open_tickets {
             if let Ok(parsed_ts) = chrono::DateTime::parse_from_rfc3339(&tkt.created_at) {
-                if (chrono::Utc::now() - parsed_ts.with_timezone(&chrono::Utc)).num_seconds()
-                    > 86_400
-                {
+                let age_secs = (now_utc - parsed_ts.with_timezone(&chrono::Utc)).num_seconds();
+                // Skip brand-new tickets (< 5m triage grace) and stale tickets (> 24h)
+                if age_secs < 300 || age_secs > 86_400 {
                     continue;
                 }
             }
             let has_live_linked_task = tkt.linked_task_id.as_deref().map_or(false, |ltid| {
                 let st = self.read_state();
                 st.tasks.get(ltid).map_or(false, |snap| {
-                    !snap.archived && snap.stage != Some(TaskStage::Closed)
+                    !snap.archived
+                        && snap.stage != Some(TaskStage::Closed)
+                        && !Self::is_shared_main_session_task(snap)
                 })
             });
             if has_live_linked_task {
+                continue;
+            }
+            // If target project's Explicit Main Session is already Running/Queued, it is actively
+            // triaging its inbox — do NOT spam duplicate wakeup prompts.
+            if self.is_project_explicit_session_live(&tkt.project_id) {
                 continue;
             }
             let sig = format!("orphan_ticket:{}", tkt.ticket_id);
@@ -568,41 +580,49 @@ impl KernelRuntime {
                 }
                 st.patrol_woken_parents.insert(sig, "woken".into());
             }
-            let target_explicit = ha_types::default_explicit_agent_for_project(&tkt.project_id);
+            grouped_by_proj.entry(tkt.project_id.clone()).or_default().push(tkt);
+        }
+        // Send at most ONE consolidated reminder per idle project (not N stacked wakeups)
+        for (proj_id, tkts) in grouped_by_proj {
+            let target_explicit = ha_types::default_explicit_agent_for_project(&proj_id);
             let fallback_owner = if self.is_registered_agent(&target_explicit) {
                 target_explicit
             } else {
                 ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
             };
-            let target_cwd = self.find_project_cwd(&tkt.project_id);
+            let target_cwd = self.find_project_cwd(&proj_id);
+            let list_block = tkts
+                .iter()
+                .map(|t| format!("- {}：{}（指派：{}）", t.ticket_id, t.title, t.assignee_agent_key))
+                .collect::<Vec<_>>()
+                .join("\n");
             let recovery_directive = format!(
-                "[孤儿 Ticket 兜底唤醒 · {}]\n系统巡检发现工单「{}」（{}，指派目标：{}）仍处于 Open 状态，但没有任何在途执行任务。\n详情：{}\n\n请显式 Agent 立即核查：\n1. 若该工单仍有效且需执行，请立即调用 task.create 派发给本项目隐式 Agent（并更新工单关联）；\n2. 若该工单已被后续工单替代或作废，请调用 ticket.reject / ticket.resolve 关闭该工单并调用 task.close 收口。",
-                tkt.ticket_id, tkt.title, tkt.ticket_id, tkt.assignee_agent_key, tkt.description
+                "[待分诊 Open 工单提醒 · 共 {} 单]\n以下工单创建超过 5 分钟仍处于 Open 状态且尚无独立执行任务：\n{}\n\n请显式 Agent 核查并逐单处理：\n1. 仍需执行的工单请立即通过 task.create 派发给本项目隐式 Agent（将自动绑定 1:1 执行任务）；\n2. 已重复或过时的工单请调用 ticket.reject / ticket.resolve 关闭。",
+                tkts.len(),
+                list_block
             );
-            if let Ok(recovery_task) = self.create_task(
-                TaskCreateInput {
-                    title: format!("孤儿工单兜底 [{}] {}", tkt.ticket_id, tkt.title),
-                    directive: recovery_directive,
-                    project_id: Some(tkt.project_id.clone()),
-                    parent_task_id: None,
-                    ticket_id: Some(tkt.ticket_id.clone()),
-                    creator_id: Some("framework-monitor".into()),
-                    initial_owner: Some(fallback_owner.clone()),
-                    agent_key: Some(fallback_owner),
-                    workspace_cwd: target_cwd,
-                    ..Default::default()
-                },
-                true,
-            CreateTrustLevel::Internal,
-            ) {
-                let _ = self.update_structured_ticket(
-                    &tkt.ticket_id,
-                    "framework-monitor",
-                    Some(ha_types::TicketStatus::InProgress),
-                    Some(&recovery_task.snapshot.task_id),
-                    Some("巡检发现孤儿 Open 工单（无在途任务），已自动兜底唤醒显式 Agent 核查并重派或收口"),
-                );
-                woken_orphan_tickets.push(tkt.ticket_id);
+            if self
+                .create_task(
+                    TaskCreateInput {
+                        title: format!("待分诊工单提醒（{} 单）", tkts.len()),
+                        directive: recovery_directive,
+                        project_id: Some(proj_id),
+                        parent_task_id: None,
+                        ticket_id: None,
+                        creator_id: Some("framework-monitor".into()),
+                        initial_owner: Some(fallback_owner.clone()),
+                        agent_key: Some(fallback_owner),
+                        workspace_cwd: target_cwd,
+                        ..Default::default()
+                    },
+                    true,
+                    CreateTrustLevel::Internal,
+                )
+                .is_ok()
+            {
+                for t in tkts {
+                    woken_orphan_tickets.push(t.ticket_id);
+                }
             }
         }
 

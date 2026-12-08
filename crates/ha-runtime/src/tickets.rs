@@ -58,7 +58,12 @@ impl KernelRuntime {
                                     rec.status = st;
                                 }
                                 if let Some(lt) = str_f("linkedTaskId") {
-                                    rec.linked_task_id = Some(lt);
+                                    let trimmed = lt.trim();
+                                    rec.linked_task_id = if trimmed.is_empty() {
+                                        None
+                                    } else {
+                                        Some(trimmed.to_string())
+                                    };
                                 }
                                 if let Some(note) = str_f("note") {
                                     rec.resolution = Some(note);
@@ -330,6 +335,159 @@ impl KernelRuntime {
         )
     }
 
+    /// Returns `true` iff `snap` is a shared long-lived Explicit or CEO conversational Main Session
+    /// (which handles intake/triage across many tickets and MUST NEVER be bound as a 1:1 `linked_task_id`).
+    pub(crate) fn is_shared_main_session_task(snap: &ha_types::TaskSnapshot) -> bool {
+        let owner = snap
+            .current_owner
+            .as_deref()
+            .or(snap.agent_key.as_deref())
+            .unwrap_or("");
+        let role = ConsoleAgentRole::from_agent_key(owner);
+        matches!(role, ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo)
+            && snap.parent_task_id.is_none()
+            && snap.subagent_role.is_none()
+    }
+
+    /// Single-entry invariant: a task can be bound as `Ticket.linked_task_id` ONLY when it is a
+    /// dedicated execution task (NOT a shared Explicit/CEO Main Session) and does not belong to
+    /// a different Ticket.
+    pub(crate) fn is_dedicated_ticket_execution_task(
+        snap: &ha_types::TaskSnapshot,
+        ticket_id: &str,
+    ) -> bool {
+        if Self::is_shared_main_session_task(snap) {
+            return false;
+        }
+        snap.ticket_id
+            .as_deref()
+            .map(|bt| bt.is_empty() || bt == ticket_id)
+            .unwrap_or(true)
+    }
+
+    pub(crate) fn is_valid_ticket_link(&self, task_id: &str, ticket_id: &str) -> bool {
+        let tid = task_id.trim();
+        if tid.is_empty() {
+            return false;
+        }
+        let st = self.read_state();
+        match st.tasks.get(tid) {
+            Some(snap) => Self::is_dedicated_ticket_execution_task(snap, ticket_id),
+            // Allow preserving/reconciling a missing/purged task ID when explicitly passed
+            None => true,
+        }
+    }
+
+    /// Returns `true` iff the target project's Explicit Main Session is currently active/queued.
+    pub(crate) fn is_project_explicit_session_live(&self, project_id: &str) -> bool {
+        let explicit_key = default_explicit_agent_for_project(project_id);
+        let st = self.read_state();
+        st.tasks.values().any(|t| {
+            !t.archived
+                && t.stage != Some(TaskStage::Closed)
+                && t.agent_key.as_deref() == Some(explicit_key.as_str())
+                && matches!(
+                    t.status,
+                    ha_types::TaskStatus::Created
+                        | ha_types::TaskStatus::Queued
+                        | ha_types::TaskStatus::Running
+                )
+        })
+    }
+
+    /// Single Source of Truth for Ticket in-flight liveness shared by `list_bugs`,
+    /// `reconcile_global_ticket_and_bug_states`, and `evaluate_project_automations`:
+    /// - Phase B (dedicated execution task bound): live iff that dedicated task is live.
+    /// - Phase A (awaiting Explicit triage, `linked_task_id == None` or historical shared session):
+    ///   live iff target Explicit Main Session is live OR has a live child ticket OR `Open`/`Triaged`
+    ///   updated within the 15-minute triage grace window.
+    pub(crate) fn compute_in_flight_ticket_ids(
+        &self,
+        tickets: &[TicketRecord],
+        now_utc: chrono::DateTime<chrono::Utc>,
+    ) -> std::collections::HashSet<String> {
+        use ha_types::TaskStatus;
+        let is_live_status = |st: &TaskStatus| {
+            matches!(
+                st,
+                TaskStatus::Created
+                    | TaskStatus::Queued
+                    | TaskStatus::Running
+                    | TaskStatus::Waiting
+                    | TaskStatus::Blocked
+                    | TaskStatus::ReadyForReview
+            )
+        };
+        let (live_dedicated_tasks, shared_main_tasks, live_explicit_projects) = {
+            let st = self.read_state();
+            let mut live_ded = std::collections::HashSet::<String>::new();
+            let mut shared_main = std::collections::HashSet::<String>::new();
+            let mut live_exp_projs = std::collections::HashSet::<String>::new();
+            for t in st.tasks.values() {
+                if t.archived || t.stage == Some(TaskStage::Closed) {
+                    continue;
+                }
+                let is_shared = Self::is_shared_main_session_task(t);
+                if is_shared {
+                    shared_main.insert(t.task_id.clone());
+                    if matches!(
+                        t.status,
+                        TaskStatus::Created | TaskStatus::Queued | TaskStatus::Running
+                    ) {
+                        if let Some(ref pid) = t.project_id {
+                            live_exp_projs.insert(pid.clone());
+                        }
+                    }
+                } else if is_live_status(&t.status) {
+                    live_ded.insert(t.task_id.clone());
+                }
+            }
+            (live_ded, shared_main, live_exp_projs)
+        };
+
+        let mut in_flight = std::collections::HashSet::<String>::new();
+        // Pass 1: direct dedicated-task or triage-phase tickets
+        for t in tickets {
+            if !matches!(
+                t.status,
+                TicketStatus::Open | TicketStatus::Triaged | TicketStatus::InProgress
+            ) {
+                continue;
+            }
+            match t.linked_task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(ltid) if !shared_main_tasks.contains(ltid) => {
+                    if live_dedicated_tasks.contains(ltid) {
+                        in_flight.insert(t.ticket_id.clone());
+                    }
+                }
+                _ => {
+                    // Phase A: awaiting Explicit triage (no dedicated execution task bound yet)
+                    let explicit_busy = live_explicit_projects.contains(&t.project_id);
+                    let within_grace = chrono::DateTime::parse_from_rfc3339(&t.updated_at)
+                        .ok()
+                        .map(|dt| (now_utc - dt.with_timezone(&chrono::Utc)).num_minutes() < 15)
+                        .unwrap_or(false);
+                    if explicit_busy
+                        || (within_grace
+                            && matches!(t.status, TicketStatus::Open | TicketStatus::Triaged))
+                    {
+                        in_flight.insert(t.ticket_id.clone());
+                    }
+                }
+            }
+        }
+        // Pass 2: parent tickets with any in-flight child ticket are also in-flight
+        let child_parents: Vec<String> = tickets
+            .iter()
+            .filter(|c| in_flight.contains(&c.ticket_id))
+            .filter_map(|c| c.parent_ticket_id.clone())
+            .collect();
+        for pid in child_parents {
+            in_flight.insert(pid);
+        }
+        in_flight
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn create_structured_ticket_full(
         self: &Arc<Self>,
@@ -342,6 +500,37 @@ impl KernelRuntime {
         from_task_id: Option<&str>,
         bug_ids: &[String],
         remote_origin: Option<ha_types::RemoteTicketOrigin>,
+    ) -> Result<TicketRecord, KernelError> {
+        self.create_structured_ticket_with_wakeup_opt(
+            target_proj,
+            kind,
+            title,
+            description,
+            requested_assignee,
+            from_agent_key,
+            from_task_id,
+            bug_ids,
+            remote_origin,
+            false,
+        )
+    }
+
+    /// Creates a structured Ticket; when `suppress_explicit_wakeup` is `true` (used by batch
+    /// bug dispatch), skips per-ticket Explicit wakeup so the caller sends ONE consolidated
+    /// batch wakeup message to `<project>:explicit` instead of N separate stacked wakeups.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_structured_ticket_with_wakeup_opt(
+        self: &Arc<Self>,
+        target_proj: &str,
+        kind: &str,
+        title: &str,
+        description: &str,
+        requested_assignee: Option<&str>,
+        from_agent_key: &str,
+        from_task_id: Option<&str>,
+        bug_ids: &[String],
+        remote_origin: Option<ha_types::RemoteTicketOrigin>,
+        suppress_explicit_wakeup: bool,
     ) -> Result<TicketRecord, KernelError> {
         let normalized_bug_ids: Vec<String> = bug_ids
             .iter()
@@ -369,7 +558,9 @@ impl KernelRuntime {
             if let Some(existing) = self.list_structured_tickets(Some(target_proj)).into_iter().find(|t| {
                 matches!(
                     t.status,
-                    ha_types::TicketStatus::Open | ha_types::TicketStatus::InProgress
+                    ha_types::TicketStatus::Open
+                        | ha_types::TicketStatus::Triaged
+                        | ha_types::TicketStatus::InProgress
                 ) && t.title.trim().to_lowercase() == norm_tkt_title
             }) {
                 return Err(KernelError::Invalid(format!(
@@ -457,35 +648,33 @@ impl KernelRuntime {
         //    Agent so Explicit can inspect and re-dispatch to Implicit.
         let target_cwd = self.find_project_cwd(target_proj);
         if is_cross_project {
-            let target_explicit = default_explicit_agent_for_project(target_proj);
-            let triage_directive = format!(
-                "[跨项目 Ticket 挂单 {ticket_id} · 来自 {from_agent_key}]\n类型：{kind}\n标题：{title}\n详情：{description}{bug_context_block}\n\n请作为项目「{target_proj}」的显式 Agent 评估此 Ticket：\n1. 调用 ticket.update(ticketId=\"{ticket_id}\", status=\"in_progress\") 接单，并按需拆解派发给本项目内部隐式 Agent 执行；\n2. 完成后调用 ticket.resolve(ticketId=\"{ticket_id}\", resolution=\"...\") 或 ticket.reject(ticketId=\"{ticket_id}\", reason=\"...\") 回传结案结果给发起方。"
-            );
-            if let Ok(triage_task) = self.create_task(
-                TaskCreateInput {
-                    title: format!("Ticket [{ticket_id}] {title}"),
-                    directive: triage_directive,
-                    project_id: Some(target_proj.to_string()),
-                    // Do NOT bind cross-project `parent_task_id` to originator's task;
-                    // cross-project tickets wake the originator strictly on ticket.resolve / ticket.reject.
-                    parent_task_id: None,
-                    ticket_id: Some(ticket_id.clone()),
-                    creator_id: Some(from_agent_key.to_string()),
-                    initial_owner: Some(target_explicit.clone()),
-                    agent_key: Some(target_explicit),
-                    workspace_cwd: target_cwd,
-                    task_kind: derived_task_kind,
-                    ..Default::default()
-                },
-                true,
-                CreateTrustLevel::Internal,
-            ) {
-                // Only link `linked_task_id` when `create_task` actually bound this ticket 1:1.
-                // Explicit/CEO agents reuse a single shared Main Session across multiple tickets;
-                // cross-wiring N tickets onto a reused shared session would let reconciler mass-close them.
-                if triage_task.snapshot.ticket_id.as_deref() == Some(ticket_id.as_str()) {
-                    rec.linked_task_id = Some(triage_task.snapshot.task_id);
-                }
+            if !suppress_explicit_wakeup {
+                let target_explicit = default_explicit_agent_for_project(target_proj);
+                let triage_directive = format!(
+                    "[跨项目 Ticket 挂单 {ticket_id} · 来自 {from_agent_key}]\n类型：{kind}\n标题：{title}\n详情：{description}{bug_context_block}\n\n请作为项目「{target_proj}」的显式 Agent 评估此 Ticket：\n1. 调用 ticket.update(ticketId=\"{ticket_id}\", status=\"in_progress\") 接单，并按需拆解派发给本项目内部隐式 Agent 执行；\n2. 完成后调用 ticket.resolve(ticketId=\"{ticket_id}\", resolution=\"...\") 或 ticket.reject(ticketId=\"{ticket_id}\", reason=\"...\") 回传结案结果给发起方。"
+                );
+                // Wake the project's shared Explicit Main Session for triage.
+                // NEVER bind a shared Explicit/CEO Main Session into `rec.linked_task_id`;
+                // `linked_task_id` is reserved exclusively for a dedicated 1:1 execution task.
+                let _ = self.create_task(
+                    TaskCreateInput {
+                        title: format!("Ticket [{ticket_id}] {title}"),
+                        directive: triage_directive,
+                        project_id: Some(target_proj.to_string()),
+                        // Do NOT bind cross-project `parent_task_id` to originator's task;
+                        // cross-project tickets wake the originator strictly on ticket.resolve / ticket.reject.
+                        parent_task_id: None,
+                        ticket_id: Some(ticket_id.clone()),
+                        creator_id: Some(from_agent_key.to_string()),
+                        initial_owner: Some(target_explicit.clone()),
+                        agent_key: Some(target_explicit),
+                        workspace_cwd: target_cwd,
+                        task_kind: derived_task_kind,
+                        ..Default::default()
+                    },
+                    true,
+                    CreateTrustLevel::Internal,
+                );
             }
         } else if assignee != from_agent_key {
             let target_explicit = default_explicit_agent_for_project(target_proj);
@@ -505,25 +694,31 @@ impl KernelRuntime {
                     ),
                 )
             };
-            if let Ok(exec_task) = self.create_task(
-                TaskCreateInput {
-                    title: format!("Ticket [{ticket_id}] {title}"),
-                    directive: exec_directive,
-                    project_id: Some(target_proj.to_string()),
-                    parent_task_id: None,
-                    ticket_id: Some(ticket_id.clone()),
-                    creator_id: Some(from_agent_key.to_string()),
-                    initial_owner: Some(exec_owner.clone()),
-                    agent_key: Some(exec_owner),
-                    workspace_cwd: target_cwd,
-                    task_kind: derived_task_kind,
-                    ..Default::default()
-                },
-                true,
-                CreateTrustLevel::Internal,
-            ) {
-                if exec_task.snapshot.ticket_id.as_deref() == Some(ticket_id.as_str()) {
-                    rec.linked_task_id = Some(exec_task.snapshot.task_id);
+            let exec_is_explicit = matches!(
+                ConsoleAgentRole::from_agent_key(&exec_owner),
+                ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
+            );
+            if !(suppress_explicit_wakeup && exec_is_explicit) {
+                if let Ok(exec_task) = self.create_task(
+                    TaskCreateInput {
+                        title: format!("Ticket [{ticket_id}] {title}"),
+                        directive: exec_directive,
+                        project_id: Some(target_proj.to_string()),
+                        parent_task_id: None,
+                        ticket_id: Some(ticket_id.clone()),
+                        creator_id: Some(from_agent_key.to_string()),
+                        initial_owner: Some(exec_owner.clone()),
+                        agent_key: Some(exec_owner),
+                        workspace_cwd: target_cwd,
+                        task_kind: derived_task_kind,
+                        ..Default::default()
+                    },
+                    true,
+                    CreateTrustLevel::Internal,
+                ) {
+                    if Self::is_dedicated_ticket_execution_task(&exec_task.snapshot, &ticket_id) {
+                        rec.linked_task_id = Some(exec_task.snapshot.task_id);
+                    }
                 }
             }
         }
@@ -589,7 +784,12 @@ impl KernelRuntime {
             }
         }
         if let Some(lt) = linked_task_id {
-            data.insert("linkedTaskId".into(), Value::String(lt.to_string()));
+            let trimmed = lt.trim();
+            if trimmed.is_empty() {
+                data.insert("linkedTaskId".into(), Value::String(String::new()));
+            } else if self.is_valid_ticket_link(trimmed, ticket_id) {
+                data.insert("linkedTaskId".into(), Value::String(trimmed.to_string()));
+            }
         }
         if let Some(n) = note {
             data.insert("note".into(), Value::String(n.to_string()));
@@ -960,7 +1160,7 @@ impl KernelRuntime {
             .map(|t| t.snapshot.task_id.clone())
             .collect();
 
-        // Pass 1: Reconcile Tickets against Tasks
+        // Pass 1: Reconcile Tickets against dedicated execution Tasks & triage grace window
         let initial_tickets = self.list_structured_tickets(None);
         let tickets_by_id: HashMap<String, TicketRecord> = initial_tickets
             .iter()
@@ -976,32 +1176,37 @@ impl KernelRuntime {
             ) {
                 continue;
             }
-            if let Some(ref ltid) = t.linked_task_id {
+            let valid_linked = t
+                .linked_task_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(ltid) = valid_linked {
                 if live_task_ids.contains(ltid) {
                     continue;
                 }
                 match task_meta_by_id.get(ltid) {
-                    // Shared Explicit/CEO Main Sessions finish turns (`Succeeded`) or pause (`Stopped`)
-                    // routinely during triage; NEVER let a shared Main Session auto-resolve/auto-reject
-                    // a Ticket or a foreign task (bound to a different ticket) close this Ticket.
+                    // Historical or externally-written link to a shared Explicit/CEO Main Session
+                    // or a foreign ticket's task: NEVER auto-resolve or auto-reject from its turns;
+                    // fall through to Phase A triage timeout only if stale > 15m and explicit idle.
                     Some((_, bound_tid, is_shared_main))
                         if *is_shared_main
                             || bound_tid
                                 .as_deref()
-                                .map(|bt| bt != t.ticket_id.as_str())
+                                .map(|bt| !bt.is_empty() && bt != t.ticket_id.as_str())
                                 .unwrap_or(false) =>
                     {
-                        let stale_over_10m = chrono::DateTime::parse_from_rfc3339(&t.updated_at)
+                        let stale_over_15m = chrono::DateTime::parse_from_rfc3339(&t.updated_at)
                             .ok()
-                            .map(|dt| (now_utc - dt.with_timezone(&chrono::Utc)).num_minutes() >= 10)
+                            .map(|dt| (now_utc - dt.with_timezone(&chrono::Utc)).num_minutes() >= 15)
                             .unwrap_or(false);
-                        if stale_over_10m && matches!(t.status, TicketStatus::InProgress | TicketStatus::Triaged) {
+                        if stale_over_15m && !self.is_project_explicit_session_live(&t.project_id) {
                             if self
                                 .resolve_or_reject_ticket(
                                     &t.ticket_id,
                                     "system:reconcile",
                                     true,
-                                    "显式会话接单超时且未建立独立执行任务，系统自动收口",
+                                    "显式分诊超时且未建立独立执行任务，系统自动收口",
                                 )
                                 .is_ok()
                             {
@@ -1050,7 +1255,8 @@ impl KernelRuntime {
                     }
                     _ => {}
                 }
-            } else if matches!(t.status, TicketStatus::InProgress | TicketStatus::Triaged) {
+            } else {
+                // Phase A: Ticket has no dedicated linked_task_id yet (awaiting Explicit triage or child tickets)
                 let children: Vec<&TicketRecord> = initial_tickets
                     .iter()
                     .filter(|c| c.parent_ticket_id.as_deref() == Some(t.ticket_id.as_str()))
@@ -1068,7 +1274,7 @@ impl KernelRuntime {
                 if has_live_child {
                     continue;
                 }
-                if !children.is_empty() {
+                if !children.is_empty() && matches!(t.status, TicketStatus::InProgress | TicketStatus::Triaged) {
                     let all_children_terminal = children.iter().all(|c| {
                         matches!(c.status, TicketStatus::Resolved | TicketStatus::Rejected)
                             || c.linked_task_id
@@ -1094,24 +1300,24 @@ impl KernelRuntime {
                         continue;
                     }
                 }
-                // No linked task and no live children: if parent is terminal or stale > 10m, converge.
                 let parent_terminal = t
                     .parent_ticket_id
                     .as_deref()
                     .and_then(|pid| tickets_by_id.get(pid))
                     .map(|p| matches!(p.status, TicketStatus::Resolved | TicketStatus::Rejected))
                     .unwrap_or(false);
-                let stale_over_10m = chrono::DateTime::parse_from_rfc3339(&t.updated_at)
+                let stale_over_15m = chrono::DateTime::parse_from_rfc3339(&t.updated_at)
                     .ok()
-                    .map(|dt| (now_utc - dt.with_timezone(&chrono::Utc)).num_minutes() >= 10)
-                    .unwrap_or(true);
-                if parent_terminal || stale_over_10m {
+                    .map(|dt| (now_utc - dt.with_timezone(&chrono::Utc)).num_minutes() >= 15)
+                    .unwrap_or(false);
+                let explicit_live = self.is_project_explicit_session_live(&t.project_id);
+                if parent_terminal || (stale_over_15m && !explicit_live) {
                     if self
                         .resolve_or_reject_ticket(
                             &t.ticket_id,
                             "system:reconcile",
                             true,
-                            "无关联活动任务且无在途子票，系统自动收口",
+                            "无关联执行任务且显式分诊超时，系统自动收口",
                         )
                         .is_ok()
                     {
@@ -1121,16 +1327,17 @@ impl KernelRuntime {
             }
         }
 
-        // Pass 2: Reconcile Bugs against freshly converged Tickets and live Tasks
+        // Pass 2: Reconcile Bugs using the EXACT SAME `compute_in_flight_ticket_ids` operator as `list_bugs`
         let fresh_tickets = self.list_structured_tickets(None);
+        let in_flight_ticket_ids = self.compute_in_flight_ticket_ids(&fresh_tickets, now_utc);
         let live_task_texts: Vec<String> = all_tasks
             .iter()
-            .filter(|t| is_live_task_status(&t.snapshot.status))
+            .filter(|t| is_live_task_status(&t.snapshot.status) && !Self::is_shared_main_session_task(&t.snapshot))
             .map(|t| format!("{} {}", t.snapshot.title, t.snapshot.directive).to_lowercase())
             .collect();
         let live_ticket_ids_from_tasks: std::collections::HashSet<String> = all_tasks
             .iter()
-            .filter(|t| is_live_task_status(&t.snapshot.status))
+            .filter(|t| is_live_task_status(&t.snapshot.status) && !Self::is_shared_main_session_task(&t.snapshot))
             .filter_map(|t| t.snapshot.ticket_id.clone())
             .collect();
         let mut reconciled_bugs: Vec<String> = Vec::new();
@@ -1146,29 +1353,9 @@ impl KernelRuntime {
                         || t.bug_ids.iter().any(|id| id.eq_ignore_ascii_case(&b.bug_id))
                 })
                 .collect();
-            let has_live_ticket = linked.iter().any(|t| {
-                if !matches!(
-                    t.status,
-                    TicketStatus::Open | TicketStatus::Triaged | TicketStatus::InProgress
-                ) {
-                    return false;
-                }
-                if t.linked_task_id
-                    .as_deref()
-                    .map(|id| live_task_ids.contains(id))
-                    .unwrap_or(false)
-                {
-                    return true;
-                }
-                // Freshly dispatched Open/Triaged tickets awaiting Explicit Agent triage (within 10m)
-                // still represent active in-flight work even before a dedicated Implicit task is spawned.
-                let fresh_within_10m = chrono::DateTime::parse_from_rfc3339(&t.updated_at)
-                    .ok()
-                    .map(|dt| (now_utc - dt.with_timezone(&chrono::Utc)).num_minutes() < 10)
-                    .unwrap_or(false);
-                fresh_within_10m
-                    && matches!(t.status, TicketStatus::Open | TicketStatus::Triaged)
-            });
+            let has_live_ticket = linked
+                .iter()
+                .any(|t| in_flight_ticket_ids.contains(&t.ticket_id));
             let has_live_task_ref = b
                 .linked_ticket_ids
                 .iter()
