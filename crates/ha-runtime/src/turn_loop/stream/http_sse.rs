@@ -433,6 +433,12 @@ impl KernelRuntime {
                         tool_call_id: None,
                     });
                     if tool_calls.is_empty() {
+                        let is_design_agent = holder.starts_with("design:")
+                            || snap
+                                .manager_id
+                                .as_deref()
+                                .map(|m| m.starts_with("design:"))
+                                .unwrap_or(false);
                         let has_agent_creator = snap
                             .creator_id
                             .as_deref()
@@ -442,10 +448,11 @@ impl KernelRuntime {
                             .get_task(task_id)
                             .map(|t| t.snapshot.stage == Some(ha_types::TaskStage::Closed))
                             .unwrap_or(false);
-                        let is_non_explicit_worker = matches!(
-                            ConsoleAgentRole::from_agent_key(&holder),
-                            ConsoleAgentRole::Implicit
-                        );
+                        let is_non_explicit_worker = !is_design_agent
+                            && matches!(
+                                ConsoleAgentRole::from_agent_key(&holder),
+                                ConsoleAgentRole::Implicit
+                            );
                         // Strict No-Wait / No-Silent-Stop Law for Non-Explicit Agents (Implicit & Sub-Agents):
                         // They may ONLY pause inference when they have an active anchor guaranteed to wake them:
                         // either in-flight delegated children (`has_inflight_delegations`) OR an active built-in
@@ -484,7 +491,8 @@ impl KernelRuntime {
                             );
                             break;
                         }
-                        if !has_agent_creator
+                        if !is_design_agent
+                            && !has_agent_creator
                             && !is_already_closed
                             && !self.has_inflight_delegations(task_id)
                         {
@@ -556,30 +564,50 @@ impl KernelRuntime {
                             est_tokens,
                             self.config.context_window_tokens,
                         );
-                        let _ = self.return_ownership_to_creator(
-                            task_id,
-                            &snap,
-                            &holder,
-                            "succeeded",
-                            None,
-                            &summary,
-                        );
-                        // Strict Issuer-Only User Display Law: ONLY Explicit / CEO agents
-                        // present final text directly as "assistant" to the user. Non-explicit
-                        // agents (Implicit / Sub-agents) return `summary` to their issuer via
-                        // `return_ownership_to_creator` and NEVER impersonate "assistant" in
-                        // the Explicit/CEO user chat.
-                        if matches!(
-                            ConsoleAgentRole::from_agent_key(&holder),
-                            ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
-                        ) {
-                            self.append_chat(
-                                "assistant",
-                                &final_text,
-                                Some(&holder),
-                                Some(task_id),
+                        if is_design_agent {
+                            // Design panelist tasks are orchestrated by `design:<sessionId>` and
+                            // self-close cleanly upon producing final output (never enter human
+                            // approval inbox or ReadyForReview).
+                            if let Ok(closed_design) = ha_operators::task_ops::task_close_op(
+                                &self.store,
+                                task_id,
+                                "admin",
                                 &[],
+                                "succeeded",
+                                Some(&summary),
+                            ) {
+                                self.cache_task_snapshot_and_dequeue(task_id, closed_design);
+                            }
+                            self.broadcast_update(
+                                "task.updated",
+                                json!({ "taskId": task_id, "closed": true, "outcome": "succeeded" }),
                             );
+                        } else {
+                            let _ = self.return_ownership_to_creator(
+                                task_id,
+                                &snap,
+                                &holder,
+                                "succeeded",
+                                None,
+                                &summary,
+                            );
+                            // Strict Issuer-Only User Display Law: ONLY Explicit / CEO agents
+                            // present final text directly as "assistant" to the user. Non-explicit
+                            // agents (Implicit / Sub-agents) return `summary` to their issuer via
+                            // `return_ownership_to_creator` and NEVER impersonate "assistant" in
+                            // the Explicit/CEO user chat.
+                            if matches!(
+                                ConsoleAgentRole::from_agent_key(&holder),
+                                ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
+                            ) {
+                                self.append_chat(
+                                    "assistant",
+                                    &final_text,
+                                    Some(&holder),
+                                    Some(task_id),
+                                    &[],
+                                );
+                            }
                         }
                         break;
                     }

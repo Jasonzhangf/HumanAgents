@@ -27,6 +27,7 @@ export function isAttentionTaskStatus(status) {
  */
 export function isHumanApprovalRequired(t) {
   if (!t || !isAttentionTaskStatus(t.status)) return false;
+  if (String(t.agentKey || '').startsWith('design:')) return false;
   if (t.archived || t.subagentRole === 'reviewer' || t.subagentRole === 'auditor') return false;
   if (t.error && !t.pendingApproval && !t.waitingQuestion && !t.pendingAsk) return false;
   const ap = t.pendingApproval;
