@@ -227,12 +227,25 @@ pub async fn list_agy_models() -> Result<Vec<String>, String> {
     Ok(models)
 }
 
+/// Returns true when the AGY model name already embeds its reasoning effort tier
+/// (e.g. `gemini-4-neon-medium`, `gemini-4-hydrogen-low`), in which case `agy` CLI rejects `--effort`.
+fn agy_model_has_embedded_effort(model: &str) -> bool {
+    let m = model.trim().to_ascii_lowercase();
+    m.ends_with("-minimal")
+        || m.ends_with("-low")
+        || m.ends_with("-medium")
+        || m.ends_with("-high")
+        || m.ends_with("-max")
+}
+
 /// Builds CLI arguments for minimal single-turn `agy` probe.
 pub(crate) fn build_agy_probe_args(model: &str, effort: Option<&str>) -> Vec<String> {
     let mut args = vec!["--model".to_string(), model.to_string()];
-    if let Some(eff) = effort.map(str::trim).filter(|s| !s.is_empty()) {
-        args.push("--effort".to_string());
-        args.push(eff.to_string());
+    if !agy_model_has_embedded_effort(model) {
+        if let Some(eff) = effort.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--effort".to_string());
+            args.push(eff.to_string());
+        }
     }
     args.extend(
         [
@@ -263,9 +276,11 @@ pub fn build_agy_turn_args(
     resume_conversation_id: Option<&str>,
 ) -> Vec<String> {
     let mut args = vec!["--model".to_string(), model.to_string()];
-    if let Some(eff) = effort.map(str::trim).filter(|s| !s.is_empty()) {
-        args.push("--effort".to_string());
-        args.push(eff.to_string());
+    if !agy_model_has_embedded_effort(model) {
+        if let Some(eff) = effort.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--effort".to_string());
+            args.push(eff.to_string());
+        }
     }
     if let Some(cid) = resume_conversation_id.map(str::trim).filter(|s| !s.is_empty()) {
         args.push("--conversation".to_string());

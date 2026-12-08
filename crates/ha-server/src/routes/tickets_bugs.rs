@@ -63,12 +63,19 @@ pub async fn get_bugs(
         .map(ha_types::BugKind::parse_loose);
     let include_closed = q.include_closed.unwrap_or(true);
     let query = q.q.unwrap_or_default();
-    let bugs = tokio::task::spawn_blocking(move || {
-        rt.search_bugs(pid.as_deref(), &query, kind, include_closed)
+    let (bugs, auto_dispatch_status) = tokio::task::spawn_blocking(move || {
+        let bugs = rt.search_bugs(pid.as_deref(), &query, kind, include_closed);
+        let status = rt.get_auto_dispatch_status_map();
+        (bugs, status)
     })
     .await
-    .unwrap_or_default();
-    Json(json!({ "ok": true, "count": bugs.len(), "bugs": bugs }))
+    .unwrap_or_else(|_| (Vec::new(), json!({})));
+    Json(json!({
+        "ok": true,
+        "count": bugs.len(),
+        "bugs": bugs,
+        "autoDispatchStatus": auto_dispatch_status,
+    }))
 }
 
 pub async fn post_bug(

@@ -1,8 +1,15 @@
 use crate::KernelRuntime;
 use ha_types::{BugKind, BugRecord, BugStatus, KernelError, DEFAULT_GLOBAL_PROJECT_ID};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
+
+fn auto_dispatch_runtime_map() -> &'static Mutex<HashMap<String, (Instant, i64, usize)>> {
+    static MAP: OnceLock<Mutex<HashMap<String, (Instant, i64, usize)>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 impl KernelRuntime {
     fn bugs_journal_path(&self) -> PathBuf {
@@ -835,6 +842,140 @@ impl KernelRuntime {
         )
     }
 
+    /// Clears the in-memory auto-dispatch cooldown for a project (e.g. when the user explicitly
+    /// toggles auto-dispatch ON so replenishment starts immediately).
+    pub fn clear_auto_dispatch_cooldown(&self, proj_id: &str) {
+        auto_dispatch_runtime_map()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(proj_id);
+    }
+
+    /// Returns live per-project auto-dispatch status (in-progress count, target, cooldown countdown,
+    /// provider health tier, and human-readable status label) for immediate UI visibility.
+    pub fn get_auto_dispatch_status_map(&self) -> Value {
+        let pool_tier = self.provider_pool_health_tier();
+        let pool_tier_str = match pool_tier {
+            ha_operators::provider_health_op::ProviderPoolHealthTier::Healthy => "healthy",
+            ha_operators::provider_health_op::ProviderPoolHealthTier::Degraded => "degraded",
+            ha_operators::provider_health_op::ProviderPoolHealthTier::Outage => "outage",
+        };
+        let dispatch_cooldown_env = std::env::var("HA_AUTO_DISPATCH_COOLDOWN_SECS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok());
+        let projects: Vec<crate::ProjectNode> = {
+            let st = self.read_state();
+            st.workspaces
+                .global_projects
+                .iter()
+                .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
+                .cloned()
+                .collect()
+        };
+        let all_active_bugs = self.list_bugs(None, None, false);
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let map_guard = auto_dispatch_runtime_map()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut out = serde_json::Map::new();
+        for proj in projects {
+            let mut in_progress = 0usize;
+            let mut open_count = 0usize;
+            for b in &all_active_bugs {
+                if b.project_id == proj.id {
+                    match b.status {
+                        BugStatus::InProgress => in_progress += 1,
+                        BugStatus::Open | BugStatus::Reopened => open_count += 1,
+                        _ => {}
+                    }
+                }
+            }
+            let configured_target = proj.auto_dispatch_idle_threshold;
+            let effective_target = if pool_tier
+                == ha_operators::provider_health_op::ProviderPoolHealthTier::Degraded
+            {
+                configured_target.min(1)
+            } else {
+                configured_target
+            };
+            let cooldown_secs =
+                dispatch_cooldown_env.unwrap_or(proj.auto_dispatch_cooldown_secs.max(30));
+            let rec = map_guard.get(&proj.id);
+            let cooldown_remaining_secs = rec
+                .map(|(inst, _, _)| {
+                    let elapsed = inst.elapsed().as_secs();
+                    cooldown_secs.saturating_sub(elapsed)
+                })
+                .unwrap_or(0);
+            let next_eligible_at_ms = if cooldown_remaining_secs > 0 {
+                Some(now_ms + (cooldown_remaining_secs as i64) * 1000)
+            } else {
+                None
+            };
+            let last_dispatched_at_ms = rec.map(|(_, ts, _)| *ts);
+            let last_dispatched_count = rec.map(|(_, _, cnt)| *cnt).unwrap_or(0);
+
+            let (phase, label) = if !proj.auto_dispatch_bugs_enabled {
+                ("disabled", "已关闭".to_string())
+            } else if pool_tier
+                == ha_operators::provider_health_op::ProviderPoolHealthTier::Outage
+            {
+                ("outage_paused", "已暂停（模型池故障）".to_string())
+            } else if cooldown_remaining_secs > 0 {
+                let mm = cooldown_remaining_secs / 60;
+                let ss = cooldown_remaining_secs % 60;
+                (
+                    "cooldown",
+                    format!("处理中 {in_progress}/{effective_target} · 冷却中 {mm:02}:{ss:02}"),
+                )
+            } else if pool_tier
+                == ha_operators::provider_health_op::ProviderPoolHealthTier::Degraded
+                && in_progress >= effective_target
+                && in_progress < configured_target
+            {
+                (
+                    "degraded_throttled",
+                    format!("处理中 {in_progress}/{configured_target} · 模型池降级限流(≤1)"),
+                )
+            } else if in_progress >= effective_target {
+                (
+                    "full",
+                    format!("处理中 {in_progress}/{effective_target} · 已满"),
+                )
+            } else if open_count == 0 {
+                (
+                    "no_candidates",
+                    format!("处理中 {in_progress}/{effective_target} · 无待派发 Bug"),
+                )
+            } else {
+                (
+                    "ready",
+                    format!("处理中 {in_progress}/{effective_target} · 即将补齐"),
+                )
+            };
+
+            out.insert(
+                proj.id.clone(),
+                json!({
+                    "enabled": proj.auto_dispatch_bugs_enabled,
+                    "inProgressCount": in_progress,
+                    "openCount": open_count,
+                    "configuredThreshold": configured_target,
+                    "effectiveThreshold": effective_target,
+                    "cooldownSecs": cooldown_secs,
+                    "cooldownRemainingSecs": cooldown_remaining_secs,
+                    "nextEligibleAtMs": next_eligible_at_ms,
+                    "lastDispatchedAtMs": last_dispatched_at_ms,
+                    "lastDispatchedCount": last_dispatched_count,
+                    "poolHealthTier": pool_tier_str,
+                    "phase": phase,
+                    "label": label,
+                }),
+            );
+        }
+        Value::Object(out)
+    }
+
     /// Evaluates per-project automation switches (`autoAuditEnabled` and `autoDispatchBugsEnabled`).
     /// Both switches default to `false` (OFF), so projects without explicit opt-in are skipped.
     pub fn evaluate_project_automations(self: &std::sync::Arc<Self>) -> Value {
@@ -842,8 +983,6 @@ impl KernelRuntime {
         use std::time::{Duration, Instant};
 
         static LAST_AUTO_AUDIT: OnceLock<Mutex<std::collections::HashMap<String, Instant>>> =
-            OnceLock::new();
-        static LAST_AUTO_DISPATCH: OnceLock<Mutex<std::collections::HashMap<String, Instant>>> =
             OnceLock::new();
         let cooldown_secs = std::env::var("HA_AUTO_AUDIT_COOLDOWN_SECS")
             .ok()
@@ -967,12 +1106,11 @@ impl KernelRuntime {
                 let dispatch_cooldown_secs =
                     dispatch_cooldown_env.unwrap_or(proj.auto_dispatch_cooldown_secs.max(30));
                 let within_dispatch_cooldown = {
-                    let map = LAST_AUTO_DISPATCH
-                        .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+                    let map = auto_dispatch_runtime_map()
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
                     map.get(&proj.id)
-                        .map(|t| t.elapsed() < Duration::from_secs(dispatch_cooldown_secs))
+                        .map(|(t, _, _)| t.elapsed() < Duration::from_secs(dispatch_cooldown_secs))
                         .unwrap_or(false)
                 };
                 if !within_dispatch_cooldown {
@@ -993,11 +1131,17 @@ impl KernelRuntime {
                             if let Ok(res) =
                                 self.dispatch_bugs_to_explicit(&candidate_ids, "auto-dispatch")
                             {
-                                LAST_AUTO_DISPATCH
-                                    .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+                                auto_dispatch_runtime_map()
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner())
-                                    .insert(proj.id.clone(), Instant::now());
+                                    .insert(
+                                        proj.id.clone(),
+                                        (
+                                            Instant::now(),
+                                            chrono::Utc::now().timestamp_millis(),
+                                            candidate_ids.len(),
+                                        ),
+                                    );
                                 bugs_dispatched.push(json!({
                                     "projectId": proj.id,
                                     "bugIds": candidate_ids,

@@ -368,6 +368,13 @@ pub async fn patch_project(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<UpdateProjectBody>,
 ) -> Response {
+    let was_enabled = st
+        .runtime
+        .get_auto_dispatch_status_map()
+        .get(&id)
+        .and_then(|v| v.get("enabled"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     match st.runtime.update_project_with_automation(
         &id,
         body.name.as_deref(),
@@ -378,7 +385,27 @@ pub async fn patch_project(
         body.auto_dispatch_idle_threshold,
         body.auto_dispatch_cooldown_secs,
     ) {
-        Ok(p) => Json(json!({ "ok": true, "project": p })).into_response(),
+        Ok(p) => {
+            if p.auto_dispatch_bugs_enabled {
+                if !was_enabled {
+                    st.runtime.clear_auto_dispatch_cooldown(&id);
+                }
+                let rt_bg = std::sync::Arc::clone(&st.runtime);
+                tokio::spawn(async move {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        rt_bg.evaluate_project_automations()
+                    })
+                    .await;
+                });
+            }
+            let auto_status = st.runtime.get_auto_dispatch_status_map();
+            Json(json!({
+                "ok": true,
+                "project": p,
+                "autoDispatchStatus": auto_status.get(&id).cloned().unwrap_or(Value::Null),
+            }))
+            .into_response()
+        }
         Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
     }
 }

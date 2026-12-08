@@ -610,6 +610,50 @@ export async function openPanel(kind, taskId, els) {
       includeClosed: true,
     });
     const allLedgerBugs = Array.isArray(res.bugs) ? res.bugs : [];
+    const autoDispatchStatusMap = (res && typeof res.autoDispatchStatus === 'object' && res.autoDispatchStatus) ? res.autoDispatchStatus : {};
+    const renderLiveDispatchBadge = (pid, fallbackEnabled) => {
+      const st = autoDispatchStatusMap[pid];
+      if (!st || !st.enabled) {
+        return `<span class="muted" data-proj-auto-status="${esc(pid)}" style="font-size:11.5px;margin-left:auto;">${fallbackEnabled ? '已开启' : '默认关闭'}</span>`;
+      }
+      const phase = String(st.phase || '');
+      const label = String(st.label || '已开启');
+      const nextMs = Number(st.nextEligibleAtMs || 0);
+      const inProg = Number(st.inProgressCount || 0);
+      const effTarget = Number(st.effectiveThreshold || st.configuredThreshold || 10);
+      const colorMap = {
+        cooldown: { bg: 'rgba(56,189,248,0.14)', border: 'rgba(56,189,248,0.4)', fg: '#7dd3fc' },
+        ready: { bg: 'rgba(34,197,94,0.14)', border: 'rgba(34,197,94,0.4)', fg: '#86efac' },
+        full: { bg: 'rgba(16,185,129,0.12)', border: 'rgba(16,185,129,0.35)', fg: '#6ee7b7' },
+        degraded_throttled: { bg: 'rgba(245,158,11,0.15)', border: 'rgba(245,158,11,0.45)', fg: '#fcd34d' },
+        outage_paused: { bg: 'rgba(239,68,68,0.15)', border: 'rgba(239,68,68,0.45)', fg: '#fca5a5' },
+        no_candidates: { bg: 'rgba(148,163,184,0.12)', border: 'rgba(148,163,184,0.3)', fg: '#cbd5e1' },
+      };
+      const c = colorMap[phase] || colorMap.no_candidates;
+      return `<span data-proj-auto-status="${esc(pid)}" data-auto-dispatch-live="1" data-next-eligible-ms="${nextMs > 0 ? String(nextMs) : ''}" data-in-progress="${String(inProg)}" data-effective-target="${String(effTarget)}" style="font-size:11.5px;margin-left:auto;padding:2px 8px;border-radius:999px;background:${c.bg};border:1px solid ${c.border};color:${c.fg};font-variant-numeric:tabular-nums;white-space:nowrap;">${esc(label)}</span>`;
+    };
+    const ensureAutoDispatchCountdownTicker = () => {
+      if (window.__haAutoDispatchCountdownTimer) return;
+      window.__haAutoDispatchCountdownTimer = window.setInterval(() => {
+        const nodes = document.querySelectorAll('[data-auto-dispatch-live="1"][data-next-eligible-ms]');
+        const now = Date.now();
+        nodes.forEach((el) => {
+          const nextMs = Number(el.getAttribute('data-next-eligible-ms') || '0');
+          if (!nextMs) return;
+          const rem = Math.max(0, Math.ceil((nextMs - now) / 1000));
+          const inProg = el.getAttribute('data-in-progress') || '0';
+          const effTarget = el.getAttribute('data-effective-target') || '10';
+          if (rem > 0) {
+            const mm = String(Math.floor(rem / 60)).padStart(2, '0');
+            const ss = String(rem % 60).padStart(2, '0');
+            el.textContent = `处理中 ${inProg}/${effTarget} · 冷却中 ${mm}:${ss}`;
+          } else {
+            el.textContent = `处理中 ${inProg}/${effTarget} · 即将补齐`;
+            el.setAttribute('data-next-eligible-ms', '');
+          }
+        });
+      }, 1000);
+    };
     const openCount = allLedgerBugs.filter((b) => !['resolved', 'closed'].includes(b.status)).length;
     const pendingCount = allLedgerBugs.filter((b) => ['open', 'reopened'].includes(b.status)).length;
     const closedCount = allLedgerBugs.filter((b) => ['resolved', 'closed'].includes(b.status)).length;
@@ -705,7 +749,9 @@ export async function openPanel(kind, taskId, els) {
                 <input type="checkbox" data-proj-auto-audit="${esc(pid)}"${auditOn ? ' checked' : ''} style="display:none;" />
                 <input type="number" value="${esc(String(auditTh))}" data-proj-auto-audit-threshold="${esc(pid)}" style="display:none;" />
               `}
-              <span class="muted" data-proj-auto-status="${esc(pid)}" style="font-size:11.5px;margin-left:auto;">${(isAuditDetail ? auditOn : dispOn) ? '已开启' : '默认关闭'}</span>
+              ${isAuditDetail
+                ? `<span class="muted" data-proj-auto-status="${esc(pid)}" style="font-size:11.5px;margin-left:auto;">${auditOn ? '已开启' : '默认关闭'}</span>`
+                : renderLiveDispatchBadge(pid, dispOn)}
             </div>
 
             ${isAuditDetail ? `
@@ -800,9 +846,13 @@ export async function openPanel(kind, taskId, els) {
               p.autoDispatchCooldownSecs = Number(updated?.autoDispatchCooldownSecs ?? payload.autoDispatchCooldownSecs);
               if (statusEl) {
                 statusEl.textContent = (isAuditDetail ? p.autoAuditEnabled : p.autoDispatchBugsEnabled)
-                  ? '已保存 · 已开启'
+                  ? '已保存 · 正在评估…'
                   : '已保存 · 已关闭';
               }
+              window.setTimeout(() => {
+                delete targetContentEl.dataset.lastBugsSig;
+                void openPanel('bugs', taskId, els);
+              }, 600);
             } catch (err) {
               if (statusEl) statusEl.textContent = `保存失败：${err?.message || 'error'}`;
             }
@@ -813,6 +863,7 @@ export async function openPanel(kind, taskId, els) {
           dispNum?.addEventListener('change', saveAutomation);
           dispCooldownNum?.addEventListener('change', saveAutomation);
         }
+        ensureAutoDispatchCountdownTicker();
         return;
       }
     }
@@ -851,7 +902,7 @@ export async function openPanel(kind, taskId, els) {
           <input type="number" min="1" max="60" value="${esc(String(dispCooldownMin))}" data-proj-auto-dispatch-cooldown="${esc(pid)}" style="width:48px;padding:2px 6px;border-radius:6px;border:1px solid rgba(148,163,184,0.3);background:rgba(15,23,42,0.65);color:#e2e8f0;font-size:12px;" />
           <span>分钟</span>
         </label>
-        <span class="muted" data-proj-auto-status="${esc(pid)}" style="font-size:11px;margin-left:auto;">${(auditOn || dispOn) ? '已开启' : '默认关闭'}</span>
+        ${renderLiveDispatchBadge(pid, auditOn || dispOn)}
       </div>`;
     };
     const automationPanelHtml = automationTargets.length > 0
@@ -871,7 +922,8 @@ export async function openPanel(kind, taskId, els) {
       qVal,
       ...automationTargets.map((item) => {
         const p = item._ref;
-        return `${p.id}:${p.autoAuditEnabled ? 1 : 0}:${p.autoAuditBugThreshold ?? 2}:${p.autoDispatchBugsEnabled ? 1 : 0}:${p.autoDispatchIdleThreshold ?? 10}:${p.autoDispatchCooldownSecs ?? 300}`;
+        const st = autoDispatchStatusMap[p.id];
+        return `${p.id}:${p.autoAuditEnabled ? 1 : 0}:${p.autoAuditBugThreshold ?? 2}:${p.autoDispatchBugsEnabled ? 1 : 0}:${p.autoDispatchIdleThreshold ?? 10}:${p.autoDispatchCooldownSecs ?? 300}:${st ? `${st.phase}:${st.inProgressCount}:${st.effectiveThreshold}:${Math.floor((st.cooldownRemainingSecs || 0) / 10)}` : ''}`;
       }),
       ...ledgerBugs.map((b) => `${b.bugId}:${b.status}:${(b.linkedTicketIds || []).join(',')}:${b.reopenCount || 0}`),
     ].join('\u001e');
@@ -1278,9 +1330,13 @@ export async function openPanel(kind, taskId, els) {
           }
           if (statusEl) {
             statusEl.textContent = (payload.autoAuditEnabled || payload.autoDispatchBugsEnabled)
-              ? '已保存 · 已开启'
+              ? '已保存 · 正在评估…'
               : '已保存 · 已关闭';
           }
+          window.setTimeout(() => {
+            delete targetContentEl.dataset.lastBugsSig;
+            void openPanel('bugs', taskId, els);
+          }, 600);
         } catch (err) {
           if (statusEl) statusEl.textContent = `保存失败：${err?.message || 'error'}`;
         }
@@ -1291,6 +1347,7 @@ export async function openPanel(kind, taskId, els) {
       dispNum?.addEventListener('change', saveAutomation);
       dispCooldownNum?.addEventListener('change', saveAutomation);
     });
+    ensureAutoDispatchCountdownTicker();
     return;
   }
 
