@@ -28,7 +28,6 @@ export function isAttentionTaskStatus(status) {
 export function isHumanApprovalRequired(t) {
   if (!t || !isAttentionTaskStatus(t.status)) return false;
   if (t.archived || t.subagentRole === 'reviewer' || t.subagentRole === 'auditor') return false;
-  if (String(t.title || '').startsWith('自主裁决请示：')) return false;
   if (t.error && !t.pendingApproval && !t.waitingQuestion && !t.pendingAsk) return false;
   const ap = t.pendingApproval;
   if (ap) return ap.requiresHuman === true;

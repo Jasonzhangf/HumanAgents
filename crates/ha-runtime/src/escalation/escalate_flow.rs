@@ -557,10 +557,25 @@ impl KernelRuntime {
                 .append(&self.store.journal_path(&existing_tid), "task.input", inp);
             return;
         }
-        let target_proj = if manager_key == DEFAULT_CEO_AGENT_KEY {
+        // Never assign an autonomous adjudication task to a synthetic non-agent actor
+        // (such as "framework-monitor"); always route to the real project Explicit Agent or CEO.
+        let effective_manager_key = if manager_key.contains(':')
+            && !manager_key.starts_with("framework-")
+        {
+            manager_key.to_string()
+        } else if let Some(ref pid) = snap.project_id {
+            if ha_types::is_global_project(pid) {
+                DEFAULT_CEO_AGENT_KEY.to_string()
+            } else {
+                ha_types::default_explicit_agent_for_project(pid)
+            }
+        } else {
+            DEFAULT_CEO_AGENT_KEY.to_string()
+        };
+        let target_proj = if effective_manager_key == DEFAULT_CEO_AGENT_KEY {
             Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string())
         } else {
-            let p = ha_types::project_id_from_agent_key(manager_key);
+            let p = ha_types::project_id_from_agent_key(&effective_manager_key);
             if p.is_empty() {
                 snap.project_id.clone()
             } else {
@@ -571,20 +586,22 @@ impl KernelRuntime {
             .as_deref()
             .and_then(|pid| self.find_project_cwd(pid))
             .or_else(|| snap.workspace_cwd.clone());
+        // Never bind the underlying business `ticket_id` to an adjudication task, so the
+        // manager can autonomously adjudicate and close this task without mutating the business Ticket.
         let _ = self.create_task(
             crate::TaskCreateInput {
                 title: format!("自主裁决请示：{}", snap.title),
                 directive,
                 workspace_cwd: target_cwd,
                 project_id: target_proj,
-                agent_key: Some(manager_key.to_string()),
+                agent_key: Some(effective_manager_key),
                 creator_id: Some(requested_by.to_string()),
                 provider_id: None,
                 parent_task_id: None,
                 subagent_role: None,
                 write_scope: Vec::new(),
                 depends_on: Vec::new(),
-                ticket_id: snap.ticket_id.clone(),
+                ticket_id: None,
                 images: Vec::new(),
                 ..Default::default()
             },

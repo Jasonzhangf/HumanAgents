@@ -137,8 +137,8 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
         },
         ToolDefinition {
             name: "task.close".into(),
-            description: "Close a task with a mandatory final summary (creator/manager/admin only; Explicit/CEO uses task.close when a user-facing task is fully complete with no in-flight children/tickets; subagents MUST NOT self-close and must finish via turn.end).".into(),
-            parameters: json!({ "type": "object", "properties": { "taskId": { "type": "string" }, "outcome": { "type": "string" }, "summary": { "type": "string", "description": "Mandatory final summary of results and evidence." } }, "required": ["taskId", "summary"] }),
+            description: "Close a task with a mandatory final summary (creator/manager/admin only; Explicit/CEO uses task.close when a user-facing task is fully complete with no in-flight children/tickets; subagents MUST NOT self-close and must finish via turn.end). Set preserveTicket=true when closing a verification/adjudication/callback task without mutating the linked business Ticket or Bug.".into(),
+            parameters: json!({ "type": "object", "properties": { "taskId": { "type": "string" }, "outcome": { "type": "string" }, "summary": { "type": "string", "description": "Mandatory final summary of results and evidence." }, "preserveTicket": { "type": "boolean", "description": "When true, closes only this task without resolving/rejecting its linked business Ticket or Bug." } }, "required": ["taskId", "summary"] }),
         },
         ToolDefinition {
             name: "task.resume".into(),

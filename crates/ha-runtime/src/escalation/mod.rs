@@ -67,7 +67,6 @@ impl KernelRuntime {
                 snap.subagent_role,
                 Some(ha_types::SubagentRole::Reviewer | ha_types::SubagentRole::Auditor)
             )
-            || snap.title.starts_with("自主裁决请示：")
         {
             return false;
         }

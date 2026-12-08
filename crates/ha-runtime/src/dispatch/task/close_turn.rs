@@ -35,6 +35,11 @@ impl KernelRuntime {
                     .get("outcome")
                     .and_then(|v| v.as_str())
                     .unwrap_or("succeeded");
+                let preserve_ticket = call
+                    .arguments
+                    .get("preserveTicket")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let raw_summary = call
                     .arguments
                     .get("summary")
@@ -142,8 +147,9 @@ impl KernelRuntime {
                     Ok(s) => {
                         self.apply_closed_task(tid, s.clone(), tid != task_id);
                         // If the closed top-level task was bound to a Ticket, resolve/reject the
-                        // Ticket cleanly so linked Bugs and originator callbacks never stall.
-                        if s.subagent_role.is_none() {
+                        // Ticket cleanly unless `preserveTicket: true` was explicitly requested
+                        // (e.g. closing an isolated verification/adjudication task without mutating the business Ticket).
+                        if !preserve_ticket && s.subagent_role.is_none() {
                             if let Some(ref bound_tkt) = s.ticket_id {
                                 let is_rej = matches!(outcome, "failed" | "stopped");
                                 let _ = self.resolve_or_reject_ticket(
@@ -180,6 +186,11 @@ impl KernelRuntime {
                     .get("verdict")
                     .and_then(|v| v.as_str())
                     .map(|s| s.trim().to_ascii_lowercase());
+                let preserve_ticket = call
+                    .arguments
+                    .get("preserveTicket")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let raw_summary = call
                     .arguments
                     .get("summary")
