@@ -1420,8 +1420,8 @@ mod tests {
         assert_eq!(r_outage["auditsTriggered"].as_array().unwrap().len(), 0);
         assert_eq!(r_outage["bugsDispatched"].as_array().unwrap().len(), 0);
 
-        // Recover one provider with high latency (15s -> Degraded): auto-audit must stay paused
-        rt.record_provider_outcome(&enabled_pids[0], true, 15_000, None, None);
+        // Recover one provider with severe latency (50s -> Degraded): auto-audit must stay paused
+        rt.record_provider_outcome(&enabled_pids[0], true, 50_000, None, None);
         assert_eq!(
             rt.provider_pool_health_tier(),
             ha_operators::provider_health_op::ProviderPoolHealthTier::Degraded
