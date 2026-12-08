@@ -27,9 +27,19 @@ pub async fn anthropic_codec_op(
     } else {
         format!("{base}/v1/messages")
     };
-    let wire_to_internal = crate::tool_wire_op::build_wire_tool_name_map(&req.tools, &req.messages);
-    let system_text = req
-        .messages
+    // Trust-boundary invariant: ensure 1:1 `tool_use` / `tool_result` pairing before wire encoding.
+    let sanitized_owned;
+    let effective_messages: &[ha_types::ModelMessage] =
+        if crate::context_op::has_unpaired_tool_calls(&req.messages) {
+            let mut cloned = req.messages.clone();
+            let _ = crate::context_op::sanitize_tool_call_pairing(&mut cloned);
+            sanitized_owned = cloned;
+            &sanitized_owned
+        } else {
+            &req.messages
+        };
+    let wire_to_internal = crate::tool_wire_op::build_wire_tool_name_map(&req.tools, effective_messages);
+    let system_text = effective_messages
         .iter()
         .filter(|m| m.role == MessageRole::System)
         .map(|m| m.content.as_str())
@@ -37,7 +47,7 @@ pub async fn anthropic_codec_op(
         .join("\n\n");
 
     let mut non_system: Vec<Value> = Vec::new();
-    for m in &req.messages {
+    for m in effective_messages {
         match m.role {
             MessageRole::System => continue,
             MessageRole::Tool => {

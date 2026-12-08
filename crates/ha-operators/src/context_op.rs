@@ -138,6 +138,130 @@ pub fn prune_resolved_error_context(
     before_len.saturating_sub(messages.len())
 }
 
+/// Fast read-only check: returns `true` iff `messages` contains any unpaired `Assistant`
+/// `ToolCall.call_id` (lacking a matching `MessageRole::Tool` output in the immediately following
+/// tool-result block) OR any orphan `MessageRole::Tool` without a preceding matching `Assistant`
+/// `ToolCall`.
+pub fn has_unpaired_tool_calls(messages: &[ModelMessage]) -> bool {
+    let mut i = 0usize;
+    let mut seen_calls = std::collections::HashSet::<&str>::new();
+    while i < messages.len() {
+        let m = &messages[i];
+        if m.role == MessageRole::Assistant && !m.tool_calls.is_empty() {
+            let mut expected = std::collections::HashSet::<&str>::new();
+            for tc in &m.tool_calls {
+                if !tc.call_id.trim().is_empty() {
+                    expected.insert(tc.call_id.as_str());
+                    seen_calls.insert(tc.call_id.as_str());
+                }
+            }
+            let mut j = i + 1;
+            let mut answered = std::collections::HashSet::<&str>::new();
+            while j < messages.len() && messages[j].role == MessageRole::Tool {
+                if let Some(cid) = messages[j].tool_call_id.as_deref() {
+                    if !expected.contains(cid) && !seen_calls.contains(cid) {
+                        return true;
+                    }
+                    answered.insert(cid);
+                } else {
+                    return true;
+                }
+                j += 1;
+            }
+            if expected.iter().any(|cid| !answered.contains(cid)) {
+                return true;
+            }
+            i = j;
+            continue;
+        }
+        if m.role == MessageRole::Tool {
+            // Stray Tool message not immediately following an Assistant tool-call message
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Guarantees strict 1:1 pairing between every `Assistant` `ToolCall.call_id` and its
+/// corresponding `MessageRole::Tool` (`tool_call_id`) immediately following it.
+/// - Zero-mutation no-op when `messages` is already balanced (preserves KV cache byte-for-byte).
+/// - Synthesizes missing `Tool` results for any interrupted/skipped `ToolCall`s so Responses &
+///   Anthropic APIs never return HTTP 400 (`No tool output found for function call ...`).
+/// - Drops orphan `Tool` messages with no preceding matching `Assistant` `ToolCall`.
+/// Returns `(synthesized_outputs, dropped_orphans)`.
+pub fn sanitize_tool_call_pairing(messages: &mut Vec<ModelMessage>) -> (usize, usize) {
+    if !has_unpaired_tool_calls(messages) {
+        return (0, 0);
+    }
+    let drained: Vec<ModelMessage> = std::mem::take(messages);
+    let mut out: Vec<ModelMessage> = Vec::with_capacity(drained.len() + 4);
+    let mut synthesized = 0usize;
+    let mut dropped = 0usize;
+    let mut i = 0usize;
+
+    while i < drained.len() {
+        let msg = &drained[i];
+        if msg.role == MessageRole::Assistant && !msg.tool_calls.is_empty() {
+            let mut asst = msg.clone();
+            // Deduplicate repeated call_ids inside the same assistant message
+            let mut unique_ids = std::collections::HashSet::<String>::new();
+            asst.tool_calls.retain(|tc| {
+                !tc.call_id.trim().is_empty() && unique_ids.insert(tc.call_id.clone())
+            });
+            // Gather the immediately following contiguous run of Tool messages
+            let mut j = i + 1;
+            let mut provided = std::collections::HashMap::<String, ModelMessage>::new();
+            while j < drained.len() && drained[j].role == MessageRole::Tool {
+                if let Some(cid) = drained[j].tool_call_id.as_deref() {
+                    if unique_ids.contains(cid) && !provided.contains_key(cid) {
+                        provided.insert(cid.to_string(), drained[j].clone());
+                    } else {
+                        dropped += 1;
+                    }
+                } else {
+                    dropped += 1;
+                }
+                j += 1;
+            }
+            let call_specs: Vec<(String, String)> = asst
+                .tool_calls
+                .iter()
+                .map(|tc| (tc.call_id.clone(), tc.name.clone()))
+                .collect();
+            out.push(asst);
+            for (cid, name) in call_specs {
+                if let Some(tool_msg) = provided.remove(&cid) {
+                    out.push(tool_msg);
+                } else {
+                    synthesized += 1;
+                    out.push(ModelMessage {
+                        role: MessageRole::Tool,
+                        content: format!(
+                            "[tool={name} ok=false] skipped or interrupted before tool output was recorded"
+                        ),
+                        images: Vec::new(),
+                        tool_calls: Vec::new(),
+                        tool_call_id: Some(cid),
+                    });
+                }
+            }
+            i = j;
+            continue;
+        }
+        if msg.role == MessageRole::Tool {
+            dropped += 1;
+            i += 1;
+            continue;
+        }
+        out.push(msg.clone());
+        i += 1;
+    }
+
+    *messages = out;
+    (synthesized, dropped)
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentsMdItem {
@@ -898,5 +1022,72 @@ mod tests {
         let idx_soul = both.find("SOUL_BODY").unwrap();
         let idx_user = both.find("USER_BODY").unwrap();
         assert!(idx_soul < idx_user, "SOUL.md must precede USER.md for prefix stability");
+    }
+
+    #[test]
+    fn sanitize_tool_call_pairing_repairs_mid_batch_interrupted_calls_and_drops_orphans() {
+        let mk_tc = |id: &str, name: &str| ha_types::ToolCall {
+            call_id: id.into(),
+            name: name.into(),
+            arguments: std::collections::BTreeMap::new(),
+        };
+        let mut msgs = vec![
+            ModelMessage {
+                role: MessageRole::User,
+                content: "run checks".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+            ModelMessage {
+                role: MessageRole::Assistant,
+                content: String::new(),
+                images: vec![],
+                tool_calls: vec![
+                    mk_tc("call_1", "exec_command"),
+                    mk_tc("call_2", "exec_command"),
+                    mk_tc("call_3", "read_file"),
+                ],
+                tool_call_id: None,
+            },
+            // Only call_1 recorded before abort/block (exact task-c968044f 400 failure mode!)
+            ModelMessage {
+                role: MessageRole::Tool,
+                content: "ok".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: Some("call_1".into()),
+            },
+            // User resumes after approval
+            ModelMessage {
+                role: MessageRole::User,
+                content: "approved, continue".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+            // Stray orphan tool output
+            ModelMessage {
+                role: MessageRole::Tool,
+                content: "orphan".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: Some("call_ghost".into()),
+            },
+        ];
+
+        assert!(has_unpaired_tool_calls(&msgs));
+        let (synthesized, dropped) = sanitize_tool_call_pairing(&mut msgs);
+        assert_eq!(synthesized, 2, "must synthesize missing outputs for call_2 and call_3");
+        assert_eq!(dropped, 1, "must drop orphan call_ghost output");
+        assert!(!has_unpaired_tool_calls(&msgs));
+        // Second pass must be a 0-mutation no-op
+        assert_eq!(sanitize_tool_call_pairing(&mut msgs), (0, 0));
+        // Verify exact message order: User, Assistant, Tool(1), Tool(2), Tool(3), User
+        assert_eq!(msgs.len(), 6);
+        assert_eq!(msgs[2].tool_call_id.as_deref(), Some("call_1"));
+        assert_eq!(msgs[3].tool_call_id.as_deref(), Some("call_2"));
+        assert_eq!(msgs[4].tool_call_id.as_deref(), Some("call_3"));
+        assert_eq!(msgs[5].role, MessageRole::User);
     }
 }

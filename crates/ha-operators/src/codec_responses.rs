@@ -33,7 +33,20 @@ pub async fn responses_codec_op(
     mut on_event: impl FnMut(ModelEvent),
 ) {
     let is_codex = req.endpoint.protocol == ProviderProtocol::CodexResponses;
-    let wire_to_internal = build_wire_tool_name_map(&req.tools, &req.messages);
+    // Trust-boundary invariant: ensure 1:1 `function_call` / `function_call_output` pairing before
+    // encoding onto the wire so upstream Responses/Codex APIs never return HTTP 400
+    // (`No tool output found for function call ...`). Zero-allocation fast path when balanced.
+    let sanitized_owned;
+    let effective_messages: &[ha_types::ModelMessage] =
+        if crate::context_op::has_unpaired_tool_calls(&req.messages) {
+            let mut cloned = req.messages.clone();
+            let _ = crate::context_op::sanitize_tool_call_pairing(&mut cloned);
+            sanitized_owned = cloned;
+            &sanitized_owned
+        } else {
+            &req.messages
+        };
+    let wire_to_internal = build_wire_tool_name_map(&req.tools, effective_messages);
     let base = req.endpoint.base_url.trim_end_matches('/');
     let url = if is_codex {
         crate::codex_oauth_op::resolve_codex_responses_url(base)
@@ -45,7 +58,7 @@ pub async fn responses_codec_op(
         format!("{base}/v1/responses")
     };
     let mut input: Vec<Value> = Vec::new();
-    for m in &req.messages {
+    for m in effective_messages {
         match m.role {
             MessageRole::Tool => {
                 input.push(json!({

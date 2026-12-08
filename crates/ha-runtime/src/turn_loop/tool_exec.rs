@@ -299,6 +299,36 @@ impl KernelRuntime {
                         break;
                     }
                 }
+                // Guarantee 1:1 ToolResult for EVERY ToolCall in `tool_calls` even when an earlier
+                // call aborted, escalated to approval (`task.blocked`), or ended the turn mid-batch.
+                // Without this, `live-turn-context.json` persists unpaired function calls that cause
+                // HTTP 400 (`No tool output found for function call ...`) on resume.
+                if seq_out.len() < tool_calls.len() {
+                    let answered: std::collections::HashSet<String> = seq_out
+                        .iter()
+                        .map(|(c, _, _)| c.call_id.clone())
+                        .collect();
+                    let skip_reason = if *abort_rx.borrow() {
+                        "[tool skipped: task aborted or steered before execution]"
+                    } else {
+                        "[tool skipped: earlier tool paused or ended this turn]"
+                    };
+                    for call in &tool_calls {
+                        if !answered.contains(&call.call_id) {
+                            seq_out.push((
+                                call.clone(),
+                                ha_types::ToolResult {
+                                    call_id: call.call_id.clone(),
+                                    name: call.name.clone(),
+                                    ok: false,
+                                    output: skip_reason.to_string(),
+                                    semantic: None,
+                                },
+                                0,
+                            ));
+                        }
+                    }
+                }
                 seq_out
             };
 

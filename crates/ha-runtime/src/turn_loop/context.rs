@@ -114,13 +114,7 @@ impl KernelRuntime {
                     .iter()
                     .map(|m| m.content.chars().count() / 3 + 16)
                     .sum();
-                let last_is_unpaired_call = ctx
-                    .messages
-                    .last()
-                    .map(|m| m.role == MessageRole::Assistant && !m.tool_calls.is_empty())
-                    .unwrap_or(false);
                 !ctx.messages.is_empty()
-                    && !last_is_unpaired_call
                     && ctx.holder == *holder
                     && ctx.role == role
                     && ctx.workspace_cwd == snap.workspace_cwd
@@ -134,7 +128,8 @@ impl KernelRuntime {
             .unwrap_or(false);
 
         let (mut messages, journal_scan_start, resumed_live) = if can_resume_live {
-            let ctx = saved_ctx.unwrap();
+            let mut ctx = saved_ctx.unwrap();
+            let _ = ha_operators::context_op::sanitize_tool_call_pairing(&mut ctx.messages);
             let start_idx = ctx.seen_journal_len.min(journal_len_at_start);
             (ctx.messages, start_idx, true)
         } else {
