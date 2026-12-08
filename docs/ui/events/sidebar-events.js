@@ -31,22 +31,50 @@ export function registerSidebarEvents(ctx) {
   const sidebarBackdrop = document.getElementById('sidebar-backdrop');
   const debugPaneEl = document.getElementById('debug-pane');
 
-  // === Draggable Column Resizers (Left Sidebar & Right Debug Pane) ===
-  const bindHorizontalResizer = ({ handleEl, targetEl, side, minW, maxW, defaultW, storageKey }) => {
+  // === Draggable & Viewport-Adaptive Column Resizers (Left Sidebar & Right Debug Pane) ===
+  const activeResizers = [];
+  const bindHorizontalResizer = ({ handleEl, targetEl, side, minW, maxW, maxViewportRatio, defaultW, storageKey }) => {
     if (!handleEl || !targetEl || handleEl.dataset.resizerBound === '1') return;
     handleEl.dataset.resizerBound = '1';
-    try {
-      const saved = Number(localStorage.getItem(storageKey));
-      if (Number.isFinite(saved) && saved >= minW && saved <= maxW) {
-        targetEl.style.width = `${saved}px`;
+    const effectiveMaxW = () => {
+      const vw = window.innerWidth || 1440;
+      const ratioCap = Math.floor(vw * maxViewportRatio);
+      return Math.max(minW, Math.min(maxW, ratioCap));
+    };
+    const applyResponsiveSavedWidth = () => {
+      if (window.innerWidth <= 759) {
+        targetEl.style.width = '';
+        return;
       }
-    } catch {}
+      if (targetEl.classList.contains('collapsed')) {
+        targetEl.style.width = '';
+        return;
+      }
+      try {
+        const raw = localStorage.getItem(storageKey);
+        if (!raw) {
+          targetEl.style.width = '';
+          return;
+        }
+        const saved = Number(raw);
+        if (Number.isFinite(saved) && saved >= minW) {
+          const clamped = Math.round(Math.max(minW, Math.min(effectiveMaxW(), saved)));
+          targetEl.style.width = `${clamped}px`;
+        } else {
+          targetEl.style.width = '';
+        }
+      } catch {
+        targetEl.style.width = '';
+      }
+    };
+    applyResponsiveSavedWidth();
+    activeResizers.push(applyResponsiveSavedWidth);
     handleEl.addEventListener('dblclick', () => {
-      targetEl.style.width = `${defaultW}px`;
-      try { localStorage.setItem(storageKey, String(defaultW)); } catch {}
+      targetEl.style.width = '';
+      try { localStorage.removeItem(storageKey); } catch {}
     });
     handleEl.addEventListener('pointerdown', (ev) => {
-      if (ev.button !== 0) return;
+      if (ev.button !== 0 || window.innerWidth <= 759) return;
       ev.preventDefault();
       const startX = ev.clientX;
       const startW = targetEl.getBoundingClientRect().width || defaultW;
@@ -56,7 +84,7 @@ export function registerSidebarEvents(ctx) {
       let lastW = startW;
       const onMove = (mv) => {
         const delta = side === 'left' ? (mv.clientX - startX) : (startX - mv.clientX);
-        const nextW = Math.round(Math.max(minW, Math.min(maxW, startW + delta)));
+        const nextW = Math.round(Math.max(minW, Math.min(effectiveMaxW(), startW + delta)));
         lastW = nextW;
         targetEl.style.width = `${nextW}px`;
       };
@@ -79,9 +107,10 @@ export function registerSidebarEvents(ctx) {
     handleEl: document.getElementById('sidebar-resizer'),
     targetEl: sidebarEl,
     side: 'left',
-    minW: 190,
-    maxW: 520,
-    defaultW: 268,
+    minW: 176,
+    maxW: 480,
+    maxViewportRatio: 0.34,
+    defaultW: 260,
     storageKey: 'ha.sidebarWidth',
   });
   bindHorizontalResizer({
@@ -90,9 +119,18 @@ export function registerSidebarEvents(ctx) {
     side: 'right',
     minW: 240,
     maxW: 680,
-    defaultW: 380,
+    maxViewportRatio: 0.42,
+    defaultW: 360,
     storageKey: 'ha.debugWidth',
   });
+  let resizeRaf = 0;
+  window.addEventListener('resize', () => {
+    if (resizeRaf) cancelAnimationFrame(resizeRaf);
+    resizeRaf = requestAnimationFrame(() => {
+      resizeRaf = 0;
+      for (const fn of activeResizers) fn();
+    });
+  }, { passive: true });
   const isPhoneViewport = () => window.innerWidth <= 759;
   const setSidebarOpen = (open) => {
     if (!isPhoneViewport()) {
