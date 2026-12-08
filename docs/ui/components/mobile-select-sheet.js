@@ -173,24 +173,50 @@ export function installMobileSelectSheet() {
   document.__haMobileSelectSheetInstalled = true;
 
   let lastOpenedAt = 0;
-  // On pointerdown/mousedown, ONLY suppress the native Android/WebView white AlertDialog;
-  // do NOT open the bottom sheet yet, otherwise the tap's trailing `click` event lands on
-  // `.ha-select-sheet-backdrop[data-sheet-close]` and immediately closes the sheet.
-  const suppressNativePicker = (ev) => {
+
+  const resolveTargetSelect = (target) => {
+    if (!target || typeof target.closest !== 'function') return null;
+    if (target.closest('.ha-select-sheet-overlay')) return null;
+    const direct = target.closest('select');
+    if (direct) return direct;
+    const label = target.closest('label');
+    if (label) {
+      const inner = label.querySelector('select');
+      if (inner) return inner;
+    }
+    return null;
+  };
+
+  const isInterceptableSelect = (sel) => Boolean(
+    sel && !sel.disabled && !sel.multiple && sel.dataset.nativeSelect !== '1'
+  );
+
+  // On mousedown (which fires ONLY on a real tap after touchend, NOT during touch scroll),
+  // suppress Android/WebView's native white AlertDialog without interfering with touch scrolling.
+  document.addEventListener('mousedown', (ev) => {
     if (!isMobilePickerEnv()) return;
-    const sel = ev.target?.closest?.('select');
-    if (!sel || sel.disabled || sel.multiple || sel.dataset.nativeSelect === '1') return;
+    const sel = resolveTargetSelect(ev.target);
+    if (!isInterceptableSelect(sel)) return;
     ev.preventDefault();
     ev.stopPropagation();
     sel.blur();
-  };
+  }, true);
 
-  document.addEventListener('mousedown', suppressNativePicker, true);
-  document.addEventListener('pointerdown', suppressNativePicker, true);
+  // Immediately blur any native `<select>` that receives programmatic or label-forwarded focus
+  // on mobile so Android WebView never pops out its native AlertDialog.
+  document.addEventListener('focus', (ev) => {
+    if (!isMobilePickerEnv()) return;
+    const sel = ev.target?.tagName === 'SELECT' ? ev.target : null;
+    if (!isInterceptableSelect(sel)) return;
+    sel.blur();
+  }, true);
+
+  // Open the dark bottom-sheet picker on `click` (after the tap's click is already consumed)
+  // for both direct `<select>` taps and wrapping `<label>` taps.
   document.addEventListener('click', (ev) => {
     if (!isMobilePickerEnv()) return;
-    const sel = ev.target?.closest?.('select');
-    if (!sel || sel.disabled || sel.multiple || sel.dataset.nativeSelect === '1') return;
+    const sel = resolveTargetSelect(ev.target);
+    if (!isInterceptableSelect(sel)) return;
     ev.preventDefault();
     ev.stopPropagation();
     sel.blur();
