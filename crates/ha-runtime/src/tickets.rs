@@ -776,6 +776,7 @@ impl KernelRuntime {
                 ) {
                     if Self::is_dedicated_ticket_execution_task(&exec_task.snapshot, &ticket_id) {
                         rec.linked_task_id = Some(exec_task.snapshot.task_id);
+                        rec.status = TicketStatus::InProgress;
                     }
                 }
             }

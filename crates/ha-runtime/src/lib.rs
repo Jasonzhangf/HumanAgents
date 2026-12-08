@@ -584,10 +584,10 @@ impl KernelRuntime {
         // Dedicated interrupted tasks were already resumed above (unless storm-gated).
         // Persistent Open Tickets survive restart untouched; `inspect_task_anomalies()` runs
         // `reconcile_global_ticket_and_bug_states()` once to clear stale dead `linked_task_id`
-        // pointers without ever rejecting persistent tickets or firing competing duplicate wakeups.
+        // pointers without ever rejecting persistent tickets or spamming `[启动诊断]` into
+        // Explicit/CEO Main Sessions on every restart.
         if !skip_recovery {
             let _ = self.inspect_task_anomalies();
-            self.dispatch_manager_startup_diagnostics();
         }
     }
 
