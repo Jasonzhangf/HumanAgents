@@ -312,9 +312,14 @@ pub async fn post_workspace_project(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UpdateProjectBody {
     name: Option<String>,
     cwd: Option<String>,
+    auto_audit_enabled: Option<bool>,
+    auto_audit_bug_threshold: Option<usize>,
+    auto_dispatch_bugs_enabled: Option<bool>,
+    auto_dispatch_idle_threshold: Option<usize>,
 }
 
 pub async fn patch_project(
@@ -322,11 +327,16 @@ pub async fn patch_project(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<UpdateProjectBody>,
 ) -> Response {
-    match st
-        .runtime
-        .update_project(&id, body.name.as_deref(), body.cwd.as_deref())
-    {
-        Ok(p) => Json(json!({ "project": p })).into_response(),
+    match st.runtime.update_project_with_automation(
+        &id,
+        body.name.as_deref(),
+        body.cwd.as_deref(),
+        body.auto_audit_enabled,
+        body.auto_audit_bug_threshold,
+        body.auto_dispatch_bugs_enabled,
+        body.auto_dispatch_idle_threshold,
+    ) {
+        Ok(p) => Json(json!({ "ok": true, "project": p })).into_response(),
         Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
     }
 }

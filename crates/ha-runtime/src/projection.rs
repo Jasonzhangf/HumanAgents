@@ -67,6 +67,14 @@ pub struct ProjectNode {
     #[serde(default = "default_proj_max")]
     pub max_concurrency: usize,
     #[serde(default)]
+    pub auto_audit_enabled: bool,
+    #[serde(default = "default_auto_audit_bug_threshold")]
+    pub auto_audit_bug_threshold: usize,
+    #[serde(default)]
+    pub auto_dispatch_bugs_enabled: bool,
+    #[serde(default = "default_auto_dispatch_idle_threshold")]
+    pub auto_dispatch_idle_threshold: usize,
+    #[serde(default)]
     pub todos: Vec<String>,
     #[serde(default)]
     pub tickets: Vec<String>,
@@ -81,6 +89,12 @@ fn default_true_bool() -> bool {
 }
 fn default_proj_max() -> usize {
     8
+}
+fn default_auto_audit_bug_threshold() -> usize {
+    2
+}
+fn default_auto_dispatch_idle_threshold() -> usize {
+    3
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
