@@ -81,6 +81,7 @@ pub struct DesignRound {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum DesignSessionStatus {
+    Ready,
     Running,
     PausedForHuman,
     Approved,
@@ -101,6 +102,8 @@ pub struct DesignSession {
     pub current_round: u32,
     pub round_budget: u32,
     pub status: DesignSessionStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_ticket_holder_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_message: Option<String>,
     #[serde(default)]
@@ -127,4 +130,6 @@ pub struct DesignCreateInput {
     pub participants: Vec<DesignParticipant>,
     #[serde(default)]
     pub round_budget: Option<u32>,
+    #[serde(default)]
+    pub auto_start: Option<bool>,
 }

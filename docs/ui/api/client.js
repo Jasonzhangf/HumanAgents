@@ -761,6 +761,9 @@ export const apiClient = {
     body: JSON.stringify(payload),
   }),
   getDesign: (designId) => requestJson(`/api/designs/${encodeURIComponent(designId)}`),
+  deleteDesign: (designId) => requestJson(`/api/designs/${encodeURIComponent(designId)}`, {
+    method: 'DELETE',
+  }),
   interjectDesign: (designId, content) => requestJson(`/api/designs/${encodeURIComponent(designId)}/interject`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

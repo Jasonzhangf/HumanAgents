@@ -1,7 +1,7 @@
 /**
  * Views layer: Multi-Model Collaborative Design Mode (`Design` tab).
- * Supports >= 3 independently configured model agents taking turns authoring designs
- * and reviewing in parallel (pros, cons, alternative proposal, verdict) until unanimous approval.
+ * Enforces dialog-first creation, strict single-inference-token sequential execution,
+ * hard failure-halt protection, always-available stop/delete controls, and flicker-free diff rendering.
  */
 
 import { apiClient } from '../api/client.js';
@@ -19,14 +19,16 @@ const EFFORT_OPTIONS = [
 ];
 
 const STATUS_META = {
-  running: { label: '讨论进行中', cls: 'is-running' },
+  ready: { label: '已建群 · 待启动', cls: 'is-ready' },
+  running: { label: '单步推理中', cls: 'is-running' },
   paused_for_human: { label: '等待人类介入', cls: 'is-paused' },
   approved: { label: '全票通过 · 已定稿', cls: 'is-approved' },
-  stopped: { label: '已停止', cls: 'is-stopped' },
-  failed: { label: '异常中止', cls: 'is-failed' },
+  stopped: { label: '已手动停止', cls: 'is-stopped' },
+  failed: { label: '失败保护已停机', cls: 'is-failed' },
 };
 
 let boundListener = null;
+let activeController = null;
 
 function extractEnabledProviders(providerCfg) {
   const pool = Array.isArray(providerCfg?.pool) ? providerCfg.pool : [];
@@ -82,7 +84,7 @@ function renderReviewCard(rev) {
   const isApprove = rev.verdict === 'approve' && !rev.error;
   const verdictCls = isApprove ? 'design-verdict-approve' : 'design-verdict-revise';
   const verdictLabel = rev.error
-    ? '⚠ 评审出错'
+    ? '⚠ 评审失败'
     : (isApprove ? '✓ 审批通过' : '✗ 需修订');
 
   const hasStructured = Boolean(
@@ -128,15 +130,17 @@ function renderReviewCard(rev) {
 }
 
 function renderRoundCard(round, totalParticipants) {
+  const expectedReviewers = Math.max(0, totalParticipants - 1);
+  const doneReviewers = Array.isArray(round.reviews) ? round.reviews.length : 0;
   const roundStatusLabel = round.status === 'authoring'
-    ? '正在生成设计方案…'
+    ? '主笔持有推理权，生成方案中…'
     : round.status === 'reviewing'
-      ? `并行评审中（${Math.max(0, totalParticipants - 1)} 位成员）…`
+      ? `依次单步评审中（${doneReviewers}/${expectedReviewers}）…`
       : round.status === 'failed'
-        ? '本轮执行失败'
+        ? '本轮失败（已自动停机）'
         : round.unanimousApproved
           ? '全票通过'
-          : '未全票，主笔权移交下一位';
+          : '未全票，推理权移交下一位主笔';
 
   const roundStatusCls = round.unanimousApproved
     ? 'is-approved'
@@ -146,10 +150,10 @@ function renderRoundCard(round, totalParticipants) {
         ? 'is-running'
         : 'is-revise';
 
-  const reviewsHtml = Array.isArray(round.reviews) && round.reviews.length > 0
+  const reviewsHtml = doneReviewers > 0
     ? `<div class="design-reviews-grid">${round.reviews.map(renderReviewCard).join('')}</div>`
     : (round.status === 'reviewing'
-      ? '<div class="design-loading-hint">其他成员正在并行阅读代码并撰写正反面评审意见…</div>'
+      ? '<div class="design-loading-hint">已将推理权交给下一位评审成员，其余成员静默等待…</div>'
       : '');
 
   return `
@@ -177,13 +181,21 @@ function renderRoundCard(round, totalParticipants) {
 }
 
 function renderSessionDetail(session) {
-  const membersHtml = (session.participants || []).map((p, idx) => `
-    <span class="design-member-chip" title="${esc(`${p.providerId}/${p.model}${p.effort ? ` (${p.effort})` : ''}`)}">
-      <span class="design-member-idx">${idx + 1}</span>
-      <span>${esc(p.name)}</span>
-      <span class="design-model-tag">${esc(p.model)}</span>
-    </span>
-  `).join('');
+  const activeHolder = session.activeTicketHolderId || null;
+  const hasAnyDraft = (session.rounds || []).some((r) => r.draftMarkdown && r.draftMarkdown.trim());
+  const completedRounds = (session.rounds || []).filter((r) => r.status === 'completed').length;
+
+  const membersHtml = (session.participants || []).map((p, idx) => {
+    const isHolding = session.status === 'running' && activeHolder === p.id;
+    return `
+      <span class="design-member-chip${isHolding ? ' is-holding-token' : ''}" title="${esc(`${p.providerId}/${p.model}${p.effort ? ` (${p.effort})` : ''}`)}">
+        <span class="design-member-idx">${idx + 1}</span>
+        <span>${esc(p.name)}</span>
+        <span class="design-model-tag">${esc(p.model)}</span>
+        ${isHolding ? '<span class="design-token-tag">持有推理权</span>' : ''}
+      </span>
+    `;
+  }).join('');
 
   const humanByRound = new Map();
   for (const hm of (session.humanMessages || [])) {
@@ -203,7 +215,6 @@ function renderSessionDetail(session) {
     return renderRoundCard(r, (session.participants || []).length) + hmHtml;
   }).join('');
 
-  // Render any human messages attached to future/unstarted round numbers
   const maxRoundRendered = (session.rounds || []).reduce((acc, r) => Math.max(acc, r.round), 0);
   const trailingHms = (session.humanMessages || [])
     .filter((m) => Number(m.round || 1) > maxRoundRendered)
@@ -233,21 +244,55 @@ function renderSessionDetail(session) {
     `
     : '';
 
-  const pauseBarHtml = (session.status === 'paused_for_human' || session.status === 'stopped' || session.status === 'failed')
-    ? `
+  let controlBarHtml = '';
+  if (session.status === 'ready') {
+    controlBarHtml = `
+      <div class="design-ready-bar">
+        <div class="design-pause-info">群聊已建好，当前没有任何成员在推理。确认目标与成员后点击启动，将推理权交给首位成员开始第 1 轮。</div>
+        <div class="design-pause-controls">
+          <label class="design-inline-field">
+            <span>讨论轮数</span>
+            <input type="number" id="design-continue-rounds" min="1" max="50" value="${session.roundBudget || 6}" />
+          </label>
+          <button type="button" class="send-btn" id="design-continue-btn">▶ 开始第 1 轮</button>
+        </div>
+      </div>
+    `;
+  } else if (session.status === 'running') {
+    controlBarHtml = `
+      <div class="design-running-bar">
+        <div class="design-pause-info">单步串行执行中：仅当前持有推理权的成员在推理，其余成员静默等待。</div>
+        <div class="design-pause-controls">
+          <button type="button" class="design-danger-btn" id="design-stop-bar-btn">⏹ 立即停止会话</button>
+        </div>
+      </div>
+    `;
+  } else if (session.status === 'failed') {
+    controlBarHtml = `
+      <div class="design-failed-bar">
+        <div class="design-pause-info">已触发失败保护自动停机（已完成 ${completedRounds} 轮），系统不会自动继续消耗 Token。排查原因后可重试当前轮或删除会话。</div>
+        <div class="design-pause-controls">
+          <button type="button" class="send-btn" id="design-continue-btn">↻ 重试当前轮</button>
+          ${hasAnyDraft ? '<button type="button" class="subtle-btn" id="design-finalize-btn">定稿已有方案</button>' : ''}
+          <button type="button" class="subtle-btn" id="design-delete-bar-btn">删除会话</button>
+        </div>
+      </div>
+    `;
+  } else if (session.status === 'paused_for_human' || session.status === 'stopped') {
+    controlBarHtml = `
       <div class="design-pause-bar">
-        <div class="design-pause-info">当前已暂停（已完成 ${(session.rounds || []).length} 轮）。可补充意见后继续讨论，或直接定稿交付当前最新方案。</div>
+        <div class="design-pause-info">会话已暂停（已完成 ${completedRounds} 轮），当前无任何成员在推理。</div>
         <div class="design-pause-controls">
           <label class="design-inline-field">
             <span>续跑轮数</span>
             <input type="number" id="design-continue-rounds" min="1" max="50" value="3" />
           </label>
-          <button type="button" class="send-btn" id="design-continue-btn">继续讨论</button>
-          <button type="button" class="subtle-btn" id="design-finalize-btn">直接定稿交付</button>
+          <button type="button" class="send-btn" id="design-continue-btn">▶ 继续讨论</button>
+          ${hasAnyDraft ? '<button type="button" class="subtle-btn" id="design-finalize-btn">直接定稿交付</button>' : ''}
         </div>
       </div>
-    `
-    : '';
+    `;
+  }
 
   return `
     <div class="design-detail-wrap">
@@ -259,27 +304,32 @@ function renderSessionDetail(session) {
         </div>
         <div class="design-detail-actions">
           ${session.status === 'running'
-            ? '<button type="button" class="subtle-btn" id="design-stop-btn">停止讨论</button>'
+            ? '<button type="button" class="design-danger-btn" id="design-stop-btn">⏹ 停止会话</button>'
             : ''}
-          ${session.status !== 'approved' && (session.rounds || []).some((r) => r.draftMarkdown)
+          ${session.status !== 'approved' && hasAnyDraft
             ? '<button type="button" class="subtle-btn" id="design-finalize-top-btn">提前定稿</button>'
             : ''}
+          <button type="button" class="subtle-btn" id="design-delete-btn" title="停止并删除此设计群聊">删除</button>
         </div>
       </div>
       <div class="design-members-bar">${membersHtml}</div>
-      ${session.statusMessage ? `<div class="design-status-banner">${esc(session.statusMessage)}</div>` : ''}
+      ${session.statusMessage
+        ? `<div class="design-status-banner${session.status === 'failed' ? ' is-error' : ''}">${esc(session.statusMessage)}</div>`
+        : ''}
       <details class="design-goal-box" open>
         <summary>原始设计目标</summary>
         <div class="md-body">${renderMarkdown(session.goal)}</div>
       </details>
 
       <div class="design-timeline">
-        ${roundsHtml || '<div class="design-loading-hint">正在等待第 1 轮主笔输出…</div>'}
+        ${roundsHtml || (session.status === 'ready'
+          ? '<div class="design-loading-hint">尚未启动推理。你可以先在下方补充约束，或直接点击「开始第 1 轮」。</div>'
+          : '<div class="design-loading-hint">正在等待当前持有推理权的成员输出…</div>')}
         ${trailingHms}
       </div>
 
       ${finalCardHtml}
-      ${pauseBarHtml}
+      ${controlBarHtml}
 
       ${session.status !== 'approved' ? `
         <form class="design-interject-form" id="design-interject-form">
@@ -330,7 +380,7 @@ function renderCreatorForm(providers, draftParticipants) {
     <form class="design-creator-form" id="design-creator-form">
       <div class="design-creator-head">
         <h3>新建多模型协同设计群聊</h3>
-        <div class="muted">至少选择 3 个独立模型成员：每轮由 1 位主笔产出方案，其余成员并行从正反面评审并给出设计建议，轮流接力直至全票通过。</div>
+        <div class="muted">先创建群聊对话框，确认至少 3 位模型成员与目标后再手动启动。运行时严格单步移交推理权（同时只有 1 位成员推理），遇错立即停机保护。</div>
       </div>
 
       <div class="design-form-row">
@@ -361,10 +411,17 @@ function renderCreatorForm(providers, draftParticipants) {
       <div class="design-creator-error hidden" id="design-creator-error"></div>
 
       <div class="design-creator-footer">
-        <button type="submit" class="send-btn" id="design-create-submit-btn">启动多模型协同设计</button>
+        <button type="submit" class="send-btn" id="design-create-submit-btn">创建设计群聊（先建框不启动）</button>
+        <button type="button" class="subtle-btn" id="design-create-and-start-btn">创建并立即启动第 1 轮</button>
       </div>
     </form>
   `;
+}
+
+export async function refreshDesignView() {
+  if (activeController) {
+    await activeController.refreshIfChanged();
+  }
 }
 
 export async function renderDesignView(container, proj) {
@@ -373,13 +430,18 @@ export async function renderDesignView(container, proj) {
   let providers = [];
   let designs = [];
   let draftParticipants = [];
+  let lastRenderedSig = '';
+  let inFlightRefresh = false;
 
-  async function loadData() {
-    const [provRes, listRes] = await Promise.all([
-      apiClient.getProviders().catch(() => ({ pool: [] })),
-      apiClient.listDesigns(projectId).catch(() => ({ designs: [] })),
-    ]);
-    providers = extractEnabledProviders(provRes);
+  async function loadData(includeProviders = false) {
+    const tasks = [apiClient.listDesigns(projectId).catch(() => ({ designs: [] }))];
+    if (includeProviders || providers.length === 0) {
+      tasks.push(apiClient.getProviders().catch(() => ({ pool: [] })));
+    }
+    const [listRes, provRes] = await Promise.all(tasks);
+    if (provRes) {
+      providers = extractEnabledProviders(provRes);
+    }
     designs = Array.isArray(listRes?.designs) ? listRes.designs : [];
     if (draftParticipants.length < 3) {
       draftParticipants = buildDefaultParticipants(providers);
@@ -395,6 +457,16 @@ export async function renderDesignView(container, proj) {
     }
   }
 
+  function computeRenderSig() {
+    return JSON.stringify({
+      projectId,
+      showCreator,
+      activeDesignId: state.activeDesignId,
+      designs,
+      draftParticipants: showCreator ? draftParticipants : null,
+    });
+  }
+
   function readDraftParticipantsFromDom() {
     const rows = container.querySelectorAll('.design-member-row');
     if (!rows.length) return draftParticipants;
@@ -407,7 +479,16 @@ export async function renderDesignView(container, proj) {
     }));
   }
 
-  function paint() {
+  function paint(force = false) {
+    const sig = computeRenderSig();
+    if (!force && sig === lastRenderedSig && container.querySelector('.design-shell')) {
+      return;
+    }
+    const prevMainScroll = container.querySelector('.design-main')?.scrollTop || 0;
+    const prevSideScroll = container.querySelector('.design-sidebar')?.scrollTop || 0;
+    const prevDraftInput = container.querySelector('#design-interject-input')?.value || '';
+    lastRenderedSig = sig;
+
     const activeSession = designs.find((d) => d.designId === state.activeDesignId) || null;
     const listHtml = designs.map((d) => {
       const isActive = !showCreator && d.designId === state.activeDesignId;
@@ -423,7 +504,7 @@ export async function renderDesignView(container, proj) {
     }).join('');
 
     container.innerHTML = `
-      <div class="design-shell">
+      <div class="design-shell" data-project-id="${esc(projectId)}">
         <aside class="design-sidebar">
           <div class="design-sidebar-head">
             <span>设计群聊 (${designs.length})</span>
@@ -441,7 +522,67 @@ export async function renderDesignView(container, proj) {
       </div>
     `;
 
+    const mainEl = container.querySelector('.design-main');
+    const sideEl = container.querySelector('.design-sidebar');
+    if (mainEl && prevMainScroll > 0) mainEl.scrollTop = prevMainScroll;
+    if (sideEl && prevSideScroll > 0) sideEl.scrollTop = prevSideScroll;
+    const restoredInput = container.querySelector('#design-interject-input');
+    if (restoredInput && prevDraftInput) restoredInput.value = prevDraftInput;
+
     wireEvents(activeSession);
+  }
+
+  async function submitCreate(autoStart) {
+    const creatorForm = container.querySelector('#design-creator-form');
+    if (!creatorForm) return;
+    const errEl = creatorForm.querySelector('#design-creator-error');
+    const submitBtn = creatorForm.querySelector('#design-create-submit-btn');
+    const startBtn = creatorForm.querySelector('#design-create-and-start-btn');
+    const title = creatorForm.querySelector('#design-create-title')?.value?.trim() || '';
+    const goal = creatorForm.querySelector('#design-create-goal')?.value?.trim() || '';
+    const roundBudget = Number(creatorForm.querySelector('#design-create-budget')?.value || 6);
+    const participants = readDraftParticipantsFromDom().map((p) => ({
+      id: p.id,
+      name: p.name,
+      providerId: p.providerId,
+      model: p.model,
+      effort: p.effort || null,
+    }));
+
+    if (!goal) {
+      errEl.textContent = '请填写设计目标与约束。';
+      errEl.classList.remove('hidden');
+      return;
+    }
+    if (participants.length < 3) {
+      errEl.textContent = '至少需要选择 3 个独立模型成员。';
+      errEl.classList.remove('hidden');
+      return;
+    }
+    errEl.classList.add('hidden');
+    if (submitBtn) submitBtn.disabled = true;
+    if (startBtn) startBtn.disabled = true;
+    try {
+      const res = await apiClient.createDesign({
+        projectId,
+        title: title || null,
+        goal,
+        participants,
+        roundBudget,
+        autoStart,
+      });
+      if (res?.design) {
+        state.activeDesignId = res.design.designId;
+        showCreator = false;
+        await loadData(false);
+        paint(true);
+      }
+    } catch (err) {
+      errEl.textContent = err?.message || '创建失败';
+      errEl.classList.remove('hidden');
+      if (submitBtn) submitBtn.disabled = false;
+      if (startBtn) startBtn.disabled = false;
+    }
   }
 
   function wireEvents(activeSession) {
@@ -450,18 +591,17 @@ export async function renderDesignView(container, proj) {
       if (draftParticipants.length < 3) {
         draftParticipants = buildDefaultParticipants(providers);
       }
-      paint();
+      paint(true);
     });
 
     for (const btn of container.querySelectorAll('.design-session-item')) {
       btn.addEventListener('click', () => {
         state.activeDesignId = btn.dataset.designId;
         showCreator = false;
-        paint();
+        paint(true);
       });
     }
 
-    // Creator form events
     const creatorForm = container.querySelector('#design-creator-form');
     if (creatorForm) {
       for (const row of creatorForm.querySelectorAll('.design-member-row')) {
@@ -477,7 +617,7 @@ export async function renderDesignView(container, proj) {
           const idx = Number(row.dataset.memberIdx);
           if (draftParticipants.length > 3) {
             draftParticipants.splice(idx, 1);
-            paint();
+            paint(true);
           }
         });
       }
@@ -495,79 +635,55 @@ export async function renderDesignView(container, proj) {
           model: models[0] || '',
           effort: '',
         });
-        paint();
+        paint(true);
       });
 
-      creatorForm.addEventListener('submit', async (ev) => {
+      creatorForm.addEventListener('submit', (ev) => {
         ev.preventDefault();
-        const errEl = creatorForm.querySelector('#design-creator-error');
-        const submitBtn = creatorForm.querySelector('#design-create-submit-btn');
-        const title = creatorForm.querySelector('#design-create-title')?.value?.trim() || '';
-        const goal = creatorForm.querySelector('#design-create-goal')?.value?.trim() || '';
-        const roundBudget = Number(creatorForm.querySelector('#design-create-budget')?.value || 6);
-        const participants = readDraftParticipantsFromDom().map((p) => ({
-          id: p.id,
-          name: p.name,
-          providerId: p.providerId,
-          model: p.model,
-          effort: p.effort || null,
-        }));
-
-        if (participants.length < 3) {
-          errEl.textContent = '至少需要选择 3 个独立模型成员。';
-          errEl.classList.remove('hidden');
-          return;
-        }
-        errEl.classList.add('hidden');
-        submitBtn.disabled = true;
-        submitBtn.textContent = '正在启动…';
-        try {
-          const res = await apiClient.createDesign({
-            projectId,
-            title: title || null,
-            goal,
-            participants,
-            roundBudget,
-          });
-          if (res?.design) {
-            state.activeDesignId = res.design.designId;
-            showCreator = false;
-            await loadData();
-            paint();
-          }
-        } catch (err) {
-          errEl.textContent = err?.message || '启动失败';
-          errEl.classList.remove('hidden');
-          submitBtn.disabled = false;
-          submitBtn.textContent = '启动多模型协同设计';
-        }
+        void submitCreate(false);
+      });
+      creatorForm.querySelector('#design-create-and-start-btn')?.addEventListener('click', () => {
+        void submitCreate(true);
       });
     }
 
-    // Active session action events
     if (activeSession) {
-      container.querySelector('#design-stop-btn')?.addEventListener('click', async () => {
+      const doStop = async () => {
         await apiClient.stopDesign(activeSession.designId);
-        await loadData();
-        paint();
-      });
+        await loadData(false);
+        paint(true);
+      };
+      container.querySelector('#design-stop-btn')?.addEventListener('click', doStop);
+      container.querySelector('#design-stop-bar-btn')?.addEventListener('click', doStop);
+
+      const doDelete = async () => {
+        await apiClient.deleteDesign(activeSession.designId);
+        if (state.activeDesignId === activeSession.designId) {
+          state.activeDesignId = null;
+        }
+        await loadData(false);
+        paint(true);
+      };
+      container.querySelector('#design-delete-btn')?.addEventListener('click', doDelete);
+      container.querySelector('#design-delete-bar-btn')?.addEventListener('click', doDelete);
 
       const doFinalize = async () => {
         await apiClient.finalizeDesign(activeSession.designId);
-        await loadData();
-        paint();
+        await loadData(false);
+        paint(true);
       };
       container.querySelector('#design-finalize-btn')?.addEventListener('click', doFinalize);
       container.querySelector('#design-finalize-top-btn')?.addEventListener('click', doFinalize);
 
       container.querySelector('#design-continue-btn')?.addEventListener('click', async () => {
-        const extra = Number(container.querySelector('#design-continue-rounds')?.value || 3);
+        const roundsInput = container.querySelector('#design-continue-rounds');
+        const extra = roundsInput ? Number(roundsInput.value || 3) : null;
         const inputEl = container.querySelector('#design-interject-input');
         const guidance = inputEl?.value?.trim() || '';
         await apiClient.continueDesign(activeSession.designId, extra, guidance);
         if (inputEl) inputEl.value = '';
-        await loadData();
-        paint();
+        await loadData(false);
+        paint(true);
       });
 
       container.querySelector('#design-deliver-ticket-btn')?.addEventListener('click', async (ev) => {
@@ -576,8 +692,8 @@ export async function renderDesignView(container, proj) {
         btn.textContent = '正在创建 Ticket…';
         try {
           await apiClient.deliverDesignToTicket(activeSession.designId);
-          await loadData();
-          paint();
+          await loadData(false);
+          paint(true);
         } catch (err) {
           btn.disabled = false;
           btn.textContent = `创建失败：${err?.message || '重试'}`;
@@ -591,29 +707,42 @@ export async function renderDesignView(container, proj) {
         if (!text) return;
         await apiClient.interjectDesign(activeSession.designId, text);
         inputEl.value = '';
-        await loadData();
-        paint();
+        await loadData(false);
+        paint(true);
       });
     }
   }
 
-  // Subscribe to SSE live design updates without clobbering active typing
-  if (boundListener) {
-    window.removeEventListener('ha:design-updated', boundListener);
-  }
-  boundListener = async () => {
+  async function refreshIfChanged() {
+    if (inFlightRefresh) return;
     if (state.activePanel !== 'design' || !container.isConnected) return;
     if (showCreator) return;
     const activeEl = document.activeElement;
     if (activeEl && container.contains(activeEl) && ['TEXTAREA', 'INPUT', 'SELECT'].includes(activeEl.tagName)) {
       return;
     }
-    await loadData();
-    paint();
+    inFlightRefresh = true;
+    try {
+      await loadData(false);
+      paint(false);
+    } finally {
+      inFlightRefresh = false;
+    }
+  }
+
+  activeController = { projectId, refreshIfChanged };
+
+  if (boundListener) {
+    window.removeEventListener('ha:design-updated', boundListener);
+  }
+  boundListener = () => {
+    void refreshIfChanged();
   };
   window.addEventListener('ha:design-updated', boundListener);
 
-  container.innerHTML = '<div class="muted" style="padding:16px;">正在加载 Design 会话…</div>';
-  await loadData();
-  paint();
+  if (!container.querySelector('.design-shell')) {
+    container.innerHTML = '<div class="muted" style="padding:16px;">正在加载 Design 会话…</div>';
+  }
+  await loadData(true);
+  paint(true);
 }

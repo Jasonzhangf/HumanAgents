@@ -67,6 +67,19 @@ pub async fn get_design(
     }
 }
 
+pub async fn delete_design(
+    State(state): State<AppState>,
+    Path(design_id): Path<String>,
+) -> (StatusCode, Json<Value>) {
+    match state.runtime.delete_design_session(&design_id) {
+        Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        ),
+    }
+}
+
 pub async fn post_design_interject(
     State(state): State<AppState>,
     Path(design_id): Path<String>,

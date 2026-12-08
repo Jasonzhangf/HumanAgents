@@ -19,7 +19,7 @@ use ha_types::{
 };
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 
 const DESIGN_MAX_TOOL_STEPS: usize = 8;
@@ -202,6 +202,17 @@ impl KernelRuntime {
             });
         let workspace_cwd = self.resolve_project_workspace_cwd(&project_id);
 
+        let auto_start = input.auto_start.unwrap_or(false);
+        let initial_status = if auto_start {
+            DesignSessionStatus::Running
+        } else {
+            DesignSessionStatus::Ready
+        };
+        let initial_msg = if auto_start {
+            Some("正在启动第 1 轮设计方案生成…".to_string())
+        } else {
+            Some("设计群聊已创建（待启动）。确认成员与目标后点击「开始讨论」即可将 Ticket 交给首位成员开始推理。".to_string())
+        };
         let session = DesignSession {
             design_id: design_id.clone(),
             project_id,
@@ -211,8 +222,9 @@ impl KernelRuntime {
             participants,
             current_round: 1,
             round_budget,
-            status: DesignSessionStatus::Running,
-            status_message: Some("正在启动第 1 轮设计方案生成…".to_string()),
+            status: initial_status,
+            active_ticket_holder_id: None,
+            status_message: initial_msg,
             rounds: Vec::new(),
             human_messages: Vec::new(),
             final_design_markdown: None,
@@ -231,8 +243,32 @@ impl KernelRuntime {
                 "status": session.status,
             }),
         );
-        self.spawn_design_loop(design_id);
+        if auto_start {
+            self.spawn_design_loop(design_id);
+        }
         Ok(session)
+    }
+
+    pub fn delete_design_session(&self, design_id: &str) -> Result<(), KernelError> {
+        {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(tx) = st.design_abort_txs.remove(design_id) {
+                let _ = tx.send(true);
+            }
+        }
+        let path = design_session_path(&self.config.data_root, design_id)?;
+        let _ = std::fs::remove_file(&path);
+        if let Ok(doc_path) = design_final_doc_path(&self.config.data_root, design_id) {
+            let _ = std::fs::remove_file(&doc_path);
+        }
+        self.broadcast_update(
+            "design.updated",
+            json!({
+                "designId": design_id,
+                "deleted": true,
+            }),
+        );
+        Ok(())
     }
 
     pub fn interject_design_session(
@@ -276,19 +312,29 @@ impl KernelRuntime {
                 created_at: now.clone(),
             });
         }
-        let add = normalize_round_budget(extra_rounds);
-        // Ensure next round starts after completed rounds
         let completed_count = session
             .rounds
             .iter()
             .filter(|r| r.status == DesignRoundStatus::Completed)
             .count() as u32;
         session.current_round = completed_count + 1;
-        session.round_budget = completed_count.saturating_add(add);
+        if session.status == DesignSessionStatus::Ready {
+            if let Some(req_rounds) = extra_rounds {
+                session.round_budget = normalize_round_budget(Some(req_rounds));
+            }
+        } else if session.status == DesignSessionStatus::Failed {
+            // Retry the failed round without inflating budget unnecessarily
+            if session.round_budget < session.current_round {
+                session.round_budget = session.current_round;
+            }
+        } else {
+            let add = normalize_round_budget(extra_rounds);
+            session.round_budget = completed_count.saturating_add(add);
+        }
         session.status = DesignSessionStatus::Running;
         session.status_message = Some(format!(
-            "已续跑 +{} 轮，正在进入第 {} 轮设计…",
-            add, session.current_round
+            "已启动，正在进入第 {} 轮设计…",
+            session.current_round
         ));
         session.updated_at = now;
         self.persist_and_broadcast_design(&session, "design.updated");
@@ -304,9 +350,12 @@ impl KernelRuntime {
             }
         }
         let mut session = self.get_design_session(design_id)?;
-        if session.status == DesignSessionStatus::Running {
+        if session.status == DesignSessionStatus::Running
+            || session.status == DesignSessionStatus::PausedForHuman
+        {
             session.status = DesignSessionStatus::Stopped;
-            session.status_message = Some("已由用户手动停止。".to_string());
+            session.active_ticket_holder_id = None;
+            session.status_message = Some("已由用户手动停止，当前无任何 Agent 在推理。".to_string());
             session.updated_at = chrono::Utc::now().to_rfc3339();
             self.persist_and_broadcast_design(&session, "design.updated");
         }
@@ -461,8 +510,9 @@ impl KernelRuntime {
                 started_at: now.clone(),
                 finished_at: None,
             });
+            session.active_ticket_holder_id = Some(author.id.clone());
             session.status_message = Some(format!(
-                "第 {} 轮：主笔 {} ({}) 正在生成设计方案 v{}…",
+                "第 {} 轮：Ticket 已交由主笔 {} ({}) 推理生成设计方案 v{}（其余成员静默等待）…",
                 round_num, author.name, author.model, round_num
             ));
             session.updated_at = now;
@@ -500,8 +550,12 @@ impl KernelRuntime {
                         r.error = Some(err_msg.clone());
                         r.finished_at = Some(chrono::Utc::now().to_rfc3339());
                     }
-                    session.status = DesignSessionStatus::PausedForHuman;
-                    session.status_message = Some(format!("第 {} 轮主笔失败：{}", round_num, err_msg));
+                    session.status = DesignSessionStatus::Failed;
+                    session.active_ticket_holder_id = None;
+                    session.status_message = Some(format!(
+                        "第 {} 轮主笔失败（已触发失败保护自动停机，不会继续往下跑）：{}",
+                        round_num, err_msg
+                    ));
                     session.updated_at = chrono::Utc::now().to_rfc3339();
                     self.persist_and_broadcast_design(&session, "design.updated");
                     return;
@@ -512,8 +566,12 @@ impl KernelRuntime {
                         r.error = Some(err_msg.clone());
                         r.finished_at = Some(chrono::Utc::now().to_rfc3339());
                     }
-                    session.status = DesignSessionStatus::PausedForHuman;
-                    session.status_message = Some(format!("第 {} 轮主笔调用出错：{}", round_num, err_msg));
+                    session.status = DesignSessionStatus::Failed;
+                    session.active_ticket_holder_id = None;
+                    session.status_message = Some(format!(
+                        "第 {} 轮主笔调用出错（已触发失败保护自动停机，不会继续往下跑）：{}",
+                        round_num, err_msg
+                    ));
                     session.updated_at = chrono::Utc::now().to_rfc3339();
                     self.persist_and_broadcast_design(&session, "design.updated");
                     return;
@@ -540,61 +598,127 @@ impl KernelRuntime {
             session.updated_at = chrono::Utc::now().to_rfc3339();
             self.persist_and_broadcast_design(&session, "design.updated");
 
-            // Step 2: All remaining participants review in parallel via tokio::task::JoinSet
-            let session_snapshot = session.clone();
-            let mut join_set: tokio::task::JoinSet<(usize, DesignReviewEntry)> =
-                tokio::task::JoinSet::new();
-            for (idx, rev) in reviewers.iter().enumerate() {
-                let rt = Arc::clone(self);
-                let sess_snap = session_snapshot.clone();
-                let author_c = author.clone();
-                let rev_c = rev.clone();
-                let draft_c = draft_markdown.clone();
-                let mut rx = abort_rx.clone();
-                join_set.spawn(async move {
-                    let (r_sys, r_usr) = build_reviewer_prompts(
-                        &sess_snap,
+            // Step 2: Strict Single-Inference-Token Sequential Review.
+            // Only ONE agent holds the inference token at any time; other members read context but do not infer.
+            let mut reviews: Vec<DesignReviewEntry> = Vec::with_capacity(reviewers.len());
+            for (rev_idx, rev) in reviewers.iter().enumerate() {
+                if *abort_rx.borrow() {
+                    return;
+                }
+                // Reload latest session so any human interjection sent right before this turn is included
+                let mut sess_before = match self.get_design_session(design_id) {
+                    Ok(s) => s,
+                    Err(_) => return,
+                };
+                if sess_before.status != DesignSessionStatus::Running {
+                    return;
+                }
+                sess_before.active_ticket_holder_id = Some(rev.id.clone());
+                sess_before.status_message = Some(format!(
+                    "第 {} 轮：推理权已交由 {} ({}) 进行评审（{}/{}，其余成员静默等待）…",
+                    round_num,
+                    rev.name,
+                    rev.model,
+                    rev_idx + 1,
+                    reviewers.len()
+                ));
+                sess_before.updated_at = chrono::Utc::now().to_rfc3339();
+                self.persist_and_broadcast_design(&sess_before, "design.updated");
+
+                let (r_sys, mut r_usr) = build_reviewer_prompts(
+                    &sess_before,
+                    round_num,
+                    &author,
+                    &draft_markdown,
+                    rev,
+                );
+                if !reviews.is_empty() {
+                    r_usr.push_str("\n\n## 本轮此前已发言成员的评审意见（供参考，避免重复）\n");
+                    for prev in &reviews {
+                        let v_label = match prev.verdict {
+                            DesignVerdict::Approve => "APPROVE",
+                            DesignVerdict::Revise => "REVISE",
+                        };
+                        r_usr.push_str(&format!(
+                            "### {} ({}) — {}\n- 正面：{}\n- 反面：{}\n- 建议：{}\n\n",
+                            prev.reviewer_name,
+                            prev.model,
+                            v_label,
+                            prev.pros.trim(),
+                            prev.cons.trim(),
+                            prev.alternative_proposal.trim()
+                        ));
+                    }
+                }
+
+                let res = self
+                    .execute_design_participant_turn(
+                        &sess_before,
+                        rev,
+                        &r_sys,
+                        &r_usr,
+                        true,
                         round_num,
-                        &author_c,
-                        &draft_c,
-                        &rev_c,
-                    );
-                    let res = rt
-                        .execute_design_participant_turn(
-                            &sess_snap,
-                            &rev_c,
-                            &r_sys,
-                            &r_usr,
-                            true,
-                            round_num,
-                            &mut rx,
-                        )
-                        .await;
-                    let created_at = chrono::Utc::now().to_rfc3339();
-                    let entry = match res {
-                        Ok(raw) => {
-                            let parsed = parse_design_review_output(&raw);
-                            DesignReviewEntry {
-                                round: round_num,
-                                reviewer_id: rev_c.id,
-                                reviewer_name: rev_c.name,
-                                provider_id: rev_c.provider_id,
-                                model: rev_c.model,
-                                verdict: parsed.verdict,
-                                pros: parsed.pros,
-                                cons: parsed.cons,
-                                alternative_proposal: parsed.alternative_proposal,
-                                raw_markdown: raw,
-                                error: None,
-                                created_at,
-                            }
-                        }
-                        Err(err_msg) => DesignReviewEntry {
+                        &mut abort_rx,
+                    )
+                    .await;
+
+                if *abort_rx.borrow() {
+                    return;
+                }
+
+                let created_at = chrono::Utc::now().to_rfc3339();
+                match res {
+                    Ok(raw) if !raw.trim().is_empty() => {
+                        let parsed = parse_design_review_output(&raw);
+                        reviews.push(DesignReviewEntry {
                             round: round_num,
-                            reviewer_id: rev_c.id,
-                            reviewer_name: rev_c.name,
-                            provider_id: rev_c.provider_id,
-                            model: rev_c.model,
+                            reviewer_id: rev.id.clone(),
+                            reviewer_name: rev.name.clone(),
+                            provider_id: rev.provider_id.clone(),
+                            model: rev.model.clone(),
+                            verdict: parsed.verdict,
+                            pros: parsed.pros,
+                            cons: parsed.cons,
+                            alternative_proposal: parsed.alternative_proposal,
+                            raw_markdown: raw,
+                            error: None,
+                            created_at: created_at.clone(),
+                        });
+                        // Persist incremental review immediately so UI shows single-step progress live
+                        if let Ok(mut live_sess) = self.get_design_session(design_id) {
+                            if let Some(r) = live_sess.rounds.iter_mut().find(|r| r.round == round_num) {
+                                r.reviews = reviews.clone();
+                            }
+                            live_sess.updated_at = created_at;
+                            self.persist_and_broadcast_design(&live_sess, "design.updated");
+                        }
+                    }
+                    Ok(_) => {
+                        let err_msg = format!("{} ({}) 返回了空评审内容", rev.name, rev.model);
+                        reviews.push(DesignReviewEntry {
+                            round: round_num,
+                            reviewer_id: rev.id.clone(),
+                            reviewer_name: rev.name.clone(),
+                            provider_id: rev.provider_id.clone(),
+                            model: rev.model.clone(),
+                            verdict: DesignVerdict::Revise,
+                            pros: String::new(),
+                            cons: err_msg.clone(),
+                            alternative_proposal: String::new(),
+                            raw_markdown: String::new(),
+                            error: Some(err_msg),
+                            created_at,
+                        });
+                        break;
+                    }
+                    Err(err_msg) => {
+                        reviews.push(DesignReviewEntry {
+                            round: round_num,
+                            reviewer_id: rev.id.clone(),
+                            reviewer_name: rev.name.clone(),
+                            provider_id: rev.provider_id.clone(),
+                            model: rev.model.clone(),
                             verdict: DesignVerdict::Revise,
                             pros: String::new(),
                             cons: format!("评审执行失败：{err_msg}"),
@@ -602,21 +726,12 @@ impl KernelRuntime {
                             raw_markdown: String::new(),
                             error: Some(err_msg),
                             created_at,
-                        },
-                    };
-                    (idx, entry)
-                });
-            }
-
-            let mut indexed_reviews: Vec<(usize, DesignReviewEntry)> = Vec::new();
-            while let Some(joined) = join_set.join_next().await {
-                if let Ok(item) = joined {
-                    indexed_reviews.push(item);
+                        });
+                        // Hard failure protection: stop immediately without calling remaining reviewers
+                        break;
+                    }
                 }
             }
-            indexed_reviews.sort_by_key(|(idx, _)| *idx);
-            let reviews: Vec<DesignReviewEntry> =
-                indexed_reviews.into_iter().map(|(_, entry)| entry).collect();
             if *abort_rx.borrow() {
                 return;
             }
@@ -627,8 +742,46 @@ impl KernelRuntime {
                 Err(_) => return,
             };
             let expected_reviewers = session.participants.len().saturating_sub(1);
-            let unanimous = is_round_unanimously_approved(&reviews, expected_reviewers);
+            let failed_reviewers: Vec<String> = reviews
+                .iter()
+                .filter_map(|r| {
+                    r.error
+                        .as_ref()
+                        .map(|e| format!("{} ({}): {}", r.reviewer_name, r.model, e))
+                })
+                .collect();
             let now_done = chrono::Utc::now().to_rfc3339();
+
+            // Hard Failure Protection: if ANY reviewer failed, HALT immediately instead of continuing!
+            if !failed_reviewers.is_empty() || reviews.len() < expected_reviewers {
+                let err_summary = if failed_reviewers.is_empty() {
+                    format!(
+                        "期望 {} 位评审员返回结果，实际仅收到 {} 位",
+                        expected_reviewers,
+                        reviews.len()
+                    )
+                } else {
+                    failed_reviewers.join("；")
+                };
+                if let Some(r) = session.rounds.iter_mut().find(|r| r.round == round_num) {
+                    r.reviews = reviews;
+                    r.unanimous_approved = false;
+                    r.status = DesignRoundStatus::Failed;
+                    r.error = Some(err_summary.clone());
+                    r.finished_at = Some(now_done.clone());
+                }
+                session.status = DesignSessionStatus::Failed;
+                session.active_ticket_holder_id = None;
+                session.status_message = Some(format!(
+                    "第 {} 轮评审失败（已触发失败保护自动停机，不会继续往下跑）：{}",
+                    round_num, err_summary
+                ));
+                session.updated_at = now_done;
+                self.persist_and_broadcast_design(&session, "design.updated");
+                return;
+            }
+
+            let unanimous = is_round_unanimously_approved(&reviews, expected_reviewers);
 
             if let Some(r) = session.rounds.iter_mut().find(|r| r.round == round_num) {
                 r.reviews = reviews;
@@ -644,6 +797,7 @@ impl KernelRuntime {
                 session.final_design_markdown = Some(draft_markdown);
                 session.final_design_path = final_path;
                 session.status = DesignSessionStatus::Approved;
+                session.active_ticket_holder_id = None;
                 session.status_message = Some(format!(
                     "全部 {} 位成员已在第 {} 轮一致审批通过！最终设计案已生成。",
                     session.participants.len(),
@@ -659,6 +813,7 @@ impl KernelRuntime {
             session.current_round = next_round;
             if next_round > session.round_budget {
                 session.status = DesignSessionStatus::PausedForHuman;
+                session.active_ticket_holder_id = None;
                 session.status_message = Some(format!(
                     "已完成 {} 轮讨论，尚未全票通过；可补充人类意见并续跑更多轮次，或直接定稿。",
                     round_num
@@ -857,26 +1012,25 @@ impl KernelRuntime {
         abort_rx: &mut watch::Receiver<bool>,
     ) -> Result<String, String> {
         let bin = agy_backend::resolve_agy_binary()?;
+        let payload = format!("{system_prompt}\n\n---\n\n{user_prompt}\n");
+        let line = json!({
+            "event": "user",
+            "message": { "role": "user", "content": payload }
+        })
+        .to_string();
+        let stdin_stdio = agy_backend::create_stdin_stdio_for_line(&line)?;
+
         let mut cmd = Command::new(&bin);
-        cmd.arg("--print")
-            .arg("--output-format")
-            .arg("stream-json")
-            .arg("--model")
-            .arg(&endpoint.model)
-            .arg("--workspace")
-            .arg(ws_root)
-            .arg("--settings")
-            .arg(agy_backend::AGY_READONLY_SETTINGS_JSON);
-        if let Some(eff) = endpoint.reasoning_effort.as_deref() {
-            let model_lower = endpoint.model.to_ascii_lowercase();
-            let has_embedded = ["-low", "-medium", "-high", "-max", "-minimal"]
-                .iter()
-                .any(|s| model_lower.ends_with(s));
-            if !has_embedded {
-                cmd.arg("--effort").arg(eff);
-            }
-        }
-        cmd.stdin(Stdio::piped())
+        cmd.current_dir(ws_root)
+            .args(agy_backend::build_agy_turn_args(
+                &endpoint.model,
+                endpoint.reasoning_effort.as_deref(),
+                true,
+                false,
+                "humanagent",
+                None,
+            ))
+            .stdin(stdin_stdio)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
@@ -885,39 +1039,67 @@ impl KernelRuntime {
             .spawn()
             .map_err(|e| format!("启动 agy CLI 失败: {e}"))?;
 
-        let payload = format!("{system_prompt}\n\n---\n\n{user_prompt}\n");
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(payload.as_bytes()).await;
-            let _ = stdin.shutdown().await;
-        }
-
         let stdout = child
             .stdout
             .take()
             .ok_or_else(|| "agy stdout unavailable".to_string())?;
+        let stderr_pipe = child.stderr.take();
+        let stderr_handle = tokio::spawn(async move {
+            let mut buf = String::new();
+            if let Some(mut se) = stderr_pipe {
+                let _ = se.read_to_string(&mut buf).await;
+            }
+            buf
+        });
+
         let mut lines = BufReader::new(stdout).lines();
         let mut final_text = String::new();
         let mut streamed_text = String::new();
+        let mut result_err: Option<String> = None;
 
         loop {
             tokio::select! {
                 _ = abort_rx.changed() => {
                     if *abort_rx.borrow() {
                         let _ = child.kill().await;
-                        return Err("已取消".to_string());
+                        return Err("已由用户手动取消".to_string());
                     }
                 }
                 line_res = lines.next_line() => {
                     match line_res {
                         Ok(Some(line)) => {
                             if let Ok(v) = serde_json::from_str::<Value>(line.trim()) {
-                                let kind = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
-                                match kind {
+                                let ev = v
+                                    .get("event")
+                                    .or_else(|| v.get("type"))
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("");
+                                match ev {
                                     "result" => {
-                                        if let Some(t) = v
+                                        if let Some(res) = v.get("result") {
+                                            let st = res
+                                                .get("status")
+                                                .and_then(|s| s.as_str())
+                                                .unwrap_or("");
+                                            if !st.is_empty() && !st.eq_ignore_ascii_case("SUCCESS") {
+                                                let msg = res
+                                                    .get("error")
+                                                    .or_else(|| res.get("message"))
+                                                    .and_then(|s| s.as_str())
+                                                    .unwrap_or(st);
+                                                result_err = Some(format!("AGY 返回状态 {st}: {msg}"));
+                                            } else if let Some(t) = res
+                                                .get("response")
+                                                .or_else(|| res.get("text"))
+                                                .and_then(|x| x.as_str())
+                                            {
+                                                if !t.trim().is_empty() {
+                                                    final_text = t.to_string();
+                                                }
+                                            }
+                                        } else if let Some(t) = v
                                             .get("response")
                                             .or_else(|| v.get("text"))
-                                            .or_else(|| v.get("result"))
                                             .and_then(|x| x.as_str())
                                         {
                                             if !t.trim().is_empty() {
@@ -931,7 +1113,7 @@ impl KernelRuntime {
                                             .or_else(|| v.get("error"))
                                             .and_then(|x| x.as_str())
                                             .unwrap_or("unknown AGY error");
-                                        return Err(format!("AGY error: {msg}"));
+                                        result_err = Some(format!("AGY error: {msg}"));
                                     }
                                     _ => {
                                         if let Some(delta) = v
@@ -956,13 +1138,23 @@ impl KernelRuntime {
             .wait()
             .await
             .map_err(|e| format!("等待 agy 结束失败: {e}"))?;
+        let stderr_text = stderr_handle.await.unwrap_or_default();
+        if let Some(err) = result_err {
+            return Err(err);
+        }
         let out = if !final_text.trim().is_empty() {
             final_text
         } else {
             streamed_text
         };
         if !status.success() && out.trim().is_empty() {
-            return Err(format!("agy 退出异常: {}", status));
+            let detail = stderr_text.trim();
+            if detail.is_empty() {
+                return Err(format!("agy 退出异常: {}", status));
+            } else {
+                let preview: String = detail.chars().take(400).collect();
+                return Err(format!("agy 退出异常 ({}): {}", status, preview));
+            }
         }
         Ok(out)
     }
@@ -1046,6 +1238,7 @@ mod tests {
                 goal: "设计一个多模型群聊系统".into(),
                 participants: three_participants(),
                 round_budget: Some(4),
+                auto_start: Some(true),
             })
             .unwrap();
 
@@ -1083,6 +1276,7 @@ mod tests {
                 goal: "测试到达轮次上限暂停".into(),
                 participants: three_participants(),
                 round_budget: Some(1),
+                auto_start: Some(true),
             })
             .unwrap();
 

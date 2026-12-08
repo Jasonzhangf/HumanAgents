@@ -28,7 +28,7 @@ import { renderCheckpoint3LayerItem } from '../components/win-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderBoardView } from './board-view.js';
 import { renderBrowserView, stopBrowserStreamLoop } from './browser-view.js';
-import { renderDesignView } from './design-view.js';
+import { renderDesignView, refreshDesignView } from './design-view.js';
 import { renderRegistryTree } from './debug-pane.js';
 import { withPreservedScroll } from '../operators/scroll-preserve.js';
 
@@ -187,8 +187,14 @@ export async function openPanel(kind, taskId, els) {
 
   if (kind === 'design') {
     const { proj } = findCurrentSelection();
+    const pid = proj?.id || state.projId || 'gp-mvp';
     targetTitleEl.textContent = 'Design · 多模型协同设计群聊';
-    await renderDesignView(targetContentEl, proj);
+    const existingShell = targetContentEl.querySelector('.design-shell');
+    if (existingShell && existingShell.dataset.projectId === pid) {
+      await refreshDesignView();
+    } else {
+      await renderDesignView(targetContentEl, proj);
+    }
     return;
   }
 

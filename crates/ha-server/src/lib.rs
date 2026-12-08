@@ -189,7 +189,10 @@ pub fn build_router_with_options(
         )
         .route("/api/bugs", get(routes::api::get_bugs).post(routes::api::post_bug))
         .route("/api/designs", get(routes::api::list_designs).post(routes::api::post_design))
-        .route("/api/designs/{design_id}", get(routes::api::get_design))
+        .route(
+            "/api/designs/{design_id}",
+            get(routes::api::get_design).delete(routes::api::delete_design),
+        )
         .route("/api/designs/{design_id}/interject", post(routes::api::post_design_interject))
         .route("/api/designs/{design_id}/continue", post(routes::api::post_design_continue))
         .route("/api/designs/{design_id}/stop", post(routes::api::post_design_stop))
