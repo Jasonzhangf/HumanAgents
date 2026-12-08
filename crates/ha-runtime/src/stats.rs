@@ -1,7 +1,7 @@
 use crate::KernelRuntime;
 use chrono::{Datelike, Duration, NaiveDate, TimeZone, Utc};
 use ha_operators::stats_op::{
-    aggregate_usage_stats, StatsFilter, UsageLedgerRecord,
+    aggregate_usage_stats_with_known_patterns, KnownCachePattern, StatsFilter, UsageLedgerRecord,
 };
 use ha_types::{ConsoleAgentRole, SubagentRole, TaskSnapshot};
 use serde::Deserialize;
@@ -126,6 +126,84 @@ fn parse_date_bounds(
 impl KernelRuntime {
     pub fn usage_ledger_path(&self) -> PathBuf {
         self.config.data_root.join("stats").join("usage.jsonl")
+    }
+
+    pub fn known_cache_patterns_path(&self) -> PathBuf {
+        self.config.data_root.join("stats").join("known_cache_patterns.json")
+    }
+
+    pub fn load_known_cache_patterns(&self) -> Vec<KnownCachePattern> {
+        let path = self.known_cache_patterns_path();
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return Vec::new();
+        };
+        serde_json::from_str::<Vec<KnownCachePattern>>(&raw).unwrap_or_default()
+    }
+
+    fn save_known_cache_patterns(&self, items: &[KnownCachePattern]) -> Result<(), String> {
+        let path = self.known_cache_patterns_path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let body = serde_json::to_string_pretty(items).map_err(|e| e.to_string())?;
+        std::fs::write(&path, body).map_err(|e| e.to_string())
+    }
+
+    pub fn upsert_known_cache_pattern(
+        &self,
+        scope: &str,
+        target_key: &str,
+        reason: &str,
+    ) -> Result<KnownCachePattern, String> {
+        let scope = scope.trim();
+        let target_key = target_key.trim();
+        let reason = reason.trim();
+        if scope.is_empty() || target_key.is_empty() {
+            return Err("scope and targetKey are required".to_string());
+        }
+        let _guard = USAGE_LEDGER_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut items = self.load_known_cache_patterns();
+        let id = format!("{scope}:{target_key}");
+        let entry = KnownCachePattern {
+            id: id.clone(),
+            scope: scope.to_string(),
+            target_key: target_key.to_string(),
+            reason: if reason.is_empty() {
+                "用户已标记为已知缓存规律".to_string()
+            } else {
+                reason.to_string()
+            },
+            created_at: Utc::now().to_rfc3339(),
+        };
+        if let Some(existing) = items.iter_mut().find(|x| x.id == id) {
+            *existing = entry.clone();
+        } else {
+            items.push(entry.clone());
+        }
+        self.save_known_cache_patterns(&items)?;
+        Ok(entry)
+    }
+
+    pub fn remove_known_cache_pattern(&self, id: &str) -> Result<bool, String> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err("id is required".to_string());
+        }
+        let _guard = USAGE_LEDGER_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut items = self.load_known_cache_patterns();
+        let before = items.len();
+        items.retain(|x| x.id != id);
+        let removed = items.len() != before;
+        if removed {
+            self.save_known_cache_patterns(&items)?;
+        }
+        Ok(removed)
     }
 
     pub fn record_model_usage(&self, rec: &UsageLedgerRecord) {
@@ -352,7 +430,13 @@ impl KernelRuntime {
             work_role: q.work_role.clone().filter(|s| !s.trim().is_empty()),
         };
 
-        let report = aggregate_usage_stats(&records, &filter, &project_names);
+        let known_patterns = self.load_known_cache_patterns();
+        let report = aggregate_usage_stats_with_known_patterns(
+            &records,
+            &filter,
+            &project_names,
+            &known_patterns,
+        );
         serde_json::to_value(report).unwrap_or_else(|_| serde_json::json!({ "ok": false }))
     }
 }

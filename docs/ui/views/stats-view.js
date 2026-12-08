@@ -213,6 +213,110 @@ function buildQueryParams() {
   return params;
 }
 
+function renderCacheAnomalyPanel(anomalies, cardStyle) {
+  const report = anomalies || {
+    status: 'healthy',
+    warningCount: 0,
+    criticalCount: 0,
+    suppressedCount: 0,
+    baselineDays: 14,
+    activeAlerts: [],
+    suppressedItems: [],
+    knownPatterns: [],
+  };
+  const active = Array.isArray(report.activeAlerts) ? report.activeAlerts : [];
+  const suppressed = Array.isArray(report.suppressedItems) ? report.suppressedItems : [];
+  const patterns = Array.isArray(report.knownPatterns) ? report.knownPatterns : [];
+  const isCrit = report.status === 'critical';
+  const isWarn = report.status === 'warning';
+  const borderColor = isCrit
+    ? 'rgba(248,113,113,0.5)'
+    : isWarn
+      ? 'rgba(251,191,36,0.45)'
+      : 'rgba(74,222,128,0.3)';
+  const bg = isCrit
+    ? 'rgba(248,113,113,0.06)'
+    : isWarn
+      ? 'rgba(251,191,36,0.05)'
+      : 'rgba(74,222,128,0.04)';
+
+  const kindLabel = (k) => {
+    if (k === 'historical_drop') return '历史异常下降';
+    if (k === 'sustained_low') return '命中率持续偏低';
+    if (k === 'bucket_drop') return '时段骤降';
+    return '缓存异常';
+  };
+
+  const sevBadge = (s) => (s === 'critical'
+    ? '<span class="subtle-btn" style="font-size:10.5px;padding:1px 6px;color:#f87171;border-color:rgba(248,113,113,0.5);">严重</span>'
+    : '<span class="subtle-btn" style="font-size:10.5px;padding:1px 6px;color:#fbbf24;border-color:rgba(251,191,36,0.5);">警告</span>');
+
+  const statusBadge = isCrit
+    ? `<span class="subtle-btn" style="font-size:11px;padding:1px 8px;color:#f87171;border-color:rgba(248,113,113,0.5);">严重告警 · ${active.length} 项</span>`
+    : isWarn
+      ? `<span class="subtle-btn" style="font-size:11px;padding:1px 8px;color:#fbbf24;border-color:rgba(251,191,36,0.5);">异常预警 · ${active.length} 项</span>`
+      : '<span class="subtle-btn" style="font-size:11px;padding:1px 8px;color:#4ade80;border-color:rgba(74,222,128,0.4);">缓存命中正常</span>';
+
+  return `<div style="${cardStyle}border-color:${borderColor};background:${bg};display:flex;flex-direction:column;gap:10px;" id="stats-cache-anomaly-panel">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span style="font-size:13px;font-weight:700;color:#f8fafc;">缓存命中率异常告警与历史对比</span>
+        ${statusBadge}
+      </div>
+      <span class="muted" style="font-size:11px;">对比近 ${report.baselineDays || 14} 天历史基线 · 识别非规律下降、持续偏低与时段骤降</span>
+    </div>
+    ${active.length === 0 ? `
+      <div style="font-size:12px;color:#bbf7d0;">当前筛选范围内未发现不符合历史规律的缓存命中率异常下降或持续偏低。</div>
+    ` : `
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        ${active.map((a) => `
+          <div style="padding:9px 11px;border-radius:8px;background:rgba(15,23,42,0.55);border:1px solid ${a.severity === 'critical' ? 'rgba(248,113,113,0.35)' : 'rgba(251,191,36,0.3)'};display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
+            <div style="display:flex;flex-direction:column;gap:4px;min-width:240px;flex:1;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                ${sevBadge(a.severity)}
+                <span class="subtle-btn" style="font-size:10.5px;padding:1px 6px;color:#93c5fd;">${esc(kindLabel(a.kind))}</span>
+                <strong style="font-size:12.5px;color:#f8fafc;">${esc(a.targetLabel)}</strong>
+              </div>
+              <div style="font-size:12px;color:#e2e8f0;line-height:1.45;">${esc(a.summary)}</div>
+              <div class="muted" style="font-size:11px;">
+                当前命中 ${esc(fmtPct(a.currentHitRate))}${a.baselineHitRate != null ? ` · 历史基线 ${esc(fmtPct(a.baselineHitRate))}` : ''}${a.dropPoints != null ? ` · 下降 ${Number(a.dropPoints).toFixed(1)}pp` : ''} · 调用 ${fmtExact(a.calls)} 次 · 额外未命中约 ${esc(fmtNum(a.extraUncachedTokens))} Token
+              </div>
+            </div>
+            <button type="button" class="subtle-btn" data-mark-known-cache-scope="${esc(a.scope)}" data-mark-known-cache-key="${esc(a.targetKey)}" data-mark-known-cache-label="${esc(a.targetLabel)}" style="padding:4px 9px;font-size:11px;flex-shrink:0;" title="将其标记为已知规律，后续不再触发异常告警">
+              标为已知规律
+            </button>
+          </div>
+        `).join('')}
+      </div>
+    `}
+    ${(suppressed.length > 0 || patterns.length > 0) ? `
+      <details style="font-size:11.5px;">
+        <summary class="muted" style="cursor:pointer;user-select:none;">已排除的已知规律（当前命中 ${suppressed.length} 项 · 已配置规则 ${patterns.length} 条）</summary>
+        <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">
+          ${suppressed.map((item) => `
+            <div style="padding:7px 10px;border-radius:6px;background:rgba(15,23,42,0.35);border:1px solid rgba(255,255,255,0.08);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div>
+                <strong style="color:#cbd5e1;">${esc(item.targetLabel)}</strong>
+                <span class="muted"> · 命中 ${esc(fmtPct(item.currentHitRate))} · ${esc(item.knownPatternReason || '已知规律')}</span>
+              </div>
+              ${item.knownPatternId ? `<button type="button" class="subtle-btn" data-remove-known-cache-id="${esc(item.knownPatternId)}" style="padding:2px 8px;font-size:10.5px;">恢复告警</button>` : '<span class="muted" style="font-size:10.5px;">自动识别</span>'}
+            </div>
+          `).join('')}
+          ${patterns.filter((p) => !suppressed.some((s) => s.knownPatternId === p.id)).map((p) => `
+            <div style="padding:7px 10px;border-radius:6px;background:rgba(15,23,42,0.35);border:1px solid rgba(255,255,255,0.08);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div>
+                <code style="font-size:11px;">${esc(p.scope)}:${esc(p.targetKey)}</code>
+                <span class="muted"> · ${esc(p.reason)}</span>
+              </div>
+              <button type="button" class="subtle-btn" data-remove-known-cache-id="${esc(p.id)}" style="padding:2px 8px;font-size:10.5px;">恢复告警</button>
+            </div>
+          `).join('')}
+        </div>
+      </details>
+    ` : ''}
+  </div>`;
+}
+
 function renderTimeChart(series, bucketUnit) {
   if (!Array.isArray(series) || series.length === 0) {
     return '<div class="muted" style="padding:24px 0;text-align:center;font-size:12px;">当前时间段内暂无 Token 消耗记录。</div>';
@@ -227,7 +331,8 @@ function renderTimeChart(series, bucketUnit) {
     const cachedPct = total > 0 ? Math.round((cached / total) * 100) : 0;
     const outPct = total > 0 ? Math.round((output / total) * 100) : 0;
     const inPct = Math.max(0, 100 - cachedPct - outPct);
-    const tip = `${p.label}\n总 Token: ${fmtExact(total)}\n输入: ${fmtExact(p.inputTokens)} (缓存命中 ${fmtExact(p.cachedInputTokens)})\n输出: ${fmtExact(p.outputTokens)}\n调用: ${p.calls} 次 · 错误: ${p.errors} 次`;
+    const hitRate = Number(p.inputTokens || 0) > 0 ? ((Number(p.cachedInputTokens || 0) / Number(p.inputTokens || 1)) * 100).toFixed(1) : '0.0';
+    const tip = `${p.label}\n总 Token: ${fmtExact(total)}\n输入: ${fmtExact(p.inputTokens)} (缓存命中 ${fmtExact(p.cachedInputTokens)} · ${hitRate}%)\n输出: ${fmtExact(p.outputTokens)}\n调用: ${p.calls} 次 · 错误: ${p.errors} 次`;
     const shortLabel = bucketUnit === 'hour' ? String(p.label || '').slice(-5) : String(p.label || '').slice(5);
     return `
       <div title="${esc(tip)}" style="flex:1;min-width:22px;display:flex;flex-direction:column;align-items:center;gap:4px;">
@@ -482,10 +587,10 @@ export async function renderUsageStatsView(containerEl) {
         <strong style="font-size:22px;color:#c4b5fd;">${esc(fmtNum(s.avgTokensPerCall))}</strong>
         <span class="muted" style="font-size:11px;">精确均值 ${esc(fmtExact(s.avgTokensPerCall))}</span>
       </div>
-      <div style="${kpiStyle}">
+      <div style="${kpiStyle}${data?.cacheAnomalies?.status === 'critical' ? 'border-color:rgba(248,113,113,0.55);' : data?.cacheAnomalies?.status === 'warning' ? 'border-color:rgba(251,191,36,0.5);' : ''}">
         <span class="muted" style="font-size:11.5px;">缓存命中率</span>
-        <strong style="font-size:22px;color:#4ade80;">${esc(fmtPct(s.cacheHitRate))}</strong>
-        <span class="muted" style="font-size:11px;">命中 ${esc(fmtNum(s.cachedInputTokens))} Token</span>
+        <strong style="font-size:22px;color:${data?.cacheAnomalies?.status === 'critical' ? '#f87171' : data?.cacheAnomalies?.status === 'warning' ? '#fbbf24' : '#4ade80'};">${esc(fmtPct(s.cacheHitRate))}</strong>
+        <span class="muted" style="font-size:11px;">命中 ${esc(fmtNum(s.cachedInputTokens))} Token${(data?.cacheAnomalies?.activeAlerts?.length || 0) > 0 ? ` · ${data.cacheAnomalies.activeAlerts.length} 项异常` : ''}</span>
       </div>
       <div style="${kpiStyle}">
         <span class="muted" style="font-size:11.5px;">错误次数 / 错误率</span>
@@ -493,6 +598,8 @@ export async function renderUsageStatsView(containerEl) {
         <span class="muted" style="font-size:11px;">错误率 ${esc(fmtPct(s.errorRate))}</span>
       </div>
     </div>
+
+    ${renderCacheAnomalyPanel(data?.cacheAnomalies, cardStyle)}
 
     <div style="${cardStyle}">
       <div style="font-size:13px;font-weight:600;margin-bottom:6px;">按时间 Token 消耗趋势</div>
@@ -614,6 +721,36 @@ export async function renderUsageStatsView(containerEl) {
       uiState.probingProvider = null;
       if (state.viewMode === 'usage-stats') void renderUsageStatsView(containerEl);
     }
+  });
+  containerEl.querySelectorAll('[data-mark-known-cache-scope]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const scope = btn.getAttribute('data-mark-known-cache-scope') || '';
+      const targetKey = btn.getAttribute('data-mark-known-cache-key') || '';
+      const label = btn.getAttribute('data-mark-known-cache-label') || targetKey;
+      if (!scope || !targetKey) return;
+      const reason = window.prompt(`将「${label}」标记为已知缓存规律，后续不再触发异常告警。\n请输入说明（可选）：`, '已知周期性/特定 Provider 规律');
+      if (reason === null) return;
+      btn.disabled = true;
+      try {
+        await apiClient.addKnownCachePattern(scope, targetKey, reason);
+      } catch (err) {
+        alert(`保存已知规律失败：${err?.message || err}`);
+      }
+      void renderUsageStatsView(containerEl);
+    });
+  });
+  containerEl.querySelectorAll('[data-remove-known-cache-id]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.getAttribute('data-remove-known-cache-id') || '';
+      if (!id) return;
+      btn.disabled = true;
+      try {
+        await apiClient.removeKnownCachePattern(id);
+      } catch (err) {
+        alert(`恢复告警失败：${err?.message || err}`);
+      }
+      void renderUsageStatsView(containerEl);
+    });
   });
   containerEl.querySelectorAll('[data-probe-provider]').forEach((btn) => {
     btn.addEventListener('click', async () => {

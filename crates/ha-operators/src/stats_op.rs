@@ -136,6 +136,60 @@ pub struct ProjectAgentRoleRow {
     pub metrics: MetricTotals,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KnownCachePattern {
+    pub id: String,
+    /// `"global"` | `"provider_model"` | `"project"` | `"agent_role"` | `"time_bucket"`
+    pub scope: String,
+    /// Stable target key matched against `CacheAnomalyItem.target_key` (or `"*"`).
+    pub target_key: String,
+    pub reason: String,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheAnomalyItem {
+    pub id: String,
+    /// `"historical_drop"` | `"sustained_low"` | `"bucket_drop"`
+    pub kind: String,
+    /// `"critical"` | `"warning"`
+    pub severity: String,
+    /// `"global"` | `"provider_model"` | `"project"` | `"agent_role"` | `"time_bucket"`
+    pub scope: String,
+    pub target_key: String,
+    pub target_label: String,
+    pub current_hit_rate: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_hit_rate: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drop_points: Option<f64>,
+    pub calls: u64,
+    pub input_tokens: u64,
+    pub extra_uncached_tokens: u64,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_pattern_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_pattern_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheAnomalyReport {
+    /// `"healthy"` | `"warning"` | `"critical"`
+    pub status: String,
+    pub warning_count: usize,
+    pub critical_count: usize,
+    pub suppressed_count: usize,
+    pub baseline_days: u32,
+    pub active_alerts: Vec<CacheAnomalyItem>,
+    pub suppressed_items: Vec<CacheAnomalyItem>,
+    pub known_patterns: Vec<KnownCachePattern>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageStatsReport {
@@ -155,6 +209,7 @@ pub struct UsageStatsReport {
     pub available_providers: Vec<String>,
     pub available_models: Vec<String>,
     pub available_projects: Vec<(String, String)>,
+    pub cache_anomalies: CacheAnomalyReport,
 }
 
 /// Produces a safe, non-reversible redacted key identifier for statistics grouping.
@@ -309,6 +364,16 @@ pub fn aggregate_usage_stats(
     records: &[UsageLedgerRecord],
     filter: &StatsFilter,
     project_names: &BTreeMap<String, String>,
+) -> UsageStatsReport {
+    aggregate_usage_stats_with_known_patterns(records, filter, project_names, &[])
+}
+
+/// Pure aggregation operator with user-configured known cache patterns for anomaly filtering.
+pub fn aggregate_usage_stats_with_known_patterns(
+    records: &[UsageLedgerRecord],
+    filter: &StatsFilter,
+    project_names: &BTreeMap<String, String>,
+    known_patterns: &[KnownCachePattern],
 ) -> UsageStatsReport {
     let mut avail_providers = std::collections::BTreeSet::new();
     let mut avail_models = std::collections::BTreeSet::new();
@@ -512,6 +577,10 @@ pub fn aggregate_usage_stats(
         .collect();
     by_project_agent_role.sort_by(|a, b| b.metrics.total_tokens.cmp(&a.metrics.total_tokens));
 
+    let time_series: Vec<TimeBucketPoint> = ts_acc.into_values().collect();
+    let cache_anomalies =
+        detect_cache_anomalies(records, filter, project_names, &time_series, known_patterns);
+
     UsageStatsReport {
         ok: true,
         start_ms: filter.start_ms,
@@ -519,7 +588,7 @@ pub fn aggregate_usage_stats(
         bucket_unit: if hourly { "hour".into() } else { "day".into() },
         timezone: tz_name,
         summary,
-        time_series: ts_acc.into_values().collect(),
+        time_series,
         by_model,
         by_provider_key_model,
         by_project,
@@ -529,6 +598,435 @@ pub fn aggregate_usage_stats(
         available_providers: avail_providers.into_iter().collect(),
         available_models: avail_models.into_iter().collect(),
         available_projects: avail_projects.into_iter().collect(),
+        cache_anomalies,
+    }
+}
+
+const CACHE_BASELINE_DAYS: u32 = 14;
+const CACHE_BASELINE_WINDOW_MS: i64 = (CACHE_BASELINE_DAYS as i64) * 86_400_000;
+const MIN_CUR_CALLS_DROP: u64 = 15;
+const MIN_CUR_INPUT_DROP: u64 = 100_000;
+const MIN_BASE_CALLS_DROP: u64 = 20;
+const MIN_BASE_INPUT_DROP: u64 = 200_000;
+const MIN_BASE_HIT_RATE_FOR_DROP: f64 = 40.0;
+const DROP_WARN_POINTS: f64 = 12.0;
+const DROP_CRIT_POINTS: f64 = 25.0;
+
+const MIN_CUR_CALLS_LOW: u64 = 20;
+const MIN_CUR_INPUT_LOW: u64 = 200_000;
+const MIN_AVG_INPUT_FOR_LOW: u64 = 4_000;
+const SUSTAINED_LOW_WARN_RATE: f64 = 45.0;
+const SUSTAINED_LOW_CRIT_RATE: f64 = 25.0;
+const SUSTAINED_LOW_TARGET_RATE: f64 = 75.0;
+
+const MIN_BUCKET_CALLS: u64 = 15;
+const MIN_BUCKET_INPUT: u64 = 200_000;
+const BUCKET_DROP_WARN_POINTS: f64 = 20.0;
+const BUCKET_DROP_CRIT_POINTS: f64 = 30.0;
+
+#[derive(Default, Clone, Copy)]
+struct CacheAcc {
+    calls: u64,
+    input_tokens: u64,
+    cached_input_tokens: u64,
+}
+
+impl CacheAcc {
+    fn add(&mut self, r: &UsageLedgerRecord) {
+        self.calls += 1;
+        self.input_tokens += r.input_tokens;
+        self.cached_input_tokens += r.cached_input_tokens;
+    }
+
+    fn hit_rate(&self) -> f64 {
+        if self.input_tokens == 0 {
+            return 0.0;
+        }
+        let raw = ((self.cached_input_tokens as f64 / self.input_tokens as f64) * 100.0).min(100.0);
+        (raw * 10.0).round() / 10.0
+    }
+
+    fn avg_input(&self) -> u64 {
+        if self.calls == 0 {
+            0
+        } else {
+            self.input_tokens / self.calls
+        }
+    }
+}
+
+fn format_compact_tokens(tokens: u64) -> String {
+    if tokens >= 1_000_000 {
+        format!("{:.1}M", tokens as f64 / 1_000_000.0)
+    } else if tokens >= 1_000 {
+        format!("{:.1}K", tokens as f64 / 1_000.0)
+    } else {
+        tokens.to_string()
+    }
+}
+
+fn match_known_pattern<'a>(
+    known_patterns: &'a [KnownCachePattern],
+    scope: &str,
+    target_key: &str,
+) -> Option<&'a KnownCachePattern> {
+    known_patterns.iter().find(|p| {
+        (p.scope == scope || p.scope == "*")
+            && (p.target_key == target_key || p.target_key == "*")
+    })
+}
+
+fn matches_dimensional_filters(r: &UsageLedgerRecord, filter: &StatsFilter) -> bool {
+    if let Some(ref p) = filter.provider_id {
+        if !p.is_empty() && r.provider_id != *p {
+            return false;
+        }
+    }
+    if let Some(ref m) = filter.model {
+        if !m.is_empty() && r.model != *m {
+            return false;
+        }
+    }
+    if let Some(ref pr) = filter.project_id {
+        if !pr.is_empty() && r.project_id != *pr {
+            return false;
+        }
+    }
+    if let Some(ref ac) = filter.agent_category {
+        if !ac.is_empty() && r.agent_category != *ac {
+            return false;
+        }
+    }
+    if let Some(ref wr) = filter.work_role {
+        if !wr.is_empty() && r.work_role != *wr {
+            return false;
+        }
+    }
+    true
+}
+
+/// Pure operator detecting unexpected prompt-cache hit-rate drops and sustained low hit rates
+/// relative to the preceding 14-day historical baseline, while separating known patterns.
+pub fn detect_cache_anomalies(
+    records: &[UsageLedgerRecord],
+    filter: &StatsFilter,
+    project_names: &BTreeMap<String, String>,
+    time_series: &[TimeBucketPoint],
+    known_patterns: &[KnownCachePattern],
+) -> CacheAnomalyReport {
+    let baseline_start_ms = filter.start_ms.saturating_sub(CACHE_BASELINE_WINDOW_MS);
+
+    let mut cur_global = CacheAcc::default();
+    let mut base_global = CacheAcc::default();
+    let mut cur_pm = BTreeMap::<(String, String), CacheAcc>::new();
+    let mut base_pm = BTreeMap::<(String, String), CacheAcc>::new();
+    let mut cur_proj = BTreeMap::<String, CacheAcc>::new();
+    let mut base_proj = BTreeMap::<String, CacheAcc>::new();
+    let mut cur_role = BTreeMap::<(String, String), CacheAcc>::new();
+    let mut base_role = BTreeMap::<(String, String), CacheAcc>::new();
+
+    for r in records {
+        if !r.ok || r.input_tokens == 0 {
+            continue;
+        }
+        if !matches_dimensional_filters(r, filter) {
+            continue;
+        }
+        let pm_key = (r.provider_id.clone(), r.model.clone());
+        let role_key = (r.agent_category.clone(), r.work_role.clone());
+        if r.ts_ms >= filter.start_ms && r.ts_ms <= filter.end_ms {
+            cur_global.add(r);
+            cur_pm.entry(pm_key).or_default().add(r);
+            cur_proj.entry(r.project_id.clone()).or_default().add(r);
+            cur_role.entry(role_key).or_default().add(r);
+        } else if r.ts_ms >= baseline_start_ms && r.ts_ms < filter.start_ms {
+            base_global.add(r);
+            base_pm.entry(pm_key).or_default().add(r);
+            base_proj.entry(r.project_id.clone()).or_default().add(r);
+            base_role.entry(role_key).or_default().add(r);
+        }
+    }
+
+    let mut active_alerts = Vec::<CacheAnomalyItem>::new();
+    let mut suppressed_items = Vec::<CacheAnomalyItem>::new();
+
+    let mut push_item = |mut item: CacheAnomalyItem, auto_known_reason: Option<&str>| {
+        if let Some(pat) = match_known_pattern(known_patterns, &item.scope, &item.target_key) {
+            item.known_pattern_id = Some(pat.id.clone());
+            item.known_pattern_reason = Some(pat.reason.clone());
+            suppressed_items.push(item);
+        } else if let Some(reason) = auto_known_reason {
+            item.known_pattern_reason = Some(reason.to_string());
+            suppressed_items.push(item);
+        } else {
+            active_alerts.push(item);
+        }
+    };
+
+    let mut evaluate_group = |scope: &str,
+                              target_key: String,
+                              target_label: String,
+                              cur: CacheAcc,
+                              base: CacheAcc,
+                              check_no_cache_reporting: bool| {
+        let auto_no_cache = check_no_cache_reporting
+            && cur.cached_input_tokens == 0
+            && base.cached_input_tokens == 0
+            && (cur.calls + base.calls) >= 50
+            && (cur.input_tokens + base.input_tokens) >= 500_000;
+        let auto_reason = if auto_no_cache {
+            Some("该 Provider/Model 历史未上报缓存命中字段，已自动归类为已知规律")
+        } else {
+            None
+        };
+
+        let cur_rate = cur.hit_rate();
+        let base_rate = base.hit_rate();
+        let mut flagged_drop = false;
+
+        if cur.calls >= MIN_CUR_CALLS_DROP
+            && cur.input_tokens >= MIN_CUR_INPUT_DROP
+            && base.calls >= MIN_BASE_CALLS_DROP
+            && base.input_tokens >= MIN_BASE_INPUT_DROP
+            && base_rate >= MIN_BASE_HIT_RATE_FOR_DROP
+        {
+            let drop = ((base_rate - cur_rate) * 10.0).round() / 10.0;
+            if drop >= DROP_WARN_POINTS {
+                flagged_drop = true;
+                let severity = if drop >= DROP_CRIT_POINTS {
+                    "critical"
+                } else {
+                    "warning"
+                };
+                let extra_uncached =
+                    ((cur.input_tokens as f64) * (drop / 100.0)).round().max(0.0) as u64;
+                let summary = format!(
+                    "{target_label} 缓存命中率较近{CACHE_BASELINE_DAYS}天历史基线异常下降 {drop:.1} 个百分点（{base_rate:.1}% -> {cur_rate:.1}%），{} 次调用额外未命中约 {} Token",
+                    cur.calls,
+                    format_compact_tokens(extra_uncached)
+                );
+                push_item(
+                    CacheAnomalyItem {
+                        id: format!("historical_drop:{scope}:{target_key}"),
+                        kind: "historical_drop".to_string(),
+                        severity: severity.to_string(),
+                        scope: scope.to_string(),
+                        target_key: target_key.clone(),
+                        target_label: target_label.clone(),
+                        current_hit_rate: cur_rate,
+                        baseline_hit_rate: Some(base_rate),
+                        drop_points: Some(drop),
+                        calls: cur.calls,
+                        input_tokens: cur.input_tokens,
+                        extra_uncached_tokens: extra_uncached,
+                        summary,
+                        known_pattern_id: None,
+                        known_pattern_reason: None,
+                    },
+                    auto_reason,
+                );
+            }
+        }
+
+        if !flagged_drop
+            && cur.calls >= MIN_CUR_CALLS_LOW
+            && cur.input_tokens >= MIN_CUR_INPUT_LOW
+            && cur.avg_input() >= MIN_AVG_INPUT_FOR_LOW
+            && cur_rate < SUSTAINED_LOW_WARN_RATE
+        {
+            let severity = if cur_rate < SUSTAINED_LOW_CRIT_RATE {
+                "critical"
+            } else {
+                "warning"
+            };
+            let target_ref = if base.calls >= MIN_BASE_CALLS_DROP && base_rate >= SUSTAINED_LOW_WARN_RATE {
+                base_rate
+            } else {
+                SUSTAINED_LOW_TARGET_RATE
+            };
+            let gap = ((target_ref - cur_rate).max(0.0) * 10.0).round() / 10.0;
+            let extra_uncached =
+                ((cur.input_tokens as f64) * (gap / 100.0)).round().max(0.0) as u64;
+            let summary = format!(
+                "{target_label} 缓存命中率持续偏低（当前 {cur_rate:.1}%，平均单次输入 {} Token，{} 次调用），低于常规目标约 {gap:.1} 个百分点",
+                format_compact_tokens(cur.avg_input()),
+                cur.calls
+            );
+            push_item(
+                CacheAnomalyItem {
+                    id: format!("sustained_low:{scope}:{target_key}"),
+                    kind: "sustained_low".to_string(),
+                    severity: severity.to_string(),
+                    scope: scope.to_string(),
+                    target_key,
+                    target_label,
+                    current_hit_rate: cur_rate,
+                    baseline_hit_rate: if base.calls >= MIN_BASE_CALLS_DROP {
+                        Some(base_rate)
+                    } else {
+                        None
+                    },
+                    drop_points: None,
+                    calls: cur.calls,
+                    input_tokens: cur.input_tokens,
+                    extra_uncached_tokens: extra_uncached,
+                    summary,
+                    known_pattern_id: None,
+                    known_pattern_reason: None,
+                },
+                auto_reason,
+            );
+        }
+    };
+
+    evaluate_group(
+        "global",
+        "global".to_string(),
+        "全局总缓存".to_string(),
+        cur_global,
+        base_global,
+        false,
+    );
+
+    for ((pid, model), cur) in &cur_pm {
+        let base = base_pm.get(&(pid.clone(), model.clone())).copied().unwrap_or_default();
+        evaluate_group(
+            "provider_model",
+            format!("{pid}::{model}"),
+            format!("{pid} / {model}"),
+            *cur,
+            base,
+            true,
+        );
+    }
+
+    for (proj_id, cur) in &cur_proj {
+        let base = base_proj.get(proj_id).copied().unwrap_or_default();
+        let label = project_names
+            .get(proj_id)
+            .cloned()
+            .unwrap_or_else(|| if proj_id.is_empty() { "未归属项目".to_string() } else { proj_id.clone() });
+        evaluate_group("project", proj_id.clone(), format!("项目 {label}"), *cur, base, false);
+    }
+
+    for ((cat, role), cur) in &cur_role {
+        let base = base_role.get(&(cat.clone(), role.clone())).copied().unwrap_or_default();
+        let label = format!("{} / {}", agent_category_label(cat), work_role_label(role));
+        evaluate_group(
+            "agent_role",
+            format!("{cat}::{role}"),
+            label,
+            *cur,
+            base,
+            false,
+        );
+    }
+
+    // Intra-window time-bucket sudden drop check
+    let mut bucket_rates: Vec<f64> = time_series
+        .iter()
+        .filter(|b| b.calls >= MIN_BUCKET_CALLS && b.input_tokens >= MIN_BUCKET_INPUT)
+        .map(|b| {
+            let r = ((b.cached_input_tokens as f64 / b.input_tokens as f64) * 100.0).min(100.0);
+            (r * 10.0).round() / 10.0
+        })
+        .collect();
+    let ref_bucket_rate = if base_global.calls >= MIN_BASE_CALLS_DROP
+        && base_global.input_tokens >= MIN_BASE_INPUT_DROP
+        && base_global.hit_rate() >= MIN_BASE_HIT_RATE_FOR_DROP
+    {
+        Some(base_global.hit_rate())
+    } else if bucket_rates.len() >= 3 {
+        bucket_rates.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let med = bucket_rates[bucket_rates.len() / 2];
+        if med >= MIN_BASE_HIT_RATE_FOR_DROP {
+            Some(med)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    if let Some(ref_rate) = ref_bucket_rate {
+        for b in time_series {
+            if b.calls < MIN_BUCKET_CALLS || b.input_tokens < MIN_BUCKET_INPUT {
+                continue;
+            }
+            let b_rate = (((b.cached_input_tokens as f64 / b.input_tokens as f64) * 100.0).min(100.0)
+                * 10.0)
+                .round()
+                / 10.0;
+            let drop = ((ref_rate - b_rate) * 10.0).round() / 10.0;
+            if drop >= BUCKET_DROP_WARN_POINTS {
+                let severity = if drop >= BUCKET_DROP_CRIT_POINTS {
+                    "critical"
+                } else {
+                    "warning"
+                };
+                let extra_uncached =
+                    ((b.input_tokens as f64) * (drop / 100.0)).round().max(0.0) as u64;
+                let summary = format!(
+                    "时段 {} 缓存命中率骤降 {drop:.1} 个百分点（基线 {ref_rate:.1}% -> {b_rate:.1}%），{} 次调用额外未命中约 {} Token",
+                    b.label,
+                    b.calls,
+                    format_compact_tokens(extra_uncached)
+                );
+                push_item(
+                    CacheAnomalyItem {
+                        id: format!("bucket_drop:time_bucket:{}", b.label),
+                        kind: "bucket_drop".to_string(),
+                        severity: severity.to_string(),
+                        scope: "time_bucket".to_string(),
+                        target_key: b.label.clone(),
+                        target_label: format!("时段 {}", b.label),
+                        current_hit_rate: b_rate,
+                        baseline_hit_rate: Some(ref_rate),
+                        drop_points: Some(drop),
+                        calls: b.calls,
+                        input_tokens: b.input_tokens,
+                        extra_uncached_tokens: extra_uncached,
+                        summary,
+                        known_pattern_id: None,
+                        known_pattern_reason: None,
+                    },
+                    None,
+                );
+            }
+        }
+    }
+
+    let sort_items = |items: &mut Vec<CacheAnomalyItem>| {
+        items.sort_by(|a, b| {
+            let sev_rank = |s: &str| if s == "critical" { 0 } else { 1 };
+            sev_rank(&a.severity)
+                .cmp(&sev_rank(&b.severity))
+                .then_with(|| b.extra_uncached_tokens.cmp(&a.extra_uncached_tokens))
+        });
+    };
+    sort_items(&mut active_alerts);
+    sort_items(&mut suppressed_items);
+
+    let critical_count = active_alerts.iter().filter(|a| a.severity == "critical").count();
+    let warning_count = active_alerts.iter().filter(|a| a.severity == "warning").count();
+    let status = if critical_count > 0 {
+        "critical"
+    } else if warning_count > 0 {
+        "warning"
+    } else {
+        "healthy"
+    }
+    .to_string();
+
+    CacheAnomalyReport {
+        status,
+        warning_count,
+        critical_count,
+        suppressed_count: suppressed_items.len(),
+        baseline_days: CACHE_BASELINE_DAYS,
+        active_alerts,
+        suppressed_items,
+        known_patterns: known_patterns.to_vec(),
     }
 }
 
@@ -675,6 +1173,148 @@ mod tests {
         );
         assert_eq!(utc.timezone, "UTC");
         assert_eq!(utc.time_series[0].label, "2026-12-07");
+    }
+
+    fn make_usage_rec(
+        ts_ms: i64,
+        provider_id: &str,
+        model: &str,
+        project_id: &str,
+        input_tokens: u64,
+        cached_input_tokens: u64,
+    ) -> UsageLedgerRecord {
+        UsageLedgerRecord {
+            ts: "2026-12-08T00:00:00Z".into(),
+            ts_ms,
+            provider_id: provider_id.into(),
+            key_id: "k".into(),
+            model: model.into(),
+            project_id: project_id.into(),
+            agent_key: format!("{project_id}:explicit"),
+            agent_category: "explicit".into(),
+            work_role: "interaction".into(),
+            task_id: None,
+            ok: true,
+            error_code: None,
+            input_tokens,
+            output_tokens: 200,
+            cached_input_tokens,
+            total_tokens: input_tokens + 200,
+            latency_ms: 500,
+        }
+    }
+
+    #[test]
+    fn detects_historical_cache_drop_and_respects_known_patterns() {
+        let day_ms = 86_400_000_i64;
+        let window_start = 1_796_700_000_000_i64;
+        let mut records = Vec::new();
+        // 30 baseline calls at 94% cache hit rate
+        for i in 0..30 {
+            records.push(make_usage_rec(
+                window_start - 2 * day_ms + i * 60_000,
+                "codex-oauth",
+                "gpt-6.2-sol",
+                "proj-a",
+                20_000,
+                18_800,
+            ));
+        }
+        // 20 current calls dropped to 70% cache hit rate (-24pp -> warning)
+        for i in 0..20 {
+            records.push(make_usage_rec(
+                window_start + i * 60_000,
+                "codex-oauth",
+                "gpt-6.2-sol",
+                "proj-a",
+                20_000,
+                14_000,
+            ));
+        }
+        let filter = StatsFilter {
+            start_ms: window_start,
+            end_ms: window_start + day_ms,
+            bucket_unit: "hour".into(),
+            ..Default::default()
+        };
+        let names = BTreeMap::new();
+        let rep = aggregate_usage_stats(&records, &filter, &names);
+        assert_eq!(rep.cache_anomalies.status, "warning");
+        assert!(
+            rep.cache_anomalies.active_alerts.iter().any(|a| {
+                a.kind == "historical_drop"
+                    && a.scope == "provider_model"
+                    && a.target_key == "codex-oauth::gpt-6.2-sol"
+            }),
+            "expected historical_drop alert for codex-oauth::gpt-6.2-sol, got: {:?}",
+            rep.cache_anomalies.active_alerts
+        );
+
+        // Suppressing the known pattern moves it from active_alerts to suppressed_items
+        let known = vec![KnownCachePattern {
+            id: "pat-1".into(),
+            scope: "provider_model".into(),
+            target_key: "codex-oauth::gpt-6.2-sol".into(),
+            reason: "已知周二模型切换缓存冷启动".into(),
+            created_at: "2026-12-08T00:00:00Z".into(),
+        }];
+        let rep2 = aggregate_usage_stats_with_known_patterns(&records, &filter, &names, &known);
+        assert!(!rep2.cache_anomalies.active_alerts.iter().any(|a| {
+            a.scope == "provider_model" && a.target_key == "codex-oauth::gpt-6.2-sol"
+        }));
+        assert!(rep2.cache_anomalies.suppressed_items.iter().any(|a| {
+            a.scope == "provider_model"
+                && a.target_key == "codex-oauth::gpt-6.2-sol"
+                && a.known_pattern_id.as_deref() == Some("pat-1")
+        }));
+    }
+
+    #[test]
+    fn detects_sustained_low_cache_hit_and_auto_suppresses_no_cache_reporting_provider() {
+        let day_ms = 86_400_000_i64;
+        let window_start = 1_796_700_000_000_i64;
+        let mut records = Vec::new();
+        // Sustained low hit rate (20%) on large prompts -> critical
+        for i in 0..25 {
+            records.push(make_usage_rec(
+                window_start + i * 60_000,
+                "rcc-responses",
+                "deepseek-v4.1-flash",
+                "proj-low",
+                15_000,
+                3_000,
+            ));
+        }
+        // Provider that never reports cached tokens across 60 calls -> auto-suppressed as known pattern
+        for i in 0..60 {
+            records.push(make_usage_rec(
+                window_start + i * 30_000,
+                "legacy-no-cache",
+                "plain-model",
+                "proj-legacy",
+                12_000,
+                0,
+            ));
+        }
+        let filter = StatsFilter {
+            start_ms: window_start,
+            end_ms: window_start + day_ms,
+            bucket_unit: "hour".into(),
+            ..Default::default()
+        };
+        let rep = aggregate_usage_stats(&records, &filter, &BTreeMap::new());
+        assert_eq!(rep.cache_anomalies.status, "critical");
+        assert!(rep.cache_anomalies.active_alerts.iter().any(|a| {
+            a.kind == "sustained_low"
+                && a.severity == "critical"
+                && a.target_key == "rcc-responses::deepseek-v4.1-flash"
+        }));
+        assert!(!rep.cache_anomalies.active_alerts.iter().any(|a| {
+            a.scope == "provider_model" && a.target_key == "legacy-no-cache::plain-model"
+        }));
+        assert!(rep.cache_anomalies.suppressed_items.iter().any(|a| {
+            a.scope == "provider_model" && a.target_key == "legacy-no-cache::plain-model"
+        }));
     }
 }
 

@@ -68,6 +68,46 @@ pub async fn get_usage_stats(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KnownCachePatternBody {
+    pub scope: String,
+    pub target_key: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
+pub async fn post_known_cache_pattern(
+    State(st): State<AppState>,
+    Json(body): Json<KnownCachePatternBody>,
+) -> impl IntoResponse {
+    match st
+        .runtime
+        .upsert_known_cache_pattern(&body.scope, &body.target_key, &body.reason)
+    {
+        Ok(item) => (StatusCode::OK, Json(json!({ "ok": true, "pattern": item }))).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn delete_known_cache_pattern(
+    State(st): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    match st.runtime.remove_known_cache_pattern(&id) {
+        Ok(removed) => (StatusCode::OK, Json(json!({ "ok": true, "removed": removed }))).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
 pub struct ErrorSamplesQuery {
     pub limit: Option<usize>,
 }

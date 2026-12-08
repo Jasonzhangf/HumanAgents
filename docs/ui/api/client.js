@@ -312,6 +312,14 @@ export const apiClient = {
     const q = qs.toString();
     return requestJson(q ? `/api/stats/usage?${q}` : '/api/stats/usage');
   },
+  addKnownCachePattern: (scope, targetKey, reason = '') => requestJson('/api/stats/cache-known-patterns', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ scope, targetKey, reason }),
+  }),
+  removeKnownCachePattern: (id) => requestJson(`/api/stats/cache-known-patterns/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  }),
   promoteClusterCeo: () => requestJson('/api/cluster/promote', { method: 'POST' }),
   dispatchClusterTicket: (payload) => requestJson('/api/cluster/ticket/dispatch', {
     method: 'POST',
