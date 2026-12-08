@@ -24,7 +24,7 @@ import {
 } from './win-tree.js';
 import { renderDiffLines } from './changes-modal.js';
 import { formatDurationMs } from '../operators/shell-tool.js';
-import { isHumanApprovalRequired } from '../operators/status-selector.js';
+import { isHumanApprovalRequired, resolveExecutionPhase } from '../operators/status-selector.js';
 
 export function renderStepItem(s) {
   if (s.action === 'model.text') {
@@ -454,9 +454,10 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   // collapse by default into 1 clean icon + short goal title + running shimmer animation + clickable branch pill.
   // Clicking expands the full plan/subtasks/steps details.
   if (isRunning && !showApprovalCard && t.status !== 'waiting') {
+    const execPhase = resolveExecutionPhase(t, state.allTasks || state.tasks || []);
     const liveStageText = t.status === 'queued'
       ? '排队待执行'
-      : (t.semanticStage || '执行中');
+      : (execPhase.phase !== 'executing' ? execPhase.label : (t.semanticStage || execPhase.label));
     const liveIcon = isActivelyRunning
       ? '<span class="codex-live-spinner" aria-hidden="true"></span>'
       : '<span class="codex-queued-dot" aria-hidden="true">◷</span>';

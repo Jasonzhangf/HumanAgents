@@ -528,7 +528,9 @@ export function renderTaskPills(taskPillBarEl) {
     const caret = `<span class="task-pill-caret">${isOpen ? '▴' : '▾'}</span>`;
     const hasRunningDescendant = liveDescendants.some((d) => d.task.status === 'running');
     const pillStageText = hasRunning
-      ? (root.status === 'queued' && !hasRunningDescendant ? '排队待执行' : '执行中')
+      ? (root.status === 'queued' && !hasRunningDescendant
+        ? '排队待执行'
+        : (treeStatus.executionPhase?.label || '执行中'))
       : (treeStatus.effectiveStatus === 'blocked'
         ? '受阻待协调'
         : (treeStatus.effectiveStatus === 'waiting' ? '等待补充信息' : (root.semanticStage || root.status)));

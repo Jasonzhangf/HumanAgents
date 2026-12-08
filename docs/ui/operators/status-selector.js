@@ -310,10 +310,117 @@ export function selectTaskTreeStatus(rootTask, allTasks = []) {
     : (isHumanApprovalRequired(rootTask) || waitingChildren.length > 0
       ? (rootTask.status === 'blocked' || waitingChildren.some((d) => d.status === 'blocked') ? 'blocked' : 'waiting')
       : rootTask.status);
+  const executionPhase = resolveExecutionPhase(rootTask, allTasks);
   return {
     effectiveStatus,
+    executionPhase,
     isLive: isLiveTaskStatus(effectiveStatus),
     descendantCount: descendants.length,
     liveDescendantCount: liveChildren.length,
   };
+}
+
+function hasRejectedReviewReceipt(task) {
+  if (!task) return false;
+  const receipts = Array.isArray(task.reviewReceipts) ? task.reviewReceipts : [];
+  if (receipts.some((r) => String(r?.verdict || '').toLowerCase() === 'rejected')) {
+    return true;
+  }
+  const ckVerdict = String(task.checkpoint?.verdict || '').toLowerCase();
+  if (ckVerdict === 'rejected') return true;
+  return false;
+}
+
+function isRejectedReviewerTask(task) {
+  if (!task) return false;
+  const role = String(task.subagentRole || '').toLowerCase();
+  if (role !== 'reviewer' && role !== 'auditor') return false;
+  if (hasRejectedReviewReceipt(task)) return true;
+  if (String(task.status || '').toLowerCase() === 'failed') return true;
+  const sum = String(task.checkpoint?.summary || task.output || '').toLowerCase();
+  return sum.includes('verdict="rejected"') || sum.includes("verdict='rejected'") || sum.includes('必须返工') || sum.includes('打回重修');
+}
+
+/**
+ * Resolves the granular human-readable execution phase for a live task or orchestrator tree:
+ * - `planning`  -> 计划中
+ * - `reviewing` -> Review 中
+ * - `auditing`  -> 深度审计中
+ * - `rework`    -> 打回重做中
+ * - `executing` -> 执行中
+ */
+export function resolveExecutionPhase(task, allTasks = []) {
+  const role = String(task?.subagentRole || '').toLowerCase();
+  const stage = String(task?.stage || '').toLowerCase();
+  const title = String(task?.title || '');
+
+  // 1) Direct subagent leaf roles take precedence for their own card/row
+  if (role === 'planner' || stage === 'planning') {
+    return { phase: 'planning', label: '计划中', icon: '✎', badgeClass: 'track-planning' };
+  }
+  if (role === 'auditor') {
+    return { phase: 'auditing', label: '深度审计中', icon: '◎', badgeClass: 'track-reviewing' };
+  }
+  if (role === 'reviewer' || stage === 'reviewing') {
+    return { phase: 'reviewing', label: 'Review 中', icon: '◎', badgeClass: 'track-reviewing' };
+  }
+
+  // 2) Collect descendants when this task orchestrates child subagents
+  const byParent = new Map();
+  for (const t of allTasks || []) {
+    if (!t?.parentTaskId) continue;
+    if (!byParent.has(t.parentTaskId)) byParent.set(t.parentTaskId, []);
+    byParent.get(t.parentTaskId).push(t);
+  }
+  const descendants = [];
+  if (task?.taskId) {
+    const queue = [task.taskId];
+    const seen = new Set([task.taskId]);
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      for (const child of byParent.get(cur) || []) {
+        if (seen.has(child.taskId)) continue;
+        seen.add(child.taskId);
+        descendants.push(child);
+        queue.push(child.taskId);
+      }
+    }
+  }
+
+  const liveDesc = descendants.filter((d) => isLiveTaskStatus(d.status));
+  if (liveDesc.some((d) => String(d.subagentRole || '').toLowerCase() === 'auditor')) {
+    return { phase: 'auditing', label: '深度审计中', icon: '◎', badgeClass: 'track-reviewing' };
+  }
+  if (liveDesc.some((d) => String(d.subagentRole || '').toLowerCase() === 'reviewer' || String(d.stage || '').toLowerCase() === 'reviewing')) {
+    return { phase: 'reviewing', label: 'Review 中', icon: '◎', badgeClass: 'track-reviewing' };
+  }
+  if (liveDesc.some((d) => String(d.subagentRole || '').toLowerCase() === 'planner' || String(d.stage || '').toLowerCase() === 'planning')) {
+    return { phase: 'planning', label: '计划中', icon: '✎', badgeClass: 'track-planning' };
+  }
+
+  // 3) Rework detection: bounced back after rejected review/audit
+  const parentTask = task?.parentTaskId
+    ? (allTasks || []).find((t) => t.taskId === task.parentTaskId)
+    : null;
+  const siblings = task?.parentTaskId ? (byParent.get(task.parentTaskId) || []) : [];
+  const taskCreatedAt = String(task?.createdAt || '');
+  const hasPriorSiblingReject = role === 'worker' && siblings.some((s) => (
+    s.taskId !== task?.taskId
+    && isRejectedReviewerTask(s)
+    && (!taskCreatedAt || !s.createdAt || String(s.createdAt) <= taskCreatedAt)
+  ));
+  const hasDescendantReject = descendants.some((d) => isRejectedReviewerTask(d));
+  const isReworkTitle = title.startsWith('[审计打回整改]') || title.includes('打回重做') || title.includes('打回整改');
+
+  if (
+    isReworkTitle
+    || hasRejectedReviewReceipt(task)
+    || (parentTask && hasRejectedReviewReceipt(parentTask) && role === 'worker')
+    || hasPriorSiblingReject
+    || hasDescendantReject
+  ) {
+    return { phase: 'rework', label: '打回重做中', icon: '↺', badgeClass: 'track-rework' };
+  }
+
+  return { phase: 'executing', label: '执行中', icon: '●', badgeClass: 'track-running' };
 }
