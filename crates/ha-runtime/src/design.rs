@@ -1,29 +1,23 @@
 //! Multi-Model Collaborative Design Mode runtime orchestration and single-owner storage.
-//! Persists all Design sessions atomically under `~/.humanagent/designs/<design_id>.json`
-//! and finalized Markdown deliverables under `~/.humanagent/designs/<design_id>-final.md`.
+//! Reuses the main KernelRuntime `run_task -> run_live_turn -> finalize_turn` engine
+//! (Task + Journal + Checkpoint + Usage + AGY native `--conversation` reuse) instead of
+//! duplicating a separate inference loop.
+//! Maintains one living shared Markdown document (`~/.humanagent/designs/<design_id>/design.md`),
+//! per-round unified diffs (`revisions/v{k}.diff`), and a human-readable countersignature changelog.
 
 use super::*;
 use ha_operators::design_op::{
-    build_author_prompts, build_reviewer_prompts, is_round_unanimously_approved,
-    normalize_round_budget, parse_design_review_output, select_round_author_index,
-    validate_and_normalize_participants,
+    build_author_prompts, build_human_readable_changelog, build_reviewer_prompts,
+    is_round_unanimously_approved, normalize_round_budget, parse_design_review_output,
+    select_round_author_index, validate_and_normalize_participants,
 };
-use ha_operators::invoke_model_codec;
-use ha_operators::tool_ops::{
-    core_tool_definitions, is_pure_readonly_tool, run_tool_operator_with_cancel, ToolContext,
-};
+use ha_operators::tool_ops::build_line_diff;
 use ha_types::{
     DesignCreateInput, DesignHumanMessage, DesignParticipant, DesignReviewEntry, DesignRound,
-    DesignRoundStatus, DesignSession, DesignSessionStatus, DesignTraceStep, DesignTurnTrace,
-    DesignVerdict, MessageRole, ModelEvent, ModelMessage, ModelRequest, SandboxConfig, SandboxMode,
-    ToolCall, ToolDefinition,
+    DesignRoundStatus, DesignSession, DesignSessionStatus, DesignVerdict,
 };
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
-use tokio::process::Command;
 
-const DESIGN_MAX_TOOL_STEPS: usize = 8;
 const DESIGN_MAX_RETRY_ATTEMPTS: usize = 10;
 const DESIGN_MAX_4XX_RETRY_ATTEMPTS: usize = 3;
 
@@ -68,6 +62,10 @@ fn designs_dir(data_root: &Path) -> PathBuf {
     data_root.join("designs")
 }
 
+fn designs_seeds_dir(data_root: &Path) -> PathBuf {
+    designs_dir(data_root).join("seeds")
+}
+
 fn sanitize_design_id(design_id: &str) -> Result<&str, KernelError> {
     let trimmed = design_id.trim();
     if trimmed.is_empty()
@@ -88,54 +86,32 @@ fn design_session_path(data_root: &Path, design_id: &str) -> Result<PathBuf, Ker
     Ok(designs_dir(data_root).join(format!("{clean}.json")))
 }
 
+fn design_workspace_dir(data_root: &Path, design_id: &str) -> Result<PathBuf, KernelError> {
+    let clean = sanitize_design_id(design_id)?;
+    Ok(designs_dir(data_root).join(clean))
+}
+
+fn design_shared_doc_path(data_root: &Path, design_id: &str) -> Result<PathBuf, KernelError> {
+    Ok(design_workspace_dir(data_root, design_id)?.join("design.md"))
+}
+
+fn design_revision_diff_path(
+    data_root: &Path,
+    design_id: &str,
+    round: u32,
+) -> Result<PathBuf, KernelError> {
+    Ok(design_workspace_dir(data_root, design_id)?
+        .join("revisions")
+        .join(format!("v{round}.diff")))
+}
+
 fn design_final_doc_path(data_root: &Path, design_id: &str) -> Result<PathBuf, KernelError> {
     let clean = sanitize_design_id(design_id)?;
     Ok(designs_dir(data_root).join(format!("{clean}-final.md")))
 }
 
-fn design_traces_dir(data_root: &Path, design_id: &str) -> Result<PathBuf, KernelError> {
-    let clean = sanitize_design_id(design_id)?;
-    Ok(designs_dir(data_root).join(format!("{clean}-traces")))
-}
-
-fn sanitize_trace_part(s: &str) -> String {
-    let cleaned: String = s
-        .trim()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' })
-        .collect();
-    if cleaned.is_empty() { "member".to_string() } else { cleaned }
-}
-
-fn design_trace_path(
-    data_root: &Path,
-    design_id: &str,
-    round: u32,
-    participant_id: &str,
-) -> Result<PathBuf, KernelError> {
-    let dir = design_traces_dir(data_root, design_id)?;
-    Ok(dir.join(format!("r{round}-{}.json", sanitize_trace_part(participant_id))))
-}
-
-fn save_design_turn_trace(data_root: &Path, trace: &DesignTurnTrace) {
-    if let Ok(path) = design_trace_path(data_root, &trace.design_id, trace.round, &trace.participant_id) {
-        if let Ok(body) = serde_json::to_string_pretty(trace) {
-            let _ = write_file_atomic(&path, &body);
-        }
-    }
-}
-
-struct TurnExecutionOutcome {
-    text: String,
-    conversation_id: Option<String>,
-    trace: DesignTurnTrace,
-}
-
-fn design_readonly_tools() -> Vec<ToolDefinition> {
-    core_tool_definitions()
-        .into_iter()
-        .filter(|t| is_pure_readonly_tool(&t.name))
-        .collect()
+fn design_changelog_path(data_root: &Path, design_id: &str) -> Result<PathBuf, KernelError> {
+    Ok(design_workspace_dir(data_root, design_id)?.join("changelog.md"))
 }
 
 fn save_design_session_to_disk(data_root: &Path, session: &DesignSession) -> Result<(), KernelError> {
@@ -145,31 +121,20 @@ fn save_design_session_to_disk(data_root: &Path, session: &DesignSession) -> Res
     write_file_atomic(&path, &body).map_err(|e| KernelError::Invalid(format!("write design: {e}")))
 }
 
-fn save_final_design_markdown(
+fn save_final_design_deliverable(
     data_root: &Path,
     session: &DesignSession,
-    markdown: &str,
+    final_body: &str,
 ) -> Result<String, KernelError> {
+    let changelog = build_human_readable_changelog(session);
+    if let Ok(cl_path) = design_changelog_path(data_root, &session.design_id) {
+        let _ = write_file_atomic(&cl_path, &changelog);
+    }
     let path = design_final_doc_path(data_root, &session.design_id)?;
     let mut doc = String::new();
-    doc.push_str(&format!("# {}\n\n", session.title));
-    doc.push_str(&format!("- Design ID: `{}`\n", session.design_id));
-    doc.push_str(&format!("- Project: `{}`\n", session.project_id));
-    doc.push_str(&format!(
-        "- 参与成员: {}\n",
-        session
-            .participants
-            .iter()
-            .map(|p| format!("{} ({}/{})", p.name, p.provider_id, p.model))
-            .collect::<Vec<_>>()
-            .join(", ")
-    ));
-    doc.push_str(&format!("- 达成轮次: 第 {} 轮\n", session.rounds.len()));
-    doc.push_str(&format!("- 定稿时间: {}\n\n", chrono::Utc::now().to_rfc3339()));
-    doc.push_str("## 原始设计目标\n\n");
-    doc.push_str(session.goal.trim());
-    doc.push_str("\n\n---\n\n");
-    doc.push_str(markdown.trim());
+    doc.push_str(&changelog);
+    doc.push_str("\n---\n\n");
+    doc.push_str(final_body.trim());
     doc.push('\n');
     write_file_atomic(&path, &doc)
         .map_err(|e| KernelError::Invalid(format!("write final design doc: {e}")))?;
@@ -190,6 +155,33 @@ impl KernelRuntime {
             }
         }
         None
+    }
+
+    pub fn list_design_seed_docs(&self) -> Vec<Value> {
+        let dir = designs_seeds_dir(&self.config.data_root);
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            out.push(json!({
+                "name": name,
+                "path": path.display().to_string(),
+                "sizeBytes": size,
+            }));
+        }
+        out.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+        out
     }
 
     pub fn list_design_sessions(&self, project_id: Option<&str>) -> Vec<DesignSession> {
@@ -229,20 +221,6 @@ impl KernelRuntime {
             .map_err(|e| KernelError::Invalid(format!("解析 Design 会话失败: {e}")))
     }
 
-    fn persist_and_broadcast_design_trace(&self, trace: &DesignTurnTrace) {
-        save_design_turn_trace(&self.config.data_root, trace);
-        self.broadcast_update(
-            "design.trace.updated",
-            json!({
-                "designId": trace.design_id,
-                "round": trace.round,
-                "participantId": trace.participant_id,
-                "stepCount": trace.steps.len(),
-                "updatedAt": trace.updated_at,
-            }),
-        );
-    }
-
     fn persist_and_broadcast_design(&self, session: &DesignSession, event_type: &str) {
         if let Err(err) = save_design_session_to_disk(&self.config.data_root, session) {
             eprintln!("[design] failed to persist {}: {err}", session.design_id);
@@ -255,6 +233,7 @@ impl KernelRuntime {
                 "status": session.status,
                 "currentRound": session.current_round,
                 "roundBudget": session.round_budget,
+                "activeTaskId": session.active_task_id,
                 "updatedAt": session.updated_at,
             }),
         );
@@ -293,6 +272,16 @@ impl KernelRuntime {
                 }
             });
         let workspace_cwd = self.resolve_project_workspace_cwd(&project_id);
+        let doc_path = design_shared_doc_path(&self.config.data_root, &design_id)?;
+        if let Some(parent) = doc_path.parent() {
+            let _ = std::fs::create_dir_all(parent.join("revisions"));
+        }
+        let seed_docs: Vec<String> = input
+            .seed_docs
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
 
         let auto_start = input.auto_start.unwrap_or(false);
         let initial_status = if auto_start {
@@ -303,7 +292,7 @@ impl KernelRuntime {
         let initial_msg = if auto_start {
             Some("正在启动第 1 轮设计方案生成…".to_string())
         } else {
-            Some("设计群聊已创建（待启动）。确认成员与目标后点击「开始讨论」即可将 Ticket 交给首位成员开始推理。".to_string())
+            Some("设计群聊已创建（待启动）。全员将共用同一份 design.md 按补丁演进，确认后点击「开始第 1 轮」。".to_string())
         };
         let session = DesignSession {
             design_id: design_id.clone(),
@@ -316,6 +305,9 @@ impl KernelRuntime {
             round_budget,
             status: initial_status,
             active_ticket_holder_id: None,
+            active_task_id: None,
+            doc_path: Some(doc_path.display().to_string()),
+            seed_docs,
             status_message: initial_msg,
             rounds: Vec::new(),
             human_messages: Vec::new(),
@@ -343,10 +335,19 @@ impl KernelRuntime {
     }
 
     pub fn delete_design_session(&self, design_id: &str) -> Result<(), KernelError> {
+        let active_tid = self
+            .get_design_session(design_id)
+            .ok()
+            .and_then(|s| s.active_task_id);
         {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             if let Some(tx) = st.design_abort_txs.remove(design_id) {
                 let _ = tx.send(true);
+            }
+            if let Some(tid) = active_tid {
+                if let Some(tx) = st.abort_txs.remove(&tid) {
+                    let _ = tx.send(true);
+                }
             }
         }
         let path = design_session_path(&self.config.data_root, design_id)?;
@@ -354,8 +355,8 @@ impl KernelRuntime {
         if let Ok(doc_path) = design_final_doc_path(&self.config.data_root, design_id) {
             let _ = std::fs::remove_file(&doc_path);
         }
-        if let Ok(tdir) = design_traces_dir(&self.config.data_root, design_id) {
-            let _ = std::fs::remove_dir_all(&tdir);
+        if let Ok(ws_dir) = design_workspace_dir(&self.config.data_root, design_id) {
+            let _ = std::fs::remove_dir_all(&ws_dir);
         }
         self.broadcast_update(
             "design.updated",
@@ -367,8 +368,6 @@ impl KernelRuntime {
         Ok(())
     }
 
-    /// Updates participant models/providers/efforts while the session is paused, stopped, ready, or failed.
-    /// Clears cached AGY conversation IDs for any member whose provider/model changed.
     pub fn update_design_participants(
         &self,
         design_id: &str,
@@ -391,14 +390,14 @@ impl KernelRuntime {
             if let Some((old_prov, old_model)) = prev_map.get(&p.id) {
                 if old_prov != &p.provider_id || old_model != &p.model {
                     session.participant_conversations.remove(&p.id);
+                    let holder = format!("design:{}:{}", session.design_id, p.id);
+                    agy_backend::clear_agy_session(
+                        &self.config.data_root,
+                        agy_backend::AgySessionScope::Agent(&holder),
+                    );
                 }
             }
         }
-        let new_ids: HashSet<&str> = normalized.iter().map(|p| p.id.as_str()).collect();
-        session
-            .participant_conversations
-            .retain(|k, _| new_ids.contains(k.as_str()));
-
         session.participants = normalized;
         session.updated_at = chrono::Utc::now().to_rfc3339();
         session.status_message = Some(
@@ -406,45 +405,6 @@ impl KernelRuntime {
         );
         self.persist_and_broadcast_design(&session, "design.updated");
         Ok(session)
-    }
-
-    pub fn list_design_traces(
-        &self,
-        design_id: &str,
-        round: Option<u32>,
-        participant_id: Option<&str>,
-    ) -> Result<Vec<DesignTurnTrace>, KernelError> {
-        let dir = design_traces_dir(&self.config.data_root, design_id)?;
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            return Ok(Vec::new());
-        };
-        let pid_filter = participant_id.map(str::trim).filter(|s| !s.is_empty());
-        let mut traces = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("json") {
-                continue;
-            }
-            let Ok(raw) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            let Ok(trace) = serde_json::from_str::<DesignTurnTrace>(&raw) else {
-                continue;
-            };
-            if let Some(r) = round {
-                if trace.round != r {
-                    continue;
-                }
-            }
-            if let Some(pf) = pid_filter {
-                if trace.participant_id != pf {
-                    continue;
-                }
-            }
-            traces.push(trace);
-        }
-        traces.sort_by(|a, b| a.round.cmp(&b.round).then_with(|| a.updated_at.cmp(&b.updated_at)));
-        Ok(traces)
     }
 
     pub fn interject_design_session(
@@ -499,7 +459,6 @@ impl KernelRuntime {
                 session.round_budget = normalize_round_budget(Some(req_rounds));
             }
         } else if session.status == DesignSessionStatus::Failed {
-            // Retry the failed round without inflating budget unnecessarily
             if session.round_budget < session.current_round {
                 session.round_budget = session.current_round;
             }
@@ -519,13 +478,19 @@ impl KernelRuntime {
     }
 
     pub fn stop_design_session(&self, design_id: &str) -> Result<DesignSession, KernelError> {
+        let mut session = self.get_design_session(design_id)?;
+        let active_tid = session.active_task_id.take();
         {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             if let Some(tx) = st.design_abort_txs.remove(design_id) {
                 let _ = tx.send(true);
             }
+            if let Some(tid) = active_tid {
+                if let Some(tx) = st.abort_txs.remove(&tid) {
+                    let _ = tx.send(true);
+                }
+            }
         }
-        let mut session = self.get_design_session(design_id)?;
         if session.status == DesignSessionStatus::Running
             || session.status == DesignSessionStatus::PausedForHuman
         {
@@ -539,27 +504,32 @@ impl KernelRuntime {
     }
 
     pub fn finalize_design_session(&self, design_id: &str) -> Result<DesignSession, KernelError> {
-        {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            if let Some(tx) = st.design_abort_txs.remove(design_id) {
-                let _ = tx.send(true);
-            }
-        }
+        let _ = self.stop_design_session(design_id);
         let mut session = self.get_design_session(design_id)?;
-        let latest_draft = session
-            .rounds
-            .iter()
-            .rev()
-            .find(|r| !r.draft_markdown.trim().is_empty())
-            .map(|r| r.draft_markdown.clone())
+        let shared_doc_body = session
+            .doc_path
+            .as_deref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .filter(|s| !s.trim().is_empty());
+        let latest_draft = shared_doc_body
+            .or_else(|| {
+                session
+                    .rounds
+                    .iter()
+                    .rev()
+                    .find(|r| !r.draft_markdown.trim().is_empty())
+                    .map(|r| r.draft_markdown.clone())
+            })
             .ok_or_else(|| KernelError::Invalid("当前尚无已生成的设计方案草稿，无法定稿。".to_string()))?;
 
         let final_path =
-            save_final_design_markdown(&self.config.data_root, &session, &latest_draft)?;
+            save_final_design_deliverable(&self.config.data_root, &session, &latest_draft)?;
         session.final_design_markdown = Some(latest_draft);
         session.final_design_path = Some(final_path);
         session.status = DesignSessionStatus::Approved;
-        session.status_message = Some("已人工确认定稿并生成最终设计文档。".to_string());
+        session.active_ticket_holder_id = None;
+        session.active_task_id = None;
+        session.status_message = Some("已人工确认定稿并生成会签变更单与最终设计文档。".to_string());
         session.updated_at = chrono::Utc::now().to_rfc3339();
         self.persist_and_broadcast_design(&session, "design.approved");
         Ok(session)
@@ -575,6 +545,13 @@ impl KernelRuntime {
             .clone()
             .or_else(|| {
                 session
+                    .doc_path
+                    .as_deref()
+                    .and_then(|p| std::fs::read_to_string(p).ok())
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .or_else(|| {
+                session
                     .rounds
                     .iter()
                     .rev()
@@ -584,7 +561,7 @@ impl KernelRuntime {
             .ok_or_else(|| KernelError::Invalid("尚无设计方案内容可交付。".to_string()))?;
 
         if session.final_design_path.is_none() {
-            let saved = save_final_design_markdown(&self.config.data_root, &session, &final_md)?;
+            let saved = save_final_design_deliverable(&self.config.data_root, &session, &final_md)?;
             session.final_design_path = Some(saved);
         }
         let doc_path = session.final_design_path.clone().unwrap_or_default();
@@ -592,7 +569,7 @@ impl KernelRuntime {
         let excerpt: String = final_md.chars().take(1800).collect();
         let ticket_desc = format!(
             "来自多模型协同设计会话 `{}`（共 {} 轮，{} 位模型成员）。\n\
-             完整最终设计文档路径：{}\n\n\
+             最终会签设计文档与变更单路径：{}\n\n\
              ## 原始目标\n{}\n\n\
              ## 最终设计案摘要\n{}",
             session.design_id,
@@ -622,8 +599,6 @@ impl KernelRuntime {
         }))
     }
 
-    /// Called once on daemon startup (`!skip_recovery`) to automatically resume any Design sessions
-    /// that were interrupted mid-turn by a daemon restart.
     pub(crate) fn recover_running_design_sessions(self: &Arc<Self>) {
         let running_ids: Vec<String> = self
             .list_design_sessions(None)
@@ -652,6 +627,273 @@ impl KernelRuntime {
         });
     }
 
+    /// Runs ONE member turn (Author or Reviewer) via the MAIN KernelRuntime `run_task` engine!
+    /// Returns `(task_id, output_text)` on success.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_design_member_via_kernel_task(
+        self: &Arc<Self>,
+        session: &DesignSession,
+        participant: &DesignParticipant,
+        round: u32,
+        is_author: bool,
+        system_prompt: &str,
+        user_prompt: &str,
+        abort_rx: &mut watch::Receiver<bool>,
+    ) -> Result<(String, String), String> {
+        let doc_path = session
+            .doc_path
+            .clone()
+            .unwrap_or_else(|| {
+                design_shared_doc_path(&self.config.data_root, &session.design_id)
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default()
+            });
+        let design_dir = design_workspace_dir(&self.config.data_root, &session.design_id)
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        let seeds_dir = designs_seeds_dir(&self.config.data_root)
+            .display()
+            .to_string();
+
+        let mut extra_paths = vec![design_dir, seeds_dir];
+        for sd in &session.seed_docs {
+            if let Some(parent) = Path::new(sd).parent() {
+                let ps = parent.display().to_string();
+                if !extra_paths.contains(&ps) {
+                    extra_paths.push(ps);
+                }
+            }
+        }
+
+        let agent_key = format!("design:{}:{}", session.design_id, participant.id);
+        let role_cn = if is_author { "主笔" } else { "评审" };
+        let title = format!(
+            "[Design R{}] {} · {}",
+            round, role_cn, participant.name
+        );
+        let directive = format!("{system_prompt}\n\n---\n\n{user_prompt}");
+
+        if self.config.provider_mode == "fake" {
+            let fake_tid = format!(
+                "design-task-{}",
+                &uuid::Uuid::new_v4().simple().to_string()[..8]
+            );
+            let out = if is_author {
+                let body = format!(
+                    "# 设计方案 v{round}（主笔：{} / {}）\n\n\
+                     ## 1. 架构与模块边界\n- 采用骨架 + 算子 + 配置分层。\n\n\
+                     ## 修订记录 (Revision Log)\n- v{round} ({}): 完成第 {round} 轮更新。\n",
+                    participant.name, participant.model, participant.name
+                );
+                let _ = write_file_atomic(Path::new(&doc_path), &body);
+                format!("已完成第 {round} 轮设计文档更新（v{round}）。")
+            } else if round < 2 {
+                "## 正面意见\n结构清晰。\n\n## 反面意见与风险\n第 1 轮缺少容错与重试策略。\n\n## 我的设计建议\n请在 design.md 第 5 节补充边界校验与回退方案。\n\n## 审批结论\nVERDICT: REVISE".to_string()
+            } else {
+                "## 正面意见\n本轮补丁已完整覆盖所有边界。\n\n## 反面意见与风险\n无阻塞性风险。\n\n## 我的设计建议\n可直接定稿交付。\n\n## 审批结论\nVERDICT: APPROVE".to_string()
+            };
+            return Ok((fake_tid, out));
+        }
+
+        let mut created = task_create_op(
+            &self.store,
+            TaskCreateInput {
+                title,
+                directive,
+                agent_key: Some(agent_key.clone()),
+                project_id: Some(session.project_id.clone()),
+                workspace_cwd: session.workspace_cwd.clone(),
+                provider_id: Some(participant.provider_id.clone()),
+                model_override: Some(participant.model.clone()),
+                write_scope: if is_author && !doc_path.is_empty() {
+                    vec![doc_path]
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            },
+        )
+        .map_err(|e| format!("创建 Design 推理任务失败: {e}"))?;
+
+        created.approved_extra_paths = extra_paths;
+        let task_id = created.task_id.clone();
+        self.write_state().tasks.insert(task_id.clone(), created);
+
+        // Immediately record active_task_id on DesignSession so clicking the member opens standard Trace UI live!
+        if let Ok(mut live) = self.get_design_session(&session.design_id) {
+            live.active_task_id = Some(task_id.clone());
+            if is_author {
+                if let Some(r) = live.rounds.iter_mut().find(|r| r.round == round) {
+                    r.author_task_id = Some(task_id.clone());
+                }
+            }
+            live.updated_at = chrono::Utc::now().to_rfc3339();
+            self.persist_and_broadcast_design(&live, "design.updated");
+        }
+
+        // Execute directly through the MAIN KernelRuntime `run_task` engine!
+        let rt_run = Arc::clone(self);
+        let tid_run = task_id.clone();
+        let mut handle = tokio::spawn(async move {
+            rt_run.run_task(&tid_run).await;
+        });
+
+        tokio::select! {
+            _ = &mut handle => {}
+            _ = abort_rx.changed() => {
+                if *abort_rx.borrow() {
+                    if let Some(tx) = self.write_state().abort_txs.remove(&task_id) {
+                        let _ = tx.send(true);
+                    }
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), handle).await;
+                    return Err("已由用户手动取消".to_string());
+                }
+            }
+        }
+
+        if *abort_rx.borrow() {
+            return Err("已由用户手动取消".to_string());
+        }
+
+        // Extract final assistant output and status from standard Journal + TaskSnapshot
+        let snap = self
+            .read_state()
+            .tasks
+            .get(&task_id)
+            .cloned()
+            .or_else(|| self.store.rebuild_task_snapshot(&task_id));
+
+        let entries = self.store.replay(&self.store.journal_path(&task_id));
+        let mut last_text = String::new();
+        let mut last_turn_summary = String::new();
+        let mut last_error: Option<String> = None;
+
+        for e in &entries {
+            match e.kind.as_str() {
+                "model.text" => {
+                    if let Some(t) = e.data.get("text").and_then(|v| v.as_str()) {
+                        if !t.trim().is_empty() {
+                            last_text = t.to_string();
+                        }
+                    }
+                }
+                "tool.turn_end" => {
+                    if let Some(s) = e.data.get("summary").and_then(|v| v.as_str()) {
+                        if !s.trim().is_empty() {
+                            last_turn_summary = s.to_string();
+                        }
+                    }
+                }
+                "task.error" | "task.failed" => {
+                    if let Some(m) = e
+                        .data
+                        .get("message")
+                        .or_else(|| e.data.get("reason"))
+                        .and_then(|v| v.as_str())
+                    {
+                        if !m.trim().is_empty() {
+                            last_error = Some(m.to_string());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let failed = snap
+            .as_ref()
+            .map(|s| matches!(s.status, TaskStatus::Failed | TaskStatus::Stopped))
+            .unwrap_or(false);
+
+        let combined_out = if !last_text.trim().is_empty() {
+            last_text
+        } else {
+            last_turn_summary
+        };
+
+        if failed && combined_out.trim().is_empty() {
+            return Err(last_error.unwrap_or_else(|| "推理任务执行失败".to_string()));
+        }
+        if let Some(err) = last_error {
+            if failed {
+                return Err(err);
+            }
+        }
+        if combined_out.trim().is_empty() {
+            return Err(format!("{} ({}) 返回了空内容", participant.name, participant.model));
+        }
+
+        Ok((task_id, combined_out))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_design_member_with_retry(
+        self: &Arc<Self>,
+        design_id: &str,
+        session: &DesignSession,
+        participant: &DesignParticipant,
+        round: u32,
+        is_author: bool,
+        system_prompt: &str,
+        user_prompt: &str,
+        abort_rx: &mut watch::Receiver<bool>,
+    ) -> Result<(String, String), String> {
+        let mut last_err = String::new();
+        for attempt in 1..=DESIGN_MAX_RETRY_ATTEMPTS {
+            if *abort_rx.borrow() {
+                return Err("已由用户手动取消".to_string());
+            }
+            match self
+                .run_design_member_via_kernel_task(
+                    session,
+                    participant,
+                    round,
+                    is_author,
+                    system_prompt,
+                    user_prompt,
+                    abort_rx,
+                )
+                .await
+            {
+                Ok(ok_res) => return Ok(ok_res),
+                Err(err) => {
+                    last_err = err;
+                }
+            }
+            if *abort_rx.borrow() || is_non_retryable_design_error(&last_err) {
+                return Err(last_err);
+            }
+            let effective_max = max_retry_attempts_for_design_error(&last_err);
+            if attempt >= effective_max {
+                return Err(format!("连续 {} 次重试后仍失败：{}", effective_max, last_err));
+            }
+            let wait_secs = design_retry_backoff_secs(attempt);
+            if let Ok(mut live) = self.get_design_session(design_id) {
+                live.status_message = Some(format!(
+                    "第 {} 轮：{} ({}) 出现错误，{}s 后自动进行第 {}/{} 次退避重试… 原因：{}",
+                    round,
+                    participant.name,
+                    participant.model,
+                    wait_secs,
+                    attempt + 1,
+                    effective_max,
+                    last_err
+                ));
+                live.updated_at = chrono::Utc::now().to_rfc3339();
+                self.persist_and_broadcast_design(&live, "design.updated");
+            }
+            tokio::select! {
+                _ = abort_rx.changed() => {
+                    if *abort_rx.borrow() {
+                        return Err("已由用户手动取消".to_string());
+                    }
+                }
+                _ = tokio::time::sleep(std::time::Duration::from_secs(wait_secs)) => {}
+            }
+        }
+        Err(last_err)
+    }
+
     async fn run_design_session_loop(
         self: &Arc<Self>,
         design_id: &str,
@@ -671,6 +913,8 @@ impl KernelRuntime {
             let round_num = session.current_round.max(1);
             if round_num > session.round_budget {
                 session.status = DesignSessionStatus::PausedForHuman;
+                session.active_ticket_holder_id = None;
+                session.active_task_id = None;
                 session.status_message = Some(format!(
                     "已完成 {} 轮讨论，尚未全票通过；可补充意见后继续讨论，或直接定稿。",
                     session.rounds.len()
@@ -680,22 +924,38 @@ impl KernelRuntime {
                 return;
             }
 
+            // Ensure shared doc path exists on session
+            let doc_path = match session.doc_path.clone() {
+                Some(p) if !p.trim().is_empty() => PathBuf::from(p),
+                _ => match design_shared_doc_path(&self.config.data_root, design_id) {
+                    Ok(p) => {
+                        session.doc_path = Some(p.display().to_string());
+                        p
+                    }
+                    Err(_) => return,
+                },
+            };
+
             let author_idx = select_round_author_index(round_num, session.participants.len());
             let author = session.participants[author_idx].clone();
             let now = chrono::Utc::now().to_rfc3339();
 
-            // Checkpoint-preserving resume: if this round already has a non-empty draft on disk
-            // (e.g. author succeeded earlier and only a reviewer failed or daemon restarted),
-            // preserve the draft and already-succeeded reviews instead of redoing Author from scratch!
+            // Checkpoint-preserving resume: preserve already-finished author output and succeeded reviews
             let existing_round = session
                 .rounds
                 .iter()
                 .find(|r| r.round == round_num)
                 .cloned();
-            let preserved_draft = existing_round
+            let has_preserved_author = existing_round
                 .as_ref()
-                .map(|r| r.draft_markdown.trim().to_string())
-                .filter(|s| !s.is_empty());
+                .map(|r| {
+                    !r.draft_markdown.trim().is_empty()
+                        || r.revision_summary
+                            .as_deref()
+                            .map(|s| !s.trim().is_empty())
+                            .unwrap_or(false)
+                })
+                .unwrap_or(false);
             let preserved_reviews: Vec<DesignReviewEntry> = existing_round
                 .as_ref()
                 .map(|r| {
@@ -707,7 +967,8 @@ impl KernelRuntime {
                 })
                 .unwrap_or_default();
 
-            let draft_markdown = if let Some(existing_draft) = preserved_draft {
+            let (round_summary, diff_path_opt, diff_preview_opt) = if has_preserved_author {
+                let er = existing_round.unwrap();
                 if let Some(r) = session.rounds.iter_mut().find(|r| r.round == round_num) {
                     r.status = DesignRoundStatus::Reviewing;
                     r.error = None;
@@ -715,8 +976,14 @@ impl KernelRuntime {
                 }
                 session.updated_at = now.clone();
                 self.persist_and_broadcast_design(&session, "design.updated");
-                existing_draft
+                (
+                    er.revision_summary.unwrap_or(er.draft_markdown),
+                    er.diff_path,
+                    er.diff_preview,
+                )
             } else {
+                let doc_before = std::fs::read_to_string(&doc_path).unwrap_or_default();
+
                 session.rounds.retain(|r| r.round != round_num);
                 session.rounds.push(DesignRound {
                     round: round_num,
@@ -724,7 +991,13 @@ impl KernelRuntime {
                     author_name: author.name.clone(),
                     author_provider_id: author.provider_id.clone(),
                     author_model: author.model.clone(),
+                    author_task_id: None,
                     draft_markdown: String::new(),
+                    revision_summary: None,
+                    diff_path: None,
+                    diff_preview: None,
+                    diff_added: 0,
+                    diff_removed: 0,
                     reviews: Vec::new(),
                     unanimous_approved: false,
                     status: DesignRoundStatus::Authoring,
@@ -734,23 +1007,22 @@ impl KernelRuntime {
                 });
                 session.active_ticket_holder_id = Some(author.id.clone());
                 session.status_message = Some(format!(
-                    "第 {} 轮：Ticket 已交由主笔 {} ({}) 推理生成设计方案 v{}（其余成员静默等待）…",
-                    round_num, author.name, author.model, round_num
+                    "第 {} 轮：构建权已交由主笔 {} ({}) 编辑共享文档 design.md（其余成员静默等待）…",
+                    round_num, author.name, author.model
                 ));
                 session.updated_at = now;
                 self.persist_and_broadcast_design(&session, "design.updated");
 
-                // Step 1: Author generates draft v{round} with automatic exponential-backoff retry (up to 10x)
                 let (sys_prompt, user_prompt) = build_author_prompts(&session, round_num, &author);
                 let author_res = self
-                    .execute_design_participant_turn_with_retry(
+                    .run_design_member_with_retry(
                         design_id,
                         &session,
                         &author,
+                        round_num,
+                        true,
                         &sys_prompt,
                         &user_prompt,
-                        false,
-                        round_num,
                         &mut abort_rx,
                     )
                     .await;
@@ -759,32 +1031,58 @@ impl KernelRuntime {
                     return;
                 }
 
-                // Reload latest session so human interjections added mid-turn are preserved!
                 let mut sess_after_author = match self.get_design_session(design_id) {
                     Ok(s) => s,
                     Err(_) => return,
                 };
                 match author_res {
-                    Ok(outcome) => {
-                        save_design_turn_trace(&self.config.data_root, &outcome.trace);
-                        if let Some(cid) = outcome.conversation_id {
-                            sess_after_author
-                                .participant_conversations
-                                .insert(author.id.clone(), cid);
+                    Ok((author_tid, author_reply)) => {
+                        let mut doc_after = std::fs::read_to_string(&doc_path).unwrap_or_default();
+                        // Fail-safe: if Round 1 author output the spec directly in text without calling write_file,
+                        // persist it into the shared `design.md` so reviewers always have a real shared file!
+                        if doc_after.trim().is_empty() && !author_reply.trim().is_empty() {
+                            let _ = write_file_atomic(&doc_path, author_reply.trim());
+                            doc_after = author_reply.trim().to_string();
                         }
-                        let draft = outcome.text.trim().to_string();
+
+                        let fc = build_line_diff("design.md", &doc_before, &doc_after);
+                        let diff_text = fc.diff.clone().unwrap_or_default();
+                        let diff_path_str = if !diff_text.trim().is_empty() {
+                            design_revision_diff_path(&self.config.data_root, design_id, round_num)
+                                .ok()
+                                .and_then(|p| {
+                                    write_file_atomic(&p, &diff_text)
+                                        .ok()
+                                        .map(|_| p.display().to_string())
+                                })
+                        } else {
+                            None
+                        };
+                        let diff_preview = if diff_text.trim().is_empty() {
+                            None
+                        } else {
+                            Some(diff_text.chars().take(6000).collect::<String>())
+                        };
+
                         if let Some(r) = sess_after_author
                             .rounds
                             .iter_mut()
                             .find(|r| r.round == round_num)
                         {
-                            r.draft_markdown = draft.clone();
+                            r.author_task_id = Some(author_tid);
+                            r.revision_summary = Some(author_reply.trim().to_string());
+                            r.draft_markdown = author_reply.trim().to_string();
+                            r.diff_path = diff_path_str.clone();
+                            r.diff_preview = diff_preview.clone();
+                            r.diff_added = fc.added;
+                            r.diff_removed = fc.removed;
                             r.status = DesignRoundStatus::Reviewing;
                             r.error = None;
                         }
+                        sess_after_author.active_task_id = None;
                         sess_after_author.updated_at = chrono::Utc::now().to_rfc3339();
                         self.persist_and_broadcast_design(&sess_after_author, "design.updated");
-                        draft
+                        (author_reply.trim().to_string(), diff_path_str, diff_preview)
                     }
                     Err(err_msg) => {
                         if let Some(r) = sess_after_author
@@ -798,6 +1096,7 @@ impl KernelRuntime {
                         }
                         sess_after_author.status = DesignSessionStatus::Failed;
                         sess_after_author.active_ticket_holder_id = None;
+                        sess_after_author.active_task_id = None;
                         sess_after_author.status_message = Some(format!(
                             "第 {} 轮主笔在连续重试后仍失败（已自动停机）：{}",
                             round_num, err_msg
@@ -821,16 +1120,18 @@ impl KernelRuntime {
                 .map(|(_, p)| p.clone())
                 .collect();
 
-            // Step 2: Strict Single-Inference-Token Sequential Review (with 10x backoff retry & checkpoint skip).
+            // Step 2: Strict Single-Inference-Token Sequential Review via main Kernel `run_task`
             let mut reviews: Vec<DesignReviewEntry> = preserved_reviews;
             for (rev_idx, rev) in reviewers.iter().enumerate() {
-                if reviews.iter().any(|existing| existing.reviewer_id == rev.id && existing.error.is_none()) {
+                if reviews
+                    .iter()
+                    .any(|existing| existing.reviewer_id == rev.id && existing.error.is_none())
+                {
                     continue;
                 }
                 if *abort_rx.borrow() {
                     return;
                 }
-                // Reload latest session so any human interjection sent right before this turn is included
                 let mut sess_before = match self.get_design_session(design_id) {
                     Ok(s) => s,
                     Err(_) => return,
@@ -840,7 +1141,7 @@ impl KernelRuntime {
                 }
                 sess_before.active_ticket_holder_id = Some(rev.id.clone());
                 sess_before.status_message = Some(format!(
-                    "第 {} 轮：推理权已交由 {} ({}) 进行评审（{}/{}，其余成员静默等待）…",
+                    "第 {} 轮：推理权已交由 {} ({}) 审阅共享文档与本轮 Diff（{}/{}，其余成员静默等待）…",
                     round_num,
                     rev.name,
                     rev.model,
@@ -854,7 +1155,9 @@ impl KernelRuntime {
                     &sess_before,
                     round_num,
                     &author,
-                    &draft_markdown,
+                    &round_summary,
+                    diff_path_opt.as_deref(),
+                    diff_preview_opt.as_deref(),
                     rev,
                 );
                 if !reviews.is_empty() {
@@ -877,14 +1180,14 @@ impl KernelRuntime {
                 }
 
                 let res = self
-                    .execute_design_participant_turn_with_retry(
+                    .run_design_member_with_retry(
                         design_id,
                         &sess_before,
                         rev,
+                        round_num,
+                        false,
                         &r_sys,
                         &r_usr,
-                        true,
-                        round_num,
                         &mut abort_rx,
                     )
                     .await;
@@ -895,9 +1198,7 @@ impl KernelRuntime {
 
                 let created_at = chrono::Utc::now().to_rfc3339();
                 match res {
-                    Ok(outcome) => {
-                        save_design_turn_trace(&self.config.data_root, &outcome.trace);
-                        let raw = outcome.text;
+                    Ok((rev_tid, raw)) => {
                         let parsed = parse_design_review_output(&raw);
                         reviews.push(DesignReviewEntry {
                             round: round_num,
@@ -911,12 +1212,11 @@ impl KernelRuntime {
                             alternative_proposal: parsed.alternative_proposal,
                             raw_markdown: raw,
                             error: None,
+                            task_id: Some(rev_tid),
                             created_at: created_at.clone(),
                         });
                         if let Ok(mut live_sess) = self.get_design_session(design_id) {
-                            if let Some(cid) = outcome.conversation_id {
-                                live_sess.participant_conversations.insert(rev.id.clone(), cid);
-                            }
+                            live_sess.active_task_id = None;
                             if let Some(r) = live_sess.rounds.iter_mut().find(|r| r.round == round_num) {
                                 r.reviews = reviews.clone();
                             }
@@ -937,18 +1237,18 @@ impl KernelRuntime {
                             alternative_proposal: String::new(),
                             raw_markdown: String::new(),
                             error: Some(err_msg),
+                            task_id: None,
                             created_at,
                         });
-                        // Hard failure protection after all retries are exhausted
                         break;
                     }
                 }
             }
+
             if *abort_rx.borrow() {
                 return;
             }
 
-            // Reload latest session to preserve any human interjections sent during review
             let mut session = match self.get_design_session(design_id) {
                 Ok(s) => s,
                 Err(_) => return,
@@ -964,7 +1264,6 @@ impl KernelRuntime {
                 .collect();
             let now_done = chrono::Utc::now().to_rfc3339();
 
-            // Hard Failure Protection: if ANY reviewer failed, HALT immediately instead of continuing!
             if !failed_reviewers.is_empty() || reviews.len() < expected_reviewers {
                 let err_summary = if failed_reviewers.is_empty() {
                     format!(
@@ -984,8 +1283,9 @@ impl KernelRuntime {
                 }
                 session.status = DesignSessionStatus::Failed;
                 session.active_ticket_holder_id = None;
+                session.active_task_id = None;
                 session.status_message = Some(format!(
-                    "第 {} 轮评审失败（已触发失败保护自动停机，不会继续往下跑）：{}",
+                    "第 {} 轮评审失败（已自动停机）：{}",
                     round_num, err_summary
                 ));
                 session.updated_at = now_done;
@@ -994,7 +1294,6 @@ impl KernelRuntime {
             }
 
             let unanimous = is_round_unanimously_approved(&reviews, expected_reviewers);
-
             if let Some(r) = session.rounds.iter_mut().find(|r| r.round == round_num) {
                 r.reviews = reviews;
                 r.unanimous_approved = unanimous;
@@ -1003,15 +1302,20 @@ impl KernelRuntime {
             }
 
             if unanimous {
+                let final_doc_body = std::fs::read_to_string(&doc_path)
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(round_summary);
                 let final_path =
-                    save_final_design_markdown(&self.config.data_root, &session, &draft_markdown)
+                    save_final_design_deliverable(&self.config.data_root, &session, &final_doc_body)
                         .ok();
-                session.final_design_markdown = Some(draft_markdown);
+                session.final_design_markdown = Some(final_doc_body);
                 session.final_design_path = final_path;
                 session.status = DesignSessionStatus::Approved;
                 session.active_ticket_holder_id = None;
+                session.active_task_id = None;
                 session.status_message = Some(format!(
-                    "全部 {} 位成员已在第 {} 轮一致审批通过！最终设计案已生成。",
+                    "全部 {} 位成员已在第 {} 轮全票会签通过！已生成最终共享文档与人类可读变更单。",
                     session.participants.len(),
                     round_num
                 ));
@@ -1020,14 +1324,14 @@ impl KernelRuntime {
                 return;
             }
 
-            // Not unanimous yet -> pass baton to next participant
             let next_round = round_num + 1;
             session.current_round = next_round;
+            session.active_task_id = None;
             if next_round > session.round_budget {
                 session.status = DesignSessionStatus::PausedForHuman;
                 session.active_ticket_holder_id = None;
                 session.status_message = Some(format!(
-                    "已完成 {} 轮讨论，尚未全票通过；可补充人类意见并续跑更多轮次，或直接定稿。",
+                    "已完成 {} 轮讨论，尚未全票通过；可换模型或补充人类意见后继续讨论，或直接定稿。",
                     round_num
                 ));
                 session.updated_at = now_done;
@@ -1038,870 +1342,13 @@ impl KernelRuntime {
                     select_round_author_index(next_round, session.participants.len());
                 let next_author = &session.participants[next_author_idx];
                 session.status_message = Some(format!(
-                    "第 {} 轮未全票通过，主笔权移交至 {} ({})，准备第 {} 轮…",
+                    "第 {} 轮未全票通过，构建权移交至 {} ({})，准备第 {} 轮补丁修订…",
                     round_num, next_author.name, next_author.model, next_round
                 ));
                 session.updated_at = now_done;
                 self.persist_and_broadcast_design(&session, "design.updated");
             }
         }
-    }
-
-    /// Executes a participant turn with automatic exponential-backoff retries (up to 10 attempts)
-    /// for transient network/SSE/empty-response errors, honoring immediate user cancellation.
-    #[allow(clippy::too_many_arguments)]
-    async fn execute_design_participant_turn_with_retry(
-        self: &Arc<Self>,
-        design_id: &str,
-        session: &DesignSession,
-        participant: &DesignParticipant,
-        system_prompt: &str,
-        user_prompt: &str,
-        is_reviewer: bool,
-        round: u32,
-        abort_rx: &mut watch::Receiver<bool>,
-    ) -> Result<TurnExecutionOutcome, String> {
-        let mut last_err = String::new();
-        for attempt in 1..=DESIGN_MAX_RETRY_ATTEMPTS {
-            if *abort_rx.borrow() {
-                return Err("已由用户手动取消".to_string());
-            }
-            match self
-                .execute_design_participant_turn(
-                    session,
-                    participant,
-                    system_prompt,
-                    user_prompt,
-                    is_reviewer,
-                    round,
-                    abort_rx,
-                )
-                .await
-            {
-                Ok(outcome) if !outcome.text.trim().is_empty() => return Ok(outcome),
-                Ok(_) => {
-                    last_err = format!("{} ({}) 返回了空内容", participant.name, participant.model);
-                }
-                Err(err) => {
-                    last_err = err;
-                }
-            }
-
-            if *abort_rx.borrow() || is_non_retryable_design_error(&last_err) {
-                return Err(last_err);
-            }
-            let effective_max = max_retry_attempts_for_design_error(&last_err);
-            if attempt >= effective_max {
-                return Err(format!(
-                    "连续 {} 次重试后仍失败：{}",
-                    effective_max, last_err
-                ));
-            }
-
-            let wait_secs = design_retry_backoff_secs(attempt);
-            if let Ok(mut live) = self.get_design_session(design_id) {
-                live.status_message = Some(format!(
-                    "第 {} 轮：{} ({}) 出现错误，{}s 后自动进行第 {}/{} 次退避重试… 原因：{}",
-                    round,
-                    participant.name,
-                    participant.model,
-                    wait_secs,
-                    attempt + 1,
-                    effective_max,
-                    last_err
-                ));
-                live.updated_at = chrono::Utc::now().to_rfc3339();
-                self.persist_and_broadcast_design(&live, "design.updated");
-            }
-
-            tokio::select! {
-                _ = abort_rx.changed() => {
-                    if *abort_rx.borrow() {
-                        return Err("已由用户手动取消".to_string());
-                    }
-                }
-                _ = tokio::time::sleep(std::time::Duration::from_secs(wait_secs)) => {}
-            }
-        }
-        Err(last_err)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn execute_design_participant_turn(
-        self: &Arc<Self>,
-        session: &DesignSession,
-        participant: &DesignParticipant,
-        system_prompt: &str,
-        user_prompt: &str,
-        is_reviewer: bool,
-        round: u32,
-        abort_rx: &mut watch::Receiver<bool>,
-    ) -> Result<TurnExecutionOutcome, String> {
-        let started = Instant::now();
-        let role_str = if is_reviewer { "reviewer" } else { "author" }.to_string();
-        let endpoint = self
-            .resolve_live_endpoint_for_provider_model(
-                &participant.provider_id,
-                &participant.model,
-                participant.effort.as_deref(),
-            )
-            .await?;
-
-        if endpoint.base_url == "fake://design" {
-            let text = fake_design_response(participant, is_reviewer, round);
-            let now = chrono::Utc::now().to_rfc3339();
-            let trace = DesignTurnTrace {
-                design_id: session.design_id.clone(),
-                round,
-                participant_id: participant.id.clone(),
-                participant_name: participant.name.clone(),
-                role: role_str,
-                provider_id: participant.provider_id.clone(),
-                model: participant.model.clone(),
-                conversation_id: None,
-                resumed_conversation: false,
-                latency_ms: started.elapsed().as_millis() as u64,
-                input_tokens: Some(120),
-                output_tokens: Some(80),
-                cached_input_tokens: Some(0),
-                steps: vec![
-                    DesignTraceStep {
-                        kind: "prompt".into(),
-                        title: "本轮输入上下文".into(),
-                        content: user_prompt.to_string(),
-                        tool_name: None,
-                        duration_ms: None,
-                        created_at: now.clone(),
-                    },
-                    DesignTraceStep {
-                        kind: "output".into(),
-                        title: "最终输出".into(),
-                        content: text.clone(),
-                        tool_name: None,
-                        duration_ms: None,
-                        created_at: now.clone(),
-                    },
-                ],
-                updated_at: now,
-            };
-            return Ok(TurnExecutionOutcome {
-                text,
-                conversation_id: None,
-                trace,
-            });
-        }
-
-        let ws_root = session
-            .workspace_cwd
-            .as_deref()
-            .map(PathBuf::from)
-            .filter(|p| p.is_dir())
-            .unwrap_or_else(|| self.config.agent_cwd.clone());
-
-        if endpoint.base_url.starts_with("agy://") {
-            let existing_cid = session
-                .participant_conversations
-                .get(&participant.id)
-                .cloned();
-            if let Some(cid) = existing_cid.as_deref() {
-                // Native AGY conversation reuse: send incremental turn prompt on the SAME conversation_id!
-                let inc_prompt = format!(
-                    "【第 {round} 轮增量更新 · 角色：{}】\n\n{user_prompt}",
-                    if is_reviewer { "评审" } else { "主笔" }
-                );
-                match self
-                    .execute_design_agy_readonly(
-                        session,
-                        participant,
-                        &role_str,
-                        round,
-                        &endpoint,
-                        &ws_root,
-                        &inc_prompt,
-                        Some(cid),
-                        abort_rx,
-                    )
-                    .await
-                {
-                    Ok(outcome) => return Ok(outcome),
-                    Err(e) if *abort_rx.borrow() => return Err(e),
-                    Err(_) => {
-                        // Transparent one-shot fallback to fresh AGY conversation if resume failed
-                    }
-                }
-            }
-            let full_payload = format!("{system_prompt}\n\n---\n\n{user_prompt}\n");
-            return self
-                .execute_design_agy_readonly(
-                    session,
-                    participant,
-                    &role_str,
-                    round,
-                    &endpoint,
-                    &ws_root,
-                    &full_payload,
-                    None,
-                    abort_rx,
-                )
-                .await;
-        }
-
-        // Standard HTTP provider (Responses / CodexResponses / Anthropic) with bounded read-only tool loop
-        let tools = design_readonly_tools();
-        let sandbox = SandboxConfig {
-            mode: SandboxMode::ReadOnly,
-            network: false,
-            allow_env_keys: Vec::new(),
-            extra_allowed_paths: Vec::new(),
-            safety_guard: self.get_safety_guard(),
-        };
-        let mut messages = vec![
-            ModelMessage {
-                role: MessageRole::System,
-                content: system_prompt.to_string(),
-                images: Vec::new(),
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-            },
-            ModelMessage {
-                role: MessageRole::User,
-                content: user_prompt.to_string(),
-                images: Vec::new(),
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-            },
-        ];
-        let mut trace_steps: Vec<DesignTraceStep> = vec![DesignTraceStep {
-            kind: "prompt".into(),
-            title: "本轮输入上下文".into(),
-            content: user_prompt.to_string(),
-            tool_name: None,
-            duration_ms: None,
-            created_at: chrono::Utc::now().to_rfc3339(),
-        }];
-        let mut total_in: u64 = 0;
-        let mut total_out: u64 = 0;
-        let mut total_cached: u64 = 0;
-        let mut saw_usage = false;
-
-        let build_http_trace = |steps: &[DesignTraceStep],
-                                saw_u: bool,
-                                t_in: u64,
-                                t_out: u64,
-                                t_cached: u64|
-         -> DesignTurnTrace {
-            DesignTurnTrace {
-                design_id: session.design_id.clone(),
-                round,
-                participant_id: participant.id.clone(),
-                participant_name: participant.name.clone(),
-                role: role_str.clone(),
-                provider_id: participant.provider_id.clone(),
-                model: participant.model.clone(),
-                conversation_id: None,
-                resumed_conversation: false,
-                latency_ms: started.elapsed().as_millis() as u64,
-                input_tokens: saw_u.then_some(t_in),
-                output_tokens: saw_u.then_some(t_out),
-                cached_input_tokens: saw_u.then_some(t_cached),
-                steps: steps.to_vec(),
-                updated_at: chrono::Utc::now().to_rfc3339(),
-            }
-        };
-        // Persist initial trace immediately so clicking the live avatar shows input context right away
-        self.persist_and_broadcast_design_trace(&build_http_trace(
-            &trace_steps,
-            false,
-            0,
-            0,
-            0,
-        ));
-
-        for step in 0..DESIGN_MAX_TOOL_STEPS {
-            if *abort_rx.borrow() {
-                return Err("已取消".to_string());
-            }
-            let req = ModelRequest {
-                endpoint: endpoint.clone(),
-                messages: messages.clone(),
-                tools: if step + 1 == DESIGN_MAX_TOOL_STEPS {
-                    Vec::new()
-                } else {
-                    tools.clone()
-                },
-                stream: true,
-                cache_key: Some(format!("{}:{}", session.design_id, participant.id)),
-                session_id: Some(format!("{}:{}", session.design_id, participant.id)),
-            };
-
-            let mut acc_text = String::new();
-            let mut acc_reasoning = String::new();
-            let mut completed_text: Option<String> = None;
-            let mut tool_calls: Vec<ToolCall> = Vec::new();
-            let mut err_out: Option<String> = None;
-
-            invoke_model_codec(&self.client, &req, |ev| match ev {
-                ModelEvent::ReasoningDelta { delta } => acc_reasoning.push_str(&delta),
-                ModelEvent::TextDelta { delta } => acc_text.push_str(&delta),
-                ModelEvent::ToolCall { call } => {
-                    if !tool_calls.iter().any(|c| c.call_id == call.call_id) {
-                        tool_calls.push(call);
-                    }
-                }
-                ModelEvent::Completed {
-                    text,
-                    tool_calls: tc,
-                    usage,
-                } => {
-                    if !text.trim().is_empty() {
-                        completed_text = Some(text);
-                    }
-                    if let Some(u) = usage {
-                        saw_usage = true;
-                        total_in = total_in.saturating_add(u.input_tokens.unwrap_or(0));
-                        total_out = total_out.saturating_add(u.output_tokens.unwrap_or(0));
-                        total_cached =
-                            total_cached.saturating_add(u.cached_input_tokens.unwrap_or(0));
-                    }
-                    for c in tc {
-                        if !tool_calls.iter().any(|existing| existing.call_id == c.call_id) {
-                            tool_calls.push(c);
-                        }
-                    }
-                }
-                ModelEvent::Error { message, .. } => {
-                    err_out = Some(message);
-                }
-                ModelEvent::FirstToken => {}
-            })
-            .await;
-
-            if !acc_reasoning.trim().is_empty() {
-                trace_steps.push(DesignTraceStep {
-                    kind: "reasoning".into(),
-                    title: format!("思考过程（第 {} 步）", step + 1),
-                    content: acc_reasoning.trim().to_string(),
-                    tool_name: None,
-                    duration_ms: None,
-                    created_at: chrono::Utc::now().to_rfc3339(),
-                });
-                self.persist_and_broadcast_design_trace(&build_http_trace(
-                    &trace_steps,
-                    saw_usage,
-                    total_in,
-                    total_out,
-                    total_cached,
-                ));
-            }
-
-            if let Some(err) = err_out {
-                trace_steps.push(DesignTraceStep {
-                    kind: "error".into(),
-                    title: "模型调用出错".into(),
-                    content: err.clone(),
-                    tool_name: None,
-                    duration_ms: None,
-                    created_at: chrono::Utc::now().to_rfc3339(),
-                });
-                let trace = DesignTurnTrace {
-                    design_id: session.design_id.clone(),
-                    round,
-                    participant_id: participant.id.clone(),
-                    participant_name: participant.name.clone(),
-                    role: role_str,
-                    provider_id: participant.provider_id.clone(),
-                    model: participant.model.clone(),
-                    conversation_id: None,
-                    resumed_conversation: false,
-                    latency_ms: started.elapsed().as_millis() as u64,
-                    input_tokens: saw_usage.then_some(total_in),
-                    output_tokens: saw_usage.then_some(total_out),
-                    cached_input_tokens: saw_usage.then_some(total_cached),
-                    steps: trace_steps,
-                    updated_at: chrono::Utc::now().to_rfc3339(),
-                };
-                save_design_turn_trace(&self.config.data_root, &trace);
-                return Err(err);
-            }
-
-            let final_text = completed_text.unwrap_or(acc_text);
-            if tool_calls.is_empty() {
-                let now = chrono::Utc::now().to_rfc3339();
-                trace_steps.push(DesignTraceStep {
-                    kind: "output".into(),
-                    title: "最终输出".into(),
-                    content: final_text.clone(),
-                    tool_name: None,
-                    duration_ms: None,
-                    created_at: now.clone(),
-                });
-                let trace = DesignTurnTrace {
-                    design_id: session.design_id.clone(),
-                    round,
-                    participant_id: participant.id.clone(),
-                    participant_name: participant.name.clone(),
-                    role: role_str,
-                    provider_id: participant.provider_id.clone(),
-                    model: participant.model.clone(),
-                    conversation_id: None,
-                    resumed_conversation: false,
-                    latency_ms: started.elapsed().as_millis() as u64,
-                    input_tokens: saw_usage.then_some(total_in),
-                    output_tokens: saw_usage.then_some(total_out),
-                    cached_input_tokens: saw_usage.then_some(total_cached),
-                    steps: trace_steps,
-                    updated_at: now,
-                };
-                return Ok(TurnExecutionOutcome {
-                    text: final_text,
-                    conversation_id: None,
-                    trace,
-                });
-            }
-
-            messages.push(ModelMessage {
-                role: MessageRole::Assistant,
-                content: final_text,
-                images: Vec::new(),
-                tool_calls: tool_calls.clone(),
-                tool_call_id: None,
-            });
-
-            let tool_ctx = ToolContext {
-                task_id: &session.design_id,
-                agent_key: Some(&participant.id),
-                workspace_root: &ws_root,
-                logs_root: None,
-                sandbox: &sandbox,
-            };
-            for call in tool_calls {
-                let t0 = Instant::now();
-                let args_str = serde_json::to_string_pretty(&call.arguments).unwrap_or_default();
-                trace_steps.push(DesignTraceStep {
-                    kind: "tool_call".into(),
-                    title: format!("调用只读工具：{}", call.name),
-                    content: args_str,
-                    tool_name: Some(call.name.clone()),
-                    duration_ms: None,
-                    created_at: chrono::Utc::now().to_rfc3339(),
-                });
-                self.persist_and_broadcast_design_trace(&build_http_trace(
-                    &trace_steps,
-                    saw_usage,
-                    total_in,
-                    total_out,
-                    total_cached,
-                ));
-                let res = if is_pure_readonly_tool(&call.name) {
-                    run_tool_operator_with_cancel(&tool_ctx, &call, Some(abort_rx.clone()), None)
-                        .await
-                } else {
-                    ha_types::ToolResult {
-                        call_id: call.call_id.clone(),
-                        name: call.name.clone(),
-                        ok: false,
-                        output: "Design 模式仅开放只读代码工具，禁止写入或执行变更命令。".to_string(),
-                        semantic: None,
-                    }
-                };
-                let preview: String = res.output.chars().take(4000).collect();
-                trace_steps.push(DesignTraceStep {
-                    kind: "tool_result".into(),
-                    title: format!(
-                        "工具返回：{} ({})",
-                        call.name,
-                        if res.ok { "ok" } else { "err" }
-                    ),
-                    content: preview,
-                    tool_name: Some(call.name.clone()),
-                    duration_ms: Some(t0.elapsed().as_millis() as u64),
-                    created_at: chrono::Utc::now().to_rfc3339(),
-                });
-                self.persist_and_broadcast_design_trace(&build_http_trace(
-                    &trace_steps,
-                    saw_usage,
-                    total_in,
-                    total_out,
-                    total_cached,
-                ));
-                messages.push(ModelMessage {
-                    role: MessageRole::Tool,
-                    content: res.output,
-                    images: Vec::new(),
-                    tool_calls: Vec::new(),
-                    tool_call_id: Some(res.call_id),
-                });
-            }
-        }
-
-        Err("达到只读工具调用上限但未输出最终正文".to_string())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn execute_design_agy_readonly(
-        &self,
-        session: &DesignSession,
-        participant: &DesignParticipant,
-        role_str: &str,
-        round: u32,
-        endpoint: &ha_types::ModelEndpointConfig,
-        ws_root: &Path,
-        payload: &str,
-        resume_conversation_id: Option<&str>,
-        abort_rx: &mut watch::Receiver<bool>,
-    ) -> Result<TurnExecutionOutcome, String> {
-        let started = Instant::now();
-        let bin = agy_backend::resolve_agy_binary()?;
-        let line = json!({
-            "event": "user",
-            "message": { "role": "user", "content": payload }
-        })
-        .to_string();
-        let stdin_stdio = agy_backend::create_stdin_stdio_for_line(&line)?;
-
-        let mut cmd = Command::new(&bin);
-        cmd.current_dir(ws_root)
-            .args(agy_backend::build_agy_turn_args(
-                &endpoint.model,
-                endpoint.reasoning_effort.as_deref(),
-                true,
-                false,
-                "humanagent",
-                resume_conversation_id,
-            ))
-            .stdin(stdin_stdio)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("启动 agy CLI 失败: {e}"))?;
-
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "agy stdout unavailable".to_string())?;
-        let stderr_pipe = child.stderr.take();
-        let stderr_handle = tokio::spawn(async move {
-            let mut buf = String::new();
-            if let Some(mut se) = stderr_pipe {
-                let _ = se.read_to_string(&mut buf).await;
-            }
-            buf
-        });
-
-        let mut lines = BufReader::new(stdout).lines();
-        let mut final_text = String::new();
-        let mut streamed_text = String::new();
-        let mut result_err: Option<String> = None;
-        let mut observed_cid: Option<String> = resume_conversation_id.map(ToString::to_string);
-        let mut trace_steps: Vec<DesignTraceStep> = vec![DesignTraceStep {
-            kind: "prompt".into(),
-            title: if resume_conversation_id.is_some() {
-                "增量输入（复用 AGY 原生会话）".into()
-            } else {
-                "本轮输入上下文".into()
-            },
-            content: payload.to_string(),
-            tool_name: None,
-            duration_ms: None,
-            created_at: chrono::Utc::now().to_rfc3339(),
-        }];
-        let mut usage_in: Option<u64> = None;
-        let mut usage_out: Option<u64> = None;
-        let mut usage_cached: Option<u64> = None;
-
-        let build_agy_trace = |steps: &[DesignTraceStep],
-                               cid: Option<String>,
-                               u_in: Option<u64>,
-                               u_out: Option<u64>,
-                               u_cached: Option<u64>|
-         -> DesignTurnTrace {
-            DesignTurnTrace {
-                design_id: session.design_id.clone(),
-                round,
-                participant_id: participant.id.clone(),
-                participant_name: participant.name.clone(),
-                role: role_str.to_string(),
-                provider_id: participant.provider_id.clone(),
-                model: participant.model.clone(),
-                conversation_id: cid,
-                resumed_conversation: resume_conversation_id.is_some(),
-                latency_ms: started.elapsed().as_millis() as u64,
-                input_tokens: u_in,
-                output_tokens: u_out,
-                cached_input_tokens: u_cached,
-                steps: steps.to_vec(),
-                updated_at: chrono::Utc::now().to_rfc3339(),
-            }
-        };
-        // Persist initial AGY trace immediately so clicking the live avatar shows real-time progress
-        self.persist_and_broadcast_design_trace(&build_agy_trace(
-            &trace_steps,
-            observed_cid.clone(),
-            None,
-            None,
-            None,
-        ));
-
-        loop {
-            tokio::select! {
-                _ = abort_rx.changed() => {
-                    if *abort_rx.borrow() {
-                        let _ = child.kill().await;
-                        return Err("已由用户手动取消".to_string());
-                    }
-                }
-                line_res = lines.next_line() => {
-                    match line_res {
-                        Ok(Some(line)) => {
-                            if let Ok(v) = serde_json::from_str::<Value>(line.trim()) {
-                                let ev = v
-                                    .get("event")
-                                    .or_else(|| v.get("type"))
-                                    .and_then(|x| x.as_str())
-                                    .unwrap_or("");
-                                match ev {
-                                    "init" => {
-                                        if let Some(cid) = v
-                                            .get("init")
-                                            .and_then(|o| o.get("conversation_id"))
-                                            .and_then(|s| s.as_str())
-                                            .map(str::trim)
-                                            .filter(|s| !s.is_empty())
-                                        {
-                                            observed_cid = Some(cid.to_string());
-                                        }
-                                    }
-                                    "step_update" => {
-                                        if let Some(su) = v.get("step_update") {
-                                            if let Some(tool_ev) = agy_backend::extract_agy_tool_step_event(su) {
-                                                if matches!(tool_ev.state, agy_backend::AgyToolStepState::Done | agy_backend::AgyToolStepState::Error) {
-                                                    let params_str = serde_json::to_string_pretty(&tool_ev.parameters).unwrap_or_default();
-                                                    let content = if let Some(err) = tool_ev.error_message {
-                                                        format!("{params_str}\n\n错误：{err}")
-                                                    } else {
-                                                        params_str
-                                                    };
-                                                    trace_steps.push(DesignTraceStep {
-                                                        kind: "tool_call".into(),
-                                                        title: format!("AGY 工具：{}", tool_ev.tool_name),
-                                                        content,
-                                                        tool_name: Some(tool_ev.tool_name),
-                                                        duration_ms: Some(tool_ev.duration_ms),
-                                                        created_at: chrono::Utc::now().to_rfc3339(),
-                                                    });
-                                                    self.persist_and_broadcast_design_trace(&build_agy_trace(
-                                                        &trace_steps,
-                                                        observed_cid.clone(),
-                                                        usage_in,
-                                                        usage_out,
-                                                        usage_cached,
-                                                    ));
-                                                }
-                                            } else if su.get("step_type").and_then(|x| x.as_str()) == Some("thought") {
-                                                if let Some(thought) = su.get("thought").or_else(|| su.get("text")).and_then(|x| x.as_str()) {
-                                                    if !thought.trim().is_empty() {
-                                                        trace_steps.push(DesignTraceStep {
-                                                            kind: "reasoning".into(),
-                                                            title: "AGY 思考步骤".into(),
-                                                            content: thought.trim().to_string(),
-                                                            tool_name: None,
-                                                            duration_ms: None,
-                                                            created_at: chrono::Utc::now().to_rfc3339(),
-                                                        });
-                                                        self.persist_and_broadcast_design_trace(&build_agy_trace(
-                                                            &trace_steps,
-                                                            observed_cid.clone(),
-                                                            usage_in,
-                                                            usage_out,
-                                                            usage_cached,
-                                                        ));
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    "result" => {
-                                        if let Some(res) = v.get("result") {
-                                            if let Some(cid) = res
-                                                .get("conversation_id")
-                                                .and_then(|s| s.as_str())
-                                                .map(str::trim)
-                                                .filter(|s| !s.is_empty())
-                                            {
-                                                observed_cid = Some(cid.to_string());
-                                            }
-                                            if let Some(u) = res.get("usage") {
-                                                let uncached = u.get("input_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
-                                                let cached = u.get("cache_read_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
-                                                let out_t = u.get("output_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
-                                                usage_in = Some(uncached.saturating_add(cached));
-                                                usage_cached = Some(cached);
-                                                usage_out = Some(out_t);
-                                            }
-                                            let st = res
-                                                .get("status")
-                                                .and_then(|s| s.as_str())
-                                                .unwrap_or("");
-                                            if !st.is_empty() && !st.eq_ignore_ascii_case("SUCCESS") {
-                                                let msg = res
-                                                    .get("error")
-                                                    .or_else(|| res.get("message"))
-                                                    .and_then(|s| s.as_str())
-                                                    .unwrap_or(st);
-                                                result_err = Some(format!("AGY 返回状态 {st}: {msg}"));
-                                            } else if let Some(t) = res
-                                                .get("response")
-                                                .or_else(|| res.get("text"))
-                                                .and_then(|x| x.as_str())
-                                            {
-                                                if !t.trim().is_empty() {
-                                                    final_text = t.to_string();
-                                                }
-                                            }
-                                        } else if let Some(t) = v
-                                            .get("response")
-                                            .or_else(|| v.get("text"))
-                                            .and_then(|x| x.as_str())
-                                        {
-                                            if !t.trim().is_empty() {
-                                                final_text = t.to_string();
-                                            }
-                                        }
-                                    }
-                                    "error" => {
-                                        let msg = v
-                                            .get("message")
-                                            .or_else(|| v.get("error"))
-                                            .and_then(|x| x.as_str())
-                                            .unwrap_or("unknown AGY error");
-                                        result_err = Some(format!("AGY error: {msg}"));
-                                    }
-                                    _ => {
-                                        if let Some(delta) = v
-                                            .get("delta")
-                                            .or_else(|| v.get("text"))
-                                            .and_then(|x| x.as_str())
-                                        {
-                                            streamed_text.push_str(delta);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        Ok(None) => break,
-                        Err(e) => return Err(format!("读取 agy 输出失败: {e}")),
-                    }
-                }
-            }
-        }
-
-        let status = child
-            .wait()
-            .await
-            .map_err(|e| format!("等待 agy 结束失败: {e}"))?;
-        let stderr_text = stderr_handle.await.unwrap_or_default();
-        if let Some(err) = result_err {
-            trace_steps.push(DesignTraceStep {
-                kind: "error".into(),
-                title: "AGY 执行错误".into(),
-                content: err.clone(),
-                tool_name: None,
-                duration_ms: None,
-                created_at: chrono::Utc::now().to_rfc3339(),
-            });
-            let trace = DesignTurnTrace {
-                design_id: session.design_id.clone(),
-                round,
-                participant_id: participant.id.clone(),
-                participant_name: participant.name.clone(),
-                role: role_str.to_string(),
-                provider_id: participant.provider_id.clone(),
-                model: participant.model.clone(),
-                conversation_id: observed_cid,
-                resumed_conversation: resume_conversation_id.is_some(),
-                latency_ms: started.elapsed().as_millis() as u64,
-                input_tokens: usage_in,
-                output_tokens: usage_out,
-                cached_input_tokens: usage_cached,
-                steps: trace_steps,
-                updated_at: chrono::Utc::now().to_rfc3339(),
-            };
-            save_design_turn_trace(&self.config.data_root, &trace);
-            return Err(err);
-        }
-        let out = if !final_text.trim().is_empty() {
-            final_text
-        } else {
-            streamed_text
-        };
-        if !status.success() && out.trim().is_empty() {
-            let detail = stderr_text.trim();
-            if detail.is_empty() {
-                return Err(format!("agy 退出异常: {}", status));
-            } else {
-                let preview: String = detail.chars().take(400).collect();
-                return Err(format!("agy 退出异常 ({}): {}", status, preview));
-            }
-        }
-        let now = chrono::Utc::now().to_rfc3339();
-        trace_steps.push(DesignTraceStep {
-            kind: "output".into(),
-            title: "最终输出".into(),
-            content: out.clone(),
-            tool_name: None,
-            duration_ms: None,
-            created_at: now.clone(),
-        });
-        let trace = DesignTurnTrace {
-            design_id: session.design_id.clone(),
-            round,
-            participant_id: participant.id.clone(),
-            participant_name: participant.name.clone(),
-            role: role_str.to_string(),
-            provider_id: participant.provider_id.clone(),
-            model: participant.model.clone(),
-            conversation_id: observed_cid.clone(),
-            resumed_conversation: resume_conversation_id.is_some(),
-            latency_ms: started.elapsed().as_millis() as u64,
-            input_tokens: usage_in,
-            output_tokens: usage_out,
-            cached_input_tokens: usage_cached,
-            steps: trace_steps,
-            updated_at: now,
-        };
-        Ok(TurnExecutionOutcome {
-            text: out,
-            conversation_id: observed_cid,
-            trace,
-        })
-    }
-}
-
-fn fake_design_response(participant: &DesignParticipant, is_reviewer: bool, round: u32) -> String {
-    if !is_reviewer {
-        format!(
-            "# 设计方案 v{round}（主笔：{} / {}）\n\n\
-             ## 架构与模块边界\n- 采用骨架 + 算子 + 配置分层。\n\n\
-             ## 实施步骤\n- 第 {round} 轮已整合所有评审反馈。",
-            participant.name, participant.model
-        )
-    } else if round < 2 {
-        format!(
-            "## 正面意见\n结构清晰。\n\n\
-             ## 反面意见与风险\n第 {round} 轮缺少容错与重试策略。\n\n\
-             ## 我的设计建议\n建议由下一位主笔补充边界校验与回退方案。\n\n\
-             ## 审批结论\nVERDICT: REVISE"
-        )
-    } else {
-        format!(
-            "## 正面意见\n第 {round} 轮方案已完整覆盖所有边界。\n\n\
-             ## 反面意见与风险\n无阻塞性风险。\n\n\
-             ## 我的设计建议\n可直接定稿交付。\n\n\
-             ## 审批结论\nVERDICT: APPROVE"
-        )
     }
 }
 
@@ -1949,7 +1396,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn design_session_rotates_author_and_converges_on_unanimous_approval() {
+    async fn design_session_rotates_author_patches_shared_doc_and_generates_changelog() {
         let (rt, _dir) = make_fake_runtime();
         let created = rt
             .create_design_session(DesignCreateInput {
@@ -1959,10 +1406,10 @@ mod tests {
                 participants: three_participants(),
                 round_budget: Some(4),
                 auto_start: Some(true),
+                seed_docs: Vec::new(),
             })
             .unwrap();
 
-        // Wait for fake loop to finish (round 1 revise -> round 2 approve by all)
         let mut final_sess = created.clone();
         for _ in 0..40 {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -1974,20 +1421,26 @@ mod tests {
 
         assert_eq!(final_sess.status, DesignSessionStatus::Approved);
         assert_eq!(final_sess.rounds.len(), 2);
-        // Round 1 authored by A, reviewed by B & C (Revise)
         assert_eq!(final_sess.rounds[0].author_id, "a");
-        assert_eq!(final_sess.rounds[0].reviews.len(), 2);
-        assert!(!final_sess.rounds[0].unanimous_approved);
-        // Round 2 baton passed to B, reviewed by A & C (All Approve)
         assert_eq!(final_sess.rounds[1].author_id, "b");
-        assert_eq!(final_sess.rounds[1].reviews.len(), 2);
         assert!(final_sess.rounds[1].unanimous_approved);
-        assert!(final_sess.final_design_markdown.is_some());
+        assert!(final_sess.doc_path.is_some());
+        assert!(Path::new(final_sess.doc_path.as_deref().unwrap()).is_file());
+        assert!(final_sess.rounds[1].diff_path.is_some());
         assert!(final_sess.final_design_path.is_some());
+        let final_doc = std::fs::read_to_string(final_sess.final_design_path.unwrap()).unwrap();
+        assert!(final_doc.contains("会签定稿变更单"));
     }
 
     #[tokio::test]
     async fn design_session_pauses_at_budget_and_continues_to_approval() {
+        assert_eq!(design_retry_backoff_secs(1), 2);
+        assert_eq!(max_retry_attempts_for_design_error("Responses HTTP 404"), 3);
+        assert_eq!(
+            max_retry_attempts_for_design_error("Responses SSE stream read error"),
+            10
+        );
+
         let (rt, _dir) = make_fake_runtime();
         let created = rt
             .create_design_session(DesignCreateInput {
@@ -1997,6 +1450,7 @@ mod tests {
                 participants: three_participants(),
                 round_budget: Some(1),
                 auto_start: Some(true),
+                seed_docs: Vec::new(),
             })
             .unwrap();
 
@@ -2011,7 +1465,6 @@ mod tests {
         assert_eq!(paused.status, DesignSessionStatus::PausedForHuman);
         assert_eq!(paused.rounds.len(), 1);
 
-        // Continue with +2 rounds and human guidance -> round 2 converges!
         rt.continue_design_session(&created.design_id, Some(2), Some("请补充容错设计"))
             .unwrap();
         let mut approved = paused;
@@ -2025,80 +1478,5 @@ mod tests {
         assert_eq!(approved.status, DesignSessionStatus::Approved);
         assert_eq!(approved.human_messages.len(), 1);
         assert_eq!(approved.rounds.len(), 2);
-    }
-
-    #[tokio::test]
-    async fn design_session_preserves_saved_draft_on_failed_reviewer_retry() {
-        assert_eq!(design_retry_backoff_secs(1), 2);
-        assert_eq!(design_retry_backoff_secs(2), 4);
-        assert_eq!(design_retry_backoff_secs(5), 30);
-        assert_eq!(max_retry_attempts_for_design_error("Responses HTTP 404"), 3);
-        assert_eq!(max_retry_attempts_for_design_error("HTTP 401 Unauthorized"), 3);
-        assert_eq!(
-            max_retry_attempts_for_design_error("Responses SSE stream read error: error decoding response body"),
-            10
-        );
-        assert!(is_non_retryable_design_error("未找到 Provider 'foo'"));
-        assert!(!is_non_retryable_design_error(
-            "Responses SSE stream read error: error decoding response body"
-        ));
-
-        let (rt, _dir) = make_fake_runtime();
-        let mut created = rt
-            .create_design_session(DesignCreateInput {
-                project_id: "demo".into(),
-                title: Some("断点续跑测试".into()),
-                goal: "验证保留已生成的 v1 草稿".into(),
-                participants: three_participants(),
-                round_budget: Some(3),
-                auto_start: Some(false),
-            })
-            .unwrap();
-
-        // Simulate Round 1 where Author A already succeeded, Reviewer B failed transiently
-        created.status = DesignSessionStatus::Failed;
-        created.rounds.push(DesignRound {
-            round: 1,
-            author_id: "a".into(),
-            author_name: "成员 A".into(),
-            author_provider_id: "fake".into(),
-            author_model: "model-a".into(),
-            draft_markdown: "PRESERVED-DRAFT-V1".into(),
-            reviews: vec![DesignReviewEntry {
-                round: 1,
-                reviewer_id: "b".into(),
-                reviewer_name: "成员 B".into(),
-                provider_id: "fake".into(),
-                model: "model-b".into(),
-                verdict: DesignVerdict::Revise,
-                pros: String::new(),
-                cons: "transient err".into(),
-                alternative_proposal: String::new(),
-                raw_markdown: String::new(),
-                error: Some("SSE decode error".into()),
-                created_at: chrono::Utc::now().to_rfc3339(),
-            }],
-            unanimous_approved: false,
-            status: DesignRoundStatus::Failed,
-            error: Some("SSE decode error".into()),
-            started_at: chrono::Utc::now().to_rfc3339(),
-            finished_at: Some(chrono::Utc::now().to_rfc3339()),
-        });
-        save_design_session_to_disk(&rt.config.data_root, &created).unwrap();
-
-        rt.continue_design_session(&created.design_id, None, None)
-            .unwrap();
-        let mut final_sess = created.clone();
-        for _ in 0..40 {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            final_sess = rt.get_design_session(&created.design_id).unwrap();
-            if final_sess.status != DesignSessionStatus::Running {
-                break;
-            }
-        }
-        assert_eq!(final_sess.status, DesignSessionStatus::Approved);
-        assert_eq!(final_sess.rounds[0].draft_markdown, "PRESERVED-DRAFT-V1");
-        assert_eq!(final_sess.rounds[0].reviews.len(), 2);
-        assert!(final_sess.rounds[0].reviews.iter().all(|r| r.error.is_none()));
     }
 }

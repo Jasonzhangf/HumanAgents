@@ -755,6 +755,7 @@ export const apiClient = {
     body: JSON.stringify(providerId ? { providerId } : {}),
   }),
   listDesigns: (projectId = '') => requestJson(`/api/designs${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
+  listDesignSeeds: () => requestJson('/api/designs/seeds'),
   createDesign: (payload) => requestJson('/api/designs', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -788,11 +789,4 @@ export const apiClient = {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ participants }),
   }),
-  getDesignTraces: (designId, round = null, participantId = null) => {
-    const params = new URLSearchParams();
-    if (round != null) params.set('round', String(round));
-    if (participantId) params.set('participantId', String(participantId));
-    const qs = params.toString();
-    return requestJson(`/api/designs/${encodeURIComponent(designId)}/traces${qs ? `?${qs}` : ''}`);
-  },
 };

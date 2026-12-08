@@ -193,7 +193,10 @@ export async function openPanel(kind, taskId, els) {
     if (existingShell && existingShell.dataset.projectId === pid) {
       await refreshDesignView();
     } else {
-      await renderDesignView(targetContentEl, proj);
+      await renderDesignView(targetContentEl, proj, {
+        openTrace: (tid) => openPanel('trace', tid, els),
+        openDoc: (docPath) => openPanel('doc', { path: docPath, cwd: proj?.cwd || '' }, els),
+      });
     }
     return;
   }

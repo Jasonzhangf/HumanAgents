@@ -38,6 +38,8 @@ pub struct DesignReviewEntry {
     pub raw_markdown: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
     pub created_at: String,
 }
 
@@ -67,7 +69,19 @@ pub struct DesignRound {
     pub author_name: String,
     pub author_provider_id: String,
     pub author_model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_task_id: Option<String>,
     pub draft_markdown: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_preview: Option<String>,
+    #[serde(default)]
+    pub diff_added: usize,
+    #[serde(default)]
+    pub diff_removed: usize,
     #[serde(default)]
     pub reviews: Vec<DesignReviewEntry>,
     pub unanimous_approved: bool,
@@ -106,6 +120,12 @@ pub struct DesignSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_ticket_holder_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seed_docs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_message: Option<String>,
     #[serde(default)]
     pub rounds: Vec<DesignRound>,
@@ -123,45 +143,6 @@ pub struct DesignSession {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct DesignTraceStep {
-    pub kind: String,
-    pub title: String,
-    pub content: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub duration_ms: Option<u64>,
-    pub created_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct DesignTurnTrace {
-    pub design_id: String,
-    pub round: u32,
-    pub participant_id: String,
-    pub participant_name: String,
-    pub role: String,
-    pub provider_id: String,
-    pub model: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation_id: Option<String>,
-    #[serde(default)]
-    pub resumed_conversation: bool,
-    pub latency_ms: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub input_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cached_input_tokens: Option<u64>,
-    #[serde(default)]
-    pub steps: Vec<DesignTraceStep>,
-    pub updated_at: String,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesignCreateInput {
@@ -174,4 +155,6 @@ pub struct DesignCreateInput {
     pub round_budget: Option<u32>,
     #[serde(default)]
     pub auto_start: Option<bool>,
+    #[serde(default)]
+    pub seed_docs: Vec<String>,
 }

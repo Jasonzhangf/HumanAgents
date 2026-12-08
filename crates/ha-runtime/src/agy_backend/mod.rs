@@ -77,13 +77,15 @@ impl KernelRuntime {
             .unwrap_or_else(|| self.config.agent_cwd.clone());
         let cwd_display = cwd.display().to_string();
 
-        let is_readonly_role = matches!(
-            snap.subagent_role,
-            Some(SubagentRole::Planner | SubagentRole::Reviewer | SubagentRole::Auditor)
-        ) || matches!(
-            ConsoleAgentRole::from_agent_key(holder),
-            ConsoleAgentRole::Ceo | ConsoleAgentRole::Memory
-        );
+        let is_readonly_role = (holder.starts_with("design:") && snap.write_scope.is_empty())
+            || matches!(
+                snap.subagent_role,
+                Some(SubagentRole::Planner | SubagentRole::Reviewer | SubagentRole::Auditor)
+            )
+            || matches!(
+                ConsoleAgentRole::from_agent_key(holder),
+                ConsoleAgentRole::Ceo | ConsoleAgentRole::Memory
+            );
         let is_turbo = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             st.sandbox_mode == SandboxMode::Turbo

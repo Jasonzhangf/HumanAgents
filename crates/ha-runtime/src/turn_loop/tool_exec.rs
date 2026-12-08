@@ -176,7 +176,33 @@ impl KernelRuntime {
                         .store
                         .append(&self.store.journal_path(task_id), "tool.call", cm);
                     let t0 = std::time::Instant::now();
-                    let tr = if !allowed.contains(&call.name.as_str())
+                    let design_write_blocked = holder.starts_with("design:")
+                        && matches!(
+                            call.name.as_str(),
+                            "write_file" | "edit_file" | "file.write" | "file.edit"
+                        )
+                        && {
+                            let target_p = call
+                                .arguments
+                                .get("path")
+                                .and_then(|v| v.as_str())
+                                .map(str::trim)
+                                .unwrap_or("");
+                            snap.write_scope.is_empty()
+                                || !snap.write_scope.iter().any(|allowed_p| allowed_p == target_p)
+                        };
+                    let tr = if design_write_blocked {
+                        ha_types::ToolResult {
+                            call_id: call.call_id.clone(),
+                            name: call.name.clone(),
+                            ok: false,
+                            output: format!(
+                                "Design 模式写域保护：项目代码严格只读，仅允许写入/编辑共享设计文档 {:?}",
+                                snap.write_scope
+                            ),
+                            semantic: None,
+                        }
+                    } else if !allowed.contains(&call.name.as_str())
                         || (is_reviewer_subagent
                             && matches!(
                                 call.name.as_str(),

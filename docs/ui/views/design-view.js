@@ -169,23 +169,37 @@ function renderGroupChatFeed(session) {
     `);
 
     // 1) Author message bubble (or live authoring thinking bubble)
-    if (round.draftMarkdown) {
+    const authorTid = round.authorTaskId || (isLiveRound && round.status === 'authoring' ? session.activeTaskId : null);
+    const authorSummary = round.revisionSummary || round.draftMarkdown || '';
+    if (authorSummary) {
+      const diffBadge = (round.diffAdded || round.diffRemoved)
+        ? `<span class="design-model-tag" style="color:#86efac;">+${round.diffAdded || 0}</span><span class="design-model-tag" style="color:#fca5a5;">-${round.diffRemoved || 0}</span>`
+        : '';
+      const diffBlock = round.diffPreview
+        ? `<details class="design-goal-box" style="margin-top:8px;">
+             <summary>查看本轮补丁 Diff（+${round.diffAdded || 0} / -${round.diffRemoved || 0} 行）${round.diffPath ? ` · <button type="button" class="design-trace-link" data-open-doc="${esc(round.diffPath)}" style="margin-left:6px;">全屏查看 Diff</button>` : ''}</summary>
+             <pre class="design-trace-pre">${esc(round.diffPreview)}</pre>
+           </details>`
+        : '';
       items.push(`
         <div class="design-chat-msg is-author">
-          <button type="button" class="design-chat-avatar is-author" data-trace-round="${round.round}" data-trace-pid="${esc(round.authorId)}" title="点击查看 ${esc(round.authorName)} 第 ${round.round} 轮完整推理过程">
+          <button type="button" class="design-chat-avatar is-author" ${authorTid ? `data-open-trace="${esc(authorTid)}"` : ''} data-trace-round="${round.round}" data-trace-pid="${esc(round.authorId)}" title="点击查看 ${esc(round.authorName)} 第 ${round.round} 轮标准推理轨迹">
             ${ICON_AUTHOR}
           </button>
           <div class="design-chat-body">
             <div class="design-chat-meta">
-              <button type="button" class="design-chat-sender" data-trace-round="${round.round}" data-trace-pid="${esc(round.authorId)}">${esc(round.authorName)}</button>
+              <button type="button" class="design-chat-sender" ${authorTid ? `data-open-trace="${esc(authorTid)}"` : ''} data-trace-round="${round.round}" data-trace-pid="${esc(round.authorId)}">${esc(round.authorName)}</button>
               <span class="design-role-mini is-author">主笔·构建权</span>
               <span class="design-model-tag">${esc(round.authorProviderId)} / ${esc(round.authorModel)}</span>
+              ${diffBadge}
               <span class="design-chat-time">${esc(formatTimelineTime(round.startedAt))}</span>
-              <button type="button" class="design-trace-link" data-trace-round="${round.round}" data-trace-pid="${esc(round.authorId)}">查看推理过程 ›</button>
+              ${session.docPath ? `<button type="button" class="design-trace-link" data-open-doc="${esc(session.docPath)}">预览共享 design.md</button>` : ''}
+              <button type="button" class="design-trace-link" ${authorTid ? `data-open-trace="${esc(authorTid)}"` : ''} data-trace-round="${round.round}" data-trace-pid="${esc(round.authorId)}">查看推理过程 ›</button>
             </div>
             <div class="design-chat-bubble is-author">
-              <div class="design-draft-label">${ICON_AUTHOR}<span>设计方案 v${round.round}</span></div>
-              <div class="md-body">${renderMarkdown(round.draftMarkdown)}</div>
+              <div class="design-draft-label">${ICON_AUTHOR}<span>v${round.round} 修订摘要</span></div>
+              <div class="md-body">${renderMarkdown(authorSummary)}</div>
+              ${diffBlock}
             </div>
           </div>
         </div>
@@ -193,24 +207,24 @@ function renderGroupChatFeed(session) {
     } else if (round.status === 'authoring' && isLiveRound) {
       items.push(`
         <div class="design-chat-msg is-author">
-          <button type="button" class="design-chat-avatar is-author is-thinking-avatar" data-trace-round="${round.round}" data-trace-pid="${esc(round.authorId)}" title="点击查看 ${esc(round.authorName)} 实时推理与工具调用过程">${ICON_AUTHOR}</button>
+          <button type="button" class="design-chat-avatar is-author is-thinking-avatar" ${authorTid ? `data-open-trace="${esc(authorTid)}"` : ''} data-trace-round="${round.round}" data-trace-pid="${esc(round.authorId)}" title="点击查看 ${esc(round.authorName)} 实时推理与工具调用过程">${ICON_AUTHOR}</button>
           <div class="design-chat-body">
             <div class="design-chat-meta">
-              <button type="button" class="design-chat-sender" data-trace-round="${round.round}" data-trace-pid="${esc(round.authorId)}">${esc(round.authorName)}</button>
+              <button type="button" class="design-chat-sender" ${authorTid ? `data-open-trace="${esc(authorTid)}"` : ''} data-trace-round="${round.round}" data-trace-pid="${esc(round.authorId)}">${esc(round.authorName)}</button>
               <span class="design-role-mini is-author">主笔·构建权</span>
               <span class="design-model-tag">${esc(round.authorProviderId)} / ${esc(round.authorModel)}</span>
               <span class="design-live-elapsed" data-since="${esc(sinceIso)}">${esc(formatElapsedSince(sinceIso))}</span>
-              <button type="button" class="design-trace-link" data-trace-round="${round.round}" data-trace-pid="${esc(round.authorId)}">查看实时推理过程 ›</button>
+              <button type="button" class="design-trace-link" ${authorTid ? `data-open-trace="${esc(authorTid)}"` : ''} data-trace-round="${round.round}" data-trace-pid="${esc(round.authorId)}">查看实时推理过程 ›</button>
             </div>
-            <div class="design-thinking-card is-author" data-trace-round="${round.round}" data-trace-pid="${esc(round.authorId)}" style="cursor:pointer;">
+            <div class="design-thinking-card is-author" ${authorTid ? `data-open-trace="${esc(authorTid)}"` : ''} data-trace-round="${round.round}" data-trace-pid="${esc(round.authorId)}" style="cursor:pointer;">
               <div class="design-thinking-icon-wrap is-author">${ICON_AUTHOR}</div>
               <div class="design-thinking-copy">
                 <div class="design-thinking-title">
-                  <span>正在思考并构建设计方案 v${round.round}</span>
+                  <span>正在思考并编辑共享设计文档 v${round.round}</span>
                   ${THINKING_DOTS_HTML}
                 </div>
                 <div class="design-thinking-sub">
-                  <span>持有本轮构建权（点击可实时查看每一步工具调用与思考过程）</span>
+                  <span>持有本轮构建权（点击直接打开标准推理轨迹与 Checkpoint 视图）</span>
                 </div>
               </div>
             </div>
@@ -269,17 +283,17 @@ function renderGroupChatFeed(session) {
 
       items.push(`
         <div class="design-chat-msg is-reviewer">
-          <button type="button" class="design-chat-avatar is-reviewer" data-trace-round="${round.round}" data-trace-pid="${esc(rev.reviewerId)}" title="点击查看 ${esc(rev.reviewerName)} 第 ${round.round} 轮完整推理过程">
+          <button type="button" class="design-chat-avatar is-reviewer" ${rev.taskId ? `data-open-trace="${esc(rev.taskId)}"` : ''} data-trace-round="${round.round}" data-trace-pid="${esc(rev.reviewerId)}" title="点击查看 ${esc(rev.reviewerName)} 第 ${round.round} 轮标准推理轨迹">
             ${ICON_REVIEWER}
           </button>
           <div class="design-chat-body">
             <div class="design-chat-meta">
-              <button type="button" class="design-chat-sender" data-trace-round="${round.round}" data-trace-pid="${esc(rev.reviewerId)}">${esc(rev.reviewerName)}</button>
+              <button type="button" class="design-chat-sender" ${rev.taskId ? `data-open-trace="${esc(rev.taskId)}"` : ''} data-trace-round="${round.round}" data-trace-pid="${esc(rev.reviewerId)}">${esc(rev.reviewerName)}</button>
               <span class="design-role-mini is-reviewer">评审</span>
               <span class="design-verdict-pill ${verdictCls}">${verdictLabel}</span>
               <span class="design-model-tag">${esc(rev.providerId)} / ${esc(rev.model)}</span>
               <span class="design-chat-time">${esc(formatTimelineTime(rev.createdAt))}</span>
-              <button type="button" class="design-trace-link" data-trace-round="${round.round}" data-trace-pid="${esc(rev.reviewerId)}">查看推理过程 ›</button>
+              <button type="button" class="design-trace-link" ${rev.taskId ? `data-open-trace="${esc(rev.taskId)}"` : ''} data-trace-round="${round.round}" data-trace-pid="${esc(rev.reviewerId)}">查看推理过程 ›</button>
             </div>
             <div class="design-chat-bubble is-reviewer ${verdictCls}">
               ${innerHtml}
@@ -295,26 +309,27 @@ function renderGroupChatFeed(session) {
       const pendingReviewers = participants.filter((p) => p.id !== round.authorId && !reviewedIds.has(p.id));
       for (const p of pendingReviewers) {
         if (activeHolder === p.id) {
+          const liveTid = session.activeTaskId || '';
           items.push(`
             <div class="design-chat-msg is-reviewer">
-              <button type="button" class="design-chat-avatar is-reviewer is-thinking-avatar" data-trace-round="${round.round}" data-trace-pid="${esc(p.id)}" title="点击查看 ${esc(p.name)} 实时推理与工具调用过程">${ICON_REVIEWER}</button>
+              <button type="button" class="design-chat-avatar is-reviewer is-thinking-avatar" ${liveTid ? `data-open-trace="${esc(liveTid)}"` : ''} data-trace-round="${round.round}" data-trace-pid="${esc(p.id)}" title="点击查看 ${esc(p.name)} 实时推理轨迹">${ICON_REVIEWER}</button>
               <div class="design-chat-body">
                 <div class="design-chat-meta">
-                  <button type="button" class="design-chat-sender" data-trace-round="${round.round}" data-trace-pid="${esc(p.id)}">${esc(p.name)}</button>
+                  <button type="button" class="design-chat-sender" ${liveTid ? `data-open-trace="${esc(liveTid)}"` : ''} data-trace-round="${round.round}" data-trace-pid="${esc(p.id)}">${esc(p.name)}</button>
                   <span class="design-role-mini is-reviewer">评审</span>
                   <span class="design-model-tag">${esc(p.providerId)} / ${esc(p.model)}</span>
                   <span class="design-live-elapsed" data-since="${esc(sinceIso)}">${esc(formatElapsedSince(sinceIso))}</span>
-                  <button type="button" class="design-trace-link" data-trace-round="${round.round}" data-trace-pid="${esc(p.id)}">查看实时推理过程 ›</button>
+                  <button type="button" class="design-trace-link" ${liveTid ? `data-open-trace="${esc(liveTid)}"` : ''} data-trace-round="${round.round}" data-trace-pid="${esc(p.id)}">查看实时推理过程 ›</button>
                 </div>
-                <div class="design-thinking-card is-reviewer" data-trace-round="${round.round}" data-trace-pid="${esc(p.id)}" style="cursor:pointer;">
+                <div class="design-thinking-card is-reviewer" ${liveTid ? `data-open-trace="${esc(liveTid)}"` : ''} data-trace-round="${round.round}" data-trace-pid="${esc(p.id)}" style="cursor:pointer;">
                   <div class="design-thinking-icon-wrap is-reviewer">${ICON_REVIEWER}</div>
                   <div class="design-thinking-copy">
                     <div class="design-thinking-title">
-                      <span>正在思考并撰写正反面评审意见</span>
+                      <span>正在思考并审阅共享文档与本轮 Diff</span>
                       ${THINKING_DOTS_HTML}
                     </div>
                     <div class="design-thinking-sub">
-                      <span>持有当前评审推理权（点击可实时查看每一步工具调用与思考过程）</span>
+                      <span>持有当前评审推理权（点击直接打开标准推理轨迹与 Checkpoint 视图）</span>
                     </div>
                   </div>
                 </div>
@@ -364,86 +379,7 @@ function renderGroupChatFeed(session) {
   return items.join('');
 }
 
-function renderTraceDrawerHtml(traceState) {
-  if (!traceState || !traceState.open) return '';
-  const traces = Array.isArray(traceState.traces) ? traceState.traces : [];
-  let bodyHtml = '';
-  if (traceState.loading) {
-    bodyHtml = '<div class="muted" style="padding:14px;">正在读取推理过程与工具轨迹…</div>';
-  } else if (traceState.error) {
-    bodyHtml = `<div class="design-review-error">${esc(traceState.error)}</div>`;
-  } else if (traces.length === 0) {
-    bodyHtml = '<div class="muted" style="padding:14px;">该成员在本轮暂无已落盘的推理记录（可能尚未完成本轮或为历史旧会话）。</div>';
-  } else {
-    bodyHtml = traces.map((t) => {
-      const roleLabel = t.role === 'author' ? '主笔·构建权' : '评审';
-      const usageParts = [];
-      if (t.inputTokens != null) usageParts.push(`入 ${t.inputTokens}`);
-      if (t.cachedInputTokens != null && t.cachedInputTokens > 0) usageParts.push(`缓存 ${t.cachedInputTokens}`);
-      if (t.outputTokens != null) usageParts.push(`出 ${t.outputTokens}`);
-      if (t.latencyMs) usageParts.push(`${(t.latencyMs / 1000).toFixed(1)}s`);
-
-      const stepsHtml = (t.steps || []).map((st, idx) => {
-        const isOpen = st.kind === 'reasoning' || st.kind === 'error' || st.kind === 'tool_call';
-        const kindBadge = st.kind === 'reasoning'
-          ? '思考'
-          : st.kind === 'tool_call'
-            ? '工具'
-            : st.kind === 'tool_result'
-              ? '返回'
-              : st.kind === 'prompt'
-                ? '输入'
-                : st.kind === 'error'
-                  ? '错误'
-                  : '输出';
-        return `
-          <details class="design-trace-step is-${esc(st.kind)}"${isOpen ? ' open' : ''}>
-            <summary>
-              <span class="design-trace-kind">${kindBadge}</span>
-              <span class="design-trace-step-title">${esc(st.title || `步骤 ${idx + 1}`)}</span>
-              ${st.durationMs != null ? `<span class="design-model-tag">${st.durationMs}ms</span>` : ''}
-            </summary>
-            <pre class="design-trace-pre">${esc(st.content || '')}</pre>
-          </details>
-        `;
-      }).join('');
-
-      return `
-        <div class="design-trace-turn-card">
-          <div class="design-trace-turn-head">
-            <div>
-              <strong>第 ${t.round} 轮 · ${esc(t.participantName)}</strong>
-              <span class="design-role-mini ${t.role === 'author' ? 'is-author' : 'is-reviewer'}">${roleLabel}</span>
-              <span class="design-model-tag">${esc(t.providerId)} / ${esc(t.model)}</span>
-            </div>
-            <div class="design-trace-meta-row">
-              ${t.conversationId ? `<span class="design-model-tag" title="AGY 原生 Conversation ID">${t.resumedConversation ? '复用会话' : '新建会话'} ${esc(t.conversationId.slice(0, 10))}</span>` : ''}
-              ${usageParts.length ? `<span class="design-model-tag">${esc(usageParts.join(' · '))}</span>` : ''}
-            </div>
-          </div>
-          <div class="design-trace-steps">${stepsHtml}</div>
-        </div>
-      `;
-    }).join('');
-  }
-
-  return `
-    <div class="design-trace-backdrop" id="design-trace-backdrop">
-      <aside class="design-trace-drawer" role="dialog" aria-label="成员推理过程">
-        <div class="design-trace-drawer-head">
-          <div>
-            <strong>${esc(traceState.title || '成员推理过程')}</strong>
-            <div class="muted" style="font-size:11px;">完整输入上下文、思考链路、只读工具调用与原生会话 ID</div>
-          </div>
-          <button type="button" class="subtle-btn" id="design-trace-close-btn">关闭</button>
-        </div>
-        <div class="design-trace-drawer-body">${bodyHtml}</div>
-      </aside>
-    </div>
-  `;
-}
-
-function renderSessionDetail(session, providers, editingModels, traceState) {
+function renderSessionDetail(session, providers, editingModels) {
   const activeHolder = session.activeTicketHolderId || null;
   const hasAnyDraft = (session.rounds || []).some((r) => r.draftMarkdown && r.draftMarkdown.trim());
   const completedRounds = (session.rounds || []).filter((r) => r.status === 'completed').length;
@@ -601,6 +537,9 @@ function renderSessionDetail(session, providers, editingModels, traceState) {
           <span class="design-round-counter">第 ${session.currentRound || 1} / ${session.roundBudget || 6} 轮</span>
         </div>
         <div class="design-detail-actions">
+          ${session.docPath
+            ? `<button type="button" class="subtle-btn" data-open-doc="${esc(session.docPath)}">预览 design.md</button>`
+            : ''}
           ${session.status === 'running'
             ? '<button type="button" class="design-danger-btn" id="design-stop-btn">⏹ 停止会话</button>'
             : ''}
@@ -636,17 +575,30 @@ function renderSessionDetail(session, providers, editingModels, traceState) {
           <button type="submit" class="send-btn">发送指导</button>
         </form>
       ` : ''}
-      ${renderTraceDrawerHtml(traceState)}
     </div>
   `;
 }
 
-function renderCreatorForm(providers, draftParticipants) {
+function renderCreatorForm(providers, draftParticipants, availableSeeds = []) {
+  const seedChecksHtml = availableSeeds.length > 0
+    ? `<div class="design-form-row">
+         <label>引入初始种子文档（可选，保留此前已有推理成果作为讨论起点）</label>
+         <div style="display:flex;flex-direction:column;gap:5px;">
+           ${availableSeeds.map((s) => `
+             <label style="display:flex;align-items:center;gap:8px;font-weight:400;color:#e5e7eb;cursor:pointer;">
+               <input type="checkbox" class="design-seed-doc-checkbox" value="${esc(s.path)}" />
+               <span>${esc(s.name)}</span>
+               <span class="design-model-tag">${Math.max(1, Math.round((s.sizeBytes || 0) / 1024))} KB</span>
+             </label>
+           `).join('')}
+         </div>
+       </div>`
+    : '';
   return `
     <form class="design-creator-form" id="design-creator-form">
       <div class="design-creator-head">
         <h3>新建多模型协同设计群聊</h3>
-        <div class="muted">先创建群聊对话框，确认至少 3 位模型成员与目标后再手动启动。运行时严格单步移交推理权，AGY 成员自动复用原生 conversation_id，暂停后可随时切换模型继续。</div>
+        <div class="muted">全员共用同一份共享 Markdown 文档（design.md）按补丁演进，复用主内核标准推理与 Checkpoint 机制；可引入已有种子文档作为起点。</div>
       </div>
 
       <div class="design-form-row">
@@ -658,6 +610,8 @@ function renderCreatorForm(providers, draftParticipants) {
         <label>设计目标与约束（必填）</label>
         <textarea id="design-create-goal" rows="4" required placeholder="描述你想设计的系统、功能、核心约束与验收标准（所有成员均可只读查阅当前项目源码）…"></textarea>
       </div>
+
+      ${seedChecksHtml}
 
       <div class="design-form-row design-form-inline-row">
         <label for="design-create-budget">每批自动讨论轮数（达到后暂停交由人类决定继续或定稿）</label>
@@ -690,23 +644,14 @@ export async function refreshDesignView() {
   }
 }
 
-export async function renderDesignView(container, proj) {
+export async function renderDesignView(container, proj, navHooks = {}) {
   const projectId = proj?.id || state.projId || 'gp-mvp';
   let showCreator = false;
   let editingModels = false;
   let providers = [];
+  let availableSeeds = [];
   let designs = [];
   let draftParticipants = [];
-  let traceState = {
-    open: false,
-    loading: false,
-    designId: null,
-    participantId: null,
-    round: null,
-    title: '',
-    traces: [],
-    error: '',
-  };
   let lastRenderedSig = '';
   let inFlightRefresh = false;
 
@@ -714,10 +659,14 @@ export async function renderDesignView(container, proj) {
     const tasks = [apiClient.listDesigns(projectId).catch(() => ({ designs: [] }))];
     if (includeProviders || providers.length === 0) {
       tasks.push(apiClient.getProviders().catch(() => ({ pool: [] })));
+      tasks.push(apiClient.listDesignSeeds().catch(() => ({ seeds: [] })));
     }
-    const [listRes, provRes] = await Promise.all(tasks);
+    const [listRes, provRes, seedsRes] = await Promise.all(tasks);
     if (provRes) {
       providers = extractEnabledProviders(provRes);
+    }
+    if (seedsRes && Array.isArray(seedsRes.seeds)) {
+      availableSeeds = seedsRes.seeds;
     }
     designs = Array.isArray(listRes?.designs) ? listRes.designs : [];
     if (draftParticipants.length < 3) {
@@ -742,12 +691,6 @@ export async function renderDesignView(container, proj) {
       activeDesignId: state.activeDesignId,
       designs,
       draftParticipants: showCreator ? draftParticipants : null,
-      traceOpen: traceState.open,
-      traceLoading: traceState.loading,
-      traceTitle: traceState.title,
-      traceSig: traceState.open
-        ? (traceState.traces || []).map((t) => `${t.round}:${t.participantId}:${(t.steps || []).length}:${t.updatedAt}`).join('|')
-        : '',
     });
   }
 
@@ -769,7 +712,6 @@ export async function renderDesignView(container, proj) {
     }
     const prevMainScroll = container.querySelector('.design-main')?.scrollTop || 0;
     const prevSideScroll = container.querySelector('.design-sidebar')?.scrollTop || 0;
-    const prevTraceScroll = container.querySelector('.design-trace-drawer-body')?.scrollTop || 0;
     const prevDraftInput = container.querySelector('#design-interject-input')?.value || '';
     lastRenderedSig = sig;
 
@@ -800,54 +742,20 @@ export async function renderDesignView(container, proj) {
         </aside>
         <section class="design-main">
           ${showCreator || !activeSession
-            ? renderCreatorForm(providers, draftParticipants)
-            : renderSessionDetail(activeSession, providers, editingModels, traceState)}
+            ? renderCreatorForm(providers, draftParticipants, availableSeeds)
+            : renderSessionDetail(activeSession, providers, editingModels)}
         </section>
       </div>
     `;
 
     const mainEl = container.querySelector('.design-main');
     const sideEl = container.querySelector('.design-sidebar');
-    const traceBodyEl = container.querySelector('.design-trace-drawer-body');
     if (mainEl && prevMainScroll > 0) mainEl.scrollTop = prevMainScroll;
     if (sideEl && prevSideScroll > 0) sideEl.scrollTop = prevSideScroll;
-    if (traceBodyEl && prevTraceScroll > 0) traceBodyEl.scrollTop = prevTraceScroll;
     const restoredInput = container.querySelector('#design-interject-input');
     if (restoredInput && prevDraftInput) restoredInput.value = prevDraftInput;
 
     wireEvents(activeSession);
-  }
-
-  async function openMemberTrace(activeSession, participantId, round = null) {
-    if (!activeSession || !participantId) return;
-    const member = (activeSession.participants || []).find((p) => p.id === participantId);
-    const label = member ? `${member.name}（${member.model}）` : participantId;
-    traceState = {
-      open: true,
-      loading: true,
-      designId: activeSession.designId,
-      participantId,
-      round,
-      title: round != null ? `${label} · 第 ${round} 轮推理过程` : `${label} · 全部轮次推理过程`,
-      traces: [],
-      error: '',
-    };
-    paint(true);
-    try {
-      const res = await apiClient.getDesignTraces(activeSession.designId, round, participantId);
-      traceState = {
-        ...traceState,
-        loading: false,
-        traces: Array.isArray(res?.traces) ? res.traces : [],
-      };
-    } catch (err) {
-      traceState = {
-        ...traceState,
-        loading: false,
-        error: err?.message || '读取推理过程失败',
-      };
-    }
-    paint(true);
   }
 
   async function submitCreate(autoStart) {
@@ -859,6 +767,9 @@ export async function renderDesignView(container, proj) {
     const title = creatorForm.querySelector('#design-create-title')?.value?.trim() || '';
     const goal = creatorForm.querySelector('#design-create-goal')?.value?.trim() || '';
     const roundBudget = Number(creatorForm.querySelector('#design-create-budget')?.value || 6);
+    const seedDocs = Array.from(creatorForm.querySelectorAll('.design-seed-doc-checkbox:checked'))
+      .map((el) => el.value)
+      .filter(Boolean);
     const participants = readParticipantsFromContainer(creatorForm).map((p) => ({
       id: p.id,
       name: p.name,
@@ -888,6 +799,7 @@ export async function renderDesignView(container, proj) {
         participants,
         roundBudget,
         autoStart,
+        seedDocs,
       });
       if (res?.design) {
         state.activeDesignId = res.design.designId;
@@ -920,7 +832,6 @@ export async function renderDesignView(container, proj) {
     container.querySelector('#design-new-btn')?.addEventListener('click', async () => {
       showCreator = true;
       editingModels = false;
-      traceState.open = false;
       await loadData(true);
       if (draftParticipants.length < 3) {
         draftParticipants = buildDefaultParticipants(providers);
@@ -933,7 +844,6 @@ export async function renderDesignView(container, proj) {
         state.activeDesignId = btn.dataset.designId;
         showCreator = false;
         editingModels = false;
-        traceState.open = false;
         paint(true);
       });
     }
@@ -978,22 +888,39 @@ export async function renderDesignView(container, proj) {
     }
 
     if (activeSession) {
-      // Reliable delegated trace trigger for member chips, avatars, sender names, thinking cards, and trace links
+      // Unified delegated handler: reuse standard Agent Trace panel (`openTrace`) & Doc Preview panel (`openDoc`)!
       container.querySelector('.design-detail-wrap')?.addEventListener('click', (ev) => {
+        const docTrigger = ev.target?.closest?.('[data-open-doc]');
+        if (docTrigger && typeof navHooks.openDoc === 'function') {
+          ev.stopPropagation();
+          void navHooks.openDoc(docTrigger.dataset.openDoc);
+          return;
+        }
+        const traceTaskTrigger = ev.target?.closest?.('[data-open-trace]');
+        if (traceTaskTrigger && traceTaskTrigger.dataset.openTrace && typeof navHooks.openTrace === 'function') {
+          ev.stopPropagation();
+          void navHooks.openTrace(traceTaskTrigger.dataset.openTrace);
+          return;
+        }
         const trigger = ev.target?.closest?.('[data-trace-pid]');
         if (!trigger) return;
         const pid = trigger.dataset.tracePid;
         const round = trigger.dataset.traceRound ? Number(trigger.dataset.traceRound) : null;
-        void openMemberTrace(activeSession, pid, round);
-      });
-      container.querySelector('#design-trace-close-btn')?.addEventListener('click', () => {
-        traceState.open = false;
-        paint(true);
-      });
-      container.querySelector('#design-trace-backdrop')?.addEventListener('click', (ev) => {
-        if (ev.target.id === 'design-trace-backdrop') {
-          traceState.open = false;
-          paint(true);
+        // Prefer standard Kernel Task trace when available for this participant
+        const latestTaskId = (() => {
+          if (activeSession.status === 'running' && activeSession.activeTicketHolderId === pid && activeSession.activeTaskId) {
+            return activeSession.activeTaskId;
+          }
+          for (const r of (activeSession.rounds || []).slice().reverse()) {
+            if (round != null && r.round !== round) continue;
+            if (r.authorId === pid && r.authorTaskId) return r.authorTaskId;
+            const rev = (r.reviews || []).find((x) => x.reviewerId === pid && x.taskId);
+            if (rev?.taskId) return rev.taskId;
+          }
+          return null;
+        })();
+        if (latestTaskId && typeof navHooks.openTrace === 'function') {
+          void navHooks.openTrace(latestTaskId);
         }
       });
 
@@ -1063,7 +990,6 @@ export async function renderDesignView(container, proj) {
           state.activeDesignId = null;
         }
         editingModels = false;
-        traceState.open = false;
         await loadData(false);
         paint(true);
       };
@@ -1128,14 +1054,6 @@ export async function renderDesignView(container, proj) {
     inFlightRefresh = true;
     try {
       await loadData(false);
-      if (traceState.open && traceState.designId && traceState.participantId) {
-        const res = await apiClient
-          .getDesignTraces(traceState.designId, traceState.round, traceState.participantId)
-          .catch(() => null);
-        if (res && Array.isArray(res.traces)) {
-          traceState = { ...traceState, loading: false, traces: res.traces };
-        }
-      }
       paint(false);
     } finally {
       inFlightRefresh = false;

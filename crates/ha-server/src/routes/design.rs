@@ -31,13 +31,6 @@ pub struct DesignParticipantsBody {
     pub participants: Vec<ha_types::DesignParticipant>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DesignTracesQuery {
-    pub round: Option<u32>,
-    pub participant_id: Option<String>,
-}
-
 pub async fn list_designs(
     State(state): State<AppState>,
     Query(q): Query<ListDesignsQuery>,
@@ -48,6 +41,14 @@ pub async fn list_designs(
     Json(json!({
         "ok": true,
         "designs": sessions,
+    }))
+}
+
+pub async fn list_design_seeds(State(state): State<AppState>) -> Json<Value> {
+    let seeds = state.runtime.list_design_seed_docs();
+    Json(json!({
+        "ok": true,
+        "seeds": seeds,
     }))
 }
 
@@ -177,23 +178,6 @@ pub async fn patch_design_participants(
         .update_design_participants(&design_id, body.participants)
     {
         Ok(session) => (StatusCode::OK, Json(json!({ "ok": true, "design": session }))),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": err.to_string() })),
-        ),
-    }
-}
-
-pub async fn get_design_traces(
-    State(state): State<AppState>,
-    Path(design_id): Path<String>,
-    Query(q): Query<DesignTracesQuery>,
-) -> (StatusCode, Json<Value>) {
-    match state
-        .runtime
-        .list_design_traces(&design_id, q.round, q.participant_id.as_deref())
-    {
-        Ok(traces) => (StatusCode::OK, Json(json!({ "ok": true, "traces": traces }))),
         Err(err) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "ok": false, "error": err.to_string() })),

@@ -1,6 +1,6 @@
 //! Pure deterministic operators for Multi-Model Collaborative Design Mode.
-//! Owns round-robin baton selection, participant validation, author/reviewer prompt assembly,
-//! structured review parsing (pros, cons, alternative proposal, verdict), and unanimous approval gating.
+//! Owns participant validation, round-robin baton selection, shared-document + patch prompt assembly,
+//! full lightweight group-chat history compaction, structured review parsing, and unanimous approval gating.
 
 use ha_types::{
     DesignParticipant, DesignReviewEntry, DesignSession, DesignVerdict,
@@ -91,139 +91,301 @@ pub fn is_round_unanimously_approved(
     if expected_reviewers == 0 || reviews.len() < expected_reviewers {
         return false;
     }
-    reviews.iter().all(|r| r.error.is_none() && r.verdict == DesignVerdict::Approve)
+    reviews
+        .iter()
+        .all(|r| r.error.is_none() && r.verdict == DesignVerdict::Approve)
 }
 
-/// Builds the system + user prompts for the current round's author agent.
-pub fn build_author_prompts(
-    session: &DesignSession,
-    round: u32,
-    author: &DesignParticipant,
-) -> (String, String) {
-    let system_prompt = format!(
-        "你是 HumanAgent 多模型协同设计群聊中的【本轮主笔】：{}（模型：{}）。\n\
-         你的职责是基于设计目标、项目真实代码库（只读权限）以及之前轮次所有评审意见与人类指导，产出一份结构清晰、可直接落地实施的完整设计方案（版本 v{}）。\n\
-         规则：\n\
-         1. 如需了解项目现有架构或接口，可使用只读工具查阅代码，严禁修改任何文件。\n\
-         2. 方案必须是自包含的完整 Markdown 文档（包含：架构与模块边界、核心数据/状态流、关键接口与配置、边界与容错、实施与验证步骤）。\n\
-         3. 若这不是第 1 轮，必须逐条回应上一轮评审中的反面意见与替代建议，明确采纳了什么、为何取舍。\n\
-         4. 直接输出完整的 Markdown 设计方案正文，不要输出多余寒暄。",
-        author.name, author.model, round
-    );
-
-    let mut user_prompt = String::new();
-    user_prompt.push_str(&format!("# 设计主题：{}\n\n", session.title));
-    user_prompt.push_str(&format!("## 原始设计目标\n{}\n\n", session.goal));
-    if let Some(cwd) = session.workspace_cwd.as_deref().filter(|s| !s.trim().is_empty()) {
-        user_prompt.push_str(&format!("## 项目工作区（只读）\n{}\n\n", cwd));
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let trimmed = s.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_string()
+    } else {
+        let head: String = trimmed.chars().take(max_chars).collect();
+        format!("{head}…")
     }
+}
 
+/// Builds the static, KV-cache-friendly prefix shared across all rounds of a Design session.
+fn build_shared_static_prefix(session: &DesignSession) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("# 多模型协同设计群聊：{}\n\n", session.title));
+    out.push_str(&format!("## 原始设计目标\n{}\n\n", session.goal.trim()));
+    if let Some(cwd) = session.workspace_cwd.as_deref().filter(|s| !s.trim().is_empty()) {
+        out.push_str(&format!("## 项目代码库（严格只读）\n`{}`\n\n", cwd));
+    }
+    if let Some(doc_path) = session.doc_path.as_deref().filter(|s| !s.trim().is_empty()) {
+        out.push_str(&format!(
+            "## 唯一共享设计文档（所有人共用此文件，按补丁演进）\n`{}`\n\n",
+            doc_path
+        ));
+    }
+    if !session.seed_docs.is_empty() {
+        out.push_str("## 初始种子参考文档（此前已有推理成果，请优先通过 `read_file` 吸收，不要丢弃已有共识）\n");
+        for sd in &session.seed_docs {
+            out.push_str(&format!("- `{}`\n", sd));
+        }
+        out.push('\n');
+    }
     let roster: Vec<String> = session
         .participants
         .iter()
         .map(|p| format!("- {} ({}/{})", p.name, p.provider_id, p.model))
         .collect();
-    user_prompt.push_str(&format!("## 参与设计成员\n{}\n\n", roster.join("\n")));
+    out.push_str(&format!("## 群聊成员\n{}\n\n", roster.join("\n")));
+    out
+}
 
-    if !session.rounds.is_empty() {
-        // Include the latest completed draft and its full reviews, plus brief history of earlier rounds.
-        if let Some(last_round) = session.rounds.last() {
-            user_prompt.push_str(&format!(
-                "## 上一轮设计方案（v{} · 主笔：{}）\n{}\n\n",
-                last_round.round, last_round.author_name, last_round.draft_markdown
+/// Builds the compact, full-history chronological group-chat log (Round 1..current)
+/// containing ONLY Checkpoint conclusions, revision summaries, diff stats, structured review points,
+/// and human interjections — NEVER stuffing the 30KB full design body into chat history.
+pub fn build_compact_group_chat_history(session: &DesignSession, up_to_round: u32) -> String {
+    let mut out = String::new();
+    let mut has_any = false;
+
+    for r in &session.rounds {
+        if r.round >= up_to_round {
+            continue;
+        }
+        has_any = true;
+        out.push_str(&format!(
+            "### 第 {} 轮 · 主笔：{} ({}) [+{}/-{} 行]\n",
+            r.round, r.author_name, r.author_model, r.diff_added, r.diff_removed
+        ));
+        if let Some(dp) = r.diff_path.as_deref().filter(|s| !s.is_empty()) {
+            out.push_str(&format!("- 本轮 Diff 文件：`{}`\n", dp));
+        }
+        let summary_src = r
+            .revision_summary
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&r.draft_markdown);
+        out.push_str(&format!("- 主笔变更摘要：{}\n", truncate_chars(summary_src, 500)));
+
+        for rev in &r.reviews {
+            let v_label = match rev.verdict {
+                DesignVerdict::Approve => "APPROVE（通过）",
+                DesignVerdict::Revise => "REVISE（需修订）",
+            };
+            out.push_str(&format!(
+                "- 评审 {} ({}) — {}：\n",
+                rev.reviewer_name, rev.model, v_label
             ));
-            if !last_round.reviews.is_empty() {
-                user_prompt.push_str("## 上一轮各成员评审意见（请逐条吸收并改进）\n");
-                for rev in &last_round.reviews {
-                    let verdict_label = match rev.verdict {
-                        DesignVerdict::Approve => "APPROVE（通过）",
-                        DesignVerdict::Revise => "REVISE（需修订）",
-                    };
-                    user_prompt.push_str(&format!(
-                        "### 评审员：{} ({}) — 结论：{}\n",
-                        rev.reviewer_name, rev.model, verdict_label
-                    ));
-                    if !rev.pros.trim().is_empty() {
-                        user_prompt.push_str(&format!("- 正面意见：{}\n", rev.pros.trim()));
-                    }
-                    if !rev.cons.trim().is_empty() {
-                        user_prompt.push_str(&format!("- 反面意见与风险：{}\n", rev.cons.trim()));
-                    }
-                    if !rev.alternative_proposal.trim().is_empty() {
-                        user_prompt.push_str(&format!(
-                            "- 替代/改进设计建议：{}\n",
-                            rev.alternative_proposal.trim()
-                        ));
-                    }
-                    user_prompt.push('\n');
-                }
+            if !rev.pros.trim().is_empty() {
+                out.push_str(&format!("  - 正面：{}\n", truncate_chars(&rev.pros, 280)));
+            }
+            if !rev.cons.trim().is_empty() {
+                out.push_str(&format!("  - 反面/风险：{}\n", truncate_chars(&rev.cons, 420)));
+            }
+            if !rev.alternative_proposal.trim().is_empty() {
+                out.push_str(&format!(
+                    "  - 建议改动：{}\n",
+                    truncate_chars(&rev.alternative_proposal, 420)
+                ));
             }
         }
+        out.push('\n');
     }
 
     if !session.human_messages.is_empty() {
-        user_prompt.push_str("## 人类用户最新补充与指导（高优先级）\n");
-        for msg in &session.human_messages {
-            user_prompt.push_str(&format!("- [第 {} 轮期间] {}\n", msg.round, msg.content.trim()));
+        has_any = true;
+        out.push_str("### 人类用户全程指导（最高优先级）\n");
+        for hm in &session.human_messages {
+            out.push_str(&format!("- [第 {} 轮] {}\n", hm.round, hm.content.trim()));
         }
-        user_prompt.push('\n');
+        out.push('\n');
+    }
+
+    if !has_any {
+        String::new()
+    } else {
+        format!("## 群聊历史决议（全轮次压缩摘要，绝不含整篇方案全文）\n\n{out}")
+    }
+}
+
+/// Builds the directive prompt for the current round's Author agent (single shared `design.md` + surgical patch workflow).
+pub fn build_author_prompts(
+    session: &DesignSession,
+    round: u32,
+    author: &DesignParticipant,
+) -> (String, String) {
+    let doc_path = session
+        .doc_path
+        .as_deref()
+        .unwrap_or("design.md");
+    let is_first_round = round <= 1 && session.rounds.is_empty();
+
+    let system_prompt = format!(
+        "你是 HumanAgent 多模型协同设计群聊第 {} 轮的【本轮主笔（持有构建权）】：{}（模型：{}）。\n\
+         核心协作铁律：\n\
+         1. 全员共用唯一设计文档 `{}`，严禁另建新文档，严禁修改项目源码目录中的任何文件（项目代码严格只读）。\n\
+         2. {} \n\
+         3. 必须在共享文档末尾维护 `## 修订记录 (Revision Log)`，每次修订追加 3-6 行可读变更条目（写明 v{} 主笔、修改了哪些章节、采纳/回应了哪些评审意见）。\n\
+         4. 修改完 `{}` 后，不要在群聊回复里粘贴整篇方案全文！只需在最终回复（及 `turn.end` 摘要）中输出精炼的【本轮修订摘要】（200-500 字，列出改了哪些章节、如何回应上一轮反面意见），以便群聊上下文保持极简窄上下文。",
+        round,
+        author.name,
+        author.model,
+        doc_path,
+        if is_first_round {
+            format!("本轮为第 1 轮：请先按需用 `read_file` 阅读初始种子文档（如有）与项目关键源码，然后用 `write_file` 创建结构清晰、带编号章节（`## 1. 目标与边界`、`## 2. 架构与模块拆分`、`## 3. 状态流与数据契约`、`## 4. 接口与配置`、`## 5. 容错与边界`、`## 6. 实施与验证`、`## 修订记录 (Revision Log)`）的共享设计文档 `{doc_path}`。")
+        } else {
+            format!("本轮为第 {round} 轮修订：请用 `read_file` 查阅 `{doc_path}` 中受评审影响的章节，并使用 `edit_file` 对 `{doc_path}` 进行精准局部打补丁（严禁无故全文重写，保留已达成共识的章节）。")
+        },
+        round,
+        doc_path
+    );
+
+    let mut user_prompt = build_shared_static_prefix(session);
+    let history = build_compact_group_chat_history(session, round);
+    if !history.is_empty() {
+        user_prompt.push_str(&history);
     }
 
     user_prompt.push_str(&format!(
-        "现在请你作为第 {} 轮主笔（{}），生成完整、收敛、高质量的设计方案 v{}：",
-        round, author.name, round
+        "## 本轮任务（第 {} 轮 · 主笔：{}）\n",
+        round, author.name
     ));
+    if is_first_round {
+        user_prompt.push_str(&format!(
+            "1. 若上方列出了初始种子文档，请先调用 `read_file` 吸收其中已有成果。\n\
+             2. 按需用 `read_file` / `code.search` 核实项目源码。\n\
+             3. 调用 `write_file` 将完整初稿写入唯一共享文档 `{}`。\n\
+             4. 写完后，在最终回复中只输出精炼的【v1 方案结构与核心设计摘要】（不要重复粘贴全文），然后调用 `turn.end` 收口。",
+            doc_path
+        ));
+    } else {
+        user_prompt.push_str(&format!(
+            "1. 结合上方群聊历史决议与上一轮反面意见，调用 `read_file` 查看 `{}` 对应章节。\n\
+             2. 调用 `edit_file` 对 `{}` 打精准补丁，并在末尾 `## 修订记录 (Revision Log)` 追加 v{} 的可读变更条目。\n\
+             3. 改完后，在最终回复中只输出精炼的【v{} 补丁修订摘要】（逐条回应反面意见与取舍，不要粘贴整篇文档），然后调用 `turn.end` 收口。",
+            doc_path, doc_path, round, round
+        ));
+    }
 
     (system_prompt, user_prompt)
 }
 
-/// Builds the system + user prompts for a parallel reviewer agent evaluating the current round's draft.
+/// Builds the directive prompt for a sequential Reviewer agent evaluating the current round's shared doc / diff.
 pub fn build_reviewer_prompts(
     session: &DesignSession,
     round: u32,
     author: &DesignParticipant,
-    draft_markdown: &str,
+    round_summary: &str,
+    diff_path: Option<&str>,
+    diff_preview: Option<&str>,
     reviewer: &DesignParticipant,
 ) -> (String, String) {
+    let doc_path = session.doc_path.as_deref().unwrap_or("design.md");
     let system_prompt = format!(
-        "你是 HumanAgent 多模型协同设计群聊中的【独立评审成员】：{}（模型：{}）。\n\
-         你需要严格审视本轮主笔（{}）提交的设计方案 v{}，结合项目真实代码（只读权限）从正面和反面给出客观、具体的意见，并给出你自己的设计建议。\n\
-         你的回复必须严格包含以下 4 个部分（标题保持一致以便结构化解析）：\n\
+        "你是 HumanAgent 多模型协同设计群聊第 {} 轮的【独立评审成员】：{}（模型：{}）。\n\
+         你需要审视本轮主笔（{}）对共享文档 `{}` 所做的 v{} 变更，结合项目真实代码（只读权限）给出客观、精炼的正反面意见与具体修改建议。\n\
+         规则：\n\
+         1. 严禁修改任何文件（包括 `{}` 和项目代码）；如需核对细节请用 `read_file` / `code.search` 只读查看。\n\
+         2. 第 2 轮起优先审阅本轮 Diff 变更，不必重复全文重读；针对具体章节给出可直接用于 `edit_file` 打补丁的精确建议。\n\
+         3. 你的最终回复（及 `turn.end` 摘要）必须严格包含以下 4 个章节：\n\
          ## 正面意见\n\
-         （列出该方案的合理之处、亮点与可保留设计）\n\n\
+         （列出亮点与可保留部分）\n\n\
          ## 反面意见与风险\n\
-         （列出架构缺陷、边界遗漏、过度设计、落地风险或与代码现状冲突之处；若无阻塞性问题请明确说明）\n\n\
+         （列出具体缺陷、遗漏或冲突；若无阻塞性问题请明确说明）\n\n\
          ## 我的设计建议\n\
-         （给出你认为更优的具体设计或修订方案）\n\n\
+         （指出应修改 `design.md` 哪一节及具体改法）\n\n\
          ## 审批结论\n\
          最后一行必须单独输出以下两行之一（不要加粗或反引号）：\n\
          VERDICT: APPROVE\n\
          或\n\
          VERDICT: REVISE\n\
-         仅当方案已清晰、完整、无阻塞性缺陷、可以直接作为最终交付方案实施时，才输出 VERDICT: APPROVE。",
-        reviewer.name, reviewer.model, author.name, round
+         仅当当前共享文档已清晰、完整、无阻塞性缺陷、可直接定稿交付时，才输出 VERDICT: APPROVE。",
+        round, reviewer.name, reviewer.model, author.name, doc_path, round, doc_path
     );
 
-    let mut user_prompt = String::new();
-    user_prompt.push_str(&format!("# 设计主题：{}\n\n", session.title));
-    user_prompt.push_str(&format!("## 原始设计目标\n{}\n\n", session.goal));
-    if let Some(cwd) = session.workspace_cwd.as_deref().filter(|s| !s.trim().is_empty()) {
-        user_prompt.push_str(&format!("## 项目工作区（只读）\n{}\n\n", cwd));
+    let mut user_prompt = build_shared_static_prefix(session);
+    let history = build_compact_group_chat_history(session, round);
+    if !history.is_empty() {
+        user_prompt.push_str(&history);
     }
-    if !session.human_messages.is_empty() {
-        user_prompt.push_str("## 人类用户补充与约束\n");
-        for msg in &session.human_messages {
-            user_prompt.push_str(&format!("- [第 {} 轮期间] {}\n", msg.round, msg.content.trim()));
-        }
-        user_prompt.push('\n');
-    }
+
     user_prompt.push_str(&format!(
-        "## 待评审设计方案（第 {} 轮 · v{} · 主笔：{} / {}）\n{}\n\n",
-        round, round, author.name, author.model, draft_markdown
+        "## 本轮待评审变更（第 {} 轮 · v{} · 主笔：{} / {}）\n",
+        round, round, author.name, author.model
     ));
-    user_prompt.push_str("请严格按要求的 4 个章节给出评审意见，并在末尾给出明确的 VERDICT 行。");
+    user_prompt.push_str(&format!("- 共享设计文档：`{}`\n", doc_path));
+    if let Some(dp) = diff_path.filter(|s| !s.is_empty()) {
+        user_prompt.push_str(&format!("- 本轮完整 Diff 文件：`{}`\n", dp));
+    }
+    if !round_summary.trim().is_empty() {
+        user_prompt.push_str(&format!(
+            "\n### 主笔本轮修订摘要\n{}\n",
+            truncate_chars(round_summary, 1200)
+        ));
+    }
+    if let Some(diff_snip) = diff_preview.filter(|s| !s.trim().is_empty()) {
+        user_prompt.push_str(&format!(
+            "\n### 本轮 Diff 变更片段（第 2 轮起优先审阅此 Diff，按需用 `read_file` 查看 `{}` 上下文）\n```diff\n{}\n```\n",
+            doc_path,
+            truncate_chars(diff_snip, 6000)
+        ));
+    } else {
+        user_prompt.push_str(&format!(
+            "\n请使用 `read_file` 阅读共享设计文档 `{}` 并结合项目源码进行评审。\n",
+            doc_path
+        ));
+    }
+    user_prompt.push_str("\n请按 4 个固定章节输出精炼评审意见，末尾给出明确的 VERDICT 行，并通过 `turn.end` 收口。");
 
     (system_prompt, user_prompt)
+}
+
+/// Builds a human-readable countersignature changelog document upon unanimous approval or manual finalize.
+pub fn build_human_readable_changelog(session: &DesignSession) -> String {
+    let mut doc = String::new();
+    doc.push_str(&format!("# 会签定稿变更单：{}\n\n", session.title));
+    doc.push_str(&format!("- Design ID：`{}`\n", session.design_id));
+    doc.push_str(&format!("- 所属项目：`{}`\n", session.project_id));
+    if let Some(p) = session.doc_path.as_deref() {
+        doc.push_str(&format!("- 最终共享设计文档：`{}`\n", p));
+    }
+    doc.push_str(&format!("- 总讨论轮次：{} 轮\n", session.rounds.len()));
+    doc.push_str(&format!("- 定稿时间：{}\n\n", chrono::Utc::now().to_rfc3339()));
+
+    doc.push_str("## 参与会签成员\n\n");
+    for p in &session.participants {
+        doc.push_str(&format!("- {}（`{}/{}`）\n", p.name, p.provider_id, p.model));
+    }
+    doc.push('\n');
+
+    doc.push_str("## 逐轮演进与会签记录\n\n");
+    for r in &session.rounds {
+        let status_label = if r.unanimous_approved {
+            "全票通过"
+        } else {
+            "继续演进"
+        };
+        doc.push_str(&format!(
+            "### 第 {} 轮（v{}）· 主笔：{}（`{}`）· +{} / -{} 行 · {}\n\n",
+            r.round, r.round, r.author_name, r.author_model, r.diff_added, r.diff_removed, status_label
+        ));
+        if let Some(summary) = r.revision_summary.as_deref().filter(|s| !s.trim().is_empty()) {
+            doc.push_str(&format!("**本轮修订摘要**\n{}\n\n", summary.trim()));
+        }
+        if let Some(dp) = r.diff_path.as_deref().filter(|s| !s.is_empty()) {
+            doc.push_str(&format!("- 差异补丁文件：`{}`\n", dp));
+        }
+        if !r.reviews.is_empty() {
+            doc.push_str("- 评审结论：\n");
+            for rev in &r.reviews {
+                let v = match rev.verdict {
+                    DesignVerdict::Approve => "通过 (APPROVE)",
+                    DesignVerdict::Revise => "需修订 (REVISE)",
+                };
+                doc.push_str(&format!(
+                    "  - {}（`{}`）：{}\n",
+                    rev.reviewer_name, rev.model, v
+                ));
+            }
+        }
+        doc.push('\n');
+    }
+    doc
 }
 
 /// Deterministically parses a reviewer's Markdown output into structured Pros, Cons, Proposal, and Verdict.
@@ -307,15 +469,11 @@ pub fn parse_design_review_output(raw: &str) -> ParsedDesignReview {
         }
     }
 
-    let pros = pros.trim().to_string();
-    let cons = cons.trim().to_string();
-    let alternative_proposal = proposal.trim().to_string();
-
     ParsedDesignReview {
         verdict,
-        pros,
-        cons,
-        alternative_proposal,
+        pros: pros.trim().to_string(),
+        cons: cons.trim().to_string(),
+        alternative_proposal: proposal.trim().to_string(),
     }
 }
 
@@ -411,6 +569,7 @@ VERDICT: APPROVE
             alternative_proposal: String::new(),
             raw_markdown: String::new(),
             error: err.map(ToString::to_string),
+            task_id: None,
             created_at: String::new(),
         };
 

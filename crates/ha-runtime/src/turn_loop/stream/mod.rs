@@ -97,12 +97,44 @@ impl KernelRuntime {
         abort_rx: &mut watch::Receiver<bool>,
     ) -> Result<crate::LiveTurnContext, ()> {
         let role = ConsoleAgentRole::from_agent_key(&holder);
-        let allowed = snap
-            .subagent_role
-            .and_then(ha_config::read_only_subagent_tools)
-            .unwrap_or_else(|| default_allowed_tools(role));
+        let is_design_agent = holder.starts_with("design:");
+        let is_design_author = is_design_agent && !snap.write_scope.is_empty();
+        let allowed: &[&str] = if is_design_author {
+            &[
+                "read_file",
+                "write_file",
+                "edit_file",
+                "code.search",
+                "code.symbols",
+                "code.calls",
+                "code.value_flow",
+                "code.query",
+                "turn.end",
+            ]
+        } else if is_design_agent {
+            &[
+                "read_file",
+                "code.search",
+                "code.symbols",
+                "code.calls",
+                "code.value_flow",
+                "code.query",
+                "turn.end",
+            ]
+        } else {
+            snap.subagent_role
+                .and_then(ha_config::read_only_subagent_tools)
+                .unwrap_or_else(|| default_allowed_tools(role))
+        };
         let is_reviewer_subagent = snap.subagent_role == Some(ha_types::SubagentRole::Reviewer);
-        let mut tools: Vec<ToolDefinition> = Self::resolve_tools_for_role(role, snap.subagent_role);
+        let mut tools: Vec<ToolDefinition> = if is_design_agent {
+            core_tool_definitions_for_role(ConsoleAgentRole::Implicit)
+                .into_iter()
+                .filter(|t| allowed.contains(&t.name.as_str()))
+                .collect()
+        } else {
+            Self::resolve_tools_for_role(role, snap.subagent_role)
+        };
         // Remote (`local_president`) nodes operate under multi-level reporting:
         // self-adjudicate first, and escalate to Primary Global CEO via `ask.agent` (never `ask.user`).
         if !self.is_active_ceo_node() {
