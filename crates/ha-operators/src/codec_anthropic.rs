@@ -72,7 +72,7 @@ pub async fn anthropic_codec_op(
                     blocks.push(json!({
                         "type": "tool_use",
                         "id": tc.call_id,
-                        "name": tc.name,
+                        "name": crate::tool_wire_op::encode_codex_tool_name(&tc.name),
                         "input": tc.arguments,
                     }));
                 }
@@ -143,7 +143,7 @@ pub async fn anthropic_codec_op(
             .enumerate()
             .map(|(idx, t)| {
                 let mut obj = json!({
-                    "name": t.name,
+                    "name": crate::tool_wire_op::encode_codex_tool_name(&t.name),
                     "description": t.description,
                     "input_schema": t.parameters,
                 });
@@ -230,7 +230,7 @@ pub async fn anthropic_codec_op(
                         let raw_name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
                         let call = ToolCall {
                             call_id: b.get("id").and_then(|v| v.as_str()).unwrap_or("call").to_string(),
-                            name: crate::tool_wire_op::decode_wire_tool_name(raw_name, &wire_to_internal, false),
+                            name: crate::tool_wire_op::decode_wire_tool_name(raw_name, &wire_to_internal, true),
                             arguments: b
                                 .get("input")
                                 .and_then(|v| v.as_object())
@@ -325,7 +325,7 @@ pub async fn anthropic_codec_op(
                         if cb_type == Some("tool_use") {
                             let id = cb.get("id").and_then(|v| v.as_str()).unwrap_or("call").to_string();
                             let raw_name = cb.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                            let name = crate::tool_wire_op::decode_wire_tool_name(raw_name, &wire_to_internal, false);
+                            let name = crate::tool_wire_op::decode_wire_tool_name(raw_name, &wire_to_internal, true);
                             current_tool = Some((id, name, String::new()));
                         }
                     }

@@ -60,11 +60,7 @@ pub async fn responses_codec_op(
                 }
                 for c in &m.tool_calls {
                     let args_str = serde_json::to_string(&c.arguments).unwrap_or_else(|_| "{}".into());
-                    let wire_name = if is_codex {
-                        encode_codex_tool_name(&c.name)
-                    } else {
-                        c.name.clone()
-                    };
+                    let wire_name = encode_codex_tool_name(&c.name);
                     input.push(json!({
                         "type": "function_call",
                         "call_id": c.call_id,
@@ -134,11 +130,7 @@ pub async fn responses_codec_op(
             .tools
             .iter()
             .map(|t| {
-                let wire_name = if is_codex {
-                    encode_codex_tool_name(&t.name)
-                } else {
-                    t.name.clone()
-                };
+                let wire_name = encode_codex_tool_name(&t.name);
                 json!({
                     "type": "function",
                     "name": wire_name,
@@ -310,7 +302,7 @@ pub async fn responses_codec_op(
                             item.get("name").and_then(|v| v.as_str()),
                         ) {
                             let args_raw = item.get("arguments").and_then(|v| v.as_str()).unwrap_or("{}");
-                            let decoded_name = decode_wire_tool_name(name, &wire_to_internal, is_codex);
+                            let decoded_name = decode_wire_tool_name(name, &wire_to_internal, true);
                             let call = ToolCall {
                                 call_id: call_id.to_string(),
                                 name: decoded_name,
@@ -510,7 +502,7 @@ pub async fn responses_codec_op(
                                 .map(ToString::to_string)
                                 .or_else(|| entry.as_ref().map(|e| e.1.clone()))
                                 .unwrap_or_else(|| "unknown".to_string());
-                            let name = decode_wire_tool_name(&raw_name, &wire_to_internal, is_codex);
+                            let name = decode_wire_tool_name(&raw_name, &wire_to_internal, true);
                             let args_raw = evt
                                 .get("arguments")
                                 .and_then(|v| v.as_str())
@@ -542,7 +534,7 @@ pub async fn responses_codec_op(
                                             .get("name")
                                             .and_then(|v| v.as_str())
                                             .unwrap_or("unknown");
-                                        let name = decode_wire_tool_name(raw_name, &wire_to_internal, is_codex);
+                                        let name = decode_wire_tool_name(raw_name, &wire_to_internal, true);
                                         let args_raw = item
                                             .get("arguments")
                                             .and_then(|v| v.as_str())
