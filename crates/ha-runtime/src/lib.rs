@@ -129,6 +129,8 @@ pub(crate) struct RuntimeState {
     pub(crate) task_error_backoff: HashMap<String, (u32, Instant)>,
     pub(crate) task_live_stats: HashMap<String, TaskLiveStats>,
     pub(crate) approval_audits: HashMap<String, ApprovalAuditAdvice>,
+    pub(crate) tickets_cache: Option<((u64, u128), Vec<ha_types::TicketRecord>)>,
+    pub(crate) bugs_cache: Option<((u64, u128), Vec<ha_types::BugRecord>)>,
 }
 
 pub struct KernelRuntime {
@@ -146,6 +148,7 @@ pub struct KernelRuntime {
     started_at: Instant,
     pub(crate) successful_requests: std::sync::atomic::AtomicU64,
     pub(crate) rejection_reflection_gen: std::sync::atomic::AtomicU64,
+    pub(crate) tasks_version: std::sync::atomic::AtomicU64,
 }
 
 impl KernelRuntime {
@@ -224,6 +227,8 @@ impl KernelRuntime {
                 task_error_backoff: HashMap::new(),
                 task_live_stats: HashMap::new(),
                 approval_audits: HashMap::new(),
+                tickets_cache: None,
+                bugs_cache: None,
             }),
             event_tx,
             pending_http_tunnels: std::sync::Mutex::new(HashMap::new()),
@@ -233,6 +238,7 @@ impl KernelRuntime {
             started_at: Instant::now(),
             successful_requests: std::sync::atomic::AtomicU64::new(0),
             rejection_reflection_gen: std::sync::atomic::AtomicU64::new(0),
+            tasks_version: std::sync::atomic::AtomicU64::new(1),
         });
         runtime.load_and_recover(skip_recovery);
         if !skip_recovery {
@@ -331,39 +337,79 @@ impl KernelRuntime {
         self.store.get_checkpoint_index_layers(task_id)
     }
 
+    pub(crate) fn file_stamp(path: &std::path::Path) -> Option<(u64, u128)> {
+        let meta = std::fs::metadata(path).ok()?;
+        let modified_nanos = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        Some((meta.len(), modified_nanos))
+    }
+
+    pub fn tasks_version(&self) -> u64 {
+        self.tasks_version
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn bump_tasks_version(&self) {
+        self.tasks_version
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Slims heavy historical fields on terminal or archived tasks in RAM so completed tasks
+    /// do not pin full checkpoint arrays, base64 images, or giant outputs permanently.
+    /// Single-task detail (`get_task_full`) and `/checkpoints` reload full data from disk on demand.
+    pub(crate) fn slim_cold_task_snapshot(snap: &mut TaskSnapshot) {
+        let is_cold = snap.archived
+            || snap.stage == Some(TaskStage::Closed)
+            || snap.status.is_terminal();
+        if !is_cold {
+            return;
+        }
+        snap.checkpoints.clear();
+        snap.checkpoints.shrink_to_fit();
+        snap.images.clear();
+        snap.images.shrink_to_fit();
+        snap.failed_attempts.clear();
+        snap.failed_attempts.shrink_to_fit();
+        if let Some(ckpt) = snap.checkpoint.take() {
+            snap.checkpoint = Some(ha_operators::projection_op::compact_checkpoint(ckpt));
+        }
+        if snap.output.len() > 2_048 {
+            snap.output = ha_operators::projection_op::truncate_chars(&snap.output, 1_200);
+            snap.output.shrink_to_fit();
+        }
+    }
+
     fn load_and_recover(self: &Arc<Self>, skip_recovery: bool) {
         let task_ids = self.store.list_task_ids();
         let mut interrupted_notices: Vec<(String, String, Option<String>, TaskStatus, String)> = Vec::new();
         for tid in task_ids {
-            let Some(snap) = self.store.rebuild_task_snapshot(&tid) else {
+            let Some((mut snap, last_patrol_wakeup, last_review_wakeup)) =
+                self.store.rebuild_task_snapshot_with_wakeups(&tid)
+            else {
                 continue;
             };
-            // Hydrate persisted patrol_wakeup signature so restarts never double-wake an already-woken wave.
-            let entries = self.store.replay(&self.store.journal_path(&tid));
-            if let Some(last_sig) = entries
-                .iter()
-                .rev()
-                .find(|e| e.kind == "task.patrol_wakeup")
-                .and_then(|e| e.data.get("signature").and_then(|v| v.as_str()))
-            {
+            // Hydrate persisted patrol_wakeup signature from the same single-pass scan.
+            if let Some(last_sig) = last_patrol_wakeup {
                 self.state
                     .write()
                     .unwrap_or_else(|e| e.into_inner())
                     .patrol_woken_parents
-                    .insert(tid.clone(), last_sig.to_string());
+                    .insert(tid.clone(), last_sig);
             }
-            if let Some(rev_sig) = entries
-                .iter()
-                .rev()
-                .find(|e| e.kind == "task.review_wakeup")
-                .and_then(|e| e.data.get("signature").and_then(|v| v.as_str()))
-            {
+            if let Some(rev_sig) = last_review_wakeup {
                 self.state
                     .write()
                     .unwrap_or_else(|e| e.into_inner())
                     .patrol_woken_parents
-                    .insert(rev_sig.to_string(), "woken".to_string());
+                    .insert(rev_sig, "woken".to_string());
             }
+            // Slim heavy fields (historical checkpoints, long output, images) for terminal/archived
+            // tasks in RAM; single-task detail / checkpoints endpoints load full data on demand.
+            Self::slim_cold_task_snapshot(&mut snap);
             let was_interrupted = !skip_recovery
                 && !snap.archived
                 && snap.stage != Some(TaskStage::Closed)

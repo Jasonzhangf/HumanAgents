@@ -106,14 +106,11 @@ pub async fn list_tasks(
     headers: HeaderMap,
     Query(q): Query<ListTasksQuery>,
 ) -> Response {
-    let raw_tasks = st.runtime.list_tasks(q.project_id.as_deref());
-    let mut hasher = DefaultHasher::new();
-    q.project_id.hash(&mut hasher);
-    hash_tasks_fingerprint(&raw_tasks, &mut hasher);
-    let etag = format!("\"tasks-{:016x}\"", hasher.finish());
+    let etag = st.runtime.tasks_etag(q.project_id.as_deref());
     if etag_matches(&headers, &etag) {
         return not_modified_with_etag(&etag);
     }
+    let raw_tasks = st.runtime.list_tasks(q.project_id.as_deref());
     let tasks: Vec<Value> = raw_tasks.into_iter().map(compact_projected_task).collect();
     json_with_etag(json!({ "tasks": tasks }), &etag)
 }
@@ -178,7 +175,7 @@ fn inbound_create_error_response(err: KernelError) -> Response {
 }
 
 pub async fn get_task(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
-    match st.runtime.get_task(&id) {
+    match st.runtime.get_task_full(&id) {
         Some(t) => {
             let journal = st.runtime.read_task_journal_tail(&id, 200);
             let trace = st.runtime.read_task_trace_tail(&id, 200);

@@ -55,9 +55,42 @@ fn acquire_runtime_lock(data_root: &std::path::Path) -> Result<RuntimeLockGuard,
     Ok(RuntimeLockGuard { path: lock_path })
 }
 
-#[tokio::main]
-async fn main() {
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+}
+
+#[cfg(target_os = "macos")]
+fn release_unused_allocator_pages() {
+    // Public Apple libSystem API: returns freed empty MALLOC_SMALL/MALLOC_LARGE pages to the OS.
+    unsafe {
+        let _ = malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn release_unused_allocator_pages() {}
+
+fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let low_power = args.iter().any(|a| a == "--low-power");
+    let worker_threads = if low_power {
+        2
+    } else {
+        std::thread::available_parallelism()
+            .map(|n| n.get().clamp(2, 4))
+            .unwrap_or(4)
+    };
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(worker_threads)
+        .max_blocking_threads(8)
+        .enable_all()
+        .build()
+        .expect("failed to build tokio runtime");
+    rt.block_on(async_main(args));
+}
+
+async fn async_main(args: Vec<String>) {
     let cmd = args.first().map(String::as_str).unwrap_or("serve");
 
     if matches!(cmd, "--help" | "-h" | "help") {
@@ -413,6 +446,8 @@ async fn main() {
 
     // Strictly ONE KernelRuntime instance per serve process.
     let runtime = KernelRuntime::new(cfg.clone(), false);
+    // Immediately return transient startup journal-replay pages to the OS.
+    release_unused_allocator_pages();
     // Background LKG auto-backup watcher: promotes running version after 24h continuous uptime
     // OR 1,000 successful requests, retaining strictly the latest 2 verified LKG versions.
     {
@@ -421,6 +456,7 @@ async fn main() {
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                release_unused_allocator_pages();
                 let uptime = rt_lkg.uptime_secs();
                 let ok_reqs = rt_lkg.successful_requests_count();
                 if let Some(promoted) = ha_server::daemon::maybe_auto_promote_lkg(&lkg_data_root, uptime, ok_reqs) {

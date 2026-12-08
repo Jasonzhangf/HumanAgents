@@ -9,12 +9,21 @@ use std::collections::BTreeMap;
 impl JsonlStore {
     /// Rebuilds authoritative TaskSnapshot from append-only journal.jsonl (100% compatible with TS kernel format).
     pub fn rebuild_task_snapshot(&self, task_id: &str) -> Option<TaskSnapshot> {
-        let entries = self.replay(&self.journal_path(task_id));
-        if entries.is_empty() {
-            return None;
-        }
-        let created_at = entries[0].ts.clone();
-        let mut updated_at = created_at.clone();
+        self.rebuild_task_snapshot_with_wakeups(task_id)
+            .map(|(snap, _, _)| snap)
+    }
+
+    /// Single-pass streaming rebuild of `TaskSnapshot` plus the latest `patrol_wakeup` and
+    /// `review_wakeup` signatures (eliminates double full-file `replay()` on startup).
+    pub fn rebuild_task_snapshot_with_wakeups(
+        &self,
+        task_id: &str,
+    ) -> Option<(TaskSnapshot, Option<String>, Option<String>)> {
+        let mut has_any = false;
+        let mut created_at = String::new();
+        let mut updated_at = String::new();
+        let mut last_patrol_wakeup: Option<String> = None;
+        let mut last_review_wakeup: Option<String> = None;
         let mut title = task_id.to_string();
         let mut directive = String::new();
         let mut status = TaskStatus::Created;
@@ -68,9 +77,22 @@ impl JsonlStore {
             serde_json::from_value(Value::String(s.to_string())).ok()
         };
 
-        for entry in &entries {
+        self.replay_fold(&self.journal_path(task_id), (), |_, entry| {
+            if !has_any {
+                has_any = true;
+                created_at = entry.ts.clone();
+            }
             updated_at = entry.ts.clone();
             let d = &entry.data;
+            if entry.kind == "task.patrol_wakeup" {
+                if let Some(sig) = d.get("signature").and_then(|v| v.as_str()) {
+                    last_patrol_wakeup = Some(sig.to_string());
+                }
+            } else if entry.kind == "task.review_wakeup" {
+                if let Some(sig) = d.get("signature").and_then(|v| v.as_str()) {
+                    last_review_wakeup = Some(sig.to_string());
+                }
+            }
             if let Some(ep) = d.get("ownerEpoch").and_then(|v| v.as_u64()) {
                 if ep >= owner_epoch {
                     owner_epoch = ep;
@@ -588,9 +610,13 @@ impl JsonlStore {
                 }
                 _ => {}
             }
+        });
+
+        if !has_any {
+            return None;
         }
 
-        Some(TaskSnapshot {
+        Some((TaskSnapshot {
             task_id: task_id.to_string(),
             title,
             directive,
@@ -637,7 +663,7 @@ impl JsonlStore {
             plan_steps,
             review_receipts,
             approved_extra_paths,
-        })
+        }, last_patrol_wakeup, last_review_wakeup))
     }
 
 }

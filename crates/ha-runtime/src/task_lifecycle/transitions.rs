@@ -284,9 +284,64 @@ impl KernelRuntime {
             .join("live-turn-context.json")
     }
 
-    /// Persists a task's live turn message history both in memory and atomically on disk
-    /// (`~/.humanagent/tasks/<task_id>/live-turn-context.json`) so pause/stop/restart all
-    /// resume in-place without rebuilding a fresh live turn or invalidating KV cache.
+    /// Persists a task's live turn message history directly to disk (`live-turn-context.json`)
+    /// without cloning `messages` or holding a duplicate copy in `RuntimeState.live_turn_contexts`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn save_live_turn_context_disk_only(
+        &self,
+        task_id: &str,
+        holder: &str,
+        role: ConsoleAgentRole,
+        workspace_cwd: Option<&str>,
+        checkpoint_count: usize,
+        seen_journal_len: usize,
+        messages: &[ha_types::ModelMessage],
+    ) {
+        let mut end = messages.len();
+        while end > 0
+            && messages[end - 1].role == ha_types::MessageRole::Assistant
+            && !messages[end - 1].tool_calls.is_empty()
+        {
+            end -= 1;
+        }
+        if end == 0 {
+            return;
+        }
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct LiveTurnContextRef<'a> {
+            holder: &'a str,
+            role: ConsoleAgentRole,
+            workspace_cwd: Option<&'a str>,
+            checkpoint_count: usize,
+            seen_journal_len: usize,
+            messages: &'a [ha_types::ModelMessage],
+        }
+        let path = self.live_turn_context_path(task_id);
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let payload = LiveTurnContextRef {
+            holder,
+            role,
+            workspace_cwd,
+            checkpoint_count,
+            seen_journal_len,
+            messages: &messages[..end],
+        };
+        if let Ok(raw) = serde_json::to_string(&payload) {
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, raw).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+        // Evict any stale in-RAM copy since disk is now authoritative for this running turn.
+        self.write_state().live_turn_contexts.remove(task_id);
+    }
+
+    /// Persists a task's live turn message history atomically on disk
+    /// (`~/.humanagent/tasks/<task_id>/live-turn-context.json`) and keeps a tiny bounded
+    /// hot cache (max 4 entries) in memory so paused tasks do not pin RAM indefinitely.
     pub(crate) fn save_live_turn_context(&self, task_id: &str, mut ctx: LiveTurnContext) {
         while ctx
             .messages
@@ -309,9 +364,13 @@ impl KernelRuntime {
                 let _ = std::fs::rename(&tmp, &path);
             }
         }
-        self.write_state()
-            .live_turn_contexts
-            .insert(task_id.to_string(), ctx);
+        let mut st = self.write_state();
+        if st.live_turn_contexts.len() >= 4 && !st.live_turn_contexts.contains_key(task_id) {
+            if let Some(evict_key) = st.live_turn_contexts.keys().next().cloned() {
+                st.live_turn_contexts.remove(&evict_key);
+            }
+        }
+        st.live_turn_contexts.insert(task_id.to_string(), ctx);
     }
 
     /// Loads a saved live turn context from memory first, falling back to disk after a daemon restart.

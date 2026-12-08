@@ -15,8 +15,32 @@ impl KernelRuntime {
         kind: Option<BugKind>,
         include_closed: bool,
     ) -> Vec<BugRecord> {
-        let entries = self.store.replay(&self.bugs_journal_path());
-        ha_operators::bug_op::fold_bug_journal(entries, project_id, kind, include_closed)
+        let path = self.bugs_journal_path();
+        let Some(stamp) = Self::file_stamp(&path) else {
+            return Vec::new();
+        };
+        if let Some((cached_stamp, cached)) = &self.read_state().bugs_cache {
+            if *cached_stamp == stamp {
+                return cached
+                    .iter()
+                    .filter(|b| project_id.map(|p| b.project_id == p).unwrap_or(true))
+                    .filter(|b| kind.as_ref().map(|k| &b.kind == k).unwrap_or(true))
+                    .filter(|b| include_closed || !b.status.is_closed_like())
+                    .cloned()
+                    .collect();
+            }
+        }
+        let entries = self.store.replay(&path);
+        let all = ha_operators::bug_op::fold_bug_journal(entries, None, None, true);
+        let out: Vec<BugRecord> = all
+            .iter()
+            .filter(|b| project_id.map(|p| b.project_id == p).unwrap_or(true))
+            .filter(|b| kind.as_ref().map(|k| &b.kind == k).unwrap_or(true))
+            .filter(|b| include_closed || !b.status.is_closed_like())
+            .cloned()
+            .collect();
+        self.write_state().bugs_cache = Some((stamp, all));
+        out
     }
 
     fn next_bug_id(&self, project_id: &str, kind: &BugKind) -> String {
@@ -35,28 +59,44 @@ impl KernelRuntime {
         // Ticket or live Task is actually handling the bug; otherwise fall back to `open`/`reopened`.
         let has_any_in_progress = bugs.iter().any(|b| b.status == BugStatus::InProgress);
         if has_any_in_progress {
-            let live_tasks: Vec<_> = self
-                .list_tasks(None)
-                .into_iter()
-                .filter(|t| {
-                    matches!(
-                        t.snapshot.status,
+            let (live_task_ids, mut active_ticket_ids, live_task_texts) = {
+                let st = self.read_state();
+                let mut ids = std::collections::HashSet::new();
+                let mut tkts = std::collections::HashSet::new();
+                let mut texts = Vec::new();
+                for t in st.tasks.values() {
+                    if t.archived {
+                        continue;
+                    }
+                    let is_active = st.active.contains(&t.task_id)
+                        && t.status != ha_types::TaskStatus::Waiting;
+                    let is_queued = !is_active && st.queue.iter().any(|q| q == &t.task_id);
+                    let eff_status = if is_active {
+                        ha_types::TaskStatus::Running
+                    } else if is_queued {
+                        ha_types::TaskStatus::Queued
+                    } else if t.status == ha_types::TaskStatus::Running {
+                        ha_types::TaskStatus::Stopped
+                    } else {
+                        t.status
+                    };
+                    if matches!(
+                        eff_status,
                         ha_types::TaskStatus::Created
                             | ha_types::TaskStatus::Queued
                             | ha_types::TaskStatus::Running
                             | ha_types::TaskStatus::Waiting
                             | ha_types::TaskStatus::Blocked
-                    )
-                })
-                .collect();
-            let live_task_ids: std::collections::HashSet<String> = live_tasks
-                .iter()
-                .map(|t| t.snapshot.task_id.clone())
-                .collect();
-            let mut active_ticket_ids: std::collections::HashSet<String> = live_tasks
-                .iter()
-                .filter_map(|t| t.snapshot.ticket_id.clone())
-                .collect();
+                    ) {
+                        ids.insert(t.task_id.clone());
+                        if let Some(tid) = &t.ticket_id {
+                            tkts.insert(tid.clone());
+                        }
+                        texts.push(format!("{} {}", t.title, t.directive).to_lowercase());
+                    }
+                }
+                (ids, tkts, texts)
+            };
             for tkt in self.list_structured_tickets(None) {
                 let is_open_tkt = matches!(
                     tkt.status,
@@ -75,10 +115,6 @@ impl KernelRuntime {
                     }
                 }
             }
-            let live_task_texts: Vec<String> = live_tasks
-                .iter()
-                .map(|t| format!("{} {}", t.snapshot.title, t.snapshot.directive).to_lowercase())
-                .collect();
             for b in &mut bugs {
                 if b.status == BugStatus::InProgress {
                     let has_active_ticket = b
