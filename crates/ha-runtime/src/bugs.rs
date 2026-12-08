@@ -106,6 +106,7 @@ impl KernelRuntime {
                 }
                 (ids, tkts, texts)
             };
+            let now_utc = chrono::Utc::now();
             for tkt in self.list_structured_tickets(None) {
                 let is_open_tkt = matches!(
                     tkt.status,
@@ -119,7 +120,14 @@ impl KernelRuntime {
                         .as_deref()
                         .map(|tid| live_task_ids.contains(tid))
                         .unwrap_or(false);
-                    if has_live_linked_task {
+                    let fresh_triage_ticket = matches!(
+                        tkt.status,
+                        ha_types::TicketStatus::Open | ha_types::TicketStatus::Triaged
+                    ) && chrono::DateTime::parse_from_rfc3339(&tkt.updated_at)
+                        .ok()
+                        .map(|dt| (now_utc - dt.with_timezone(&chrono::Utc)).num_minutes() < 10)
+                        .unwrap_or(false);
+                    if has_live_linked_task || fresh_triage_ticket {
                         active_ticket_ids.insert(tkt.ticket_id);
                     }
                 }
@@ -1439,6 +1447,90 @@ mod tests {
         );
         let r_deg = rt.evaluate_project_automations();
         assert_eq!(r_deg["auditsTriggered"].as_array().unwrap().len(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn batch_dispatch_does_not_misbind_shared_explicit_session_or_mass_close_on_reconcile() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-batch-misbind-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("BatchProj", &dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+
+        // Pre-create a shared Explicit Main Session for this project
+        let explicit_key = format!("{proj_id}:explicit");
+        let existing_explicit = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "Existing Explicit Main Session".into(),
+                    directive: "general chat".into(),
+                    project_id: Some(proj_id.clone()),
+                    initial_owner: Some(explicit_key.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let shared_tid = existing_explicit.snapshot.task_id.clone();
+
+        // Create 3 Open bugs and batch-dispatch them via auto-dispatch
+        let mut bug_ids = Vec::new();
+        for i in 1..=3 {
+            let b = rt
+                .create_bug(
+                    Some(&proj_id),
+                    BugKind::Bug,
+                    &format!("Bug #{i}"),
+                    &format!("desc {i}"),
+                    Some("p1"),
+                    Some("test"),
+                    vec![],
+                    vec![],
+                    "tester",
+                )
+                .unwrap();
+            bug_ids.push(b.bug_id);
+        }
+        let disp = rt
+            .dispatch_bugs_to_explicit(&bug_ids, "auto-dispatch")
+            .expect("batch dispatch");
+        assert_eq!(disp["dispatchedCount"], 3);
+
+        // Simulate the shared Explicit Main Session finishing its turn (`Succeeded`)
+        {
+            let mut st = rt.state.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(snap) = st.tasks.get_mut(&shared_tid) {
+                snap.status = ha_types::TaskStatus::Succeeded;
+            }
+        }
+
+        // Reconciler MUST NOT mass-resolve or mass-reject the 3 newly dispatched tickets
+        let rec = rt.reconcile_global_ticket_and_bug_states();
+        assert_eq!(
+            rec["reconciledTickets"], 0,
+            "shared Explicit Main Session finishing must NOT auto-close tickets: {rec}"
+        );
+        let tickets_now = rt.list_structured_tickets(None);
+        for bid in &bug_ids {
+            let b = rt.get_bug(bid).unwrap();
+            assert_eq!(
+                b.status,
+                BugStatus::InProgress,
+                "bug {bid} must remain InProgress while awaiting Explicit triage; rec={rec}; tickets={tickets_now:?}; bug={b:?}"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }
