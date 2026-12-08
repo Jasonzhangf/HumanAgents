@@ -157,33 +157,6 @@ impl KernelRuntime {
         None
     }
 
-    pub fn list_design_seed_docs(&self) -> Vec<Value> {
-        let dir = designs_seeds_dir(&self.config.data_root);
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            let name = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .to_string();
-            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-            out.push(json!({
-                "name": name,
-                "path": path.display().to_string(),
-                "sizeBytes": size,
-            }));
-        }
-        out.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-        out
-    }
-
     pub fn list_design_sessions(&self, project_id: Option<&str>) -> Vec<DesignSession> {
         let dir = designs_dir(&self.config.data_root);
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -276,10 +249,19 @@ impl KernelRuntime {
         if let Some(parent) = doc_path.parent() {
             let _ = std::fs::create_dir_all(parent.join("revisions"));
         }
+        let home = std::env::var("HOME").unwrap_or_default();
         let seed_docs: Vec<String> = input
             .seed_docs
             .into_iter()
-            .map(|s| s.trim().to_string())
+            .map(|s| {
+                let t = s.trim();
+                if let Some(rest) = t.strip_prefix("~/") {
+                    if !home.is_empty() {
+                        return format!("{home}/{rest}");
+                    }
+                }
+                t.to_string()
+            })
             .filter(|s| !s.is_empty())
             .collect();
 
@@ -924,7 +906,8 @@ impl KernelRuntime {
                 return;
             }
 
-            // Ensure shared doc path exists on session
+            // Ensure shared doc path exists on session; for legacy sessions that predate
+            // living design.md, materialize the latest completed round's draft_markdown once.
             let doc_path = match session.doc_path.clone() {
                 Some(p) if !p.trim().is_empty() => PathBuf::from(p),
                 _ => match design_shared_doc_path(&self.config.data_root, design_id) {
@@ -935,6 +918,20 @@ impl KernelRuntime {
                     Err(_) => return,
                 },
             };
+            if !doc_path.is_file() {
+                if let Some(legacy_draft) = session
+                    .rounds
+                    .iter()
+                    .rev()
+                    .find(|r| !r.draft_markdown.trim().is_empty())
+                    .map(|r| r.draft_markdown.clone())
+                {
+                    if let Some(parent) = doc_path.parent() {
+                        let _ = std::fs::create_dir_all(parent.join("revisions"));
+                    }
+                    let _ = write_file_atomic(&doc_path, &legacy_draft);
+                }
+            }
 
             let author_idx = select_round_author_index(round_num, session.participants.len());
             let author = session.participants[author_idx].clone();

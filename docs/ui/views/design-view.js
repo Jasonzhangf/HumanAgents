@@ -579,26 +579,73 @@ function renderSessionDetail(session, providers, editingModels) {
   `;
 }
 
-function renderCreatorForm(providers, draftParticipants, availableSeeds = []) {
-  const seedChecksHtml = availableSeeds.length > 0
-    ? `<div class="design-form-row">
-         <label>引入初始种子文档（可选，保留此前已有推理成果作为讨论起点）</label>
-         <div style="display:flex;flex-direction:column;gap:5px;">
-           ${availableSeeds.map((s) => `
-             <label style="display:flex;align-items:center;gap:8px;font-weight:400;color:#e5e7eb;cursor:pointer;">
-               <input type="checkbox" class="design-seed-doc-checkbox" value="${esc(s.path)}" />
-               <span>${esc(s.name)}</span>
-               <span class="design-model-tag">${Math.max(1, Math.round((s.sizeBytes || 0) / 1024))} KB</span>
-             </label>
-           `).join('')}
+function renderCreatorForm(providers, draftParticipants, selectedSeedDocs = [], refBrowser = {}, projCwd = '') {
+  const selectedSet = new Set(selectedSeedDocs);
+  const selectedChipsHtml = selectedSeedDocs.length > 0
+    ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+         ${selectedSeedDocs.map((p) => {
+           const base = p.split('/').filter(Boolean).pop() || p;
+           return `<span class="design-model-tag" style="display:inline-flex;align-items:center;gap:6px;padding:3px 8px;" title="${esc(p)}">
+             <span>📄 ${esc(base)}</span>
+             <button type="button" class="design-remove-seed-btn" data-seed-path="${esc(p)}" style="background:none;border:none;color:inherit;cursor:pointer;padding:0 2px;font-size:13px;" title="移除">×</button>
+           </span>`;
+         }).join('')}
+       </div>`
+    : '<div class="muted" style="font-size:12px;margin-bottom:6px;">尚未选择参考文档（可从项目目录/任意目录点选，或手动输入路径）</div>';
+
+  const browserBodyHtml = refBrowser.open
+    ? `<div style="border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:10px;background:rgba(0,0,0,0.2);margin-top:8px;">
+         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+           <input type="text" id="design-ref-dir-input" value="${esc(refBrowser.currentDir || '')}" placeholder="输入目录路径，如项目目录或 ~/.humanagent/designs/seeds" style="flex:1;min-width:220px;" />
+           <button type="button" class="subtle-btn" id="design-ref-dir-go-btn">打开目录</button>
+           ${refBrowser.parentDir ? `<button type="button" class="subtle-btn" id="design-ref-dir-up-btn" data-dir="${esc(refBrowser.parentDir)}">↑ 上级</button>` : ''}
+           ${projCwd ? `<button type="button" class="subtle-btn" id="design-ref-dir-proj-btn" data-dir="${esc(projCwd)}">项目目录</button>` : ''}
+           <button type="button" class="subtle-btn" id="design-ref-dir-seeds-btn" data-dir="~/.humanagent/designs/seeds">种子目录</button>
          </div>
+         ${refBrowser.loading
+           ? '<div class="muted" style="font-size:12px;padding:6px 0;">正在读取目录…</div>'
+           : refBrowser.error
+             ? `<div style="color:#fca5a5;font-size:12px;padding:4px 0;">${esc(refBrowser.error)}</div>`
+             : `<div style="max-height:210px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;">
+                  ${(refBrowser.dirs || []).map((d) => `
+                    <button type="button" class="subtle-btn design-ref-subdir-btn" data-dir="${esc(d.path)}" style="text-align:left;justify-content:flex-start;padding:4px 8px;font-size:12px;">📁 ${esc(d.name)}/</button>
+                  `).join('')}
+                  ${(refBrowser.files || []).map((f) => `
+                    <label style="display:flex;align-items:center;gap:8px;font-weight:400;color:#e5e7eb;cursor:pointer;padding:3px 6px;border-radius:5px;font-size:12px;">
+                      <input type="checkbox" class="design-ref-file-checkbox" value="${esc(f.path)}" ${selectedSet.has(f.path) ? 'checked' : ''} />
+                      <span>📄 ${esc(f.name)}</span>
+                      <span class="design-model-tag">${Math.max(1, Math.round((f.sizeBytes || 0) / 1024))} KB</span>
+                    </label>
+                  `).join('')}
+                  ${(refBrowser.dirs || []).length === 0 && (refBrowser.files || []).length === 0
+                    ? '<div class="muted" style="font-size:12px;padding:6px 0;">该目录为空或无可读文件</div>'
+                    : ''}
+                </div>`}
        </div>`
     : '';
+
+  const seedPickerHtml = `
+    <div class="design-form-row">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <label>参考文档 / 初始种子文档（可选）</label>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="subtle-btn" id="design-ref-toggle-browser-btn">${refBrowser.open ? '收起目录浏览' : '📂 从目录选择'}</button>
+          ${projCwd ? `<button type="button" class="subtle-btn" id="design-ref-quick-proj-btn" data-dir="${esc(projCwd)}">项目目录选文件</button>` : ''}
+        </div>
+      </div>
+      ${selectedChipsHtml}
+      <div style="display:flex;gap:6px;align-items:center;">
+        <input type="text" id="design-ref-manual-path" placeholder="也可手动粘贴/输入参考文档路径（支持绝对路径或 ~/...）" style="flex:1;" />
+        <button type="button" class="subtle-btn" id="design-ref-add-manual-btn">+ 添加路径</button>
+      </div>
+      ${browserBodyHtml}
+    </div>
+  `;
   return `
     <form class="design-creator-form" id="design-creator-form">
       <div class="design-creator-head">
         <h3>新建多模型协同设计群聊</h3>
-        <div class="muted">全员共用同一份共享 Markdown 文档（design.md）按补丁演进，复用主内核标准推理与 Checkpoint 机制；可引入已有种子文档作为起点。</div>
+        <div class="muted">全员共用同一份共享 Markdown 文档（design.md）按补丁演进，复用主内核标准推理与 Checkpoint 机制；可从任意目录或项目路径选择参考文档。</div>
       </div>
 
       <div class="design-form-row">
@@ -611,7 +658,7 @@ function renderCreatorForm(providers, draftParticipants, availableSeeds = []) {
         <textarea id="design-create-goal" rows="4" required placeholder="描述你想设计的系统、功能、核心约束与验收标准（所有成员均可只读查阅当前项目源码）…"></textarea>
       </div>
 
-      ${seedChecksHtml}
+      ${seedPickerHtml}
 
       <div class="design-form-row design-form-inline-row">
         <label for="design-create-budget">每批自动讨论轮数（达到后暂停交由人类决定继续或定稿）</label>
@@ -646,27 +693,56 @@ export async function refreshDesignView() {
 
 export async function renderDesignView(container, proj, navHooks = {}) {
   const projectId = proj?.id || state.projId || 'gp-mvp';
+  const projectCwd = proj?.cwd || '';
   let showCreator = false;
   let editingModels = false;
   let providers = [];
-  let availableSeeds = [];
+  let selectedSeedDocs = [];
+  let refBrowser = {
+    open: false,
+    currentDir: projectCwd || '~/.humanagent/designs/seeds',
+    parentDir: '',
+    dirs: [],
+    files: [],
+    loading: false,
+    error: '',
+  };
   let designs = [];
   let draftParticipants = [];
   let lastRenderedSig = '';
   let inFlightRefresh = false;
 
+  async function browseRefDir(targetDir) {
+    refBrowser.open = true;
+    refBrowser.loading = true;
+    refBrowser.error = '';
+    if (targetDir !== undefined) refBrowser.currentDir = targetDir;
+    paint(true);
+    try {
+      const res = await apiClient.listDirs(refBrowser.currentDir || '', { includeFiles: true });
+      refBrowser.currentDir = res?.current || refBrowser.currentDir;
+      refBrowser.parentDir = res?.parent || '';
+      refBrowser.dirs = Array.isArray(res?.dirs) ? res.dirs : [];
+      refBrowser.files = Array.isArray(res?.files) ? res.files : [];
+      if (res && res.exists === false) {
+        refBrowser.error = `目录不存在：${refBrowser.currentDir}`;
+      }
+    } catch (err) {
+      refBrowser.error = err?.message || '读取目录失败';
+    } finally {
+      refBrowser.loading = false;
+      paint(true);
+    }
+  }
+
   async function loadData(includeProviders = false) {
     const tasks = [apiClient.listDesigns(projectId).catch(() => ({ designs: [] }))];
     if (includeProviders || providers.length === 0) {
       tasks.push(apiClient.getProviders().catch(() => ({ pool: [] })));
-      tasks.push(apiClient.listDesignSeeds().catch(() => ({ seeds: [] })));
     }
-    const [listRes, provRes, seedsRes] = await Promise.all(tasks);
+    const [listRes, provRes] = await Promise.all(tasks);
     if (provRes) {
       providers = extractEnabledProviders(provRes);
-    }
-    if (seedsRes && Array.isArray(seedsRes.seeds)) {
-      availableSeeds = seedsRes.seeds;
     }
     designs = Array.isArray(listRes?.designs) ? listRes.designs : [];
     if (draftParticipants.length < 3) {
@@ -713,6 +789,9 @@ export async function renderDesignView(container, proj, navHooks = {}) {
     const prevMainScroll = container.querySelector('.design-main')?.scrollTop || 0;
     const prevSideScroll = container.querySelector('.design-sidebar')?.scrollTop || 0;
     const prevDraftInput = container.querySelector('#design-interject-input')?.value || '';
+    const prevCreatorTitle = container.querySelector('#design-create-title')?.value || '';
+    const prevCreatorGoal = container.querySelector('#design-create-goal')?.value || '';
+    const prevCreatorBudget = container.querySelector('#design-create-budget')?.value || '';
     lastRenderedSig = sig;
 
     const activeSession = designs.find((d) => d.designId === state.activeDesignId) || null;
@@ -742,7 +821,7 @@ export async function renderDesignView(container, proj, navHooks = {}) {
         </aside>
         <section class="design-main">
           ${showCreator || !activeSession
-            ? renderCreatorForm(providers, draftParticipants, availableSeeds)
+            ? renderCreatorForm(providers, draftParticipants, selectedSeedDocs, refBrowser, projectCwd)
             : renderSessionDetail(activeSession, providers, editingModels)}
         </section>
       </div>
@@ -754,6 +833,12 @@ export async function renderDesignView(container, proj, navHooks = {}) {
     if (sideEl && prevSideScroll > 0) sideEl.scrollTop = prevSideScroll;
     const restoredInput = container.querySelector('#design-interject-input');
     if (restoredInput && prevDraftInput) restoredInput.value = prevDraftInput;
+    const restoredTitle = container.querySelector('#design-create-title');
+    if (restoredTitle && prevCreatorTitle) restoredTitle.value = prevCreatorTitle;
+    const restoredGoal = container.querySelector('#design-create-goal');
+    if (restoredGoal && prevCreatorGoal) restoredGoal.value = prevCreatorGoal;
+    const restoredBudget = container.querySelector('#design-create-budget');
+    if (restoredBudget && prevCreatorBudget) restoredBudget.value = prevCreatorBudget;
 
     wireEvents(activeSession);
   }
@@ -767,9 +852,7 @@ export async function renderDesignView(container, proj, navHooks = {}) {
     const title = creatorForm.querySelector('#design-create-title')?.value?.trim() || '';
     const goal = creatorForm.querySelector('#design-create-goal')?.value?.trim() || '';
     const roundBudget = Number(creatorForm.querySelector('#design-create-budget')?.value || 6);
-    const seedDocs = Array.from(creatorForm.querySelectorAll('.design-seed-doc-checkbox:checked'))
-      .map((el) => el.value)
-      .filter(Boolean);
+    const seedDocs = [...selectedSeedDocs];
     const participants = readParticipantsFromContainer(creatorForm).map((p) => ({
       id: p.id,
       name: p.name,
@@ -876,6 +959,75 @@ export async function renderDesignView(container, proj, navHooks = {}) {
           effort: '',
         });
         paint(true);
+      });
+
+      creatorForm.querySelector('#design-ref-toggle-browser-btn')?.addEventListener('click', () => {
+        draftParticipants = readParticipantsFromContainer(creatorForm);
+        if (refBrowser.open) {
+          refBrowser.open = false;
+          paint(true);
+        } else {
+          void browseRefDir(refBrowser.currentDir || projectCwd || '~/.humanagent/designs/seeds');
+        }
+      });
+
+      creatorForm.querySelector('#design-ref-quick-proj-btn')?.addEventListener('click', (ev) => {
+        draftParticipants = readParticipantsFromContainer(creatorForm);
+        const dir = ev.currentTarget.dataset.dir || projectCwd;
+        void browseRefDir(dir);
+      });
+
+      creatorForm.querySelector('#design-ref-dir-go-btn')?.addEventListener('click', () => {
+        draftParticipants = readParticipantsFromContainer(creatorForm);
+        const dir = creatorForm.querySelector('#design-ref-dir-input')?.value?.trim() || '';
+        void browseRefDir(dir);
+      });
+
+      for (const id of ['#design-ref-dir-up-btn', '#design-ref-dir-proj-btn', '#design-ref-dir-seeds-btn']) {
+        creatorForm.querySelector(id)?.addEventListener('click', (ev) => {
+          draftParticipants = readParticipantsFromContainer(creatorForm);
+          void browseRefDir(ev.currentTarget.dataset.dir || '');
+        });
+      }
+
+      for (const btn of creatorForm.querySelectorAll('.design-ref-subdir-btn')) {
+        btn.addEventListener('click', () => {
+          draftParticipants = readParticipantsFromContainer(creatorForm);
+          void browseRefDir(btn.dataset.dir || '');
+        });
+      }
+
+      for (const cb of creatorForm.querySelectorAll('.design-ref-file-checkbox')) {
+        cb.addEventListener('change', () => {
+          draftParticipants = readParticipantsFromContainer(creatorForm);
+          const p = cb.value;
+          if (cb.checked) {
+            if (!selectedSeedDocs.includes(p)) selectedSeedDocs.push(p);
+          } else {
+            selectedSeedDocs = selectedSeedDocs.filter((x) => x !== p);
+          }
+          paint(true);
+        });
+      }
+
+      for (const rmBtn of creatorForm.querySelectorAll('.design-remove-seed-btn')) {
+        rmBtn.addEventListener('click', () => {
+          draftParticipants = readParticipantsFromContainer(creatorForm);
+          const p = rmBtn.dataset.seedPath;
+          selectedSeedDocs = selectedSeedDocs.filter((x) => x !== p);
+          paint(true);
+        });
+      }
+
+      creatorForm.querySelector('#design-ref-add-manual-btn')?.addEventListener('click', () => {
+        draftParticipants = readParticipantsFromContainer(creatorForm);
+        const inp = creatorForm.querySelector('#design-ref-manual-path');
+        const val = inp?.value?.trim() || '';
+        if (val && !selectedSeedDocs.includes(val)) {
+          selectedSeedDocs.push(val);
+          if (inp) inp.value = '';
+          paint(true);
+        }
       });
 
       creatorForm.addEventListener('submit', (ev) => {

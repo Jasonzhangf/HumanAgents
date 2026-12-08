@@ -44,14 +44,6 @@ pub async fn list_designs(
     }))
 }
 
-pub async fn list_design_seeds(State(state): State<AppState>) -> Json<Value> {
-    let seeds = state.runtime.list_design_seed_docs();
-    Json(json!({
-        "ok": true,
-        "seeds": seeds,
-    }))
-}
-
 pub async fn post_design(
     State(state): State<AppState>,
     Json(body): Json<DesignCreateInput>,

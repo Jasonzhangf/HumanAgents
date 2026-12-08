@@ -326,7 +326,13 @@ export const apiClient = {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(payload),
   }),
-  listDirs: (dirPath) => requestJson(dirPath ? `/api/fs/dirs?path=${encodeURIComponent(dirPath)}` : '/api/fs/dirs'),
+  listDirs: (dirPath, opts = {}) => {
+    const qs = new URLSearchParams();
+    if (dirPath) qs.set('path', dirPath);
+    if (opts && opts.includeFiles) qs.set('includeFiles', 'true');
+    const q = qs.toString();
+    return requestJson(q ? `/api/fs/dirs?${q}` : '/api/fs/dirs');
+  },
   getWorkspaces: () => requestJson('/api/workspaces'),
   createWorkspace: (name, cwd, machineId = null, machineName = null) => requestJson('/api/workspaces', {
     method: 'POST',
@@ -755,7 +761,6 @@ export const apiClient = {
     body: JSON.stringify(providerId ? { providerId } : {}),
   }),
   listDesigns: (projectId = '') => requestJson(`/api/designs${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
-  listDesignSeeds: () => requestJson('/api/designs/seeds'),
   createDesign: (payload) => requestJson('/api/designs', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

@@ -247,6 +247,8 @@ pub async fn post_workspace(State(st): State<AppState>, Json(body): Json<CreateW
 #[derive(Deserialize, Default)]
 pub struct ListDirsQuery {
     path: Option<String>,
+    #[serde(default, rename = "includeFiles")]
+    include_files: bool,
 }
 
 pub async fn get_fs_dirs(Query(q): Query<ListDirsQuery>) -> Json<Value> {
@@ -269,21 +271,28 @@ pub async fn get_fs_dirs(Query(q): Query<ListDirsQuery>) -> Json<Value> {
     let parent = cur.parent().map(|p| p.display().to_string());
     let basename = ha_operators::intake_op::default_workspace_name_from_cwd(&expanded);
     let mut dirs = Vec::new();
+    let mut files = Vec::new();
     if exists {
         if let Ok(rd) = std::fs::read_dir(&cur) {
             for ent in rd.flatten() {
                 let p = ent.path();
-                if !p.is_dir() {
-                    continue;
-                }
                 let name = ent.file_name().to_string_lossy().to_string();
                 if name.starts_with('.') {
                     continue;
                 }
-                dirs.push(json!({
-                    "name": name,
-                    "path": p.display().to_string(),
-                }));
+                if p.is_dir() {
+                    dirs.push(json!({
+                        "name": name,
+                        "path": p.display().to_string(),
+                    }));
+                } else if q.include_files && p.is_file() {
+                    let size_bytes = ent.metadata().map(|m| m.len()).unwrap_or(0);
+                    files.push(json!({
+                        "name": name,
+                        "path": p.display().to_string(),
+                        "sizeBytes": size_bytes,
+                    }));
+                }
             }
         }
         dirs.sort_by(|a, b| {
@@ -294,6 +303,16 @@ pub async fn get_fs_dirs(Query(q): Query<ListDirsQuery>) -> Json<Value> {
                 .cmp(&b["name"].as_str().unwrap_or("").to_lowercase())
         });
         dirs.truncate(200);
+        if q.include_files {
+            files.sort_by(|a, b| {
+                a["name"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .cmp(&b["name"].as_str().unwrap_or("").to_lowercase())
+            });
+            files.truncate(200);
+        }
     }
     Json(json!({
         "current": cur.display().to_string(),
@@ -301,6 +320,7 @@ pub async fn get_fs_dirs(Query(q): Query<ListDirsQuery>) -> Json<Value> {
         "basename": basename,
         "exists": exists,
         "dirs": dirs,
+        "files": files,
     }))
 }
 
