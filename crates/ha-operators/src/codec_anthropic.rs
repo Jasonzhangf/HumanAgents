@@ -19,7 +19,14 @@ pub async fn anthropic_codec_op(
     req: &ModelRequest,
     mut on_event: impl FnMut(ModelEvent),
 ) {
-    let url = format!("{}/v1/messages", req.endpoint.base_url.trim_end_matches('/'));
+    let base = req.endpoint.base_url.trim_end_matches('/');
+    let url = if base.ends_with("/messages") {
+        base.to_string()
+    } else if base.ends_with("/v1") {
+        format!("{base}/messages")
+    } else {
+        format!("{base}/v1/messages")
+    };
     let wire_to_internal = crate::tool_wire_op::build_wire_tool_name_map(&req.tools, &req.messages);
     let system_text = req
         .messages

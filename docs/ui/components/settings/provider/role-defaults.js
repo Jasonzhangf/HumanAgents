@@ -45,12 +45,22 @@ export function createRoleDefaultsBinder(state) {
       });
     });
 
+    state.rowProbeModels = state.rowProbeModels || {};
+    modal.querySelectorAll('[data-prov-row-probe-model]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const id = sel.getAttribute('data-prov-row-probe-model');
+        if (id) state.rowProbeModels[id] = sel.value;
+      });
+    });
+
     modal.querySelectorAll('[data-prov-row-probe]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const id = btn.getAttribute('data-prov-row-probe');
         const target = pool.find((x) => x.id === id);
         if (!target) return;
-        const testModel = modelsForProvider(pool, id)[0] || '';
+        const sel = modal.querySelector(`[data-prov-row-probe-model="${CSS.escape(id)}"]`);
+        const testModel = sel?.value || state.rowProbeModels[id] || target.model || modelsForProvider(pool, id)[0] || '';
+        state.rowProbeModels[id] = testModel;
         state.rowProbeResults[id] = { running: true, model: testModel };
         await renderModal(result.data);
         try {

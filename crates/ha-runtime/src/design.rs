@@ -25,6 +25,7 @@ use tokio::process::Command;
 
 const DESIGN_MAX_TOOL_STEPS: usize = 8;
 const DESIGN_MAX_RETRY_ATTEMPTS: usize = 10;
+const DESIGN_MAX_4XX_RETRY_ATTEMPTS: usize = 3;
 
 fn design_retry_backoff_secs(failed_attempt: usize) -> u64 {
     match failed_attempt {
@@ -33,6 +34,23 @@ fn design_retry_backoff_secs(failed_attempt: usize) -> u64 {
         3 => 8,
         4 => 16,
         _ => 30,
+    }
+}
+
+fn is_capped_client_4xx_error(err: &str) -> bool {
+    let u = err.to_ascii_uppercase();
+    u.contains("HTTP 404")
+        || u.contains("404 NOT FOUND")
+        || u.contains("HTTP 400")
+        || u.contains("HTTP 401")
+        || u.contains("HTTP 403")
+}
+
+fn max_retry_attempts_for_design_error(err: &str) -> usize {
+    if is_capped_client_4xx_error(err) {
+        DESIGN_MAX_4XX_RETRY_ATTEMPTS
+    } else {
+        DESIGN_MAX_RETRY_ATTEMPTS
     }
 }
 
@@ -1072,23 +1090,24 @@ impl KernelRuntime {
             if *abort_rx.borrow() || is_non_retryable_design_error(&last_err) {
                 return Err(last_err);
             }
-            if attempt >= DESIGN_MAX_RETRY_ATTEMPTS {
+            let effective_max = max_retry_attempts_for_design_error(&last_err);
+            if attempt >= effective_max {
                 return Err(format!(
                     "连续 {} 次重试后仍失败：{}",
-                    DESIGN_MAX_RETRY_ATTEMPTS, last_err
+                    effective_max, last_err
                 ));
             }
 
             let wait_secs = design_retry_backoff_secs(attempt);
             if let Ok(mut live) = self.get_design_session(design_id) {
                 live.status_message = Some(format!(
-                    "第 {} 轮：{} ({}) 出现暂态错误，{}s 后自动进行第 {}/{} 次退避重试… 原因：{}",
+                    "第 {} 轮：{} ({}) 出现错误，{}s 后自动进行第 {}/{} 次退避重试… 原因：{}",
                     round,
                     participant.name,
                     participant.model,
                     wait_secs,
                     attempt + 1,
-                    DESIGN_MAX_RETRY_ATTEMPTS,
+                    effective_max,
                     last_err
                 ));
                 live.updated_at = chrono::Utc::now().to_rfc3339();
@@ -2013,6 +2032,12 @@ mod tests {
         assert_eq!(design_retry_backoff_secs(1), 2);
         assert_eq!(design_retry_backoff_secs(2), 4);
         assert_eq!(design_retry_backoff_secs(5), 30);
+        assert_eq!(max_retry_attempts_for_design_error("Responses HTTP 404"), 3);
+        assert_eq!(max_retry_attempts_for_design_error("HTTP 401 Unauthorized"), 3);
+        assert_eq!(
+            max_retry_attempts_for_design_error("Responses SSE stream read error: error decoding response body"),
+            10
+        );
         assert!(is_non_retryable_design_error("未找到 Provider 'foo'"));
         assert!(!is_non_retryable_design_error(
             "Responses SSE stream read error: error decoding response body"

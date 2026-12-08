@@ -84,6 +84,13 @@ export function createPoolListRenderer(state) {
                 ].filter(Boolean).join(' · ')
               : [p.protocol || 'responses', `${mList.length} 个模型`, p.baseUrl || ''].filter(Boolean).join(' · '));
           const rowProbe = state.rowProbeResults[p.id] || null;
+          state.rowProbeModels = state.rowProbeModels || {};
+          const selectedProbeModel = state.rowProbeModels[p.id] || p.model || mList[0] || '';
+          const probeModelSelectHtml = mList.length > 0
+            ? `<select class="composer-select" data-prov-row-probe-model="${esc(p.id)}" aria-label="选择探活模型" style="max-width:155px;font-size:11px;padding:3px 6px;">${
+                mList.map((m) => `<option value="${esc(m)}"${m === selectedProbeModel ? ' selected' : ''}>${esc(m)}</option>`).join('')
+              }</select>`
+            : '';
           const rowProbeHtml = rowProbe
             ? (rowProbe.running
               ? `<div style="margin-top:6px;padding:5px 8px;border-radius:6px;font-size:11.5px;background:rgba(59,130,246,0.12);border:1px solid rgba(59,130,246,0.35);color:#93c5fd;">⏳ 正在向 ${esc(rowProbe.model || '默认模型')} 发送最小探针请求…</div>`
@@ -107,6 +114,7 @@ export function createPoolListRenderer(state) {
               </div>
               <span class="prov-pool-actions">
                 ${supportsQuota ? `<button type="button" class="subtle-btn" data-prov-row-quota="${esc(p.id)}" ${state.rowQuotaMap[p.id]?.loading ? 'disabled' : ''}>刷新额度</button>` : ''}
+                ${probeModelSelectHtml}
                 <button type="button" class="subtle-btn" data-prov-row-probe="${esc(p.id)}" ${rowProbe?.running ? 'disabled' : ''}>${rowProbe?.running ? '验证中…' : '验证探针'}</button>
                 <button type="button" class="subtle-btn" data-prov-edit="${esc(p.id)}">编辑</button>
                 <button type="button" class="subtle-btn" data-prov-toggle="${esc(p.id)}">${p.enabled !== false ? '停用' : '启用'}</button>

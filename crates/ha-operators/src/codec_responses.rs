@@ -34,10 +34,15 @@ pub async fn responses_codec_op(
 ) {
     let is_codex = req.endpoint.protocol == ProviderProtocol::CodexResponses;
     let wire_to_internal = build_wire_tool_name_map(&req.tools, &req.messages);
+    let base = req.endpoint.base_url.trim_end_matches('/');
     let url = if is_codex {
-        crate::codex_oauth_op::resolve_codex_responses_url(&req.endpoint.base_url)
+        crate::codex_oauth_op::resolve_codex_responses_url(base)
+    } else if base.ends_with("/responses") {
+        base.to_string()
+    } else if base.ends_with("/v1") {
+        format!("{base}/responses")
     } else {
-        format!("{}/v1/responses", req.endpoint.base_url.trim_end_matches('/'))
+        format!("{base}/v1/responses")
     };
     let mut input: Vec<Value> = Vec::new();
     for m in &req.messages {
