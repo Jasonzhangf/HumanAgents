@@ -149,7 +149,7 @@ function renderProviderHealthPanel(healthData, cardStyle) {
             <th style="${thStyle}">Provider</th>
             <th style="${thStyle}">状态</th>
             <th style="${thStyle}">模型</th>
-            <th style="${thStyle}text-align:right;">探活延迟</th>
+            <th style="${thStyle}text-align:right;">10m均延迟 / 最近</th>
             <th style="${thStyle}text-align:right;">连续失败 / 切换</th>
             <th style="${thStyle}">最近错误</th>
             <th style="${thStyle}text-align:right;">操作</th>
@@ -161,7 +161,7 @@ function renderProviderHealthPanel(healthData, cardStyle) {
                 <td style="${tdStyle}"><strong>${esc(p.label || p.providerId)}</strong> <code style="font-size:10.5px;opacity:0.75;">${esc(p.providerId)}</code>${!p.enabled ? ' <span class="muted">(已禁用)</span>' : ''}</td>
                 <td style="${tdStyle}">${circuitBadge(p.circuit)}</td>
                 <td style="${tdStyle}"><span class="muted">${esc(p.lastModel || p.model || '—')}</span></td>
-                <td style="${tdStyle}text-align:right;">${p.lastLatencyMs != null ? `${p.lastLatencyMs} ms` : '—'}</td>
+                <td style="${tdStyle}text-align:right;" title="10分钟均值: ${p.avgLatency10mMs != null ? `${p.avgLatency10mMs} ms (${p.samples10m || 0}次)` : '样本不足'} · 最近单次: ${p.lastLatencyMs != null ? `${p.lastLatencyMs} ms` : '—'}">${p.avgLatency10mMs != null ? `${p.avgLatency10mMs} ms <span class="muted" style="font-size:10.5px;">(${p.samples10m || 0})</span>` : (p.lastLatencyMs != null ? `${p.lastLatencyMs} ms` : '—')}</td>
                 <td style="${tdStyle}text-align:right;color:${p.consecutiveFailures > 0 ? '#f87171' : '#94a3b8'};">${p.consecutiveFailures || 0} / ${p.failoverCount || 0}</td>
                 <td style="${tdStyle}max-width:260px;overflow:hidden;text-overflow:ellipsis;color:#fca5a5;" title="${esc(p.lastError || '')}">${esc(p.lastError || '—')}</td>
                 <td style="${tdStyle}text-align:right;">

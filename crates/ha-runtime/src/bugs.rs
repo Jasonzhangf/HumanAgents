@@ -854,7 +854,12 @@ impl KernelRuntime {
     /// Returns live per-project auto-dispatch status (in-progress count, target, cooldown countdown,
     /// provider health tier, and human-readable status label) for immediate UI visibility.
     pub fn get_auto_dispatch_status_map(&self) -> Value {
-        let pool_tier = self.provider_pool_health_tier();
+        let global_pool_tier = self.provider_pool_health_tier();
+        let pool_tier = if global_pool_tier == ha_operators::provider_health_op::ProviderPoolHealthTier::Outage {
+            ha_operators::provider_health_op::ProviderPoolHealthTier::Outage
+        } else {
+            self.role_health_tier("explicit")
+        };
         let pool_tier_str = match pool_tier {
             ha_operators::provider_health_op::ProviderPoolHealthTier::Healthy => "healthy",
             ha_operators::provider_health_op::ProviderPoolHealthTier::Degraded => "degraded",
@@ -1007,9 +1012,10 @@ impl KernelRuntime {
             return json!({ "ok": true, "evaluated": 0, "auditsTriggered": [], "bugsDispatched": [] });
         }
 
-        // Global provider health gate for background automation:
-        // - `Outage`: halt ALL background automation (auto-audit & auto-dispatch) completely.
-        // - `Degraded`: pause non-essential auto-audit and throttle auto-dispatch to max 1 live slot.
+        // Role-scoped provider health gate for background automation:
+        // - Global `Outage`: halt ALL background automation (auto-audit & auto-dispatch) completely.
+        // - Role `Degraded`: only throttle the specific role whose entire candidate chain is impaired
+        //   (e.g., an impaired `worker` or `auditor` provider will NOT throttle `explicit` bug dispatch).
         let pool_tier = self.provider_pool_health_tier();
         if pool_tier == ha_operators::provider_health_op::ProviderPoolHealthTier::Outage {
             return json!({
@@ -1019,15 +1025,17 @@ impl KernelRuntime {
                 "bugsDispatched": [],
             });
         }
-        let degraded_mode =
-            pool_tier == ha_operators::provider_health_op::ProviderPoolHealthTier::Degraded;
+        let auditor_degraded = self.role_health_tier("auditor")
+            != ha_operators::provider_health_op::ProviderPoolHealthTier::Healthy;
+        let dispatch_degraded = self.role_health_tier("explicit")
+            != ha_operators::provider_health_op::ProviderPoolHealthTier::Healthy;
 
         let mut audits_triggered: Vec<Value> = Vec::new();
         let mut bugs_dispatched: Vec<Value> = Vec::new();
 
         for proj in enabled_projects {
-            // 1. Auto-Audit: paused automatically when provider pool is degraded or in outage.
-            if proj.auto_audit_enabled && !degraded_mode {
+            // 1. Auto-Audit: paused automatically only when auditor's provider chain is degraded or in outage.
+            if proj.auto_audit_enabled && !auditor_degraded {
                 let active_bug_count = self
                     .list_bugs(Some(&proj.id), Some(BugKind::Bug), false)
                     .len();
@@ -1098,7 +1106,7 @@ impl KernelRuntime {
             //      Explicit Agent before it finishes routing the previous batch.
             //    - When provider pool is degraded, throttle target in-progress bugs to at most 1.
             if proj.auto_dispatch_bugs_enabled {
-                let target_in_progress = if degraded_mode {
+                let target_in_progress = if dispatch_degraded {
                     proj.auto_dispatch_idle_threshold.min(1)
                 } else {
                     proj.auto_dispatch_idle_threshold
@@ -1420,8 +1428,11 @@ mod tests {
         assert_eq!(r_outage["auditsTriggered"].as_array().unwrap().len(), 0);
         assert_eq!(r_outage["bugsDispatched"].as_array().unwrap().len(), 0);
 
-        // Recover one provider with severe latency (50s -> Degraded): auto-audit must stay paused
-        rt.record_provider_outcome(&enabled_pids[0], true, 50_000, None, None);
+        // Recover one provider with sustained 10-min slow latency (3 samples @ 50s -> Degraded):
+        // auto-audit must stay paused
+        for _ in 0..3 {
+            rt.record_provider_outcome(&enabled_pids[0], true, 50_000, None, None);
+        }
         assert_eq!(
             rt.provider_pool_health_tier(),
             ha_operators::provider_health_op::ProviderPoolHealthTier::Degraded

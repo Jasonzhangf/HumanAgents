@@ -3,8 +3,9 @@ use crate::codex_oauth::ProviderProbeReq;
 use crate::KernelRuntime;
 use ha_config::canonical_provider_id;
 use ha_operators::provider_health_op::{
-    effective_circuit_state, evaluate_pool_health_tier, is_provider_routable, record_probe_failure,
-    record_probe_success, resolve_ordered_fallback_chain, should_background_probe_provider,
+    effective_circuit_state, evaluate_pool_health_tier, evaluate_role_health_tier,
+    is_provider_routable, record_probe_failure, record_probe_success,
+    resolve_ordered_fallback_chain, rolling_10m_latency_stats, should_background_probe_provider,
     CircuitState, ProviderHealthState, ProviderPoolHealthTier,
 };
 use ha_types::{ModelEndpointConfig, TaskSnapshot};
@@ -85,6 +86,24 @@ impl KernelRuntime {
             .map(|e| e.id.clone())
             .collect();
         evaluate_pool_health_tier(&enabled_ids, &st.provider_health, now)
+    }
+
+    /// Role-scoped provider health tier (`Healthy` / `Degraded` / `Outage`):
+    /// evaluates ONLY the effective candidate providers (primary + fallbacks) for `role`.
+    /// An impaired provider in another role (or one with a healthy fallback remaining) does not degrade this role.
+    pub fn role_health_tier(&self, role: &str) -> ProviderPoolHealthTier {
+        let now = now_epoch_ms();
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        evaluate_role_health_tier(
+            role,
+            &st.subagent_defaults,
+            &st.provider_pool,
+            &self.config.global_fallback_providers,
+            st.default_provider_id.as_deref(),
+            st.default_model_id.as_deref(),
+            &st.provider_health,
+            now,
+        )
     }
 
     /// Returns `true` iff the provider exists, is enabled, has valid credentials
@@ -351,6 +370,7 @@ impl KernelRuntime {
                 && !oauth_unauthed
                 && !probe_never_passed
                 && eff_circuit != CircuitState::Open;
+            let (avg_10m_ms, samples_10m) = rolling_10m_latency_stats(&h, now);
             providers_out.push(json!({
                 "providerId": pid,
                 "label": entry.label.as_deref().unwrap_or(pid),
@@ -365,6 +385,8 @@ impl KernelRuntime {
                 "lastSuccessAtMs": h.last_success_at_ms,
                 "lastFailureAtMs": h.last_failure_at_ms,
                 "lastLatencyMs": h.last_latency_ms,
+                "avgLatency10mMs": avg_10m_ms,
+                "samples10m": samples_10m,
                 "lastModel": h.last_model,
                 "lastError": h.last_error,
                 "cooldownUntilMs": h.cooldown_until_ms,
@@ -375,7 +397,8 @@ impl KernelRuntime {
         }
 
         let mut role_chains: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for role in ["ceo", "explicit", "implicit", "planner", "worker", "reviewer", "memory"] {
+        let mut role_tiers: BTreeMap<String, ProviderPoolHealthTier> = BTreeMap::new();
+        for role in ["ceo", "explicit", "implicit", "planner", "worker", "reviewer", "auditor", "memory"] {
             let chain = resolve_ordered_fallback_chain(
                 role,
                 &[],
@@ -397,12 +420,26 @@ impl KernelRuntime {
                     })
                     .collect(),
             );
+            role_tiers.insert(
+                role.to_string(),
+                evaluate_role_health_tier(
+                    role,
+                    &st.subagent_defaults,
+                    &st.provider_pool,
+                    &self.config.global_fallback_providers,
+                    st.default_provider_id.as_deref(),
+                    st.default_model_id.as_deref(),
+                    &st.provider_health,
+                    now,
+                ),
+            );
         }
 
         let pool_tier = self.provider_pool_health_tier();
         json!({
             "ok": true,
             "poolHealthTier": pool_tier,
+            "roleHealthTiers": role_tiers,
             "outageGatePaused": pool_tier == ProviderPoolHealthTier::Outage,
             "probeEnabled": self.config.provider_probe_enabled && self.config.provider_mode != "fake",
             "probeIntervalSecs": self.config.provider_probe_interval_secs,
