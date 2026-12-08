@@ -29,6 +29,30 @@ const STATUS_META = {
 
 let boundListener = null;
 let activeController = null;
+let elapsedTimerId = null;
+
+// Distinct inline SVG role icons: Author (build/write baton) vs Reviewer (inspect/comment)
+const ICON_AUTHOR = `<svg class="design-role-svg is-author-svg" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5a1.77 1.77 0 0 1 2.5 2.5L6.2 12.8l-3.4.9.9-3.4L11.5 2.5z"/><path d="M9.8 4.2l2 2"/></svg>`;
+const ICON_REVIEWER = `<svg class="design-role-svg is-reviewer-svg" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 3.5h11a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1H6.5l-3 2.3v-2.3h-1a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1z"/><path d="M5.5 7.5h5M5.5 9.6h3.2"/></svg>`;
+const THINKING_DOTS_HTML = `<span class="design-thinking-dots" aria-hidden="true"><span></span><span></span><span></span></span>`;
+
+function formatElapsedSince(isoStr) {
+  if (!isoStr) return '';
+  const ts = Date.parse(isoStr);
+  if (!Number.isFinite(ts)) return '';
+  const secs = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (secs < 60) return `已思考 ${secs}s`;
+  const m = Math.floor(secs / 60);
+  const s = secs % 60;
+  return `已思考 ${m}m ${s}s`;
+}
+
+function syncElapsedTimers(rootEl) {
+  if (!rootEl || !rootEl.isConnected) return;
+  for (const el of rootEl.querySelectorAll('.design-live-elapsed[data-since]')) {
+    el.textContent = formatElapsedSince(el.dataset.since);
+  }
+}
 
 function extractEnabledProviders(providerCfg) {
   const pool = Array.isArray(providerCfg?.pool) ? providerCfg.pool : [];
@@ -118,7 +142,8 @@ function renderReviewCard(rev) {
   return `
     <div class="design-review-card ${verdictCls}">
       <div class="design-review-head">
-        <div>
+        <div class="design-review-author-line">
+          <span class="design-role-icon-pill is-reviewer" title="评审 / 审批角色">${ICON_REVIEWER}<span>评审</span></span>
           <span class="design-member-name">${esc(rev.reviewerName)}</span>
           <span class="design-model-tag">${esc(rev.providerId)} / ${esc(rev.model)}</span>
         </div>
@@ -129,18 +154,24 @@ function renderReviewCard(rev) {
   `;
 }
 
-function renderRoundCard(round, totalParticipants) {
+function renderRoundCard(round, session) {
+  const participants = Array.isArray(session.participants) ? session.participants : [];
+  const totalParticipants = participants.length;
   const expectedReviewers = Math.max(0, totalParticipants - 1);
   const doneReviewers = Array.isArray(round.reviews) ? round.reviews.length : 0;
+  const isLiveRound = session.status === 'running' && round.round === session.currentRound;
+  const activeHolder = isLiveRound ? (session.activeTicketHolderId || null) : null;
+  const sinceIso = session.updatedAt || round.startedAt;
+
   const roundStatusLabel = round.status === 'authoring'
-    ? '主笔持有推理权，生成方案中…'
+    ? '主笔思考与构建中…'
     : round.status === 'reviewing'
       ? `依次单步评审中（${doneReviewers}/${expectedReviewers}）…`
       : round.status === 'failed'
         ? '本轮失败（已自动停机）'
         : round.unanimousApproved
           ? '全票通过'
-          : '未全票，推理权移交下一位主笔';
+          : '未全票，构建权移交下一位主笔';
 
   const roundStatusCls = round.unanimousApproved
     ? 'is-approved'
@@ -150,18 +181,68 @@ function renderRoundCard(round, totalParticipants) {
         ? 'is-running'
         : 'is-revise';
 
-  const reviewsHtml = doneReviewers > 0
-    ? `<div class="design-reviews-grid">${round.reviews.map(renderReviewCard).join('')}</div>`
-    : (round.status === 'reviewing'
-      ? '<div class="design-loading-hint">已将推理权交给下一位评审成员，其余成员静默等待…</div>'
-      : '');
+  const authorThinkingHtml = (!round.draftMarkdown && round.status === 'authoring')
+    ? `
+      <div class="design-thinking-card is-author">
+        <div class="design-thinking-icon-wrap is-author">${ICON_AUTHOR}</div>
+        <div class="design-thinking-copy">
+          <div class="design-thinking-title">
+            <span>主笔 ${esc(round.authorName)}（${esc(round.authorModel)}）正在思考并构建方案 v${round.round}</span>
+            ${THINKING_DOTS_HTML}
+          </div>
+          <div class="design-thinking-sub">
+            <span>持有本轮构建权（只读查阅项目代码并起草完整方案，其余成员静默等待）</span>
+            <span class="design-live-elapsed" data-since="${esc(sinceIso)}">${esc(formatElapsedSince(sinceIso))}</span>
+          </div>
+        </div>
+      </div>
+    `
+    : '';
+
+  const reviewedIds = new Set((round.reviews || []).map((r) => r.reviewerId));
+  const pendingReviewers = (round.status === 'reviewing' && isLiveRound)
+    ? participants.filter((p) => p.id !== round.authorId && !reviewedIds.has(p.id))
+    : [];
+
+  const pendingCardsHtml = pendingReviewers.map((p) => {
+    const isThinkingNow = activeHolder === p.id;
+    if (isThinkingNow) {
+      return `
+        <div class="design-thinking-card is-reviewer">
+          <div class="design-thinking-icon-wrap is-reviewer">${ICON_REVIEWER}</div>
+          <div class="design-thinking-copy">
+            <div class="design-thinking-title">
+              <span>评审 ${esc(p.name)}（${esc(p.model)}）正在思考并撰写正反面意见</span>
+              ${THINKING_DOTS_HTML}
+            </div>
+            <div class="design-thinking-sub">
+              <span>持有当前评审推理权（阅读代码与方案 v${round.round}）</span>
+              <span class="design-live-elapsed" data-since="${esc(sinceIso)}">${esc(formatElapsedSince(sinceIso))}</span>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+    return `
+      <div class="design-waiting-card">
+        <span class="design-role-icon-pill is-reviewer">${ICON_REVIEWER}<span>待评审</span></span>
+        <span class="design-member-name">${esc(p.name)}</span>
+        <span class="design-model-tag">${esc(p.model)}</span>
+        <span class="design-waiting-note">等待移交推理权…</span>
+      </div>
+    `;
+  }).join('');
+
+  const reviewsHtml = (doneReviewers > 0 || pendingCardsHtml)
+    ? `<div class="design-reviews-grid">${(round.reviews || []).map(renderReviewCard).join('')}${pendingCardsHtml}</div>`
+    : '';
 
   return `
     <article class="design-round-card">
       <div class="design-round-head">
         <div class="design-round-title">
           <span class="design-round-num">第 ${round.round} 轮</span>
-          <span class="design-author-badge">主笔：${esc(round.authorName)}</span>
+          <span class="design-author-badge">${ICON_AUTHOR}<span>主笔 · 构建权：${esc(round.authorName)}</span></span>
           <span class="design-model-tag">${esc(round.authorProviderId)} / ${esc(round.authorModel)}</span>
         </div>
         <span class="design-status-pill ${roundStatusCls}">${esc(roundStatusLabel)}</span>
@@ -169,12 +250,10 @@ function renderRoundCard(round, totalParticipants) {
       ${round.error ? `<div class="design-review-error">${esc(round.error)}</div>` : ''}
       ${round.draftMarkdown
         ? `<div class="design-draft-box">
-             <div class="design-draft-label">设计方案 v${round.round}</div>
+             <div class="design-draft-label">${ICON_AUTHOR}<span>设计方案 v${round.round}</span></div>
              <div class="md-body">${renderMarkdown(round.draftMarkdown)}</div>
            </div>`
-        : (round.status === 'authoring'
-          ? '<div class="design-loading-hint">主笔正在只读分析项目代码并起草本轮设计方案…</div>'
-          : '')}
+        : authorThinkingHtml}
       ${reviewsHtml}
     </article>
   `;
@@ -185,14 +264,47 @@ function renderSessionDetail(session) {
   const hasAnyDraft = (session.rounds || []).some((r) => r.draftMarkdown && r.draftMarkdown.trim());
   const completedRounds = (session.rounds || []).filter((r) => r.status === 'completed').length;
 
-  const membersHtml = (session.participants || []).map((p, idx) => {
+  const latestRound = (session.rounds || []).length > 0
+    ? session.rounds[session.rounds.length - 1]
+    : null;
+  const currentAuthorId = latestRound
+    ? latestRound.authorId
+    : (session.participants?.[0]?.id || null);
+  const latestReviewsById = new Map();
+  if (latestRound && Array.isArray(latestRound.reviews)) {
+    for (const r of latestRound.reviews) latestReviewsById.set(r.reviewerId, r);
+  }
+
+  const membersHtml = (session.participants || []).map((p) => {
+    const isAuthor = p.id === currentAuthorId;
     const isHolding = session.status === 'running' && activeHolder === p.id;
+    const revEntry = !isAuthor ? latestReviewsById.get(p.id) : null;
+    const roleIcon = isAuthor ? ICON_AUTHOR : ICON_REVIEWER;
+
+    let chipCls = isAuthor ? ' is-role-author' : ' is-role-reviewer';
+    let stateBadge = '';
+    if (isHolding && isAuthor) {
+      chipCls += ' is-holding-author';
+      stateBadge = `<span class="design-token-tag is-author-thinking">构建思考中 ${THINKING_DOTS_HTML}</span>`;
+    } else if (isHolding && !isAuthor) {
+      chipCls += ' is-holding-reviewer';
+      stateBadge = `<span class="design-token-tag is-reviewer-thinking">评审思考中 ${THINKING_DOTS_HTML}</span>`;
+    } else if (isAuthor) {
+      stateBadge = '<span class="design-role-mini is-author">主笔·构建权</span>';
+    } else if (revEntry && !revEntry.error) {
+      stateBadge = revEntry.verdict === 'approve'
+        ? '<span class="design-role-mini is-approved">已通过 ✓</span>'
+        : '<span class="design-role-mini is-revise">需修订 ✗</span>';
+    } else {
+      stateBadge = '<span class="design-role-mini is-reviewer">评审</span>';
+    }
+
     return `
-      <span class="design-member-chip${isHolding ? ' is-holding-token' : ''}" title="${esc(`${p.providerId}/${p.model}${p.effort ? ` (${p.effort})` : ''}`)}">
-        <span class="design-member-idx">${idx + 1}</span>
+      <span class="design-member-chip${chipCls}" title="${esc(`${isAuthor ? '本轮主笔（构建权）' : '本轮评审角色'} · ${p.providerId}/${p.model}${p.effort ? ` (${p.effort})` : ''}`)}">
+        <span class="design-chip-icon">${roleIcon}</span>
         <span>${esc(p.name)}</span>
         <span class="design-model-tag">${esc(p.model)}</span>
-        ${isHolding ? '<span class="design-token-tag">持有推理权</span>' : ''}
+        ${stateBadge}
       </span>
     `;
   }).join('');
@@ -212,7 +324,7 @@ function renderSessionDetail(session) {
         <div class="md-body">${renderMarkdown(m.content)}</div>
       </div>
     `).join('');
-    return renderRoundCard(r, (session.participants || []).length) + hmHtml;
+    return renderRoundCard(r, session) + hmHtml;
   }).join('');
 
   const maxRoundRendered = (session.rounds || []).reduce((acc, r) => Math.max(acc, r.round), 0);
@@ -739,6 +851,14 @@ export async function renderDesignView(container, proj) {
     void refreshIfChanged();
   };
   window.addEventListener('ha:design-updated', boundListener);
+
+  if (elapsedTimerId) {
+    clearInterval(elapsedTimerId);
+  }
+  elapsedTimerId = setInterval(() => {
+    if (state.activePanel !== 'design' || !container.isConnected) return;
+    syncElapsedTimers(container);
+  }, 1000);
 
   if (!container.querySelector('.design-shell')) {
     container.innerHTML = '<div class="muted" style="padding:16px;">正在加载 Design 会话…</div>';
