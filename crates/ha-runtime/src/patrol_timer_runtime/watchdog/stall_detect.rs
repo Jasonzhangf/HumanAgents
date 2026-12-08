@@ -231,6 +231,25 @@ impl KernelRuntime {
             let _ = self
                 .store
                 .append(&self.store.journal_path(&tid), "task.error", err_data);
+            let mut fail_data = BTreeMap::new();
+            fail_data.insert("code".into(), Value::String("stall_aborted".into()));
+            fail_data.insert("message".into(), Value::String(notice.clone()));
+            fail_data.insert("reason".into(), Value::String(notice.clone()));
+            let _ = self
+                .store
+                .append(&self.store.journal_path(&tid), "task.failed", fail_data);
+            let rebuilt_failed = self.store.rebuild_task_snapshot(&tid);
+            {
+                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                if let Some(rebuilt) = rebuilt_failed {
+                    st.tasks.insert(tid.clone(), rebuilt);
+                } else if let Some(cur) = st.tasks.get_mut(&tid) {
+                    cur.status = TaskStatus::Failed;
+                    cur.updated_at = chrono::Utc::now().to_rfc3339();
+                }
+                st.patrol_woken_parents.remove(&count_key);
+                st.patrol_woken_parents.remove(&format!("stall-last-progress:{tid}"));
+            }
             let is_direct_user_chat = parent_tid_opt.is_none()
                 && !is_subagent
                 && creator_opt.as_deref() == Some("user");
