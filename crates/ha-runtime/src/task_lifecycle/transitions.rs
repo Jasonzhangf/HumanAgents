@@ -526,29 +526,25 @@ impl KernelRuntime {
         Ok(())
     }
 
-    pub(crate) fn defer_requeue_if_active(&self, task_id: &str) -> bool {
-        // Mirror the original semantics exactly: only a task that currently holds its run slot has
-        // anything to defer. Committing the intent through the single entry keeps the projection
-        // and the run index consistent; a task that is not active must still be enqueued by the
-        // caller, so this returns the real active verdict instead of an unconditional success.
-        let was_active = self.read_state().is_active(task_id);
-        if !was_active {
-            return false;
+    /// Record a pending requeue for a task that currently holds its run slot.
+    ///
+    /// Only an active task has anything to defer, so a task that is not active reports `Ok(false)`
+    /// and the caller keeps the original enqueue path. The commit goes through the single entry so
+    /// the projection and the run index stay consistent; a failed commit is surfaced to the caller
+    /// instead of being folded into "not active", which would silently drop the deferred requeue.
+    pub(crate) fn defer_requeue_if_active(&self, task_id: &str) -> Result<bool, KernelError> {
+        if !self.read_state().is_active(task_id) {
+            return Ok(false);
         }
-        match self.commit_task_state_and_broadcast(
+        self.commit_task_state_and_broadcast(
             task_id,
             TaskEvent::new("task.updated").sse(
                 "task.updated",
                 json!({ "taskId": task_id, "deferredRequeue": true }),
             ),
             CommitEffect::defer(),
-        ) {
-            Ok(_) => true,
-            Err(err) => {
-                eprintln!("[defer_requeue_if_active] commit failed for {task_id}: {err}");
-                false
-            }
-        }
+        )?;
+        Ok(true)
     }
 
     /// Terminal close: the close event is already on the Journal, so this commits the projection

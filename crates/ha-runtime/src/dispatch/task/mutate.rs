@@ -181,9 +181,19 @@ impl KernelRuntime {
                             );
                         }
                         if matches!(stage, TaskStage::Executing | TaskStage::Dispatching) {
-                            let is_currently_active = self.defer_requeue_if_active(tid);
-                            if !is_currently_active {
-                                let _ = self.enqueue(tid);
+                            match self.defer_requeue_if_active(tid) {
+                                Ok(true) => {}
+                                Ok(false) => {
+                                    let _ = self.enqueue(tid);
+                                }
+                                // The handoff itself already committed, so the deferred requeue
+                                // commit must not be folded into "not active": report the failure
+                                // instead of acknowledging a handoff whose requeue was dropped.
+                                Err(e) => {
+                                    return Some(err(format!(
+                                        "task.handoff committed but deferred requeue failed: {e}"
+                                    )))
+                                }
                             }
                         } else if stage == TaskStage::ReadyForReview {
                             let _ = self.inspect_task_anomalies();
