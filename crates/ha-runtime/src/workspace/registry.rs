@@ -465,13 +465,15 @@ pub(crate) fn load_runtime_settings(
     std::collections::HashMap<String, ProjectConcurrencyConfig>,
     bool,
     ha_types::BusyInputMode,
+    String,
 ) {
+    let default_tz = ha_operators::stats_op::DEFAULT_STATS_TIMEZONE.to_string();
     let path = data_root.join("runtime-settings.json");
     let Ok(raw) = std::fs::read_to_string(&path) else {
-        return (None, std::collections::HashMap::new(), false, ha_types::BusyInputMode::Queue);
+        return (None, std::collections::HashMap::new(), false, ha_types::BusyInputMode::Queue, default_tz);
     };
     let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return (None, std::collections::HashMap::new(), false, ha_types::BusyInputMode::Queue);
+        return (None, std::collections::HashMap::new(), false, ha_types::BusyInputMode::Queue, default_tz);
     };
     let mode = val
         .get("sandboxMode")
@@ -488,7 +490,14 @@ pub(crate) fn load_runtime_settings(
         .get("busyInputMode")
         .and_then(|v| serde_json::from_value::<ha_types::BusyInputMode>(v.clone()).ok())
         .unwrap_or(ha_types::BusyInputMode::Queue);
-    (mode, overrides, save_success_logs, busy_input_mode)
+    let stats_timezone = val
+        .get("statsTimezone")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or(default_tz);
+    (mode, overrides, save_success_logs, busy_input_mode, stats_timezone)
 }
 
 pub(crate) fn save_runtime_settings(
@@ -497,12 +506,14 @@ pub(crate) fn save_runtime_settings(
     overrides: &std::collections::HashMap<String, ProjectConcurrencyConfig>,
     save_success_logs: bool,
     busy_input_mode: ha_types::BusyInputMode,
+    stats_timezone: &str,
 ) {
     let payload = serde_json::json!({
         "sandboxMode": mode,
         "projectOverrides": overrides,
         "saveSuccessLogs": save_success_logs,
         "busyInputMode": busy_input_mode,
+        "statsTimezone": stats_timezone,
     });
     if let Err(e) = ha_store::write_json_document(&data_root.join("runtime-settings.json"), &payload) {
         eprintln!("[ha-runtime] save_runtime_settings failed: {e}");

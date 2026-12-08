@@ -7,10 +7,21 @@ import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 import { esc } from '../operators/task-tree.js';
 
+const STATS_TIMEZONE_OPTIONS = [
+  ['Asia/Shanghai', '北京时间 (UTC+8)'],
+  ['America/Los_Angeles', '太平洋时间 (LA)'],
+  ['America/New_York', '美东时间 (NY)'],
+  ['Asia/Tokyo', '东京时间 (UTC+9)'],
+  ['Europe/London', '伦敦时间 (UTC+0)'],
+  ['UTC', 'UTC'],
+];
+
 const uiState = {
   range: 'today', // 'today' | 'last_week' | 'custom'
   from: new Date(Date.now() - 6 * 86400_000).toISOString().slice(0, 10),
   to: new Date().toISOString().slice(0, 10),
+  timezone: '', // empty -> use backend persisted default (Asia/Shanghai)
+  saveTimezoneNext: false,
   providerId: '',
   model: '',
   projectId: '',
@@ -187,6 +198,12 @@ function buildQueryParams() {
   if (uiState.range === 'custom') {
     if (uiState.from) params.from = uiState.from;
     if (uiState.to) params.to = uiState.to;
+  }
+  if (uiState.timezone) {
+    params.timezone = uiState.timezone;
+    if (uiState.saveTimezoneNext) {
+      params.saveTimezone = 'true';
+    }
   }
   if (uiState.providerId) params.providerId = uiState.providerId;
   if (uiState.model) params.model = uiState.model;
@@ -383,6 +400,9 @@ export async function renderUsageStatsView(containerEl) {
     stopMetricsRefresh();
     return;
   }
+  uiState.saveTimezoneNext = false;
+  const activeTimezone = (data?.timezone && String(data.timezone).trim()) || uiState.timezone || 'Asia/Shanghai';
+  uiState.timezone = activeTimezone;
 
   const s = data?.summary || {};
   const providers = Array.isArray(data?.availableProviders) ? data.availableProviders : [];
@@ -405,6 +425,10 @@ export async function renderUsageStatsView(containerEl) {
           <span class="muted">至</span>
           <input type="date" id="stats-to" class="ws-modal-input" style="width:auto;padding:4px 8px;font-size:12px;" value="${esc(uiState.to)}" />
         ` : ''}
+        <select id="stats-filter-timezone" class="ws-modal-input" title="按天/按小时统计口径时区（默认北京时间）" style="width:auto;padding:4px 8px;font-size:12px;">
+          ${STATS_TIMEZONE_OPTIONS.map(([val, label]) => `<option value="${esc(val)}" ${activeTimezone === val ? 'selected' : ''}>${esc(label)}</option>`).join('')}
+          ${!STATS_TIMEZONE_OPTIONS.some(([val]) => val === activeTimezone) ? `<option value="${esc(activeTimezone)}" selected>${esc(activeTimezone)}</option>` : ''}
+        </select>
       </div>
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
         <select id="stats-filter-provider" class="ws-modal-input" style="width:auto;padding:4px 8px;font-size:12px;">
@@ -528,6 +552,11 @@ export async function renderUsageStatsView(containerEl) {
   });
   containerEl.querySelector('#stats-to')?.addEventListener('change', (e) => {
     uiState.to = e.target.value;
+    void renderUsageStatsView(containerEl);
+  });
+  containerEl.querySelector('#stats-filter-timezone')?.addEventListener('change', (e) => {
+    uiState.timezone = e.target.value;
+    uiState.saveTimezoneNext = true;
     void renderUsageStatsView(containerEl);
   });
   containerEl.querySelector('#stats-filter-provider')?.addEventListener('change', (e) => {
