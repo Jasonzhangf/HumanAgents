@@ -495,19 +495,25 @@ function renderSessionDetail(session, providers, editingModels, traceState) {
 
   const modelEditorHtml = (editingModels && canEditModels)
     ? `
-      <form class="design-model-editor-box" id="design-edit-models-form">
-        <div class="design-members-head">
-          <strong>切换成员模型（保存后下次继续将按新模型推进）</strong>
-          <div style="display:flex;gap:6px;">
-            <button type="submit" class="send-btn">保存模型配置</button>
-            <button type="button" class="subtle-btn" id="design-cancel-edit-models-btn">取消</button>
+      <div class="design-trace-backdrop" id="design-edit-models-backdrop">
+        <form class="design-model-modal" id="design-edit-models-form" role="dialog" aria-modal="true" aria-label="切换成员模型">
+          <div class="design-members-head">
+            <div>
+              <strong>切换成员模型</strong>
+              <div class="muted" style="font-size:11px;">保存后下次点击「继续讨论」或「重试当前轮」将立即按新模型推进（已生成的方案草稿会自动保留）</div>
+            </div>
+            <button type="button" class="subtle-btn" id="design-cancel-edit-models-btn">关闭</button>
           </div>
-        </div>
-        <div class="design-members-editor">
-          ${renderParticipantRowsHtml(providers, session.participants || [], false)}
-        </div>
-        <div class="design-creator-error hidden" id="design-edit-models-error"></div>
-      </form>
+          <div class="design-members-editor">
+            ${renderParticipantRowsHtml(providers, session.participants || [], false)}
+          </div>
+          <div class="design-creator-error hidden" id="design-edit-models-error"></div>
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+            <button type="button" class="subtle-btn" id="design-cancel-edit-models-btn-2">取消</button>
+            <button type="submit" class="send-btn">保存模型配置</button>
+          </div>
+        </form>
+      </div>
     `
     : '';
 
@@ -983,6 +989,16 @@ export async function renderDesignView(container, proj) {
       container.querySelector('#design-cancel-edit-models-btn')?.addEventListener('click', () => {
         editingModels = false;
         paint(true);
+      });
+      container.querySelector('#design-cancel-edit-models-btn-2')?.addEventListener('click', () => {
+        editingModels = false;
+        paint(true);
+      });
+      container.querySelector('#design-edit-models-backdrop')?.addEventListener('click', (ev) => {
+        if (ev.target.id === 'design-edit-models-backdrop') {
+          editingModels = false;
+          paint(true);
+        }
       });
 
       const editModelsForm = container.querySelector('#design-edit-models-form');

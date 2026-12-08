@@ -325,6 +325,7 @@ impl KernelRuntime {
             runtime.spawn_provider_health_probe_loop();
             runtime.spawn_subagent_stall_watchdog();
             runtime.spawn_storage_retention_loop();
+            runtime.recover_running_design_sessions();
         }
         runtime
     }

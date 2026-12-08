@@ -7092,3 +7092,27 @@ body.is-col-resizing {
   max-height: 360px;
   overflow-y: auto;
 }
+
+.design-model-modal {
+  margin: auto;
+  width: min(760px, 94vw);
+  max-height: 86vh;
+  overflow-y: auto;
+  background: #161922;
+  border: 1px solid rgba(129,140,248,0.45);
+  border-radius: 12px;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: 0 18px 48px rgba(0,0,0,0.6);
+}
+.design-model-modal input,
+.design-model-modal select {
+  background: rgba(255,255,255,0.06);
+  border: 1px solid rgba(255,255,255,0.16);
+  border-radius: 7px;
+  color: inherit;
+  padding: 6px 8px;
+  font-size: 12px;
+}

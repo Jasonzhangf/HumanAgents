@@ -24,6 +24,27 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 
 const DESIGN_MAX_TOOL_STEPS: usize = 8;
+const DESIGN_MAX_RETRY_ATTEMPTS: usize = 10;
+
+fn design_retry_backoff_secs(failed_attempt: usize) -> u64 {
+    match failed_attempt {
+        0 | 1 => 2,
+        2 => 4,
+        3 => 8,
+        4 => 16,
+        _ => 30,
+    }
+}
+
+fn is_non_retryable_design_error(err: &str) -> bool {
+    let e = err.trim();
+    e.contains("已取消")
+        || e.contains("已由用户手动取消")
+        || e.contains("未找到 Provider")
+        || e.contains("已被停用")
+        || e.contains("缺少 chatgpt_account_id")
+        || e.contains("未配置有效 baseUrl")
+}
 
 fn designs_dir(data_root: &Path) -> PathBuf {
     data_root.join("designs")
@@ -569,6 +590,20 @@ impl KernelRuntime {
         }))
     }
 
+    /// Called once on daemon startup (`!skip_recovery`) to automatically resume any Design sessions
+    /// that were interrupted mid-turn by a daemon restart.
+    pub(crate) fn recover_running_design_sessions(self: &Arc<Self>) {
+        let running_ids: Vec<String> = self
+            .list_design_sessions(None)
+            .into_iter()
+            .filter(|s| s.status == DesignSessionStatus::Running)
+            .map(|s| s.design_id)
+            .collect();
+        for design_id in running_ids {
+            self.spawn_design_loop(design_id);
+        }
+    }
+
     fn spawn_design_loop(self: &Arc<Self>, design_id: String) {
         let (abort_tx, abort_rx) = watch::channel(false);
         {
@@ -617,101 +652,135 @@ impl KernelRuntime {
             let author = session.participants[author_idx].clone();
             let now = chrono::Utc::now().to_rfc3339();
 
-            // Replace any incomplete round entry with the same number, or push a fresh one.
-            session.rounds.retain(|r| r.round != round_num);
-            session.rounds.push(DesignRound {
-                round: round_num,
-                author_id: author.id.clone(),
-                author_name: author.name.clone(),
-                author_provider_id: author.provider_id.clone(),
-                author_model: author.model.clone(),
-                draft_markdown: String::new(),
-                reviews: Vec::new(),
-                unanimous_approved: false,
-                status: DesignRoundStatus::Authoring,
-                error: None,
-                started_at: now.clone(),
-                finished_at: None,
-            });
-            session.active_ticket_holder_id = Some(author.id.clone());
-            session.status_message = Some(format!(
-                "第 {} 轮：Ticket 已交由主笔 {} ({}) 推理生成设计方案 v{}（其余成员静默等待）…",
-                round_num, author.name, author.model, round_num
-            ));
-            session.updated_at = now;
-            self.persist_and_broadcast_design(&session, "design.updated");
+            // Checkpoint-preserving resume: if this round already has a non-empty draft on disk
+            // (e.g. author succeeded earlier and only a reviewer failed or daemon restarted),
+            // preserve the draft and already-succeeded reviews instead of redoing Author from scratch!
+            let existing_round = session
+                .rounds
+                .iter()
+                .find(|r| r.round == round_num)
+                .cloned();
+            let preserved_draft = existing_round
+                .as_ref()
+                .map(|r| r.draft_markdown.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let preserved_reviews: Vec<DesignReviewEntry> = existing_round
+                .as_ref()
+                .map(|r| {
+                    r.reviews
+                        .iter()
+                        .filter(|rev| rev.error.is_none())
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
 
-            // Step 1: Author generates draft v{round}
-            let (sys_prompt, user_prompt) = build_author_prompts(&session, round_num, &author);
-            let author_res = self
-                .execute_design_participant_turn(
-                    &session,
-                    &author,
-                    &sys_prompt,
-                    &user_prompt,
-                    false,
-                    round_num,
-                    &mut abort_rx,
-                )
-                .await;
+            let draft_markdown = if let Some(existing_draft) = preserved_draft {
+                if let Some(r) = session.rounds.iter_mut().find(|r| r.round == round_num) {
+                    r.status = DesignRoundStatus::Reviewing;
+                    r.error = None;
+                    r.reviews = preserved_reviews.clone();
+                }
+                session.updated_at = now.clone();
+                self.persist_and_broadcast_design(&session, "design.updated");
+                existing_draft
+            } else {
+                session.rounds.retain(|r| r.round != round_num);
+                session.rounds.push(DesignRound {
+                    round: round_num,
+                    author_id: author.id.clone(),
+                    author_name: author.name.clone(),
+                    author_provider_id: author.provider_id.clone(),
+                    author_model: author.model.clone(),
+                    draft_markdown: String::new(),
+                    reviews: Vec::new(),
+                    unanimous_approved: false,
+                    status: DesignRoundStatus::Authoring,
+                    error: None,
+                    started_at: now.clone(),
+                    finished_at: None,
+                });
+                session.active_ticket_holder_id = Some(author.id.clone());
+                session.status_message = Some(format!(
+                    "第 {} 轮：Ticket 已交由主笔 {} ({}) 推理生成设计方案 v{}（其余成员静默等待）…",
+                    round_num, author.name, author.model, round_num
+                ));
+                session.updated_at = now;
+                self.persist_and_broadcast_design(&session, "design.updated");
 
-            if *abort_rx.borrow() {
-                return;
-            }
+                // Step 1: Author generates draft v{round} with automatic exponential-backoff retry (up to 10x)
+                let (sys_prompt, user_prompt) = build_author_prompts(&session, round_num, &author);
+                let author_res = self
+                    .execute_design_participant_turn_with_retry(
+                        design_id,
+                        &session,
+                        &author,
+                        &sys_prompt,
+                        &user_prompt,
+                        false,
+                        round_num,
+                        &mut abort_rx,
+                    )
+                    .await;
 
-            // Reload latest session so human interjections added mid-turn are preserved!
-            let mut session = match self.get_design_session(design_id) {
-                Ok(s) => s,
-                Err(_) => return,
-            };
-            let draft_markdown = match author_res {
-                Ok(outcome) => {
-                    save_design_turn_trace(&self.config.data_root, &outcome.trace);
-                    if let Some(cid) = outcome.conversation_id {
-                        session.participant_conversations.insert(author.id.clone(), cid);
+                if *abort_rx.borrow() {
+                    return;
+                }
+
+                // Reload latest session so human interjections added mid-turn are preserved!
+                let mut sess_after_author = match self.get_design_session(design_id) {
+                    Ok(s) => s,
+                    Err(_) => return,
+                };
+                match author_res {
+                    Ok(outcome) => {
+                        save_design_turn_trace(&self.config.data_root, &outcome.trace);
+                        if let Some(cid) = outcome.conversation_id {
+                            sess_after_author
+                                .participant_conversations
+                                .insert(author.id.clone(), cid);
+                        }
+                        let draft = outcome.text.trim().to_string();
+                        if let Some(r) = sess_after_author
+                            .rounds
+                            .iter_mut()
+                            .find(|r| r.round == round_num)
+                        {
+                            r.draft_markdown = draft.clone();
+                            r.status = DesignRoundStatus::Reviewing;
+                            r.error = None;
+                        }
+                        sess_after_author.updated_at = chrono::Utc::now().to_rfc3339();
+                        self.persist_and_broadcast_design(&sess_after_author, "design.updated");
+                        draft
                     }
-                    if !outcome.text.trim().is_empty() {
-                        outcome.text.trim().to_string()
-                    } else {
-                        let err_msg = format!("主笔 {} 返回了空内容", author.name);
-                        if let Some(r) = session.rounds.iter_mut().find(|r| r.round == round_num) {
+                    Err(err_msg) => {
+                        if let Some(r) = sess_after_author
+                            .rounds
+                            .iter_mut()
+                            .find(|r| r.round == round_num)
+                        {
                             r.status = DesignRoundStatus::Failed;
                             r.error = Some(err_msg.clone());
                             r.finished_at = Some(chrono::Utc::now().to_rfc3339());
                         }
-                        session.status = DesignSessionStatus::Failed;
-                        session.active_ticket_holder_id = None;
-                        session.status_message = Some(format!(
-                            "第 {} 轮主笔失败（已触发失败保护自动停机，不会继续往下跑）：{}",
+                        sess_after_author.status = DesignSessionStatus::Failed;
+                        sess_after_author.active_ticket_holder_id = None;
+                        sess_after_author.status_message = Some(format!(
+                            "第 {} 轮主笔在连续重试后仍失败（已自动停机）：{}",
                             round_num, err_msg
                         ));
-                        session.updated_at = chrono::Utc::now().to_rfc3339();
-                        self.persist_and_broadcast_design(&session, "design.updated");
+                        sess_after_author.updated_at = chrono::Utc::now().to_rfc3339();
+                        self.persist_and_broadcast_design(&sess_after_author, "design.updated");
                         return;
                     }
                 }
-                Err(err_msg) => {
-                    if let Some(r) = session.rounds.iter_mut().find(|r| r.round == round_num) {
-                        r.status = DesignRoundStatus::Failed;
-                        r.error = Some(err_msg.clone());
-                        r.finished_at = Some(chrono::Utc::now().to_rfc3339());
-                    }
-                    session.status = DesignSessionStatus::Failed;
-                    session.active_ticket_holder_id = None;
-                    session.status_message = Some(format!(
-                        "第 {} 轮主笔调用出错（已触发失败保护自动停机，不会继续往下跑）：{}",
-                        round_num, err_msg
-                    ));
-                    session.updated_at = chrono::Utc::now().to_rfc3339();
-                    self.persist_and_broadcast_design(&session, "design.updated");
-                    return;
-                }
             };
 
-            if let Some(r) = session.rounds.iter_mut().find(|r| r.round == round_num) {
-                r.draft_markdown = draft_markdown.clone();
-                r.status = DesignRoundStatus::Reviewing;
-            }
+            let session = match self.get_design_session(design_id) {
+                Ok(s) => s,
+                Err(_) => return,
+            };
             let reviewers: Vec<DesignParticipant> = session
                 .participants
                 .iter()
@@ -719,19 +788,13 @@ impl KernelRuntime {
                 .filter(|(idx, _)| *idx != author_idx)
                 .map(|(_, p)| p.clone())
                 .collect();
-            session.status_message = Some(format!(
-                "第 {} 轮：方案 v{} 已生成，{} 位成员正在并行评审…",
-                round_num,
-                round_num,
-                reviewers.len()
-            ));
-            session.updated_at = chrono::Utc::now().to_rfc3339();
-            self.persist_and_broadcast_design(&session, "design.updated");
 
-            // Step 2: Strict Single-Inference-Token Sequential Review.
-            // Only ONE agent holds the inference token at any time; other members read context but do not infer.
-            let mut reviews: Vec<DesignReviewEntry> = Vec::with_capacity(reviewers.len());
+            // Step 2: Strict Single-Inference-Token Sequential Review (with 10x backoff retry & checkpoint skip).
+            let mut reviews: Vec<DesignReviewEntry> = preserved_reviews;
             for (rev_idx, rev) in reviewers.iter().enumerate() {
+                if reviews.iter().any(|existing| existing.reviewer_id == rev.id && existing.error.is_none()) {
+                    continue;
+                }
                 if *abort_rx.borrow() {
                     return;
                 }
@@ -782,7 +845,8 @@ impl KernelRuntime {
                 }
 
                 let res = self
-                    .execute_design_participant_turn(
+                    .execute_design_participant_turn_with_retry(
+                        design_id,
                         &sess_before,
                         rev,
                         &r_sys,
@@ -802,49 +866,30 @@ impl KernelRuntime {
                     Ok(outcome) => {
                         save_design_turn_trace(&self.config.data_root, &outcome.trace);
                         let raw = outcome.text;
-                        if !raw.trim().is_empty() {
-                            let parsed = parse_design_review_output(&raw);
-                            reviews.push(DesignReviewEntry {
-                                round: round_num,
-                                reviewer_id: rev.id.clone(),
-                                reviewer_name: rev.name.clone(),
-                                provider_id: rev.provider_id.clone(),
-                                model: rev.model.clone(),
-                                verdict: parsed.verdict,
-                                pros: parsed.pros,
-                                cons: parsed.cons,
-                                alternative_proposal: parsed.alternative_proposal,
-                                raw_markdown: raw,
-                                error: None,
-                                created_at: created_at.clone(),
-                            });
-                            if let Ok(mut live_sess) = self.get_design_session(design_id) {
-                                if let Some(cid) = outcome.conversation_id {
-                                    live_sess.participant_conversations.insert(rev.id.clone(), cid);
-                                }
-                                if let Some(r) = live_sess.rounds.iter_mut().find(|r| r.round == round_num) {
-                                    r.reviews = reviews.clone();
-                                }
-                                live_sess.updated_at = created_at;
-                                self.persist_and_broadcast_design(&live_sess, "design.updated");
+                        let parsed = parse_design_review_output(&raw);
+                        reviews.push(DesignReviewEntry {
+                            round: round_num,
+                            reviewer_id: rev.id.clone(),
+                            reviewer_name: rev.name.clone(),
+                            provider_id: rev.provider_id.clone(),
+                            model: rev.model.clone(),
+                            verdict: parsed.verdict,
+                            pros: parsed.pros,
+                            cons: parsed.cons,
+                            alternative_proposal: parsed.alternative_proposal,
+                            raw_markdown: raw,
+                            error: None,
+                            created_at: created_at.clone(),
+                        });
+                        if let Ok(mut live_sess) = self.get_design_session(design_id) {
+                            if let Some(cid) = outcome.conversation_id {
+                                live_sess.participant_conversations.insert(rev.id.clone(), cid);
                             }
-                        } else {
-                            let err_msg = format!("{} ({}) 返回了空评审内容", rev.name, rev.model);
-                            reviews.push(DesignReviewEntry {
-                                round: round_num,
-                                reviewer_id: rev.id.clone(),
-                                reviewer_name: rev.name.clone(),
-                                provider_id: rev.provider_id.clone(),
-                                model: rev.model.clone(),
-                                verdict: DesignVerdict::Revise,
-                                pros: String::new(),
-                                cons: err_msg.clone(),
-                                alternative_proposal: String::new(),
-                                raw_markdown: String::new(),
-                                error: Some(err_msg),
-                                created_at,
-                            });
-                            break;
+                            if let Some(r) = live_sess.rounds.iter_mut().find(|r| r.round == round_num) {
+                                r.reviews = reviews.clone();
+                            }
+                            live_sess.updated_at = created_at;
+                            self.persist_and_broadcast_design(&live_sess, "design.updated");
                         }
                     }
                     Err(err_msg) => {
@@ -856,13 +901,13 @@ impl KernelRuntime {
                             model: rev.model.clone(),
                             verdict: DesignVerdict::Revise,
                             pros: String::new(),
-                            cons: format!("评审执行失败：{err_msg}"),
+                            cons: format!("评审在连续重试后仍失败：{err_msg}"),
                             alternative_proposal: String::new(),
                             raw_markdown: String::new(),
                             error: Some(err_msg),
                             created_at,
                         });
-                        // Hard failure protection: stop immediately without calling remaining reviewers
+                        // Hard failure protection after all retries are exhausted
                         break;
                     }
                 }
@@ -968,6 +1013,84 @@ impl KernelRuntime {
                 self.persist_and_broadcast_design(&session, "design.updated");
             }
         }
+    }
+
+    /// Executes a participant turn with automatic exponential-backoff retries (up to 10 attempts)
+    /// for transient network/SSE/empty-response errors, honoring immediate user cancellation.
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_design_participant_turn_with_retry(
+        self: &Arc<Self>,
+        design_id: &str,
+        session: &DesignSession,
+        participant: &DesignParticipant,
+        system_prompt: &str,
+        user_prompt: &str,
+        is_reviewer: bool,
+        round: u32,
+        abort_rx: &mut watch::Receiver<bool>,
+    ) -> Result<TurnExecutionOutcome, String> {
+        let mut last_err = String::new();
+        for attempt in 1..=DESIGN_MAX_RETRY_ATTEMPTS {
+            if *abort_rx.borrow() {
+                return Err("已由用户手动取消".to_string());
+            }
+            match self
+                .execute_design_participant_turn(
+                    session,
+                    participant,
+                    system_prompt,
+                    user_prompt,
+                    is_reviewer,
+                    round,
+                    abort_rx,
+                )
+                .await
+            {
+                Ok(outcome) if !outcome.text.trim().is_empty() => return Ok(outcome),
+                Ok(_) => {
+                    last_err = format!("{} ({}) 返回了空内容", participant.name, participant.model);
+                }
+                Err(err) => {
+                    last_err = err;
+                }
+            }
+
+            if *abort_rx.borrow() || is_non_retryable_design_error(&last_err) {
+                return Err(last_err);
+            }
+            if attempt >= DESIGN_MAX_RETRY_ATTEMPTS {
+                return Err(format!(
+                    "连续 {} 次重试后仍失败：{}",
+                    DESIGN_MAX_RETRY_ATTEMPTS, last_err
+                ));
+            }
+
+            let wait_secs = design_retry_backoff_secs(attempt);
+            if let Ok(mut live) = self.get_design_session(design_id) {
+                live.status_message = Some(format!(
+                    "第 {} 轮：{} ({}) 出现暂态错误，{}s 后自动进行第 {}/{} 次退避重试… 原因：{}",
+                    round,
+                    participant.name,
+                    participant.model,
+                    wait_secs,
+                    attempt + 1,
+                    DESIGN_MAX_RETRY_ATTEMPTS,
+                    last_err
+                ));
+                live.updated_at = chrono::Utc::now().to_rfc3339();
+                self.persist_and_broadcast_design(&live, "design.updated");
+            }
+
+            tokio::select! {
+                _ = abort_rx.changed() => {
+                    if *abort_rx.borrow() {
+                        return Err("已由用户手动取消".to_string());
+                    }
+                }
+                _ = tokio::time::sleep(std::time::Duration::from_secs(wait_secs)) => {}
+            }
+        }
+        Err(last_err)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1768,5 +1891,74 @@ mod tests {
         assert_eq!(approved.status, DesignSessionStatus::Approved);
         assert_eq!(approved.human_messages.len(), 1);
         assert_eq!(approved.rounds.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn design_session_preserves_saved_draft_on_failed_reviewer_retry() {
+        assert_eq!(design_retry_backoff_secs(1), 2);
+        assert_eq!(design_retry_backoff_secs(2), 4);
+        assert_eq!(design_retry_backoff_secs(5), 30);
+        assert!(is_non_retryable_design_error("未找到 Provider 'foo'"));
+        assert!(!is_non_retryable_design_error(
+            "Responses SSE stream read error: error decoding response body"
+        ));
+
+        let (rt, _dir) = make_fake_runtime();
+        let mut created = rt
+            .create_design_session(DesignCreateInput {
+                project_id: "demo".into(),
+                title: Some("断点续跑测试".into()),
+                goal: "验证保留已生成的 v1 草稿".into(),
+                participants: three_participants(),
+                round_budget: Some(3),
+                auto_start: Some(false),
+            })
+            .unwrap();
+
+        // Simulate Round 1 where Author A already succeeded, Reviewer B failed transiently
+        created.status = DesignSessionStatus::Failed;
+        created.rounds.push(DesignRound {
+            round: 1,
+            author_id: "a".into(),
+            author_name: "成员 A".into(),
+            author_provider_id: "fake".into(),
+            author_model: "model-a".into(),
+            draft_markdown: "PRESERVED-DRAFT-V1".into(),
+            reviews: vec![DesignReviewEntry {
+                round: 1,
+                reviewer_id: "b".into(),
+                reviewer_name: "成员 B".into(),
+                provider_id: "fake".into(),
+                model: "model-b".into(),
+                verdict: DesignVerdict::Revise,
+                pros: String::new(),
+                cons: "transient err".into(),
+                alternative_proposal: String::new(),
+                raw_markdown: String::new(),
+                error: Some("SSE decode error".into()),
+                created_at: chrono::Utc::now().to_rfc3339(),
+            }],
+            unanimous_approved: false,
+            status: DesignRoundStatus::Failed,
+            error: Some("SSE decode error".into()),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            finished_at: Some(chrono::Utc::now().to_rfc3339()),
+        });
+        save_design_session_to_disk(&rt.config.data_root, &created).unwrap();
+
+        rt.continue_design_session(&created.design_id, None, None)
+            .unwrap();
+        let mut final_sess = created.clone();
+        for _ in 0..40 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            final_sess = rt.get_design_session(&created.design_id).unwrap();
+            if final_sess.status != DesignSessionStatus::Running {
+                break;
+            }
+        }
+        assert_eq!(final_sess.status, DesignSessionStatus::Approved);
+        assert_eq!(final_sess.rounds[0].draft_markdown, "PRESERVED-DRAFT-V1");
+        assert_eq!(final_sess.rounds[0].reviews.len(), 2);
+        assert!(final_sess.rounds[0].reviews.iter().all(|r| r.error.is_none()));
     }
 }
