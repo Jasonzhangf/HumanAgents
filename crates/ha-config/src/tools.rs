@@ -120,10 +120,15 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
             "qqbot.send",
             "turn.end",
         ],
-        // Patrol: scheduled project runtime. Non-human-interactive — uses `ask.agent` / `comm.send`
-        // to escalate to Explicit/CEO; never calls `ask.user`, `browser.takeover`, or `vault.request_credential`.
+        // Patrol: scheduled & event-triggered background sentinel runtime.
+        // Holds shell/file tools (protected by `safety_guard`) to author cron/trigger sentinel scripts
+        // and execute reversible emergency stabilization, while remaining non-human-interactive
+        // (escalates to Explicit/CEO via `ask.agent` / `comm.send`; never calls `ask.user`).
         ConsoleAgentRole::Patrol => &[
+            "exec_command",
             "read_file",
+            "write_file",
+            "edit_file",
             "code.search",
             "code.symbols",
             "code.calls",

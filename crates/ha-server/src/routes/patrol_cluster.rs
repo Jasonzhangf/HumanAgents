@@ -495,8 +495,11 @@ pub async fn delete_patrol_job(
 pub async fn post_patrol_job_trigger(
     State(st): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    body: Option<Json<ha_runtime::patrol_jobs::PatrolTriggerPayload>>,
 ) -> Response {
-    match st.runtime.trigger_patrol_job(&id, true) {
+    let payload = body.map(|b| b.0);
+    let manual = payload.is_none();
+    match st.runtime.trigger_patrol_job_with_payload(&id, manual, payload) {
         Ok(v) => Json(v).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
     }

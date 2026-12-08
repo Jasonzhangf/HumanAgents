@@ -50,6 +50,29 @@ pub fn resolve_patrol_runner_from_args(
     None
 }
 
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatrolTriggerPayload {
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub severity: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub metrics: Option<Value>,
+    #[serde(default)]
+    pub dedup_key: Option<String>,
+    #[serde(default)]
+    pub cooldown_secs: Option<u64>,
+}
+
+fn patrol_cooldown_map() -> &'static std::sync::Mutex<std::collections::HashMap<String, i64>> {
+    static MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, i64>>> =
+        std::sync::OnceLock::new();
+    MAP.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
 impl KernelRuntime {
     fn patrol_jobs_file(&self) -> std::path::PathBuf {
         self.config.data_root.join("patrol-jobs.json")
@@ -264,7 +287,40 @@ impl KernelRuntime {
     }
 
     pub fn trigger_patrol_job(self: &Arc<Self>, id: &str, manual: bool) -> Result<Value, KernelError> {
+        self.trigger_patrol_job_with_payload(id, manual, None)
+    }
+
+    pub fn trigger_patrol_job_with_payload(
+        self: &Arc<Self>,
+        id: &str,
+        manual: bool,
+        payload: Option<PatrolTriggerPayload>,
+    ) -> Result<Value, KernelError> {
         let now = Utc::now();
+        // Cooldown suppression for external cron/sentinel script triggers carrying `dedupKey`.
+        if let Some(ref p) = payload {
+            if let Some(dk) = p.dedup_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let cooldown = p.cooldown_secs.unwrap_or(300) as i64;
+                if cooldown > 0 {
+                    let key = format!("{id}:{dk}");
+                    let now_secs = now.timestamp();
+                    let mut map = patrol_cooldown_map().lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(&last_ts) = map.get(&key) {
+                        if now_secs - last_ts < cooldown {
+                            return Ok(json!({
+                                "ok": true,
+                                "suppressed": true,
+                                "reason": "dedup_cooldown_active",
+                                "dedupKey": dk,
+                                "retryAfterSecs": cooldown - (now_secs - last_ts),
+                                "job": self.get_patrol_job(id),
+                            }));
+                        }
+                    }
+                    map.insert(key, now_secs);
+                }
+            }
+        }
         // Prevent overlapping patrol runs from fighting with an in-flight patrol task.
         let prev_in_flight = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
@@ -348,10 +404,41 @@ impl KernelRuntime {
             .filter(|s| !s.is_empty())
             .map(ToString::to_string)
             .unwrap_or_else(|| default_deliver_to_agent(&job.project_id));
-        let directive = build_patrol_execution_directive(&job);
+        let mut directive = build_patrol_execution_directive(&job);
+        let mut task_title = format!("[巡检] {}", job.title);
+        if let Some(ref p) = payload {
+            let sev = p
+                .severity
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_ascii_uppercase())
+                .unwrap_or_else(|| "P1".to_string());
+            let src = p
+                .source
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("sentinel-script");
+            let sum = p
+                .summary
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("外部监控脚本检测到异常越阈");
+            let metrics_block = p
+                .metrics
+                .as_ref()
+                .map(|m| serde_json::to_string_pretty(m).unwrap_or_else(|_| m.to_string()))
+                .unwrap_or_else(|| "{}".to_string());
+            task_title = format!("[巡检告警 · {sev}] {}", job.title);
+            directive = format!(
+                "[外部监控脚本实时告警 Trigger]\n- 来源：{src}\n- 严重级别：{sev}\n- 告警摘要：{sum}\n- 现场指标快照：\n```json\n{metrics_block}\n```\n\n请立即按以下闭环执行：\n1. 先核实真实状态与根因；若为系统资源危机（磁盘/CPU/内存濒临崩溃），在安全护栏内优先执行可逆止血控局；\n2. 严格落实本巡检任务的 Action Items（含 Bug 去重登记/重开、派发对应项目显式 Agent 或 Codex 参与修复）；\n3. 若为 P0/局势升级，立即通过 `ask.agent` 与 `comm.send` 通知全局 CEO（`gp-mvp:ceo`）多渠道触达人类；\n4. 结合本次新发现动态更新巡检规则（`patrol.update`）与底层监控脚本（`~/.humanagent/patrol-scripts/{id}.sh`）。\n\n---\n\n{directive}"
+            );
+        }
         let created = self.create_task(
             TaskCreateInput {
-                title: format!("[巡检] {}", job.title),
+                title: task_title,
                 directive,
                 workspace_cwd: None,
                 project_id: Some(job.project_id.clone()),
