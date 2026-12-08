@@ -709,7 +709,7 @@ export async function openPanel(kind, taskId, els) {
       resolved: '已解决',
       closed: '已关闭',
     };
-    const dispatchableBugs = sortedLedgerBugs.filter((b) => !['resolved', 'closed'].includes(b.status));
+    const dispatchableBugs = sortedLedgerBugs.filter((b) => !['in_progress', 'resolved', 'closed'].includes(b.status));
     const top5Count = Math.min(5, dispatchableBugs.length);
     const batchBarHtml = dispatchableBugs.length > 0
       ? `
@@ -717,9 +717,9 @@ export async function openPanel(kind, taskId, els) {
           <div style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;color:var(--text);">
               <input type="checkbox" id="bug-select-all-chk" />
-              <span>全选可派发（${dispatchableBugs.length} 项）</span>
+              <span>全选待派发（${dispatchableBugs.length} 项）</span>
             </label>
-            <button type="button" class="subtle-btn" id="bug-select-top5-btn" title="按 P0→P1→P2→P3 重要程度自动选中前 ${top5Count} 项可派发 Bug">⚡ 选中前 ${top5Count} 项</button>
+            <button type="button" class="subtle-btn" id="bug-select-top5-btn" title="跳过处理中与已关闭项，按 P0→P1→P2→P3 自动选中前 ${top5Count} 项待派发 Bug">⚡ 选中前 ${top5Count} 项</button>
           </div>
           <div style="display:inline-flex;align-items:center;gap:8px;">
             <span class="task-meta" id="bug-selected-count">已选 0 项</span>
@@ -746,7 +746,7 @@ export async function openPanel(kind, taskId, els) {
           const lastEvidence = Array.isArray(b.evidence) && b.evidence.length > 0
             ? `<div class="bug-evidence-line card-clamp-2" title="点击展开或收起全文">最近记录：${esc(b.evidence[b.evidence.length - 1])}</div>`
             : '';
-          const selectChk = !isClosed
+          const selectChk = (!isClosed && !isInProgress)
             ? `<input type="checkbox" class="bug-select-chk" data-bug-chk="${esc(b.bugId)}" aria-label="选择 ${esc(b.bugId)}" ${state.selectedBugIds.has(b.bugId) ? 'checked' : ''} style="margin-right:4px;cursor:pointer;" />`
             : '';
           const bugAuditTasks = sortNewestFirst(
