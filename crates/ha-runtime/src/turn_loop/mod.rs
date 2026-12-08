@@ -29,16 +29,62 @@ mod tool_exec;
 
 pub use context::AgentDebugContextProjection;
 
+/// Framework-level anti-spin circuit breaker: if the same task restarts >= 6 times within 120s,
+/// halt it immediately in `Blocked` state so a runaway wakeup/requeue bug can never burn tokens.
+pub const ANTI_SPIN_WINDOW_MS: i64 = 120_000;
+pub const ANTI_SPIN_MAX_STARTS: usize = 6;
+
+pub(crate) fn check_anti_spin_breaker(
+    timestamps: &mut std::collections::VecDeque<i64>,
+    now_ms: i64,
+    window_ms: i64,
+    max_starts: usize,
+) -> Option<usize> {
+    let cutoff = now_ms.saturating_sub(window_ms);
+    while timestamps.front().copied().is_some_and(|ts| ts < cutoff) {
+        timestamps.pop_front();
+    }
+    timestamps.push_back(now_ms);
+    if timestamps.len() >= max_starts {
+        Some(timestamps.len())
+    } else {
+        None
+    }
+}
+
 impl KernelRuntime {
     pub(crate) async fn run_task(self: &Arc<Self>, task_id: &str) {
         let (abort_tx, mut abort_rx) = watch::channel(false);
-        let snap = {
+        let (snap, spin_tripped) = {
             let mut st = self.write_state();
-            st.abort_txs.insert(task_id.to_string(), abort_tx);
-            match st.tasks.get(task_id).cloned() {
-                Some(s) => s,
-                None => return,
+            let Some(s) = st.tasks.get(task_id).cloned() else {
+                return;
+            };
+            // Hard Terminal Gate: a Closed / Succeeded / Failed / Stopped / Archived task MUST NEVER
+            // acquire a new lease or re-enter the model turn loop without an explicit reopen.
+            if s.archived
+                || s.stage == Some(ha_types::TaskStage::Closed)
+                || s.status.is_terminal()
+            {
+                st.pending_requeue.remove(task_id);
+                st.queue.retain(|id| id != task_id);
+                return;
             }
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            let tripped = if self.config.provider_mode != "fake" {
+                let hist = st.recent_turn_starts.entry(task_id.to_string()).or_default();
+                check_anti_spin_breaker(hist, now_ms, ANTI_SPIN_WINDOW_MS, ANTI_SPIN_MAX_STARTS)
+            } else {
+                None
+            };
+            if tripped.is_some() {
+                st.pending_requeue.remove(task_id);
+                st.queue.retain(|id| id != task_id);
+                st.recent_turn_starts.remove(task_id);
+            } else {
+                st.abort_txs.insert(task_id.to_string(), abort_tx);
+            }
+            (s, tripped)
         };
 
         let holder = snap
@@ -47,6 +93,29 @@ impl KernelRuntime {
             .filter(|o| o != "user")
             .or_else(|| snap.agent_key.clone())
             .unwrap_or_else(|| DEFAULT_CEO_AGENT_KEY.into());
+
+        if let Some(restart_count) = spin_tripped {
+            let reason = format!(
+                "[框架防空转熔断] 任务 {} 在 {} 秒内连续重启 {} 次，疑似陷入调度/唤醒死循环。框架已强制暂停并阻断该任务以避免空烧 Token，请排查触发源后再手动恢复或关闭。",
+                task_id,
+                ANTI_SPIN_WINDOW_MS / 1000,
+                restart_count
+            );
+            let mut em = BTreeMap::new();
+            em.insert("code".into(), Value::String("runtime.anti_spin_breaker".into()));
+            em.insert("message".into(), Value::String(reason.clone()));
+            em.insert("restartCount".into(), Value::from(restart_count as u64));
+            let _ = self
+                .store
+                .append(&self.store.journal_path(task_id), "task.error", em);
+            let _ = self.escalate_task_blocked(
+                task_id,
+                ha_types::ApprovalKind::Feedback,
+                &reason,
+                &holder,
+            );
+            return;
+        }
         if let Ok(leased) =
             task_acquire_lease_op(&self.store, task_id, &holder, snap.owner_epoch, false)
         {
@@ -89,5 +158,33 @@ impl KernelRuntime {
             }
         };
         self.finalize_turn(task_id, live_turn_out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+
+    #[test]
+    fn anti_spin_breaker_allows_spaced_turns_and_trips_on_rapid_restart_loop() {
+        let mut hist = VecDeque::new();
+        // 5 rapid restarts within 50s: still below threshold (6).
+        for i in 0..5 {
+            assert_eq!(
+                check_anti_spin_breaker(&mut hist, 1_000_000 + i * 10_000, ANTI_SPIN_WINDOW_MS, ANTI_SPIN_MAX_STARTS),
+                None
+            );
+        }
+        // 6th rapid restart within 120s trips the breaker.
+        assert_eq!(
+            check_anti_spin_breaker(&mut hist, 1_000_000 + 50_000, ANTI_SPIN_WINDOW_MS, ANTI_SPIN_MAX_STARTS),
+            Some(6)
+        );
+        // After window expires (>120s later), old timestamps are evicted and normal turn passes.
+        assert_eq!(
+            check_anti_spin_breaker(&mut hist, 1_000_000 + 200_000, ANTI_SPIN_WINDOW_MS, ANTI_SPIN_MAX_STARTS),
+            None
+        );
     }
 }

@@ -27,11 +27,22 @@ impl Drop for ActiveTaskGuard {
                 .tasks
                 .get(&self.task_id)
                 .and_then(|t| t.agent_key.clone());
+            let task_is_terminal = st
+                .tasks
+                .get(&self.task_id)
+                .map(|t| {
+                    t.archived
+                        || t.stage == Some(TaskStage::Closed)
+                        || t.status.is_terminal()
+                })
+                .unwrap_or(true);
             let requeued = if st.pending_requeue.remove(&self.task_id) {
-                if !st.queue.iter().any(|id| id == &self.task_id) {
+                if !task_is_terminal && !st.queue.iter().any(|id| id == &self.task_id) {
                     st.queue.push_back(self.task_id.clone());
+                    true
+                } else {
+                    false
                 }
-                true
             } else {
                 false
             };

@@ -142,7 +142,7 @@ impl KernelRuntime {
         }
 
         // Phase 2: wake parents whose child wave has all finished (succeeded/failed/stopped/blocked)
-        let mut active_requeue_parents: Vec<String> = Vec::new();
+        let mut active_requeue_parents: Vec<(String, String)> = Vec::new();
         let parent_candidates: Vec<(TaskSnapshot, Vec<TaskSnapshot>, String)> = {
             let st = self.read_state();
             let mut by_parent: HashMap<String, Vec<TaskSnapshot>> = HashMap::new();
@@ -161,6 +161,7 @@ impl KernelRuntime {
                 };
                 if parent.archived
                     || parent.stage == Some(TaskStage::Closed)
+                    || parent.status.is_terminal()
                     || matches!(
                         parent.status,
                         TaskStatus::Waiting | TaskStatus::Blocked | TaskStatus::ReadyForReview
@@ -180,15 +181,6 @@ impl KernelRuntime {
                         )
                     });
                 if !all_terminal {
-                    continue;
-                }
-                if st.active.contains(&pid) {
-                    // Parent is still active (likely about to enter Delegated Standby): mark
-                    // `pending_requeue` so it wakes immediately after its current turn ends.
-                    active_requeue_parents.push(pid.clone());
-                    continue;
-                }
-                if st.queue.iter().any(|q| q == &pid) {
                     continue;
                 }
                 let newest_child_ts = kids
@@ -213,6 +205,16 @@ impl KernelRuntime {
                 if st.patrol_woken_parents.get(&pid).map(String::as_str) == Some(sig.as_str()) {
                     continue;
                 }
+                if st.active.contains(&pid) {
+                    // Parent is still active (likely about to enter Delegated Standby): mark
+                    // `pending_requeue` once for this exact wave signature so it wakes once after
+                    // its current turn ends and never spins on an already-handled wave.
+                    active_requeue_parents.push((pid.clone(), sig));
+                    continue;
+                }
+                if st.queue.iter().any(|q| q == &pid) {
+                    continue;
+                }
                 out.push((parent.clone(), kids, sig));
             }
             out
@@ -220,7 +222,8 @@ impl KernelRuntime {
 
         if !active_requeue_parents.is_empty() {
             let mut st = self.write_state();
-            for pid in active_requeue_parents {
+            for (pid, sig) in active_requeue_parents {
+                st.patrol_woken_parents.insert(pid.clone(), sig);
                 st.pending_requeue.insert(pid);
             }
         }
