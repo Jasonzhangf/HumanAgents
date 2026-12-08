@@ -284,6 +284,17 @@ async function refreshAll() {
       els.turboModeBtn.textContent = isTurbo ? 'Turbo' : '手动确认';
     }
     if (els.debugToggleBtn) els.debugToggleBtn.textContent = `Debug：${state.debug ? '开' : '关'}`;
+    // Hydrate non-sensitive cached account summary BEFORE first sidebar paint so desktop/mobile
+    // never flash "账号未登录 / Daemon 未连接" while async status fetches are in flight.
+    if (!state.ztermInfo) {
+      try {
+        const cachedRaw = localStorage.getItem('ha_cached_zterm_info_v1');
+        if (cachedRaw) {
+          const parsed = JSON.parse(cachedRaw);
+          if (parsed && typeof parsed === 'object') state.ztermInfo = parsed;
+        }
+      } catch { /* ignore storage errors */ }
+    }
     renderSidebar(els.globalProjListEl, els.workspaceTreeEl);
     renderView();
     if (state.viewMode === 'agent' && state.activePanel) {
@@ -308,12 +319,40 @@ async function refreshAll() {
       }
     });
 
+    // Fast shard: fetch ZTerm account status & cluster role independently of slow remote node probes
+    // so the sidebar login card updates immediately and never gets blocked by remote timeouts or clobbered to null.
     void Promise.all([
-      apiClient.getMemoryPending().catch(() => null),
       apiClient.getZTermMachines().catch(() => null),
       apiClient.getClusterStatus().catch(() => null),
+    ]).then(([ztermRes, clusterRes]) => {
+      let changed = false;
+      if (ztermRes) {
+        state.ztermInfo = ztermRes;
+        changed = true;
+        try {
+          localStorage.setItem('ha_cached_zterm_info_v1', JSON.stringify({
+            loggedIn: Boolean(ztermRes.loggedIn),
+            daemonAvailable: Boolean(ztermRes.daemonAvailable),
+            user: ztermRes.user?.username ? { username: ztermRes.user.username } : null,
+            machines: Array.isArray(ztermRes.machines)
+              ? ztermRes.machines.map((m) => ({ hasHumanAgent: Boolean(m.hasHumanAgent), online: Boolean(m.online) }))
+              : [],
+          }));
+        } catch { /* ignore storage errors */ }
+      }
+      if (clusterRes) {
+        state.clusterStatus = clusterRes;
+        changed = true;
+      }
+      if (changed) {
+        renderSidebar(els.globalProjListEl, els.workspaceTreeEl);
+      }
+    });
+
+    void Promise.all([
+      apiClient.getMemoryPending().catch(() => null),
       nodePool.discoverNodes().catch(() => []),
-    ]).then(([memPendingRes, ztermRes, clusterRes, clusterNodes]) => {
+    ]).then(([memPendingRes, clusterNodes]) => {
       const memItems = Array.isArray(memPendingRes?.items)
         ? memPendingRes.items
         : (Array.isArray(memPendingRes?.grouped) ? memPendingRes.grouped.flatMap((g) => (Array.isArray(g.items) ? g.items : [])) : []);
@@ -328,8 +367,6 @@ async function refreshAll() {
         clusterNodes: Array.isArray(clusterNodes) ? clusterNodes : [],
         pendingMemoryTotal: globalMemCount,
         pendingMemoryByProject: memByProj,
-        ztermInfo: ztermRes,
-        clusterStatus: clusterRes,
       });
       renderSidebar(els.globalProjListEl, els.workspaceTreeEl);
       if (state.expandedRemoteNodes?.size > 0) {

@@ -271,22 +271,30 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
     </div>
   `;
   const zt = state.ztermInfo || null;
+  const ztLoading = zt === null;
   const ztLoggedIn = Boolean(zt?.loggedIn);
   const ztMachines = (Array.isArray(zt?.machines) ? zt.machines : []).filter((m) => m.hasHumanAgent);
   const ztOnlineCnt = ztMachines.filter((m) => m.online).length;
   const clusterRoleText = state.clusterStatus?.role === 'local_president'
     ? '本地节点'
     : (state.clusterStatus?.role === 'active_ceo' ? '全局主节点' : '');
+  const acctDotCls = ztLoggedIn ? 'ok' : ((ztLoading || zt?.daemonAvailable) ? 'warn' : 'off');
+  const acctTitleText = ztLoggedIn
+    ? esc(zt?.user?.username || '已登录账号')
+    : (ztLoading ? '同步账号状态中…' : '账号未登录');
+  const acctSubText = ztLoggedIn
+    ? `跨机在线 ${ztOnlineCnt}/${ztMachines.length}`
+    : (ztLoading ? '正在连接节点…' : (zt?.daemonAvailable ? '点击登录跨机互联' : 'Daemon 未连接'));
   const accountCard = `
     <div class="account-entry-card ${ztLoggedIn ? 'logged-in' : ''}">
       <div class="account-entry-info">
-        <span class="acct-dot ${ztLoggedIn ? 'ok' : (zt?.daemonAvailable ? 'warn' : 'off')}"></span>
+        <span class="acct-dot ${acctDotCls}"></span>
         <div class="account-entry-text">
-          <div class="account-entry-title">${ztLoggedIn ? esc(zt?.user?.username || '已登录账号') : '账号未登录'}${clusterRoleText ? ` · ${esc(clusterRoleText)}` : ''}</div>
-          <div class="muted" style="font-size:10px;">${ztLoggedIn ? `跨机在线 ${ztOnlineCnt}/${ztMachines.length}` : (zt?.daemonAvailable ? '点击登录跨机互联' : 'Daemon 未连接')}</div>
+          <div class="account-entry-title">${acctTitleText}${clusterRoleText ? ` · ${esc(clusterRoleText)}` : ''}</div>
+          <div class="muted" style="font-size:10px;">${acctSubText}</div>
         </div>
       </div>
-      <button type="button" class="subtle-btn" data-open-settings-modal="account" style="white-space:nowrap;">${ztLoggedIn ? '账号' : '登录'}</button>
+      <button type="button" class="subtle-btn" data-open-settings-modal="account" style="white-space:nowrap;">${ztLoggedIn ? '账号' : (ztLoading ? '账号' : '登录')}</button>
     </div>
   `;
   const globalStoppedCount = (Array.isArray(state.tasks) ? state.tasks : [])
