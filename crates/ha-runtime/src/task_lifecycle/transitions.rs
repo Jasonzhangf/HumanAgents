@@ -3,47 +3,46 @@ use super::*;
 impl KernelRuntime {
     pub fn enqueue(self: &Arc<Self>, task_id: &str) -> Result<(), KernelError> {
         {
-            let mut st = self.write_state();
-            if !st.tasks.contains_key(task_id) {
+            let st = self.read_state();
+            if !st.contains(task_id) {
                 return Err(KernelError::UnknownTask(task_id.to_string()));
             }
-            if st.active.contains(task_id) {
+            if st.is_active(task_id) {
                 return Ok(());
             }
-            if st.queue.iter().any(|id| id == task_id) {
+            if st.is_queued(task_id) {
                 drop(st);
                 self.drain_queue();
                 return Ok(());
             }
-            let _ = self.store.append(
-                &self.store.journal_path(task_id),
-                "task.queued",
-                BTreeMap::new(),
-            );
-            if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                st.tasks.insert(task_id.to_string(), rebuilt);
-            }
-            st.queue.push_back(task_id.to_string());
         }
+        // Journal append + projection + queue reconciliation in one commit; a failed append is
+        // surfaced to the caller instead of leaving a task that is queued in memory only.
+        self.commit_task_state_and_broadcast(
+            task_id,
+            TaskEvent::new("task.queued")
+                .sse("task.queued", json!({ "taskId": task_id, "queued": true })),
+            CommitEffect::enqueue(),
+        )?;
         self.drain_queue();
         Ok(())
     }
 
     fn collect_live_descendants(&self, root_ids: &[String]) -> Vec<String> {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_state();
         let mut seen: HashSet<String> = root_ids.iter().cloned().collect();
         let mut bfs: VecDeque<String> = root_ids.iter().cloned().collect();
         let mut descendants = Vec::new();
         while let Some(pid) = bfs.pop_front() {
-            for t in st.tasks.values() {
+            for t in st.tasks().values() {
                 if t.archived || t.stage == Some(TaskStage::Closed) {
                     continue;
                 }
                 if t.parent_task_id.as_deref() == Some(pid.as_str())
                     && seen.insert(t.task_id.clone())
                 {
-                    let is_live = st.active.contains(&t.task_id)
-                        || st.queue.iter().any(|q| q == &t.task_id)
+                    let is_live = st.is_active(&t.task_id)
+                        || st.is_queued(&t.task_id)
                         || matches!(
                             t.status,
                             TaskStatus::Running
@@ -78,27 +77,24 @@ impl KernelRuntime {
         if unique_ids.is_empty() {
             return Vec::new();
         }
-        let id_set: HashSet<String> = unique_ids.iter().cloned().collect();
+        // BeginStop cancels queued/deferred work and captures the completion future atomically.
+        // Keep the claim visible until its executor exits; this is not the terminal commit.
         let (txs, notifies) = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            st.queue.retain(|id| !id_set.contains(id));
-            for id in &unique_ids {
-                st.pending_requeue.remove(id);
-            }
             let mut txs = Vec::new();
             let mut notifies = Vec::new();
             for id in &unique_ids {
-                if let Some(tx) = st.abort_txs.remove(id) {
-                    txs.push(tx);
+                let (abort_tx, done) = self.begin_stop_task(id);
+                if let Some(done) = done {
+                    notifies.push(done);
                 }
-                if let Some(n) = st.done_notifies.get(id).cloned() {
-                    notifies.push(n);
+                if let Some(tx) = abort_tx {
+                    txs.push(tx);
                 }
             }
             (txs, notifies)
         };
         for tx in txs {
-            let _ = tx.send(true);
+            tx.send_replace(true);
         }
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
         for done in notifies {
@@ -106,30 +102,18 @@ impl KernelRuntime {
             if rem.is_zero() {
                 break;
             }
-            let _ = tokio::time::timeout(rem, done.notified()).await;
-        }
-        {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            for id in &unique_ids {
-                st.active.remove(id);
-                st.done_notifies.remove(id);
-                st.pending_requeue.remove(id);
-            }
+            let _ = tokio::time::timeout(rem, done).await;
         }
         let mut stopped = Vec::new();
         for tid in &unique_ids {
-            let snap_before = self
-                .state
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .tasks
-                .get(tid)
-                .cloned();
+            let snap_before = self.read_state().snapshot(tid).cloned();
             let Some(snap_b) = snap_before else {
                 continue;
             };
             let stop_summary = format!("任务「{}」已停止：{reason}", snap_b.title);
-            let _ = commit_checkpoint(
+            // A stop that cannot persist its reconciling checkpoint must not be announced as
+            // stopped: keep the task out of `stopped` and let the caller see the failure.
+            let checkpoint_result = commit_checkpoint(
                 &self.store,
                 tid,
                 CommitCheckpointInput {
@@ -148,18 +132,25 @@ impl KernelRuntime {
                     recovery_state: None,
                 },
             );
-            if let Some(rebuilt) = self.store.rebuild_task_snapshot(tid) {
-                self.state
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .tasks
-                    .insert(tid.clone(), rebuilt);
+            if let Err(err) = checkpoint_result {
+                eprintln!("[stop_task_set] checkpoint commit failed for {tid}: {err}");
+                continue;
+            }
+            if let Err(err) = self.commit_task_state_and_broadcast(
+                tid,
+                TaskEvent::new("task.updated").sse(
+                    "task.stopped",
+                    json!({ "taskId": tid, "reason": reason }),
+                ),
+                CommitEffect::terminate(),
+            ) {
+                eprintln!("[stop_task_set] task state commit failed for {tid}: {err}");
+                continue;
             }
             if reconcile_plan {
                 self.reconcile_plan_steps_on_terminal(tid, "stopped");
             }
             self.emit_explicit_session_summary_if_top_level(tid, &stop_summary);
-            self.broadcast_update("task.stopped", json!({ "taskId": tid, "reason": reason }));
             stopped.push(tid.clone());
         }
         stopped
@@ -171,8 +162,8 @@ impl KernelRuntime {
         reason: &str,
     ) -> Result<ProjectedTask, KernelError> {
         {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            if !st.tasks.contains_key(task_id) {
+            let st = self.read_state();
+            if !st.contains(task_id) {
                 return Err(KernelError::UnknownTask(task_id.to_string()));
             }
         }
@@ -194,8 +185,8 @@ impl KernelRuntime {
     /// AND automatically cascade-stop all of their descendant sub-agent tasks.
     pub async fn stop_agent_cascade(self: &Arc<Self>, agent_key: &str, reason: &str) -> Value {
         let root_ids: Vec<String> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            st.tasks
+            let st = self.read_state();
+            st.tasks()
                 .values()
                 .filter(|t| !t.archived && t.stage != Some(TaskStage::Closed))
                 .filter(|t| {
@@ -203,8 +194,8 @@ impl KernelRuntime {
                         || t.current_owner.as_deref() == Some(agent_key)
                 })
                 .filter(|t| {
-                    st.active.contains(&t.task_id)
-                        || st.queue.iter().any(|q| q == &t.task_id)
+                    st.is_active(&t.task_id)
+                        || st.is_queued(&t.task_id)
                         || matches!(
                             t.status,
                             TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created
@@ -232,11 +223,12 @@ impl KernelRuntime {
     /// project explicit agent, implicit agent, and sub-agent without re-triggering the queue.
     pub async fn stop_all_reasoning(self: &Arc<Self>, reason: &str) -> Value {
         let all_live_ids: Vec<String> = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            st.queue.clear();
-            st.pending_requeue.clear();
-            let mut ids: HashSet<String> = st.active.iter().cloned().collect();
-            for t in st.tasks.values() {
+            // Emergency brake clears the run queue through the owner, then collects every live id
+            // from one consistent read.
+            self.clear_run_queue();
+            let st = self.read_state();
+            let mut ids: HashSet<String> = st.active().iter().cloned().collect();
+            for t in st.tasks().values() {
                 if !t.archived
                     && t.stage != Some(TaskStage::Closed)
                     && matches!(
@@ -343,7 +335,7 @@ impl KernelRuntime {
         {
             let st = self.read_state();
             for tid in saved_ids {
-                if let Some(t) = st.tasks.get(&tid) {
+                if let Some(t) = st.snapshot(&tid) {
                     if !t.archived
                         && t.stage != Some(TaskStage::Closed)
                         && matches!(
@@ -356,7 +348,7 @@ impl KernelRuntime {
                     }
                 }
             }
-            for t in st.tasks.values() {
+            for t in st.tasks().values() {
                 if !t.archived
                     && t.stage != Some(TaskStage::Closed)
                     && t.status == TaskStatus::Stopped
@@ -441,36 +433,20 @@ impl KernelRuntime {
             ) {
                 eprintln!("[steer_task] task_handoff_op failed for {task_id}: {err}");
             }
-            if let Some(r2) = self.store.rebuild_task_snapshot(task_id) {
-                self.write_state().tasks.insert(task_id.to_string(), r2);
-            }
+            // One commit: the Journal already holds every steer event, so project it once and
+            // broadcast the single update that the caller and dashboards expect.
+            self.commit_task_state_and_broadcast(
+                task_id,
+                TaskEvent::new("task.updated").sse(
+                    "task.updated",
+                    json!({ "taskId": task_id, "steered": true }),
+                ),
+                CommitEffect::keep(),
+            )?;
         }
         let _ = self.waive_failed_depends_on(task_id, corrected_directive);
         self.enqueue(task_id)?;
         Ok(self.get_task(task_id).unwrap())
-    }
-
-    pub(crate) fn cache_task_snapshot(&self, task_id: &str, snapshot: TaskSnapshot) {
-        self.state
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .tasks
-            .insert(task_id.to_string(), snapshot);
-    }
-
-    /// Single authoritative task state commit funnel (`BUG-0017` / `BUG-0020`):
-    /// rebuilds the `TaskSnapshot` from the append-only `ha-store` Journal, atomically updates
-    /// `RuntimeState.tasks`, and broadcasts the SSE update event through one exit.
-    pub fn commit_task_state_and_broadcast(
-        &self,
-        task_id: &str,
-        event_kind: &str,
-        event_payload: Value,
-    ) -> Option<TaskSnapshot> {
-        let rebuilt = self.store.rebuild_task_snapshot(task_id)?;
-        self.cache_task_snapshot(task_id, rebuilt.clone());
-        self.broadcast_update(event_kind, event_payload);
-        Some(rebuilt)
     }
 
     /// Standard guarded task resume transition (`BUG-0025`): validates task existence and that the
@@ -501,8 +477,7 @@ impl KernelRuntime {
     ) -> Result<ProjectedTask, KernelError> {
         let snap = self
             .read_state()
-            .tasks
-            .get(task_id)
+            .snapshot(task_id)
             .cloned()
             .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
         if snap.archived {
@@ -524,13 +499,13 @@ impl KernelRuntime {
             "previousStatus".into(),
             Value::String(format!("{:?}", snap.status)),
         );
-        self.store
-            .append(&self.store.journal_path(task_id), "task.resumed", m)?;
         self.commit_task_state_and_broadcast(
             task_id,
-            "task.resumed",
-            json!({ "taskId": task_id, "actor": actor }),
-        );
+            TaskEvent::new("task.resumed")
+                .data(m)
+                .sse("task.resumed", json!({ "taskId": task_id, "actor": actor })),
+            CommitEffect::keep(),
+        )?;
         self.enqueue(task_id)?;
         self.get_task(task_id)
             .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))
@@ -541,57 +516,73 @@ impl KernelRuntime {
         task_id: &str,
         update: BTreeMap<String, Value>,
     ) -> Result<(), KernelError> {
-        self.store
-            .append(&self.store.journal_path(task_id), "task.updated", update)?;
         self.commit_task_state_and_broadcast(
             task_id,
-            "task.updated",
-            json!({ "taskId": task_id }),
-        );
+            TaskEvent::new("task.updated")
+                .data(update)
+                .sse("task.updated", json!({ "taskId": task_id })),
+            CommitEffect::keep(),
+        )?;
         Ok(())
     }
 
-    pub(crate) fn defer_requeue_if_active(&self, task_id: &str) -> bool {
-        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-        if st.active.contains(task_id) {
-            st.pending_requeue.insert(task_id.to_string());
-            true
-        } else {
-            false
+    /// Record a pending requeue for a task that currently holds its run slot.
+    ///
+    /// Only an active task has anything to defer, so a task that is not active reports `Ok(false)`
+    /// and the caller keeps the original enqueue path. The commit goes through the single entry so
+    /// the projection and the run index stay consistent; a failed commit is surfaced to the caller
+    /// instead of being folded into "not active", which would silently drop the deferred requeue.
+    pub(crate) fn defer_requeue_if_active(&self, task_id: &str) -> Result<bool, KernelError> {
+        if !self.read_state().is_active(task_id) {
+            return Ok(false);
         }
+        self.commit_task_state_and_broadcast(
+            task_id,
+            TaskEvent::new("task.updated").sse(
+                "task.updated",
+                json!({ "taskId": task_id, "deferredRequeue": true }),
+            ),
+            CommitEffect::defer(),
+        )?;
+        Ok(true)
     }
 
+    /// Terminal close: the close event is already on the Journal, so this commits the projection
+    /// once and releases the run slot when the executor must stop.
     pub(crate) fn apply_closed_task(
         &self,
         task_id: &str,
-        snapshot: TaskSnapshot,
         abort_active: bool,
-    ) {
-        let abort_tx = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            st.tasks.insert(task_id.to_string(), snapshot);
-            st.queue.retain(|id| id != task_id);
+    ) -> Result<TaskSnapshot, KernelError> {
+        let snapshot = self.commit_task_state_and_broadcast(
+            task_id,
+            TaskEvent::new("task.updated").sse(
+                "task.updated",
+                json!({ "taskId": task_id, "closed": true }),
+            ),
             if abort_active {
-                st.active.remove(task_id);
-                st.abort_txs.remove(task_id)
+                CommitEffect::terminate()
             } else {
-                None
-            }
-        };
-        if let Some(tx) = abort_tx {
-            let _ = tx.send(true);
-        }
+                CommitEffect::dequeue()
+            },
+        )?;
+        Ok(snapshot)
     }
 
-    pub(crate) fn cache_task_snapshot_and_dequeue(&self, task_id: &str, snapshot: TaskSnapshot) {
-        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-        st.tasks.insert(task_id.to_string(), snapshot);
-        st.queue.retain(|id| id != task_id);
-    }
-
-    pub(crate) fn dequeue_task(&self, task_id: &str) {
-        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-        st.queue.retain(|id| id != task_id);
+    /// Remove a task from the run queue without touching its snapshot.
+    ///
+    /// Returns the commit error so callers on the termination path propagate a failed index
+    /// reconciliation instead of silently leaving the task enqueued.
+    pub(crate) fn dequeue_task(&self, task_id: &str) -> Result<(), KernelError> {
+        self.commit_task_state_and_broadcast(
+            task_id,
+            TaskEvent::new("task.updated").sse(
+                "task.updated",
+                json!({ "taskId": task_id, "dequeued": true }),
+            ),
+            CommitEffect::dequeue(),
+        )?;
+        Ok(())
     }
 }
 
@@ -638,7 +629,7 @@ mod tests {
         .expect("deserialize base task snapshot");
         snap.status = status;
         snap.stage = stage;
-        rt.write_state().tasks.insert(task_id.to_string(), snap.clone());
+        rt.hydrate_task_state(task_id, snap.clone());
         snap
     }
 
@@ -651,7 +642,7 @@ mod tests {
 
     fn queued_or_active(rt: &Arc<KernelRuntime>, task_id: &str) -> bool {
         let st = rt.read_state();
-        st.active.contains(task_id) || st.queue.iter().any(|q| q == task_id)
+        st.is_active(task_id) || st.is_queued(task_id)
     }
 
     /// Matrix row: `stage == Some(TaskStage::Closed)` is never resumable, and the rejection must
@@ -723,7 +714,7 @@ mod tests {
         let (rt, dir) = isolated_runtime();
         let mut snap = install_task(&rt, "task-archived", TaskStatus::Queued, Some(TaskStage::Dispatching));
         snap.archived = true;
-        rt.write_state().tasks.insert("task-archived".to_string(), snap);
+        rt.hydrate_task_state("task-archived", snap);
 
         let err = rt
             .resume_task_by_actor("task-archived", "user")
@@ -755,7 +746,7 @@ mod tests {
         );
         let snap = rt
             .read_state()
-            .tasks
+            .tasks()
             .get("task-live-queued")
             .cloned()
             .expect("task must still be cached in RuntimeState");

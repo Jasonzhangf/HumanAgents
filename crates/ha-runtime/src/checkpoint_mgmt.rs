@@ -1,4 +1,4 @@
-use crate::KernelRuntime;
+use crate::{CommitEffect, KernelRuntime, TaskEvent};
 use ha_operators::context_op::build_checkpoints_context_prompt;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -13,7 +13,7 @@ impl KernelRuntime {
         summary: Option<&str>,
         detail: Option<&str>,
     ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
-        if !self.read_state().tasks.contains_key(task_id) {
+        if !self.read_state().contains(task_id) {
             return Err(ha_types::KernelError::UnknownTask(task_id.to_string()));
         }
         let mut m = BTreeMap::new();
@@ -27,16 +27,14 @@ impl KernelRuntime {
         if let Some(d) = detail {
             m.insert("detail".into(), Value::String(d.to_string()));
         }
-        let _ = self
-            .store
-            .append(&self.store.journal_path(task_id), "checkpoint.edited", m)?;
-        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.write_state().tasks.insert(task_id.to_string(), rebuilt);
-        }
-        self.broadcast_update(
-            "task.updated",
-            json!({ "taskId": task_id, "checkpointId": checkpoint_id, "edited": true }),
-        );
+        self.commit_task_state_and_broadcast(
+            task_id,
+            TaskEvent::new("checkpoint.edited").data(m).sse(
+                "task.updated",
+                json!({ "taskId": task_id, "checkpointId": checkpoint_id, "edited": true }),
+            ),
+            CommitEffect::keep(),
+        )?;
         Ok(self.get_task(task_id).unwrap())
     }
 
@@ -46,21 +44,19 @@ impl KernelRuntime {
         task_id: &str,
         checkpoint_id: &str,
     ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
-        if !self.read_state().tasks.contains_key(task_id) {
+        if !self.read_state().contains(task_id) {
             return Err(ha_types::KernelError::UnknownTask(task_id.to_string()));
         }
         let mut m = BTreeMap::new();
         m.insert("checkpointId".into(), Value::String(checkpoint_id.to_string()));
-        let _ = self
-            .store
-            .append(&self.store.journal_path(task_id), "checkpoint.removed", m)?;
-        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.write_state().tasks.insert(task_id.to_string(), rebuilt);
-        }
-        self.broadcast_update(
-            "task.updated",
-            json!({ "taskId": task_id, "checkpointId": checkpoint_id, "removed": true }),
-        );
+        self.commit_task_state_and_broadcast(
+            task_id,
+            TaskEvent::new("checkpoint.removed").data(m).sse(
+                "task.updated",
+                json!({ "taskId": task_id, "checkpointId": checkpoint_id, "removed": true }),
+            ),
+            CommitEffect::keep(),
+        )?;
         Ok(self.get_task(task_id).unwrap())
     }
 

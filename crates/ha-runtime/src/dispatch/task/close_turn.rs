@@ -140,18 +140,27 @@ impl KernelRuntime {
                 self.reconcile_plan_steps_on_terminal(tid, outcome);
                 match task_close_op(&self.store, tid, holder, close_roles, outcome, summary) {
                     Ok(s) => {
-                        self.apply_closed_task(tid, s.clone(), tid != task_id);
+                        // The close event is on the Journal, but memory/index reconciliation is not:
+                        // reporting success here would hand the caller a "closed" task whose run
+                        // slot and snapshot still say otherwise. Propagate instead of pretending.
+                        if let Err(e) = self.apply_closed_task(tid, tid != task_id) {
+                            return Some(err(format!(
+                                "任务 {tid} 已写入关闭事件，但状态提交失败（{e}）；运行位与快照可能不一致，请重试或由管理员核对"
+                            )));
+                        }
                         // If the closed top-level task was bound to a Ticket, resolve/reject the
                         // Ticket cleanly so linked Bugs and originator callbacks never stall.
                         if s.subagent_role.is_none() {
                             if let Some(ref bound_tkt) = s.ticket_id {
                                 let is_rej = matches!(outcome, "failed" | "stopped");
-                                let _ = self.resolve_or_reject_ticket(
+                                if let Err(e) = self.resolve_or_reject_ticket(
                                     bound_tkt,
                                     holder,
                                     is_rej,
                                     raw_summary,
-                                );
+                                ) {
+                                    return Some(err(format!("Ticket {bound_tkt} 收口失败：{e}")));
+                                }
                             }
                         }
                         self.cascade_close_reviewed_children(tid, outcome);
@@ -357,12 +366,43 @@ impl KernelRuntime {
                             &outcome,
                             Some(&user_summary),
                         ) {
-                            self.cache_task_snapshot_and_dequeue(task_id, closed_mem);
+                            // Keep the closed snapshot in memory (as the previous
+                            // `cache_task_snapshot_and_dequeue` did) so the self-closed Memory task
+                            // stays visible on lists; the funnel persists that snapshot and clears
+                            // every run-slot artefact in one step.
+                            drop(closed_mem);
+                            if let Err(e) = self.apply_closed_task(task_id, true) {
+                                // The reviewer turn already ended; keep this task-scoped failure
+                                // visible instead of broadcasting a closed event that never landed.
+                                eprintln!(
+                                    "[close_turn] memory self-close commit failed for {task_id}: {e}"
+                                );
+                                self.broadcast_update(
+                                    "task.state_anomaly",
+                                    json!({
+                                        "taskId": task_id,
+                                        "reason": "memory_self_close_commit_failed",
+                                        "error": e.to_string(),
+                                    }),
+                                );
+                                return Some(err(format!(
+                                    "Memory 自关闭已写入关闭事件，但状态提交失败（{e}）；请重试或由管理员核对 {task_id}"
+                                )));
+                            }
+                            self.broadcast_update(
+                                "task.updated",
+                                json!({ "taskId": task_id, "closed": true, "outcome": outcome }),
+                            );
+                        } else if let Err(e) = task_close_op(
+                            &self.store,
+                            task_id,
+                            "admin",
+                            &[],
+                            &outcome,
+                            Some(&user_summary),
+                        ) {
+                            return Some(err(format!("Memory 自关闭失败：{e}")));
                         }
-                        self.broadcast_update(
-                            "task.updated",
-                            json!({ "taskId": task_id, "closed": true, "outcome": outcome }),
-                        );
                     } else if has_inflight_children {
                         // Delegated Standby Law: when this parent task still has live/in-flight
                         // child tasks or open tickets, ending this coordination turn MUST NOT mark
@@ -376,31 +416,37 @@ impl KernelRuntime {
                     } else {
                         // Ensure finished task is immediately removed from pending queue so parent
                         // `has_inflight_delegations` accurately reflects that this child has completed.
-                        self.dequeue_task(task_id);
+                        if let Err(e) = self.dequeue_task(task_id) {
+                            return Some(err(format!("任务 {task_id} 出队提交失败：{e}；未完成本轮交还")));
+                        }
                         // Reconcile any remaining open plan steps before returning ownership
                         self.reconcile_plan_steps_on_terminal(task_id, &outcome);
                         // Return ownership back to creator FIRST so Reviewer ReviewReceipt is minted
                         // cleanly using the typed `explicit_verdict` directly (no outcome hack).
-                        let _ = self.return_ownership_to_creator(
+                        if let Err(e) = self.return_ownership_to_creator(
                             task_id,
                             snap,
                             holder,
                             &outcome,
                             explicit_verdict.as_deref(),
                             &user_summary,
-                        );
+                        ) {
+                            return Some(err(format!("任务 {task_id} 所有权交还失败：{e}；请核对持久化状态后重试")));
+                        }
                         // Record mandatory return summary on the bound hierarchical Ticket/Sub-Ticket:
                         // for top-level ticket-bound tasks, route through `resolve_or_reject_ticket`
                         // so Bug propagation, SSE broadcast, and originator wakeup are never bypassed.
                         if let Some(ref bound_tkt) = snap.ticket_id {
                             let is_rej = matches!(outcome.as_str(), "failed" | "stopped");
                             if snap.subagent_role.is_none() {
-                                let _ = self.resolve_or_reject_ticket(
+                                if let Err(e) = self.resolve_or_reject_ticket(
                                     bound_tkt,
                                     holder,
                                     is_rej,
                                     &user_summary,
-                                );
+                                ) {
+                                    return Some(err(format!("Ticket {bound_tkt} 收口失败：{e}")));
+                                }
                             } else {
                                 let _ = self.close_sub_ticket(
                                     bound_tkt,

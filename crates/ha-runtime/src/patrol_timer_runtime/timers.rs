@@ -3,19 +3,14 @@ use super::*;
 impl KernelRuntime {
     /// Returns `true` if `task_id` currently has an active built-in timer scheduled.
     pub fn has_pending_timer(&self, task_id: &str) -> bool {
-        self.state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        self.read_task_or_config()
             .pending_timers
             .values()
             .any(|tmr| tmr.task_id.as_deref() == Some(task_id))
     }
 
     fn save_pending_timers(&self) {
-        let items: Vec<TimerScheduleRecord> = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        let items: Vec<TimerScheduleRecord> = self.read_task_or_config()
             .pending_timers
             .values()
             .cloned()
@@ -76,9 +71,8 @@ impl KernelRuntime {
             // If the bound task is already closed/archived, retire the timer without spurious wakeup.
             if let Some(ref tid) = rec.task_id {
                 let already_done = {
-                    let st = rt.state.read().unwrap_or_else(|e| e.into_inner());
-                    st.tasks
-                        .get(tid)
+                    rt.read_state()
+                        .snapshot(tid)
                         .map(|t| t.archived || t.stage == Some(TaskStage::Closed))
                         .unwrap_or(true)
                 };
@@ -115,12 +109,12 @@ impl KernelRuntime {
             );
             if let Some(ref tid) = rec.task_id {
                 let should_wake = {
-                    let st = rt.state.read().unwrap_or_else(|e| e.into_inner());
-                    st.tasks.get(tid).map(|t| {
+                    let st = rt.read_state();
+                    st.snapshot(tid).map(|t| {
                         !t.archived
                             && t.stage != Some(TaskStage::Closed)
-                            && !st.active.contains(tid)
-                            && !st.queue.iter().any(|q| q == tid)
+                            && !st.is_active(tid)
+                            && !st.is_queued(tid)
                     })
                 }
                 .unwrap_or(false);
@@ -140,11 +134,7 @@ impl KernelRuntime {
                         .store
                         .append(&rt.store.journal_path(tid), "task.updated", upd);
                     if let Some(rebuilt) = rt.store.rebuild_task_snapshot(tid) {
-                        rt.state
-                            .write()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .tasks
-                            .insert(tid.clone(), rebuilt);
+                        rt.hydrate_task_state(tid, rebuilt);
                     }
                     let _ = rt.enqueue(tid);
                 }

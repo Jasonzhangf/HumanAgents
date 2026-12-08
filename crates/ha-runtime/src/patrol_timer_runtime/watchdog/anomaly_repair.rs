@@ -15,14 +15,14 @@ impl KernelRuntime {
         // Phase 1: detect persisted Running/Queued tasks missing from live active/queue
         let orphans: Vec<(String, String, Option<String>, String)> = {
             let st = self.read_state();
-            st.tasks
+            st.tasks()
                 .values()
                 .filter(|t| {
                     !t.archived
                         && t.stage != Some(TaskStage::Closed)
                         && matches!(t.status, TaskStatus::Running | TaskStatus::Queued)
-                        && !st.active.contains(&t.task_id)
-                        && !st.queue.iter().any(|q| q == &t.task_id)
+                        && !st.is_active(&t.task_id)
+                        && !st.is_queued(&t.task_id)
                 })
                 .map(|t| {
                     let holder = t
@@ -81,8 +81,8 @@ impl KernelRuntime {
         // Phase 1.5: immediately notify parent whenever ANY individual child enters Stopped/Failed
         // (do NOT wait for all sibling tasks to finish before alerting the dispatcher).
         let abnormal_children: Vec<(String, String, String, TaskStatus, String)> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            st.tasks
+            let st = self.read_state();
+            st.tasks()
                 .values()
                 .filter_map(|child| {
                     if child.archived
@@ -91,7 +91,7 @@ impl KernelRuntime {
                         return None;
                     }
                     let pid = child.parent_task_id.as_ref()?;
-                    let parent = st.tasks.get(pid)?;
+                    let parent = st.snapshot(pid)?;
                     if parent.archived || parent.stage == Some(TaskStage::Closed) {
                         return None;
                     }
@@ -145,8 +145,9 @@ impl KernelRuntime {
         let mut active_requeue_parents: Vec<String> = Vec::new();
         let parent_candidates: Vec<(TaskSnapshot, Vec<TaskSnapshot>, String)> = {
             let st = self.read_state();
+            let woken = self.read_task_or_config();
             let mut by_parent: HashMap<String, Vec<TaskSnapshot>> = HashMap::new();
-            for t in st.tasks.values() {
+            for t in st.tasks().values() {
                 if t.archived {
                     continue;
                 }
@@ -156,7 +157,7 @@ impl KernelRuntime {
             }
             let mut out = Vec::new();
             for (pid, mut kids) in by_parent {
-                let Some(parent) = st.tasks.get(&pid) else {
+                let Some(parent) = st.snapshot(&pid) else {
                     continue;
                 };
                 if parent.archived
@@ -182,13 +183,13 @@ impl KernelRuntime {
                 if !all_terminal {
                     continue;
                 }
-                if st.active.contains(&pid) {
+                if st.is_active(&pid) {
                     // Parent is still active (likely about to enter Delegated Standby): mark
                     // `pending_requeue` so it wakes immediately after its current turn ends.
                     active_requeue_parents.push(pid.clone());
                     continue;
                 }
-                if st.queue.iter().any(|q| q == &pid) {
+                if st.is_queued(&pid) {
                     continue;
                 }
                 let newest_child_ts = kids
@@ -210,7 +211,7 @@ impl KernelRuntime {
                     .map(|k| format!("{}:{:?}:{}", k.task_id, k.status, k.owner_epoch))
                     .collect::<Vec<_>>()
                     .join("|");
-                if st.patrol_woken_parents.get(&pid).map(String::as_str) == Some(sig.as_str()) {
+                if woken.patrol_woken_parents.get(&pid).map(String::as_str) == Some(sig.as_str()) {
                     continue;
                 }
                 out.push((parent.clone(), kids, sig));
@@ -218,11 +219,8 @@ impl KernelRuntime {
             out
         };
 
-        if !active_requeue_parents.is_empty() {
-            let mut st = self.write_state();
-            for pid in active_requeue_parents {
-                st.pending_requeue.insert(pid);
-            }
+        for pid in active_requeue_parents {
+            self.defer_requeue(&pid);
         }
 
         for (parent, kids, sig) in parent_candidates {
@@ -290,11 +288,7 @@ impl KernelRuntime {
                 upd,
             );
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(&parent.task_id) {
-                self.state
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .tasks
-                    .insert(parent.task_id.clone(), rebuilt);
+                self.hydrate_task_state(&parent.task_id, rebuilt);
             }
             let target_agent = parent
                 .current_owner
@@ -391,15 +385,15 @@ impl KernelRuntime {
         // fall back and hand it off to the project's registered Explicit Agent so Explicit can re-dispatch
         // to Implicit or close it cleanly.
         let review_candidates: Vec<(TaskSnapshot, String, String, bool)> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            st.tasks
+            let st = self.read_state();
+            let woken = self.read_task_or_config();
+            st.tasks()
                 .values()
                 .filter(|t| {
                     let parent_cannot_wake = match t.parent_task_id.as_deref() {
                         None => true,
                         Some(pid) => st
-                            .tasks
-                            .get(pid)
+                            .snapshot(pid)
                             .map(|p| {
                                 p.archived
                                     || p.stage == Some(TaskStage::Closed)
@@ -416,8 +410,8 @@ impl KernelRuntime {
                         && t.stage != Some(TaskStage::Closed)
                         && t.status == TaskStatus::ReadyForReview
                         && parent_cannot_wake
-                        && !st.active.contains(&t.task_id)
-                        && !st.queue.iter().any(|q| q == &t.task_id)
+                        && !st.is_active(&t.task_id)
+                        && !st.is_queued(&t.task_id)
                 })
                 .filter_map(|t| {
                     let raw_owner = t.current_owner.as_deref().unwrap_or("");
@@ -438,7 +432,7 @@ impl KernelRuntime {
                         }
                     }
                     let sig = format!("review:{}:{}", t.task_id, t.owner_epoch);
-                    if st.patrol_woken_parents.get(&sig).is_some() {
+                    if woken.patrol_woken_parents.get(&sig).is_some() {
                         return None;
                     }
                     Some((t.clone(), raw_owner.to_string(), sig, is_orphan_fallback))
@@ -468,11 +462,7 @@ impl KernelRuntime {
                     Some("orphan_subagent_fallback_to_explicit"),
                     Some("父任务已关闭或不存在，自动兜底回流给显式 Agent 核查并重派或收口"),
                 ) {
-                    self.state
-                        .write()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .tasks
-                        .insert(task.task_id.clone(), handed);
+                    self.hydrate_task_state(&task.task_id, handed);
                 }
                 fallback_hub
             } else {
@@ -512,11 +502,7 @@ impl KernelRuntime {
                 .store
                 .append(&self.store.journal_path(&task.task_id), "task.updated", upd);
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(&task.task_id) {
-                self.state
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .tasks
-                    .insert(task.task_id.clone(), rebuilt);
+                self.hydrate_task_state(&task.task_id, rebuilt);
             }
             self.broadcast_update(
                 "task.review_wakeup",
@@ -544,7 +530,7 @@ impl KernelRuntime {
             }
             let has_live_linked_task = tkt.linked_task_id.as_deref().map_or(false, |ltid| {
                 let st = self.read_state();
-                st.tasks.get(ltid).map_or(false, |snap| {
+                st.snapshot(ltid).map_or(false, |snap| {
                     !snap.archived && snap.stage != Some(TaskStage::Closed)
                 })
             });

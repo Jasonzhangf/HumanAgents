@@ -292,7 +292,6 @@ fn gate_dag_rejects_missing_dep_and_cycle() {
     );
     assert!(err.is_err(), "missing dependsOn must be rejected");
 
-    let mut tasks = std::collections::HashMap::new();
     let t1 = rt
         .create_task(
             TaskCreateInput { title: "A".into(), directive: "A".into(), ..Default::default() },
@@ -312,8 +311,14 @@ fn gate_dag_rejects_missing_dep_and_cycle() {
             CreateTrustLevel::Internal,
         )
         .unwrap();
-    tasks.insert(t1.snapshot.task_id.clone(), t1.snapshot.clone());
-    tasks.insert(t2.snapshot.task_id.clone(), t2.snapshot.clone());
+    // Fixture state comes from the real runtime projection: every snapshot was committed through
+    // the single task-state entry by `create_task`, never written directly into `RuntimeState`.
+    let tasks: std::collections::HashMap<String, ha_types::TaskSnapshot> = rt
+        .list_tasks(None)
+        .into_iter()
+        .map(|p| (p.snapshot.task_id.clone(), p.snapshot))
+        .collect();
+    assert!(tasks.contains_key(&t1.snapshot.task_id) && tasks.contains_key(&t2.snapshot.task_id));
     let cycle = ha_operators::dag_sched_op::validate_dag_dependencies(
         Some(&t1.snapshot.task_id),
         &[t2.snapshot.task_id.clone()],
@@ -4101,7 +4106,8 @@ async fn gate_orphan_implicit_completion_delivers_final_summary_to_ceo() {
             None,
             "PR #721 test job 已通过并具备合并条件。",
         )
-        .expect("must fall back to registered CEO rather than dropping into black hole");
+        .expect("must fall back to registered CEO rather than dropping into black hole")
+        .expect("ownership must be returned to a concrete target");
     assert_eq!(returned_to, ha_types::DEFAULT_CEO_AGENT_KEY);
 
     let ceo_chat = rt.read_chat_history(Some(ha_types::DEFAULT_CEO_AGENT_KEY));

@@ -132,14 +132,7 @@ impl KernelRuntime {
             };
             if aborted_during_backoff {
                 if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                    self.write_state()
-                        .tasks
-                        .insert(task_id.to_string(), rebuilt);
-                }
-                {
-                    let mut st = self.write_state();
-                    st.active.remove(task_id);
-                    st.abort_txs.remove(task_id);
+                    self.hydrate_task_state(task_id, rebuilt);
                 }
                 self.broadcast_update("task.updated", json!({ "taskId": task_id }));
                 return Err(());
@@ -233,14 +226,7 @@ impl KernelRuntime {
         let Some((endpoint, resolved_provider_id, resolved_key_id)) = endpoint_opt else {
             // Fall through to unified post-turn snapshot rebuild and active-lease cleanup below.
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                self.write_state()
-                    .tasks
-                    .insert(task_id.to_string(), rebuilt);
-            }
-            {
-                let mut st = self.write_state();
-                st.active.remove(task_id);
-                st.abort_txs.remove(task_id);
+                self.hydrate_task_state(task_id, rebuilt);
             }
             self.broadcast_update("task.updated", json!({ "taskId": task_id }));
             return Err(());
@@ -279,7 +265,7 @@ impl KernelRuntime {
                 allowed,
                 is_reviewer_subagent,
             )
-            .await;
+            .await?;
         Ok(crate::LiveTurnContext {
             holder: holder.clone(),
             role,

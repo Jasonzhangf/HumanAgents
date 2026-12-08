@@ -6,7 +6,7 @@ impl KernelRuntime {
         if key.is_empty() {
             return false;
         }
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_task_or_config();
         let mut any_registered = false;
         for proj in st
             .workspaces
@@ -29,7 +29,7 @@ impl KernelRuntime {
     /// an unregistered orphan key).
     pub(crate) fn resolve_registered_explicit_hub(&self, snap: &TaskSnapshot) -> String {
         let registered_agents: HashSet<String> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             st.workspaces
                 .global_projects
                 .iter()
@@ -63,12 +63,12 @@ impl KernelRuntime {
             return;
         }
         let (snap_opt, has_live_parent) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let snap = st.tasks.get(task_id).cloned();
+            let st = self.read_state();
+            let snap = st.tasks().get(task_id).cloned();
             let live_parent = snap
                 .as_ref()
                 .and_then(|s| s.parent_task_id.as_deref())
-                .and_then(|pid| st.tasks.get(pid))
+                .and_then(|pid| st.tasks().get(pid))
                 .map(|p| {
                     !p.archived
                         && p.stage != Some(TaskStage::Closed)
@@ -103,11 +103,8 @@ impl KernelRuntime {
         process_label: &str,
         file_changes: &[ha_types::FileChangeRecord],
     ) {
-        let snap_opt = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .tasks
+        let snap_opt = self.read_state()
+            .tasks()
             .get(task_id)
             .cloned();
         let Some(snap) = snap_opt else {
@@ -162,12 +159,15 @@ impl KernelRuntime {
                     recovery_state: None,
                 },
             );
-            if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                self.state
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .tasks
-                    .insert(task_id.to_string(), rebuilt);
+            if let Err(e) = self.commit_task_state_and_broadcast(
+                task_id,
+                TaskEvent::new("task.updated").sse(
+                    "task.updated",
+                    json!({ "taskId": task_id, "reviewReceiptResolved": true }),
+                ),
+                CommitEffect::keep(),
+            ) {
+                eprintln!("[review_gate] review receipt resolved commit failed for {task_id}: {e}");
             }
         }
         self.emit_explicit_session_summary_if_top_level(task_id, &resolved_summary);
@@ -178,7 +178,7 @@ impl KernelRuntime {
     /// orphan agent key. Falls back to the project's registered Explicit agent or `global:ceo`.
     fn resolve_registered_return_target(&self, snap: &TaskSnapshot, holder: &str) -> String {
         let registered_agents: HashSet<String> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             st.workspaces
                 .global_projects
                 .iter()
@@ -193,8 +193,8 @@ impl KernelRuntime {
 
         // 1. Live parent task's agent_key
         if let Some(pid) = snap.parent_task_id.as_deref() {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            if let Some(parent) = st.tasks.get(pid) {
+            let st = self.read_state();
+            if let Some(parent) = st.tasks().get(pid) {
                 if let Some(ak) = parent.agent_key.as_deref() {
                     if is_valid_receiver(ak) {
                         return ak.to_string();
@@ -240,12 +240,10 @@ impl KernelRuntime {
 
     /// Walks `parent_task_id` chain up to find the root task ID for full concurrent dispatch correlation.
     pub fn resolve_root_task_id(&self, task_id: &str) -> String {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_state();
         let mut cur = task_id.to_string();
         for _ in 0..16 {
-            let Some(parent) = st
-                .tasks
-                .get(&cur)
+            let Some(parent) = st.tasks().get(&cur)
                 .and_then(|t| t.parent_task_id.as_deref())
                 .filter(|p| !p.trim().is_empty() && *p != cur.as_str())
             else {
@@ -321,21 +319,27 @@ impl KernelRuntime {
             explicit_verdict,
             summary_note,
         );
-        if let Ok(Value::Object(map)) = serde_json::to_value(&receipt) {
-            let mut bm = BTreeMap::new();
-            for (k, v) in map {
-                bm.insert(k, v);
+        let data = match serde_json::to_value(&receipt) {
+            Ok(Value::Object(map)) => map.into_iter().collect(),
+            Ok(_) => {
+                eprintln!("[review_gate] review receipt did not serialize to an object for {parent_tid}");
+                return None;
             }
-            let _ = self
-                .store
-                .append(&self.store.journal_path(parent_tid), "review.receipt", bm);
-            if let Some(rebuilt) = self.store.rebuild_task_snapshot(parent_tid) {
-                self.state
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .tasks
-                    .insert(parent_tid.to_string(), rebuilt);
+            Err(err) => {
+                eprintln!("[review_gate] review receipt serialization failed for {parent_tid}: {err}");
+                return None;
             }
+        };
+        if let Err(err) = self.commit_task_state_and_broadcast(
+            parent_tid,
+            TaskEvent::new("review.receipt").data(data).sse(
+                "task.updated",
+                json!({ "taskId": parent_tid, "reviewReceipt": true }),
+            ),
+            CommitEffect::keep(),
+        ) {
+            eprintln!("[review_gate] review receipt commit failed for {parent_tid}: {err}");
+            return None;
         }
         self.record_dispatch_event(
             parent_tid,
@@ -357,8 +361,8 @@ impl KernelRuntime {
     /// runtime receipt (`Coding` or `Debug` tasks, OR any task that declared non-empty
     /// `writeScope` or recorded actual `file_changes`). Pure `Search`/`Simple` tasks return `false`.
     pub fn task_requires_plan_and_review(&self, tid: &str) -> bool {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        let Some(task) = st.tasks.get(tid) else {
+        let st = self.read_state();
+        let Some(task) = st.tasks().get(tid) else {
             return false;
         };
         if let Some(kind) = task.task_kind {
@@ -383,7 +387,7 @@ impl KernelRuntime {
         if has_file_changes(task) {
             return true;
         }
-        for child in st.tasks.values() {
+        for child in st.tasks().values() {
             if child.archived || child.parent_task_id.as_deref() != Some(tid) {
                 continue;
             }
@@ -406,8 +410,8 @@ impl KernelRuntime {
         if !self.task_requires_plan_and_review(tid) {
             return Ok(None);
         }
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        let Some(task) = st.tasks.get(tid) else {
+        let st = self.read_state();
+        let Some(task) = st.tasks().get(tid) else {
             return Ok(None);
         };
         // Only enforce on root Implicit orchestrator tasks (not on leaf planner/worker/reviewer
@@ -417,7 +421,7 @@ impl KernelRuntime {
             return Ok(None);
         }
         if let Some(pid) = task.parent_task_id.as_deref() {
-            if let Some(parent) = st.tasks.get(pid) {
+            if let Some(parent) = st.tasks().get(pid) {
                 let parent_is_implicit = parent
                     .agent_key
                     .as_deref()
@@ -434,9 +438,7 @@ impl KernelRuntime {
         }
         // For Explicit/CEO closing a parent task: verify ALL direct coding/debug child Implicit tasks
         // have their LATEST ReviewReceipt == `"ok"` (never pass if any sibling is unreviewed or rejected).
-        let coding_children: Vec<&TaskSnapshot> = st
-            .tasks
-            .values()
+        let coding_children: Vec<&TaskSnapshot> = st.tasks().values()
             .filter(|c| {
                 !c.archived
                     && c.parent_task_id.as_deref() == Some(tid)
@@ -472,19 +474,20 @@ impl KernelRuntime {
         outcome: &str,
         explicit_verdict: Option<&str>,
         summary_note: &str,
-    ) -> Option<String> {
+    ) -> Result<Option<String>, KernelError> {
         // Memory Approval independent Reviewer callback: record advice, auto-reject only on
         // REJECT when auto mode is enabled (APPROVE always requires human confirmation), and self-close.
         if self.complete_memory_independent_review(snap, outcome, summary_note) {
-            return None;
+            return Ok(None);
         }
-        // Approval Inbox independent Reviewer callback: record advice and self-close.
-        if self.complete_approval_independent_audit(snap, outcome, summary_note) {
-            return None;
+        // Approval Inbox independent Reviewer callback: record advice and self-close. A failed
+        // audit close is returned, not swallowed into the normal ownership handback.
+        if self.complete_approval_independent_audit(snap, outcome, summary_note)? {
+            return Ok(None);
         }
         // Memory Ontology Reconciliation Reviewer callback: parse conflicts and self-close.
         if self.complete_memory_reconcile(snap, outcome, summary_note) {
-            return None;
+            return Ok(None);
         }
         let holder_role = ConsoleAgentRole::from_agent_key(holder);
         let is_non_explicit = matches!(
@@ -494,9 +497,11 @@ impl KernelRuntime {
         let target = if is_non_explicit {
             self.resolve_registered_return_target(snap, holder)
         } else {
-            let creator = snap.creator_id.as_deref()?;
+            let Some(creator) = snap.creator_id.as_deref() else {
+                return Ok(None);
+            };
             if creator.trim().is_empty() || creator == holder || creator == "user" {
-                return None;
+                return Ok(None);
             }
             creator.to_string()
         };
@@ -520,7 +525,7 @@ impl KernelRuntime {
                 .unwrap_or(false)
                 || snap.subagent_role.is_some());
         if target.trim().is_empty() || (target == holder && !is_same_agent_subagent) {
-            return None;
+            return Ok(None);
         }
         // Independent Reviewer subagents have ALREADY minted their receipt on the parent task:
         // immediately transition the leaf Reviewer task to `Closed` so it can NEVER dangle in
@@ -545,7 +550,7 @@ impl KernelRuntime {
             .rebuild_task_snapshot(task_id)
             .map(|s| s.owner_epoch)
             .unwrap_or(snap.owner_epoch);
-        let handed_ok = if let Ok(handed) = task_handoff_op(
+        task_handoff_op(
             &self.store,
             task_id,
             holder,
@@ -554,16 +559,16 @@ impl KernelRuntime {
             target_stage,
             Some(reason),
             Some(summary_note),
-        ) {
-            self.state
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .tasks
-                .insert(task_id.to_string(), handed);
-            true
-        } else {
-            false
-        };
+        )?;
+        // Publish the persisted handoff only after projection and index reconciliation succeed.
+        self.commit_task_state_and_broadcast(
+            task_id,
+            TaskEvent::new("task.updated").sse(
+                "task.updated",
+                json!({ "taskId": task_id, "handedTo": target, "stage": target_stage }),
+            ),
+            CommitEffect::keep(),
+        )?;
 
         self.record_dispatch_event(
             task_id,
@@ -605,8 +610,8 @@ impl KernelRuntime {
                     _ => "succeeded",
                 };
                 let project_has_other_live = snap.project_id.as_deref().map(|pid| {
-                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                    st.tasks.values().any(|t| {
+                    let st = self.read_state();
+                    st.tasks().values().any(|t| {
                         t.task_id != task_id
                             && !t.archived
                             && t.project_id.as_deref() == Some(pid)
@@ -634,24 +639,18 @@ impl KernelRuntime {
             }
         }
 
-        if handed_ok {
-            Some(target)
-        } else {
-            None
-        }
+        Ok(Some(target))
     }
 
     pub(crate) fn live_child_ids(&self, parent_task_id: &str) -> Vec<String> {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        let mut ids: Vec<String> = st
-            .tasks
-            .values()
+        let st = self.read_state();
+        let mut ids: Vec<String> = st.tasks().values()
             .filter(|t| {
                 !t.archived
                     && t.parent_task_id.as_deref() == Some(parent_task_id)
                     && !matches!(t.stage, Some(TaskStage::Closed | TaskStage::ReadyForReview))
-                    && (st.active.contains(&t.task_id)
-                        || st.queue.iter().any(|q| q == &t.task_id)
+                    && (st.is_active(&t.task_id)
+                        || st.queue().iter().any(|q| q == &t.task_id)
                         || matches!(
                             t.status,
                             TaskStatus::Created
@@ -674,7 +673,7 @@ impl KernelRuntime {
     pub(crate) fn live_outgoing_ticket_ids(&self, from_task_id: &str) -> Vec<String> {
         // Read tickets.jsonl BEFORE acquiring self.state.read() so we never hold RwLock across disk I/O.
         let tickets = self.list_structured_tickets(None);
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_state();
         let mut ids: Vec<String> = tickets
             .into_iter()
             .filter(|t| {
@@ -687,11 +686,11 @@ impl KernelRuntime {
                     return false;
                 }
                 if let Some(ref ltid) = t.linked_task_id {
-                    if let Some(child) = st.tasks.get(ltid) {
+                    if let Some(child) = st.tasks().get(ltid) {
                         let still_live = !child.archived
                             && !matches!(child.stage, Some(TaskStage::Closed | TaskStage::ReadyForReview))
-                            && (st.active.contains(ltid)
-                                || st.queue.iter().any(|q| q == ltid)
+                            && (st.is_active(ltid)
+                                || st.queue().iter().any(|q| q == ltid)
                                 || matches!(
                                     child.status,
                                     TaskStatus::Created
@@ -721,9 +720,8 @@ impl KernelRuntime {
 
     pub(crate) fn cascade_close_reviewed_children(&self, parent_task_id: &str, outcome: &str) {
         let child_ids: Vec<String> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            st.tasks
-                .values()
+            let st = self.read_state();
+            st.tasks().values()
                 .filter(|t| {
                     !t.archived
                         && t.parent_task_id.as_deref() == Some(parent_task_id)
@@ -734,7 +732,7 @@ impl KernelRuntime {
                 .collect()
         };
         for cid in child_ids {
-            if let Ok(closed) = ha_operators::task_ops::task_close_op(
+            if let Ok(_) = ha_operators::task_ops::task_close_op(
                 &self.store,
                 &cid,
                 "admin",
@@ -742,15 +740,20 @@ impl KernelRuntime {
                 outcome,
                 Some("父任务已正式关闭，级联收口待验收子任务"),
             ) {
-                self.state
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .tasks
-                    .insert(cid.clone(), closed);
-                self.broadcast_update(
-                    "task.updated",
-                    json!({ "taskId": cid, "closed": true, "cascadeFromParent": parent_task_id }),
-                );
+                if let Err(err) = self.commit_task_state_and_broadcast(
+                    &cid,
+                    TaskEvent::new("task.updated").sse(
+                        "task.updated",
+                        json!({ "taskId": cid, "closed": true, "cascadeFromParent": parent_task_id }),
+                    ),
+                    CommitEffect::terminate(),
+                ) {
+                    // The close event is on the Journal but the run index still holds the child;
+                    // keep the parent's close honest by surfacing it to the operator log.
+                    eprintln!(
+                        "[cascade_close_reviewed_children] terminal commit failed for {cid}: {err}"
+                    );
+                }
             }
         }
     }
@@ -817,7 +820,7 @@ impl KernelRuntime {
     }
 
     pub(crate) fn project_exists(&self, project_id: &str) -> bool {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_task_or_config();
         st.workspaces
             .global_projects
             .iter()
@@ -828,18 +831,17 @@ impl KernelRuntime {
     pub(crate) fn notify_dag_reevaluation(&self, trigger_task_id: &str, trigger_kind: &str) {
         let (summary, parent_owner, task_title, task_status) = {
             let st = self.read_state();
-            let snap = st.tasks.get(trigger_task_id);
+            let snap = st.tasks().get(trigger_task_id);
             let proj_id = snap.and_then(|s| s.project_id.clone());
-            let scoped: HashMap<String, TaskSnapshot> = st
-                .tasks
+            let scoped: HashMap<String, TaskSnapshot> = st.tasks()
                 .iter()
                 .filter(|(_, t)| proj_id.is_none() || t.project_id == proj_id)
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
-            let summary = ha_operators::dag_sched_op::summarize_dag_state(&scoped, &st.active);
+            let summary = ha_operators::dag_sched_op::summarize_dag_state(&scoped, st.active());
             let parent_owner = snap
                 .and_then(|s| s.parent_task_id.as_deref())
-                .and_then(|pid| st.tasks.get(pid))
+                .and_then(|pid| st.tasks().get(pid))
                 .and_then(|p| p.current_owner.clone().or_else(|| p.creator_id.clone()));
             let implicit_target = parent_owner
                 .filter(|k| ConsoleAgentRole::from_agent_key(k) == ConsoleAgentRole::Implicit)

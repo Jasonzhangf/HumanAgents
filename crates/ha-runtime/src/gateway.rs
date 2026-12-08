@@ -124,12 +124,7 @@ impl OrchestrationGateway for KernelRuntime {
         self.broadcast_update(kind, payload)
     }
     fn has_active_tasks(&self) -> bool {
-        !self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .active
-            .is_empty()
+        !self.read_state().active().is_empty()
     }
     fn data_root(&self) -> &Path {
         &self.config.data_root
@@ -194,7 +189,7 @@ impl OrchestrationGateway for KernelRuntime {
     }
 
     fn read_cluster(&self) -> ClusterReadGuard<'_> {
-        ClusterReadGuard(self.state.read().unwrap_or_else(|e| e.into_inner()))
+        ClusterReadGuard(self.read_task_or_config())
     }
 
     fn write_cluster(&self) -> ClusterWriteGuard<'_> {
@@ -202,11 +197,13 @@ impl OrchestrationGateway for KernelRuntime {
     }
 
     fn task_and_cluster_snapshot(&self) -> (Vec<TaskSnapshot>, ClusterState) {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        (st.tasks.values().cloned().collect(), st.cluster.clone())
+        let cluster = self.read_task_or_config().cluster.clone();
+        let tasks = self.read_state().tasks().values().cloned().collect();
+        (tasks, cluster)
     }
 
     fn local_infra_state(&self) -> LocalInfraState {
+        let tasks: Vec<TaskSnapshot> = self.read_state().tasks().values().cloned().collect();
         let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
         st.cluster.sync_version = st.cluster.sync_version.saturating_add(1);
         let mut proj_map = std::collections::BTreeMap::new();
@@ -227,7 +224,7 @@ impl OrchestrationGateway for KernelRuntime {
         }
         let mut live_total = 0usize;
         let mut wait_total = 0usize;
-        for t in st.tasks.values() {
+        for t in &tasks {
             if t.archived {
                 continue;
             }

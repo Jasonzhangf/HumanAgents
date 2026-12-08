@@ -17,7 +17,7 @@ impl KernelRuntime {
         agy_effort: Option<String>,
         abort_rx: &mut watch::Receiver<bool>,
     ) -> (
-        std::ops::ControlFlow<()>,
+        std::ops::ControlFlow<Result<(), ha_types::KernelError>>,
         ha_types::ModelEndpointConfig,
         String,
         String,
@@ -30,7 +30,7 @@ impl KernelRuntime {
         let mut resolved_key_id = resolved_key_id;
         let flow = async {
                 let custom_prompt_opt = {
-                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                    let st = self.read_task_or_config();
                     st.provider_pool
                         .get(&resolved_provider_id)
                         .and_then(|e| e.custom_system_prompt.clone())
@@ -130,7 +130,7 @@ impl KernelRuntime {
                             .store
                             .rebuild_task_snapshot(task_id)
                             .unwrap_or_else(|| snap.clone());
-                        let has_live_children = self.read_state().tasks.values().any(|t| {
+                        let has_live_children = self.read_state().tasks().values().any(|t| {
                             t.parent_task_id.as_deref() == Some(task_id) && t.status.is_live()
                         });
                         if crate::agy_backend::should_auto_close_after_agy_turn(
@@ -142,14 +142,16 @@ impl KernelRuntime {
                                 || ConsoleAgentRole::from_agent_key(&holder)
                                     == ConsoleAgentRole::Implicit;
                             if is_sub_or_implicit {
-                                let _ = self.return_ownership_to_creator(
+                                if let Err(err) = self.return_ownership_to_creator(
                                     task_id,
                                     &latest_snap,
                                     &holder,
                                     "succeeded",
                                     None,
                                     &agy_out.response_text,
-                                );
+                                ) {
+                                    return std::ops::ControlFlow::Break(Err(err));
+                                }
                             } else {
                                 self.ensure_terminal_checkpoint_and_summary(
                                     task_id,
@@ -170,11 +172,11 @@ impl KernelRuntime {
                                 }
                             }
                         }
-                        return std::ops::ControlFlow::Break(());
+                        return std::ops::ControlFlow::Break(Ok(()));
                     }
                     Err(e) => {
                         if *abort_rx.borrow() || e.code == "task.aborted" {
-                            return std::ops::ControlFlow::Break(());
+                            return std::ops::ControlFlow::Break(Ok(()));
                         }
                         self.record_provider_outcome(
                             &resolved_provider_id,
@@ -228,7 +230,7 @@ impl KernelRuntime {
                             &tried_providers,
                             Some(json!({ "backend": "agy", "directive": snap.directive.chars().take(600).collect::<String>() })),
                         );
-                        return std::ops::ControlFlow::Break(());
+                        return std::ops::ControlFlow::Break(Ok(()));
                     }
                 }
         }.await;

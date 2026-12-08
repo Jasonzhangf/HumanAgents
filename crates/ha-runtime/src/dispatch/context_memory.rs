@@ -168,7 +168,7 @@ impl KernelRuntime {
 
                 // Idempotent lookup: if a workspace with the exact same (cwd, machineId) already exists, return it.
                 let existing = {
-                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                    let st = self.read_task_or_config();
                     st.workspaces
                         .workspaces
                         .iter()

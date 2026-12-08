@@ -136,12 +136,8 @@ impl KernelRuntime {
         if let Some(incoming_tkt) = ticket_id.filter(|s| !s.trim().is_empty()) {
             // Preserve any existing active ticket_id on the reused Main Session so concurrent
             // tickets do not clobber earlier ticket lineage.
-            let already_has_tkt = self
-                .state
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .tasks
-                .get(existing_tid)
+            let already_has_tkt = self.read_state()
+                .snapshot(existing_tid)
                 .and_then(|t| t.ticket_id.as_deref())
                 .map(|s| !s.trim().is_empty())
                 .unwrap_or(false);
@@ -153,31 +149,25 @@ impl KernelRuntime {
                         .append(&self.store.journal_path(existing_tid), "task.updated", upd);
             }
         }
-        if let Some(rebuilt) = self.store.rebuild_task_snapshot(existing_tid) {
-            self.state
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .tasks
-                .insert(existing_tid.to_string(), rebuilt);
+        // Reuse/reopen commits the Journal-projected snapshot once; a still-active session records
+        // its deferred requeue intent through the same entry.
+        let reused_is_active = self.read_state().is_active(existing_tid);
+        let effect = if reused_is_active {
+            CommitEffect::defer()
+        } else {
+            CommitEffect::keep()
+        };
+        self.commit_task_state_and_broadcast(
+            existing_tid,
+            TaskEvent::new("task.updated").sse(
+                "task.updated",
+                json!({ "taskId": existing_tid, "reused": true }),
+            ),
+            effect,
+        )?;
+        if !matches!(existing_status, TaskStatus::Waiting | TaskStatus::Blocked) && !reused_is_active {
+            self.enqueue(existing_tid)?;
         }
-        if !matches!(existing_status, TaskStatus::Waiting | TaskStatus::Blocked) {
-            let is_active = {
-                let mut st = self.write_state();
-                if st.active.contains(existing_tid) {
-                    st.pending_requeue.insert(existing_tid.to_string());
-                    true
-                } else {
-                    false
-                }
-            };
-            if !is_active {
-                let _ = self.enqueue(existing_tid);
-            }
-        }
-        self.broadcast_update(
-            "task.updated",
-            json!({ "taskId": existing_tid, "reused": true }),
-        );
         self.get_task(existing_tid)
             .ok_or_else(|| KernelError::UnknownTask(existing_tid.to_string()))
     }
@@ -226,12 +216,12 @@ impl KernelRuntime {
                 ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
             ) {
                 let existing_main = {
-                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                    let st = self.read_state();
                     let is_for_target = |t: &&TaskSnapshot| {
                         !t.archived && t.agent_key.as_deref() == Some(target_key)
                     };
                     // Prefer currently live main session; otherwise reuse/reopen the latest main session
-                    st.tasks
+                    st.tasks()
                         .values()
                         .filter(|t| {
                             is_for_target(t)
@@ -247,7 +237,7 @@ impl KernelRuntime {
                         })
                         .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
                         .or_else(|| {
-                            st.tasks
+                            st.tasks()
                                 .values()
                                 .filter(|t| is_for_target(t))
                                 .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
@@ -284,7 +274,7 @@ impl KernelRuntime {
                     }
                 });
                 let reusable = {
-                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                    let st = self.read_state();
                     let same_implicit = |t: &&TaskSnapshot| {
                         !t.archived
                             && t.subagent_role.is_none()
@@ -295,14 +285,14 @@ impl KernelRuntime {
                     };
                     // Step 1: Match by exact ticketId (live OR closed unresolved ticket -> wake it!)
                     let by_ticket = input.ticket_id.as_deref().and_then(|tkt| {
-                        st.tasks
+                        st.tasks()
                             .values()
                             .filter(|t| same_implicit(t) && t.ticket_id.as_deref() == Some(tkt))
                             .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
                     });
                     // Step 2: Match live or same-day historical session with same normalized title
                     let by_today = if by_ticket.is_none() && !norm_title.is_empty() {
-                        st.tasks
+                        st.tasks()
                             .values()
                             .filter(|t| {
                                 same_implicit(t)
@@ -338,12 +328,12 @@ impl KernelRuntime {
             }
         }
         {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_state();
             if !input.depends_on.is_empty() {
                 ha_operators::dag_sched_op::validate_dag_dependencies(
                     None,
                     &input.depends_on,
-                    &st.tasks,
+                    st.tasks(),
                 )
                 .map_err(KernelError::Invalid)?;
             }
@@ -356,7 +346,7 @@ impl KernelRuntime {
                     if !seen.insert(c) {
                         break;
                     }
-                    if let Some(p) = st.tasks.get(c) {
+                    if let Some(p) = st.tasks().get(c) {
                         if let Some(ref pp) = p.parent_task_id {
                             depth += 1;
                             cur = Some(pp.as_str());
@@ -373,7 +363,7 @@ impl KernelRuntime {
                     )));
                 }
                 let child_count = st
-                    .tasks
+                    .tasks()
                     .values()
                     .filter(|t| !t.archived && t.parent_task_id.as_deref() == Some(pid.as_str()))
                     .count();
@@ -386,7 +376,13 @@ impl KernelRuntime {
         }
         let snap = task_create_op(&self.store, input)?;
         let tid = snap.task_id.clone();
-        self.write_state().tasks.insert(tid.clone(), snap.clone());
+        // The create event is already on the Journal; commit the projection through the single entry.
+        self.commit_task_state_and_broadcast(
+            &tid,
+            TaskEvent::new("task.created")
+                .sse("task.created", json!({ "taskId": tid, "created": true })),
+            CommitEffect::keep(),
+        )?;
         if let Some(target_key) = snap.agent_key.as_deref() {
             if ConsoleAgentRole::from_agent_key(target_key) == ConsoleAgentRole::Implicit {
                 let caller_label = snap
@@ -398,7 +394,6 @@ impl KernelRuntime {
                 self.append_chat("user", &incoming, Some(target_key), Some(&tid), &[]);
             }
         }
-        self.broadcast_update("task.created", json!({ "taskId": tid }));
         if auto_dispatch {
             self.enqueue(&tid)?;
         }
@@ -458,7 +453,7 @@ mod tests {
                 "rejection must carry the parser's own Empty reason text, got: {msg}"
             );
             assert!(
-                rt.read_state().tasks.is_empty(),
+                rt.read_state().tasks().is_empty(),
                 "rejected external create must not persist any task (raw={raw:?})"
             );
         }
@@ -481,7 +476,7 @@ mod tests {
             err,
             KernelError::InboundRoleForbidden { .. }
         ));
-        assert!(rt.read_state().tasks.is_empty());
+        assert!(rt.read_state().tasks().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -493,7 +488,7 @@ mod tests {
         let created = rt
             .create_task(input_with_target(None, None), false, CreateTrustLevel::External)
             .expect("omitted target keeps the default CEO semantics");
-        assert!(rt.read_state().tasks.contains_key(&created.snapshot.task_id));
+        assert!(rt.read_state().tasks().contains_key(&created.snapshot.task_id));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -558,7 +553,7 @@ mod tests {
             }
         }
         assert!(
-            rt.read_state().tasks.is_empty(),
+            rt.read_state().tasks().is_empty(),
             "no rejected multi-field target may persist a task"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -605,7 +600,7 @@ mod tests {
                 Ok(_) => panic!("{project_ceo} must be rejected: CEO granularity is global:ceo only"),
             }
         }
-        assert!(rt.read_state().tasks.is_empty());
+        assert!(rt.read_state().tasks().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -679,7 +674,7 @@ mod tests {
             }
         }
         assert!(
-            rt.read_state().tasks.is_empty(),
+            rt.read_state().tasks().is_empty(),
             "no rejected external target may persist a task"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -721,7 +716,7 @@ mod tests {
                 reason
             );
         }
-        assert!(rt.read_state().tasks.is_empty());
+        assert!(rt.read_state().tasks().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

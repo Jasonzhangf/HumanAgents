@@ -1144,7 +1144,8 @@ async fn blackbox_approval_independent_audit_dispatches_reviewer_and_exposes_adv
         "succeeded",
         None,
         "VERDICT: REVISE\n请不要回滚，直接按单入口方案 B 补齐最小回归测试。",
-    );
+    )
+    .expect("audit callback handback must commit, not silently fail");
 
     let inbox: Value = client
         .get(format!("{base}/api/approvals/inbox"))

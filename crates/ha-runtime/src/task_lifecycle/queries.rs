@@ -36,7 +36,7 @@ impl KernelRuntime {
         project_id: Option<&str>,
         include_archived: bool,
     ) -> Vec<ProjectedTask> {
-        let snaps: Vec<TaskSnapshot> = self.state.read().unwrap().tasks.values().cloned().collect();
+        let snaps: Vec<TaskSnapshot> = self.read_state().tasks().values().cloned().collect();
         let mut out: Vec<ProjectedTask> = snaps
             .iter()
             .filter(|t| include_archived || !t.archived)
@@ -94,7 +94,7 @@ impl KernelRuntime {
     }
 
     pub fn get_task(&self, task_id: &str) -> Option<ProjectedTask> {
-        let snap = self.read_state().tasks.get(task_id).cloned()?;
+        let snap = self.read_state().snapshot(task_id).cloned()?;
         Some(self.project_task(&snap))
     }
 
@@ -104,10 +104,10 @@ impl KernelRuntime {
     /// against the original user intent without scope drift.
     pub fn resolve_origin_anchor_for_task(&self, task_id: &str) -> Option<String> {
         let (root_task_id, root_project_id, root_title, root_directive, ticket_id) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_state();
             let mut cur_id = task_id.to_string();
             let mut seen = HashSet::new();
-            let mut root_snap = st.tasks.get(&cur_id)?;
+            let mut root_snap = st.tasks().get(&cur_id)?;
             for _ in 0..12 {
                 if !seen.insert(cur_id.clone()) {
                     break;
@@ -115,7 +115,7 @@ impl KernelRuntime {
                 let Some(parent_id) = root_snap.parent_task_id.as_deref() else {
                     break;
                 };
-                if let Some(parent_snap) = st.tasks.get(parent_id) {
+                if let Some(parent_snap) = st.tasks().get(parent_id) {
                     // Stop walking across Ticket boundaries: if the current node has its own
                     // distinct ticket_id that differs from the parent's ticket_id, keep the
                     // current Ticket as the immutable Origin Anchor instead of bleeding an
@@ -185,7 +185,7 @@ impl KernelRuntime {
         ))
     }
     pub(crate) fn task_ancestor_depth(&self, snap: &TaskSnapshot) -> usize {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_state();
         let mut depth = 0usize;
         let mut cur = snap.parent_task_id.as_deref();
         let mut guard = 0usize;
@@ -195,7 +195,7 @@ impl KernelRuntime {
             if guard > 16 {
                 break;
             }
-            cur = st.tasks.get(pid).and_then(|t| t.parent_task_id.as_deref());
+            cur = st.tasks().get(pid).and_then(|t| t.parent_task_id.as_deref());
         }
         depth
     }
@@ -205,9 +205,8 @@ impl KernelRuntime {
         target_proj_id: &Option<String>,
         norm_title: &str,
     ) -> Option<(String, String)> {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        st.tasks
-            .values()
+        let st = self.read_state();
+        st.tasks().values()
             .find(|t| {
                 !t.archived
                     && t.stage != Some(TaskStage::Closed)
@@ -230,11 +229,11 @@ impl KernelRuntime {
         task_id: &str,
         sub_role: ha_types::SubagentRole,
     ) -> (bool, usize, usize) {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        let lp = st.power_mode.enabled;
+        let lp = self.read_task_or_config().power_mode.enabled;
+        let snapshots = self.read_state().tasks().clone();
         let mut total = 0usize;
         let mut same = 0usize;
-        for t in st.tasks.values() {
+        for t in snapshots.values() {
             if !t.archived
                 && t.parent_task_id.as_deref() == Some(task_id)
                 && t.subagent_role.is_some()
@@ -252,10 +251,8 @@ impl KernelRuntime {
         &self,
         task_id: &str,
     ) -> (Option<(String, String, String)>, bool) {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        let contract = st
-            .tasks
-            .values()
+        let st = self.read_state();
+        let contract = st.tasks().values()
             .filter(|t| {
                 !t.archived
                     && t.parent_task_id.as_deref() == Some(task_id)
@@ -273,7 +270,7 @@ impl KernelRuntime {
                     .filter(|s| !s.is_empty())
                     .map(|s| (t.task_id.clone(), t.title.clone(), s))
             });
-        let exhausted = st.tasks.values().any(|t| {
+        let exhausted = st.tasks().values().any(|t| {
             !t.archived
                 && t.parent_task_id.as_deref() == Some(task_id)
                 && t.subagent_role == Some(ha_types::SubagentRole::Planner)
@@ -284,7 +281,7 @@ impl KernelRuntime {
     }
 
     pub(crate) fn subagent_role_has_provider(&self, rk: &str) -> bool {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_task_or_config();
         ha_operators::provider_routing_op::resolve_role_default_config(rk, &st.subagent_defaults)
             .and_then(|c| c.provider.as_deref())
             .map(str::trim)

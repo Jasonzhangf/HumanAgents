@@ -2,7 +2,7 @@
 //! Inbox methods compose `approval` decisions and `escalate_flow` routing.
 //! Coordinates task and checkpoint effects; escalation rules remain in `ha-operators`
 //! and approval contracts remain in `ha-types`.
-use crate::{KernelRuntime, ProjectedTask};
+use crate::{CommitEffect, KernelRuntime, ProjectedTask, TaskEvent};
 use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
 use ha_operators::escalation_op::{
     build_escalation_chain_for_origin, clean_ticket_display_title, extract_ticket_id_from_text,
@@ -119,7 +119,7 @@ impl KernelRuntime {
             std::collections::HashMap<String, String>,
             HashSet<String>,
         ) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             let mut names = std::collections::HashMap::new();
             let mut reg = HashSet::new();
             for p in &st.workspaces.global_projects {
@@ -383,11 +383,8 @@ impl KernelRuntime {
         task_id: &str,
     ) -> Result<Value, KernelError> {
         let snap = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .tasks
-            .get(task_id)
+            .read_state()
+            .snapshot(task_id)
             .cloned()
             .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
         let pid = snap
@@ -487,12 +484,12 @@ impl KernelRuntime {
         snap: &TaskSnapshot,
         outcome: &str,
         summary_note: &str,
-    ) -> bool {
+    ) -> Result<bool, KernelError> {
         let Some(creator) = snap.creator_id.as_deref() else {
-            return false;
+            return Ok(false);
         };
         let Some(target_tid) = creator.strip_prefix("framework-approval-reviewer:") else {
-            return false;
+            return Ok(false);
         };
         let raw = summary_note.trim();
         let first_line = raw.lines().next().unwrap_or("").trim().to_ascii_uppercase();
@@ -524,24 +521,31 @@ impl KernelRuntime {
             reviewer_task_id: Some(snap.task_id.clone()),
             updated_at: chrono::Utc::now().to_rfc3339(),
         };
+        // The close commits through the single task-state entry FIRST. On failure nothing is
+        // published: the audit advice stays unwritten, no completion event is broadcast and this
+        // returns the real error instead of letting the caller fall back to a normal handback.
+        let mut close_map = BTreeMap::new();
+        close_map.insert("outcome".into(), Value::String(outcome.to_string()));
+        close_map.insert("summary".into(), Value::String(summary_note.to_string()));
+        close_map.insert("closedBy".into(), Value::String("framework-approval-reviewer".into()));
+        self.commit_task_state_and_broadcast(
+            &snap.task_id,
+            TaskEvent::new("task.closed")
+                .data(close_map)
+                .sse("task.updated", json!({ "taskId": snap.task_id, "auditClosed": true })),
+            CommitEffect::dequeue(),
+        )?;
+        // Only a committed close publishes the advice and the domain completion event.
         self.state
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .approval_audits
             .insert(target_tid.to_string(), advice.clone());
-        let mut close_map = BTreeMap::new();
-        close_map.insert("outcome".into(), Value::String(outcome.to_string()));
-        close_map.insert("summary".into(), Value::String(summary_note.to_string()));
-        close_map.insert("closedBy".into(), Value::String("framework-approval-reviewer".into()));
-        let _ = self.store.append(&self.store.journal_path(&snap.task_id), "task.closed", close_map);
-        if let Some(rebuilt) = self.store.rebuild_task_snapshot(&snap.task_id) {
-            self.write_state().tasks.insert(snap.task_id.clone(), rebuilt);
-        }
         self.broadcast_update(
             "approval.audit.completed",
             json!({ "taskId": target_tid, "reviewerTaskId": snap.task_id, "auditAdvice": advice }),
         );
-        true
+        Ok(true)
     }
 
     pub async fn resolve_approval_inbox_batch(

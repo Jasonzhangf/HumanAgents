@@ -55,7 +55,7 @@ impl KernelRuntime {
             ConsoleAgentRole::Ceo | ConsoleAgentRole::Memory
         );
         let is_turbo = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             st.sandbox_mode == SandboxMode::Turbo
         };
         let port = self.config.port;

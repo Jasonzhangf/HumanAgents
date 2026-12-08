@@ -259,8 +259,8 @@ impl KernelRuntime {
                 let norm_new_title = title.trim().to_lowercase();
                 if !norm_new_title.is_empty() {
                     let dup_child = {
-                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                        st.tasks.values().find_map(|t| {
+                        let st = self.read_state();
+                        st.tasks().values().find_map(|t| {
                             if !t.archived
                                 && t.parent_task_id.as_deref() == Some(task_id)
                                 && t.subagent_role == parsed_subagent_role
@@ -294,8 +294,8 @@ impl KernelRuntime {
                 // reviewers on the same parent and cap review rejections at 2 rounds.
                 if matches!(parsed_subagent_role, Some(ha_types::SubagentRole::Reviewer)) {
                     let (has_live_reviewer, rejected_count) = {
-                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                        let live_rev = st.tasks.values().any(|t| {
+                        let st = self.read_state();
+                        let live_rev = st.tasks().values().any(|t| {
                             !t.archived
                                 && t.parent_task_id.as_deref() == Some(task_id)
                                 && t.subagent_role == Some(ha_types::SubagentRole::Reviewer)
@@ -308,8 +308,7 @@ impl KernelRuntime {
                                 )
                         });
                         let rej_cnt = st
-                            .tasks
-                            .get(task_id)
+                            .snapshot(task_id)
                             .map(|p| {
                                 p.review_receipts
                                     .iter()

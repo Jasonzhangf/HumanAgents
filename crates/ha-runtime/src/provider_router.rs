@@ -4,7 +4,7 @@ use ha_operators::codex_oauth_op::CODEX_DEFAULT_BASE_URL;
 
 impl KernelRuntime {
     pub fn get_provider_pool_config(&self) -> Value {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_task_or_config();
         let pool: Vec<Value> = st
             .provider_pool
             .values()
@@ -145,7 +145,7 @@ impl KernelRuntime {
         let max_probes = if role_key == "ceo" { 16 } else { 1 };
         for _ in 0..max_probes {
             let fallback_spec = {
-                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                let st = self.read_task_or_config();
                 ha_operators::provider_routing_op::resolve_next_fallback_provider_spec(
                     role_key,
                     tried_providers,
@@ -204,7 +204,7 @@ impl KernelRuntime {
             "explicit"
         };
         let (candidate_entry, chosen_model) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             let role_cfg = ha_operators::provider_routing_op::resolve_role_default_config(
                 role_key,
                 &st.subagent_defaults,
@@ -345,10 +345,7 @@ impl KernelRuntime {
         }
 
         if self.config.provider_mode == "fake" || !self.config.default_endpoint.base_url.trim().is_empty() {
-            let fallback_pid = self
-                .state
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
+            let fallback_pid = self.read_task_or_config()
                 .default_provider_id
                 .clone()
                 .unwrap_or_else(|| "default".into());
@@ -370,7 +367,7 @@ impl KernelRuntime {
         let ep = self.resolve_live_endpoint_for_task(snap).await?;
         let role_key = Self::role_routing_key_for_task(snap);
         let (provider_id, kind) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             let role_cfg = ha_operators::provider_routing_op::resolve_role_default_config(
                 role_key,
                 &st.subagent_defaults,
@@ -437,8 +434,10 @@ impl KernelRuntime {
     ) -> Result<ModelEndpointConfig, String> {
         let role_key = Self::role_routing_key_for_task(snap);
 
+        // Provider routing is a non-task config domain, so it reads the whole runtime state through
+        // the config lock; the task-state projection is not the owner of these fields.
         let (entry_opt, chosen_model, role_cfg_cloned) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             let role_cfg = ha_operators::provider_routing_op::resolve_role_default_config(
                 role_key,
                 &st.subagent_defaults,
@@ -831,17 +830,12 @@ impl KernelRuntime {
                     .store
                     .append(&self.store.journal_path(parent_tid), "provider.escalation", pinp);
                 if let Some(rebuilt_p) = self.store.rebuild_task_snapshot(parent_tid) {
-                    self.write_state().tasks.insert(parent_tid.clone(), rebuilt_p);
+                    self.hydrate_task_state(parent_tid, rebuilt_p);
                 }
-                let parent_active = {
-                    let mut st = self.write_state();
-                    if st.active.contains(parent_tid) {
-                        st.pending_requeue.insert(parent_tid.clone());
-                        true
-                    } else {
-                        false
-                    }
-                };
+                let parent_active = self.read_state().is_active(parent_tid);
+                if parent_active {
+                    self.defer_requeue(parent_tid);
+                }
                 if !parent_active {
                     let _ = self.enqueue(parent_tid);
                 }
@@ -863,7 +857,9 @@ impl KernelRuntime {
             None,
             Some(err_summary),
         );
-        let _ = self.return_ownership_to_creator(task_id, snap, holder, "failed", None, err_summary);
+        if let Err(err) = self.return_ownership_to_creator(task_id, snap, holder, "failed", None, err_summary) {
+            self.report_task_state_commit_failure(task_id, "terminal_failure_handback_failed", &err);
+        }
     }
 
 }

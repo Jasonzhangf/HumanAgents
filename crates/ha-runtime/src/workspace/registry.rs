@@ -1,7 +1,7 @@
 use super::*;
 impl KernelRuntime {
     pub fn list_workspaces(&self) -> WorkspaceRegistry {
-        let mut reg = self.read_state().workspaces.clone();
+        let mut reg = self.read_task_or_config().workspaces.clone();
         let projected_tasks: Vec<ha_types::TaskSnapshot> = self
             .list_tasks(None)
             .into_iter()
@@ -226,7 +226,7 @@ impl KernelRuntime {
         });
 
         let endpoint_url = {
-            let st = self.read_state();
+            let st = self.read_task_or_config();
             st.cluster
                 .peers
                 .get(remote_node_id)

@@ -20,6 +20,7 @@ pub mod stats;
 mod storage;
 pub mod system_metrics;
 mod task_archive;
+mod task_state;
 mod browser_bridge;
 mod tickets;
 mod turn_loop;
@@ -38,6 +39,7 @@ pub use projection::{
     AgentNode, ProjectNode, ProjectedTask, TaskLiveStats, WorkspaceNode, WorkspaceRegistry,
 };
 pub use task_lifecycle::CreateTrustLevel;
+pub(crate) use task_state::{CommitEffect, TaskEvent};
 
 use crate::workspace::{load_or_init_workspaces, load_runtime_settings, write_file_atomic};
 use ha_config::KernelRuntimeConfig;
@@ -56,7 +58,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
-use tokio::sync::{broadcast, watch, Notify};
+use tokio::sync::{broadcast, Notify};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -95,12 +97,10 @@ pub(crate) struct LiveTurnContext {
 }
 
 pub(crate) struct RuntimeState {
-    pub(crate) tasks: HashMap<String, TaskSnapshot>,
-    pub(crate) active: HashSet<String>,
-    pub(crate) queue: VecDeque<String>,
-    pub(crate) pending_requeue: HashSet<String>,
-    pub(crate) abort_txs: HashMap<String, watch::Sender<bool>>,
-    pub(crate) done_notifies: HashMap<String, Arc<Notify>>,
+    /// Task snapshots and their derived run indexes live in `task_state::TaskStateFields`, a module
+    /// with no descendants. Its fields are therefore unreachable here: this crate root cannot write
+    /// `tasks` / `active` / `queue` either. Use `KernelRuntime::commit_task_state_and_broadcast`.
+    pub(crate) task_state: task_state::TaskStateFields,
     pub(crate) live_turn_contexts: HashMap<String, LiveTurnContext>,
     pub(crate) project_overrides: HashMap<String, ProjectConcurrencyConfig>,
     pub(crate) workspaces: WorkspaceRegistry,
@@ -135,6 +135,8 @@ pub struct KernelRuntime {
     pub store: JsonlStore,
     pub(crate) client: Client,
     pub(crate) state: RwLock<RuntimeState>,
+    /// Per-task serialization for the single state commit entry.
+    pub(crate) task_commits: task_state::TaskCommitLocks,
     event_tx: broadcast::Sender<Value>,
     pub(crate) pending_http_tunnels: std::sync::Mutex<
         HashMap<String, tokio::sync::oneshot::Sender<ha_operators::zterm_bridge_op::ZTermHttpTunnelResponse>>,
@@ -189,12 +191,7 @@ impl KernelRuntime {
             store,
             client,
             state: RwLock::new(RuntimeState {
-                tasks: HashMap::new(),
-                active: HashSet::new(),
-                queue: VecDeque::new(),
-                pending_requeue: HashSet::new(),
-                abort_txs: HashMap::new(),
-                done_notifies: HashMap::new(),
+                task_state: task_state::TaskStateFields::default(),
                 live_turn_contexts: HashMap::new(),
                 project_overrides: saved_overrides,
                 workspaces,
@@ -223,6 +220,7 @@ impl KernelRuntime {
                 task_live_stats: HashMap::new(),
                 approval_audits: HashMap::new(),
             }),
+            task_commits: task_state::TaskCommitLocks::new(),
             event_tx,
             pending_http_tunnels: std::sync::Mutex::new(HashMap::new()),
             sse_tunnel_tx,
@@ -250,11 +248,27 @@ impl KernelRuntime {
         runtime
     }
 
-    pub(crate) fn read_state(&self) -> std::sync::RwLockReadGuard<'_, RuntimeState> {
+    /// Read-only task-state projection. Task fields are owned by `task_state`, so this is the only
+    /// way to observe them and it never yields `&mut`.
+    pub(crate) fn read_state(&self) -> task_state::TaskState<'_> {
+        task_state::TaskState::new(self.state.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Read access to the whole runtime state, for the non-task domains (config, cluster, patrol,
+    /// timers, provider pool). Task fields reached through it are still immutable, because
+    /// `task_state::TaskStateFields` exposes nothing outside its own module.
+    pub(crate) fn read_task_or_config(&self) -> std::sync::RwLockReadGuard<'_, RuntimeState> {
         self.state.read().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Write access to the non-task runtime domains (config, cluster, patrol, timers, gateways).
     pub(crate) fn write_state(&self) -> std::sync::RwLockWriteGuard<'_, RuntimeState> {
+        self.state.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Write access to the whole runtime state. Task fields are still unreachable through it: they
+    /// live in `task_state::TaskStateFields`, whose private fields no other module can name.
+    pub(crate) fn write_task_state(&self) -> std::sync::RwLockWriteGuard<'_, RuntimeState> {
         self.state.write().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -289,7 +303,7 @@ impl KernelRuntime {
     }
 
     pub(crate) fn remaining_task_error_backoff(&self, task_id: &str) -> Option<(u32, std::time::Duration)> {
-        let st = self.read_state();
+        let st = self.read_task_or_config();
         let &(count, until) = st.task_error_backoff.get(task_id)?;
         let now = Instant::now();
         if until > now {
@@ -392,7 +406,7 @@ impl KernelRuntime {
                     snap.title.clone(),
                 ));
             }
-            self.state.write().unwrap_or_else(|e| e.into_inner()).tasks.insert(tid, snap);
+            self.hydrate_task_state(&tid, snap);
         }
 
         // Global Startup Restart-Storm Gate (replaces per-task/per-agent restart approvals):
@@ -479,7 +493,10 @@ impl KernelRuntime {
                         .unwrap_or(false);
                     if should_wake_holder {
                         if let Some(p) = self.get_task(linked_tid) {
-                            let _ = self.reuse_or_reopen_session(
+                            // Startup recovery is a background path: it has no caller to return to,
+                            // so a failed wake stays visible as a task-scoped anomaly instead of
+                            // being silently dropped while the Ticket looks recovered.
+                            if let Err(err) = self.reuse_or_reopen_session(
                                 linked_tid,
                                 p.snapshot.status,
                                 p.snapshot.stage == Some(TaskStage::Closed),
@@ -491,7 +508,21 @@ impl KernelRuntime {
                                 Some(&tkt.ticket_id),
                                 &[],
                                 "重启唤醒未关闭 Ticket",
-                            );
+                            ) {
+                                eprintln!(
+                                    "[startup] reopen/wake failed for {linked_tid} (ticket {ticket}): {err}",
+                                    ticket = tkt.ticket_id
+                                );
+                                self.broadcast_update(
+                                    "task.state_anomaly",
+                                    json!({
+                                        "taskId": linked_tid,
+                                        "ticketId": tkt.ticket_id,
+                                        "reason": "server_restart_wake_failed",
+                                        "error": err.to_string(),
+                                    }),
+                                );
+                            }
                         }
                     }
                 }
@@ -502,9 +533,7 @@ impl KernelRuntime {
     }
 
     pub fn get_safety_guard(&self) -> ha_types::SafetyGuardConfig {
-        self.state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        self.read_task_or_config()
             .safety_guard
             .clone()
     }
@@ -541,11 +570,8 @@ impl KernelRuntime {
         arguments: BTreeMap<String, Value>,
     ) -> Result<ha_types::ToolResult, KernelError> {
         let snap = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .tasks
-            .get(task_id)
+            .read_state()
+            .snapshot(task_id)
             .cloned()
             .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
         let holder = snap
@@ -582,9 +608,7 @@ impl KernelRuntime {
     }
 
     pub fn get_startup_inference_gate(&self) -> StartupInferenceGateState {
-        self.state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        self.read_task_or_config()
             .startup_inference_gate
             .clone()
     }
@@ -1347,7 +1371,7 @@ mod tests {
             "the notice must not leak into the origin anchor: {anchor}"
         );
         assert!(
-            !rt.state.read().unwrap().queue.iter().any(|q| q == &tid),
+            !rt.read_state().is_queued(&tid),
             "a refused approval must not queue the task"
         );
         let ap = snap.pending_approval.clone().expect("request still pending");
@@ -2093,7 +2117,12 @@ mod tests {
             None,
             "done",
         );
-        assert_eq!(handed.as_deref(), Some("global:implicit"));
+        assert_eq!(
+            handed
+                .expect("ownership handback to creator must succeed")
+                .as_deref(),
+            Some("global:implicit")
+        );
         assert_eq!(
             rt.get_task(&child.snapshot.task_id).unwrap().snapshot.status,
             TaskStatus::ReadyForReview
@@ -2544,11 +2573,7 @@ mod tests {
             Some("孤儿子任务已完成，等待接管"),
         )
         .unwrap();
-        rt.state
-            .write()
-            .unwrap()
-            .tasks
-            .insert(child.snapshot.task_id.clone(), handed);
+        rt.hydrate_task_state(&child.snapshot.task_id, handed);
 
         let res = rt.inspect_task_anomalies();
         let woken = res["wokenReviewers"].as_array().unwrap();
@@ -2664,7 +2689,7 @@ mod tests {
         // Simulate Explicit Main Session currently active (busy processing request #1),
         // then user sends request #2 -> under default Queue mode, MUST enqueue into editable
         // composer queue (never hijacking running implicit), and auto-flush once idle.
-        rt.write_state().active.insert(t1.clone());
+        rt.claim_active_for_test(&t1);
         let r2 = rt
             .receive_chat_with_provider(
                 "顺便检查缓存命中率统计接口",
@@ -2682,7 +2707,7 @@ mod tests {
             .edit_queued_prompt(&qid, "顺便检查缓存命中率与延迟统计接口")
             .expect("queued prompt must be editable before flush");
         assert!(edited.text.contains("延迟统计"));
-        rt.write_state().active.remove(&t1);
+        rt.release_active_for_test(&t1);
         rt.flush_queued_prompts_if_agent_idle(&explicit_key).await;
         assert!(
             rt.list_queued_prompts(Some(&explicit_key)).is_empty(),
@@ -2791,7 +2816,7 @@ mod tests {
             &tried,
             None,
         );
-        let woke_handler = rt.read_state().tasks.values().any(|t| {
+        let woke_handler = rt.read_state().tasks().values().any(|t| {
             (t.agent_key.as_deref() == Some(explicit_key.as_str())
                 && t.directive.contains("隐式执行 Provider 失败上报"))
                 || (t.agent_key.as_deref() == Some(ha_types::DEFAULT_CEO_AGENT_KEY)
@@ -2821,9 +2846,7 @@ mod tests {
             CreateTrustLevel::Internal,
             )
             .unwrap();
-        rt.write_state()
-            .active
-            .insert(imp_task.snapshot.task_id.clone());
+        rt.claim_active_for_test(&imp_task.snapshot.task_id);
         rt.escalate_terminal_task_failure(
             &sub_task.snapshot.task_id,
             &sub_task.snapshot,
@@ -2839,13 +2862,10 @@ mod tests {
         );
         assert!(
             rt.read_state()
-                .pending_requeue
-                .contains(&imp_task.snapshot.task_id),
+                .has_pending_requeue(&imp_task.snapshot.task_id),
             "subagent provider failure while parent Implicit is active MUST mark pending_requeue"
         );
-        rt.write_state()
-            .active
-            .remove(&imp_task.snapshot.task_id);
+        rt.release_active_for_test(&imp_task.snapshot.task_id);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2942,14 +2962,15 @@ mod tests {
         let tid = created.snapshot.task_id;
         let future_now = chrono::Utc::now() + chrono::Duration::seconds(900);
         {
-            let mut st = rt.write_state();
-            if let Some(snap) = st.tasks.get_mut(&tid) {
+            if let Some(mut snap) = rt.committed_snapshot(&tid) {
                 snap.status = TaskStatus::Running;
                 snap.stage = Some(TaskStage::Executing);
+                rt.hydrate_task_state(&tid, snap);
             }
-            st.active.insert(tid.clone());
+            rt.claim_active_for_test(&tid);
             // Set prior stall count to 2 so attempt 3 escalates to explicit hub wakeup.
-            st.patrol_woken_parents
+            rt.write_state()
+                .patrol_woken_parents
                 .insert(format!("stall-count:{tid}"), "2".into());
         }
 
@@ -3444,6 +3465,176 @@ mod tests {
             .unwrap();
         assert!(!spin_blocked.ok && spin_blocked.output.contains("审查打回次数熔断"));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Ticket close must install the closed projection and clear the run queue in ONE commit.
+    ///
+    /// The regression this pins: installing the rebuilt snapshot first and dequeuing separately
+    /// left a window where a failed dequeue still broadcast `closed`, so a closed task stayed in
+    /// the run queue and could be dispatched again.
+    #[tokio::test]
+    async fn ticket_close_commits_closed_projection_and_dequeue_together() {
+        let dir = std::env::temp_dir().join(format!("ha-tkt-close-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "ticket bound task".into(),
+                    directive: "close through ticket".into(),
+                    project_id: Some("p1".into()),
+                    creator_id: Some("p1:implicit".into()),
+                    initial_owner: Some("p1:implicit".into()),
+                    agent_key: Some("p1:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let tid = task.snapshot.task_id.clone();
+        let tkt = rt
+            .mint_dispatch_ticket(
+                "p1",
+                None,
+                "bound ticket",
+                "close me",
+                "p1:implicit",
+                None,
+                "p1:implicit",
+                Some(&tid),
+            )
+            .unwrap();
+        // Put the task in the run queue through the single entry, without starting an executor.
+        rt.commit_task_state_and_broadcast(
+            &tid,
+            TaskEvent::new("task.updated").sse("task.updated", json!({ "taskId": tid })),
+            CommitEffect::enqueue(),
+        )
+        .unwrap();
+        assert!(rt.read_state().is_queued(&tid), "precondition: task is queued");
+
+        rt.resolve_or_reject_ticket(&tkt.ticket_id, "p1:implicit", false, "已完成并验收")
+            .expect("ticket resolution must commit the bound task close");
+
+        let closed = rt.get_task(&tid).expect("closed snapshot must stay visible");
+        assert_eq!(closed.snapshot.stage, Some(TaskStage::Closed));
+        assert!(
+            !rt.read_state().is_queued(&tid),
+            "the same close commit must remove the task from the run queue"
+        );
+        // A ticket whose bound task cannot close must surface the failure. Baseline skipped it
+        // (`if let Ok(..)` with no else) while the ticket still reported itself resolved.
+        let blocked = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "ticket bound task 2".into(),
+                    directive: "close must fail".into(),
+                    project_id: Some("p1".into()),
+                    creator_id: Some("p1:implicit".into()),
+                    initial_owner: Some("p1:implicit".into()),
+                    agent_key: Some("p1:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let blocked_tid = blocked.snapshot.task_id.clone();
+        let blocked_tkt = rt
+            .mint_dispatch_ticket(
+                "p1",
+                None,
+                "bound ticket 2",
+                "close must fail",
+                "p1:implicit",
+                None,
+                "p1:implicit",
+                Some(&blocked_tid),
+            )
+            .unwrap();
+        let blocked_journal = rt.store.journal_path(&blocked_tid);
+        std::fs::remove_file(&blocked_journal).expect("journal exists before breaking it");
+        std::fs::create_dir(&blocked_journal).expect("create blocking directory");
+        let failed = rt.resolve_or_reject_ticket(
+            &blocked_tkt.ticket_id,
+            "p1:implicit",
+            false,
+            "不得静默结案",
+        );
+        assert!(
+            failed.is_err(),
+            "a bound task that cannot close must surface the failure, got {failed:?}"
+        );
+        assert!(
+            !matches!(
+                rt.get_task(&blocked_tid).map(|t| t.snapshot.stage),
+                Some(Some(TaskStage::Closed))
+            ),
+            "no in-memory projection may claim a close that never committed"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A failed ownership handback must surface as an error, never as a completed return.
+    ///
+    /// The regression this pins: `return_ownership_to_creator` folded a failed commit into
+    /// `Ok(None)`, so callers saw a legal-looking handback while the creator was never told.
+    #[tokio::test]
+    async fn ownership_handback_surfaces_journal_failure_instead_of_reporting_success() {
+        let dir = std::env::temp_dir().join(format!("ha-handback-fail-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "handback failure".into(),
+                    directive: "must fail loud".into(),
+                    project_id: Some("p1".into()),
+                    creator_id: Some("global:ceo".into()),
+                    initial_owner: Some("p1:implicit".into()),
+                    agent_key: Some("p1:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let tid = task.snapshot.task_id.clone();
+        // Break the task journal for real: a directory cannot be opened as an append-only file.
+        let journal = rt.store.journal_path(&tid);
+        std::fs::remove_file(&journal).expect("journal exists before breaking it");
+        std::fs::create_dir(&journal).expect("create blocking directory");
+
+        let res = rt.return_ownership_to_creator(
+            &tid,
+            &task.snapshot,
+            "p1:implicit",
+            "succeeded",
+            None,
+            "done",
+        );
+        assert!(
+            res.is_err(),
+            "a handback that never reached the Journal must return Err, got {res:?}"
+        );
+        assert!(
+            !matches!(
+                rt.get_task(&tid).map(|t| t.snapshot.stage),
+                Some(Some(TaskStage::ReadyForReview))
+            ),
+            "no projection may claim the handback succeeded"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

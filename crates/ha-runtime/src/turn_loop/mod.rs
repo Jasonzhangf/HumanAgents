@@ -30,15 +30,16 @@ mod tool_exec;
 pub use context::AgentDebugContextProjection;
 
 impl KernelRuntime {
-    pub(crate) async fn run_task(self: &Arc<Self>, task_id: &str) {
-        let (abort_tx, mut abort_rx) = watch::channel(false);
-        let snap = {
-            let mut st = self.write_state();
-            st.abort_txs.insert(task_id.to_string(), abort_tx);
-            match st.tasks.get(task_id).cloned() {
-                Some(s) => s,
-                None => return,
-            }
+    pub(crate) async fn run_task(
+        self: &Arc<Self>,
+        task_id: &str,
+        mut abort_rx: watch::Receiver<bool>,
+    ) {
+        if *abort_rx.borrow() {
+            return;
+        }
+        let Some(snap) = self.committed_snapshot(task_id) else {
+            return;
         };
 
         let holder = snap
@@ -50,7 +51,7 @@ impl KernelRuntime {
         if let Ok(leased) =
             task_acquire_lease_op(&self.store, task_id, &holder, snap.owner_epoch, false)
         {
-            self.write_state().tasks.insert(task_id.to_string(), leased);
+            self.hydrate_task_state(task_id, leased);
         }
         let _ = self
             .store
@@ -60,7 +61,7 @@ impl KernelRuntime {
                 m
             });
         if let Some(r) = self.store.rebuild_task_snapshot(task_id) {
-            self.write_state().tasks.insert(task_id.to_string(), r);
+            self.hydrate_task_state(task_id, r);
         }
         self.broadcast_update("task.started", json!({ "taskId": task_id }));
 

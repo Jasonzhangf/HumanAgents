@@ -339,23 +339,19 @@ pub fn collect_system_metrics_blocking(
 
 impl KernelRuntime {
     pub fn power_mode_config(&self) -> PowerModeConfig {
-        self.state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        self.read_task_or_config()
             .power_mode
             .clone()
     }
 
     pub fn latest_system_metrics(&self) -> Option<SystemMetricsSnapshot> {
-        self.state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        self.read_task_or_config()
             .latest_system_metrics
             .clone()
     }
 
     pub fn current_power_throttle(&self) -> ThrottleDecision {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_task_or_config();
         evaluate_power_throttle(
             &st.power_mode,
             self.config.max_concurrent_tasks,
@@ -368,14 +364,14 @@ impl KernelRuntime {
     }
 
     pub fn should_pause_background_patrols(&self) -> bool {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_task_or_config();
         st.power_mode.enabled && st.power_mode.pause_background_patrols
     }
 
     pub async fn sample_and_update_system_metrics(self: &Arc<Self>) -> SystemMetricsSnapshot {
         let (active_tasks, queued_tasks) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            (st.active.len(), st.queue.len())
+            let st = self.read_state();
+            (st.active().len(), st.queue().len())
         };
         let data_root = self.config.data_root.clone();
         let snap = tokio::task::spawn_blocking(move || {
@@ -403,7 +399,7 @@ impl KernelRuntime {
                 st.latest_system_metrics.as_ref(),
             )
             .pause_new_tasks;
-            prev_throttled && !now_throttled && !st.queue.is_empty()
+            prev_throttled && !now_throttled && !st.task_state.queue().is_empty()
         };
         if should_drain {
             self.drain_queue();
@@ -412,7 +408,7 @@ impl KernelRuntime {
     }
 
     pub fn compute_resource_impact_summary(&self) -> Option<ResourceImpactSummary> {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_task_or_config();
         let samples: Vec<SystemMetricsSnapshot> = st.system_metrics_history.iter().cloned().collect();
         if samples.is_empty() {
             return st
@@ -429,7 +425,7 @@ impl KernelRuntime {
     pub fn record_periodic_host_resource_summary(&self, trigger: &str) -> Option<String> {
         let summary = self.compute_resource_impact_summary()?;
         let (node_id, power, throttle) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             let th = evaluate_power_throttle(
                 &st.power_mode,
                 self.config.max_concurrent_tasks,
@@ -530,7 +526,7 @@ impl KernelRuntime {
         };
         let resource_summary = self.compute_resource_impact_summary();
         let (node_id, power_mode, throttle) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             let throttle = evaluate_power_throttle(
                 &st.power_mode,
                 self.config.max_concurrent_tasks,

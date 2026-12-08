@@ -40,11 +40,11 @@ impl KernelRuntime {
                                 .unwrap_or(0)
                         };
                         let (is_active, is_queued, children_obs) = {
-                            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                            let active = st.active.contains(tid);
-                            let queued = st.queue.iter().any(|q| q == tid);
+                            let st = self.read_state();
+                            let active = st.is_active(tid);
+                            let queued = st.is_queued(tid);
                             let kids: Vec<serde_json::Value> = st
-                                .tasks
+                                .tasks()
                                 .values()
                                 .filter(|c| !c.archived && c.parent_task_id.as_deref() == Some(tid))
                                 .map(|c| {
@@ -61,8 +61,8 @@ impl KernelRuntime {
                                         "agentKey": c.agent_key,
                                         "status": c.status,
                                         "stage": c.stage,
-                                        "isActivelyRunning": st.active.contains(&c.task_id),
-                                        "isQueued": st.queue.iter().any(|q| q == &c.task_id),
+                                        "isActivelyRunning": st.is_active(&c.task_id),
+                                        "isQueued": st.is_queued(&c.task_id),
                                         "idleSeconds": calc_idle_secs(&c.updated_at),
                                         "blockedReason": c_blocked_reason,
                                     })
@@ -166,7 +166,7 @@ impl KernelRuntime {
                     .unwrap_or(1);
                 match task_handoff_op(&self.store, tid, holder, to, epoch, stage, reason, None) {
                     Ok(s) => {
-                        self.cache_task_snapshot(tid, s.clone());
+                        self.hydrate_task_state(tid, s.clone());
                         self.broadcast_update(
                             "task.updated",
                             json!({ "taskId": tid, "handedTo": to, "stage": stage }),
@@ -181,9 +181,19 @@ impl KernelRuntime {
                             );
                         }
                         if matches!(stage, TaskStage::Executing | TaskStage::Dispatching) {
-                            let is_currently_active = self.defer_requeue_if_active(tid);
-                            if !is_currently_active {
-                                let _ = self.enqueue(tid);
+                            match self.defer_requeue_if_active(tid) {
+                                Ok(true) => {}
+                                Ok(false) => {
+                                    let _ = self.enqueue(tid);
+                                }
+                                // The handoff itself already committed, so the deferred requeue
+                                // commit must not be folded into "not active": report the failure
+                                // instead of acknowledging a handoff whose requeue was dropped.
+                                Err(e) => {
+                                    return Some(err(format!(
+                                        "task.handoff committed but deferred requeue failed: {e}"
+                                    )))
+                                }
                             }
                         } else if stage == TaskStage::ReadyForReview {
                             let _ = self.inspect_task_anomalies();
@@ -305,8 +315,8 @@ impl KernelRuntime {
                             // behind `tid` under the same parent & write_scope, update it in place
                             // instead of spawning duplicate clones that stall on write_scope mutex.
                             let existing_queued_followup = {
-                                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                                st.tasks.values().find_map(|t| {
+                                let st = self.read_state();
+                                st.tasks().values().find_map(|t| {
                                     if !t.archived
                                         && t.stage != Some(TaskStage::Closed)
                                         && matches!(
@@ -337,11 +347,7 @@ impl KernelRuntime {
                                     return Some(err(e.to_string()));
                                 }
                                 if let Some(rebuilt) = self.store.rebuild_task_snapshot(&dup_id) {
-                                    self.state
-                                        .write()
-                                        .unwrap_or_else(|e| e.into_inner())
-                                        .tasks
-                                        .insert(dup_id.clone(), rebuilt);
+                                    self.hydrate_task_state(&dup_id, rebuilt);
                                 }
                                 self.broadcast_update(
                                     "task.updated",
@@ -559,7 +565,7 @@ mod tests {
         .expect("deserialize base task snapshot");
         snap.status = status;
         snap.stage = stage;
-        rt.write_state().tasks.insert(task_id.to_string(), snap.clone());
+        rt.hydrate_task_state(task_id, snap.clone());
         snap
     }
 
@@ -574,7 +580,7 @@ mod tests {
     /// Real scheduler truth: is the task in `state.active` or `state.queue`?
     fn queued_or_active(rt: &Arc<KernelRuntime>, task_id: &str) -> bool {
         let st = rt.read_state();
-        st.active.contains(task_id) || st.queue.iter().any(|q| q == task_id)
+        st.is_active(task_id) || st.is_queued(task_id)
     }
 
     /// Invoke the real tool path (`task.resume`) exactly as the turn loop does.

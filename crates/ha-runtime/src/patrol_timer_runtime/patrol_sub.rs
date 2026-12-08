@@ -2,10 +2,7 @@ use super::*;
 
 impl KernelRuntime {
     fn save_patrol_subscriptions(&self) {
-        let active_subs: Vec<PatrolSubscription> = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        let active_subs: Vec<PatrolSubscription> = self.read_task_or_config()
             .patrol_subscriptions
             .values()
             .filter(|s| s.active)
@@ -22,8 +19,9 @@ impl KernelRuntime {
     /// Returns `true` when `agent_key` is actively executing or queued for inference
     /// (request / response / tool execution). Waiting on a built-in timer is NOT busy.
     pub fn is_agent_busy(&self, agent_key: &str) -> bool {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        st.tasks.values().any(|t| {
+        let st = self.read_state();
+        let timers = self.read_task_or_config();
+        st.tasks().values().any(|t| {
             if t.archived || t.stage == Some(TaskStage::Closed) {
                 return false;
             }
@@ -32,10 +30,10 @@ impl KernelRuntime {
             if !owned {
                 return false;
             }
-            if st.active.contains(&t.task_id) || st.queue.iter().any(|q| q == &t.task_id) {
+            if st.is_active(&t.task_id) || st.is_queued(&t.task_id) {
                 return true;
             }
-            let waiting_on_timer = st
+            let waiting_on_timer = timers
                 .pending_timers
                 .values()
                 .any(|tmr| tmr.task_id.as_deref() == Some(t.task_id.as_str()));
@@ -49,10 +47,7 @@ impl KernelRuntime {
     /// Attempts to deliver a single patrol tick for `sid`.
     /// Strictly defers without sending (`DeferredBusy`) while the subscriber agent is busy.
     pub fn try_dispatch_patrol_tick(self: &Arc<Self>, sid: &str) -> PatrolTickOutcome {
-        let sub_opt = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        let sub_opt = self.read_task_or_config()
             .patrol_subscriptions
             .get(sid)
             .filter(|s| s.active)

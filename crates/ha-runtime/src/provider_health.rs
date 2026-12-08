@@ -65,7 +65,7 @@ impl KernelRuntime {
     pub fn is_provider_circuit_open(&self, provider_id: &str) -> bool {
         let canon = canonical_provider_id(provider_id);
         let now = now_epoch_ms();
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_task_or_config();
         st.provider_health
             .get(canon)
             .map(|h| !is_provider_routable(h, now))
@@ -78,7 +78,7 @@ impl KernelRuntime {
     pub fn is_provider_auth_and_probe_routable(&self, provider_id: &str) -> bool {
         let canon = canonical_provider_id(provider_id);
         let (entry_opt, health_opt) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             (
                 st.provider_pool.get(canon).cloned(),
                 st.provider_health.get(canon).cloned(),
@@ -111,7 +111,7 @@ impl KernelRuntime {
     /// then `rcc-responses`, then any enabled routable HTTP/RCC provider).
     pub fn resolve_first_routable_default_provider(&self) -> Option<ha_config::ProviderPoolEntry> {
         let (default_pid, pool_entries): (Option<String>, Vec<ha_config::ProviderPoolEntry>) = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             (
                 st.default_provider_id.clone(),
                 st.provider_pool.values().cloned().collect(),
@@ -169,7 +169,7 @@ impl KernelRuntime {
 
         for pid in target_pids {
             let entry = {
-                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                let st = self.read_task_or_config();
                 st.provider_pool.get(&pid).cloned()
             }
             .ok_or_else(|| {
@@ -214,7 +214,7 @@ impl KernelRuntime {
     ) -> Result<ProviderHealthState, String> {
         let canon = canonical_provider_id(provider_id).to_string();
         let entry = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             st.provider_pool.get(&canon).cloned()
         }
         .ok_or_else(|| format!("provider `{canon}` not found in provider pool"))?;
@@ -257,7 +257,7 @@ impl KernelRuntime {
     /// Probes all enabled providers in parallel (bounded) using real minimal prompts.
     pub async fn probe_all_providers_health(self: &Arc<Self>) -> Vec<ProviderHealthState> {
         let ids: Vec<String> = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             st.provider_pool
                 .values()
                 .filter(|e| e.enabled)
@@ -282,7 +282,7 @@ impl KernelRuntime {
 
     pub fn get_provider_health_report(&self) -> Value {
         let now = now_epoch_ms();
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let st = self.read_task_or_config();
         let mut providers_out = Vec::new();
         for (pid, entry) in &st.provider_pool {
             let h = st
@@ -368,7 +368,7 @@ impl KernelRuntime {
         let role_key = ha_operators::provider_routing_op::role_routing_key_for_task(snap);
         let now = now_epoch_ms();
         let chain = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let st = self.read_task_or_config();
             resolve_ordered_fallback_chain(
                 role_key,
                 exclude_providers,
