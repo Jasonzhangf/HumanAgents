@@ -25,12 +25,22 @@ import {
   formatModelTimingSummary,
 } from '../operators/shell-tool.js';
 import { renderCheckpoint3LayerItem } from '../components/win-tree.js';
+import { renderTaskCardHtml } from '../components/task-card.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderBoardView } from './board-view.js';
 import { renderBrowserView, stopBrowserStreamLoop } from './browser-view.js';
 import { renderDesignView, refreshDesignView } from './design-view.js';
+import { buildTaskJournalStreamView } from './session/message-list.js';
 import { renderRegistryTree } from './debug-pane.js';
 import { withPreservedScroll } from '../operators/scroll-preserve.js';
+
+let activeTracePollTimer = null;
+function stopTracePollLoop() {
+  if (activeTracePollTimer) {
+    clearInterval(activeTracePollTimer);
+    activeTracePollTimer = null;
+  }
+}
 
 export function parseTraceSemantic(entry) {
   const d = entry?.data || {};
@@ -80,6 +90,7 @@ export function parseTraceSemantic(entry) {
 }
 
 export function closePanel({ sidePanelEl, agentTabPanelEl, agentSessionEl, debugPaneEl, projectOverviewEl }) {
+  stopTracePollLoop();
   if (MAIN_TAB_PANELS.has(state.activePanel) && sidePanelEl && !sidePanelEl.classList.contains('hidden')) {
     sidePanelEl.classList.add('hidden');
     return;
@@ -113,6 +124,7 @@ export async function openPanel(kind, taskId, els) {
   if (!isSideOverlayOnMainTab) {
     state.activePanel = kind;
   }
+  if (kind !== 'trace') stopTracePollLoop();
   if (kind !== 'browser' && !isSideOverlayOnMainTab) stopBrowserStreamLoop();
   if (kind === 'doc') {
     const docReq = (taskId && typeof taskId === 'object') ? taskId : { path: String(taskId || ''), cwd: '' };
@@ -328,51 +340,102 @@ export async function openPanel(kind, taskId, els) {
   }
 
   if (kind === 'trace') {
-    panelTitleEl.textContent = '执行轨迹';
-    if (!targetTaskId) { panelContentEl.innerHTML = '<div class="msg system">暂无任务轨迹</div>'; return; }
-    const res = await apiClient.getTaskTrace(targetTaskId);
-    const entries = Array.isArray(res.entries) ? res.entries : [];
-    if (entries.length === 0) {
-      panelContentEl.innerHTML = '<div class="msg system">暂无步骤轨迹</div>';
+    stopTracePollLoop();
+    panelTitleEl.textContent = '推理过程';
+    if (!targetTaskId) {
+      panelContentEl.innerHTML = '<div class="msg system">暂无任务轨迹</div>';
       return;
     }
-    const fmtBytes = (b) => (b >= 1024 ? `${(b / 1024).toFixed(1)} KB` : `${b} B`);
-    let toolCalls = 0;
-    let modelCalls = 0;
-    let totalBytes = 0;
-    const rowsHtml = entries.map((e) => {
-      const sem = parseTraceSemantic(e);
-      const rawStr = JSON.stringify(e.data ?? {});
-      const bytes = rawStr.length;
-      totalBytes += bytes;
-      if (e.kind?.startsWith('tool.') || e.data?.name) toolCalls += 1;
-      if (e.kind?.startsWith('model.')) modelCalls += 1;
-      const dur = typeof e.data?.durationMs === 'number' ? ` · 本地 ${formatDurationMs(e.data.durationMs)}` : '';
-      const mt = formatModelTimingSummary(e.data?.modelTiming);
-      const mtPart = mt ? ` · ${mt}` : '';
-      const statusTag = e.data?.ok === false ? ' [失败]' : (e.data?.ok === true ? ' [成功]' : '');
-      return `<details class="reg-node trace-reg-node">
-        <summary>
-          <span class="reg-key">#${esc(String(e.seq))} ${esc(sem.title)}</span>
-          <span class="muted">${esc(e.kind || '')}${esc(statusTag)} · ${esc(fmtBytes(bytes))}${esc(dur)}${esc(mtPart)}</span>
-        </summary>
-        <div class="reg-children">
-          ${sem.action ? `<div class="reg-row"><span class="reg-key">动作</span><span class="reg-sep">:</span><span class="reg-val">${esc(sem.action)}</span></div>` : ''}
-          ${sem.fileChange?.diff ? renderToolDiffHtml(sem.fileChange) : ''}
-          ${renderRegistryTree('数据字段', e.data ?? {}, false)}
+
+    const renderRichTrace = async () => {
+      if (sidePanelEl.classList.contains('hidden')) {
+        stopTracePollLoop();
+        return;
+      }
+      const [taskRes, journalRes] = await Promise.all([
+        apiClient.getTask(targetTaskId).catch(() => null),
+        apiClient.getTaskJournal(targetTaskId).catch(() => ({ entries: [] })),
+      ]);
+      const task = taskRes?.task
+        || (state.allTasks || []).find((t) => t.taskId === targetTaskId)
+        || { taskId: targetTaskId, title: targetTaskId, status: 'running' };
+      const entries = Array.isArray(journalRes?.entries) ? journalRes.entries : [];
+      const { rowsHtml, metaText, liveModel, liveProv } = buildTaskJournalStreamView(task, entries);
+      const isLive = ['created', 'queued', 'running', 'waiting', 'blocked'].includes(task.status);
+
+      panelTitleEl.textContent = task.title ? `${task.title}` : `推理过程 · ${targetTaskId}`;
+      const actorBadge = task.title || formatOwnerLabel(task.currentOwner || task.agentKey || '');
+      const modelLabel = liveModel
+        ? `${liveProv && liveProv !== 'default' ? `${liveProv} / ` : ''}${liveModel}`
+        : (task.modelOverride || task.providerId || '');
+
+      const zoneSectionHtml = isLive
+        ? `<div class="live-timeline-card">
+             <div class="live-zone-head">
+               <span class="pulse-dot"></span>
+               <span>Live 区 · 正在推理：${esc(actorBadge)}${modelLabel ? ` (${esc(modelLabel)})` : ''}</span>
+             </div>
+             ${renderTaskCardHtml(task, false, { expandLatestSummary: true, allowUserAction: false })}
+           </div>`
+        : `<div class="stable-timeline-card">
+             <div class="live-zone-head" style="opacity:0.85;">
+               <span>Stable 区 · 已收拢：${esc(actorBadge)}${modelLabel ? ` (${esc(modelLabel)})` : ''}</span>
+             </div>
+             ${renderTaskCardHtml(task, false, { expandLatestSummary: true, allowUserAction: false })}
+           </div>`;
+
+      const prevList = panelContentEl.querySelector('.live-stream-list');
+      const prevTop = prevList ? prevList.scrollTop : 0;
+      const wasNearBot = prevList
+        ? (prevList.scrollHeight - prevList.scrollTop - prevList.clientHeight) < 36
+        : true;
+
+      if (!state.liveStreamOpenFolds) state.liveStreamOpenFolds = new Set();
+      const openFolds = state.liveStreamOpenFolds;
+
+      panelContentEl.innerHTML = `
+        <div class="trace-rich-shell" data-trace-task="${esc(targetTaskId)}" style="display:flex;flex-direction:column;gap:10px;">
+          ${zoneSectionHtml}
+          <details class="task-live-stream" open>
+            <summary class="live-stream-head">
+              <span>${isLive ? '执行过程（实时）' : '执行过程（已收拢）'}</span>
+              <span class="muted live-stream-meta">${esc(metaText)}</span>
+            </summary>
+            <div class="live-stream-list">${rowsHtml}</div>
+          </details>
         </div>
-      </details>`;
-    }).join('');
-    panelContentEl.innerHTML = `
-      <div class="trace-stats-bar">
-        <span>总事件 <strong>${entries.length}</strong> · 模型 <strong>${modelCalls}</strong> · 工具 <strong>${toolCalls}</strong> · 总量 <strong>${esc(fmtBytes(totalBytes))}</strong></span>
-        <button type="button" class="subtle-btn" id="collapse-all-trace-btn">全部折叠</button>
-      </div>
-      <div class="reg-tree">${rowsHtml}</div>
-    `;
-    document.getElementById('collapse-all-trace-btn')?.addEventListener('click', () => {
-      for (const d of panelContentEl.querySelectorAll('details')) d.open = false;
-    });
+      `;
+
+      const newList = panelContentEl.querySelector('.live-stream-list');
+      if (newList) {
+        newList.querySelectorAll('details[data-fold-key]').forEach((det) => {
+          const fk = det.getAttribute('data-fold-key');
+          if (!fk) return;
+          if (openFolds.has(fk) && !det.open) det.open = true;
+          det.addEventListener('toggle', () => {
+            if (det.open) openFolds.add(fk);
+            else openFolds.delete(fk);
+          });
+        });
+        newList.scrollTop = wasNearBot ? newList.scrollHeight : prevTop;
+      }
+
+      if (!isLive) {
+        stopTracePollLoop();
+      }
+    };
+
+    await renderRichTrace();
+    const initialTask = (state.allTasks || []).find((t) => t.taskId === targetTaskId);
+    if (!initialTask || ['created', 'queued', 'running', 'waiting', 'blocked'].includes(initialTask.status)) {
+      activeTracePollTimer = setInterval(() => {
+        if (sidePanelEl.classList.contains('hidden')) {
+          stopTracePollLoop();
+          return;
+        }
+        void renderRichTrace();
+      }, 2000);
+    }
     return;
   }
 

@@ -143,6 +143,153 @@ export function renderMessageHtml(m) {
 const fullDirectiveCache = new Map();
 const expandedDirectiveTasks = new Set();
 
+export function buildTaskJournalStreamView(focusedTask, entries = []) {
+  const resultByCallId = new Map();
+  for (const e of entries) {
+    if (e.kind === 'tool.result' && e.data?.callId) {
+      resultByCallId.set(e.data.callId, e);
+    }
+  }
+  const lastTs = entries.length > 0 ? entries[entries.length - 1].ts : null;
+  const lastAgoSec = lastTs ? Math.max(0, Math.round((Date.now() - Date.parse(lastTs)) / 1000)) : null;
+  const agoLabel = lastAgoSec === null ? '无活动' : (lastAgoSec < 60 ? `${lastAgoSec}s 前` : `${Math.round(lastAgoSec / 60)}m 前`);
+  const compactToolBadge = (resolved, rawName) => {
+    if (!resolved?.isShell) return resolved?.displayName || rawName || 'tool';
+    const chain = Array.isArray(resolved.parsed?.chain) ? resolved.parsed.chain : [];
+    const meaningful = chain.filter((c) => !/^(echo|printf|true|false|for|do|done|if|then|fi|head|tail|wc|sort|uniq|cut|tr|xargs)$/i.test(String(c || '').trim()));
+    if (meaningful.length === 0) return chain[0] || 'shell';
+    if (meaningful.length === 1) return meaningful[0];
+    if (meaningful.length === 2) return `${meaningful[0]} · ${meaningful[1]}`;
+    return `${meaningful[0]} · ${meaningful[1]} (+${chain.length - 2})`;
+  };
+  if (!state.liveStreamOpenFolds) state.liveStreamOpenFolds = new Set();
+  const openFolds = state.liveStreamOpenFolds;
+  const rows = [];
+  for (const e of entries) {
+    if (e.kind === 'model.reasoning' && String(e.data?.text || '').trim()) {
+      const reasonText = String(e.data.text).trim();
+      const preview = reasonText.replace(/\s+/g, ' ').slice(0, 76);
+      const fKey = `jreason:${String(e.seq)}`;
+      rows.push(`<details class="live-stream-reasoning" data-fold-key="${esc(fKey)}"${openFolds.has(fKey) ? ' open' : ''}>
+        <summary><span class="live-reasoning-tag">思考</span><span class="live-reasoning-preview">${esc(preview)}${reasonText.length > 76 ? '…' : ''}</span></summary>
+        <div class="live-reasoning-body md-body">${renderMarkdown(reasonText)}</div>
+      </details>`);
+    } else if (e.kind === 'model.text' && String(e.data?.text || '').trim()) {
+      const mtSummary = formatModelTimingSummary(e.data?.modelTiming);
+      const mtHtml = mtSummary ? `<div class="live-stream-text-meta">${esc(mtSummary)}</div>` : '';
+      rows.push(`<div class="live-stream-text">${mtHtml}<div class="md-body">${renderMarkdown(String(e.data.text))}</div></div>`);
+    } else if (e.kind === 'tool.call') {
+      const cid = e.data?.callId;
+      const resEntry = cid ? resultByCallId.get(cid) : null;
+      const okFlag = resEntry ? (resEntry.data?.ok !== false) : null;
+      const timingHtml = renderToolTimingBadgesHtml(
+        resEntry?.data?.durationMs,
+        resEntry?.data?.modelTiming || e.data?.modelTiming,
+        !resEntry,
+      );
+      const statusIcon = okFlag === null ? '⋯' : (okFlag ? '✓' : '✗');
+      const statusCls = okFlag === null ? 'running' : (okFlag ? 'ok' : 'fail');
+      const resolved = resolveToolDisplay(e.data?.name, e.data?.arguments, {
+        shellTool: e.data?.shellTool || resEntry?.data?.shellTool || resEntry?.data?.semantic?.shellTool,
+        fileChange: resEntry?.data?.fileChange || resEntry?.data?.semantic?.fileChange || e.data?.fileChange,
+        readInfo: resEntry?.data?.readInfo || e.data?.readInfo,
+        output: resEntry?.data?.output,
+      });
+      const badgeLabel = compactToolBadge(resolved, e.data?.name);
+      const rawPurpose = String(
+        e.data?.arguments?.purpose
+        || e.data?.arguments?.toolSummary
+        || e.data?.arguments?.title
+        || e.data?.arguments?.summary
+        || '',
+      ).trim();
+      const primaryTarget = String(resolved.targetLabel || (resolved.argsPreview ? resolved.argsPreview.slice(0, 96) : '') || '').trim();
+      const headlineText = rawPurpose || primaryTarget;
+      const secondaryTarget = rawPurpose && resolved.filePath
+        ? resolved.filePath
+        : (rawPurpose && !resolved.isShell && primaryTarget && !rawPurpose.includes(primaryTarget) ? primaryTarget.slice(0, 60) : '');
+      const targetHtml = headlineText
+        ? `<span class="live-tool-purpose" title="${esc(rawPurpose || primaryTarget)}">${esc(headlineText.slice(0, 96))}${headlineText.length > 96 ? '…' : ''}</span>${secondaryTarget ? `<span class="tool-target-label" title="${esc(secondaryTarget)}">${esc(secondaryTarget)}</span>` : ''}`
+        : '';
+      const diffStatHtml = resolved.fileChange
+        ? `<span class="tool-diff-stats">${resolved.fileChange.added > 0 ? `<span class="diff-stat-add">+${resolved.fileChange.added}</span>` : ''}${resolved.fileChange.removed > 0 ? `<span class="diff-stat-del">-${resolved.fileChange.removed}</span>` : ''}</span>`
+        : (resolved.kind === 'read' && resolved.readInfo?.lines > 0
+          ? `<span class="muted" style="font-size:11px;">${resolved.readInfo.lines} 行</span>`
+          : '');
+      let bodyInnerHtml = '';
+      if ((resolved.kind === 'edit' || resolved.kind === 'write') && resolved.fileChange?.diff) {
+        bodyInnerHtml = renderToolDiffHtml(resolved.fileChange);
+        if (okFlag === false && resEntry?.data?.output) {
+          bodyInnerHtml += `<pre class="live-tool-out">${esc(String(resEntry.data.output).slice(0, 1200))}</pre>`;
+        }
+      } else if (resolved.kind === 'read' && okFlag !== false) {
+        bodyInnerHtml = renderToolReadPreviewHtml(resolved.filePath, resEntry?.data?.output || '', resolved.readInfo);
+      } else {
+        const argStr = resolved.isShell
+          ? formatParsedShellPayload(resolved.parsed, resolved.rawCommand)
+          : JSON.stringify(e.data?.arguments ?? {}, null, 2);
+        const outStr = resEntry ? String(resEntry.data?.output ?? '').slice(0, 1200) : '';
+        bodyInnerHtml = `<pre>${esc(argStr)}</pre>${outStr ? `<pre class="live-tool-out">${esc(outStr)}</pre>` : ''}`;
+      }
+      const hoverDiffAttr = resolved.fileChange?.diff
+        ? ` data-hover-diff-payload="${esc(encodeURIComponent(JSON.stringify(resolved.fileChange)))}"`
+        : '';
+      const fKey = `jcall:${String(e.seq)}`;
+      rows.push(`<details class="live-stream-tool ${statusCls}" data-fold-key="${esc(fKey)}"${openFolds.has(fKey) ? ' open' : ''}>
+        <summary${hoverDiffAttr}><span class="live-tool-dot ${statusCls}">${statusIcon}</span><code class="live-tool-badge" title="${esc(resolved.displayName)}">${esc(badgeLabel)}</code>${targetHtml}${diffStatHtml}${timingHtml}</summary>
+        <div class="live-tool-body">${bodyInnerHtml}</div>
+      </details>`);
+    } else if (e.kind === 'task.waiting' && String(e.data?.question || e.data?.reason || '').trim()) {
+      const qText = String(e.data.question || e.data.reason).trim();
+      const askTime = e.ts ? new Date(e.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+      rows.push(`<div class="live-stream-steer"><span class="live-stream-steer-tag">发起确认 / 选项提问${askTime ? ` · ${esc(askTime)}` : ''}</span><div class="md-body">${renderMarkdown(qText)}</div></div>`);
+    } else if (e.kind === 'task.input' && (e.data?.isSteer || e.data?.isAnswer || Number(e.seq || 0) > 1)) {
+      const rawText = String(e.data?.rawUserText || e.data?.text || e.data?.input || '').trim();
+      if (rawText) {
+        const steerTime = e.ts ? new Date(e.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+        const tagLabel = e.data?.isSteer ? '用户 Steer 转向' : (e.data?.isAnswer ? '用户选择 / 回答' : '用户输入 / 补充');
+        rows.push(`<div class="live-stream-steer"><span class="live-stream-steer-tag">${tagLabel}${steerTime ? ` · ${esc(steerTime)}` : ''}</span><div class="md-body">${renderMarkdown(rawText)}</div></div>`);
+      }
+    } else if (e.kind === 'task.retry' || e.kind === 'task.empty_response_retry' || e.kind === 'task.error') {
+      const msg = e.data?.message || e.data?.error || e.data?.reason || e.kind;
+      rows.push(`<div class="live-stream-alert">${esc(e.kind)}：${esc(String(msg))}</div>`);
+    }
+  }
+  const ls = focusedTask?.liveStats || {};
+  const liveModel = String(ls.model || focusedTask?.modelOverride || '').trim();
+  const liveProv = String(ls.providerId || focusedTask?.providerId || '').trim();
+  const liveCalls = Number(ls.modelCalls || focusedTask?.turnCount || 0);
+  const liveInTok = Number(ls.inputTokens || 0);
+  const liveCachedTok = Number(ls.cachedInputTokens || 0);
+  const liveTok = Number(ls.totalTokens || 0);
+  const liveCacheStr = liveInTok > 0
+    ? `${Math.min(100, (liveCachedTok / liveInTok) * 100).toFixed(1).replace(/\.0$/, '')}%`
+    : '';
+  const fmtTok = (n) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(2)}M` : (n >= 1_000 ? `${(n / 1_000).toFixed(1)}K` : String(n)));
+  const modelHint = liveModel
+    ? `模型：${liveModel}${liveProv && liveProv !== 'default' ? ` (${liveProv})` : ''}`
+    : (liveProv ? `Provider：${liveProv}` : '');
+  const emptyFallback = focusedTask?.status === 'queued'
+    ? `<div class="muted" style="font-size:11.5px;">排队待执行${focusedTask.updatedAt ? `（已等待 ${esc(formatElapsed(focusedTask.updatedAt))}）` : ''}${modelHint ? ` · ${esc(modelHint)}` : ''}</div>`
+    : (focusedTask?.status === 'running'
+      ? `<div class="muted" style="font-size:11.5px;">等待模型与工具响应中…${modelHint ? `（${esc(modelHint)} · 调用 ${liveCalls} 次 · Token ${esc(fmtTok(liveTok))}${liveCacheStr ? ` · 缓存 ${esc(liveCacheStr)}` : ''}）` : ''}</div>`
+      : '<div class="muted" style="font-size:11.5px;">暂无执行记录</div>');
+  const rowsHtml = rows.slice(-60).join('') || emptyFallback;
+  const metaParts = [`共 ${rows.length} 步`];
+  if (liveModel) metaParts.push(liveModel);
+  if (liveCalls > 0 || liveTok > 0) {
+    metaParts.push(`调用 ${liveCalls} 次 · ${fmtTok(liveTok)} tok${liveCacheStr ? ` · 缓存 ${liveCacheStr}` : ''}`);
+  }
+  metaParts.push(`最近活动 ${agoLabel}`);
+  return {
+    rowsHtml,
+    metaText: metaParts.join(' · '),
+    stepCount: rows.length,
+    liveModel,
+    liveProv,
+  };
+}
+
 export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const scrollEl = document.getElementById('session-scroll');
   if (scrollEl && !scrollEl.dataset.scrollBound) {
@@ -487,144 +634,9 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       const container = document.getElementById('focused-task-journal-stream');
       if (!container || container.getAttribute('data-journal-task') !== targetTid) return;
       const entries = Array.isArray(res?.entries) ? res.entries : [];
-      const resultByCallId = new Map();
-      for (const e of entries) {
-        if (e.kind === 'tool.result' && e.data?.callId) {
-          resultByCallId.set(e.data.callId, e);
-        }
-      }
-      const lastTs = entries.length > 0 ? entries[entries.length - 1].ts : null;
-      const lastAgoSec = lastTs ? Math.max(0, Math.round((Date.now() - Date.parse(lastTs)) / 1000)) : null;
-      const agoLabel = lastAgoSec === null ? '无活动' : (lastAgoSec < 60 ? `${lastAgoSec}s 前` : `${Math.round(lastAgoSec / 60)}m 前`);
-      const compactToolBadge = (resolved, rawName) => {
-        if (!resolved?.isShell) return resolved?.displayName || rawName || 'tool';
-        const chain = Array.isArray(resolved.parsed?.chain) ? resolved.parsed.chain : [];
-        const meaningful = chain.filter((c) => !/^(echo|printf|true|false|for|do|done|if|then|fi|head|tail|wc|sort|uniq|cut|tr|xargs)$/i.test(String(c || '').trim()));
-        if (meaningful.length === 0) return chain[0] || 'shell';
-        if (meaningful.length === 1) return meaningful[0];
-        if (meaningful.length === 2) return `${meaningful[0]} · ${meaningful[1]}`;
-        return `${meaningful[0]} · ${meaningful[1]} (+${chain.length - 2})`;
-      };
       if (!state.liveStreamOpenFolds) state.liveStreamOpenFolds = new Set();
       const openFolds = state.liveStreamOpenFolds;
-      const rows = [];
-      for (const e of entries) {
-        if (e.kind === 'model.reasoning' && String(e.data?.text || '').trim()) {
-          const reasonText = String(e.data.text).trim();
-          const preview = reasonText.replace(/\s+/g, ' ').slice(0, 76);
-          const fKey = `jreason:${String(e.seq)}`;
-          rows.push(`<details class="live-stream-reasoning" data-fold-key="${esc(fKey)}"${openFolds.has(fKey) ? ' open' : ''}>
-            <summary><span class="live-reasoning-tag">思考</span><span class="live-reasoning-preview">${esc(preview)}${reasonText.length > 76 ? '…' : ''}</span></summary>
-            <div class="live-reasoning-body md-body">${renderMarkdown(reasonText)}</div>
-          </details>`);
-        } else if (e.kind === 'model.text' && String(e.data?.text || '').trim()) {
-          const mtSummary = formatModelTimingSummary(e.data?.modelTiming);
-          const mtHtml = mtSummary ? `<div class="live-stream-text-meta">${esc(mtSummary)}</div>` : '';
-          rows.push(`<div class="live-stream-text">${mtHtml}<div class="md-body">${renderMarkdown(String(e.data.text))}</div></div>`);
-        } else if (e.kind === 'tool.call') {
-          const cid = e.data?.callId;
-          const resEntry = cid ? resultByCallId.get(cid) : null;
-          const okFlag = resEntry ? (resEntry.data?.ok !== false) : null;
-          const timingHtml = renderToolTimingBadgesHtml(
-            resEntry?.data?.durationMs,
-            resEntry?.data?.modelTiming || e.data?.modelTiming,
-            !resEntry,
-          );
-          const statusIcon = okFlag === null ? '⋯' : (okFlag ? '✓' : '✗');
-          const statusCls = okFlag === null ? 'running' : (okFlag ? 'ok' : 'fail');
-          const resolved = resolveToolDisplay(e.data?.name, e.data?.arguments, {
-            shellTool: e.data?.shellTool || resEntry?.data?.shellTool || resEntry?.data?.semantic?.shellTool,
-            fileChange: resEntry?.data?.fileChange || resEntry?.data?.semantic?.fileChange || e.data?.fileChange,
-            readInfo: resEntry?.data?.readInfo || e.data?.readInfo,
-            output: resEntry?.data?.output,
-          });
-          const badgeLabel = compactToolBadge(resolved, e.data?.name);
-          const rawPurpose = String(
-            e.data?.arguments?.purpose
-            || e.data?.arguments?.toolSummary
-            || e.data?.arguments?.title
-            || e.data?.arguments?.summary
-            || '',
-          ).trim();
-          const primaryTarget = String(resolved.targetLabel || (resolved.argsPreview ? resolved.argsPreview.slice(0, 96) : '') || '').trim();
-          const headlineText = rawPurpose || primaryTarget;
-          const secondaryTarget = rawPurpose && resolved.filePath
-            ? resolved.filePath
-            : (rawPurpose && !resolved.isShell && primaryTarget && !rawPurpose.includes(primaryTarget) ? primaryTarget.slice(0, 60) : '');
-          const targetHtml = headlineText
-            ? `<span class="live-tool-purpose" title="${esc(rawPurpose || primaryTarget)}">${esc(headlineText.slice(0, 96))}${headlineText.length > 96 ? '…' : ''}</span>${secondaryTarget ? `<span class="tool-target-label" title="${esc(secondaryTarget)}">${esc(secondaryTarget)}</span>` : ''}`
-            : '';
-          const diffStatHtml = resolved.fileChange
-            ? `<span class="tool-diff-stats">${resolved.fileChange.added > 0 ? `<span class="diff-stat-add">+${resolved.fileChange.added}</span>` : ''}${resolved.fileChange.removed > 0 ? `<span class="diff-stat-del">-${resolved.fileChange.removed}</span>` : ''}</span>`
-            : (resolved.kind === 'read' && resolved.readInfo?.lines > 0
-              ? `<span class="muted" style="font-size:11px;">${resolved.readInfo.lines} 行</span>`
-              : '');
-          let bodyInnerHtml = '';
-          if ((resolved.kind === 'edit' || resolved.kind === 'write') && resolved.fileChange?.diff) {
-            bodyInnerHtml = renderToolDiffHtml(resolved.fileChange);
-            if (okFlag === false && resEntry?.data?.output) {
-              bodyInnerHtml += `<pre class="live-tool-out">${esc(String(resEntry.data.output).slice(0, 1200))}</pre>`;
-            }
-          } else if (resolved.kind === 'read' && okFlag !== false) {
-            bodyInnerHtml = renderToolReadPreviewHtml(resolved.filePath, resEntry?.data?.output || '', resolved.readInfo);
-          } else {
-            const argStr = resolved.isShell
-              ? formatParsedShellPayload(resolved.parsed, resolved.rawCommand)
-              : JSON.stringify(e.data?.arguments ?? {}, null, 2);
-            const outStr = resEntry ? String(resEntry.data?.output ?? '').slice(0, 1200) : '';
-            bodyInnerHtml = `<pre>${esc(argStr)}</pre>${outStr ? `<pre class="live-tool-out">${esc(outStr)}</pre>` : ''}`;
-          }
-          const hoverDiffAttr = resolved.fileChange?.diff
-            ? ` data-hover-diff-payload="${esc(encodeURIComponent(JSON.stringify(resolved.fileChange)))}"`
-            : '';
-          const fKey = `jcall:${String(e.seq)}`;
-          rows.push(`<details class="live-stream-tool ${statusCls}" data-fold-key="${esc(fKey)}"${openFolds.has(fKey) ? ' open' : ''}>
-            <summary${hoverDiffAttr}><span class="live-tool-dot ${statusCls}">${statusIcon}</span><code class="live-tool-badge" title="${esc(resolved.displayName)}">${esc(badgeLabel)}</code>${targetHtml}${diffStatHtml}${timingHtml}</summary>
-            <div class="live-tool-body">${bodyInnerHtml}</div>
-          </details>`);
-        } else if (e.kind === 'task.waiting' && String(e.data?.question || e.data?.reason || '').trim()) {
-          const qText = String(e.data.question || e.data.reason).trim();
-          const askTime = e.ts ? new Date(e.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
-          rows.push(`<div class="live-stream-steer"><span class="live-stream-steer-tag">发起确认 / 选项提问${askTime ? ` · ${esc(askTime)}` : ''}</span><div class="md-body">${renderMarkdown(qText)}</div></div>`);
-        } else if (e.kind === 'task.input' && (e.data?.isSteer || e.data?.isAnswer || Number(e.seq || 0) > 1)) {
-          const rawText = String(e.data?.rawUserText || e.data?.text || e.data?.input || '').trim();
-          if (rawText) {
-            const steerTime = e.ts ? new Date(e.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
-            const tagLabel = e.data?.isSteer ? '用户 Steer 转向' : (e.data?.isAnswer ? '用户选择 / 回答' : '用户输入 / 补充');
-            rows.push(`<div class="live-stream-steer"><span class="live-stream-steer-tag">${tagLabel}${steerTime ? ` · ${esc(steerTime)}` : ''}</span><div class="md-body">${renderMarkdown(rawText)}</div></div>`);
-          }
-        } else if (e.kind === 'task.retry' || e.kind === 'task.empty_response_retry' || e.kind === 'task.error') {
-          const msg = e.data?.message || e.data?.error || e.data?.reason || e.kind;
-          rows.push(`<div class="live-stream-alert">${esc(e.kind)}：${esc(String(msg))}</div>`);
-        }
-      }
-      const ls = focusedTask?.liveStats || {};
-      const liveModel = String(ls.model || focusedTask?.modelOverride || '').trim();
-      const liveProv = String(ls.providerId || focusedTask?.providerId || '').trim();
-      const liveCalls = Number(ls.modelCalls || focusedTask?.turnCount || 0);
-      const liveInTok = Number(ls.inputTokens || 0);
-      const liveCachedTok = Number(ls.cachedInputTokens || 0);
-      const liveTok = Number(ls.totalTokens || 0);
-      const liveCacheStr = liveInTok > 0
-        ? `${Math.min(100, (liveCachedTok / liveInTok) * 100).toFixed(1).replace(/\.0$/, '')}%`
-        : '';
-      const fmtTok = (n) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(2)}M` : (n >= 1_000 ? `${(n / 1_000).toFixed(1)}K` : String(n)));
-      const modelHint = liveModel
-        ? `模型：${liveModel}${liveProv && liveProv !== 'default' ? ` (${liveProv})` : ''}`
-        : (liveProv ? `Provider：${liveProv}` : '');
-      const emptyFallback = focusedTask?.status === 'queued'
-        ? `<div class="muted" style="font-size:11.5px;">排队待执行${focusedTask.updatedAt ? `（已等待 ${esc(formatElapsed(focusedTask.updatedAt))}）` : ''}${modelHint ? ` · ${esc(modelHint)}` : ''}</div>`
-        : (focusedTask?.status === 'running'
-          ? `<div class="muted" style="font-size:11.5px;">等待模型与工具响应中…${modelHint ? `（${esc(modelHint)} · 调用 ${liveCalls} 次 · Token ${esc(fmtTok(liveTok))}${liveCacheStr ? ` · 缓存 ${esc(liveCacheStr)}` : ''}）` : ''}</div>`
-          : '<div class="muted" style="font-size:11.5px;">暂无执行记录</div>');
-      const rowsHtml = rows.slice(-60).join('') || emptyFallback;
-      const metaParts = [`共 ${rows.length} 步`];
-      if (liveModel) metaParts.push(liveModel);
-      if (liveCalls > 0 || liveTok > 0) {
-        metaParts.push(`调用 ${liveCalls} 次 · ${fmtTok(liveTok)} tok${liveCacheStr ? ` · 缓存 ${liveCacheStr}` : ''}`);
-      }
-      metaParts.push(`最近活动 ${agoLabel}`);
-      const metaText = metaParts.join(' · ');
+      const { rowsHtml, metaText } = buildTaskJournalStreamView(focusedTask, entries);
       const existingList = container.querySelector('.live-stream-list');
       const existingMeta = container.querySelector('.live-stream-meta');
       if (existingList && container.dataset.lastRowsHtml === rowsHtml) {
