@@ -74,16 +74,11 @@ fn release_unused_allocator_pages() {}
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let low_power = args.iter().any(|a| a == "--low-power");
-    let worker_threads = if low_power {
-        2
-    } else {
-        std::thread::available_parallelism()
-            .map(|n| n.get().clamp(2, 4))
-            .unwrap_or(4)
-    };
+    let (_tier, worker_threads, max_blocking_threads, _cache_cap) =
+        ha_runtime::adaptive_host_profile(low_power);
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(worker_threads)
-        .max_blocking_threads(8)
+        .max_blocking_threads(max_blocking_threads)
         .enable_all()
         .build()
         .expect("failed to build tokio runtime");

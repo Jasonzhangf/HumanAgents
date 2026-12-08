@@ -133,8 +133,8 @@ impl KernelRuntime {
             let _ = self.record_successful_request();
         }
         if let Some(tid) = rec.task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            let entry = st.task_live_stats.entry(tid.to_string()).or_default();
+            let mut stats_map = self.task_live_stats.write().unwrap_or_else(|e| e.into_inner());
+            let entry = stats_map.entry(tid.to_string()).or_default();
             if !rec.provider_id.trim().is_empty() {
                 entry.provider_id = Some(rec.provider_id.trim().to_string());
             }

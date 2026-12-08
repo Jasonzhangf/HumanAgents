@@ -50,10 +50,10 @@ pub async fn get_bugs(
     State(st): State<AppState>,
     Query(q): Query<BugsQuery>,
 ) -> Json<Value> {
+    let rt = std::sync::Arc::clone(&st.runtime);
     let pid = q
         .project_id
-        .as_deref()
-        .map(str::trim)
+        .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let kind = q
         .kind
@@ -62,8 +62,12 @@ pub async fn get_bugs(
         .filter(|s| !s.is_empty())
         .map(ha_types::BugKind::parse_loose);
     let include_closed = q.include_closed.unwrap_or(true);
-    let query = q.q.as_deref().unwrap_or("");
-    let bugs = st.runtime.search_bugs(pid, query, kind, include_closed);
+    let query = q.q.unwrap_or_default();
+    let bugs = tokio::task::spawn_blocking(move || {
+        rt.search_bugs(pid.as_deref(), &query, kind, include_closed)
+    })
+    .await
+    .unwrap_or_default();
     Json(json!({ "ok": true, "count": bugs.len(), "bugs": bugs }))
 }
 
