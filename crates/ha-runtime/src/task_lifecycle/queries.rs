@@ -31,20 +31,116 @@ impl KernelRuntime {
         self.list_tasks_raw(project_id, false)
     }
 
+    /// Zero-clone ETag fingerprint for `GET /api/tasks`: hashes live task state directly
+    /// under a single read lock without cloning any `TaskSnapshot` or `CheckpointData`.
+    pub fn tasks_etag(&self, project_id: Option<&str>) -> String {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let st = self.read_state();
+        let proj_cwd = project_id.and_then(|pid| {
+            st.workspaces
+                .global_projects
+                .iter()
+                .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
+                .find(|p| p.id == pid)
+                .map(|p| p.cwd.as_str())
+                .filter(|c| !c.is_empty())
+        });
+        let prefix = project_id.map(|pid| format!("{pid}:"));
+        let mut refs: Vec<&TaskSnapshot> = st
+            .tasks
+            .values()
+            .filter(|t| !t.archived)
+            .filter(|t| match project_id {
+                None => true,
+                Some(pid) => {
+                    if let Some(tp) = t.project_id.as_deref() {
+                        tp == pid
+                    } else if let Some(ref pfx) = prefix {
+                        t.agent_key.as_deref().map(|k| k.starts_with(pfx)).unwrap_or(false)
+                            || t.current_owner.as_deref().map(|k| k.starts_with(pfx)).unwrap_or(false)
+                            || proj_cwd.map(|c| t.workspace_cwd.as_deref() == Some(c)).unwrap_or(false)
+                    } else {
+                        false
+                    }
+                }
+            })
+            .collect();
+        refs.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.task_id.cmp(&b.task_id)));
+        let mut hasher = DefaultHasher::new();
+        project_id.hash(&mut hasher);
+        refs.len().hash(&mut hasher);
+        for t in refs {
+            t.task_id.hash(&mut hasher);
+            let is_active = st.active.contains(&t.task_id) && t.status != TaskStatus::Waiting;
+            let is_queued = !is_active && st.queue.iter().any(|q| q == &t.task_id);
+            let eff_status = if is_active {
+                TaskStatus::Running
+            } else if is_queued {
+                TaskStatus::Queued
+            } else if t.status == TaskStatus::Running {
+                TaskStatus::Stopped
+            } else {
+                t.status
+            };
+            std::mem::discriminant(&eff_status).hash(&mut hasher);
+            t.updated_at.hash(&mut hasher);
+            t.owner_epoch.hash(&mut hasher);
+            t.turn_count.hash(&mut hasher);
+            t.archived.hash(&mut hasher);
+            if let Some(ap) = &t.pending_approval {
+                ap.approval_id.hash(&mut hasher);
+            }
+            if let Some(q) = &t.waiting_question {
+                q.len().hash(&mut hasher);
+            }
+            if let Some(ask) = &t.pending_ask {
+                ask.options.len().hash(&mut hasher);
+            }
+        }
+        format!("\"tasks-{:016x}\"", hasher.finish())
+    }
+
     pub(crate) fn list_tasks_raw(
         &self,
         project_id: Option<&str>,
         include_archived: bool,
     ) -> Vec<ProjectedTask> {
-        let snaps: Vec<TaskSnapshot> = self.state.read().unwrap().tasks.values().cloned().collect();
+        let snaps: Vec<TaskSnapshot> = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let proj_cwd = project_id.and_then(|pid| {
+                st.workspaces
+                    .global_projects
+                    .iter()
+                    .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
+                    .find(|p| p.id == pid)
+                    .map(|p| p.cwd.as_str())
+                    .filter(|c| !c.is_empty())
+            });
+            let prefix = project_id.map(|pid| format!("{pid}:"));
+            st.tasks
+                .values()
+                .filter(|t| include_archived || !t.archived)
+                .filter(|t| match project_id {
+                    None => true,
+                    Some(pid) => {
+                        if let Some(tp) = t.project_id.as_deref() {
+                            tp == pid
+                        } else if let Some(ref pfx) = prefix {
+                            t.agent_key.as_deref().map(|k| k.starts_with(pfx)).unwrap_or(false)
+                                || t.current_owner.as_deref().map(|k| k.starts_with(pfx)).unwrap_or(false)
+                                || proj_cwd.map(|c| t.workspace_cwd.as_deref() == Some(c)).unwrap_or(false)
+                        } else {
+                            false
+                        }
+                    }
+                })
+                .cloned()
+                .collect()
+        };
         let mut out: Vec<ProjectedTask> = snaps
-            .iter()
-            .filter(|t| include_archived || !t.archived)
-            .filter(|t| match project_id {
-                None => true,
-                Some(pid) => self.task_belongs_to_project(t, pid),
-            })
-            .map(|s| self.project_task(s))
+            .into_iter()
+            .map(|s| self.project_task_owned(s))
             .collect();
         out.sort_by(|a, b| b.snapshot.updated_at.cmp(&a.snapshot.updated_at));
         out
@@ -95,7 +191,23 @@ impl KernelRuntime {
 
     pub fn get_task(&self, task_id: &str) -> Option<ProjectedTask> {
         let snap = self.read_state().tasks.get(task_id).cloned()?;
-        Some(self.project_task(&snap))
+        Some(self.project_task_owned(snap))
+    }
+
+    /// Full on-demand task projection for single-task detail endpoints (`GET /api/tasks/{id}`).
+    /// For terminal/archived tasks whose in-memory snapshot was slimmed, rebuilds the complete
+    /// `TaskSnapshot` (full checkpoints, detail, and output) directly from `journal.jsonl`.
+    pub fn get_task_full(&self, task_id: &str) -> Option<ProjectedTask> {
+        let cached = self.read_state().tasks.get(task_id).cloned()?;
+        let is_cold = cached.archived
+            || cached.stage == Some(TaskStage::Closed)
+            || cached.status.is_terminal();
+        let full_snap = if is_cold {
+            self.store.rebuild_task_snapshot(task_id).unwrap_or(cached)
+        } else {
+            cached
+        };
+        Some(self.project_task_owned(full_snap))
     }
 
     /// Allows a ticket-holding non-explicit agent to cleanly pause inference until timer wakeup.

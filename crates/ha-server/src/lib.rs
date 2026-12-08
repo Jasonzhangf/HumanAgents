@@ -274,8 +274,9 @@ pub fn build_router_with_options(
         .layer(
             tower_http::compression::CompressionLayer::new()
                 .gzip(true)
+                .quality(tower_http::CompressionLevel::Fastest)
                 .compress_when(
-                    tower_http::compression::predicate::DefaultPredicate::new()
+                    tower_http::compression::predicate::SizeAbove::new(4096)
                         .and(tower_http::compression::predicate::NotForContentType::new(
                             "text/event-stream",
                         ))
@@ -656,6 +657,141 @@ mod tests {
         assert_eq!(health["ok"], true);
         assert!(health["providers"].as_array().map(|a| !a.is_empty()).unwrap_or(false));
         assert!(health["roleFallbackChains"].is_object());
+
+        handle.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn performance_summary_list_etag_and_on_demand_full_detail_e2e() {
+        let dir = std::env::temp_dir().join(format!("ha-perf-e2e-{}", uuid::Uuid::new_v4().simple()));
+        let ui_dir = dir.join("ui");
+        fs::create_dir_all(&ui_dir).unwrap();
+
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let tid = "task-perf-cold-1";
+        let long_output = "OUT_".repeat(800); // 3200 chars
+        let long_detail = "DETAIL_".repeat(400); // 2800 chars
+        {
+            let seed_rt = KernelRuntime::new(cfg.clone(), true);
+            seed_rt
+                .store
+                .cas_task_transition(tid, 0, "task.created", |_, _| {
+                    let mut m = std::collections::BTreeMap::new();
+                    m.insert("title".into(), Value::String("cold task".into()));
+                    m.insert("directive".into(), Value::String("d".repeat(800)));
+                    m.insert("agentKey".into(), Value::String("gp-mvp:ceo".into()));
+                    m
+                })
+                .unwrap();
+            let mut out_map = std::collections::BTreeMap::new();
+            out_map.insert("text".into(), Value::String(long_output.clone()));
+            seed_rt
+                .store
+                .append(&seed_rt.store.journal_path(tid), "model.text", out_map)
+                .unwrap();
+            for i in 1..=2u64 {
+                let mut cm = std::collections::BTreeMap::new();
+                cm.insert("checkpointId".into(), Value::String(format!("ckpt-{i}")));
+                cm.insert("outcome".into(), Value::String("succeeded".into()));
+                cm.insert("summary".into(), Value::String(format!("summary-{i}")));
+                cm.insert("detail".into(), Value::String(long_detail.clone()));
+                cm.insert("turnCount".into(), Value::from(i));
+                seed_rt
+                    .store
+                    .append(&seed_rt.store.journal_path(tid), "checkpoint", cm)
+                    .unwrap();
+            }
+            let mut close_m = std::collections::BTreeMap::new();
+            close_m.insert("outcome".into(), Value::String("succeeded".into()));
+            close_m.insert("closedBy".into(), Value::String("user".into()));
+            seed_rt
+                .store
+                .append(&seed_rt.store.journal_path(tid), "task.closed", close_m)
+                .unwrap();
+        }
+        let rt = KernelRuntime::new(cfg, false);
+        let app = build_router(rt, ui_dir);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // 1. List endpoint returns lightweight summary + ETag
+        let list_resp = client.get(format!("{base}/api/tasks")).send().await.unwrap();
+        assert_eq!(list_resp.status(), reqwest::StatusCode::OK);
+        let etag = list_resp
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .expect("ETag header must be present")
+            .to_string();
+        let list_json: Value = list_resp.json().await.unwrap();
+        let t_summary = list_json["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["taskId"] == tid)
+            .expect("task in list");
+        assert!(t_summary["checkpoints"].as_array().map(|a| a.is_empty()).unwrap_or(true));
+        assert!(t_summary["checkpoint"]["detail"].as_str().unwrap_or("").is_empty());
+        assert!(t_summary["output"].as_str().unwrap_or("").len() < 400);
+
+        // 2. Zero-clone ETag fast-path returns 304 Not Modified
+        let not_mod = client
+            .get(format!("{base}/api/tasks"))
+            .header(reqwest::header::IF_NONE_MATCH, &etag)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(not_mod.status(), reqwest::StatusCode::NOT_MODIFIED);
+
+        // 3. Single-task detail reloads full checkpoints, detail, and output on demand
+        let detail: Value = client
+            .get(format!("{base}/api/tasks/{tid}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(detail["task"]["checkpoints"].as_array().unwrap().len(), 2);
+        assert_eq!(detail["task"]["checkpoint"]["detail"].as_str().unwrap(), long_detail);
+        assert_eq!(detail["task"]["output"].as_str().unwrap(), long_output);
+
+        // 4. Bug cache serves reads and invalidates immediately on write
+        let b1: Value = client
+            .post(format!("{base}/api/bugs"))
+            .json(&json!({ "title": "cache invalidation check", "description": "desc" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(b1["ok"], true);
+        let bugs_list: Value = client
+            .get(format!("{base}/api/bugs"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(bugs_list["bugs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["title"] == "cache invalidation check"));
 
         handle.abort();
         let _ = fs::remove_dir_all(&dir);

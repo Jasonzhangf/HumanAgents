@@ -47,38 +47,88 @@ impl JsonlStore {
         out
     }
 
+    /// Streaming, crash-tolerant fold over a JSONL journal file.
+    /// Uses a single reused line buffer (`BufReader`) so large journals never allocate
+    /// a whole-file `String` or intermediate `Vec<JournalEntry>`.
+    /// Skips any truncated trailing line from an unclean shutdown while logging mid-file corruption.
+    pub fn replay_fold<T, F>(&self, file_path: &Path, mut acc: T, mut f: F) -> T
+    where
+        F: FnMut(&mut T, JournalEntry),
+    {
+        use std::io::BufRead;
+        let file = match fs::File::open(file_path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return acc,
+            Err(e) => {
+                eprintln!("[ha-store] replay I/O error reading {}: {e}", file_path.display());
+                return acc;
+            }
+        };
+        let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
+        let mut line = String::new();
+        let mut line_no: usize = 0;
+        let mut pending_err: Option<(usize, serde_json::Error)> = None;
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => {
+                    line_no += 1;
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if let Some((err_line, err)) = pending_err.take() {
+                        eprintln!(
+                            "[ha-store] corrupt mid-file JSONL line {}:{} skipped: {err}",
+                            file_path.display(),
+                            err_line
+                        );
+                    }
+                    match serde_json::from_str::<JournalEntry>(trimmed) {
+                        Ok(entry) => f(&mut acc, entry),
+                        Err(e) => {
+                            pending_err = Some((line_no, e));
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("[ha-store] replay read error on {}: {e}", file_path.display());
+                    break;
+                }
+            }
+        }
+        acc
+    }
+
     /// Crash-tolerant replay: skips any truncated trailing line from an unclean shutdown,
     /// while logging mid-file corruption rather than silently swallowing it.
     pub fn replay(&self, file_path: &Path) -> Vec<JournalEntry> {
-        let raw = match fs::read_to_string(file_path) {
-            Ok(s) => s,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
-            Err(e) => {
-                eprintln!("[ha-store] replay I/O error reading {}: {e}", file_path.display());
-                return Vec::new();
-            }
+        self.replay_fold(file_path, Vec::new(), |entries, entry| entries.push(entry))
+    }
+
+    /// O(1)-memory count of non-empty JSONL lines in `file_path` (avoids JSON deserialization).
+    pub fn count_journal_entries(&self, file_path: &Path) -> usize {
+        use std::io::BufRead;
+        let Ok(file) = fs::File::open(file_path) else {
+            return 0;
         };
-        let mut entries = Vec::new();
-        let lines: Vec<&str> = raw.lines().collect();
-        let last_idx = lines.len().saturating_sub(1);
-        for (idx, line) in lines.iter().enumerate() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            match serde_json::from_str::<JournalEntry>(trimmed) {
-                Ok(entry) => entries.push(entry),
-                Err(e) if idx < last_idx => {
-                    eprintln!(
-                        "[ha-store] corrupt mid-file JSONL line {}:{} skipped: {e}",
-                        file_path.display(),
-                        idx + 1
-                    );
+        let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
+        let mut buf = Vec::with_capacity(4096);
+        let mut count = 0usize;
+        loop {
+            buf.clear();
+            match reader.read_until(b'\n', &mut buf) {
+                Ok(0) => break,
+                Ok(_) => {
+                    if buf.iter().any(|b| !b.is_ascii_whitespace()) {
+                        count += 1;
+                    }
                 }
-                Err(_) => {}
+                Err(_) => break,
             }
         }
-        entries
+        count
     }
 
     /// O(1)-memory tail reader: seeks to the last `max_tail_bytes` of large JSONL files

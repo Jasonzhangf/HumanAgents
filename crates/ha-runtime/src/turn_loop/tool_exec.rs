@@ -452,18 +452,20 @@ impl KernelRuntime {
                 tool_call_id: None,
             });
         }
-        // Persist live turn messages after every completed tool round so sudden
-        // daemon restarts or emergency stops can resume in-place with KV cache intact.
-        self.save_live_turn_context(
+        // Persist live turn messages to disk after every completed tool round so sudden
+        // daemon restarts or emergency stops can resume in-place with KV cache intact,
+        // without cloning `messages` into a duplicate in-RAM map or re-parsing `journal.jsonl`.
+        let seen_journal_len = self
+            .store
+            .count_journal_entries(&self.store.journal_path(task_id));
+        self.save_live_turn_context_disk_only(
             task_id,
-            crate::LiveTurnContext {
-                holder: holder.clone(),
-                role,
-                workspace_cwd: snap.workspace_cwd.clone(),
-                checkpoint_count: snap.checkpoints.len(),
-                seen_journal_len: self.store.replay(&self.store.journal_path(task_id)).len(),
-                messages: messages.clone(),
-            },
+            holder,
+            role,
+            snap.workspace_cwd.as_deref(),
+            snap.checkpoints.len(),
+            seen_journal_len,
+            &messages,
         );
         (
             turn_ended,

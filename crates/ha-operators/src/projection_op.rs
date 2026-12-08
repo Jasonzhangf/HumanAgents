@@ -14,31 +14,41 @@ pub fn truncate_chars(s: &str, max_chars: usize) -> String {
 
 pub fn compact_checkpoint(mut ckpt: CheckpointData) -> CheckpointData {
     ckpt.title = truncate_chars(&ckpt.title, 50);
-    ckpt.summary = truncate_chars(&ckpt.summary, 600);
-    ckpt.detail = truncate_chars(&ckpt.detail, 1_500);
+    ckpt.summary = truncate_chars(&ckpt.summary, 300);
+    ckpt.detail.clear();
+    ckpt.detail.shrink_to_fit();
     ckpt.recovery_state = None;
     if let Some(ref mut comp) = ckpt.compressed {
-        comp.summary = truncate_chars(&comp.summary, 600);
-        comp.purpose = comp.purpose.as_deref().map(|p| truncate_chars(p, 300));
-        comp.process = comp.process.as_deref().map(|p| truncate_chars(p, 600));
-        comp.result = comp.result.as_deref().map(|r| truncate_chars(r, 1_200));
-        comp.key_facts.truncate(6);
-        for f in &mut comp.key_facts {
-            *f = truncate_chars(f, 160);
-        }
-        comp.artifacts.truncate(6);
-        comp.file_changes.truncate(12);
-        for fc in &mut comp.file_changes {
-            fc.diff = fc.diff.as_deref().map(|d| truncate_chars(d, 800));
-        }
+        comp.summary = truncate_chars(&comp.summary, 300);
+        comp.purpose = None;
+        comp.process = None;
+        comp.result = comp.result.as_deref().map(|r| truncate_chars(r, 400));
+        comp.key_facts.clear();
+        comp.key_facts.shrink_to_fit();
+        comp.artifacts.clear();
+        comp.artifacts.shrink_to_fit();
+        comp.file_changes.clear();
+        comp.file_changes.shrink_to_fit();
     }
     ckpt
 }
 
 pub fn compact_snapshot_for_list(snap: &mut TaskSnapshot) {
-    snap.directive = truncate_chars(&snap.directive, 600);
-    snap.output = truncate_chars(&snap.output, 1_200);
+    snap.directive = truncate_chars(&snap.directive, 240);
+    snap.output = truncate_chars(&snap.output, 300);
+    if let Some(ref note) = snap.progress_note {
+        snap.progress_note = Some(truncate_chars(note, 200));
+    }
     snap.images.clear();
+    snap.failed_attempts.clear();
+    snap.review_receipts.clear();
+    if snap.plan_steps.len() > 8 {
+        snap.plan_steps.truncate(8);
+    }
+    for step in &mut snap.plan_steps {
+        step.title = truncate_chars(&step.title, 120);
+        step.previous_title = None;
+    }
     let latest_ckpt = snap
         .checkpoint
         .take()

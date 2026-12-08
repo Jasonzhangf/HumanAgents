@@ -93,18 +93,25 @@ impl KernelRuntime {
                 None
             };
             let rebuilt_ckpt_count = rebuilt.checkpoints.len();
+            let mut to_store = rebuilt;
+            if ended_terminally {
+                Self::slim_cold_task_snapshot(&mut to_store);
+            }
             self.write_state()
                 .tasks
-                .insert(task_id.to_string(), rebuilt);
+                .insert(task_id.to_string(), to_store);
+            self.bump_tasks_version();
             if ended_terminally {
                 // Task ended terminally (Closed/Succeeded/Failed): clear live turn context so
                 // any future turn starts fresh.
                 self.clear_live_turn_context(task_id);
             } else if let Some(mut ctx) = live_turn_out {
                 // Task NOT ended (Stopped/Paused/Waiting/Blocked/Queued): persist live messages
-                // to disk + memory so resume/restart continues in-place without rebuilding live turn.
+                // to disk (and bounded LRU in memory) so resume/restart continues in-place.
                 ctx.checkpoint_count = rebuilt_ckpt_count;
-                ctx.seen_journal_len = self.store.replay(&self.store.journal_path(task_id)).len();
+                ctx.seen_journal_len = self
+                    .store
+                    .count_journal_entries(&self.store.journal_path(task_id));
                 self.save_live_turn_context(task_id, ctx);
             }
             if let Some(out) = terminal_outcome {

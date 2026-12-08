@@ -127,6 +127,9 @@ impl KernelRuntime {
     }
 
     pub fn broadcast_update(&self, kind: &str, payload: Value) {
+        if kind.starts_with("task.") || kind.starts_with("approval") || kind.starts_with("timer") {
+            self.bump_tasks_version();
+        }
         let _ = self.event_tx.send(json!({ "kind": kind, "data": payload }));
     }
 
@@ -135,13 +138,22 @@ impl KernelRuntime {
     /// both its owner and dispatcher so the agent itself decides whether to resume, re-dispatch, or close.
     /// Framework-authoritative task projection: `active` & `queue` override any stale journal state.
     pub fn project_task(&self, snap: &TaskSnapshot) -> ProjectedTask {
-        let (is_active, is_queued) = {
+        self.project_task_owned(snap.clone())
+    }
+
+    pub(crate) fn project_task_owned(&self, mut effective: TaskSnapshot) -> ProjectedTask {
+        let (is_active, is_queued, waiting_on_timer, audit_advice) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let act = st.active.contains(&snap.task_id) && snap.status != TaskStatus::Waiting;
-            let q = st.queue.iter().any(|id| id == &snap.task_id) && !act;
-            (act, q)
+            let act = st.active.contains(&effective.task_id) && effective.status != TaskStatus::Waiting;
+            let q = !act && st.queue.iter().any(|id| id == &effective.task_id);
+            let wot = !act
+                && st
+                    .pending_timers
+                    .values()
+                    .any(|tmr| tmr.task_id.as_deref() == Some(effective.task_id.as_str()));
+            let audit = st.approval_audits.get(&effective.task_id).cloned();
+            (act, q, wot, audit)
         };
-        let mut effective = snap.clone();
         if is_active {
             effective.status = TaskStatus::Running;
         } else if is_queued {
@@ -210,14 +222,6 @@ impl KernelRuntime {
                 created_at: effective.updated_at.clone(),
             });
         }
-        let waiting_on_timer = !is_active
-            && self
-                .state
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .pending_timers
-                .values()
-                .any(|tmr| tmr.task_id.as_deref() == Some(effective.task_id.as_str()));
         let runtime_status = if is_active {
             AgentRuntimeStatus::Busy
         } else if waiting_on_timer
@@ -237,13 +241,6 @@ impl KernelRuntime {
             to_semantic_stage(effective.status, effective.stage).to_string()
         };
         let live_stats = self.resolve_task_live_stats(&effective);
-        let audit_advice = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .approval_audits
-            .get(&effective.task_id)
-            .cloned();
         ProjectedTask {
             snapshot: effective,
             runtime_status,
@@ -350,7 +347,14 @@ impl KernelRuntime {
     }
 
     pub fn runtime_status(&self) -> Value {
-        let tasks = self.list_tasks(None);
+        let tasks: Vec<ProjectedTask> = self
+            .list_tasks(None)
+            .into_iter()
+            .map(|mut pt| {
+                ha_operators::projection_op::compact_snapshot_for_list(&mut pt.snapshot);
+                pt
+            })
+            .collect();
         let (active_count, queued_count) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             (st.active.len(), st.queue.len())

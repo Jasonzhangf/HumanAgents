@@ -187,6 +187,7 @@ impl KernelRuntime {
 
         let node = resolve_node_bin();
         let child = tokio::process::Command::new(&node)
+            .arg("--max-old-space-size=48")
             .arg(&script)
             .arg("qr-pair")
             .arg("--state-dir")
@@ -277,6 +278,7 @@ impl KernelRuntime {
             .unwrap_or_else(|_| std::process::Stdio::null());
         let node = resolve_node_bin();
         let child = tokio::process::Command::new(&node)
+            .arg("--max-old-space-size=48")
             .arg(&script)
             .arg("gateway")
             .arg("--state-dir")

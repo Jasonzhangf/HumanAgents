@@ -21,72 +21,88 @@ impl KernelRuntime {
     }
 
     pub fn list_structured_tickets(&self, project_id: Option<&str>) -> Vec<TicketRecord> {
-        let entries = self.store.replay(&self.tickets_journal_path());
-        let mut by_id: HashMap<String, TicketRecord> = HashMap::new();
-        for e in entries {
-            let d = &e.data;
-            let str_f = |k: &str| d.get(k).and_then(|v| v.as_str()).map(ToString::to_string);
-            match e.kind.as_str() {
-                "ticket.created" => {
-                    let obj = Value::Object(d.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
-                    if let Ok(rec) = serde_json::from_value::<TicketRecord>(obj) {
-                        by_id.insert(rec.ticket_id.clone(), rec);
-                    }
-                }
-                "ticket.updated" => {
-                    if let Some(tid) = str_f("ticketId") {
-                        if let Some(rec) = by_id.get_mut(&tid) {
-                            if let Some(st) = d
-                                .get("status")
-                                .and_then(|v| serde_json::from_value::<TicketStatus>(v.clone()).ok())
-                            {
-                                rec.status = st;
-                            }
-                            if let Some(lt) = str_f("linkedTaskId") {
-                                rec.linked_task_id = Some(lt);
-                            }
-                            if let Some(note) = str_f("note") {
-                                rec.resolution = Some(note);
-                            }
-                            rec.updated_at = e.ts;
-                        }
-                    }
-                }
-                "ticket.resolved" => {
-                    if let Some(tid) = str_f("ticketId") {
-                        if let Some(rec) = by_id.get_mut(&tid) {
-                            rec.status = TicketStatus::Resolved;
-                            if let Some(res) = str_f("summary").or_else(|| str_f("resolution")) {
-                                rec.summary = Some(res.clone());
-                                rec.resolution = Some(res);
-                            }
-                            rec.updated_at = e.ts;
-                        }
-                    }
-                }
-                "ticket.rejected" => {
-                    if let Some(tid) = str_f("ticketId") {
-                        if let Some(rec) = by_id.get_mut(&tid) {
-                            rec.status = TicketStatus::Rejected;
-                            if let Some(res) = str_f("summary")
-                                .or_else(|| str_f("reason"))
-                                .or_else(|| str_f("resolution"))
-                            {
-                                rec.summary = Some(res.clone());
-                                rec.resolution = Some(res);
-                            }
-                            rec.updated_at = e.ts;
-                        }
-                    }
-                }
-                _ => {}
+        let path = self.tickets_journal_path();
+        let Some(stamp) = Self::file_stamp(&path) else {
+            return Vec::new();
+        };
+        if let Some((cached_stamp, cached)) = &self.read_state().tickets_cache {
+            if *cached_stamp == stamp {
+                return cached
+                    .iter()
+                    .filter(|t| project_id.map(|p| t.project_id == p).unwrap_or(true))
+                    .cloned()
+                    .collect();
             }
         }
-        let mut out: Vec<TicketRecord> = by_id
-            .into_values()
+        let by_id: HashMap<String, TicketRecord> =
+            self.store.replay_fold(&path, HashMap::new(), |by_id, e| {
+                let d = &e.data;
+                let str_f = |k: &str| d.get(k).and_then(|v| v.as_str()).map(ToString::to_string);
+                match e.kind.as_str() {
+                    "ticket.created" => {
+                        let obj =
+                            Value::Object(d.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+                        if let Ok(rec) = serde_json::from_value::<TicketRecord>(obj) {
+                            by_id.insert(rec.ticket_id.clone(), rec);
+                        }
+                    }
+                    "ticket.updated" => {
+                        if let Some(tid) = str_f("ticketId") {
+                            if let Some(rec) = by_id.get_mut(&tid) {
+                                if let Some(st) = d
+                                    .get("status")
+                                    .and_then(|v| serde_json::from_value::<TicketStatus>(v.clone()).ok())
+                                {
+                                    rec.status = st;
+                                }
+                                if let Some(lt) = str_f("linkedTaskId") {
+                                    rec.linked_task_id = Some(lt);
+                                }
+                                if let Some(note) = str_f("note") {
+                                    rec.resolution = Some(note);
+                                }
+                                rec.updated_at = e.ts;
+                            }
+                        }
+                    }
+                    "ticket.resolved" => {
+                        if let Some(tid) = str_f("ticketId") {
+                            if let Some(rec) = by_id.get_mut(&tid) {
+                                rec.status = TicketStatus::Resolved;
+                                if let Some(res) = str_f("summary").or_else(|| str_f("resolution")) {
+                                    rec.summary = Some(res.clone());
+                                    rec.resolution = Some(res);
+                                }
+                                rec.updated_at = e.ts;
+                            }
+                        }
+                    }
+                    "ticket.rejected" => {
+                        if let Some(tid) = str_f("ticketId") {
+                            if let Some(rec) = by_id.get_mut(&tid) {
+                                rec.status = TicketStatus::Rejected;
+                                if let Some(res) = str_f("summary")
+                                    .or_else(|| str_f("reason"))
+                                    .or_else(|| str_f("resolution"))
+                                {
+                                    rec.summary = Some(res.clone());
+                                    rec.resolution = Some(res);
+                                }
+                                rec.updated_at = e.ts;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            });
+        let mut all: Vec<TicketRecord> = by_id.into_values().collect();
+        all.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        let out: Vec<TicketRecord> = all
+            .iter()
             .filter(|t| project_id.map(|p| t.project_id == p).unwrap_or(true))
+            .cloned()
             .collect();
-        out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        self.write_state().tickets_cache = Some((stamp, all));
         out
     }
 
