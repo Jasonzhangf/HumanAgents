@@ -68,23 +68,22 @@ impl KernelRuntime {
         // Ticket or live Task is actually handling the bug; otherwise fall back to `open`/`reopened`.
         let has_any_in_progress = bugs.iter().any(|b| b.status == BugStatus::InProgress);
         if has_any_in_progress {
-            // Single Source of Truth: reuse `compute_in_flight_ticket_ids` from `tickets.rs`
-            // so `list_bugs` and `reconcile_global_ticket_and_bug_states` never disagree.
+            // Single Source of Truth: reuse `compute_in_flight_ticket_ids` (pure memory truth)
+            // so Sidebar, Bug List, Reconcile, and Auto-Dispatch never disagree.
             let all_tickets = self.list_structured_tickets(None);
-            let active_ticket_ids =
-                self.compute_in_flight_ticket_ids(&all_tickets, chrono::Utc::now());
+            let active_ticket_ids = self.compute_in_flight_ticket_ids(&all_tickets);
             let live_task_texts: Vec<String> = {
                 let st = self.read_state();
                 st.tasks
                     .values()
                     .filter(|t| {
                         !t.archived
+                            && t.stage != Some(ha_types::TaskStage::Closed)
                             && !Self::is_shared_main_session_task(t)
                             && matches!(
-                                t.status,
-                                ha_types::TaskStatus::Created
+                                Self::effective_task_status_in_state(&st, t),
+                                ha_types::TaskStatus::Running
                                     | ha_types::TaskStatus::Queued
-                                    | ha_types::TaskStatus::Running
                                     | ha_types::TaskStatus::Waiting
                                     | ha_types::TaskStatus::Blocked
                                     | ha_types::TaskStatus::ReadyForReview
@@ -983,6 +982,7 @@ impl KernelRuntime {
         };
         let all_active_bugs = self.list_bugs(None, None, false);
         let all_tickets = self.list_structured_tickets(None);
+        let in_flight_ticket_ids = self.compute_in_flight_ticket_ids(&all_tickets);
         let now_ms = chrono::Utc::now().timestamp_millis();
         let map_guard = auto_dispatch_runtime_map()
             .lock()
@@ -1000,12 +1000,15 @@ impl KernelRuntime {
                     }
                 }
             }
+            // Pure memory truth: only count untriaged Open tickets that are ACTUALLY in-flight
+            // (i.e. target project's Explicit Main Session is genuinely Running/Queued right now).
             let pending_triage = all_tickets
                 .iter()
                 .filter(|t| {
                     t.project_id == proj.id
                         && t.status == ha_types::TicketStatus::Open
                         && t.linked_task_id.as_deref().map(str::trim).unwrap_or("").is_empty()
+                        && in_flight_ticket_ids.contains(&t.ticket_id)
                 })
                 .count();
             let rec = map_guard.get(&proj.id);
@@ -1174,12 +1177,14 @@ impl KernelRuntime {
                     .iter()
                     .filter(|b| matches!(b.status, BugStatus::Open | BugStatus::Reopened))
                     .count();
-                let pending_triage = self
-                    .list_structured_tickets(Some(&proj.id))
+                let proj_tickets = self.list_structured_tickets(Some(&proj.id));
+                let in_flight_ids = self.compute_in_flight_ticket_ids(&proj_tickets);
+                let pending_triage = proj_tickets
                     .into_iter()
                     .filter(|t| {
                         t.status == ha_types::TicketStatus::Open
                             && t.linked_task_id.as_deref().map(str::trim).unwrap_or("").is_empty()
+                            && in_flight_ids.contains(&t.ticket_id)
                     })
                     .count();
                 let dispatch_tier = if dispatch_degraded {
@@ -1582,30 +1587,97 @@ mod tests {
             .dispatch_bugs_to_explicit(&bug_ids, "auto-dispatch")
             .expect("batch dispatch");
         assert_eq!(disp["dispatchedCount"], 3);
+        let tkt1_id = disp["dispatched"][0]["ticketId"].as_str().unwrap().to_string();
 
-        // Simulate the shared Explicit Main Session finishing its turn (`Succeeded`)
+        // 1) While Explicit Main Session IS actively running in memory (`st.active`),
+        //    all 3 dispatched bugs MUST show `InProgress` and reconciler closes 0 tickets.
         {
             let mut st = rt.state.write().unwrap_or_else(|e| e.into_inner());
+            st.active.insert(shared_tid.clone());
+            if let Some(snap) = st.tasks.get_mut(&shared_tid) {
+                snap.status = ha_types::TaskStatus::Running;
+            }
+        }
+        let rec_busy = rt.reconcile_global_ticket_and_bug_states();
+        assert_eq!(rec_busy["reconciledTickets"], 0);
+        for bid in &bug_ids {
+            assert_eq!(rt.get_bug(bid).unwrap().status, BugStatus::InProgress);
+        }
+
+        // 2) Explicit spawns a dedicated Implicit task (running in memory) for Bug #1 only,
+        //    then Explicit finishes (`Succeeded`, removed from `st.active`/`st.queue`) without
+        //    spawning tasks for Bug #2/#3:
+        //    - Bug #1 stays `InProgress` (its dedicated Implicit task IS running in memory!)
+        //    - Bug #2/#3 immediately reconcile back to `Open` (NO ghost InProgress when Explicit is idle!)
+        let implicit_key = format!("{proj_id}:implicit");
+        let ded_task = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: format!("Fix {}", bug_ids[0]),
+                    directive: "dedicated fix".into(),
+                    project_id: Some(proj_id.clone()),
+                    ticket_id: Some(tkt1_id.clone()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let ded_tid = ded_task.snapshot.task_id.clone();
+        let _ = rt.update_structured_ticket(
+            &tkt1_id,
+            &explicit_key,
+            Some(ha_types::TicketStatus::InProgress),
+            Some(&ded_tid),
+            None,
+        );
+        {
+            let mut st = rt.state.write().unwrap_or_else(|e| e.into_inner());
+            st.active.remove(&shared_tid);
+            st.queue.retain(|id| id != &shared_tid);
             if let Some(snap) = st.tasks.get_mut(&shared_tid) {
                 snap.status = ha_types::TaskStatus::Succeeded;
             }
+            st.active.insert(ded_tid.clone());
+            if let Some(snap) = st.tasks.get_mut(&ded_tid) {
+                snap.status = ha_types::TaskStatus::Running;
+            }
         }
-
-        // Reconciler MUST NOT mass-resolve or mass-reject the 3 newly dispatched tickets
-        let rec = rt.reconcile_global_ticket_and_bug_states();
+        let rec_after = rt.reconcile_global_ticket_and_bug_states();
         assert_eq!(
-            rec["reconciledTickets"], 0,
-            "shared Explicit Main Session finishing must NOT auto-close tickets: {rec}"
+            rec_after["reconciledTickets"], 2,
+            "unexecuted tickets for Bug #2/#3 must immediately converge when Explicit is idle: {rec_after}"
         );
-        let tickets_now = rt.list_structured_tickets(None);
-        for bid in &bug_ids {
-            let b = rt.get_bug(bid).unwrap();
-            assert_eq!(
-                b.status,
-                BugStatus::InProgress,
-                "bug {bid} must remain InProgress while awaiting Explicit triage; rec={rec}; tickets={tickets_now:?}; bug={b:?}"
-            );
+        assert_eq!(rt.get_bug(&bug_ids[0]).unwrap().status, BugStatus::InProgress);
+        assert_eq!(rt.get_bug(&bug_ids[1]).unwrap().status, BugStatus::Open);
+        assert_eq!(rt.get_bug(&bug_ids[2]).unwrap().status, BugStatus::Open);
+
+        // 3) Daemon crash/restart memory-truth check: clear `st.active`/`st.queue` (even if raw
+        //    persisted status still says `Running`). `list_bugs` and `autoDispatchStatus` MUST
+        //    immediately reflect 0 in-progress and 0 pending triage (no ghost state!).
+        {
+            let mut st = rt.state.write().unwrap_or_else(|e| e.into_inner());
+            st.active.clear();
+            st.queue.clear();
         }
+        assert_eq!(rt.get_bug(&bug_ids[0]).unwrap().status, BugStatus::Open);
+        rt.update_project_with_automation(
+            &proj_id,
+            None,
+            None,
+            Some(false),
+            None,
+            Some(true),
+            Some(3),
+            None,
+        )
+        .unwrap();
+        let st_map = rt.get_auto_dispatch_status_map();
+        assert_eq!(st_map[&proj_id]["inProgressCount"], 0);
+        assert_eq!(st_map[&proj_id]["pendingTriageCount"], 0);
+        assert_eq!(st_map[&proj_id]["phase"], "ready");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
