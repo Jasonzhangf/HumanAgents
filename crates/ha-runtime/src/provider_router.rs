@@ -141,6 +141,14 @@ impl KernelRuntime {
         snap: &TaskSnapshot,
         tried_providers: &mut std::collections::HashSet<String>,
     ) -> Result<Option<(ModelEndpointConfig, String, String)>, String> {
+        if snap
+            .agent_key
+            .as_deref()
+            .map(|k| k.starts_with("design:"))
+            .unwrap_or(false)
+        {
+            return Ok(None);
+        }
         let role_key = Self::role_routing_key_for_task(snap);
         let max_probes = if role_key == "ceo" { 16 } else { 1 };
         for _ in 0..max_probes {

@@ -24,7 +24,8 @@ pub fn resolve_agy_session_scope<'a>(
     subagent_role: Option<SubagentRole>,
 ) -> AgySessionScope<'a> {
     if holder.starts_with("design:") {
-        return AgySessionScope::Agent(holder);
+        // Design turns inherit ONLY published group-chat outputs, never prior turns' internal reasoning/tool steps.
+        return AgySessionScope::Task(task_id);
     }
     if !has_parent_task
         && subagent_role.is_none()
