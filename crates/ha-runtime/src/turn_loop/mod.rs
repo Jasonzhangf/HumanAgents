@@ -96,7 +96,7 @@ impl KernelRuntime {
 
         if let Some(restart_count) = spin_tripped {
             let reason = format!(
-                "[框架防空转熔断] 任务 {} 在 {} 秒内连续重启 {} 次，疑似陷入调度/唤醒死循环。框架已强制暂停并阻断该任务以避免空烧 Token，请排查触发源后再手动恢复或关闭。",
+                "[框架防空转熔断] 任务 {} 在 {} 秒内连续重启 {} 次，疑似陷入调度/唤醒死循环。框架已自动终止该任务（Failed）以避免空烧 Token，请由 CEO/项目负责人排查触发源后按需重开。",
                 task_id,
                 ANTI_SPIN_WINDOW_MS / 1000,
                 restart_count
@@ -108,11 +108,28 @@ impl KernelRuntime {
             let _ = self
                 .store
                 .append(&self.store.journal_path(task_id), "task.error", em);
-            let _ = self.escalate_task_blocked(
-                task_id,
-                ha_types::ApprovalKind::Feedback,
+            let mut fm = BTreeMap::new();
+            fm.insert("code".into(), Value::String("runtime.anti_spin_breaker".into()));
+            fm.insert("message".into(), Value::String(reason.clone()));
+            fm.insert("reason".into(), Value::String(reason.clone()));
+            let _ = self
+                .store
+                .append(&self.store.journal_path(task_id), "task.failed", fm);
+            if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+                self.write_state().tasks.insert(task_id.to_string(), rebuilt);
+            } else if let Some(cur) = self.write_state().tasks.get_mut(task_id) {
+                cur.status = ha_types::TaskStatus::Failed;
+                cur.updated_at = chrono::Utc::now().to_rfc3339();
+            }
+            let _ = self.send_agent_comm(
+                "framework-monitor",
+                DEFAULT_CEO_AGENT_KEY,
+                "防空转熔断终止通知",
                 &reason,
-                &holder,
+            );
+            self.broadcast_update(
+                "task.updated",
+                json!({ "taskId": task_id, "status": "failed", "reason": "runtime.anti_spin_breaker" }),
             );
             return;
         }
