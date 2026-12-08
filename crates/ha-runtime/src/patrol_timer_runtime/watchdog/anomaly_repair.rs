@@ -535,16 +535,15 @@ impl KernelRuntime {
             woken_reviewers.push(task.task_id);
         }
 
-        // Phase 4: detect genuinely forgotten Open Tickets (> 5m old, no dedicated linked task,
-        // AND target project's Explicit Main Session is currently idle) and nudge Explicit once.
-        // Single-entry law: NEVER mutate `linked_task_id` or force `InProgress` with a shared
-        // Explicit Main Session — only Explicit dispatching a dedicated Implicit task binds `linked_task_id`.
+        // Phase 4: detect genuinely forgotten manual (non-Bug) Open Tickets (> 5m old, no dedicated
+        // linked task, AND target project's Explicit Main Session is currently idle) and nudge Explicit once.
+        // Bug-linked persistent Tickets are strictly owned by `evaluate_project_automations` (zero overlap).
         let mut woken_orphan_tickets: Vec<String> = Vec::new();
         let now_utc = chrono::Utc::now();
         let open_tickets: Vec<ha_types::TicketRecord> = self
             .list_structured_tickets(None)
             .into_iter()
-            .filter(|t| t.status == ha_types::TicketStatus::Open)
+            .filter(|t| t.status == ha_types::TicketStatus::Open && t.bug_ids.is_empty())
             .collect();
         let mut grouped_by_proj: std::collections::BTreeMap<String, Vec<ha_types::TicketRecord>> =
             std::collections::BTreeMap::new();

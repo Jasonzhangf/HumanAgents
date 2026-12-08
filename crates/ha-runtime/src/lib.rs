@@ -503,13 +503,20 @@ impl KernelRuntime {
                 let _ = self
                     .store
                     .append(&self.store.journal_path(&tid), "task.startup_self_check", sm);
-                interrupted_notices.push((
-                    tid.clone(),
-                    holder,
-                    snap.creator_id.clone(),
-                    snap.status,
-                    snap.title.clone(),
-                ));
+                // Single-Owner Restart Recovery:
+                // - Shared Explicit/CEO Main Sessions are conversational orchestrators; on restart,
+                //   simply mark them Stopped (clear dead lease) without blindly replaying stale turns.
+                // - Dedicated execution tasks (Implicit/Worker/Planner/Reviewer/Auditor) are queued
+                //   once to resume from their persisted journal/checkpoint (unless storm-gated).
+                if !Self::is_shared_main_session_task(&snap) {
+                    interrupted_notices.push((
+                        tid.clone(),
+                        holder,
+                        snap.creator_id.clone(),
+                        snap.status,
+                        snap.title.clone(),
+                    ));
+                }
                 // Memory truth on daemon restart: the old process is gone, so no task is
                 // running or holding a live lease until explicitly re-enqueued below.
                 snap.status = TaskStatus::Stopped;
@@ -573,52 +580,12 @@ impl KernelRuntime {
                 let _ = self.enqueue(&tid);
             }
         }
-        // Open-Ticket Continuity Law: on restart, any Ticket that is still Open/InProgress
-        // (not Resolved/Rejected) wakes its current holder (`assignee_agent_key`) if its linked
-        // session was stopped/closed, so unresolved Tickets NEVER stall across restarts.
+        // Single-Owner Boot Reconciliation:
+        // Dedicated interrupted tasks were already resumed above (unless storm-gated).
+        // Persistent Open Tickets survive restart untouched; `inspect_task_anomalies()` runs
+        // `reconcile_global_ticket_and_bug_states()` once to clear stale dead `linked_task_id`
+        // pointers without ever rejecting persistent tickets or firing competing duplicate wakeups.
         if !skip_recovery {
-            let open_tickets: Vec<ha_types::TicketRecord> = self
-                .list_structured_tickets(None)
-                .into_iter()
-                .filter(|t| matches!(t.status, ha_types::TicketStatus::Open | ha_types::TicketStatus::InProgress))
-                .collect();
-            for tkt in open_tickets {
-                if let Some(ref linked_tid) = tkt.linked_task_id {
-                    let should_wake_holder = self
-                        .get_task(linked_tid)
-                        .map(|p| {
-                            !p.snapshot.archived
-                                && p.snapshot.stage != Some(TaskStage::Closed)
-                                && !matches!(
-                                    p.snapshot.status,
-                                    TaskStatus::Running
-                                        | TaskStatus::Queued
-                                        | TaskStatus::Waiting
-                                        | TaskStatus::Blocked
-                                        | TaskStatus::Failed
-                                        | TaskStatus::Succeeded
-                                )
-                        })
-                        .unwrap_or(false);
-                    if should_wake_holder {
-                        if let Some(p) = self.get_task(linked_tid) {
-                            let _ = self.reuse_or_reopen_session(
-                                linked_tid,
-                                p.snapshot.status,
-                                p.snapshot.stage == Some(TaskStage::Closed),
-                                &tkt.title,
-                                &format!(
-                                    "服务重启恢复：Ticket {} 尚未关闭，你是当前持有者，请继续推进直到按合同交还给 {}。",
-                                    tkt.ticket_id, tkt.from_agent_key
-                                ),
-                                Some(&tkt.ticket_id),
-                                &[],
-                                "重启唤醒未关闭 Ticket",
-                            );
-                        }
-                    }
-                }
-            }
             let _ = self.inspect_task_anomalies();
             self.dispatch_manager_startup_diagnostics();
         }

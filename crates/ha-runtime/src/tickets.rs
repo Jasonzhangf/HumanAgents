@@ -497,6 +497,29 @@ impl KernelRuntime {
         )
     }
 
+    /// Finds an existing persistent non-terminal Ticket (`Open` | `Triaged` | `InProgress`)
+    /// in `project_id` that is already tracking `bug_id` (case-insensitive).
+    /// Enforces the Single-Active-Ticket-Per-Bug invariant so restarts or repeated dispatches
+    /// NEVER mint duplicate tickets for an unclosed bug.
+    pub fn find_active_ticket_for_bug(
+        &self,
+        project_id: &str,
+        bug_id: &str,
+    ) -> Option<TicketRecord> {
+        let needle = bug_id.trim();
+        if needle.is_empty() {
+            return None;
+        }
+        self.list_structured_tickets(Some(project_id))
+            .into_iter()
+            .find(|t| {
+                matches!(
+                    t.status,
+                    TicketStatus::Open | TicketStatus::Triaged | TicketStatus::InProgress
+                ) && t.bug_ids.iter().any(|b| b.eq_ignore_ascii_case(needle))
+            })
+    }
+
     /// Creates a structured Ticket; when `suppress_explicit_wakeup` is `true` (used by batch
     /// bug dispatch), skips per-ticket Explicit wakeup so the caller sends ONE consolidated
     /// batch wakeup message to `<project>:explicit` instead of N separate stacked wakeups.
@@ -535,6 +558,68 @@ impl KernelRuntime {
                 "目标项目不存在：{target_proj}，无法创建 Ticket"
             )));
         }
+        let caller_proj = project_id_from_agent_key(from_agent_key);
+        let is_cross_project = !target_proj.is_empty() && target_proj != caller_proj;
+        let derived_task_kind = match kind.trim().to_ascii_lowercase().as_str() {
+            "bug" => Some(ha_types::TaskKind::Debug),
+            "feature" | "task" => Some(ha_types::TaskKind::Coding),
+            "fast" | "small" | "minor" | "simple" => Some(ha_types::TaskKind::Fast),
+            "discussion" => Some(ha_types::TaskKind::Search),
+            _ => None,
+        };
+        // Single-Active-Ticket-Per-Bug Guard: if a single-bug ticket is requested and an unclosed
+        // persistent Ticket (`Open` | `Triaged` | `InProgress`) ALREADY exists for that exact bug
+        // in `target_proj`, REUSE that persistent Ticket instead of minting a duplicate or failing!
+        if normalized_bug_ids.len() == 1 {
+            if let Some(existing_tkt) =
+                self.find_active_ticket_for_bug(target_proj, &normalized_bug_ids[0])
+            {
+                if let Some(existing_bug) = self.get_bug(&normalized_bug_ids[0]) {
+                    if matches!(
+                        existing_bug.status,
+                        ha_types::BugStatus::Open | ha_types::BugStatus::Reopened
+                    ) {
+                        let _ = self.update_bug(
+                            &existing_bug.bug_id,
+                            Some(ha_types::BugStatus::InProgress),
+                            None,
+                            None,
+                            None,
+                            Some(&existing_tkt.ticket_id),
+                            from_agent_key,
+                        );
+                    }
+                }
+                if is_cross_project && !suppress_explicit_wakeup {
+                    let target_explicit = default_explicit_agent_for_project(target_proj);
+                    let target_cwd = self.find_project_cwd(target_proj);
+                    let existing_id = existing_tkt.ticket_id.clone();
+                    let resume_directive = format!(
+                        "[续办已有持久化 Ticket {existing_id} · 来自 {from_agent_key}]\n类型：{}\n标题：{}\n详情：{description}{bug_context_block}\n\n该 Bug 已存在未关闭的持久化 Ticket（{existing_id}），请直接沿用此工单继续推进（严禁新建重复单据）：\n1. 若尚未派发独立隐式执行任务，请立即调用 task.create(ticketId=\"{existing_id}\", ...) 派发执行；\n2. 完成后调用 ticket.resolve(ticketId=\"{existing_id}\", resolution=\"...\") 或 ticket.reject(ticketId=\"{existing_id}\", reason=\"...\") 收口。",
+                        existing_tkt.kind,
+                        existing_tkt.title
+                    );
+                    let _ = self.create_task(
+                        TaskCreateInput {
+                            title: format!("续办 Ticket [{existing_id}] {}", existing_tkt.title),
+                            directive: resume_directive,
+                            project_id: Some(target_proj.to_string()),
+                            parent_task_id: None,
+                            ticket_id: Some(existing_id),
+                            creator_id: Some(from_agent_key.to_string()),
+                            initial_owner: Some(target_explicit.clone()),
+                            agent_key: Some(target_explicit),
+                            workspace_cwd: target_cwd,
+                            task_kind: derived_task_kind,
+                            ..Default::default()
+                        },
+                        true,
+                        CreateTrustLevel::Internal,
+                    );
+                }
+                return Ok(existing_tkt);
+            }
+        }
         let norm_tkt_title = title.trim().to_lowercase();
         if !norm_tkt_title.is_empty() {
             if let Some(existing) = self.list_structured_tickets(Some(target_proj)).into_iter().find(|t| {
@@ -551,8 +636,6 @@ impl KernelRuntime {
                 )));
             }
         }
-        let caller_proj = project_id_from_agent_key(from_agent_key);
-        let is_cross_project = !target_proj.is_empty() && target_proj != caller_proj;
         let default_target = if !is_cross_project
             && matches!(
                 ConsoleAgentRole::from_agent_key(from_agent_key),
@@ -568,13 +651,6 @@ impl KernelRuntime {
             .filter(|s| !s.is_empty())
             .map(ToString::to_string)
             .unwrap_or(default_target);
-        let derived_task_kind = match kind.trim().to_ascii_lowercase().as_str() {
-            "bug" => Some(ha_types::TaskKind::Debug),
-            "feature" | "task" => Some(ha_types::TaskKind::Coding),
-            "fast" | "small" | "minor" | "simple" => Some(ha_types::TaskKind::Fast),
-            "discussion" => Some(ha_types::TaskKind::Search),
-            _ => None,
-        };
         if is_cross_project
             && ConsoleAgentRole::from_agent_key(&assignee) == ConsoleAgentRole::Implicit
         {
@@ -1169,10 +1245,8 @@ impl KernelRuntime {
                 }
                 match task_meta_by_id.get(ltid) {
                     // Historical or externally-written link to a shared Explicit/CEO Main Session
-                    // or a foreign ticket's task: NEVER auto-resolve as Succeeded.
-                    // When the project's Explicit Main Session is idle (not Running/Queued in memory),
-                    // immediately converge Bug-linked tickets (and stale >15m manual tickets) so
-                    // idle projects never show ghost "InProgress" after restart or empty triage.
+                    // or a foreign ticket's task: NEVER auto-resolve AND NEVER destroy/reject the
+                    // persistent Ticket. Simply clear the misbound `linked_task_id` and keep it `Open`.
                     Some((_, bound_tid, is_shared_main))
                         if *is_shared_main
                             || bound_tid
@@ -1180,23 +1254,17 @@ impl KernelRuntime {
                                 .map(|bt| !bt.is_empty() && bt != t.ticket_id.as_str())
                                 .unwrap_or(false) =>
                     {
-                        let explicit_live = self.is_project_explicit_session_live(&t.project_id);
-                        let stale_over_15m = chrono::DateTime::parse_from_rfc3339(&t.updated_at)
-                            .ok()
-                            .map(|dt| (now_utc - dt.with_timezone(&chrono::Utc)).num_minutes() >= 15)
-                            .unwrap_or(false);
-                        if !explicit_live && (!t.bug_ids.is_empty() || stale_over_15m) {
-                            if self
-                                .resolve_or_reject_ticket(
-                                    &t.ticket_id,
-                                    "system:reconcile",
-                                    true,
-                                    "显式会话已空闲且未建立独立执行任务，系统自动收口",
-                                )
-                                .is_ok()
-                            {
-                                reconciled_tickets.push(t.ticket_id.clone());
-                            }
+                        if self
+                            .update_structured_ticket(
+                                &t.ticket_id,
+                                "system:reconcile",
+                                Some(TicketStatus::Open),
+                                Some(""),
+                                Some("清除共享主会话误绑，工单保持持久打开以待继续处理"),
+                            )
+                            .is_ok()
+                        {
+                            reconciled_tickets.push(t.ticket_id.clone());
                         }
                     }
                     Some((TaskStatus::Succeeded, _, _)) => {
@@ -1212,14 +1280,19 @@ impl KernelRuntime {
                             reconciled_tickets.push(t.ticket_id.clone());
                         }
                     }
+                    // When a linked execution task Stopped (e.g. daemon restart) or Failed:
+                    // Tickets are persistent business records — NEVER auto-reject them on restart!
+                    // Reset back to `Open` with cleared `linked_task_id` so the EXACT SAME Ticket
+                    // persists and resumes cleanly on the next run.
                     Some((TaskStatus::Failed | TaskStatus::Stopped, _, _)) => {
-                        let reason = t
-                            .resolution
-                            .as_deref()
-                            .filter(|s| !s.trim().is_empty())
-                            .unwrap_or("关联任务已失败或停止，系统自动收口");
                         if self
-                            .resolve_or_reject_ticket(&t.ticket_id, "system:reconcile", true, reason)
+                            .update_structured_ticket(
+                                &t.ticket_id,
+                                "system:reconcile",
+                                Some(TicketStatus::Open),
+                                Some(""),
+                                Some("关联执行任务已停止或重启中断，工单保持持久打开以待续办"),
+                            )
                             .is_ok()
                         {
                             reconciled_tickets.push(t.ticket_id.clone());
@@ -1291,21 +1364,18 @@ impl KernelRuntime {
                     .and_then(|pid| tickets_by_id.get(pid))
                     .map(|p| matches!(p.status, TicketStatus::Resolved | TicketStatus::Rejected))
                     .unwrap_or(false);
-                let stale_over_15m = chrono::DateTime::parse_from_rfc3339(&t.updated_at)
-                    .ok()
-                    .map(|dt| (now_utc - dt.with_timezone(&chrono::Utc)).num_minutes() >= 15)
-                    .unwrap_or(false);
-                let explicit_live = self.is_project_explicit_session_live(&t.project_id);
-                // Pure memory truth: when Explicit is idle and no dedicated execution task was spawned,
-                // Bug-linked tickets immediately converge (no ghost InProgress after restart/empty turn).
-                // Manual non-bug tickets keep a 15m window so Phase 4 can nudge once before converging.
-                if parent_terminal || (!explicit_live && (!t.bug_ids.is_empty() || stale_over_15m)) {
+                // Persistent Ticket Invariant: an unclosed Open ticket without a linked task
+                // MUST remain persistent across daemon restarts and idle periods until explicitly
+                // resolved or rejected by an agent/user (only close automatically if its parent
+                // ticket is already terminal).
+                let _ = now_utc;
+                if parent_terminal {
                     if self
                         .resolve_or_reject_ticket(
                             &t.ticket_id,
                             "system:reconcile",
                             true,
-                            "显式会话已空闲且未建立独立执行任务，系统自动收口",
+                            "父 Ticket 已终态，子票自动收口",
                         )
                         .is_ok()
                     {

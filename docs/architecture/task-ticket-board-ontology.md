@@ -45,15 +45,20 @@ stateDiagram-v2
     Reopened --> InProgress : 再次派发 Ticket
 ```
 
-### 2.2 Ticket 状态机
+### 2.2 Ticket 状态机（持久化不变量）
+
+核心不变量：
+- 单 Bug 单活票（Single-Active-Ticket-Per-Bug）：同一 Bug 未关闭前在项目内至多存在 1 张未关闭持久 Ticket（`Open` / `Triaged` / `InProgress`）；任何重复派发或 `task.create(ticketId=..., bugIds=...)` 必须复用原 `ticketId` 并绑定 `linkedTaskId`，严禁新建第二张票。
+- 重启持久不销毁：守护进程重启或关联执行任务 `Stopped` / `Failed` 时，`reconcile_global_ticket_and_bug_states` 严禁自动 `reject` 持久 Ticket；仅清空失效 `linkedTaskId` 并保持 `Open` 待续办。自动派单冷却状态持久化于 `~/.humanagent/auto-dispatch-state.json`，重启后绝不重置冷却重派。
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Open : ticket.create (自动关联 Bug -> InProgress)
-    Open --> InProgress : 承接方显式 Agent 启动执行 Task
+    [*] --> Open : ticket.create (单 Bug 至多 1 张未关闭持久票)
+    Open --> InProgress : 显式 Agent 调用 task.create 绑定原 ticketId 启动独立隐式任务
+    InProgress --> Open : 关联任务重启中断(Stopped)/失败(Failed) -> 清空失效 linkedTaskId 保持持久 Open
     InProgress --> Resolved : ticket.resolve (验收通过 -> 推进 Bug Resolved)
-    InProgress --> Rejected : ticket.reject (过时/拒绝 -> 无活票时回退 Bug)
-    Open --> Rejected : ticket.reject (显式/CEO 自主裁决关闭过时票)
+    InProgress --> Rejected : ticket.reject (人工/显式/CEO 明确驳回)
+    Open --> Rejected : ticket.reject (人工/显式/CEO 明确驳回)
 ```
 
 ### 2.3 Task 状态机（含人机交互严格隔离）
@@ -134,4 +139,4 @@ flowchart TD
 | :--- | :--- | :--- | :--- |
 | **Bug / Feature** | `crates/ha-runtime/src/bugs.rs`（`bugs_journal_path` 私有化，严禁外部直接写 `bugs.jsonl`） | `ha_operators::bug_op::fold_bug_journal` → `KernelRuntime::list_bugs` / `get_bug` | `bug.reopened` 与显式回退 `open`/`reopened` 时强制清空旧 `resolution`，杜绝重开 Bug 仍显示旧结案说明；已 `resolved`/`closed` 的 Bug 不因历史僵死 Ticket 驳回而被误回退 |
 | **Ticket** | `crates/ha-runtime/src/tickets.rs`（`tickets_journal_path` 私有化，子票关闭经 `close_sub_ticket` 与主票共用 `resolve_or_reject_ticket_inner` 单出口） | `KernelRuntime::list_structured_tickets` | 写盘、Bug 级联更新与 SSE `ticket.updated` 广播全部绑定在同一出口，禁止 `close_turn.rs` 等调用方直写 `tickets.jsonl` |
-| **全局周期自愈** | `KernelRuntime::reconcile_global_ticket_and_bug_states`（挂载于 `inspect_task_anomalies` 巡检周期与 `POST /api/system/reconcile-states`） | 同步写回 `tickets.jsonl` 与 `bugs.jsonl` 并广播更新 | 按 `Task → Ticket → Bug` 单向依赖顺序收敛：已结束/已归档 Task 对应的滞留 Ticket 自动终态收口；无活动任务的滞留 `InProgress`/`Open` Bug 自动收敛为 `Resolved` 或回退 `Open`/`Reopened` |
+| **全局周期自愈** | `KernelRuntime::reconcile_global_ticket_and_bug_states`（挂载于 `inspect_task_anomalies` 巡检周期与 `POST /api/system/reconcile-states`） | 同步写回 `tickets.jsonl` 与 `bugs.jsonl` 并广播更新 | 按 `Task → Ticket → Bug` 单向依赖顺序收敛：`Succeeded` 任务收敛 Ticket 为 `Resolved`；`Stopped`/`Failed` 任务仅清空失效 `linkedTaskId` 保持 Ticket 持久 `Open`（绝不误拒）；仅已彻底清除（purged）任务对应的僵死 `InProgress` 票才自动收口；无内存活跃任务的 Bug 准确投影为 `Open`/`Reopened` |

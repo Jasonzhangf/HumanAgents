@@ -480,20 +480,58 @@ impl KernelRuntime {
                         }
                     }
                 }
-                let minted_ticket_id = self
-                    .mint_dispatch_ticket_with_bugs(
-                        dispatch_proj,
-                        snap.ticket_id.as_deref(),
-                        &title,
-                        &effective_directive,
-                        &creator_key,
-                        Some(task_id),
-                        assignee_str,
-                        None,
-                        &bug_ids,
-                    )
-                    .ok()
-                    .map(|t| t.ticket_id);
+                let explicit_ticket_arg = call
+                    .arguments
+                    .get("ticketId")
+                    .or_else(|| call.arguments.get("ticket_id"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                // Single-Active-Ticket-Per-Bug Binding:
+                // 1) If caller passed an active existing `ticketId`, bind directly to it (ZERO duplicate tickets).
+                // 2) Else if dispatching for a single Bug that already has an unclosed persistent Ticket,
+                //    bind directly to that existing persistent Ticket.
+                // 3) Only mint a new dispatch ticket when no existing active ticket covers this workstream.
+                let reused_existing_ticket = explicit_ticket_arg
+                    .and_then(|req_tid| {
+                        self.list_structured_tickets(Some(dispatch_proj))
+                            .into_iter()
+                            .find(|t| {
+                                t.ticket_id == req_tid
+                                    && matches!(
+                                        t.status,
+                                        ha_types::TicketStatus::Open
+                                            | ha_types::TicketStatus::Triaged
+                                            | ha_types::TicketStatus::InProgress
+                                    )
+                            })
+                            .map(|t| t.ticket_id)
+                    })
+                    .or_else(|| {
+                        if bug_ids.len() == 1 {
+                            self.find_active_ticket_for_bug(dispatch_proj, &bug_ids[0])
+                                .map(|t| t.ticket_id)
+                        } else {
+                            None
+                        }
+                    });
+                let minted_ticket_id = match reused_existing_ticket {
+                    Some(existing_tid) => Some(existing_tid),
+                    None => self
+                        .mint_dispatch_ticket_with_bugs(
+                            dispatch_proj,
+                            snap.ticket_id.as_deref(),
+                            &title,
+                            &effective_directive,
+                            &creator_key,
+                            Some(task_id),
+                            assignee_str,
+                            None,
+                            &bug_ids,
+                        )
+                        .ok()
+                        .map(|t| t.ticket_id),
+                };
                 match self.create_task(
                     TaskCreateInput {
                         title,

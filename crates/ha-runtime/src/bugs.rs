@@ -1,14 +1,23 @@
 use crate::KernelRuntime;
 use ha_types::{BugKind, BugRecord, BugStatus, KernelError, DEFAULT_GLOBAL_PROJECT_ID};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
 
-fn auto_dispatch_runtime_map() -> &'static Mutex<HashMap<String, (Instant, i64, usize)>> {
-    static MAP: OnceLock<Mutex<HashMap<String, (Instant, i64, usize)>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AutoDispatchProjectState {
+    last_dispatched_at_ms: i64,
+    last_dispatched_count: usize,
+    #[serde(default)]
+    ticket_ids: Vec<String>,
+}
+
+fn auto_dispatch_state_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
 }
 
 impl KernelRuntime {
@@ -351,7 +360,7 @@ impl KernelRuntime {
         };
 
         let is_batch = unique_ids.len() > 1;
-        let mut batch_by_proj: std::collections::BTreeMap<String, Vec<(String, String, String, String)>> =
+        let mut batch_by_proj: std::collections::BTreeMap<String, Vec<(String, String, String, String, bool)>> =
             std::collections::BTreeMap::new();
 
         for bid in &unique_ids {
@@ -377,8 +386,14 @@ impl KernelRuntime {
                 batch_hint,
                 bug.description
             );
+            let had_existing_ticket = self
+                .find_active_ticket_for_bug(&target_proj, &bug.bug_id)
+                .is_some();
             // When batching >1 bug, suppress per-ticket Explicit wakeup and send ONE consolidated
-            // batch wakeup per project after all independent Tickets are created.
+            // batch wakeup per project after all independent Tickets are resolved/reused.
+            // `create_structured_ticket_with_wakeup_opt` enforces Single-Active-Ticket-Per-Bug:
+            // if an unclosed persistent Ticket already exists for this bug, it REUSES that Ticket
+            // instead of minting a duplicate.
             match self.create_structured_ticket_with_wakeup_opt(
                 &target_proj,
                 kind_str,
@@ -398,6 +413,7 @@ impl KernelRuntime {
                             bug.bug_id.clone(),
                             bug.title.clone(),
                             bug.severity.clone().unwrap_or_else(|| "p2".into()),
+                            had_existing_ticket,
                         ));
                     }
                     dispatched.push(json!({
@@ -405,6 +421,7 @@ impl KernelRuntime {
                         "ticketId": tkt.ticket_id,
                         "projectId": target_proj,
                         "explicitAgent": explicit_key,
+                        "reused": had_existing_ticket,
                     }));
                 }
                 Err(e) => {
@@ -419,11 +436,14 @@ impl KernelRuntime {
             let target_cwd = self.find_project_cwd(&target_proj);
             let list_block = items
                 .iter()
-                .map(|(tid, bid, title, sev)| format!("- {tid} | [{bid}] ({sev}) {title}"))
+                .map(|(tid, bid, title, sev, reused)| {
+                    let tag = if *reused { "续办已有持久化单" } else { "新单" };
+                    format!("- {tid} ({tag}) | [{bid}] ({sev}) {title}")
+                })
                 .collect::<Vec<_>>()
                 .join("\n");
             let batch_directive = format!(
-                "[批量 Bug 派发清单 · 共 {} 单 · 来自 {}]\n{}\n\n请作为项目「{}」显式 Agent 一次性完成分诊并并发派发：\n1. 为每张独立 Ticket 分别调用 task.create 派发给独立隐式 Agent 并发执行（绑定对应 ticketId）；\n2. 若发现重复或已解决项，直接调用 ticket.reject / ticket.resolve 收口；\n3. 切勿串行阻塞。",
+                "[批量 Bug 派发清单 · 共 {} 单 · 来自 {}]\n{}\n\n请作为项目「{}」显式 Agent 一次性完成分诊并并发派发：\n1. 对以上持久化 Ticket（含续办已有单）分别调用 task.create 派发给独立隐式 Agent 并发执行（绑定对应 ticketId）；\n2. 若发现重复或已解决项，直接调用 ticket.reject / ticket.resolve 正式关闭该 Ticket；\n3. 未关闭的 Ticket 会持久保留，切勿串行阻塞。",
                 items.len(),
                 actor,
                 list_block,
@@ -860,13 +880,71 @@ impl KernelRuntime {
         )
     }
 
-    /// Clears the in-memory auto-dispatch cooldown for a project (e.g. when the user explicitly
+    fn auto_dispatch_state_path(&self) -> PathBuf {
+        self.config.data_root.join("auto-dispatch-state.json")
+    }
+
+    fn load_auto_dispatch_state(&self) -> BTreeMap<String, AutoDispatchProjectState> {
+        let _guard = auto_dispatch_state_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let path = self.auto_dispatch_state_path();
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return BTreeMap::new();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    fn record_auto_dispatch_state(
+        &self,
+        proj_id: &str,
+        now_ms: i64,
+        count: usize,
+        ticket_ids: Vec<String>,
+    ) {
+        let _guard = auto_dispatch_state_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let path = self.auto_dispatch_state_path();
+        let mut map: BTreeMap<String, AutoDispatchProjectState> = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        map.insert(
+            proj_id.to_string(),
+            AutoDispatchProjectState {
+                last_dispatched_at_ms: now_ms,
+                last_dispatched_count: count,
+                ticket_ids,
+            },
+        );
+        if let Ok(bytes) = serde_json::to_vec_pretty(&map) {
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, bytes).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+    }
+
+    /// Clears the persisted auto-dispatch cooldown for a project (e.g. when the user explicitly
     /// toggles auto-dispatch ON so replenishment starts immediately).
     pub fn clear_auto_dispatch_cooldown(&self, proj_id: &str) {
-        auto_dispatch_runtime_map()
+        let _guard = auto_dispatch_state_lock()
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(proj_id);
+            .unwrap_or_else(|e| e.into_inner());
+        let path = self.auto_dispatch_state_path();
+        let mut map: BTreeMap<String, AutoDispatchProjectState> = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        if map.remove(proj_id).is_some() {
+            if let Ok(bytes) = serde_json::to_vec_pretty(&map) {
+                let tmp = path.with_extension("json.tmp");
+                if std::fs::write(&tmp, bytes).is_ok() {
+                    let _ = std::fs::rename(&tmp, &path);
+                }
+            }
+        }
     }
 
     /// Single Source of Truth evaluating a project's auto-dispatch gate state.
@@ -879,7 +957,7 @@ impl KernelRuntime {
         open_count: usize,
         pending_triage: usize,
         dispatch_cooldown_env: Option<u64>,
-        last_rec: Option<&(std::time::Instant, i64, usize)>,
+        last_rec: Option<&AutoDispatchProjectState>,
         now_ms: i64,
     ) -> (&'static str, String, usize, u64, u64, Option<i64>) {
         let configured_target = proj.auto_dispatch_idle_threshold;
@@ -888,11 +966,13 @@ impl KernelRuntime {
         let effective_target = configured_target;
         let cooldown_secs =
             dispatch_cooldown_env.unwrap_or(proj.auto_dispatch_cooldown_secs.max(30));
-        // Fresh daemon boot has `last_rec == None` (cooldown_remaining_secs == 0 -> dispatches immediately).
-        // Once dispatched in this process, ALWAYS honor full `cooldown_secs` even when `in_progress == 0`
-        // to prevent 30s spin-flooding the Explicit Main Session.
+        // Persisted across daemon restarts: wall-clock elapsed seconds since `last_dispatched_at_ms`
+        // so restarting the daemon NEVER resets cooldown or re-fires duplicate dispatches.
         let cooldown_remaining_secs = last_rec
-            .map(|(inst, _, _)| cooldown_secs.saturating_sub(inst.elapsed().as_secs()))
+            .map(|rec| {
+                let elapsed_secs = ((now_ms - rec.last_dispatched_at_ms).max(0) / 1000) as u64;
+                cooldown_secs.saturating_sub(elapsed_secs)
+            })
             .unwrap_or(0);
         let next_eligible_at_ms = if cooldown_remaining_secs > 0 {
             Some(now_ms + (cooldown_remaining_secs as i64) * 1000)
@@ -967,9 +1047,7 @@ impl KernelRuntime {
         let all_tickets = self.list_structured_tickets(None);
         let in_flight_ticket_ids = self.compute_in_flight_ticket_ids(&all_tickets);
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let map_guard = auto_dispatch_runtime_map()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let persisted_map = self.load_auto_dispatch_state();
         let mut out = serde_json::Map::new();
         for proj in projects {
             let mut in_progress = 0usize;
@@ -994,7 +1072,7 @@ impl KernelRuntime {
                         && in_flight_ticket_ids.contains(&t.ticket_id)
                 })
                 .count();
-            let rec = map_guard.get(&proj.id);
+            let rec = persisted_map.get(&proj.id);
             let (phase, label, effective_target, cooldown_secs, cooldown_remaining_secs, next_eligible_at_ms) =
                 Self::compute_project_dispatch_gate(
                     &proj,
@@ -1006,8 +1084,8 @@ impl KernelRuntime {
                     rec,
                     now_ms,
                 );
-            let last_dispatched_at_ms = rec.map(|(_, ts, _)| *ts);
-            let last_dispatched_count = rec.map(|(_, _, cnt)| *cnt).unwrap_or(0);
+            let last_dispatched_at_ms = rec.map(|r| r.last_dispatched_at_ms);
+            let last_dispatched_count = rec.map(|r| r.last_dispatched_count).unwrap_or(0);
 
             out.insert(
                 proj.id.clone(),
@@ -1147,7 +1225,7 @@ impl KernelRuntime {
                 let proj_tickets = self.list_structured_tickets(Some(&proj.id));
                 let in_flight_ids = self.compute_in_flight_ticket_ids(&proj_tickets);
                 let pending_triage = proj_tickets
-                    .into_iter()
+                    .iter()
                     .filter(|t| {
                         t.status == ha_types::TicketStatus::Open
                             && t.linked_task_id.as_deref().map(str::trim).unwrap_or("").is_empty()
@@ -1155,10 +1233,9 @@ impl KernelRuntime {
                     })
                     .count();
                 let dispatch_tier = ha_operators::provider_health_op::ProviderPoolHealthTier::Healthy;
-                let (phase, _, target_in_progress, dispatch_cooldown_secs, _, _) = {
-                    let map = auto_dispatch_runtime_map()
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                let persisted_map = self.load_auto_dispatch_state();
+                let (phase, _, target_in_progress, dispatch_cooldown_secs, _, _) =
                     Self::compute_project_dispatch_gate(
                         &proj,
                         dispatch_tier,
@@ -1166,33 +1243,71 @@ impl KernelRuntime {
                         open_count,
                         pending_triage,
                         dispatch_cooldown_env,
-                        map.get(&proj.id),
-                        chrono::Utc::now().timestamp_millis(),
-                    )
-                };
+                        persisted_map.get(&proj.id),
+                        now_ms,
+                    );
                 if phase == "ready" && in_progress_count < target_in_progress {
                     let slots = target_in_progress - in_progress_count;
-                    let candidate_ids: Vec<String> = proj_bugs
-                        .into_iter()
-                        .filter(|b| matches!(b.status, BugStatus::Open | BugStatus::Reopened))
-                        .take(slots)
-                        .map(|b| b.bug_id)
+                    // Priority 1: resume Bugs that ALREADY have an unclosed persistent Ticket
+                    // (`Open` | `Triaged` | `InProgress`) so restarts continue existing Tickets
+                    // instead of minting new ones.
+                    // Priority 2: only fill remaining slots with Open/Reopened Bugs that have no active Ticket.
+                    let active_ticket_bug_ids: std::collections::HashSet<String> = proj_tickets
+                        .iter()
+                        .filter(|t| {
+                            matches!(
+                                t.status,
+                                ha_types::TicketStatus::Open
+                                    | ha_types::TicketStatus::Triaged
+                                    | ha_types::TicketStatus::InProgress
+                            )
+                        })
+                        .flat_map(|t| t.bug_ids.iter().map(|b| b.to_ascii_lowercase()))
                         .collect();
+                    let open_bugs: Vec<&BugRecord> = proj_bugs
+                        .iter()
+                        .filter(|b| matches!(b.status, BugStatus::Open | BugStatus::Reopened))
+                        .collect();
+                    let mut candidate_ids: Vec<String> = Vec::with_capacity(slots);
+                    for b in &open_bugs {
+                        if candidate_ids.len() >= slots {
+                            break;
+                        }
+                        if active_ticket_bug_ids.contains(&b.bug_id.to_ascii_lowercase()) {
+                            candidate_ids.push(b.bug_id.clone());
+                        }
+                    }
+                    for b in &open_bugs {
+                        if candidate_ids.len() >= slots {
+                            break;
+                        }
+                        if !active_ticket_bug_ids.contains(&b.bug_id.to_ascii_lowercase()) {
+                            candidate_ids.push(b.bug_id.clone());
+                        }
+                    }
                     if !candidate_ids.is_empty() {
                         if let Ok(res) =
                             self.dispatch_bugs_to_explicit(&candidate_ids, "auto-dispatch")
                         {
-                            auto_dispatch_runtime_map()
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .insert(
-                                    proj.id.clone(),
-                                    (
-                                        Instant::now(),
-                                        chrono::Utc::now().timestamp_millis(),
-                                        candidate_ids.len(),
-                                    ),
-                                );
+                            let ticket_ids: Vec<String> = res
+                                .get("dispatched")
+                                .and_then(|v| v.as_array())
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(|item| {
+                                            item.get("ticketId")
+                                                .and_then(|s| s.as_str())
+                                                .map(ToString::to_string)
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            self.record_auto_dispatch_state(
+                                &proj.id,
+                                now_ms,
+                                candidate_ids.len(),
+                                ticket_ids,
+                            );
                             bugs_dispatched.push(json!({
                                 "projectId": proj.id,
                                 "bugIds": candidate_ids,
@@ -1597,23 +1712,48 @@ mod tests {
             }
         }
         let rec_after = rt.reconcile_global_ticket_and_bug_states();
+        // Persistent Ticket Invariant: unclosed Tickets for Bug #2/#3 MUST stay Open (NOT rejected!),
+        // while Bug #2/#3 display status accurately reflects `Open` (0 live execution in memory).
         assert_eq!(
-            rec_after["reconciledTickets"], 2,
-            "unexecuted tickets for Bug #2/#3 must immediately converge when Explicit is idle: {rec_after}"
+            rec_after["reconciledTickets"], 0,
+            "persistent open tickets must NOT be auto-rejected when Explicit is idle: {rec_after}"
         );
+        let tkt_count_before = rt.list_structured_tickets(Some(&proj_id)).len();
+        assert_eq!(tkt_count_before, 3);
         assert_eq!(rt.get_bug(&bug_ids[0]).unwrap().status, BugStatus::InProgress);
         assert_eq!(rt.get_bug(&bug_ids[1]).unwrap().status, BugStatus::Open);
         assert_eq!(rt.get_bug(&bug_ids[2]).unwrap().status, BugStatus::Open);
 
-        // 3) Daemon crash/restart memory-truth check: clear `st.active`/`st.queue` (even if raw
-        //    persisted status still says `Running`). `list_bugs` and `autoDispatchStatus` MUST
-        //    immediately reflect 0 in-progress and 0 pending triage (no ghost state!).
+        // 3) Daemon crash/restart memory-truth & persistent ticket reuse check:
+        //    Clear `st.active`/`st.queue` (simulating restart).
+        //    - `list_bugs` & `autoDispatchStatus` accurately show 0 running in memory.
+        //    - Re-dispatching the exact same bugs MUST REUSE the 3 existing persistent Tickets
+        //      and create ZERO new Tickets!
         {
             let mut st = rt.state.write().unwrap_or_else(|e| e.into_inner());
             st.active.clear();
             st.queue.clear();
         }
         assert_eq!(rt.get_bug(&bug_ids[0]).unwrap().status, BugStatus::Open);
+        let disp2 = rt
+            .dispatch_bugs_to_explicit(&bug_ids, "auto-dispatch")
+            .expect("re-dispatch after restart");
+        assert_eq!(disp2["dispatchedCount"], 3);
+        assert_eq!(disp2["dispatched"][0]["ticketId"], tkt1_id);
+        assert_eq!(disp2["dispatched"][0]["reused"], true);
+        assert_eq!(
+            rt.list_structured_tickets(Some(&proj_id)).len(),
+            tkt_count_before,
+            "re-dispatch after restart must reuse existing persistent tickets and mint 0 duplicates"
+        );
+
+        // 4) Persisted auto-dispatch cooldown survives fresh KernelRuntime restart on same `data_root`
+        //    Clear in-memory active/queue first so auto-dispatch sees idle project (0 in-progress).
+        {
+            let mut st = rt.state.write().unwrap_or_else(|e| e.into_inner());
+            st.active.clear();
+            st.queue.clear();
+        }
         rt.update_project_with_automation(
             &proj_id,
             None,
@@ -1622,13 +1762,43 @@ mod tests {
             None,
             Some(true),
             Some(3),
-            None,
+            Some(300),
         )
         .unwrap();
-        let st_map = rt.get_auto_dispatch_status_map();
-        assert_eq!(st_map[&proj_id]["inProgressCount"], 0);
-        assert_eq!(st_map[&proj_id]["pendingTriageCount"], 0);
-        assert_eq!(st_map[&proj_id]["phase"], "ready");
+        let ev1 = rt.evaluate_project_automations();
+        assert_eq!(ev1["bugsDispatched"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            rt.list_structured_tickets(Some(&proj_id)).len(),
+            tkt_count_before,
+            "evaluate_project_automations must reuse existing persistent tickets"
+        );
+
+        // Simulate full daemon restart: brand new KernelRuntime on the same `dir`!
+        let rt_restarted = KernelRuntime::new(
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(dir.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            })),
+            true,
+        );
+        let st_after_restart = rt_restarted.get_auto_dispatch_status_map();
+        assert_eq!(st_after_restart[&proj_id]["phase"], "cooldown");
+        assert!(
+            st_after_restart[&proj_id]["cooldownRemainingSecs"].as_u64().unwrap_or(0) > 200,
+            "persisted cooldown must survive daemon restart: {st_after_restart}"
+        );
+        let ev_after_restart = rt_restarted.evaluate_project_automations();
+        assert_eq!(
+            ev_after_restart["bugsDispatched"].as_array().unwrap().len(),
+            0,
+            "restarted daemon within persisted cooldown must NOT re-dispatch"
+        );
+        assert_eq!(
+            rt_restarted.list_structured_tickets(Some(&proj_id)).len(),
+            tkt_count_before,
+            "restarted daemon must NOT mint duplicate tickets"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
