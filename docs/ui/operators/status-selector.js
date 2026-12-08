@@ -138,6 +138,7 @@ export function computeStatusSnapshot(allTasks = [], globalProjects = [], worksp
 
   for (const t of allTasks || []) {
     if (!t || t.archived) continue;
+    if (String(t.agentKey || '').startsWith('design:')) continue;
     const { projectId, agentKey } = attributeTaskScope(t, knownProjects, knownAgents);
     if (!projectTasks.has(projectId)) projectTasks.set(projectId, []);
     projectTasks.get(projectId).push(t);

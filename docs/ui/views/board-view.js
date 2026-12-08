@@ -27,9 +27,12 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     agent.role === 'implicit' && state.selectedTaskId,
   );
   const rawScoped = Array.isArray(agentState.tasks) ? agentState.tasks : state.tasks;
-  const allKnown = Array.isArray(state.allTasks) && state.allTasks.length > 0 ? state.allTasks : rawScoped;
+  const allKnown = (Array.isArray(state.allTasks) && state.allTasks.length > 0 ? state.allTasks : rawScoped)
+    .filter((t) => !String(t?.agentKey || '').startsWith('design:'));
   const poolMap = new Map();
-  for (const t of rawScoped) poolMap.set(t.taskId, t);
+  for (const t of rawScoped) {
+    if (!String(t?.agentKey || '').startsWith('design:')) poolMap.set(t.taskId, t);
+  }
   if (isGlobalCeoBoard) {
     for (const t of allKnown) {
       if (!poolMap.has(t.taskId)) poolMap.set(t.taskId, t);

@@ -180,12 +180,13 @@ impl KernelRuntime {
 
         let is_ceo_emergency_pool =
             ha_types::ConsoleAgentRole::from_agent_key(&holder) == ha_types::ConsoleAgentRole::Ceo;
+        let is_design_pinned_model = holder.starts_with("design:");
         let mut used_failover = false;
         let mut tried_providers: std::collections::HashSet<String> =
             std::collections::HashSet::new();
         let endpoint_opt = match self.resolve_live_endpoint_with_meta_for_task(&snap).await {
             Ok(ep_meta) => {
-                if self.is_provider_circuit_open(&ep_meta.1) {
+                if !is_design_pinned_model && self.is_provider_circuit_open(&ep_meta.1) {
                     tried_providers.insert(ep_meta.1.clone());
                     let exclude: Vec<String> = tried_providers.iter().cloned().collect();
                     if let Ok(Some(fb_meta)) = self

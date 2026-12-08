@@ -78,7 +78,7 @@ export function renderMessageHtml(m) {
   if (incoming && incoming.meta) {
     const { meta, subject, body } = incoming;
     const liveCount = meta.projId
-      ? (state.allTasks || []).filter((t) => t.projectId === meta.projId && ['running', 'queued', 'created'].includes(t.status)).length
+      ? (state.allTasks || []).filter((t) => t.projectId === meta.projId && !String(t.agentKey || '').startsWith('design:') && ['running', 'queued', 'created'].includes(t.status)).length
       : 0;
     const isRunning = liveCount > 0;
     const targetKey = meta.explicitAgentKey || meta.agentKey || '';

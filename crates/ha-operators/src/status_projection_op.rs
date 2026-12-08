@@ -102,6 +102,13 @@ pub fn project_registry_status(
         if t.archived || t.status.is_terminal() {
             continue;
         }
+        if t.agent_key
+            .as_deref()
+            .map(|k| k.starts_with("design:"))
+            .unwrap_or(false)
+        {
+            continue;
+        }
         let is_live = is_live_task_status(t.status);
         let is_wait = is_attention_task_status(t.status);
         let (proj_id, agent_key) = attribute_task_scope(t, known_project_ids, known_agent_keys);

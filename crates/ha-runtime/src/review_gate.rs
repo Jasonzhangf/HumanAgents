@@ -826,6 +826,18 @@ impl KernelRuntime {
     }
 
     pub(crate) fn notify_dag_reevaluation(&self, trigger_task_id: &str, trigger_kind: &str) {
+        {
+            let st = self.read_state();
+            if st
+                .tasks
+                .get(trigger_task_id)
+                .and_then(|s| s.agent_key.as_deref())
+                .map(|k| k.starts_with("design:"))
+                .unwrap_or(false)
+            {
+                return;
+            }
+        }
         let (summary, parent_owner, task_title, task_status) = {
             let st = self.read_state();
             let snap = st.tasks.get(trigger_task_id);

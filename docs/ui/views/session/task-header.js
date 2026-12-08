@@ -188,7 +188,7 @@ export function renderEventCardHtml(m, focusClass, attrs) {
   const taskTitle = card.taskTitle || taskId;
   const projId = card.projectId || state.projId || '';
   const liveInProj = projId
-    ? (state.allTasks || []).filter((t) => t.projectId === projId && ['running', 'queued', 'created'].includes(t.status)).length
+    ? (state.allTasks || []).filter((t) => t.projectId === projId && !String(t.agentKey || '').startsWith('design:') && ['running', 'queued', 'created'].includes(t.status)).length
     : 0;
   const projectDone = Boolean(card.projectDone) && liveInProj === 0;
   const projectPill = liveInProj > 0
@@ -388,6 +388,7 @@ export function collectUserFacingScopedTasks(agent, proj, excludeIds = new Set()
   const seenDelegated = new Set();
   const pushDelegated = (t) => {
     if (!t || t.archived) return;
+    if (String(t.agentKey || '').startsWith('design:')) return;
     if (excludeIds.has(t.taskId) || relayedIds.has(t.taskId) || seenDelegated.has(t.taskId)) return;
     if (!['created', 'queued', 'running'].includes(t.status)) return;
     seenDelegated.add(t.taskId);

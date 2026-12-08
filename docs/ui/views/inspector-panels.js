@@ -80,6 +80,10 @@ export function parseTraceSemantic(entry) {
 }
 
 export function closePanel({ sidePanelEl, agentTabPanelEl, agentSessionEl, debugPaneEl, projectOverviewEl }) {
+  if (MAIN_TAB_PANELS.has(state.activePanel) && sidePanelEl && !sidePanelEl.classList.contains('hidden')) {
+    sidePanelEl.classList.add('hidden');
+    return;
+  }
   stopBrowserStreamLoop();
   state.activePanel = null;
   sidePanelEl.classList.add('hidden');
@@ -105,8 +109,11 @@ export async function openPanel(kind, taskId, els) {
     projectOverviewEl,
     debugPaneEl,
   } = els;
-  state.activePanel = kind;
-  if (kind !== 'browser') stopBrowserStreamLoop();
+  const isSideOverlayOnMainTab = !MAIN_TAB_PANELS.has(kind) && MAIN_TAB_PANELS.has(state.activePanel);
+  if (!isSideOverlayOnMainTab) {
+    state.activePanel = kind;
+  }
+  if (kind !== 'browser' && !isSideOverlayOnMainTab) stopBrowserStreamLoop();
   if (kind === 'doc') {
     const docReq = (taskId && typeof taskId === 'object') ? taskId : { path: String(taskId || ''), cwd: '' };
     state.activeDocPreview = docReq;
@@ -159,7 +166,7 @@ export async function openPanel(kind, taskId, els) {
     }
     return;
   }
-  if (taskId) state.selectedTaskId = taskId;
+  if (taskId && !isSideOverlayOnMainTab) state.selectedTaskId = taskId;
   const isMainTab = MAIN_TAB_PANELS.has(kind);
   const targetTitleEl = isMainTab && tabPanelTitleEl ? tabPanelTitleEl : panelTitleEl;
   const targetContentEl = isMainTab && tabPanelContentEl ? tabPanelContentEl : panelContentEl;
@@ -175,7 +182,9 @@ export async function openPanel(kind, taskId, els) {
     debugPaneEl?.classList.add('hidden');
   }
   const { agent } = findCurrentSelection();
-  const targetTaskId = state.selectedTaskId || state.tasks[0]?.taskId;
+  const targetTaskId = (typeof taskId === 'string' && taskId)
+    ? taskId
+    : (state.selectedTaskId || state.tasks[0]?.taskId);
 
   if (kind === 'browser') {
     targetTitleEl.textContent = '浏览器串流与人工接管';

@@ -683,6 +683,7 @@ impl KernelRuntime {
                 title,
                 directive,
                 agent_key: Some(agent_key.clone()),
+                manager_id: Some(format!("design:{}", session.design_id)),
                 project_id: Some(session.project_id.clone()),
                 workspace_cwd: session.workspace_cwd.clone(),
                 provider_id: Some(participant.provider_id.clone()),
