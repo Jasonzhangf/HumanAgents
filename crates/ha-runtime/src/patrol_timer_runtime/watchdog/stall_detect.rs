@@ -501,7 +501,7 @@ impl KernelRuntime {
                     // live child tasks (task.close would rightly reject closing a parent with live children).
                     let has_live_children = {
                         let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                        st.tasks.values().any(|child| {
+                        st.task_state.tasks().values().any(|child| {
                             child.parent_task_id.as_deref() == Some(tid.as_str())
                                 && !child.archived
                                 && child.stage != Some(TaskStage::Closed)
