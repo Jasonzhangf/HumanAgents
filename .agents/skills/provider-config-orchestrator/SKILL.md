@@ -13,7 +13,7 @@ description: 内置 Provider 统一配置技能：配置本机与远程节点（
 ## 2. 强制步骤一：先核查 Tailscale IP（跨机配置前置门禁）
 配置任何远程节点或跨机 Provider 前，先获取目标服务宿主机的真实 Tailscale IP：
 - 本机或远端执行：`tailscale ip -4`
-- 或查询集群节点表：`GET http://127.0.0.1:10086/api/cluster/nodes`（读取 `tailscaleIp` 字段）或 `zterm list`
+- 或查询集群状态表：`GET http://127.0.0.1:10086/api/cluster/status`（读取 `peers.<nodeId>.endpointUrl` 中的 Tailscale IP）或 `zterm list`
 - **地址替换规则**：
   - 本机访问本机 RCC：`http://127.0.0.1:4444` 仅限本机自用。
   - 远程节点访问 Mac Studio（或任意内网机器）上的 RCC / HTTP 模型网关：必须写 `http://<目标机器 Tailscale IP>:4444`（例如 `http://100.x.y.z:4444`），**禁止**写 `127.0.0.1` 或 `192.168.x.x`！
@@ -36,7 +36,7 @@ description: 内置 Provider 统一配置技能：配置本机与远程节点（
     "models": ["gpt-5.4", "deepseek-v4.1-flash"]
   }
   ```
-- 配置全局默认与角色路由：`PUT http://127.0.0.1:10086/api/providers/defaults`
+- 配置全局默认与角色路由：`POST http://127.0.0.1:10086/api/providers/defaults`
   ```json
   {
     "defaultProvider": "codex-oauth",
@@ -55,10 +55,10 @@ description: 内置 Provider 统一配置技能：配置本机与远程节点（
   ```
 
 ### 3.2 远程节点（Remote Agent）配置方式
-- 优先通过集群代理对指定远程节点执行同构 API（或通过 `remote.exec` 在目标机调用 `http://127.0.0.1:10086/api/providers` 与 `/api/providers/defaults`）：
-  1. 先查 `GET /api/cluster/nodes` 确认目标 `nodeId` 与 `tailscaleIp`；
+- 直接通过各远程节点的 Tailscale 端点（从 `GET /api/cluster/status` 的 `peers.<nodeId>.endpointUrl` 获取，如 `http://100.x.y.z:10086`）或经 `remote.exec` 调同构 API：
+  1. 先查 `GET /api/cluster/status` 确认目标 `nodeId` 与 `endpointUrl`（Tailscale IP）；
   2. 将远程节点中所有指向其他机器的 Provider `baseUrl` 统一改写为目标宿主机的 Tailscale IP（`http://100.x.y.z:<port>`）；
-  3. 同步下发 Provider 池（`POST /api/providers`）与角色路由（`PUT /api/providers/defaults`）；
+  3. 同步下发 Provider 池（`POST http://<remote-ts-ip>:10086/api/providers`）与角色路由（`POST http://<remote-ts-ip>:10086/api/providers/defaults`）；
   4. **绝不泄露或明文打印 API Key / OAuth Token**，日志与汇报中只记录脱敏 ID 与探针结果。
 
 ## 4. 步骤三：配置怎么使用 Provider（策略与验证门禁）
@@ -67,6 +67,6 @@ description: 内置 Provider 统一配置技能：配置本机与远程节点（
    - `worker`：代码实施，默认 `effort: "high"`。
    - 必须为关键角色配置 `fallbackProvider`（`failoverStrategy: "on_failure"`），避免单 Provider 限流/断链导致任务卡死。
 2. **发现模型目录与最小探针实测（配置完成前必做）**：
-   - 发现可用模型：`POST /api/providers/discover`
+   - 发现可用模型：`POST /api/providers/discover-models`
    - 最小探针验证：`POST /api/providers/probe`（必须在本机与每个目标远程节点均实测 `ok: true` 才算配置完成！）
    - 订阅额度核查：`GET /api/providers/{id}/quota`（Codex OAuth / AGY）。
