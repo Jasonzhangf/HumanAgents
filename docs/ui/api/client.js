@@ -439,6 +439,7 @@ export const apiClient = {
     const qs = params.toString() ? `?${params.toString()}` : '';
     return requestJson(`/api/agents/${encodeURIComponent(agentKey)}/debug-context${qs}`);
   },
+  getTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}`),
   getTaskTrace: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/trace`),
   getTaskJournal: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/journal`),
   requestRawJson: async (url, opts) => {

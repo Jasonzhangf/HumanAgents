@@ -645,6 +645,165 @@ export async function openPanel(kind, taskId, els) {
     const automationTargets = isGlobalScope
       ? allProjectNodes.filter((p) => p.id !== 'global')
       : allProjectNodes.filter((p) => p.id === scopeProjId);
+
+    const activeDetailRaw = String(targetContentEl.dataset.bugAutomationDetail || '').trim();
+    if (activeDetailRaw) {
+      const sepIdx = activeDetailRaw.indexOf(':');
+      const detailMode = sepIdx > 0 ? activeDetailRaw.slice(0, sepIdx) : 'audit';
+      const detailProjId = sepIdx > 0 ? activeDetailRaw.slice(sepIdx + 1) : (scopeProjId || automationTargets[0]?._ref?.id || '');
+      const detailItem = allProjectNodes.find((item) => item._ref.id === detailProjId) || automationTargets[0];
+      if (detailItem) {
+        const p = detailItem._ref;
+        const pid = p.id;
+        const auditOn = Boolean(p.autoAuditEnabled);
+        const auditTh = Number.isFinite(Number(p.autoAuditBugThreshold)) ? Number(p.autoAuditBugThreshold) : 2;
+        const dispOn = Boolean(p.autoDispatchBugsEnabled);
+        const dispTh = Number.isFinite(Number(p.autoDispatchIdleThreshold)) ? Number(p.autoDispatchIdleThreshold) : 3;
+        const isAuditDetail = detailMode !== 'dispatch';
+        targetTitleEl.textContent = `${isAuditDetail ? '自动启动项目审计' : 'Bug 空闲自动开发'} · ${detailItem._displayName}`;
+        const detailHtml = `
+          <div class="sub-card" style="padding:12px 14px;display:flex;flex-direction:column;gap:12px;" data-bug-automation-detail-view="${esc(pid)}">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-bottom:8px;border-bottom:1px solid rgba(148,163,184,0.18);">
+              <button type="button" class="subtle-btn" data-bug-automation-back="1" style="font-size:12px;">← 返回 Bug 账本</button>
+              <div style="display:flex;gap:6px;">
+                <button type="button" class="subtle-btn ${isAuditDetail ? 'is-active' : ''}" data-open-automation-detail="audit:${esc(pid)}" style="font-size:12px;">自动启动项目审计</button>
+                <button type="button" class="subtle-btn ${!isAuditDetail ? 'is-active' : ''}" data-open-automation-detail="dispatch:${esc(pid)}" style="font-size:12px;">Bug 空闲自动开发</button>
+              </div>
+            </div>
+
+            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 12px;border-radius:8px;background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.28);" data-bug-automation-row="${esc(pid)}">
+              <strong style="color:#e2e8f0;font-size:13px;">当前项目：${esc(detailItem._displayName)}</strong>
+              ${isAuditDetail ? `
+                <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12.5px;">
+                  <input type="checkbox" data-proj-auto-audit="${esc(pid)}"${auditOn ? ' checked' : ''} />
+                  <span>开启自动启动项目审计</span>
+                </label>
+                <label style="display:inline-flex;align-items:center;gap:6px;color:#cbd5e1;font-size:12.5px;">
+                  <span>活跃 Bug 阈值 ≤</span>
+                  <input type="number" min="0" max="100" value="${esc(String(auditTh))}" data-proj-auto-audit-threshold="${esc(pid)}" style="width:60px;padding:3px 6px;border-radius:6px;border:1px solid rgba(148,163,184,0.35);background:rgba(15,23,42,0.75);color:#e2e8f0;font-size:12.5px;" />
+                  <span>时自动触发</span>
+                </label>
+                <input type="checkbox" data-proj-auto-dispatch="${esc(pid)}"${dispOn ? ' checked' : ''} style="display:none;" />
+                <input type="number" value="${esc(String(dispTh))}" data-proj-auto-dispatch-threshold="${esc(pid)}" style="display:none;" />
+              ` : `
+                <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12.5px;">
+                  <input type="checkbox" data-proj-auto-dispatch="${esc(pid)}"${dispOn ? ' checked' : ''} />
+                  <span>开启 Bug 空闲自动开发</span>
+                </label>
+                <label style="display:inline-flex;align-items:center;gap:6px;color:#cbd5e1;font-size:12.5px;">
+                  <span>全局运行任务 &lt;</span>
+                  <input type="number" min="1" max="32" value="${esc(String(dispTh))}" data-proj-auto-dispatch-threshold="${esc(pid)}" style="width:60px;padding:3px 6px;border-radius:6px;border:1px solid rgba(148,163,184,0.35);background:rgba(15,23,42,0.75);color:#e2e8f0;font-size:12.5px;" />
+                  <span>时自动派发</span>
+                </label>
+                <input type="checkbox" data-proj-auto-audit="${esc(pid)}"${auditOn ? ' checked' : ''} style="display:none;" />
+                <input type="number" value="${esc(String(auditTh))}" data-proj-auto-audit-threshold="${esc(pid)}" style="display:none;" />
+              `}
+              <span class="muted" data-proj-auto-status="${esc(pid)}" style="font-size:11.5px;margin-left:auto;">${(isAuditDetail ? auditOn : dispOn) ? '已开启' : '默认关闭'}</span>
+            </div>
+
+            ${isAuditDetail ? `
+              <div class="sub-card" style="padding:10px 12px;line-height:1.65;font-size:12.5px;">
+                <div style="font-weight:600;color:#7dd3fc;margin-bottom:6px;">一、触发条件与防重复保护</div>
+                <ul style="margin:0;padding-left:18px;color:#cbd5e1;">
+                  <li>开关默认为关闭；仅当显式勾选开启后，后台 30 秒巡检周期才会评估本项目。</li>
+                  <li>当前项目未关闭的 Bug 数量 <strong>≤ 设定阈值</strong>（默认 2）时满足触发条件。</li>
+                  <li>防抖保护：若本项目已有在途的深度审计任务（Auditor），或距离上次自动审计不足 30 分钟冷却期，系统自动跳过，不会重复拉起。</li>
+                </ul>
+              </div>
+              <div class="sub-card" style="padding:10px 12px;line-height:1.65;font-size:12.5px;">
+                <div style="font-weight:600;color:#7dd3fc;margin-bottom:6px;">二、自动深度审计涵盖的检查维度（只读独立 Auditor）</div>
+                <ul style="margin:0;padding-left:18px;color:#cbd5e1;">
+                  <li><strong>框架架构与规范合规</strong>：核查项目 <code>AGENTS.md</code> 硬红线、唯一 owner 边界、分层单入口/单出口、状态机不变量与控制面/业务面隔离。</li>
+                  <li><strong>核心功能与稳定性缺陷</strong>：核查真实业务链路中的逻辑缺陷、并发竞态、静默吞错、异常恢复缺口与边界条件遗漏。</li>
+                  <li><strong>资源与运行效率</strong>：排查内存滞留、无上限缓存、全量重复重读、未回收子进程或临时资源。</li>
+                </ul>
+              </div>
+              <div class="sub-card" style="padding:10px 12px;line-height:1.65;font-size:12.5px;">
+                <div style="font-weight:600;color:#7dd3fc;margin-bottom:6px;">三、审计产物与入账方式</div>
+                <ul style="margin:0;padding-left:18px;color:#cbd5e1;">
+                  <li>审计员为严格只读角色，不直接修改业务代码。</li>
+                  <li>对每项有源码或日志实证确认的违规与缺陷，审计员直接调用 <code>bug.create</code> 登记到当前项目 Bug 账本（杜绝空报与重复建单），并输出本轮审计结论摘要。</li>
+                </ul>
+              </div>
+            ` : `
+              <div class="sub-card" style="padding:10px 12px;line-height:1.65;font-size:12.5px;">
+                <div style="font-weight:600;color:#86efac;margin-bottom:6px;">一、空闲判定与并发槽位计算</div>
+                <ul style="margin:0;padding-left:18px;color:#cbd5e1;">
+                  <li>开关默认为关闭；仅当显式勾选开启后，后台 30 秒巡检周期才会评估本项目。</li>
+                  <li>当系统全局正在运行和排队中的任务总数 <strong>&lt; 设定空闲阈值</strong>（默认 3）时判定为空闲。</li>
+                  <li>本轮最多补派 <code>slots = 空闲阈值 - 当前活跃任务数</code> 条 Bug，避免瞬间打满并发槽位。</li>
+                </ul>
+              </div>
+              <div class="sub-card" style="padding:10px 12px;line-height:1.65;font-size:12.5px;">
+                <div style="font-weight:600;color:#86efac;margin-bottom:6px;">二、Bug 筛选与优先级排序规则</div>
+                <ul style="margin:0;padding-left:18px;color:#cbd5e1;">
+                  <li>只选取本项目状态为 <code>open</code> 或 <code>reopened</code> 的待处理单据，自动跳过已 <code>in_progress</code>、<code>resolved</code>、<code>closed</code> 的单据，防止重复派发。</li>
+                  <li>严格按严重级别 <strong>P0 → P1 → P2 → P3</strong> 排序，同级别按最近更新时间优先。</li>
+                </ul>
+              </div>
+              <div class="sub-card" style="padding:10px 12px;line-height:1.65;font-size:12.5px;">
+                <div style="font-weight:600;color:#86efac;margin-bottom:6px;">三、派发与自动开发闭环链路</div>
+                <ul style="margin:0;padding-left:18px;color:#cbd5e1;">
+                  <li>系统调用标准 <code>dispatch_bugs_to_explicit</code> 为每条选中 Bug 创建结构化 Ticket，并将 Bug 状态置为 <code>in_progress</code>。</li>
+                  <li>唤醒本项目显式 Agent（<code>&lt;projectId&gt;:explicit</code>），由显式 Agent 为每个单据分配独立的隐式 Agent 并发执行根因修复、测试验收与关闭闭环。</li>
+                </ul>
+              </div>
+            `}
+          </div>
+        `;
+        targetContentEl.innerHTML = detailHtml;
+        delete targetContentEl.dataset.lastBugsSig;
+        targetContentEl.querySelector('[data-bug-automation-back]')?.addEventListener('click', () => {
+          delete targetContentEl.dataset.bugAutomationDetail;
+          delete targetContentEl.dataset.lastBugsSig;
+          void openPanel('bugs', taskId, els);
+        });
+        targetContentEl.querySelectorAll('[data-open-automation-detail]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            targetContentEl.dataset.bugAutomationDetail = btn.getAttribute('data-open-automation-detail') || '';
+            void openPanel('bugs', taskId, els);
+          });
+        });
+        const row = targetContentEl.querySelector('[data-bug-automation-row]');
+        if (row) {
+          const auditCb = row.querySelector(`[data-proj-auto-audit="${pid}"]`);
+          const auditNum = row.querySelector(`[data-proj-auto-audit-threshold="${pid}"]`);
+          const dispCb = row.querySelector(`[data-proj-auto-dispatch="${pid}"]`);
+          const dispNum = row.querySelector(`[data-proj-auto-dispatch-threshold="${pid}"]`);
+          const statusEl = row.querySelector(`[data-proj-auto-status="${pid}"]`);
+          const saveAutomation = async () => {
+            const payload = {
+              autoAuditEnabled: Boolean(auditCb?.checked),
+              autoAuditBugThreshold: Math.max(0, Math.min(100, Number.parseInt(auditNum?.value || '2', 10) || 0)),
+              autoDispatchBugsEnabled: Boolean(dispCb?.checked),
+              autoDispatchIdleThreshold: Math.max(1, Math.min(32, Number.parseInt(dispNum?.value || '3', 10) || 3)),
+            };
+            if (statusEl) statusEl.textContent = '保存中...';
+            try {
+              const r = await apiClient.updateProject(pid, payload);
+              const updated = r?.project;
+              p.autoAuditEnabled = Boolean(updated?.autoAuditEnabled ?? payload.autoAuditEnabled);
+              p.autoAuditBugThreshold = Number(updated?.autoAuditBugThreshold ?? payload.autoAuditBugThreshold);
+              p.autoDispatchBugsEnabled = Boolean(updated?.autoDispatchBugsEnabled ?? payload.autoDispatchBugsEnabled);
+              p.autoDispatchIdleThreshold = Number(updated?.autoDispatchIdleThreshold ?? payload.autoDispatchIdleThreshold);
+              if (statusEl) {
+                statusEl.textContent = (isAuditDetail ? p.autoAuditEnabled : p.autoDispatchBugsEnabled)
+                  ? '已保存 · 已开启'
+                  : '已保存 · 已关闭';
+              }
+            } catch (err) {
+              if (statusEl) statusEl.textContent = `保存失败：${err?.message || 'error'}`;
+            }
+          };
+          auditCb?.addEventListener('change', saveAutomation);
+          auditNum?.addEventListener('change', saveAutomation);
+          dispCb?.addEventListener('change', saveAutomation);
+          dispNum?.addEventListener('change', saveAutomation);
+        }
+        return;
+      }
+    }
+
     const renderAutomationRow = (item) => {
       const p = item._ref;
       const pid = p.id;
@@ -652,22 +811,22 @@ export async function openPanel(kind, taskId, els) {
       const auditTh = Number.isFinite(Number(p.autoAuditBugThreshold)) ? Number(p.autoAuditBugThreshold) : 2;
       const dispOn = Boolean(p.autoDispatchBugsEnabled);
       const dispTh = Number.isFinite(Number(p.autoDispatchIdleThreshold)) ? Number(p.autoDispatchIdleThreshold) : 3;
-      return `<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:6px 0;border-top:1px solid rgba(148,163,184,0.14);font-size:12px;" data-bug-automation-row="${esc(pid)}">
+      return `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:6px 0;border-top:1px solid rgba(148,163,184,0.14);font-size:12px;" data-bug-automation-row="${esc(pid)}">
         ${isGlobalScope ? `<strong style="min-width:120px;color:#e2e8f0;">${esc(item._displayName)}</strong>` : ''}
-        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
-          <input type="checkbox" data-proj-auto-audit="${esc(pid)}"${auditOn ? ' checked' : ''} />
-          <span>自动启动项目审计</span>
-        </label>
+        <span style="display:inline-flex;align-items:center;gap:5px;">
+          <input type="checkbox" data-proj-auto-audit="${esc(pid)}"${auditOn ? ' checked' : ''} style="cursor:pointer;" />
+          <button type="button" class="subtle-btn" data-open-automation-detail="audit:${esc(pid)}" title="点击查看自动深度审计的触发规则、检查维度与产出说明" style="padding:1px 6px;font-size:12px;">自动启动项目审计 ›</button>
+        </span>
         <label style="display:inline-flex;align-items:center;gap:4px;color:#94a3b8;">
           <span>活跃 Bug ≤</span>
           <input type="number" min="0" max="100" value="${esc(String(auditTh))}" data-proj-auto-audit-threshold="${esc(pid)}" style="width:52px;padding:2px 6px;border-radius:6px;border:1px solid rgba(148,163,184,0.3);background:rgba(15,23,42,0.65);color:#e2e8f0;font-size:12px;" />
           <span>时触发</span>
         </label>
         <span style="color:rgba(148,163,184,0.35);">|</span>
-        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
-          <input type="checkbox" data-proj-auto-dispatch="${esc(pid)}"${dispOn ? ' checked' : ''} />
-          <span>Bug 空闲自动开发</span>
-        </label>
+        <span style="display:inline-flex;align-items:center;gap:5px;">
+          <input type="checkbox" data-proj-auto-dispatch="${esc(pid)}"${dispOn ? ' checked' : ''} style="cursor:pointer;" />
+          <button type="button" class="subtle-btn" data-open-automation-detail="dispatch:${esc(pid)}" title="点击查看 Bug 空闲自动开发的筛选排序规则与派发链路" style="padding:1px 6px;font-size:12px;">Bug 空闲自动开发 ›</button>
+        </span>
         <label style="display:inline-flex;align-items:center;gap:4px;color:#94a3b8;">
           <span>运行任务 &lt;</span>
           <input type="number" min="1" max="32" value="${esc(String(dispTh))}" data-proj-auto-dispatch-threshold="${esc(pid)}" style="width:52px;padding:2px 6px;border-radius:6px;border:1px solid rgba(148,163,184,0.3);background:rgba(15,23,42,0.65);color:#e2e8f0;font-size:12px;" />
@@ -1057,6 +1216,15 @@ export async function openPanel(kind, taskId, els) {
         btn.disabled = true;
         await apiClient.updateBug(bid, { status: 'closed', resolution: '人工确认关闭' });
         await openPanel('bugs', taskId, els);
+      });
+    });
+    targetContentEl.querySelectorAll('[data-open-automation-detail]').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        targetContentEl.dataset.bugAutomationDetail = btn.getAttribute('data-open-automation-detail') || '';
+        delete targetContentEl.dataset.lastBugsSig;
+        void openPanel('bugs', taskId, els);
       });
     });
     targetContentEl.querySelectorAll('[data-bug-automation-row]').forEach((row) => {

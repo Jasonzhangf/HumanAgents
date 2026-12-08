@@ -140,6 +140,9 @@ export function renderMessageHtml(m) {
   return `<div class="msg ${esc(role)}${formalClass}${sideClass}${focusClass}"${taskAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${channelHeaderHtml}${conclusionBadge}${imagesHtml}<div class="md-body">${renderMarkdown(content)}</div>${actionsHtml}</div>`;
 }
 
+const fullDirectiveCache = new Map();
+const expandedDirectiveTasks = new Set();
+
 export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const scrollEl = document.getElementById('session-scroll');
   if (scrollEl && !scrollEl.dataset.scrollBound) {
@@ -235,12 +238,24 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     const upstreamJump = t.parentTaskId
       ? `<button type="button" class="subtle-btn" data-jump-callchain-task="${esc(t.parentTaskId)}">查看上游任务</button>`
       : `<button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>`;
+    const isTruncated = /(?:\u2026|\.\.\.)\(truncated\)\s*$/.test(directive);
+    const cachedFull = fullDirectiveCache.get(t.taskId);
+    const isExpanded = expandedDirectiveTasks.has(t.taskId) && Boolean(cachedFull);
+    const displayDirective = isExpanded
+      ? cachedFull
+      : (isTruncated ? directive.replace(/(?:\u2026|\.\.\.)\(truncated\)\s*$/, '…') : directive);
+    const toggleBtnHtml = isExpanded
+      ? `<div style="margin-top:6px;"><button type="button" class="subtle-btn" data-toggle-full-directive="${esc(t.taskId)}" style="font-size:11.5px;padding:2px 8px;">收起全文 ▴</button></div>`
+      : (isTruncated
+        ? `<div style="margin-top:6px;"><button type="button" class="subtle-btn" data-toggle-full-directive="${esc(t.taskId)}" style="font-size:11.5px;padding:2px 8px;">展开全文 ▾</button></div>`
+        : '');
     return `<div class="msg user caller-input msg-side-right" data-task-id="${esc(t.taskId)}">
       <div class="msg-channel-bar is-right">
         <span class="msg-channel-pill">${isImplicitView ? `派发输入 · ${esc(callerLabel)}` : `外部输入 · ${esc(callerLabel)}`}</span>
         ${upstreamJump}
       </div>
-      <div class="md-body">${renderMarkdown(directive)}</div>
+      <div class="md-body"${isTruncated && !isExpanded ? ` data-expand-directive-body="${esc(t.taskId)}" style="cursor:pointer;" title="点击加载并展开完整全文"` : ''}>${renderMarkdown(displayDirective)}</div>
+      ${toggleBtnHtml}
     </div>`;
   };
   const syntheticCallerItems = [];
@@ -405,17 +420,64 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     restoreFoldState(chatFeedEl, chatFolds);
     restoreScrollState(chatFeedEl, chatScroll, { restoreRootTop: !state.sessionStickToBottom });
     restoreWaitingInputFocus(chatFeedEl, chatFocus);
-    if (focusedTask) {
-      const restoredContainer = document.getElementById('focused-task-journal-stream');
-      const cached = state.focusedJournalHtmlByTask.get(focusedTask.taskId);
-      if (restoredContainer && cached) {
-        restoredContainer.innerHTML = cached;
-        const listEl = restoredContainer.querySelector('.live-stream-list');
-        if (listEl) {
-          bindStreamScroll(listEl, focusedTask.taskId);
-          const saved = state.liveStreamScrollByTask.get(focusedTask.taskId);
-          listEl.scrollTop = saved ? (saved.nearBottom ? listEl.scrollHeight : saved.top) : listEl.scrollHeight;
+  }
+  chatFeedEl._lastRenderChatArgs = { agent, activeTasksEl };
+  if (chatFeedEl.dataset.fullDirectiveBound !== '1') {
+    chatFeedEl.dataset.fullDirectiveBound = '1';
+    chatFeedEl.addEventListener('click', async (ev) => {
+      const btn = ev.target?.closest?.('button[data-toggle-full-directive]');
+      const body = !btn ? ev.target?.closest?.('[data-expand-directive-body]') : null;
+      const tid = btn?.getAttribute('data-toggle-full-directive') || body?.getAttribute('data-expand-directive-body');
+      if (!tid) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const rerender = () => {
+        const latest = chatFeedEl._lastRenderChatArgs;
+        if (latest?.agent) {
+          delete chatFeedEl.dataset.lastHtml;
+          renderChat(latest.agent, { chatFeedEl, activeTasksEl: latest.activeTasksEl });
         }
+      };
+      if (btn && expandedDirectiveTasks.has(tid)) {
+        expandedDirectiveTasks.delete(tid);
+        rerender();
+        return;
+      }
+      if (!fullDirectiveCache.has(tid)) {
+        if (btn) {
+          btn.disabled = true;
+          btn.textContent = '加载全文中...';
+        }
+        try {
+          const detail = await apiClient.getTask(tid);
+          const fullText = String(detail?.task?.directive || detail?.task?.snapshot?.directive || '').trim();
+          if (fullText) {
+            fullDirectiveCache.set(tid, fullText);
+          }
+        } catch {
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = '加载失败，重试';
+          }
+          return;
+        }
+      }
+      if (fullDirectiveCache.has(tid)) {
+        expandedDirectiveTasks.add(tid);
+        rerender();
+      }
+    });
+  }
+  if (focusedTask) {
+    const restoredContainer = document.getElementById('focused-task-journal-stream');
+    const cached = state.focusedJournalHtmlByTask.get(focusedTask.taskId);
+    if (restoredContainer && cached && restoredContainer.innerHTML !== cached) {
+      restoredContainer.innerHTML = cached;
+      const listEl = restoredContainer.querySelector('.live-stream-list');
+      if (listEl) {
+        bindStreamScroll(listEl, focusedTask.taskId);
+        const saved = state.liveStreamScrollByTask.get(focusedTask.taskId);
+        listEl.scrollTop = saved ? (saved.nearBottom ? listEl.scrollHeight : saved.top) : listEl.scrollHeight;
       }
     }
   }
