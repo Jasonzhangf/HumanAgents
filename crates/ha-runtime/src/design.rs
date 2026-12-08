@@ -747,23 +747,48 @@ impl KernelRuntime {
             .or_else(|| self.store.rebuild_task_snapshot(&task_id));
 
         let entries = self.store.replay(&self.store.journal_path(&task_id));
-        let mut last_text = String::new();
+        let mut current_turn_text = String::new();
+        let mut last_non_empty_turn_text = String::new();
         let mut last_turn_summary = String::new();
+        let mut last_closed_summary = String::new();
         let mut last_error: Option<String> = None;
 
         for e in &entries {
             match e.kind.as_str() {
+                "tool.call" | "tool.result" => {
+                    if !current_turn_text.trim().is_empty() {
+                        last_non_empty_turn_text = current_turn_text.clone();
+                    }
+                    current_turn_text.clear();
+                }
                 "model.text" => {
                     if let Some(t) = e.data.get("text").and_then(|v| v.as_str()) {
-                        if !t.trim().is_empty() {
-                            last_text = t.to_string();
-                        }
+                        current_turn_text.push_str(t);
                     }
                 }
                 "tool.turn_end" => {
                     if let Some(s) = e.data.get("summary").and_then(|v| v.as_str()) {
                         if !s.trim().is_empty() {
                             last_turn_summary = s.to_string();
+                        }
+                    }
+                }
+                "task.closed" => {
+                    if let Some(s) = e.data.get("summary").and_then(|v| v.as_str()) {
+                        if !s.trim().is_empty() {
+                            last_closed_summary = s.to_string();
+                        }
+                    }
+                }
+                "checkpoint" => {
+                    if let Some(s) = e
+                        .data
+                        .get("compressed")
+                        .and_then(|c| c.get("result"))
+                        .and_then(|v| v.as_str())
+                    {
+                        if !s.trim().is_empty() && last_closed_summary.is_empty() {
+                            last_closed_summary = s.to_string();
                         }
                     }
                 }
@@ -782,14 +807,19 @@ impl KernelRuntime {
                 _ => {}
             }
         }
+        if !current_turn_text.trim().is_empty() {
+            last_non_empty_turn_text = current_turn_text;
+        }
 
         let failed = snap
             .as_ref()
             .map(|s| matches!(s.status, TaskStatus::Failed | TaskStatus::Stopped))
             .unwrap_or(false);
 
-        let combined_out = if !last_text.trim().is_empty() {
-            last_text
+        let combined_out = if !last_non_empty_turn_text.trim().is_empty() {
+            last_non_empty_turn_text
+        } else if !last_closed_summary.trim().is_empty() {
+            last_closed_summary
         } else {
             last_turn_summary
         };

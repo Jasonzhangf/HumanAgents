@@ -109,6 +109,7 @@ impl KernelRuntime {
                 "code.calls",
                 "code.value_flow",
                 "code.query",
+                "task.close",
                 "turn.end",
             ]
         } else if is_design_agent {
@@ -119,6 +120,7 @@ impl KernelRuntime {
                 "code.calls",
                 "code.value_flow",
                 "code.query",
+                "task.close",
                 "turn.end",
             ]
         } else {

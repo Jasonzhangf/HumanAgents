@@ -427,7 +427,7 @@ export function renderTaskPills(taskPillBarEl) {
   for (const t of state.allTasks || []) allById.set(t.taskId, t);
   for (const t of state.tasks || []) allById.set(t.taskId, t);
 
-  let scopedTasks = state.tasks || [];
+  let scopedTasks = (state.tasks || []).filter((t) => !String(t?.agentKey || '').startsWith('design:'));
   const isTaskFocused = Boolean(state.viewMode === 'agent' && isImplicitView && state.selectedTaskId);
   if (isTaskFocused) {
     const focusSet = new Set([state.selectedTaskId]);
@@ -441,12 +441,12 @@ export function renderTaskPills(taskPillBarEl) {
         }
       }
     }
-    scopedTasks = Array.from(focusSet).map((id) => allById.get(id)).filter(Boolean);
+    scopedTasks = Array.from(focusSet).map((id) => allById.get(id)).filter((t) => t && !String(t.agentKey || '').startsWith('design:'));
   } else if (isUserFacingAgent && proj) {
     const { allScopedTasks } = collectUserFacingScopedTasks(agent, proj);
     const mergedMap = new Map();
-    for (const t of scopedTasks) if (t?.taskId) mergedMap.set(t.taskId, t);
-    for (const t of allScopedTasks) if (t?.taskId && !mergedMap.has(t.taskId)) mergedMap.set(t.taskId, t);
+    for (const t of scopedTasks) if (t?.taskId && !String(t.agentKey || '').startsWith('design:')) mergedMap.set(t.taskId, t);
+    for (const t of allScopedTasks) if (t?.taskId && !String(t.agentKey || '').startsWith('design:') && !mergedMap.has(t.taskId)) mergedMap.set(t.taskId, t);
     scopedTasks = Array.from(mergedMap.values());
   }
 

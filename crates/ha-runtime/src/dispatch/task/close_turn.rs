@@ -263,7 +263,9 @@ impl KernelRuntime {
                     .map(|p| !p.trim().is_empty())
                     .unwrap_or(false)
                     || snap.subagent_role.is_some();
+                let is_design_turn = holder.starts_with("design:");
                 if !should_rollback
+                    && !is_design_turn
                     && !has_agent_creator
                     && !has_parent_task
                     && snap.stage != Some(TaskStage::Closed)
