@@ -107,7 +107,7 @@ export function renderComposerQueueBar(agent) {
   const bar = document.getElementById('composer-queue-bar');
   if (!bar) return;
   if (deferIfEditing(bar, () => renderComposerQueueBar(agent))) return;
-  const isUserFacing = Boolean(agent && (agent.role === 'ceo' || agent.role === 'explicit'));
+  const isUserFacing = Boolean(agent && (agent.role === 'ceo' || agent.role === 'explicit' || agent.role === 'auditor'));
   const items = isUserFacing
     ? (state.queuedPrompts || []).filter((q) => !q.agentKey || q.agentKey === agent.key)
     : [];

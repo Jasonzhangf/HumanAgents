@@ -150,7 +150,7 @@ function renderView() {
     els.agentTabPanelEl?.classList.add('hidden');
     els.agentSessionEl.classList.remove('hidden');
   }
-  const isUserInputAllowed = Boolean(agent && (agent.role === 'ceo' || agent.role === 'explicit'));
+  const isUserInputAllowed = Boolean(agent && (agent.role === 'ceo' || agent.role === 'explicit' || agent.role === 'auditor'));
   const hasRunning = isUserInputAllowed && state.tasks.some((t) => ['created', 'queued', 'running', 'waiting'].includes(t.status));
   const steerBtn = document.getElementById('steer-btn');
   if (steerBtn) steerBtn.classList.toggle('hidden', !hasRunning);

@@ -317,6 +317,15 @@ pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> 
                 live_task_count: 0,
                 report_channel: "CEO 内部执行队列".into(),
             },
+            AgentNode {
+                key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Auditor),
+                role: "auditor".into(),
+                name: "Auditor".into(),
+                live: true,
+                runtime_status: Some(AgentRuntimeStatus::Idle),
+                live_task_count: 0,
+                report_channel: "独立审计会话".into(),
+            },
         ]
     } else {
         vec![
@@ -337,6 +346,15 @@ pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> 
                 runtime_status: Some(AgentRuntimeStatus::Idle),
                 live_task_count: 0,
                 report_channel: "内部执行队列".into(),
+            },
+            AgentNode {
+                key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Auditor),
+                role: "auditor".into(),
+                name: "Auditor".into(),
+                live: true,
+                runtime_status: Some(AgentRuntimeStatus::Idle),
+                live_task_count: 0,
+                report_channel: "独立审计会话".into(),
             },
             AgentNode {
                 key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Memory),
@@ -410,6 +428,44 @@ pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceReg
                             report_channel: "CEO 内部执行队列".into(),
                         });
                         migrated = true;
+                    }
+                    let aud_key = ha_types::agent_key_for_project(&p.id, ha_types::ConsoleAgentRole::Auditor);
+                    if !p.agents.iter().any(|a| a.key == aud_key || a.role == "auditor") {
+                        p.agents.push(AgentNode {
+                            key: aud_key,
+                            role: "auditor".into(),
+                            name: "Auditor".into(),
+                            live: true,
+                            runtime_status: Some(AgentRuntimeStatus::Idle),
+                            live_task_count: 0,
+                            report_channel: "独立审计会话".into(),
+                        });
+                        migrated = true;
+                    }
+                }
+                for ws in &mut reg.workspaces {
+                    for p in &mut ws.projects {
+                        let aud_key = ha_types::agent_key_for_project(&p.id, ha_types::ConsoleAgentRole::Auditor);
+                        if !p.agents.iter().any(|a| a.key == aud_key || a.role == "auditor") {
+                            let insert_pos = p
+                                .agents
+                                .iter()
+                                .position(|a| a.role == "memory")
+                                .unwrap_or(p.agents.len());
+                            p.agents.insert(
+                                insert_pos,
+                                AgentNode {
+                                    key: aud_key,
+                                    role: "auditor".into(),
+                                    name: "Auditor".into(),
+                                    live: true,
+                                    runtime_status: Some(AgentRuntimeStatus::Idle),
+                                    live_task_count: 0,
+                                    report_channel: "独立审计会话".into(),
+                                },
+                            );
+                            migrated = true;
+                        }
                     }
                 }
                 if migrated {

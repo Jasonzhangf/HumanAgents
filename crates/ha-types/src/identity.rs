@@ -85,6 +85,7 @@ pub fn agent_key_for_project(project_id: &str, role: ConsoleAgentRole) -> String
         ConsoleAgentRole::Implicit => format!("{pid}:implicit"),
         ConsoleAgentRole::Memory => format!("{pid}:memory"),
         ConsoleAgentRole::Patrol => default_patrol_agent_for_project(pid),
+        ConsoleAgentRole::Auditor => format!("{pid}:auditor"),
     }
 }
 
@@ -129,6 +130,9 @@ pub fn display_name_for_agent_key(agent_key: &str) -> String {
     if agent_key.ends_with(":memory") {
         return "记忆 Agent".to_string();
     }
+    if agent_key.ends_with(":auditor") {
+        return "Auditor".to_string();
+    }
     if agent_key.ends_with(":ceo") {
         return "CEO".to_string();
     }
@@ -143,6 +147,7 @@ pub enum ConsoleAgentRole {
     Implicit,
     Memory,
     Patrol,
+    Auditor,
 }
 
 impl ConsoleAgentRole {
@@ -155,6 +160,8 @@ impl ConsoleAgentRole {
             Self::Memory
         } else if agent_key.ends_with(":patrol") {
             Self::Patrol
+        } else if agent_key.ends_with(":auditor") {
+            Self::Auditor
         } else {
             Self::Explicit
         }
@@ -186,7 +193,7 @@ pub struct ProjectConcurrencyConfig {
 /// `Explicit`, which makes `"proj:`", `"a:b:c"`, `"user"` and `""` all look like valid
 /// Explicit agents. Inbound request gates must never inherit that leniency, so the
 /// canonical parser rejects anything that is not exactly `<project>:<known-role>`.
-pub const CANONICAL_AGENT_ROLE_SEGMENTS: [&str; 5] = ["ceo", "explicit", "implicit", "memory", "patrol"];
+pub const CANONICAL_AGENT_ROLE_SEGMENTS: [&str; 6] = ["ceo", "explicit", "implicit", "memory", "patrol", "auditor"];
 
 /// Why a candidate `agent_key` is not a canonical `<project>:<role>` key.
 ///
@@ -269,7 +276,10 @@ impl CanonicalAgentKey {
     /// Whether this key is a user-facing (Explicit / CEO) agent, i.e. one an external
     /// request boundary may legitimately target.
     pub fn is_user_facing(&self) -> bool {
-        matches!(self.role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit)
+        matches!(
+            self.role,
+            ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit | ConsoleAgentRole::Auditor
+        )
     }
 }
 
@@ -319,6 +329,7 @@ pub fn parse_canonical_agent_key(raw: &str) -> Result<CanonicalAgentKey, AgentKe
         "implicit" => ConsoleAgentRole::Implicit,
         "memory" => ConsoleAgentRole::Memory,
         "patrol" => ConsoleAgentRole::Patrol,
+        "auditor" => ConsoleAgentRole::Auditor,
         _ => return Err(reject(AgentKeyParseReason::UnknownRoleSegment)),
     };
     let project_id = canonical_project_id(project_raw).to_string();
@@ -427,14 +438,14 @@ mod canonical_agent_key_tests {
         assert_eq!(modern.canonical, legacy.canonical);
     }
 
-    /// `is_user_facing` is the single predicate an inbound request gate needs: only Explicit and
-    /// CEO are externally addressable, internal execution agents never are.
+    /// `is_user_facing` is the single predicate an inbound request gate needs: only Explicit,
+    /// CEO, and Auditor are directly addressable by users; internal execution agents never are.
     #[test]
-    fn parse_marks_only_explicit_and_ceo_as_user_facing() {
+    fn parse_marks_only_explicit_ceo_and_auditor_as_user_facing() {
         for role in CANONICAL_AGENT_ROLE_SEGMENTS {
             let key = format!("proj-a:{role}");
             let parsed = parse_canonical_agent_key(&key).expect("registered role parses");
-            let expected = matches!(role, "ceo" | "explicit");
+            let expected = matches!(role, "ceo" | "explicit" | "auditor");
             assert_eq!(
                 parsed.is_user_facing(),
                 expected,

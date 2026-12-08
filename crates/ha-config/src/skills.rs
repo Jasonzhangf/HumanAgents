@@ -87,6 +87,7 @@ pub fn role_system_prompt(role: ConsoleAgentRole) -> String {
         ConsoleAgentRole::Implicit => PROMPT_IMPLICIT.trim(),
         ConsoleAgentRole::Memory => PROMPT_MEMORY.trim(),
         ConsoleAgentRole::Patrol => PROMPT_PATROL.trim(),
+        ConsoleAgentRole::Auditor => PROMPT_AUDITOR.trim(),
     };
     format!("{base}\n\n{role_part}")
 }

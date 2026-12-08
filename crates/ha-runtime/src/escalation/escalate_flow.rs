@@ -119,9 +119,9 @@ impl KernelRuntime {
             }
             match ha_types::ConsoleAgentRole::from_agent_key(trimmed) {
                 ha_types::ConsoleAgentRole::Ceo => DEFAULT_CEO_AGENT_KEY.to_string(),
-                ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Patrol => {
-                    trimmed.to_string()
-                }
+                ha_types::ConsoleAgentRole::Explicit
+                | ha_types::ConsoleAgentRole::Patrol
+                | ha_types::ConsoleAgentRole::Auditor => trimmed.to_string(),
                 ha_types::ConsoleAgentRole::Implicit | ha_types::ConsoleAgentRole::Memory => {
                     let pid = ha_types::project_id_from_agent_key(trimmed);
                     if pid.is_empty() || is_global_project(pid) {

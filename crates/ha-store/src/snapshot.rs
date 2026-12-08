@@ -345,6 +345,7 @@ impl JsonlStore {
                                 ha_types::ConsoleAgentRole::Explicit
                                     | ha_types::ConsoleAgentRole::Ceo
                                     | ha_types::ConsoleAgentRole::Patrol
+                                    | ha_types::ConsoleAgentRole::Auditor
                             )
                         })
                         .unwrap_or(false)

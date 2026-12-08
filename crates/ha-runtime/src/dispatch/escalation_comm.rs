@@ -405,7 +405,9 @@ impl KernelRuntime {
                 }
                 if !matches!(
                     caller_role,
-                    ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+                    ha_types::ConsoleAgentRole::Explicit
+                        | ha_types::ConsoleAgentRole::Ceo
+                        | ha_types::ConsoleAgentRole::Auditor
                 ) {
                     return Some(err(
                         "角色边界红线：非显式 Agent（隐式/记忆 Agent）禁止调用 ask.user 直接向用户提问；请调用 ask.agent(question, options) 向派发 Ticket 的上游 Agent 提问或申请审批。"

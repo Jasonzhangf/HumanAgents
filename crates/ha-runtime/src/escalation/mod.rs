@@ -170,6 +170,7 @@ impl KernelRuntime {
                 ha_types::ConsoleAgentRole::Implicit => format!("{pname} · 隐式 Agent"),
                 ha_types::ConsoleAgentRole::Memory => format!("{pname} · 记忆 Agent"),
                 ha_types::ConsoleAgentRole::Patrol => format!("{pname} · 巡检 Agent"),
+                ha_types::ConsoleAgentRole::Auditor => format!("{pname} · Auditor"),
             }
         };
 

@@ -106,21 +106,34 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
       <div class="agent-stack">
         ${p.agents.map((a) => {
           const isImplicit = a.role === 'implicit';
+          const isAuditor = a.role === 'auditor';
           const agentStatus = selectAgentStatus(snap, a);
           const isIndependentAuditRole = (rt) => rt?.subagentRole === 'auditor' || rt?.subagentRole === 'reviewer';
+          const projAuditorTasks = isAuditor
+            ? (Array.isArray(state.allTasks) ? state.allTasks : [])
+                .filter((t) => {
+                  if (!t || t.archived) return false;
+                  const sameProj = isGlobal
+                    ? (!t.projectId || t.projectId === p.id || t.projectId === 'global')
+                    : (t.projectId === p.id);
+                  return sameProj && (t.subagentRole === 'auditor' || t.agentKey === a.key);
+                })
+                .sort((x, y) => Date.parse(y.updatedAt || y.createdAt || '') - Date.parse(x.updatedAt || x.createdAt || ''))
+            : [];
+          const liveAuditorTasks = projAuditorTasks.filter((t) => ['running', 'queued', 'created', 'waiting', 'blocked'].includes(t.status));
+          const recentAuditorTasks = projAuditorTasks.filter((t) => !liveAuditorTasks.includes(t)).slice(0, 2);
           const liveAgentTasks = isImplicit
             ? agentStatus.activeTasks.filter((rt) => !isIndependentAuditRole(rt))
-            : agentStatus.activeTasks;
-          const liveRtCount = isImplicit ? liveAgentTasks.length : agentStatus.liveCount;
-          const isAct = state.viewMode === 'agent' && state.agentKey === a.key && (!isImplicit || !state.selectedTaskId);
+            : (isAuditor ? liveAuditorTasks : agentStatus.activeTasks);
+          const liveRtCount = (isImplicit || isAuditor) ? liveAgentTasks.length : agentStatus.liveCount;
+          const isAct = state.viewMode === 'agent' && state.agentKey === a.key && (!(isImplicit || isAuditor) || !state.selectedTaskId);
           const rtStatus = (isImplicit && liveAgentTasks.length === 0 && agentStatus.runtimeStatus === 'busy')
             ? 'online'
-            : agentStatus.runtimeStatus;
+            : (isAuditor && liveAuditorTasks.length > 0 ? 'busy' : agentStatus.runtimeStatus);
           const statusLabel = (isImplicit && liveAgentTasks.length === 0 && agentStatus.runtimeStatus === 'busy')
             ? '空闲'
-            : (isImplicit && liveAgentTasks.length > 0 ? `忙碌 (${liveAgentTasks.length})` : agentStatus.shortLabel);
-          // Only Implicit Orchestrator renders concurrent runtime / subagent branches.
-          // CEO and Explicit agents are strictly single-session user-facing hubs.
+            : ((isImplicit || isAuditor) && liveAgentTasks.length > 0 ? `忙碌 (${liveAgentTasks.length})` : agentStatus.shortLabel);
+          // Implicit Orchestrator and Project Auditor render concurrent runtime / audit branches under their row.
           const nestedRts = (isImplicit && liveAgentTasks.length > 0)
             ? `<div class="implicit-rt-list">${liveAgentTasks.map((rt) => {
                 const rtAct = state.viewMode === 'agent' && state.agentKey === a.key && state.selectedTaskId === rt.taskId;
@@ -144,7 +157,29 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
                   <button type="button" class="rt-stop-btn mini" data-stop-runtime-task="${esc(rt.taskId)}" title="停止该 Runtime 并级联停止其全部子 Agent">■</button>
                 </div>`;
               }).join('')}</div>`
-            : '';
+            : ((isAuditor && (liveAuditorTasks.length > 0 || recentAuditorTasks.length > 0))
+              ? `<div class="implicit-rt-list">${[...liveAuditorTasks, ...recentAuditorTasks].map((rt) => {
+                  const isRun = rt.status === 'running';
+                  const isQueue = ['queued', 'created'].includes(rt.status);
+                  const rtAct = state.viewMode === 'agent' && state.selectedTaskId === rt.taskId;
+                  const dotCls = isRun ? 'rt-dot live' : (isQueue ? 'rt-dot queued' : 'rt-dot');
+                  const stText = isRun ? '运行中' : (isQueue ? '排队中' : (rt.status === 'succeeded' ? '已完成' : '已结束'));
+                  const cleanTitle = String(rt.title || rt.taskId)
+                    .replace(/^\[(深度审计|记忆独立审计|记忆核对)\]\s*/, '')
+                    .trim();
+                  const targetKey = rt.agentKey || a.key;
+                  return `<div class="implicit-rt-row-wrap">
+                    <button type="button" class="implicit-rt-row ${rtAct ? 'active' : ''}" data-jump-implicit-runtime="${esc(rt.taskId)}" data-agent-key="${esc(targetKey)}" data-proj-id="${esc(p.id)}" data-scope-type="${scopeType}" title="${esc(rt.title)}">
+                      <div class="implicit-rt-main">
+                        <span class="${dotCls}"></span>
+                        <span class="implicit-rt-title">${esc(cleanTitle.slice(0, 16))}${cleanTitle.length > 16 ? '…' : ''}</span>
+                        <span class="muted">${esc(stText)}</span>
+                      </div>
+                    </button>
+                    ${(isRun || isQueue) ? `<button type="button" class="rt-stop-btn mini" data-stop-runtime-task="${esc(rt.taskId)}" title="停止该任务">■</button>` : ''}
+                  </div>`;
+                }).join('')}</div>`
+              : '');
           const isOffline = rtStatus === 'offline';
           const toggleLiveBtn = `<button type="button" class="rt-badge-toggle rt-badge-${esc(rtStatus)}" data-toggle-agent-live="${esc(a.key)}" data-target-live="${isOffline ? '1' : '0'}" title="${isOffline ? `点击让 ${esc(a.name)} 恢复在线` : `点击停止 ${esc(a.name)} 并设为离线`}">${esc(statusLabel)}</button>`;
           const agentStopBtn = (!isOffline && (liveRtCount > 0 || liveAgentTasks.length > 0))
@@ -209,11 +244,14 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
             '独立 Reviewer',
             (t) => t.subagentRole === 'reviewer',
           );
-          const auditorGroup = renderPeerRoleGroup(
-            'auditor',
-            '深度审计 Auditor',
-            (t) => t.subagentRole === 'auditor',
-          );
+          const hasAuditorAgent = (p.agents || []).some((a) => a.role === 'auditor');
+          const auditorGroup = hasAuditorAgent
+            ? ''
+            : renderPeerRoleGroup(
+                'auditor',
+                '深度审计 Auditor',
+                (t) => t.subagentRole === 'auditor',
+              );
           return reviewerGroup + auditorGroup;
         })()}
         ${historyBtn}

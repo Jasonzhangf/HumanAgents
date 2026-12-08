@@ -60,6 +60,7 @@ pub fn classify_task_agent_and_role(
             ConsoleAgentRole::Implicit => "implicit",
             ConsoleAgentRole::Memory => "memory",
             ConsoleAgentRole::Patrol => "patrol",
+            ConsoleAgentRole::Auditor => "auditor",
         }
     };
     let work_role = match snap.subagent_role {
@@ -71,6 +72,7 @@ pub fn classify_task_agent_and_role(
             ConsoleAgentRole::Memory => "memory",
             ConsoleAgentRole::Implicit => "orchestration",
             ConsoleAgentRole::Patrol => "patrol",
+            ConsoleAgentRole::Auditor => "auditor",
             ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit => "interaction",
         },
     };
@@ -262,6 +264,7 @@ impl KernelRuntime {
                             ConsoleAgentRole::Implicit => ("implicit".into(), "orchestration".into(), None),
                             ConsoleAgentRole::Memory => ("memory".into(), "memory".into(), None),
                             ConsoleAgentRole::Patrol => ("patrol".into(), "patrol".into(), None),
+                            ConsoleAgentRole::Auditor => ("auditor".into(), "auditor".into(), None),
                         }
                     });
                 let provider_id = task_pid

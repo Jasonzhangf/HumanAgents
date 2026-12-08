@@ -231,6 +231,30 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
             "ask.agent",
             "turn.end",
         ],
+        // Auditor: independent read-only deep audit agent with direct user chat entry.
+        // Strictly read-only on source code, tickets, and bugs; can inspect code/git/tasks/tickets,
+        // answer user audit requests directly, ask clarifying questions via `ask.user`, and report findings.
+        ConsoleAgentRole::Auditor => &[
+            "read_file",
+            "exec_command",
+            "code.search",
+            "code.symbols",
+            "code.calls",
+            "code.value_flow",
+            "code.query",
+            "board.read",
+            "checkpoint.read",
+            "task.inspect",
+            "session.list",
+            "scope.status",
+            "bug.search",
+            "ticket.list",
+            "comm.send",
+            "comm.inbox",
+            "ask.user",
+            "task.close",
+            "turn.end",
+        ],
     }
 }
 

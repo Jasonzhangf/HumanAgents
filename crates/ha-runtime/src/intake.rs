@@ -167,12 +167,14 @@ impl KernelRuntime {
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
         let eff_agent = agent_key.unwrap_or(DEFAULT_CEO_AGENT_KEY);
-        // Strict User-Entry Boundary: non-explicit agents (Implicit / Memory) MUST NEVER accept
-        // direct user chat or commands; all user input enters solely through CEO / Project Explicit.
+        // Strict User-Entry Boundary: non-interactive agents (Implicit / Memory) MUST NEVER accept
+        // direct user chat or commands; direct user input enters through CEO / Project Explicit / Project Auditor.
         let eff_role_guard = ha_types::ConsoleAgentRole::from_agent_key(eff_agent);
         if !matches!(
             eff_role_guard,
-            ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
+            ha_types::ConsoleAgentRole::Ceo
+                | ha_types::ConsoleAgentRole::Explicit
+                | ha_types::ConsoleAgentRole::Auditor
         ) {
             let pid = ha_types::project_id_from_agent_key(eff_agent);
             let explicit_role = if ha_types::is_global_project(pid) {
