@@ -62,7 +62,13 @@ impl KernelRuntime {
     /// `implicit`/`memory`/`reviewer` tasks without an explicit `requires_human == true` approval)
     /// MUST return `false` and never surface in human approval dialogs or the Approval Inbox.
     pub(crate) fn is_human_approval_required(snap: &TaskSnapshot) -> bool {
-        if snap.archived || snap.subagent_role == Some(ha_types::SubagentRole::Reviewer) {
+        if snap.archived
+            || matches!(
+                snap.subagent_role,
+                Some(ha_types::SubagentRole::Reviewer | ha_types::SubagentRole::Auditor)
+            )
+            || snap.title.starts_with("自主裁决请示：")
+        {
             return false;
         }
         let is_mem = snap

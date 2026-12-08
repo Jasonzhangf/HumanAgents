@@ -152,15 +152,18 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
         },
         ToolDefinition {
             name: "ask.user".into(),
-            description: "Ask the user a clarifying, confirmation, or acceptance question with 2-4 concrete clickable options (Explicit/CEO only; the runtime automatically appends a trailing custom-input option so the user can click first and only type if needed).".into(),
+            description: "Ask the human user for a high-level decision ONLY when you genuinely cannot resolve the issue yourself (Explicit/CEO/Auditor direct user chat only). NEVER include low-level implementation details, file paths, ticket/task IDs, or who-did-what logs; state ONLY plain abstract semantics (what goal we are working on, why we cannot solve it ourselves, why user direction is needed) with 2-4 high-level decision directions as clickable options (a trailing custom-input option is appended automatically).".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "question": { "type": "string" },
+                    "question": {
+                        "type": "string",
+                        "description": "Concise abstract-semantics summary for the human user: (1) what business goal we are doing, (2) why we genuinely cannot resolve it ourselves, (3) why user adjudication is needed. No code/ticket/internal operational jargon."
+                    },
                     "options": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "2-4 concrete, context-specific clickable option labels (e.g. ['仅只读审计', '授权同步修改并提交']). A trailing custom option is appended automatically."
+                        "description": "2-4 high-level decision directions / guidance principles the user can pick (e.g. ['优先保证兼容旧数据再推进', '放弃旧方案直接按新架构重构']). A trailing custom option is appended automatically."
                     },
                     "multiSelect": {
                         "type": "boolean",

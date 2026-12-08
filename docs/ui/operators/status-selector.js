@@ -27,12 +27,13 @@ export function isAttentionTaskStatus(status) {
  */
 export function isHumanApprovalRequired(t) {
   if (!t || !isAttentionTaskStatus(t.status)) return false;
-  if (t.archived || t.subagentRole === 'reviewer') return false;
+  if (t.archived || t.subagentRole === 'reviewer' || t.subagentRole === 'auditor') return false;
+  if (String(t.title || '').startsWith('自主裁决请示：')) return false;
   if (t.error && !t.pendingApproval && !t.waitingQuestion && !t.pendingAsk) return false;
   const ap = t.pendingApproval;
   if (ap) return ap.requiresHuman === true;
   const key = String(t.agentKey || '').toLowerCase();
-  const isUserFacingRole = key.endsWith(':explicit') || key.endsWith(':ceo') || key === 'gp-mvp:ceo' || key === 'global:ceo';
+  const isUserFacingRole = key.endsWith(':explicit') || key.endsWith(':ceo') || key.endsWith(':auditor') || key === 'gp-mvp:ceo' || key === 'global:ceo';
   if (!isUserFacingRole) return false;
   return Boolean(t.waitingQuestion || t.pendingAsk);
 }
