@@ -783,4 +783,16 @@ export const apiClient = {
   deliverDesignToTicket: (designId) => requestJson(`/api/designs/${encodeURIComponent(designId)}/deliver-ticket`, {
     method: 'POST',
   }),
+  updateDesignParticipants: (designId, participants) => requestJson(`/api/designs/${encodeURIComponent(designId)}/participants`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ participants }),
+  }),
+  getDesignTraces: (designId, round = null, participantId = null) => {
+    const params = new URLSearchParams();
+    if (round != null) params.set('round', String(round));
+    if (participantId) params.set('participantId', String(participantId));
+    const qs = params.toString();
+    return requestJson(`/api/designs/${encodeURIComponent(designId)}/traces${qs ? `?${qs}` : ''}`);
+  },
 };

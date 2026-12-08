@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub const MIN_DESIGN_PARTICIPANTS: usize = 3;
 pub const DEFAULT_DESIGN_ROUND_BUDGET: u32 = 6;
@@ -116,7 +117,48 @@ pub struct DesignSession {
     pub final_design_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered_ticket_id: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub participant_conversations: BTreeMap<String, String>,
     pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DesignTraceStep {
+    pub kind: String,
+    pub title: String,
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DesignTurnTrace {
+    pub design_id: String,
+    pub round: u32,
+    pub participant_id: String,
+    pub participant_name: String,
+    pub role: String,
+    pub provider_id: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+    #[serde(default)]
+    pub resumed_conversation: bool,
+    pub latency_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_input_tokens: Option<u64>,
+    #[serde(default)]
+    pub steps: Vec<DesignTraceStep>,
     pub updated_at: String,
 }
 

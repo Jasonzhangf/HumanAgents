@@ -14,8 +14,9 @@ use ha_operators::tool_ops::{
 };
 use ha_types::{
     DesignCreateInput, DesignHumanMessage, DesignParticipant, DesignReviewEntry, DesignRound,
-    DesignRoundStatus, DesignSession, DesignSessionStatus, DesignVerdict, MessageRole,
-    ModelEvent, ModelMessage, ModelRequest, SandboxConfig, SandboxMode, ToolCall, ToolDefinition,
+    DesignRoundStatus, DesignSession, DesignSessionStatus, DesignTraceStep, DesignTurnTrace,
+    DesignVerdict, MessageRole, ModelEvent, ModelMessage, ModelRequest, SandboxConfig, SandboxMode,
+    ToolCall, ToolDefinition,
 };
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -51,6 +52,44 @@ fn design_session_path(data_root: &Path, design_id: &str) -> Result<PathBuf, Ker
 fn design_final_doc_path(data_root: &Path, design_id: &str) -> Result<PathBuf, KernelError> {
     let clean = sanitize_design_id(design_id)?;
     Ok(designs_dir(data_root).join(format!("{clean}-final.md")))
+}
+
+fn design_traces_dir(data_root: &Path, design_id: &str) -> Result<PathBuf, KernelError> {
+    let clean = sanitize_design_id(design_id)?;
+    Ok(designs_dir(data_root).join(format!("{clean}-traces")))
+}
+
+fn sanitize_trace_part(s: &str) -> String {
+    let cleaned: String = s
+        .trim()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' })
+        .collect();
+    if cleaned.is_empty() { "member".to_string() } else { cleaned }
+}
+
+fn design_trace_path(
+    data_root: &Path,
+    design_id: &str,
+    round: u32,
+    participant_id: &str,
+) -> Result<PathBuf, KernelError> {
+    let dir = design_traces_dir(data_root, design_id)?;
+    Ok(dir.join(format!("r{round}-{}.json", sanitize_trace_part(participant_id))))
+}
+
+fn save_design_turn_trace(data_root: &Path, trace: &DesignTurnTrace) {
+    if let Ok(path) = design_trace_path(data_root, &trace.design_id, trace.round, &trace.participant_id) {
+        if let Ok(body) = serde_json::to_string_pretty(trace) {
+            let _ = write_file_atomic(&path, &body);
+        }
+    }
+}
+
+struct TurnExecutionOutcome {
+    text: String,
+    conversation_id: Option<String>,
+    trace: DesignTurnTrace,
 }
 
 fn design_readonly_tools() -> Vec<ToolDefinition> {
@@ -230,6 +269,7 @@ impl KernelRuntime {
             final_design_markdown: None,
             final_design_path: None,
             delivered_ticket_id: None,
+            participant_conversations: BTreeMap::new(),
             created_at: now.clone(),
             updated_at: now,
         };
@@ -261,6 +301,9 @@ impl KernelRuntime {
         if let Ok(doc_path) = design_final_doc_path(&self.config.data_root, design_id) {
             let _ = std::fs::remove_file(&doc_path);
         }
+        if let Ok(tdir) = design_traces_dir(&self.config.data_root, design_id) {
+            let _ = std::fs::remove_dir_all(&tdir);
+        }
         self.broadcast_update(
             "design.updated",
             json!({
@@ -269,6 +312,86 @@ impl KernelRuntime {
             }),
         );
         Ok(())
+    }
+
+    /// Updates participant models/providers/efforts while the session is paused, stopped, ready, or failed.
+    /// Clears cached AGY conversation IDs for any member whose provider/model changed.
+    pub fn update_design_participants(
+        &self,
+        design_id: &str,
+        raw_participants: Vec<DesignParticipant>,
+    ) -> Result<DesignSession, KernelError> {
+        let mut session = self.get_design_session(design_id)?;
+        if session.status == DesignSessionStatus::Running {
+            return Err(KernelError::Invalid(
+                "会话正在运行中，请先点击「停止会话」再切换模型。".to_string(),
+            ));
+        }
+        let normalized = validate_and_normalize_participants(&raw_participants)
+            .map_err(KernelError::Invalid)?;
+        let prev_map: HashMap<String, (String, String)> = session
+            .participants
+            .iter()
+            .map(|p| (p.id.clone(), (p.provider_id.clone(), p.model.clone())))
+            .collect();
+        for p in &normalized {
+            if let Some((old_prov, old_model)) = prev_map.get(&p.id) {
+                if old_prov != &p.provider_id || old_model != &p.model {
+                    session.participant_conversations.remove(&p.id);
+                }
+            }
+        }
+        let new_ids: HashSet<&str> = normalized.iter().map(|p| p.id.as_str()).collect();
+        session
+            .participant_conversations
+            .retain(|k, _| new_ids.contains(k.as_str()));
+
+        session.participants = normalized;
+        session.updated_at = chrono::Utc::now().to_rfc3339();
+        session.status_message = Some(
+            "成员与模型配置已更新，下次继续讨论将立即按新模型推进。".to_string(),
+        );
+        self.persist_and_broadcast_design(&session, "design.updated");
+        Ok(session)
+    }
+
+    pub fn list_design_traces(
+        &self,
+        design_id: &str,
+        round: Option<u32>,
+        participant_id: Option<&str>,
+    ) -> Result<Vec<DesignTurnTrace>, KernelError> {
+        let dir = design_traces_dir(&self.config.data_root, design_id)?;
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Ok(Vec::new());
+        };
+        let pid_filter = participant_id.map(str::trim).filter(|s| !s.is_empty());
+        let mut traces = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(raw) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(trace) = serde_json::from_str::<DesignTurnTrace>(&raw) else {
+                continue;
+            };
+            if let Some(r) = round {
+                if trace.round != r {
+                    continue;
+                }
+            }
+            if let Some(pf) = pid_filter {
+                if trace.participant_id != pf {
+                    continue;
+                }
+            }
+            traces.push(trace);
+        }
+        traces.sort_by(|a, b| a.round.cmp(&b.round).then_with(|| a.updated_at.cmp(&b.updated_at)));
+        Ok(traces)
     }
 
     pub fn interject_design_session(
@@ -542,23 +665,30 @@ impl KernelRuntime {
                 Err(_) => return,
             };
             let draft_markdown = match author_res {
-                Ok(text) if !text.trim().is_empty() => text.trim().to_string(),
-                Ok(_) => {
-                    let err_msg = format!("主笔 {} 返回了空内容", author.name);
-                    if let Some(r) = session.rounds.iter_mut().find(|r| r.round == round_num) {
-                        r.status = DesignRoundStatus::Failed;
-                        r.error = Some(err_msg.clone());
-                        r.finished_at = Some(chrono::Utc::now().to_rfc3339());
+                Ok(outcome) => {
+                    save_design_turn_trace(&self.config.data_root, &outcome.trace);
+                    if let Some(cid) = outcome.conversation_id {
+                        session.participant_conversations.insert(author.id.clone(), cid);
                     }
-                    session.status = DesignSessionStatus::Failed;
-                    session.active_ticket_holder_id = None;
-                    session.status_message = Some(format!(
-                        "第 {} 轮主笔失败（已触发失败保护自动停机，不会继续往下跑）：{}",
-                        round_num, err_msg
-                    ));
-                    session.updated_at = chrono::Utc::now().to_rfc3339();
-                    self.persist_and_broadcast_design(&session, "design.updated");
-                    return;
+                    if !outcome.text.trim().is_empty() {
+                        outcome.text.trim().to_string()
+                    } else {
+                        let err_msg = format!("主笔 {} 返回了空内容", author.name);
+                        if let Some(r) = session.rounds.iter_mut().find(|r| r.round == round_num) {
+                            r.status = DesignRoundStatus::Failed;
+                            r.error = Some(err_msg.clone());
+                            r.finished_at = Some(chrono::Utc::now().to_rfc3339());
+                        }
+                        session.status = DesignSessionStatus::Failed;
+                        session.active_ticket_holder_id = None;
+                        session.status_message = Some(format!(
+                            "第 {} 轮主笔失败（已触发失败保护自动停机，不会继续往下跑）：{}",
+                            round_num, err_msg
+                        ));
+                        session.updated_at = chrono::Utc::now().to_rfc3339();
+                        self.persist_and_broadcast_design(&session, "design.updated");
+                        return;
+                    }
                 }
                 Err(err_msg) => {
                     if let Some(r) = session.rounds.iter_mut().find(|r| r.round == round_num) {
@@ -669,48 +799,53 @@ impl KernelRuntime {
 
                 let created_at = chrono::Utc::now().to_rfc3339();
                 match res {
-                    Ok(raw) if !raw.trim().is_empty() => {
-                        let parsed = parse_design_review_output(&raw);
-                        reviews.push(DesignReviewEntry {
-                            round: round_num,
-                            reviewer_id: rev.id.clone(),
-                            reviewer_name: rev.name.clone(),
-                            provider_id: rev.provider_id.clone(),
-                            model: rev.model.clone(),
-                            verdict: parsed.verdict,
-                            pros: parsed.pros,
-                            cons: parsed.cons,
-                            alternative_proposal: parsed.alternative_proposal,
-                            raw_markdown: raw,
-                            error: None,
-                            created_at: created_at.clone(),
-                        });
-                        // Persist incremental review immediately so UI shows single-step progress live
-                        if let Ok(mut live_sess) = self.get_design_session(design_id) {
-                            if let Some(r) = live_sess.rounds.iter_mut().find(|r| r.round == round_num) {
-                                r.reviews = reviews.clone();
+                    Ok(outcome) => {
+                        save_design_turn_trace(&self.config.data_root, &outcome.trace);
+                        let raw = outcome.text;
+                        if !raw.trim().is_empty() {
+                            let parsed = parse_design_review_output(&raw);
+                            reviews.push(DesignReviewEntry {
+                                round: round_num,
+                                reviewer_id: rev.id.clone(),
+                                reviewer_name: rev.name.clone(),
+                                provider_id: rev.provider_id.clone(),
+                                model: rev.model.clone(),
+                                verdict: parsed.verdict,
+                                pros: parsed.pros,
+                                cons: parsed.cons,
+                                alternative_proposal: parsed.alternative_proposal,
+                                raw_markdown: raw,
+                                error: None,
+                                created_at: created_at.clone(),
+                            });
+                            if let Ok(mut live_sess) = self.get_design_session(design_id) {
+                                if let Some(cid) = outcome.conversation_id {
+                                    live_sess.participant_conversations.insert(rev.id.clone(), cid);
+                                }
+                                if let Some(r) = live_sess.rounds.iter_mut().find(|r| r.round == round_num) {
+                                    r.reviews = reviews.clone();
+                                }
+                                live_sess.updated_at = created_at;
+                                self.persist_and_broadcast_design(&live_sess, "design.updated");
                             }
-                            live_sess.updated_at = created_at;
-                            self.persist_and_broadcast_design(&live_sess, "design.updated");
+                        } else {
+                            let err_msg = format!("{} ({}) 返回了空评审内容", rev.name, rev.model);
+                            reviews.push(DesignReviewEntry {
+                                round: round_num,
+                                reviewer_id: rev.id.clone(),
+                                reviewer_name: rev.name.clone(),
+                                provider_id: rev.provider_id.clone(),
+                                model: rev.model.clone(),
+                                verdict: DesignVerdict::Revise,
+                                pros: String::new(),
+                                cons: err_msg.clone(),
+                                alternative_proposal: String::new(),
+                                raw_markdown: String::new(),
+                                error: Some(err_msg),
+                                created_at,
+                            });
+                            break;
                         }
-                    }
-                    Ok(_) => {
-                        let err_msg = format!("{} ({}) 返回了空评审内容", rev.name, rev.model);
-                        reviews.push(DesignReviewEntry {
-                            round: round_num,
-                            reviewer_id: rev.id.clone(),
-                            reviewer_name: rev.name.clone(),
-                            provider_id: rev.provider_id.clone(),
-                            model: rev.model.clone(),
-                            verdict: DesignVerdict::Revise,
-                            pros: String::new(),
-                            cons: err_msg.clone(),
-                            alternative_proposal: String::new(),
-                            raw_markdown: String::new(),
-                            error: Some(err_msg),
-                            created_at,
-                        });
-                        break;
                     }
                     Err(err_msg) => {
                         reviews.push(DesignReviewEntry {
@@ -845,7 +980,9 @@ impl KernelRuntime {
         is_reviewer: bool,
         round: u32,
         abort_rx: &mut watch::Receiver<bool>,
-    ) -> Result<String, String> {
+    ) -> Result<TurnExecutionOutcome, String> {
+        let started = Instant::now();
+        let role_str = if is_reviewer { "reviewer" } else { "author" }.to_string();
         let endpoint = self
             .resolve_live_endpoint_for_provider_model(
                 &participant.provider_id,
@@ -855,7 +992,47 @@ impl KernelRuntime {
             .await?;
 
         if endpoint.base_url == "fake://design" {
-            return Ok(fake_design_response(participant, is_reviewer, round));
+            let text = fake_design_response(participant, is_reviewer, round);
+            let now = chrono::Utc::now().to_rfc3339();
+            let trace = DesignTurnTrace {
+                design_id: session.design_id.clone(),
+                round,
+                participant_id: participant.id.clone(),
+                participant_name: participant.name.clone(),
+                role: role_str,
+                provider_id: participant.provider_id.clone(),
+                model: participant.model.clone(),
+                conversation_id: None,
+                resumed_conversation: false,
+                latency_ms: started.elapsed().as_millis() as u64,
+                input_tokens: Some(120),
+                output_tokens: Some(80),
+                cached_input_tokens: Some(0),
+                steps: vec![
+                    DesignTraceStep {
+                        kind: "prompt".into(),
+                        title: "本轮输入上下文".into(),
+                        content: user_prompt.to_string(),
+                        tool_name: None,
+                        duration_ms: None,
+                        created_at: now.clone(),
+                    },
+                    DesignTraceStep {
+                        kind: "output".into(),
+                        title: "最终输出".into(),
+                        content: text.clone(),
+                        tool_name: None,
+                        duration_ms: None,
+                        created_at: now.clone(),
+                    },
+                ],
+                updated_at: now,
+            };
+            return Ok(TurnExecutionOutcome {
+                text,
+                conversation_id: None,
+                trace,
+            });
         }
 
         let ws_root = session
@@ -866,12 +1043,48 @@ impl KernelRuntime {
             .unwrap_or_else(|| self.config.agent_cwd.clone());
 
         if endpoint.base_url.starts_with("agy://") {
+            let existing_cid = session
+                .participant_conversations
+                .get(&participant.id)
+                .cloned();
+            if let Some(cid) = existing_cid.as_deref() {
+                // Native AGY conversation reuse: send incremental turn prompt on the SAME conversation_id!
+                let inc_prompt = format!(
+                    "【第 {round} 轮增量更新 · 角色：{}】\n\n{user_prompt}",
+                    if is_reviewer { "评审" } else { "主笔" }
+                );
+                match self
+                    .execute_design_agy_readonly(
+                        session,
+                        participant,
+                        &role_str,
+                        round,
+                        &endpoint,
+                        &ws_root,
+                        &inc_prompt,
+                        Some(cid),
+                        abort_rx,
+                    )
+                    .await
+                {
+                    Ok(outcome) => return Ok(outcome),
+                    Err(e) if *abort_rx.borrow() => return Err(e),
+                    Err(_) => {
+                        // Transparent one-shot fallback to fresh AGY conversation if resume failed
+                    }
+                }
+            }
+            let full_payload = format!("{system_prompt}\n\n---\n\n{user_prompt}\n");
             return self
                 .execute_design_agy_readonly(
+                    session,
+                    participant,
+                    &role_str,
+                    round,
                     &endpoint,
                     &ws_root,
-                    system_prompt,
-                    user_prompt,
+                    &full_payload,
+                    None,
                     abort_rx,
                 )
                 .await;
@@ -902,6 +1115,18 @@ impl KernelRuntime {
                 tool_call_id: None,
             },
         ];
+        let mut trace_steps: Vec<DesignTraceStep> = vec![DesignTraceStep {
+            kind: "prompt".into(),
+            title: "本轮输入上下文".into(),
+            content: user_prompt.to_string(),
+            tool_name: None,
+            duration_ms: None,
+            created_at: chrono::Utc::now().to_rfc3339(),
+        }];
+        let mut total_in: u64 = 0;
+        let mut total_out: u64 = 0;
+        let mut total_cached: u64 = 0;
+        let mut saw_usage = false;
 
         for step in 0..DESIGN_MAX_TOOL_STEPS {
             if *abort_rx.borrow() {
@@ -921,11 +1146,13 @@ impl KernelRuntime {
             };
 
             let mut acc_text = String::new();
+            let mut acc_reasoning = String::new();
             let mut completed_text: Option<String> = None;
             let mut tool_calls: Vec<ToolCall> = Vec::new();
             let mut err_out: Option<String> = None;
 
             invoke_model_codec(&self.client, &req, |ev| match ev {
+                ModelEvent::ReasoningDelta { delta } => acc_reasoning.push_str(&delta),
                 ModelEvent::TextDelta { delta } => acc_text.push_str(&delta),
                 ModelEvent::ToolCall { call } => {
                     if !tool_calls.iter().any(|c| c.call_id == call.call_id) {
@@ -935,10 +1162,17 @@ impl KernelRuntime {
                 ModelEvent::Completed {
                     text,
                     tool_calls: tc,
-                    ..
+                    usage,
                 } => {
                     if !text.trim().is_empty() {
                         completed_text = Some(text);
+                    }
+                    if let Some(u) = usage {
+                        saw_usage = true;
+                        total_in = total_in.saturating_add(u.input_tokens.unwrap_or(0));
+                        total_out = total_out.saturating_add(u.output_tokens.unwrap_or(0));
+                        total_cached =
+                            total_cached.saturating_add(u.cached_input_tokens.unwrap_or(0));
                     }
                     for c in tc {
                         if !tool_calls.iter().any(|existing| existing.call_id == c.call_id) {
@@ -949,17 +1183,84 @@ impl KernelRuntime {
                 ModelEvent::Error { message, .. } => {
                     err_out = Some(message);
                 }
-                ModelEvent::FirstToken | ModelEvent::ReasoningDelta { .. } => {}
+                ModelEvent::FirstToken => {}
             })
             .await;
 
+            if !acc_reasoning.trim().is_empty() {
+                trace_steps.push(DesignTraceStep {
+                    kind: "reasoning".into(),
+                    title: format!("思考过程（第 {} 步）", step + 1),
+                    content: acc_reasoning.trim().to_string(),
+                    tool_name: None,
+                    duration_ms: None,
+                    created_at: chrono::Utc::now().to_rfc3339(),
+                });
+            }
+
             if let Some(err) = err_out {
+                trace_steps.push(DesignTraceStep {
+                    kind: "error".into(),
+                    title: "模型调用出错".into(),
+                    content: err.clone(),
+                    tool_name: None,
+                    duration_ms: None,
+                    created_at: chrono::Utc::now().to_rfc3339(),
+                });
+                let trace = DesignTurnTrace {
+                    design_id: session.design_id.clone(),
+                    round,
+                    participant_id: participant.id.clone(),
+                    participant_name: participant.name.clone(),
+                    role: role_str,
+                    provider_id: participant.provider_id.clone(),
+                    model: participant.model.clone(),
+                    conversation_id: None,
+                    resumed_conversation: false,
+                    latency_ms: started.elapsed().as_millis() as u64,
+                    input_tokens: saw_usage.then_some(total_in),
+                    output_tokens: saw_usage.then_some(total_out),
+                    cached_input_tokens: saw_usage.then_some(total_cached),
+                    steps: trace_steps,
+                    updated_at: chrono::Utc::now().to_rfc3339(),
+                };
+                save_design_turn_trace(&self.config.data_root, &trace);
                 return Err(err);
             }
 
             let final_text = completed_text.unwrap_or(acc_text);
             if tool_calls.is_empty() {
-                return Ok(final_text);
+                let now = chrono::Utc::now().to_rfc3339();
+                trace_steps.push(DesignTraceStep {
+                    kind: "output".into(),
+                    title: "最终输出".into(),
+                    content: final_text.clone(),
+                    tool_name: None,
+                    duration_ms: None,
+                    created_at: now.clone(),
+                });
+                let trace = DesignTurnTrace {
+                    design_id: session.design_id.clone(),
+                    round,
+                    participant_id: participant.id.clone(),
+                    participant_name: participant.name.clone(),
+                    role: role_str,
+                    provider_id: participant.provider_id.clone(),
+                    model: participant.model.clone(),
+                    conversation_id: None,
+                    resumed_conversation: false,
+                    latency_ms: started.elapsed().as_millis() as u64,
+                    input_tokens: saw_usage.then_some(total_in),
+                    output_tokens: saw_usage.then_some(total_out),
+                    cached_input_tokens: saw_usage.then_some(total_cached),
+                    steps: trace_steps,
+                    updated_at: now,
+                };
+                return Ok(TurnExecutionOutcome {
+                    text: final_text,
+                    conversation_id: None,
+                    trace,
+                });
             }
 
             messages.push(ModelMessage {
@@ -978,6 +1279,16 @@ impl KernelRuntime {
                 sandbox: &sandbox,
             };
             for call in tool_calls {
+                let t0 = Instant::now();
+                let args_str = serde_json::to_string_pretty(&call.arguments).unwrap_or_default();
+                trace_steps.push(DesignTraceStep {
+                    kind: "tool_call".into(),
+                    title: format!("调用只读工具：{}", call.name),
+                    content: args_str,
+                    tool_name: Some(call.name.clone()),
+                    duration_ms: None,
+                    created_at: chrono::Utc::now().to_rfc3339(),
+                });
                 let res = if is_pure_readonly_tool(&call.name) {
                     run_tool_operator_with_cancel(&tool_ctx, &call, Some(abort_rx.clone()), None)
                         .await
@@ -990,6 +1301,19 @@ impl KernelRuntime {
                         semantic: None,
                     }
                 };
+                let preview: String = res.output.chars().take(4000).collect();
+                trace_steps.push(DesignTraceStep {
+                    kind: "tool_result".into(),
+                    title: format!(
+                        "工具返回：{} ({})",
+                        call.name,
+                        if res.ok { "ok" } else { "err" }
+                    ),
+                    content: preview,
+                    tool_name: Some(call.name.clone()),
+                    duration_ms: Some(t0.elapsed().as_millis() as u64),
+                    created_at: chrono::Utc::now().to_rfc3339(),
+                });
                 messages.push(ModelMessage {
                     role: MessageRole::Tool,
                     content: res.output,
@@ -1003,16 +1327,21 @@ impl KernelRuntime {
         Err("达到只读工具调用上限但未输出最终正文".to_string())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn execute_design_agy_readonly(
         &self,
+        session: &DesignSession,
+        participant: &DesignParticipant,
+        role_str: &str,
+        round: u32,
         endpoint: &ha_types::ModelEndpointConfig,
         ws_root: &Path,
-        system_prompt: &str,
-        user_prompt: &str,
+        payload: &str,
+        resume_conversation_id: Option<&str>,
         abort_rx: &mut watch::Receiver<bool>,
-    ) -> Result<String, String> {
+    ) -> Result<TurnExecutionOutcome, String> {
+        let started = Instant::now();
         let bin = agy_backend::resolve_agy_binary()?;
-        let payload = format!("{system_prompt}\n\n---\n\n{user_prompt}\n");
         let line = json!({
             "event": "user",
             "message": { "role": "user", "content": payload }
@@ -1028,7 +1357,7 @@ impl KernelRuntime {
                 true,
                 false,
                 "humanagent",
-                None,
+                resume_conversation_id,
             ))
             .stdin(stdin_stdio)
             .stdout(Stdio::piped())
@@ -1056,6 +1385,22 @@ impl KernelRuntime {
         let mut final_text = String::new();
         let mut streamed_text = String::new();
         let mut result_err: Option<String> = None;
+        let mut observed_cid: Option<String> = resume_conversation_id.map(ToString::to_string);
+        let mut trace_steps: Vec<DesignTraceStep> = vec![DesignTraceStep {
+            kind: "prompt".into(),
+            title: if resume_conversation_id.is_some() {
+                "增量输入（复用 AGY 原生会话）".into()
+            } else {
+                "本轮输入上下文".into()
+            },
+            content: payload.to_string(),
+            tool_name: None,
+            duration_ms: None,
+            created_at: chrono::Utc::now().to_rfc3339(),
+        }];
+        let mut usage_in: Option<u64> = None;
+        let mut usage_out: Option<u64> = None;
+        let mut usage_cached: Option<u64> = None;
 
         loop {
             tokio::select! {
@@ -1075,8 +1420,70 @@ impl KernelRuntime {
                                     .and_then(|x| x.as_str())
                                     .unwrap_or("");
                                 match ev {
+                                    "init" => {
+                                        if let Some(cid) = v
+                                            .get("init")
+                                            .and_then(|o| o.get("conversation_id"))
+                                            .and_then(|s| s.as_str())
+                                            .map(str::trim)
+                                            .filter(|s| !s.is_empty())
+                                        {
+                                            observed_cid = Some(cid.to_string());
+                                        }
+                                    }
+                                    "step_update" => {
+                                        if let Some(su) = v.get("step_update") {
+                                            if let Some(tool_ev) = agy_backend::extract_agy_tool_step_event(su) {
+                                                if matches!(tool_ev.state, agy_backend::AgyToolStepState::Done | agy_backend::AgyToolStepState::Error) {
+                                                    let params_str = serde_json::to_string_pretty(&tool_ev.parameters).unwrap_or_default();
+                                                    let content = if let Some(err) = tool_ev.error_message {
+                                                        format!("{params_str}\n\n错误：{err}")
+                                                    } else {
+                                                        params_str
+                                                    };
+                                                    trace_steps.push(DesignTraceStep {
+                                                        kind: "tool_call".into(),
+                                                        title: format!("AGY 工具：{}", tool_ev.tool_name),
+                                                        content,
+                                                        tool_name: Some(tool_ev.tool_name),
+                                                        duration_ms: Some(tool_ev.duration_ms),
+                                                        created_at: chrono::Utc::now().to_rfc3339(),
+                                                    });
+                                                }
+                                            } else if su.get("step_type").and_then(|x| x.as_str()) == Some("thought") {
+                                                if let Some(thought) = su.get("thought").or_else(|| su.get("text")).and_then(|x| x.as_str()) {
+                                                    if !thought.trim().is_empty() {
+                                                        trace_steps.push(DesignTraceStep {
+                                                            kind: "reasoning".into(),
+                                                            title: "AGY 思考步骤".into(),
+                                                            content: thought.trim().to_string(),
+                                                            tool_name: None,
+                                                            duration_ms: None,
+                                                            created_at: chrono::Utc::now().to_rfc3339(),
+                                                        });
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                     "result" => {
                                         if let Some(res) = v.get("result") {
+                                            if let Some(cid) = res
+                                                .get("conversation_id")
+                                                .and_then(|s| s.as_str())
+                                                .map(str::trim)
+                                                .filter(|s| !s.is_empty())
+                                            {
+                                                observed_cid = Some(cid.to_string());
+                                            }
+                                            if let Some(u) = res.get("usage") {
+                                                let uncached = u.get("input_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
+                                                let cached = u.get("cache_read_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
+                                                let out_t = u.get("output_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
+                                                usage_in = Some(uncached.saturating_add(cached));
+                                                usage_cached = Some(cached);
+                                                usage_out = Some(out_t);
+                                            }
                                             let st = res
                                                 .get("status")
                                                 .and_then(|s| s.as_str())
@@ -1140,6 +1547,32 @@ impl KernelRuntime {
             .map_err(|e| format!("等待 agy 结束失败: {e}"))?;
         let stderr_text = stderr_handle.await.unwrap_or_default();
         if let Some(err) = result_err {
+            trace_steps.push(DesignTraceStep {
+                kind: "error".into(),
+                title: "AGY 执行错误".into(),
+                content: err.clone(),
+                tool_name: None,
+                duration_ms: None,
+                created_at: chrono::Utc::now().to_rfc3339(),
+            });
+            let trace = DesignTurnTrace {
+                design_id: session.design_id.clone(),
+                round,
+                participant_id: participant.id.clone(),
+                participant_name: participant.name.clone(),
+                role: role_str.to_string(),
+                provider_id: participant.provider_id.clone(),
+                model: participant.model.clone(),
+                conversation_id: observed_cid,
+                resumed_conversation: resume_conversation_id.is_some(),
+                latency_ms: started.elapsed().as_millis() as u64,
+                input_tokens: usage_in,
+                output_tokens: usage_out,
+                cached_input_tokens: usage_cached,
+                steps: trace_steps,
+                updated_at: chrono::Utc::now().to_rfc3339(),
+            };
+            save_design_turn_trace(&self.config.data_root, &trace);
             return Err(err);
         }
         let out = if !final_text.trim().is_empty() {
@@ -1156,7 +1589,37 @@ impl KernelRuntime {
                 return Err(format!("agy 退出异常 ({}): {}", status, preview));
             }
         }
-        Ok(out)
+        let now = chrono::Utc::now().to_rfc3339();
+        trace_steps.push(DesignTraceStep {
+            kind: "output".into(),
+            title: "最终输出".into(),
+            content: out.clone(),
+            tool_name: None,
+            duration_ms: None,
+            created_at: now.clone(),
+        });
+        let trace = DesignTurnTrace {
+            design_id: session.design_id.clone(),
+            round,
+            participant_id: participant.id.clone(),
+            participant_name: participant.name.clone(),
+            role: role_str.to_string(),
+            provider_id: participant.provider_id.clone(),
+            model: participant.model.clone(),
+            conversation_id: observed_cid.clone(),
+            resumed_conversation: resume_conversation_id.is_some(),
+            latency_ms: started.elapsed().as_millis() as u64,
+            input_tokens: usage_in,
+            output_tokens: usage_out,
+            cached_input_tokens: usage_cached,
+            steps: trace_steps,
+            updated_at: now,
+        };
+        Ok(TurnExecutionOutcome {
+            text: out,
+            conversation_id: observed_cid,
+            trace,
+        })
     }
 }
 
