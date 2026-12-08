@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 pub const FAILURE_THRESHOLD_OPEN: u32 = 3;
 pub const BASE_COOLDOWN_MS: u64 = 60_000;
 pub const MAX_COOLDOWN_MS: u64 = 600_000;
-pub const DEGRADED_LATENCY_MS: u64 = 10_000;
+pub const DEGRADED_LATENCY_MS: u64 = 45_000;
 pub const HEALTHY_PROBE_MIN_INTERVAL_MS: u64 = 180_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,8 +105,8 @@ pub fn should_background_probe_provider(st: Option<&ProviderHealthState>, now_ms
 
 /// Evaluates global provider pool health tier across all enabled providers:
 /// - `Outage`: at least one enabled provider has been probed AND ALL enabled providers are circuit-open.
-/// - `Degraded`: at least one enabled provider is Open/Degraded/HalfOpen OR a healthy provider has high latency (`>= 10s`).
-/// - `Healthy`: all probed enabled providers are healthy with normal latency.
+/// - `Degraded`: at least half of probed enabled providers are Open/Degraded/HalfOpen OR have severe latency (`>= 45s`).
+/// - `Healthy`: majority of probed enabled providers are healthy with normal latency.
 pub fn evaluate_pool_health_tier(
     enabled_ids: &[String],
     health_map: &BTreeMap<String, ProviderHealthState>,
@@ -138,9 +138,10 @@ pub fn evaluate_pool_health_tier(
             CircuitState::Unknown => {}
         }
     }
+    let impaired_count = open_count + degraded_count;
     if probed_count > 0 && open_count == enabled_ids.len() {
         ProviderPoolHealthTier::Outage
-    } else if open_count > 0 || degraded_count > 0 {
+    } else if probed_count > 0 && impaired_count * 2 >= probed_count {
         ProviderPoolHealthTier::Degraded
     } else {
         ProviderPoolHealthTier::Healthy
@@ -407,6 +408,48 @@ mod tests {
                 ("p3".to_string(), Some("model-c".to_string())),
                 ("p2".to_string(), Some("model-b".to_string())),
             ]
+        );
+    }
+
+    #[test]
+    fn pool_health_tier_requires_majority_impaired_and_tolerates_normal_probe_latency() {
+        let enabled: Vec<String> = ["p1", "p2", "p3", "p4", "p5"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let mut map = BTreeMap::new();
+        for (pid, lat) in [("p1", 15_000u64), ("p2", 40_000), ("p3", 1_300), ("p4", 10_200)] {
+            let mut h = ProviderHealthState::new(pid);
+            record_probe_success(&mut h, 10_000, lat, None);
+            map.insert(pid.to_string(), h);
+        }
+        // One unused backup provider degraded (1 of 5) must NOT throttle the entire pool
+        let mut h5 = ProviderHealthState::new("p5");
+        record_probe_failure(&mut h5, 10_000, 25_000, None, "timeout");
+        map.insert("p5".to_string(), h5);
+        assert_eq!(
+            evaluate_pool_health_tier(&enabled, &map, 10_000),
+            ProviderPoolHealthTier::Healthy
+        );
+
+        // Two more providers impaired (3 of 5 >= half) -> Degraded
+        record_probe_failure(map.get_mut("p1").unwrap(), 11_000, 5_000, None, "502");
+        record_probe_success(map.get_mut("p2").unwrap(), 11_000, 50_000, None);
+        assert_eq!(
+            evaluate_pool_health_tier(&enabled, &map, 11_000),
+            ProviderPoolHealthTier::Degraded
+        );
+
+        // All 5 circuit-open -> Outage
+        for pid in &enabled {
+            let h = map.get_mut(pid).unwrap();
+            for t in 0..3 {
+                record_probe_failure(h, 20_000 + t * 100, 5_000, None, "down");
+            }
+        }
+        assert_eq!(
+            evaluate_pool_health_tier(&enabled, &map, 21_000),
+            ProviderPoolHealthTier::Outage
         );
     }
 }
