@@ -13,6 +13,53 @@ use std::path::Path;
 use std::sync::Arc;
 
 const INFERENCE_PAUSE_FILE: &str = "inference-pause.json";
+const PLANNED_RESTART_MARKER_FILE: &str = "planned-restart.marker";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlannedRestartMarker {
+    reason: String,
+    created_at_epoch: i64,
+}
+
+pub(crate) fn write_planned_restart_marker(data_root: &Path, reason: &str) {
+    let path = data_root.join(PLANNED_RESTART_MARKER_FILE);
+    let marker = PlannedRestartMarker {
+        reason: reason.to_string(),
+        created_at_epoch: chrono::Utc::now().timestamp(),
+    };
+    if let Err(err) = ha_store::write_json_document(&path, &marker) {
+        eprintln!(
+            "[ha-runtime] failed to write planned restart marker {}: {err}",
+            path.display()
+        );
+    }
+}
+
+/// Reads and atomically consumes `<data_root>/planned-restart.marker`.
+/// Returns `true` iff a valid planned-restart marker existed and was written within `max_age_secs`.
+pub(crate) fn consume_planned_restart_marker(data_root: &Path, max_age_secs: i64) -> bool {
+    let path = data_root.join(PLANNED_RESTART_MARKER_FILE);
+    let parsed = match ha_store::read_json_document::<PlannedRestartMarker>(&path) {
+        Ok(Some(m)) => Some(m),
+        Ok(None) => return false,
+        Err(err) => {
+            eprintln!(
+                "[ha-runtime] failed to read planned restart marker {}: {err}",
+                path.display()
+            );
+            None
+        }
+    };
+    let _ = std::fs::remove_file(&path);
+    match parsed {
+        Some(m) => {
+            let age = chrono::Utc::now().timestamp() - m.created_at_epoch;
+            (-30..=max_age_secs).contains(&age)
+        }
+        None => false,
+    }
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,6 +110,7 @@ impl KernelRuntime {
         let started = std::time::Instant::now();
         self.restarting_freeze
             .store(true, std::sync::atomic::Ordering::Release);
+        write_planned_restart_marker(&self.config.data_root, reason);
         let (active_ids, txs, notifies, design_ids, design_txs) = {
             let mut st = self.write_state();
             let active_ids: Vec<String> = st.active.iter().cloned().collect();

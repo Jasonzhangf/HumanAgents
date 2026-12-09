@@ -6,14 +6,20 @@ impl KernelRuntime {
     /// before `drain_queue()` evaluates `depends_on`.
     pub(crate) fn enqueue_without_drain(&self, task_id: &str) -> Result<bool, KernelError> {
         let mut st = self.write_state();
-        if !st.tasks.contains_key(task_id) {
+        let Some(snap) = st.tasks.get(task_id) else {
             return Err(KernelError::UnknownTask(task_id.to_string()));
-        }
+        };
         if st.active.contains(task_id) {
             return Ok(false);
         }
         if st.queue.iter().any(|id| id == task_id) {
             return Ok(true);
+        }
+        // Single authoritative queue admission gate: never resurrect archived, closed,
+        // non-stopped terminal, paused, or human-waiting tasks.
+        let is_paused = Self::is_task_inference_paused_in_state(&st, snap);
+        if ha_operators::task_state_op::check_queue_admission(snap, is_paused).is_err() {
+            return Ok(false);
         }
         let _ = self.store.append(
             &self.store.journal_path(task_id),
