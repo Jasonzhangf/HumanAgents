@@ -15,7 +15,7 @@ import {
 } from '../operators/task-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderWinTreeNode, renderPlanChecklistHtml } from '../components/win-tree.js';
-import { isHumanApprovalRequired } from '../operators/status-selector.js';
+import { isDesignMemberTask, isHumanApprovalRequired } from '../operators/status-selector.js';
 import { withPreservedScroll } from '../operators/scroll-preserve.js';
 import { deferIfEditing } from '../operators/render-guard.js';
 
@@ -28,10 +28,10 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
   );
   const rawScoped = Array.isArray(agentState.tasks) ? agentState.tasks : state.tasks;
   const allKnown = (Array.isArray(state.allTasks) && state.allTasks.length > 0 ? state.allTasks : rawScoped)
-    .filter((t) => !String(t?.agentKey || '').startsWith('design:'));
+    .filter((t) => !isDesignMemberTask(t));
   const poolMap = new Map();
   for (const t of rawScoped) {
-    if (!String(t?.agentKey || '').startsWith('design:')) poolMap.set(t.taskId, t);
+    if (!isDesignMemberTask(t)) poolMap.set(t.taskId, t);
   }
   if (isGlobalCeoBoard) {
     for (const t of allKnown) {

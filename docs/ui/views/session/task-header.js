@@ -6,8 +6,11 @@
 import { state, findCurrentSelection } from '../../state/store.js';
 import {
   computeStatusSnapshot,
+  isActiveRunningStatus,
   isAttentionTaskStatus,
+  isDesignMemberTask,
   isHumanApprovalRequired,
+  isLiveSessionStatus,
   selectTaskTreeStatus,
 } from '../../operators/status-selector.js';
 import { esc, formatOwnerLabel } from '../../operators/task-tree.js';
@@ -188,7 +191,7 @@ export function renderEventCardHtml(m, focusClass, attrs) {
   const taskTitle = card.taskTitle || taskId;
   const projId = card.projectId || state.projId || '';
   const liveInProj = projId
-    ? (state.allTasks || []).filter((t) => t.projectId === projId && !String(t.agentKey || '').startsWith('design:') && ['running', 'queued', 'created'].includes(t.status)).length
+    ? (state.allTasks || []).filter((t) => t.projectId === projId && !isDesignMemberTask(t) && isActiveRunningStatus(t.status)).length
     : 0;
   const projectDone = Boolean(card.projectDone) && liveInProj === 0;
   const projectPill = liveInProj > 0
@@ -388,9 +391,9 @@ export function collectUserFacingScopedTasks(agent, proj, excludeIds = new Set()
   const seenDelegated = new Set();
   const pushDelegated = (t) => {
     if (!t || t.archived) return;
-    if (String(t.agentKey || '').startsWith('design:')) return;
+    if (isDesignMemberTask(t)) return;
     if (excludeIds.has(t.taskId) || relayedIds.has(t.taskId) || seenDelegated.has(t.taskId)) return;
-    if (!['created', 'queued', 'running'].includes(t.status)) return;
+    if (!isActiveRunningStatus(t.status)) return;
     seenDelegated.add(t.taskId);
     delegatedCandidates.push(t);
   };
@@ -422,12 +425,12 @@ export function renderTaskPills(taskPillBarEl) {
   const { proj, agent } = findCurrentSelection();
   const isImplicitView = Boolean(agent && agent.role === 'implicit');
   const isUserFacingAgent = Boolean(agent && (agent.role === 'explicit' || agent.role === 'ceo'));
-  const isLiveStatus = (s) => ['created', 'queued', 'running', 'waiting', 'blocked'].includes(s);
+  const isLiveStatus = isLiveSessionStatus;
   const allById = new Map();
   for (const t of state.allTasks || []) allById.set(t.taskId, t);
   for (const t of state.tasks || []) allById.set(t.taskId, t);
 
-  let scopedTasks = (state.tasks || []).filter((t) => !String(t?.agentKey || '').startsWith('design:'));
+  let scopedTasks = (state.tasks || []).filter((t) => !isDesignMemberTask(t));
   const isTaskFocused = Boolean(state.viewMode === 'agent' && isImplicitView && state.selectedTaskId);
   if (isTaskFocused) {
     const focusSet = new Set([state.selectedTaskId]);
@@ -441,12 +444,12 @@ export function renderTaskPills(taskPillBarEl) {
         }
       }
     }
-    scopedTasks = Array.from(focusSet).map((id) => allById.get(id)).filter((t) => t && !String(t.agentKey || '').startsWith('design:'));
+    scopedTasks = Array.from(focusSet).map((id) => allById.get(id)).filter((t) => t && !isDesignMemberTask(t));
   } else if (isUserFacingAgent && proj) {
     const { allScopedTasks } = collectUserFacingScopedTasks(agent, proj);
     const mergedMap = new Map();
-    for (const t of scopedTasks) if (t?.taskId && !String(t.agentKey || '').startsWith('design:')) mergedMap.set(t.taskId, t);
-    for (const t of allScopedTasks) if (t?.taskId && !String(t.agentKey || '').startsWith('design:') && !mergedMap.has(t.taskId)) mergedMap.set(t.taskId, t);
+    for (const t of scopedTasks) if (t?.taskId && !isDesignMemberTask(t)) mergedMap.set(t.taskId, t);
+    for (const t of allScopedTasks) if (t?.taskId && !isDesignMemberTask(t) && !mergedMap.has(t.taskId)) mergedMap.set(t.taskId, t);
     scopedTasks = Array.from(mergedMap.values());
   }
 

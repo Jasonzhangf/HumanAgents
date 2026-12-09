@@ -5,7 +5,12 @@
 
 import { apiClient } from '../../api/client.js';
 import { state, findCurrentSelection } from '../../state/store.js';
-import { isHumanApprovalRequired } from '../../operators/status-selector.js';
+import {
+  isActiveRunningStatus,
+  isDesignMemberTask,
+  isHumanApprovalRequired,
+  isLiveSessionStatus,
+} from '../../operators/status-selector.js';
 import { esc, formatOwnerLabel } from '../../operators/task-tree.js';
 import { formatElapsed, renderMarkdown } from '../../operators/checkpoint-view.js';
 import { captureFoldState, restoreFoldState } from '../../operators/fold-state.js';
@@ -91,7 +96,7 @@ export function renderMessageHtml(m) {
   if (incoming && incoming.meta) {
     const { meta, subject, body } = incoming;
     const liveCount = meta.projId
-      ? (state.allTasks || []).filter((t) => t.projectId === meta.projId && !String(t.agentKey || '').startsWith('design:') && ['running', 'queued', 'created'].includes(t.status)).length
+      ? (state.allTasks || []).filter((t) => t.projectId === meta.projId && !isDesignMemberTask(t) && isActiveRunningStatus(t.status)).length
       : 0;
     const isRunning = liveCount > 0;
     const targetKey = meta.explicitAgentKey || meta.agentKey || '';
@@ -337,7 +342,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     : null;
   const navBarHtml = renderNavBreadcrumbBar();
   const nonDesignTasks = (state.tasks || []).filter(
-    (t) => !String(t?.agentKey || '').startsWith('design:'),
+    (t) => !isDesignMemberTask(t),
   );
   const visibleTasks = focusedTask ? [focusedTask] : nonDesignTasks.slice(0, 12);
   const baseMessages = state.messages.filter((m) => !isInternalAgentSystemMessage(m));
@@ -362,7 +367,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       .filter((m) => m.data?.role === 'assistant' && m.data?.isTaskConclusion && m.data?.taskId)
       .map((m) => m.data.taskId),
   );
-  const isLiveStatus = (s) => ['created', 'queued', 'running', 'waiting', 'blocked'].includes(s);
+  const isLiveStatus = isLiveSessionStatus;
   const visibleIds = new Set(visibleTasks.map((t) => t.taskId));
   const topLevelTasks = focusedTask
     ? visibleTasks
