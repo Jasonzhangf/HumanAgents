@@ -63,46 +63,22 @@ impl KernelRuntime {
 
         let (item, created_new, snapshot) = {
             let mut st = self.write_state();
-            if let Some(ref dk) = dedupe {
-                if let Some(existing) = st.agent_inbox.iter_mut().find(|it| {
+            if let Some(existing) = dedupe.as_deref().and_then(|dk| {
+                st.agent_inbox.iter_mut().find(|it| {
                     it.target_agent_key == target
-                        && it.dedupe_key.as_deref() == Some(dk.as_str())
-                        && matches!(it.status, InboxItemStatus::Queued | InboxItemStatus::Claimed)
-                }) {
-                    existing.title = input.title;
-                    existing.summary = input.summary;
-                    if input.priority.rank() < existing.priority.rank() {
-                        existing.priority = input.priority;
-                    }
-                    existing.updated_at = now;
-                    let cloned = existing.clone();
-                    let snap = st.agent_inbox.clone();
-                    (cloned, false, snap)
-                } else {
-                    let id = format!("ibx-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-                    let item = AgentInboxItem {
-                        id,
-                        target_agent_key: target.clone(),
-                        project_id: input.project_id,
-                        category: input.category,
-                        priority: input.priority,
-                        title: input.title,
-                        summary: input.summary,
-                        source: input.source,
-                        dedupe_key: dedupe,
-                        ref_task_id: input.ref_task_id,
-                        ref_ticket_id: input.ref_ticket_id,
-                        status: InboxItemStatus::Queued,
-                        claimed_by_task_id: None,
-                        claimed_at: None,
-                        created_at: now.clone(),
-                        updated_at: now,
-                    };
-                    st.agent_inbox.push(item.clone());
-                    Self::trim_terminal_inbox_items(&mut st.agent_inbox);
-                    let snap = st.agent_inbox.clone();
-                    (item, true, snap)
+                        && it.dedupe_key.as_deref() == Some(dk)
+                        && ha_operators::fsm::is_inbox_active(it.status)
+                })
+            }) {
+                existing.title = input.title;
+                existing.summary = input.summary;
+                if input.priority.rank() < existing.priority.rank() {
+                    existing.priority = input.priority;
                 }
+                existing.updated_at = now;
+                let cloned = existing.clone();
+                let snap = st.agent_inbox.clone();
+                (cloned, false, snap)
             } else {
                 let id = format!("ibx-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
                 let item = AgentInboxItem {
@@ -114,7 +90,7 @@ impl KernelRuntime {
                     title: input.title,
                     summary: input.summary,
                     source: input.source,
-                    dedupe_key: None,
+                    dedupe_key: dedupe,
                     ref_task_id: input.ref_task_id,
                     ref_ticket_id: input.ref_ticket_id,
                     status: InboxItemStatus::Queued,
@@ -152,9 +128,7 @@ impl KernelRuntime {
         let excess = items.len() - MAX_STORED_INBOX_ITEMS;
         let mut removed = 0usize;
         items.retain(|it| {
-            if removed < excess
-                && matches!(it.status, InboxItemStatus::Done | InboxItemStatus::Dismissed)
-            {
+            if removed < excess && ha_operators::fsm::is_inbox_terminal(it.status) {
                 removed += 1;
                 false
             } else {
@@ -311,7 +285,7 @@ impl KernelRuntime {
             let mut st = self.write_state();
             let mut closed_ids = Vec::new();
             for it in &mut st.agent_inbox {
-                if !matches!(it.status, InboxItemStatus::Queued | InboxItemStatus::Claimed) {
+                if !ha_operators::fsm::is_inbox_active(it.status) {
                     continue;
                 }
                 let task_match = ref_task_id

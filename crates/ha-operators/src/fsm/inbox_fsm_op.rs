@@ -1,6 +1,8 @@
 //! Pure Table-Driven FSM Operator for Agent Priority Inbox items (`InboxItemStatus`).
 
-use super::table_engine::{table_enabled_operations, table_evaluate_transition, TransitionRule};
+use super::table_engine::{
+    table_enabled_operations, table_evaluate_transition, table_is_op_enabled, TransitionRule,
+};
 use super::EnabledOp;
 use ha_types::InboxItemStatus;
 use serde::{Deserialize, Serialize};
@@ -41,6 +43,14 @@ pub fn evaluate_inbox_transition(
     op: InboxOp,
 ) -> Result<InboxItemStatus, String> {
     table_evaluate_transition(status, op, INBOX_TRANSITIONS, inbox_deny_reason)
+}
+
+pub fn is_inbox_active(status: InboxItemStatus) -> bool {
+    table_is_op_enabled(status, InboxOp::Complete, INBOX_TRANSITIONS)
+}
+
+pub fn is_inbox_terminal(status: InboxItemStatus) -> bool {
+    !is_inbox_active(status)
 }
 
 /// Pure boot/reconcile predicate: a `Claimed` inbox item whose claiming task is no longer live

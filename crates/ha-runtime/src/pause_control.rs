@@ -340,6 +340,26 @@ impl KernelRuntime {
         })
     }
 
+    fn resume_frozen_tasks_after_unpause(self: &Arc<Self>, frozen_ids: Vec<String>) -> Vec<String> {
+        let mut resumed_ids = Vec::new();
+        for tid in frozen_ids {
+            let can_resume = {
+                let st = self.read_state();
+                st.tasks.get(&tid).map_or(false, |t| {
+                    !t.archived
+                        && t.stage != Some(TaskStage::Closed)
+                        && !Self::is_task_inference_paused_in_state(&st, t)
+                        && (!t.status.is_terminal() || t.status == TaskStatus::Stopped)
+                })
+            };
+            if can_resume && self.enqueue_without_drain(&tid).unwrap_or(false) {
+                resumed_ids.push(tid);
+            }
+        }
+        self.drain_queue();
+        resumed_ids
+    }
+
     /// Resumes inference for a paused project and re-enqueues all frozen tasks in-place.
     pub fn resume_project(self: &Arc<Self>, project_id: &str) -> Value {
         let pid = ha_types::canonical_project_id(project_id).to_string();
@@ -376,22 +396,7 @@ impl KernelRuntime {
             save_inference_pause_state(&self.config.data_root, &snap);
             removed
         };
-        let mut resumed_ids = Vec::new();
-        for tid in frozen_ids {
-            let can_resume = {
-                let st = self.read_state();
-                st.tasks.get(&tid).map_or(false, |t| {
-                    !t.archived
-                        && t.stage != Some(TaskStage::Closed)
-                        && !Self::is_task_inference_paused_in_state(&st, t)
-                        && !matches!(t.status, TaskStatus::Succeeded | TaskStatus::Failed)
-                })
-            };
-            if can_resume && self.enqueue_without_drain(&tid).unwrap_or(false) {
-                resumed_ids.push(tid);
-            }
-        }
-        self.drain_queue();
+        let resumed_ids = self.resume_frozen_tasks_after_unpause(frozen_ids);
         let resumed_design_ids = self.resume_running_design_sessions_for_project(&pid);
         let updated = self.get_inference_pause_state();
         self.broadcast_update(
@@ -527,22 +532,7 @@ impl KernelRuntime {
             save_inference_pause_state(&self.config.data_root, &snap);
             removed
         };
-        let mut resumed_ids = Vec::new();
-        for tid in frozen_ids {
-            let can_resume = {
-                let st = self.read_state();
-                st.tasks.get(&tid).map_or(false, |t| {
-                    !t.archived
-                        && t.stage != Some(TaskStage::Closed)
-                        && !Self::is_task_inference_paused_in_state(&st, t)
-                        && !matches!(t.status, TaskStatus::Succeeded | TaskStatus::Failed)
-                })
-            };
-            if can_resume && self.enqueue_without_drain(&tid).unwrap_or(false) {
-                resumed_ids.push(tid);
-            }
-        }
-        self.drain_queue();
+        let resumed_ids = self.resume_frozen_tasks_after_unpause(frozen_ids);
         let updated = self.get_inference_pause_state();
         self.broadcast_update(
             "runtime.pause_updated",

@@ -121,6 +121,30 @@ impl KernelRuntime {
 
     /// Mints an internal hierarchical ticket/sub-ticket bound to a `task.create` dispatch
     /// (`tkt-<8hex>` for root Explicit/CEO -> Implicit dispatch; `<parent>.N` for Implicit -> Sub-Agent).
+    fn link_bugs_to_ticket_and_advance(&self, bug_ids: &[String], ticket_id: &str, actor: &str) {
+        for bid in bug_ids {
+            if let Some(existing_bug) = self.get_bug(bid) {
+                let next_status = if ha_operators::fsm::is_bug_op_enabled(
+                    existing_bug.status,
+                    ha_operators::fsm::BugOp::StartProgress,
+                ) {
+                    Some(ha_types::BugStatus::InProgress)
+                } else {
+                    None
+                };
+                let _ = self.update_bug(
+                    &existing_bug.bug_id,
+                    next_status,
+                    None,
+                    None,
+                    None,
+                    Some(ticket_id),
+                    actor,
+                );
+            }
+        }
+    }
+
     pub fn mint_dispatch_ticket(
         &self,
         project_id: &str,
@@ -211,25 +235,7 @@ impl KernelRuntime {
             Ok(rec)
         })?;
         let ticket_id = rec.ticket_id.clone();
-        for bid in &normalized_bug_ids {
-            if let Some(existing_bug) = self.get_bug(bid) {
-                let next_status = match existing_bug.status {
-                    ha_types::BugStatus::Open | ha_types::BugStatus::Reopened => {
-                        Some(ha_types::BugStatus::InProgress)
-                    }
-                    _ => None,
-                };
-                let _ = self.update_bug(
-                    &existing_bug.bug_id,
-                    next_status,
-                    None,
-                    None,
-                    None,
-                    Some(&ticket_id),
-                    from_agent_key,
-                );
-            }
-        }
+        self.link_bugs_to_ticket_and_advance(&normalized_bug_ids, &ticket_id, from_agent_key);
         self.broadcast_update("ticket.created", json!({ "ticket": rec }));
         Ok(rec)
     }
@@ -778,27 +784,7 @@ impl KernelRuntime {
             .append(&self.tickets_journal_path(), "ticket.created", data)?;
 
         // Auto-link referenced Bug/Feature records to this Ticket and advance via BugFSM table.
-        for bid in &normalized_bug_ids {
-            if let Some(existing_bug) = self.get_bug(bid) {
-                let next_status = if ha_operators::fsm::is_bug_op_enabled(
-                    existing_bug.status,
-                    ha_operators::fsm::BugOp::StartProgress,
-                ) {
-                    Some(ha_types::BugStatus::InProgress)
-                } else {
-                    None
-                };
-                let _ = self.update_bug(
-                    &existing_bug.bug_id,
-                    next_status,
-                    None,
-                    None,
-                    None,
-                    Some(&ticket_id),
-                    from_agent_key,
-                );
-            }
-        }
+        self.link_bugs_to_ticket_and_advance(&normalized_bug_ids, &ticket_id, from_agent_key);
 
         let notice = format!(
             "收到新 Ticket {ticket_id} [{kind}]：{title}（发起人：{from_agent_key}）\n{description}"

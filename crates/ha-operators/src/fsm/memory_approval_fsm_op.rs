@@ -3,7 +3,9 @@
 //! - Independent Reviewer may ONLY auto-reject (`ReviewAutoReject`), NEVER approve into memory files.
 //! - Human user is the SOLE authority for `HumanApprove` (`Pending -> Approved`).
 
-use super::table_engine::{table_enabled_operations, table_evaluate_transition, TransitionRule};
+use super::table_engine::{
+    table_enabled_operations, table_evaluate_transition, table_is_op_enabled, TransitionRule,
+};
 use super::EnabledOp;
 use ha_types::{MemoryApprovalStatus, MemoryEntry};
 use serde::{Deserialize, Serialize};
@@ -47,6 +49,10 @@ pub fn enabled_memory_approval_operations(
         MEMORY_APPROVAL_TRANSITIONS,
         memory_approval_deny_reason,
     )
+}
+
+pub fn is_memory_approval_op_enabled(status: MemoryApprovalStatus, op: MemoryApprovalOp) -> bool {
+    table_is_op_enabled(status, op, MEMORY_APPROVAL_TRANSITIONS)
 }
 
 /// Pure table-driven state-transition validator enforcing two-layer authority (human-only approval).

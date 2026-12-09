@@ -789,22 +789,21 @@ impl KernelRuntime {
         let global_max = self.effective_max_concurrency().max(2);
         let global_free = global_max.saturating_sub(global_busy);
         let available_slots = global_free;
-        let blocked_count = tasks
-            .iter()
-            .filter(|t| matches!(t.snapshot.status, TaskStatus::Blocked | TaskStatus::Waiting))
-            .count();
-        let succeeded_count = tasks
-            .iter()
-            .filter(|t| t.snapshot.status == TaskStatus::Succeeded)
-            .count();
-        let failed_count = tasks
-            .iter()
-            .filter(|t| t.snapshot.status == TaskStatus::Failed)
-            .count();
-        let active_count = tasks
-            .iter()
-            .filter(|t| matches!(t.snapshot.status, TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created))
-            .count();
+        let (mut running_count, mut queued_count, mut created_count, mut blocked_count, mut succeeded_count, mut stopped_count, mut failed_count) =
+            (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+        for t in &tasks {
+            match t.snapshot.status {
+                TaskStatus::Running => running_count += 1,
+                TaskStatus::Queued => queued_count += 1,
+                TaskStatus::Created => created_count += 1,
+                TaskStatus::Blocked | TaskStatus::Waiting => blocked_count += 1,
+                TaskStatus::Succeeded => succeeded_count += 1,
+                TaskStatus::Stopped => stopped_count += 1,
+                TaskStatus::Failed => failed_count += 1,
+                TaskStatus::ReadyForReview => {}
+            }
+        }
+        let active_count = running_count + queued_count + created_count;
         let (dag_summary, diagnosis) = {
             let scoped: HashMap<String, TaskSnapshot> = tasks
                 .iter()
@@ -936,11 +935,11 @@ impl KernelRuntime {
             },
             "tasksSummary": {
                 "total": tasks.len(),
-                "running": tasks.iter().filter(|t| t.snapshot.status == TaskStatus::Running).count(),
-                "queued": tasks.iter().filter(|t| t.snapshot.status == TaskStatus::Queued).count(),
+                "running": running_count,
+                "queued": queued_count,
                 "succeeded": succeeded_count,
                 "blocked": blocked_count,
-                "stopped": tasks.iter().filter(|t| t.snapshot.status == TaskStatus::Stopped).count(),
+                "stopped": stopped_count,
                 "failed": failed_count,
             },
             "tasks": compact_tasks,

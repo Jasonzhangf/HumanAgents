@@ -54,10 +54,12 @@ pub use error_fsm_op::{
     DESIGN_MAX_RETRY_ATTEMPTS, MAX_CONSECUTIVE_TOOL_FAILURES,
 };
 pub use inbox_fsm_op::{
-    enabled_inbox_operations, evaluate_inbox_transition, should_reclaim_stale_claimed, InboxOp,
+    enabled_inbox_operations, evaluate_inbox_transition, is_inbox_active, is_inbox_terminal,
+    should_reclaim_stale_claimed, InboxOp,
 };
 pub use memory_approval_fsm_op::{
-    enabled_memory_approval_operations, evaluate_memory_approval_transition, MemoryApprovalOp,
+    enabled_memory_approval_operations, evaluate_memory_approval_transition,
+    is_memory_approval_op_enabled, MemoryApprovalOp,
 };
 pub use patrol_fsm_op::{
     enabled_patrol_operations, evaluate_patrol_trigger, PatrolOp, PatrolStateView,

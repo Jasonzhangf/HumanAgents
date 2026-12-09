@@ -488,7 +488,13 @@ impl KernelRuntime {
     pub fn list_pending_memories(&self) -> Vec<Value> {
         self.list_active_memories(None)
             .into_iter()
-            .filter(|m| !m.approved && m.status == MemoryApprovalStatus::Pending)
+            .filter(|m| {
+                !m.approved
+                    && ha_operators::fsm::is_memory_approval_op_enabled(
+                        m.status,
+                        ha_operators::fsm::MemoryApprovalOp::HumanApprove,
+                    )
+            })
             .filter_map(|m| serde_json::to_value(m).ok())
             .collect()
     }
@@ -497,7 +503,13 @@ impl KernelRuntime {
         let items: Vec<MemoryEntry> = self
             .list_active_memories(project_id)
             .into_iter()
-            .filter(|m| !m.approved && m.status == MemoryApprovalStatus::Pending)
+            .filter(|m| {
+                !m.approved
+                    && ha_operators::fsm::is_memory_approval_op_enabled(
+                        m.status,
+                        ha_operators::fsm::MemoryApprovalOp::HumanApprove,
+                    )
+            })
             .collect();
         let mut by_scope: BTreeMap<&'static str, Vec<Value>> = BTreeMap::new();
         for item in &items {
@@ -611,7 +623,14 @@ impl KernelRuntime {
         let entry_opt = self
             .list_active_memories(None)
             .into_iter()
-            .find(|m| m.id == id && !m.approved && m.status == MemoryApprovalStatus::Pending);
+            .find(|m| {
+                m.id == id
+                    && !m.approved
+                    && ha_operators::fsm::is_memory_approval_op_enabled(
+                        m.status,
+                        ha_operators::fsm::MemoryApprovalOp::HumanApprove,
+                    )
+            });
         let Some(entry) = entry_opt else {
             return Ok(None);
         };
