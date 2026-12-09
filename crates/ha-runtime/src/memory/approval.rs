@@ -808,6 +808,16 @@ impl KernelRuntime {
             .list_active_memories(None)
             .into_iter()
             .find(|m| m.id == id);
+        if let Some(ref entry) = entry_opt {
+            let op = if approved {
+                ha_operators::fsm::MemoryApprovalOp::HumanApprove
+            } else {
+                ha_operators::fsm::MemoryApprovalOp::HumanReject
+            };
+            if ha_operators::fsm::evaluate_memory_approval_transition(entry, op, true).is_err() {
+                return false;
+            }
+        }
         let path = self.config.data_root.join("memory").join("pending.jsonl");
         let mut m = BTreeMap::new();
         m.insert("id".into(), Value::String(id.to_string()));

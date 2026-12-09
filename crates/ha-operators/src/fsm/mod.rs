@@ -13,6 +13,12 @@ use serde::{Deserialize, Serialize};
 pub mod board_fsm_op;
 pub mod boot_fsm_op;
 pub mod bug_fsm_op;
+pub mod cluster_lease_fsm_op;
+pub mod design_fsm_op;
+pub mod inbox_fsm_op;
+pub mod memory_approval_fsm_op;
+pub mod patrol_fsm_op;
+pub mod pause_fsm_op;
 pub mod task_fsm_op;
 pub mod ticket_fsm_op;
 pub mod turn_fsm_op;
@@ -26,6 +32,23 @@ pub use bug_fsm_op::{
     enabled_bug_operations, evaluate_bug_transition, validate_bug_close_no_active_tickets, BugOp,
     BugTransitionPlan,
 };
+pub use cluster_lease_fsm_op::{
+    evaluate_cluster_lease_transition, ClusterLeaseDecision, ClusterLeaseEvent, ClusterRoleState,
+};
+pub use design_fsm_op::{enabled_design_operations, evaluate_design_transition, DesignOp};
+pub use inbox_fsm_op::{
+    enabled_inbox_operations, evaluate_inbox_transition, should_reclaim_stale_claimed, InboxOp,
+};
+pub use memory_approval_fsm_op::{
+    enabled_memory_approval_operations, evaluate_memory_approval_transition, MemoryApprovalOp,
+};
+pub use patrol_fsm_op::{
+    enabled_patrol_operations, evaluate_patrol_trigger, PatrolOp, PatrolStateView,
+    PatrolTriggerDecision,
+};
+pub use pause_fsm_op::{
+    enabled_pause_operations, evaluate_pause_transition, PauseOp, PauseStatus,
+};
 pub use task_fsm_op::{
     effective_execution_holder, enabled_task_operations, evaluate_task_stage_update,
     evaluate_task_transition, is_task_op_enabled, validate_preserve_ticket_close, TaskOp,
@@ -35,12 +58,14 @@ pub use ticket_fsm_op::{
     apply_ticket_journal_entry, classify_ticket_dispatch_kind, default_task_kind_for_ticket,
     enabled_ticket_operations, evaluate_ticket_resolve_guard, evaluate_ticket_transition,
     fold_ticket_journal, ticket_kind_requires_review, validate_task_ticket_kind_coupling,
-    TicketKindPolicy, TicketOp, TicketProjection, TicketResolveGuardContext,
+    TicketJournalFoldOutcome, TicketKindPolicy, TicketOp, TicketProjection,
+    TicketResolveGuardContext,
 };
 pub use turn_fsm_op::{
-    check_anti_spin_breaker, compute_transient_retry_limit, detect_runaway_tool_spin,
-    enabled_turn_operations, evaluate_empty_response_retry, evaluate_turn_model_output,
-    evaluate_turn_provider_error, TurnErrorDecision, TurnLoopState, TurnModelOutputContext, TurnOp,
+    check_anti_spin_breaker, classify_turn_error_kind, compute_transient_retry_limit,
+    detect_runaway_tool_spin, enabled_turn_operations, evaluate_empty_response_retry,
+    evaluate_turn_error_transition, evaluate_turn_model_output, evaluate_turn_provider_error,
+    TurnErrorDecision, TurnErrorKind, TurnLoopState, TurnModelOutputContext, TurnOp,
     TurnStepCounters, TurnStepDecision, ANTI_SPIN_MAX_STARTS, ANTI_SPIN_WINDOW_MS,
     MAX_AUTHORITY_NUDGES, MAX_EMPTY_RESPONSE_RETRIES,
 };

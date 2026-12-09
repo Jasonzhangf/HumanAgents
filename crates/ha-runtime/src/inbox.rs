@@ -230,8 +230,11 @@ impl KernelRuntime {
                         continue;
                     }
                 }
-                if it.status == InboxItemStatus::Queued {
-                    it.status = InboxItemStatus::Claimed;
+                if let Ok(next_st) = ha_operators::fsm::evaluate_inbox_transition(
+                    it.status,
+                    ha_operators::fsm::InboxOp::Claim,
+                ) {
+                    it.status = next_st;
                     it.claimed_by_task_id = claimed_by_task_id.map(ToString::to_string);
                     it.claimed_at = Some(now.clone());
                     it.updated_at = now.clone();
@@ -366,10 +369,10 @@ impl KernelRuntime {
             return Err(KernelError::Invalid("inbox ids must not be empty".into()));
         }
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let next_status = if dismiss {
-            InboxItemStatus::Dismissed
+        let op = if dismiss {
+            ha_operators::fsm::InboxOp::Dismiss
         } else {
-            InboxItemStatus::Done
+            ha_operators::fsm::InboxOp::Complete
         };
         let updated = {
             let mut st = self.write_state();
@@ -377,9 +380,13 @@ impl KernelRuntime {
             let mut updated = Vec::new();
             for it in &mut candidate {
                 if wanted.contains(it.id.as_str()) {
-                    it.status = next_status;
-                    it.updated_at = now.clone();
-                    updated.push(it.clone());
+                    if let Ok(next_st) =
+                        ha_operators::fsm::evaluate_inbox_transition(it.status, op)
+                    {
+                        it.status = next_st;
+                        it.updated_at = now.clone();
+                        updated.push(it.clone());
+                    }
                 }
             }
             save_agent_inbox(&self.config.data_root, &candidate)?;
@@ -394,6 +401,72 @@ impl KernelRuntime {
             }),
         );
         Ok(updated)
+    }
+
+    /// Boot/reconcile sweep via `InboxFSM`: releases any `Claimed` inbox item whose claiming task
+    /// is no longer live back to `Queued` so items never become permanent zombies after restarts.
+    pub fn reclaim_stale_claimed_inbox_items(&self) -> usize {
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let reclaimed_ids = {
+            let mut st = self.write_state();
+            let live_ids: std::collections::HashSet<String> = st
+                .tasks
+                .values()
+                .filter(|t| {
+                    !t.archived
+                        && t.stage != Some(ha_types::TaskStage::Closed)
+                        && matches!(
+                            t.status,
+                            ha_types::TaskStatus::Running
+                                | ha_types::TaskStatus::Queued
+                                | ha_types::TaskStatus::Waiting
+                                | ha_types::TaskStatus::Blocked
+                        )
+                })
+                .map(|t| t.task_id.clone())
+                .chain(st.active.iter().cloned())
+                .chain(st.queue.iter().cloned())
+                .collect();
+
+            let mut candidate = st.agent_inbox.clone();
+            let mut reclaimed_ids = Vec::new();
+            for it in &mut candidate {
+                let claiming_live = it
+                    .claimed_by_task_id
+                    .as_deref()
+                    .map(|tid| live_ids.contains(tid))
+                    .unwrap_or(false);
+                if ha_operators::fsm::should_reclaim_stale_claimed(it.status, claiming_live) {
+                    if let Ok(next_st) = ha_operators::fsm::evaluate_inbox_transition(
+                        it.status,
+                        ha_operators::fsm::InboxOp::Release,
+                    ) {
+                        it.status = next_st;
+                        it.claimed_by_task_id = None;
+                        it.claimed_at = None;
+                        it.updated_at = now.clone();
+                        reclaimed_ids.push(it.id.clone());
+                    }
+                }
+            }
+            if reclaimed_ids.is_empty() {
+                return 0;
+            }
+            if let Err(e) = save_agent_inbox(&self.config.data_root, &candidate) {
+                eprintln!(
+                    "[ha-runtime] reclaim_stale_claimed_inbox_items failed for data_root={}: {e}",
+                    self.config.data_root.display()
+                );
+                return 0;
+            }
+            st.agent_inbox = candidate;
+            reclaimed_ids
+        };
+        self.broadcast_update(
+            "inbox.updated",
+            json!({ "action": "reclaimed_stale", "ids": reclaimed_ids }),
+        );
+        reclaimed_ids.len()
     }
 
     /// Formats an agent's current priority-sorted pending task bar (`Queued` items) for injection

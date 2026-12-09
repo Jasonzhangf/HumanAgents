@@ -246,6 +246,28 @@ impl KernelRuntime {
     /// so `resume_project` continues directly from the exact frozen state.
     pub async fn pause_project(self: &Arc<Self>, project_id: &str) -> Value {
         let pid = ha_types::canonical_project_id(project_id).to_string();
+        let current_status = if self.is_project_paused(&pid) {
+            ha_operators::fsm::PauseStatus::Paused
+        } else {
+            ha_operators::fsm::PauseStatus::Active
+        };
+        if ha_operators::fsm::evaluate_pause_transition(
+            current_status,
+            ha_operators::fsm::PauseOp::Pause,
+        )
+        .is_err()
+        {
+            let updated = self.get_inference_pause_state();
+            return json!({
+                "ok": true,
+                "projectId": pid,
+                "paused": true,
+                "alreadyPaused": true,
+                "frozenTaskIds": [],
+                "frozenDesignIds": [],
+                "pauseState": updated,
+            });
+        }
         let live_ids: Vec<String> = {
             let mut st = self.write_state();
             let ids: Vec<String> = st
@@ -321,6 +343,28 @@ impl KernelRuntime {
     /// Resumes inference for a paused project and re-enqueues all frozen tasks in-place.
     pub fn resume_project(self: &Arc<Self>, project_id: &str) -> Value {
         let pid = ha_types::canonical_project_id(project_id).to_string();
+        let current_status = if self.is_project_paused(&pid) {
+            ha_operators::fsm::PauseStatus::Paused
+        } else {
+            ha_operators::fsm::PauseStatus::Active
+        };
+        if ha_operators::fsm::evaluate_pause_transition(
+            current_status,
+            ha_operators::fsm::PauseOp::Resume,
+        )
+        .is_err()
+        {
+            let updated = self.get_inference_pause_state();
+            return json!({
+                "ok": true,
+                "projectId": pid,
+                "paused": false,
+                "alreadyActive": true,
+                "resumedTaskIds": [],
+                "resumedDesignIds": [],
+                "pauseState": updated,
+            });
+        }
         let frozen_ids: Vec<String> = {
             let mut st = self.write_state();
             let removed = st
@@ -367,6 +411,32 @@ impl KernelRuntime {
     /// Pauses inference for a single agent (works whether busy or idle).
     pub async fn pause_agent(self: &Arc<Self>, agent_key: &str) -> Value {
         let ak = agent_key.trim().to_string();
+        let current_status = if self
+            .read_state()
+            .inference_pause
+            .paused_agents
+            .contains_key(&ak)
+        {
+            ha_operators::fsm::PauseStatus::Paused
+        } else {
+            ha_operators::fsm::PauseStatus::Active
+        };
+        if ha_operators::fsm::evaluate_pause_transition(
+            current_status,
+            ha_operators::fsm::PauseOp::Pause,
+        )
+        .is_err()
+        {
+            let updated = self.get_inference_pause_state();
+            return json!({
+                "ok": true,
+                "agentKey": ak,
+                "paused": true,
+                "alreadyPaused": true,
+                "frozenTaskIds": [],
+                "pauseState": updated,
+            });
+        }
         let live_ids: Vec<String> = {
             let mut st = self.write_state();
             let ids: Vec<String> = st
@@ -420,6 +490,32 @@ impl KernelRuntime {
     /// Resumes inference for a paused agent and re-enqueues all frozen tasks in-place.
     pub fn resume_agent(self: &Arc<Self>, agent_key: &str) -> Value {
         let ak = agent_key.trim().to_string();
+        let current_status = if self
+            .read_state()
+            .inference_pause
+            .paused_agents
+            .contains_key(&ak)
+        {
+            ha_operators::fsm::PauseStatus::Paused
+        } else {
+            ha_operators::fsm::PauseStatus::Active
+        };
+        if ha_operators::fsm::evaluate_pause_transition(
+            current_status,
+            ha_operators::fsm::PauseOp::Resume,
+        )
+        .is_err()
+        {
+            let updated = self.get_inference_pause_state();
+            return json!({
+                "ok": true,
+                "agentKey": ak,
+                "paused": false,
+                "alreadyActive": true,
+                "resumedTaskIds": [],
+                "pauseState": updated,
+            });
+        }
         let frozen_ids: Vec<String> = {
             let mut st = self.write_state();
             let removed = st

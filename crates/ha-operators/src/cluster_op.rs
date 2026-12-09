@@ -237,12 +237,24 @@ pub fn promote_to_active_ceo(state: &mut ClusterState, now_ms: u64) -> u64 {
         .map(|p| p.lease_epoch)
         .max()
         .unwrap_or(0);
-    let next_epoch = state.lease_epoch.max(max_peer_epoch) + 1;
-    state.lease_epoch = next_epoch;
-    state.role = ClusterNodeRole::ActiveCeo;
+    let base_epoch = state.lease_epoch.max(max_peer_epoch);
+    let current_role = match state.role {
+        ClusterNodeRole::ActiveCeo => crate::fsm::ClusterRoleState::ActiveCeo,
+        ClusterNodeRole::LocalPresident => crate::fsm::ClusterRoleState::LocalPresident,
+    };
+    let decision = crate::fsm::evaluate_cluster_lease_transition(
+        current_role,
+        base_epoch,
+        crate::fsm::ClusterLeaseEvent::ManualPromote,
+    );
+    state.lease_epoch = decision.next_epoch;
+    state.role = match decision.next_role {
+        crate::fsm::ClusterRoleState::ActiveCeo => ClusterNodeRole::ActiveCeo,
+        crate::fsm::ClusterRoleState::LocalPresident => ClusterNodeRole::LocalPresident,
+    };
     state.active_ceo_node_id = Some(state.local_node_id.clone());
     state.last_ceo_heartbeat_ms = now_ms;
-    next_epoch
+    decision.next_epoch
 }
 
 /// Evaluates whether a `LocalPresident` node should start an Active CEO election
@@ -252,20 +264,34 @@ pub fn evaluate_lease_timeout(
     now_ms: u64,
     ttl_ms: u64,
 ) -> LeaseCheckOutcome {
-    if state.role == ClusterNodeRole::ActiveCeo {
-        return LeaseCheckOutcome::Healthy;
-    }
-    let expired = state.active_ceo_node_id.is_none()
-        || now_ms.saturating_sub(state.last_ceo_heartbeat_ms) > ttl_ms;
-    if expired {
-        let max_peer_epoch = state
-            .peers
-            .values()
-            .map(|p| p.lease_epoch)
-            .max()
-            .unwrap_or(0);
+    let max_peer_epoch = state
+        .peers
+        .values()
+        .map(|p| p.lease_epoch)
+        .max()
+        .unwrap_or(0);
+    let base_epoch = state.lease_epoch.max(max_peer_epoch);
+    let current_role = match state.role {
+        ClusterNodeRole::ActiveCeo => crate::fsm::ClusterRoleState::ActiveCeo,
+        ClusterNodeRole::LocalPresident => crate::fsm::ClusterRoleState::LocalPresident,
+    };
+    let (eff_now, eff_last) = if state.active_ceo_node_id.is_none() {
+        (ttl_ms, 0)
+    } else {
+        (now_ms, state.last_ceo_heartbeat_ms)
+    };
+    let decision = crate::fsm::evaluate_cluster_lease_transition(
+        current_role,
+        base_epoch,
+        crate::fsm::ClusterLeaseEvent::LeaseTimeoutCheck {
+            now_ms: eff_now,
+            last_heartbeat_ms: eff_last,
+            lease_ttl_ms: ttl_ms,
+        },
+    );
+    if decision.changed && decision.next_role == crate::fsm::ClusterRoleState::ActiveCeo {
         LeaseCheckOutcome::ShouldElect {
-            next_epoch: state.lease_epoch.max(max_peer_epoch) + 1,
+            next_epoch: decision.next_epoch,
         }
     } else {
         LeaseCheckOutcome::Healthy
@@ -306,24 +332,50 @@ pub fn apply_cluster_envelope(
         let peer_claims_ceo = env.role.unwrap_or(ClusterNodeRole::ActiveCeo)
             == ClusterNodeRole::ActiveCeo;
         if peer_claims_ceo {
-            if env.lease_epoch > state.lease_epoch
-                || (env.lease_epoch == state.lease_epoch
-                    && state.role == ClusterNodeRole::LocalPresident)
-            {
-                if state.role == ClusterNodeRole::ActiveCeo {
+            let current_role = match state.role {
+                ClusterNodeRole::ActiveCeo => crate::fsm::ClusterRoleState::ActiveCeo,
+                ClusterNodeRole::LocalPresident => crate::fsm::ClusterRoleState::LocalPresident,
+            };
+            let decision = crate::fsm::evaluate_cluster_lease_transition(
+                current_role,
+                state.lease_epoch,
+                crate::fsm::ClusterLeaseEvent::RemoteCeoHeartbeat {
+                    remote_epoch: env.lease_epoch,
+                },
+            );
+            if decision.changed {
+                if state.role == ClusterNodeRole::ActiveCeo
+                    && decision.next_role == crate::fsm::ClusterRoleState::LocalPresident
+                {
                     demoted_to_president = true;
                 }
-                state.role = ClusterNodeRole::LocalPresident;
-                state.lease_epoch = env.lease_epoch;
+                state.role = match decision.next_role {
+                    crate::fsm::ClusterRoleState::ActiveCeo => ClusterNodeRole::ActiveCeo,
+                    crate::fsm::ClusterRoleState::LocalPresident => ClusterNodeRole::LocalPresident,
+                };
+                state.lease_epoch = decision.next_epoch;
+                state.active_ceo_node_id = Some(env.from_node_id.clone());
+                state.last_ceo_heartbeat_ms = now_ms;
+            } else if env.lease_epoch == state.lease_epoch
+                && state.role == ClusterNodeRole::LocalPresident
+            {
                 state.active_ceo_node_id = Some(env.from_node_id.clone());
                 state.last_ceo_heartbeat_ms = now_ms;
             } else if env.lease_epoch == state.lease_epoch
                 && state.role == ClusterNodeRole::ActiveCeo
                 && env.from_node_id > state.local_node_id
             {
-                // Deterministic tie-break on equal epoch: higher node_id wins, lower demotes
-                demoted_to_president = true;
-                state.role = ClusterNodeRole::LocalPresident;
+                // Deterministic tie-break on equal epoch: higher node_id wins, lower demotes via FSM
+                let demote = crate::fsm::evaluate_cluster_lease_transition(
+                    current_role,
+                    state.lease_epoch,
+                    crate::fsm::ClusterLeaseEvent::ManualDemote,
+                );
+                demoted_to_president = demote.changed;
+                state.role = match demote.next_role {
+                    crate::fsm::ClusterRoleState::ActiveCeo => ClusterNodeRole::ActiveCeo,
+                    crate::fsm::ClusterRoleState::LocalPresident => ClusterNodeRole::LocalPresident,
+                };
                 state.active_ceo_node_id = Some(env.from_node_id.clone());
                 state.last_ceo_heartbeat_ms = now_ms;
             }

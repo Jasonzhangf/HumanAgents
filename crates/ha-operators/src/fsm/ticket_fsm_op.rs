@@ -244,8 +244,19 @@ pub fn evaluate_ticket_transition(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TicketJournalFoldOutcome {
+    Applied,
+    IgnoredNonTicketEvent,
+    UnknownTicketEvent(String),
+}
+
 /// Pure, IO-free single-entry fold step for `tickets.jsonl`.
-pub fn apply_ticket_journal_entry(by_id: &mut HashMap<String, TicketRecord>, entry: &JournalEntry) {
+/// Explicitly classifies unknown `ticket.*` events instead of silently dropping them.
+pub fn apply_ticket_journal_entry(
+    by_id: &mut HashMap<String, TicketRecord>,
+    entry: &JournalEntry,
+) -> TicketJournalFoldOutcome {
     let d = &entry.data;
     let str_f = |k: &str| d.get(k).and_then(|v| v.as_str()).map(ToString::to_string);
     match entry.kind.as_str() {
@@ -326,8 +337,14 @@ pub fn apply_ticket_journal_entry(by_id: &mut HashMap<String, TicketRecord>, ent
                 }
             }
         }
-        _ => {}
+        other => {
+            if other.starts_with("ticket.") {
+                return TicketJournalFoldOutcome::UnknownTicketEvent(other.to_string());
+            }
+            return TicketJournalFoldOutcome::IgnoredNonTicketEvent;
+        }
     }
+    TicketJournalFoldOutcome::Applied
 }
 
 /// Pure, deterministic fold over a slice of ticket journal entries.

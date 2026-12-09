@@ -166,11 +166,15 @@ pub async fn anthropic_codec_op(
         body["tools"] = Value::Array(tools_json);
     }
 
+    let header_timeout = Duration::from_millis(req.endpoint.timeout_ms.unwrap_or(120_000));
     let mut builder = client
         .post(&url)
         .header("content-type", "application/json")
-        .header("anthropic-version", "2023-06-01")
-        .timeout(Duration::from_millis(req.endpoint.timeout_ms.unwrap_or(120_000)));
+        .header("anthropic-version", "2023-06-01");
+    // Do not set reqwest total-request `.timeout(...)` on SSE streams; guard headers + per-chunk idle separately.
+    if !req.stream {
+        builder = builder.timeout(header_timeout);
+    }
     if let Some(key) = &req.endpoint.api_key {
         builder = builder.header("x-api-key", key);
     }
@@ -178,12 +182,23 @@ pub async fn anthropic_codec_op(
         builder = builder.header(hk, hv);
     }
 
-    let resp = match builder.json(&body).send().await {
-        Ok(r) => r,
-        Err(err) => {
+    let resp = match tokio::time::timeout(header_timeout, builder.json(&body).send()).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(err)) => {
             on_event(ModelEvent::Error {
                 code: "provider.network".into(),
                 message: err.to_string(),
+                retryable: true,
+            });
+            return;
+        }
+        Err(_) => {
+            on_event(ModelEvent::Error {
+                code: "provider.header_timeout".into(),
+                message: format!(
+                    "Anthropic HTTP header timeout after {}ms before response started",
+                    header_timeout.as_millis()
+                ),
                 retryable: true,
             });
             return;

@@ -1,5 +1,5 @@
 use ha_config::{canonical_provider_id, ProviderPoolEntry, SubagentDefaultConfig};
-use ha_types::{ConsoleAgentRole, SubagentRole, TaskSnapshot, DEFAULT_CEO_AGENT_KEY};
+use ha_types::{ConsoleAgentRole, SubagentRole, TaskSnapshot};
 use std::collections::{BTreeMap, HashSet};
 
 /// Maps a task snapshot to its canonical role routing key (`planner`, `task_review`,

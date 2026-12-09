@@ -463,6 +463,16 @@ pub fn evaluate_task_transition(
     Ok(plan)
 }
 
+/// Single authoritative rule for which Task journal events restore `current_owner = agent_key`
+/// and clear `proxy_agent` when returning to active execution (`snapshot.rs` & `task_fsm_op.rs`).
+pub fn should_reset_owner_to_agent_on_event(event_kind: &str, decision: Option<&str>) -> bool {
+    match event_kind {
+        "task.reopened" | "task.resumed" => true,
+        "task.approval_resolved" => matches!(decision, Some("approved" | "approve")),
+        _ => false,
+    }
+}
+
 /// Pure guard for `task.close(preserveTicket=true)`:
 /// `preserveTicket=true` semantically means "close this intermediate phase task while keeping an
 /// active business Ticket alive for continuation". If NO active Ticket exists, closing would drop

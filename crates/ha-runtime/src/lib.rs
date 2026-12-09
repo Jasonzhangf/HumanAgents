@@ -855,8 +855,10 @@ impl KernelRuntime {
             }
         }
         // Single-Owner Boot Reconciliation:
-        // Run `inspect_task_anomalies()` once to reconcile stale dead `linked_task_id` pointers.
+        // Run `inspect_task_anomalies()` once to reconcile stale dead `linked_task_id` pointers,
+        // and release any stale `Claimed` inbox items whose claiming task is no longer live.
         let _ = self.inspect_task_anomalies();
+        let _ = self.reclaim_stale_claimed_inbox_items();
     }
 
     pub fn get_safety_guard(&self) -> ha_types::SafetyGuardConfig {

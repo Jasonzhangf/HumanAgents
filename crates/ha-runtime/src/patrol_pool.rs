@@ -395,26 +395,41 @@ impl KernelRuntime {
                 continue;
             }
 
-            // 2) Diff check: unchanged fingerprint does not re-trigger.
-            if ev.last_evaluated_fingerprint.as_deref() == Some(ev.fingerprint.as_str()) {
-                if let Some(entry) = pool.get_mut(&key) {
-                    entry.pending_evaluation = false;
-                    pool_dirty = true;
-                }
-                unchanged += 1;
-                continue;
-            }
-
-            // 3) Persisted silence window check (per source).
+            // 2) & 3) Pure PatrolFSM gate: disabled / unchanged diff / persisted silence window.
+            let has_unseen =
+                ev.last_evaluated_fingerprint.as_deref() != Some(ev.fingerprint.as_str());
             let silent_until = woken_sources_this_tick
                 .get(&ev.source_id)
                 .copied()
-                .or_else(|| silences.get(&ev.source_id).map(|s| s.silent_until))
-                .unwrap_or(0);
-            if silent_until > now {
-                suppressed_silence += 1;
-                continue;
-            }
+                .or_else(|| silences.get(&ev.source_id).map(|s| s.silent_until));
+            let lock_secs = clamp_silence_secs(source.silence_secs);
+            let patrol_state = ha_operators::fsm::PatrolStateView {
+                enabled: source.enabled,
+                silenced_until_epoch: silent_until,
+            };
+            let new_silent_until = match ha_operators::fsm::evaluate_patrol_trigger(
+                &patrol_state,
+                now,
+                has_unseen,
+                lock_secs as i64,
+            ) {
+                ha_operators::fsm::PatrolTriggerDecision::SkipDisabled => continue,
+                ha_operators::fsm::PatrolTriggerDecision::SkipNoNewEvents => {
+                    if let Some(entry) = pool.get_mut(&key) {
+                        entry.pending_evaluation = false;
+                        pool_dirty = true;
+                    }
+                    unchanged += 1;
+                    continue;
+                }
+                ha_operators::fsm::PatrolTriggerDecision::SkipSilenced { .. } => {
+                    suppressed_silence += 1;
+                    continue;
+                }
+                ha_operators::fsm::PatrolTriggerDecision::Wake {
+                    next_silenced_until_epoch,
+                } => next_silenced_until_epoch,
+            };
 
             // 4) Pause / Busy × Priority policy check.
             if self.is_project_paused(&source.project_id)
@@ -475,8 +490,6 @@ impl KernelRuntime {
                 }
             };
 
-            let lock_secs = clamp_silence_secs(source.silence_secs);
-            let new_silent_until = now + lock_secs as i64;
             woken_sources_this_tick.insert(ev.source_id.clone(), new_silent_until);
             silences.insert(
                 ev.source_id.clone(),

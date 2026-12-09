@@ -155,13 +155,20 @@ pub async fn responses_codec_op(
         body["tools"] = Value::Array(tools_json);
     }
 
+    let header_timeout = Duration::from_millis(req.endpoint.timeout_ms.unwrap_or(120_000));
     let mut sent_headers: Vec<(String, String)> = vec![
         ("content-type".into(), "application/json".into()),
     ];
     let mut builder = client
         .post(&url)
-        .header("content-type", "application/json")
-        .timeout(Duration::from_millis(req.endpoint.timeout_ms.unwrap_or(120_000)));
+        .header("content-type", "application/json");
+    // For SSE streaming (`req.stream == true`), NEVER attach reqwest's total-request `.timeout(...)`
+    // because reqwest enforces it across the entire response body lifetime and forcibly truncates
+    // actively streaming long Planner/reasoning responses at 120s with `error decoding response body`.
+    // Instead, headers are guarded by `header_timeout` below and each SSE chunk is guarded by `chunk_idle_timeout`.
+    if !req.stream {
+        builder = builder.timeout(header_timeout);
+    }
     if is_codex {
         builder = builder
             .header("OpenAI-Beta", "responses=experimental")
@@ -206,9 +213,9 @@ pub async fn responses_codec_op(
     }
     let proto_label = if is_codex { "codex-responses" } else { "responses" };
 
-    let resp = match builder.json(&body).send().await {
-        Ok(r) => r,
-        Err(err) => {
+    let resp = match tokio::time::timeout(header_timeout, builder.json(&body).send()).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(err)) => {
             crate::model_sample_op::capture_model_sample_if_enabled(
                 proto_label,
                 &url,
@@ -227,6 +234,33 @@ pub async fn responses_codec_op(
             on_event(ModelEvent::Error {
                 code: "provider.network".into(),
                 message: err.to_string(),
+                retryable: true,
+            });
+            return;
+        }
+        Err(_) => {
+            let msg = format!(
+                "Responses HTTP header timeout after {}ms before response started",
+                header_timeout.as_millis()
+            );
+            crate::model_sample_op::capture_model_sample_if_enabled(
+                proto_label,
+                &url,
+                &req.endpoint.model,
+                req.cache_key.as_deref(),
+                &sent_headers,
+                &body,
+                crate::model_sample_op::ModelSampleResponse {
+                    status: 0,
+                    response_turn_state: None,
+                    usage: None,
+                    finish_reason: None,
+                    error: Some(msg.clone()),
+                },
+            );
+            on_event(ModelEvent::Error {
+                code: "provider.header_timeout".into(),
+                message: msg,
                 retryable: true,
             });
             return;

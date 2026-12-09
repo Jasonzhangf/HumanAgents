@@ -516,3 +516,108 @@ fn assert_io_error<T: std::fmt::Debug>(result: Result<T, KernelError>, op: &str)
         other => panic!("{op} must expose the original IO failure: {other:?}"),
     }
 }
+
+// Reclaim is a boot/reconcile `usize` owner, not a `Result` owner: on a real disk failure it must
+// report zero, keep the item `Claimed`, and broadcast nothing, then succeed after recovery.
+#[test]
+fn reclaim_keeps_claimed_item_and_reports_zero_on_disk_failure() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let fixture = runtime.block_on(Fixture::new());
+    let target = format!("{}:implicit", fixture.pid);
+    let input = InboxEnqueueInput {
+        target_agent_key: target.clone(),
+        project_id: Some(fixture.pid.clone()),
+        category: InboxCategory::Task,
+        priority: InboxPriority::P3,
+        title: "Stale claimed report".into(),
+        summary: "Claimed by a task that is no longer live".into(),
+        source: "user".into(),
+        dedupe_key: Some("bug0103-reclaim".into()),
+        ref_task_id: None,
+        ref_ticket_id: None,
+    };
+    let (original, created) = fixture
+        .rt
+        .enqueue_inbox_item(input)
+        .expect("persist reclaim fixture item");
+    assert!(created);
+    let claimed = fixture
+        .rt
+        .claim_inbox_items(Some(&target), &[original.id.clone()], Some("absent-claimer"))
+        .expect("claim by an absent claiming task");
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].status, InboxItemStatus::Claimed);
+    let path = fixture.inbox_path();
+    let saved = fixture.rt.config.data_root.join("agent-inbox.json.saved");
+    std::fs::rename(&path, &saved).expect("move durable inbox aside");
+    std::fs::create_dir(&path).expect("replace inbox file with directory");
+    assert!(path.is_dir());
+    println!(
+        "BUG0103 reclaim fault: mv {} {}; mkdir {} (is_dir=true)",
+        path.display(),
+        saved.display(),
+        path.display()
+    );
+    let mut events = fixture.rt.subscribe_events();
+    assert_eq!(
+        fixture.rt.reclaim_stale_claimed_inbox_items(),
+        0,
+        "failed reclaim save must report zero reclaimed items"
+    );
+    let still_claimed = fixture
+        .rt
+        .list_inbox_items(Some(&target), Some(InboxCategory::Task), true)
+        .into_iter()
+        .find(|it| it.id == original.id)
+        .expect("reclaim failure must not drop the item");
+    assert_eq!(still_claimed.status, InboxItemStatus::Claimed);
+    assert_eq!(
+        still_claimed.claimed_by_task_id.as_deref(),
+        Some("absent-claimer")
+    );
+    assert!(still_claimed.claimed_at.is_some());
+    assert!(
+        matches!(
+            events.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ),
+        "failed reclaim must not emit inbox.updated"
+    );
+    std::fs::remove_dir(&path).expect("remove directory fault");
+    std::fs::rename(&saved, &path).expect("restore durable inbox file");
+    println!(
+        "BUG0103 reclaim restore: rmdir {}; mv {} {}",
+        path.display(),
+        saved.display(),
+        path.display()
+    );
+    assert_eq!(
+        fixture.rt.reclaim_stale_claimed_inbox_items(),
+        1,
+        "reclaim must release exactly one stale claimed item after recovery"
+    );
+    let recovered = fixture
+        .rt
+        .list_inbox_items(Some(&target), Some(InboxCategory::Task), true)
+        .into_iter()
+        .find(|it| it.id == original.id)
+        .expect("reclaimed item stays in the task bar");
+    assert_eq!(recovered.status, InboxItemStatus::Queued);
+    assert!(recovered.claimed_by_task_id.is_none());
+    assert!(recovered.claimed_at.is_none());
+    let on_disk: Vec<AgentInboxItem> =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let persisted = on_disk
+        .iter()
+        .find(|it| it.id == original.id)
+        .expect("reclaimed item must be persisted");
+    assert_eq!(persisted.status, InboxItemStatus::Queued);
+    assert!(persisted.claimed_by_task_id.is_none());
+    println!(
+        "BUG0103 reclaim recovery item={} mem_status={:?} disk_status={:?}",
+        recovered.id, recovered.status, persisted.status
+    );
+}

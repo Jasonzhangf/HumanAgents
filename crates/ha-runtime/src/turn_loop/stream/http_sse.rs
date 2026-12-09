@@ -180,13 +180,30 @@ impl KernelRuntime {
                     }
                 },
                 |attempt, delay_ms, err| {
+                    let error_kind =
+                        ha_operators::fsm::classify_turn_error_kind(&err.code, &err.message);
                     let mut rm = BTreeMap::new();
                     rm.insert("attempt".into(), Value::from(attempt as u64));
+                    rm.insert("maxRetries".into(), Value::from(transient_retry_limit as u64));
                     rm.insert("delayMs".into(), Value::from(delay_ms));
+                    rm.insert("errorCode".into(), Value::String(err.code.clone()));
+                    rm.insert("errorKind".into(), json!(error_kind));
                     rm.insert("error".into(), Value::String(err.message.clone()));
                     let _ = self
                         .store
                         .append(&self.store.journal_path(task_id), "task.retry", rm);
+                    self.broadcast_update(
+                        "task.retry",
+                        json!({
+                            "taskId": task_id,
+                            "attempt": attempt,
+                            "maxRetries": transient_retry_limit,
+                            "delayMs": delay_ms,
+                            "errorCode": err.code,
+                            "errorKind": error_kind,
+                            "error": err.message,
+                        }),
+                    );
                 },
             );
             let call_started = std::time::Instant::now();
@@ -751,8 +768,13 @@ impl KernelRuntime {
                         .flatten()
                         .filter(|(_, fb_pid, _)| !tried_providers.contains(fb_pid));
                     let is_aborted = *abort_rx.borrow();
-                    match ha_operators::fsm::evaluate_turn_provider_error(
-                        is_aborted,
+                    let error_kind = if is_aborted {
+                        ha_operators::fsm::TurnErrorKind::Aborted
+                    } else {
+                        ha_operators::fsm::classify_turn_error_kind(&err.code, &err.message)
+                    };
+                    match ha_operators::fsm::evaluate_turn_error_transition(
+                        error_kind,
                         fb_candidate.is_some(),
                     ) {
                         ha_operators::fsm::TurnErrorDecision::Abort => break,
@@ -819,6 +841,7 @@ impl KernelRuntime {
                             fm.insert("fromModel".into(), Value::String(endpoint.model.clone()));
                             fm.insert("toProvider".into(), Value::String(fb_pid.clone()));
                             fm.insert("toModel".into(), Value::String(fb_ep.model.clone()));
+                            fm.insert("errorKind".into(), json!(error_kind));
                             fm.insert("error".into(), Value::String(err.message.clone()));
                             let _ = self.store.append(
                                 &self.store.journal_path(task_id),
@@ -840,51 +863,53 @@ impl KernelRuntime {
                             }
                             continue;
                         }
-                        ha_operators::fsm::TurnErrorDecision::FailTerminal => {}
+                        ha_operators::fsm::TurnErrorDecision::FailTerminal => {
+                            let err_summary = format!(
+                                "Provider 执行失败（provider={} model={} kind={:?} code={}）：{}",
+                                resolved_provider_id, endpoint.model, error_kind, err.code, err.message
+                            );
+                            let now_utc = chrono::Utc::now();
+                            self.record_model_usage(&ha_operators::stats_op::UsageLedgerRecord {
+                                ts: now_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                                ts_ms: now_utc.timestamp_millis(),
+                                provider_id: resolved_provider_id.clone(),
+                                key_id: resolved_key_id.clone(),
+                                model: endpoint.model.clone(),
+                                project_id: stat_project_id.clone(),
+                                agent_key: holder.clone(),
+                                agent_category: stat_agent_cat.to_string(),
+                                work_role: stat_work_role.to_string(),
+                                task_id: Some(task_id.to_string()),
+                                ok: false,
+                                error_code: Some(err.code.clone()),
+                                input_tokens: 0,
+                                output_tokens: 0,
+                                cached_input_tokens: 0,
+                                total_tokens: 0,
+                                latency_ms: call_latency_ms,
+                            });
+                            self.escalate_terminal_task_failure(
+                                task_id,
+                                &snap,
+                                &holder,
+                                &resolved_provider_id,
+                                &resolved_key_id,
+                                &endpoint.model,
+                                &err.code,
+                                &err_summary,
+                                &turn_file_changes,
+                                &tried_providers,
+                                Some(json!({
+                                    "messageCount": messages.len(),
+                                    "toolNames": tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>(),
+                                    "stepIndex": step_index,
+                                    "baseUrl": endpoint.base_url,
+                                    "errorKind": error_kind,
+                                })),
+                            );
+                            break;
+                        }
                     }
-                    let err_summary = format!(
-                        "Provider 执行失败（provider={} model={} code={}）：{}",
-                        resolved_provider_id, endpoint.model, err.code, err.message
-                    );
-                    let now_utc = chrono::Utc::now();
-                    self.record_model_usage(&ha_operators::stats_op::UsageLedgerRecord {
-                        ts: now_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                        ts_ms: now_utc.timestamp_millis(),
-                        provider_id: resolved_provider_id.clone(),
-                        key_id: resolved_key_id.clone(),
-                        model: endpoint.model.clone(),
-                        project_id: stat_project_id.clone(),
-                        agent_key: holder.clone(),
-                        agent_category: stat_agent_cat.to_string(),
-                        work_role: stat_work_role.to_string(),
-                        task_id: Some(task_id.to_string()),
-                        ok: false,
-                        error_code: Some(err.code.clone()),
-                        input_tokens: 0,
-                        output_tokens: 0,
-                        cached_input_tokens: 0,
-                        total_tokens: 0,
-                        latency_ms: call_latency_ms,
-                    });
-                    self.escalate_terminal_task_failure(
-                        task_id,
-                        &snap,
-                        &holder,
-                        &resolved_provider_id,
-                        &resolved_key_id,
-                        &endpoint.model,
-                        &err.code,
-                        &err_summary,
-                        &turn_file_changes,
-                        &tried_providers,
-                        Some(json!({
-                            "messageCount": messages.len(),
-                            "toolNames": tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>(),
-                            "stepIndex": step_index,
-                            "baseUrl": endpoint.base_url,
-                        })),
-                    );
-                    break;
                 }
             }
         }
