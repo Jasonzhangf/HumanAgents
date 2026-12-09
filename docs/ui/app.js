@@ -7,6 +7,7 @@ import { apiClient, buildDaemonUrl, getDaemonBaseUrl, setDaemonBaseUrl, setActiv
 import { createNodePool } from './api/node-pool.js';
 import { state, findCurrentSelection } from './state/store.js';
 import { formatElapsed } from './operators/checkpoint-view.js';
+import { tickLiveActivityTimers } from './operators/task-activity.js';
 import { renderSidebar } from './views/sidebar-view.js';
 import { computeStatusSnapshot, selectAgentStatus } from './operators/status-selector.js';
 import { renderChat, renderTaskPills, syncProviderSelector } from './views/session-view.js';
@@ -409,6 +410,7 @@ setInterval(() => {
     const ts = el.getAttribute('data-started-at');
     if (ts) el.textContent = formatElapsed(ts);
   }
+  tickLiveActivityTimers();
 }, 200);
 
 const remoteSnapshotInFlight = new Set();

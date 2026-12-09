@@ -18,6 +18,11 @@ import { renderWinTreeNode, renderPlanChecklistHtml } from '../components/win-tr
 import { isHumanApprovalRequired } from '../operators/status-selector.js';
 import { withPreservedScroll } from '../operators/scroll-preserve.js';
 import { deferIfEditing } from '../operators/render-guard.js';
+import {
+  renderLastActivitySpanHtml,
+  renderStallBadgeHtml,
+  renderStallDiagnosisBannerHtml,
+} from '../operators/task-activity.js';
 
 export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentState, sessionHeader, openPanel }) {
   targetTitleEl.textContent = `Board · ${agent.name}`;
@@ -147,6 +152,11 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     const checkHtml = opts.selectableForReview
       ? `<input type="checkbox" class="board-review-checkbox" data-board-batch-check="task:${esc(t.taskId)}" onclick="event.stopPropagation()" aria-label="选择任务 ${esc(t.title)} 参与独立 Review" style="margin-right:4px;cursor:pointer;" />`
       : '';
+    const liveLastActHtml = isLiveNode
+      ? renderLastActivitySpanHtml(t, allKnown, { prefix: '最近执行 ', compact: true })
+      : '';
+    const liveStallBadgeHtml = isLiveNode ? renderStallBadgeHtml(t, allKnown) : '';
+    const liveStallBannerHtml = isLiveNode ? renderStallDiagnosisBannerHtml(t, allKnown, { compact: true }) : '';
     const rootHead = `
       <span class="board-node-title-row">
         ${checkHtml}
@@ -156,11 +166,14 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
         ${children.length > 0 ? `<span class="board-count-pill">含 ${children.length} 个派发子任务</span>` : ''}
       </span>
       <span class="board-node-meta-row">
+        ${liveStallBadgeHtml}
+        ${liveLastActHtml}
         ${timeLabel ? `<span class="timeline-time-pill">${esc(timeLabel)}</span>` : ''}
         ${formatTaskTrackingBadge(t)}
       </span>
     `;
     const rootBody = `
+      ${liveStallBannerHtml}
       ${brief ? `<div class="muted card-clamp-2" style="font-size:11.5px;padding-left:22px;" title="点击展开或收起全文">${esc(brief)}</div>` : ''}
       ${internalFlowHint}
       <div class="board-chain-flow" style="padding-left:22px;">

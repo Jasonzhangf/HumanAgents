@@ -839,6 +839,33 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       await refreshAll();
       return;
     }
+    const inspectStallBtn = e.target.closest('button[data-inspect-stall-task]');
+    if (inspectStallBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const targetTid = inspectStallBtn.getAttribute('data-inspect-stall-task');
+      const targetMode = inspectStallBtn.getAttribute('data-inspect-target') || 'superior';
+      if (!targetTid) return;
+      const origText = inspectStallBtn.textContent;
+      inspectStallBtn.disabled = true;
+      inspectStallBtn.textContent = '派发检查中...';
+      try {
+        const res = await apiClient.inspectStalledTask(targetTid, targetMode);
+        if (res?.ok) {
+          inspectStallBtn.textContent = `已派发给 ${res.targetAgentKey || targetMode}`;
+          await refreshAll();
+        } else {
+          inspectStallBtn.disabled = false;
+          inspectStallBtn.textContent = origText;
+          alert(`派发卡滞检查失败：${res?.error || '未知错误'}`);
+        }
+      } catch (err) {
+        inspectStallBtn.disabled = false;
+        inspectStallBtn.textContent = origText;
+        alert(`派发卡滞检查失败：${err?.message || err}`);
+      }
+      return;
+    }
     const openCallchainBtn = e.target.closest('button[data-open-callchain-task]');
     if (openCallchainBtn) {
       e.preventDefault();

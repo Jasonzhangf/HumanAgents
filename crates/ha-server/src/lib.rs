@@ -270,6 +270,7 @@ pub fn build_router_with_options(
         .route("/api/tasks/{id}/audit", post(routes::api::post_task_audit))
         .route("/api/tickets/{id}/audit", post(routes::api::post_ticket_audit))
         .route("/api/tasks/{id}/audit-rework", post(routes::api::post_task_audit_rework))
+        .route("/api/tasks/{id}/inspect-stall", post(routes::api::post_task_inspect_stall))
         .route("/api/tasks/{id}/stop", post(routes::api::stop_task))
         .route("/api/runtime/stop-all", post(routes::api::post_runtime_stop_all))
         .route("/api/runtime/resume-all", post(routes::api::post_runtime_resume_all))

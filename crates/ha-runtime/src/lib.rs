@@ -43,7 +43,8 @@ pub use tickets::{apply_ticket_journal_entry, fold_ticket_journal, TicketProject
 pub use turn_loop::AgentDebugContextProjection;
 pub use patrol_timer_runtime::{PatrolSubscription, PatrolTickOutcome, TimerScheduleRecord};
 pub use projection::{
-    AgentNode, ProjectNode, ProjectedTask, TaskLiveStats, WorkspaceNode, WorkspaceRegistry,
+    AgentNode, CallChainStallDiagnosis, ProjectNode, ProjectedTask, TaskLiveStats, WorkspaceNode,
+    WorkspaceRegistry, DEFAULT_STALL_SUSPECT_SECS,
 };
 pub use task_lifecycle::CreateTrustLevel;
 
@@ -471,6 +472,31 @@ impl KernelRuntime {
         }
     }
 
+    /// Returns `true` iff `tid` has a persisted inbound input (`task.input` / `task.created` /
+    /// `task.reopened`) strictly AFTER its latest `turn.end` / `task.closed` / `task.completed` /
+    /// `task.failed` / `task.stopped`, meaning the turn was cut off mid-flight before finishing.
+    fn has_unfinished_inbound_turn(&self, tid: &str) -> bool {
+        let entries = self.store.replay(&self.store.journal_path(tid));
+        let mut last_inbound_seq: u64 = 0;
+        let mut last_finished_seq: u64 = 0;
+        for e in entries {
+            match e.kind.as_str() {
+                "task.input" | "task.created" | "task.reopened" => {
+                    if e.seq > last_inbound_seq {
+                        last_inbound_seq = e.seq;
+                    }
+                }
+                "turn.end" | "task.closed" | "task.completed" | "task.failed" | "task.stopped" => {
+                    if e.seq > last_finished_seq {
+                        last_finished_seq = e.seq;
+                    }
+                }
+                _ => {}
+            }
+        }
+        last_inbound_seq > last_finished_seq
+    }
+
     fn load_and_recover(self: &Arc<Self>, skip_recovery: bool) {
         let task_ids = self.store.list_task_ids();
         let mut interrupted_notices: Vec<(String, String, Option<String>, TaskStatus, String)> = Vec::new();
@@ -538,7 +564,15 @@ impl KernelRuntime {
                     .as_deref()
                     .map(|k| k.starts_with("design:"))
                     .unwrap_or(false);
-                if !Self::is_shared_main_session_task(&snap) && !is_paused && !is_design_inner {
+                // If a shared Explicit/CEO Main Session was interrupted mid-turn while actively
+                // handling a fresh inbound user message or Ticket (`task.input` after last `turn.end`),
+                // recover it automatically so manual dispatches never stall in IDLE after OTA restart!
+                let shared_main_has_unfinished_turn = Self::is_shared_main_session_task(&snap)
+                    && self.has_unfinished_inbound_turn(&tid);
+                if (!Self::is_shared_main_session_task(&snap) || shared_main_has_unfinished_turn)
+                    && !is_paused
+                    && !is_design_inner
+                {
                     interrupted_notices.push((
                         tid.clone(),
                         holder,

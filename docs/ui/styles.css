@@ -7263,3 +7263,119 @@ body.is-col-resizing {
   padding: 6px 8px;
   font-size: 12px;
 }
+
+/* === Live Last-Activity Timer & Call-Chain Stall Diagnosis === */
+.live-activity-timer {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: #93c5fd;
+  white-space: nowrap;
+}
+.live-activity-timer.is-compact {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  font-size: 11px;
+}
+.live-activity-timer.is-stalled {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.45);
+}
+.task-live-stat-chip.is-activity .live-activity-timer {
+  color: #7dd3fc;
+  font-weight: 600;
+}
+.task-live-stat-chip.is-activity .live-activity-timer.is-stalled {
+  color: #fca5a5;
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+.stall-suspect-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.5);
+  color: #fcd34d;
+  white-space: nowrap;
+}
+.codex-live-card.is-stall-suspected,
+.flow-box.is-stall-suspected {
+  border-color: rgba(245, 158, 11, 0.5) !important;
+}
+.stall-diag-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin: 6px 0 8px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  font-size: 12px;
+}
+.stall-diag-banner.is-compact {
+  margin: 6px 0 4px;
+  padding: 6px 9px;
+  font-size: 11.5px;
+}
+.stall-diag-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+.stall-diag-icon {
+  color: #fbbf24;
+  font-size: 14px;
+  line-height: 1.3;
+  flex-shrink: 0;
+}
+.stall-diag-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.stall-diag-headline {
+  font-weight: 600;
+  color: #fde68a;
+}
+.stall-diag-detail {
+  color: var(--text);
+  line-height: 1.4;
+  word-break: break-word;
+}
+.stall-diag-detail code {
+  color: #fcd34d;
+  background: rgba(15, 23, 42, 0.45);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+.stall-diag-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.stall-dispatch-btn {
+  background: rgba(245, 158, 11, 0.18) !important;
+  border-color: rgba(245, 158, 11, 0.55) !important;
+  color: #fde68a !important;
+}
+.stall-dispatch-btn:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.28) !important;
+}

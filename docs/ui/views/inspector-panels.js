@@ -33,6 +33,11 @@ import { renderDesignView, refreshDesignView } from './design-view.js';
 import { buildTaskJournalStreamView } from './session/message-list.js';
 import { renderRegistryTree } from './debug-pane.js';
 import { withPreservedScroll } from '../operators/scroll-preserve.js';
+import {
+  renderLastActivitySpanHtml,
+  renderStallBadgeHtml,
+  renderStallDiagnosisBannerHtml,
+} from '../operators/task-activity.js';
 
 let activeTracePollTimer = null;
 function stopTracePollLoop() {
@@ -272,19 +277,28 @@ export async function openPanel(kind, taskId, els) {
       const statusCls = ['running', 'queued'].includes(tk.status)
         ? 'live'
         : (['failed', 'blocked'].includes(tk.status) ? 'fail' : (tk.status === 'succeeded' ? 'done' : ''));
-      return `<div class="flow-box ${statusCls}${isCurrent ? ' current' : ''}">
+      const isNodeLive = ['running', 'queued', 'created'].includes(tk.status);
+      const nodeLastAct = isNodeLive ? renderLastActivitySpanHtml(tk, allList, { prefix: '最近执行 ', compact: true }) : '';
+      const nodeStallBadge = isNodeLive ? renderStallBadgeHtml(tk, allList) : '';
+      const nodeStallBanner = isNodeLive ? renderStallDiagnosisBannerHtml(tk, allList, { compact: true }) : '';
+      return `<div class="flow-box ${statusCls}${isCurrent ? ' current' : ''}${nodeStallBadge ? ' is-stall-suspected' : ''}">
         <div class="flow-box-head">
           <span class="flow-box-tags">
             ${tag ? `<span class="board-count-pill">${esc(tag)}</span>` : ''}
             <span class="board-role-pill">${esc(role)}</span>
+            ${nodeStallBadge}
           </span>
-          ${formatTaskTrackingBadge(tk)}
+          <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            ${nodeLastAct}
+            ${formatTaskTrackingBadge(tk)}
+          </span>
         </div>
         <div class="flow-box-title" title="${esc(tk.title || tk.taskId)}">${esc(tk.title || tk.taskId)}</div>
         <div class="flow-box-meta">
           <span><code>${esc(tk.taskId)}</code></span>
           <span>子任务 ${childCnt} · Checkpoints ${ckptCnt}</span>
         </div>
+        ${nodeStallBanner}
         <div class="flow-box-actions">
           <button type="button" class="subtle-btn" data-jump-callchain-task="${esc(tk.taskId)}">${isCurrent ? '定位会话' : '进入会话 →'}</button>
           ${!isCurrent ? `<button type="button" class="subtle-btn" data-open-callchain-task="${esc(tk.taskId)}">设为中心</button>` : ''}

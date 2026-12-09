@@ -536,6 +536,11 @@ export const apiClient = {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(focus ? { focus } : {}),
   }),
+  inspectStalledTask: (id, target = 'superior') => requestJson(`/api/tasks/${encodeURIComponent(id)}/inspect-stall`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ target }),
+  }),
   reviewProject: (projectId, focus = '') => requestJson(`/api/projects/${encodeURIComponent(projectId)}/review`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
