@@ -181,7 +181,13 @@ impl KernelRuntime {
                         return std::ops::ControlFlow::Break(());
                     }
                     Err(e) => {
-                        if *abort_rx.borrow() || e.code == "task.aborted" {
+                        let is_aborted = *abort_rx.borrow() || e.code == "task.aborted";
+                        let err_kind = if is_aborted {
+                            ha_operators::fsm::ErrorKind::Aborted
+                        } else {
+                            ha_operators::fsm::classify_error_kind(&e.code, &e.message)
+                        };
+                        if err_kind == ha_operators::fsm::ErrorKind::Aborted {
                             return std::ops::ControlFlow::Break(());
                         }
                         self.record_provider_outcome(
@@ -192,11 +198,22 @@ impl KernelRuntime {
                             Some(&e.to_string()),
                         );
                         let exclude: Vec<String> = tried_providers.iter().cloned().collect();
-                        if let Ok(Some((fb_ep, fb_pid, fb_key))) = self
+                        let fb_candidate = self
                             .resolve_next_healthy_fallback_endpoint(&snap, &exclude)
                             .await
-                        {
-                            if tried_providers.insert(fb_pid.clone()) {
+                            .ok()
+                            .flatten()
+                            .filter(|(_, fb_pid, _)| !tried_providers.contains(fb_pid));
+                        match ha_operators::fsm::evaluate_turn_error_transition(
+                            err_kind,
+                            fb_candidate.is_some(),
+                        ) {
+                            ha_operators::fsm::TurnErrorDecision::Abort => {
+                                return std::ops::ControlFlow::Break(());
+                            }
+                            ha_operators::fsm::TurnErrorDecision::Failover { .. } => {
+                                let (fb_ep, fb_pid, fb_key) = fb_candidate.expect("checked Some");
+                                tried_providers.insert(fb_pid.clone());
                                 used_failover = true;
                                 self.record_provider_failover_event(&resolved_provider_id);
                                 let mut fm = BTreeMap::new();
@@ -210,6 +227,7 @@ impl KernelRuntime {
                                 );
                                 fm.insert("toProvider".into(), Value::String(fb_pid.clone()));
                                 fm.insert("toModel".into(), Value::String(fb_ep.model.clone()));
+                                fm.insert("errorKind".into(), json!(err_kind));
                                 fm.insert("error".into(), Value::String(e.to_string()));
                                 let _ = self.store.append(
                                     &self.store.journal_path(task_id),
@@ -221,22 +239,27 @@ impl KernelRuntime {
                                 resolved_key_id = fb_key;
                                 return std::ops::ControlFlow::Continue(());
                             }
+                            ha_operators::fsm::TurnErrorDecision::FailTerminal => {
+                                let err_summary = format!(
+                                    "AGY 执行失败（model={} kind={:?}）：{e}",
+                                    endpoint.model, err_kind
+                                );
+                                self.escalate_terminal_task_failure(
+                                    task_id,
+                                    &snap,
+                                    &holder,
+                                    &resolved_provider_id,
+                                    &resolved_key_id,
+                                    &endpoint.model,
+                                    "agy.exec_failed",
+                                    &err_summary,
+                                    &turn_file_changes,
+                                    &tried_providers,
+                                    Some(json!({ "backend": "agy", "errorKind": err_kind, "directive": snap.directive.chars().take(600).collect::<String>() })),
+                                );
+                                return std::ops::ControlFlow::Break(());
+                            }
                         }
-                        let err_summary = format!("AGY 执行失败（model={}）：{e}", endpoint.model);
-                        self.escalate_terminal_task_failure(
-                            task_id,
-                            &snap,
-                            &holder,
-                            &resolved_provider_id,
-                            &resolved_key_id,
-                            &endpoint.model,
-                            "agy.exec_failed",
-                            &err_summary,
-                            &turn_file_changes,
-                            &tried_providers,
-                            Some(json!({ "backend": "agy", "directive": snap.directive.chars().take(600).collect::<String>() })),
-                        );
-                        return std::ops::ControlFlow::Break(());
                     }
                 }
         }.await;

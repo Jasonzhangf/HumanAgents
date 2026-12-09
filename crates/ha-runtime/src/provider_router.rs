@@ -677,9 +677,23 @@ impl KernelRuntime {
             .append(&self.store.journal_path(task_id), "task.error", m);
         self.record_task_error_backoff(task_id);
 
-        let is_memory_agent = ha_types::ConsoleAgentRole::from_agent_key(holder)
-            == ha_types::ConsoleAgentRole::Memory
-            || snap.creator_id.as_deref() == Some("framework-memory-auditor");
+        let parent_is_live = snap
+            .parent_task_id
+            .as_deref()
+            .and_then(|pid| self.get_task(pid))
+            .map(|p| !p.snapshot.archived && p.snapshot.stage != Some(ha_types::TaskStage::Closed))
+            .unwrap_or(false);
+        let esc_plan = ha_operators::fsm::evaluate_terminal_escalation(
+            &ha_operators::fsm::TerminalEscalationInput {
+                task_id,
+                holder,
+                creator_id: snap.creator_id.as_deref(),
+                subagent_role: snap.subagent_role,
+                parent_task_id: snap.parent_task_id.as_deref(),
+                parent_is_live,
+                err_summary,
+            },
+        );
 
         if let Ok(failed_ckpt) = commit_checkpoint(
             &self.store,
@@ -691,11 +705,7 @@ impl KernelRuntime {
                 compressed: Some(CompressedCheckpoint {
                     summary: err_summary.to_string(),
                     purpose: Some(snap.title.clone()),
-                    process: Some(if is_memory_agent {
-                        "记忆 Provider 不可用，已记录错误并放弃本轮（等待恢复或下次触发再执行）".into()
-                    } else {
-                        "主/备 Provider 均失败，已按闭合错误链终止并上报派发方".into()
-                    }),
+                    process: Some(esc_plan.checkpoint_process_note.into()),
                     result: Some(err_summary.to_string()),
                     key_facts: Vec::new(),
                     artifacts: Vec::new(),
@@ -715,7 +725,7 @@ impl KernelRuntime {
         // Memory Agent is strictly independent and background-only: when its provider fails,
         // NEVER hand off to CEO/Explicit, NEVER mark Blocked, and NEVER raise a human approval.
         // Record the failure for deferred retry / recovery and close the failed run cleanly.
-        if is_memory_agent {
+        if esc_plan.mode == ha_operators::fsm::TerminalEscalationMode::DeferMemoryClose {
             let mut deferred = BTreeMap::new();
             deferred.insert("taskId".into(), Value::String(task_id.to_string()));
             deferred.insert("title".into(), Value::String(snap.title.clone()));
@@ -764,7 +774,7 @@ impl KernelRuntime {
         // Report ALL terminal provider errors to the cluster's Active CEO (`global:ceo`)
         // so CEO can diagnose and remediate (never bounce onto the same broken local/remote node
         // or synthesize a fake human permission approval).
-        if snap.creator_id.as_deref() != Some("framework-provider-monitor") {
+        if esc_plan.report_to_active_ceo {
             let report = crate::cluster::ProviderErrorReport {
                 source_node_id: self.local_node_id(),
                 task_id: task_id.to_string(),
@@ -782,26 +792,12 @@ impl KernelRuntime {
             self.report_provider_error_to_active_ceo(report);
         }
 
-        if let Some(ref parent_tid) = snap.parent_task_id {
-            let parent_live = self
-                .get_task(parent_tid)
-                .map(|p| !p.snapshot.archived && p.snapshot.stage != Some(ha_types::TaskStage::Closed))
-                .unwrap_or(false);
-            if parent_live {
-                let role_hint = match snap.subagent_role {
-                    Some(ha_types::SubagentRole::Planner) => "Planner",
-                    Some(ha_types::SubagentRole::Reviewer) => "Reviewer",
-                    Some(ha_types::SubagentRole::Worker) => "Worker",
-                    Some(ha_types::SubagentRole::Auditor) => "Auditor",
-                    None => "子任务",
-                };
-                let escalate_msg = format!(
-                    "[Provider 失败闭合上报 · {role_hint} 子任务 {task_id}]\n{err_summary}\n\n\
-                     主/备 Provider 均未能完成该请求（框架已同步上报全局 CEO，严禁将此错误作为人类审批上报）。请立即按以下路径显式处置：\n\
-                     1) 关闭该失败子任务（task.close）；\n\
-                     2) 指定其他健康 providerId 重派，或若 {role_hint} 角色不可用则降级改派 Worker（规划/审查时设 writeScope=[]）替代；\n\
-                     3) 若子角色均不可用，由你直接接管完成，或等待全局 CEO 修复 Provider 后恢复。"
-                );
+        if esc_plan.wake_live_parent {
+            if let (Some(ref parent_tid), Some(role_hint), Some(escalate_msg)) = (
+                &snap.parent_task_id,
+                esc_plan.parent_role_hint,
+                esc_plan.parent_escalation_message,
+            ) {
                 let mut pinp = BTreeMap::new();
                 pinp.insert("childTaskId".into(), Value::String(task_id.to_string()));
                 pinp.insert("role".into(), Value::String(role_hint.to_string()));

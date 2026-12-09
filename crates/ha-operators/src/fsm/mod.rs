@@ -15,6 +15,7 @@ pub mod boot_fsm_op;
 pub mod bug_fsm_op;
 pub mod cluster_lease_fsm_op;
 pub mod design_fsm_op;
+pub mod error_fsm_op;
 pub mod inbox_fsm_op;
 pub mod memory_approval_fsm_op;
 pub mod patrol_fsm_op;
@@ -36,6 +37,13 @@ pub use cluster_lease_fsm_op::{
     evaluate_cluster_lease_transition, ClusterLeaseDecision, ClusterLeaseEvent, ClusterRoleState,
 };
 pub use design_fsm_op::{enabled_design_operations, evaluate_design_transition, DesignOp};
+pub use error_fsm_op::{
+    classify_error_kind, enabled_error_operations, evaluate_retry_policy,
+    evaluate_terminal_escalation, evaluate_tool_failure_breaker, ErrorHandlingState, ErrorKind,
+    ErrorOp, ErrorRetryDecision, TerminalEscalationInput, TerminalEscalationMode,
+    TerminalEscalationPlan, ToolFailureDecision, DESIGN_MAX_4XX_RETRY_ATTEMPTS,
+    DESIGN_MAX_RETRY_ATTEMPTS, MAX_CONSECUTIVE_TOOL_FAILURES,
+};
 pub use inbox_fsm_op::{
     enabled_inbox_operations, evaluate_inbox_transition, should_reclaim_stale_claimed, InboxOp,
 };

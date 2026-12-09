@@ -18,46 +18,6 @@ use ha_types::{
 };
 use std::path::{Path, PathBuf};
 
-const DESIGN_MAX_RETRY_ATTEMPTS: usize = 10;
-const DESIGN_MAX_4XX_RETRY_ATTEMPTS: usize = 3;
-
-fn design_retry_backoff_secs(failed_attempt: usize) -> u64 {
-    match failed_attempt {
-        0 | 1 => 2,
-        2 => 4,
-        3 => 8,
-        4 => 16,
-        _ => 30,
-    }
-}
-
-fn is_capped_client_4xx_error(err: &str) -> bool {
-    let u = err.to_ascii_uppercase();
-    u.contains("HTTP 404")
-        || u.contains("404 NOT FOUND")
-        || u.contains("HTTP 400")
-        || u.contains("HTTP 401")
-        || u.contains("HTTP 403")
-}
-
-fn max_retry_attempts_for_design_error(err: &str) -> usize {
-    if is_capped_client_4xx_error(err) {
-        DESIGN_MAX_4XX_RETRY_ATTEMPTS
-    } else {
-        DESIGN_MAX_RETRY_ATTEMPTS
-    }
-}
-
-fn is_non_retryable_design_error(err: &str) -> bool {
-    let e = err.trim();
-    e.contains("已取消")
-        || e.contains("已由用户手动取消")
-        || e.contains("未找到 Provider")
-        || e.contains("已被停用")
-        || e.contains("缺少 chatgpt_account_id")
-        || e.contains("未配置有效 baseUrl")
-}
-
 fn designs_dir(data_root: &Path) -> PathBuf {
     data_root.join("designs")
 }
@@ -1134,7 +1094,7 @@ impl KernelRuntime {
         abort_rx: &mut watch::Receiver<bool>,
     ) -> Result<(String, String), String> {
         let mut last_err = String::new();
-        for attempt in 1..=DESIGN_MAX_RETRY_ATTEMPTS {
+        for attempt in 1..=ha_operators::fsm::DESIGN_MAX_RETRY_ATTEMPTS {
             if *abort_rx.borrow() {
                 return Err("已由用户手动取消".to_string());
             }
@@ -1155,14 +1115,25 @@ impl KernelRuntime {
                     last_err = err;
                 }
             }
-            if *abort_rx.borrow() || is_non_retryable_design_error(&last_err) {
+            if *abort_rx.borrow() {
                 return Err(last_err);
             }
-            let effective_max = max_retry_attempts_for_design_error(&last_err);
-            if attempt >= effective_max {
-                return Err(format!("连续 {} 次重试后仍失败：{}", effective_max, last_err));
-            }
-            let wait_secs = design_retry_backoff_secs(attempt);
+            let err_kind = ha_operators::fsm::classify_error_kind("", &last_err);
+            let (wait_secs, effective_max) = match ha_operators::fsm::evaluate_retry_policy(
+                err_kind, attempt, false, true,
+            ) {
+                ha_operators::fsm::ErrorRetryDecision::Abort
+                | ha_operators::fsm::ErrorRetryDecision::StopNoRetry => {
+                    return Err(last_err);
+                }
+                ha_operators::fsm::ErrorRetryDecision::Exhausted { max_attempts } => {
+                    return Err(format!("连续 {} 次重试后仍失败：{}", max_attempts, last_err));
+                }
+                ha_operators::fsm::ErrorRetryDecision::Retry {
+                    delay_secs,
+                    max_attempts,
+                } => (delay_secs, max_attempts),
+            };
             if let Ok(mut live) = self.get_design_session(design_id) {
                 live.status_message = Some(format!(
                     "第 {} 轮：{} ({}) 出现错误，{}s 后自动进行第 {}/{} 次退避重试… 原因：{}",
@@ -1823,11 +1794,29 @@ mod tests {
 
     #[tokio::test]
     async fn design_session_pauses_at_budget_and_continues_to_approval() {
-        assert_eq!(design_retry_backoff_secs(1), 2);
-        assert_eq!(max_retry_attempts_for_design_error("Responses HTTP 404"), 3);
         assert_eq!(
-            max_retry_attempts_for_design_error("Responses SSE stream read error"),
-            10
+            ha_operators::fsm::evaluate_retry_policy(
+                ha_operators::fsm::classify_error_kind("", "Responses HTTP 404"),
+                1,
+                false,
+                true,
+            ),
+            ha_operators::fsm::ErrorRetryDecision::Retry {
+                delay_secs: 2,
+                max_attempts: 3,
+            }
+        );
+        assert_eq!(
+            ha_operators::fsm::evaluate_retry_policy(
+                ha_operators::fsm::classify_error_kind("", "Responses SSE stream read error"),
+                1,
+                false,
+                true,
+            ),
+            ha_operators::fsm::ErrorRetryDecision::Retry {
+                delay_secs: 2,
+                max_attempts: 10,
+            }
         );
 
         let (rt, dir) = make_fake_runtime();
