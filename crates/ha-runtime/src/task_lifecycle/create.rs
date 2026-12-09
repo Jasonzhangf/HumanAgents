@@ -856,23 +856,98 @@ mod tests {
         assert_eq!(ap_after.approval_id, ap_before.approval_id);
         assert!(!ap_after.requires_human);
 
-        // Even if a historical snapshot already has `status == Blocked`, `current_owner == explicit`,
-        // and `pending_approval == None`, projection fallback MUST NOT fabricate `requires_human = true`.
+        // Passive Projection Invariant: if a snapshot has `status == Blocked` and
+        // `pending_approval == None`, read-only projection MUST NEVER fabricate a synthetic
+        // `PendingApproval` or mark it as requiring human approval.
         {
             let mut st = rt.state.write().unwrap_or_else(|e| e.into_inner());
             if let Some(s) = st.tasks.get_mut(&tid) {
                 s.pending_approval = None;
                 s.current_owner = Some(explicit_key.clone());
                 s.status = TaskStatus::Blocked;
+                s.waiting_question = Some("stale question without approval".into());
             }
         }
         let proj = rt.get_task(&tid).expect("get projected task");
-        let fallback_ap = proj.snapshot.pending_approval.expect("fallback approval projected");
-        assert_eq!(fallback_ap.requested_by, implicit_key);
-        assert_eq!(fallback_ap.current_approver, explicit_key);
         assert!(
-            !fallback_ap.requires_human,
-            "blocked :implicit task must NEVER escalate to requires_human=true in projection"
+            proj.snapshot.pending_approval.is_none(),
+            "read-only projection MUST NEVER fabricate a synthetic PendingApproval"
+        );
+        assert!(
+            !KernelRuntime::is_human_approval_required(&proj.snapshot),
+            "task without explicit PendingApproval must NEVER require human approval"
+        );
+
+        // Passive Escalation Invariant: `approval.escalate` on a task with `pending_approval == None`
+        // MUST fail explicitly rather than fabricating a new PendingApproval.
+        let esc_err = rt
+            .resolve_task_approval(
+                &tid,
+                "escalate",
+                &explicit_key,
+                Some("try escalate missing approval"),
+                ha_types::ApprovalChannel::Agent,
+            )
+            .await;
+        assert!(
+            esc_err.is_err(),
+            "approval.escalate without existing PendingApproval must fail explicitly"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ask_and_permission_tools_reject_empty_caller_input_without_default_text() {
+        let (rt, dir) = isolated_runtime();
+        let ws = rt.create_workspace("PassiveProj", &dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = format!("{proj_id}:explicit");
+        let implicit_key = format!("{proj_id}:implicit");
+
+        let mut exp_in = input_with_target(Some(&explicit_key), Some(&explicit_key));
+        exp_in.project_id = Some(proj_id.clone());
+        exp_in.creator_id = Some("user".into());
+        let exp_task = rt
+            .create_task(exp_in, false, CreateTrustLevel::Internal)
+            .expect("create explicit task");
+
+        let ask_empty = rt
+            .handle_kernel_tool(
+                &exp_task.snapshot.task_id,
+                &exp_task.snapshot,
+                &explicit_key,
+                &ha_types::ToolCall {
+                    call_id: "c-ask-empty".into(),
+                    name: "ask.user".into(),
+                    arguments: Default::default(),
+                },
+                &[],
+            )
+            .await
+            .expect("ask.user tool result");
+        assert!(
+            !ask_empty.ok,
+            "ask.user with missing question must fail instead of fabricating default prose"
+        );
+
+        let perm_empty = rt
+            .handle_kernel_tool(
+                &exp_task.snapshot.task_id,
+                &exp_task.snapshot,
+                &implicit_key,
+                &ha_types::ToolCall {
+                    call_id: "c-perm-empty".into(),
+                    name: "permission.request".into(),
+                    arguments: Default::default(),
+                },
+                &[],
+            )
+            .await
+            .expect("permission.request tool result");
+        assert!(
+            !perm_empty.ok,
+            "permission.request with missing reason must fail instead of fabricating default prose"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

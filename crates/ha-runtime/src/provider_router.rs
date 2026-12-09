@@ -802,7 +802,7 @@ impl KernelRuntime {
                 };
                 let escalate_msg = format!(
                     "[Provider 失败闭合上报 · {role_hint} 子任务 {task_id}]\n{err_summary}\n\n\
-                     主/备 Provider 均未能完成该请求（框架已同步上报全局 CEO，严禁将此错误作为人类审批上报）。请立即按三级兜底处理：\n\
+                     主/备 Provider 均未能完成该请求（框架已同步上报全局 CEO，严禁将此错误作为人类审批上报）。请立即按以下路径显式处置：\n\
                      1) 关闭该失败子任务（task.close）；\n\
                      2) 指定其他健康 providerId 重派，或若 {role_hint} 角色不可用则降级改派 Worker（规划/审查时设 writeScope=[]）替代；\n\
                      3) 若子角色均不可用，由你直接接管完成，或等待全局 CEO 修复 Provider 后恢复。"

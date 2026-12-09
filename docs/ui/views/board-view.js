@@ -236,7 +236,7 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     const askOpts = Array.isArray(apTask.pendingAsk?.options) ? apTask.pendingAsk.options : [];
     const hasAskOpts = askOpts.length > 0;
     const isPermission = ap?.kind === 'permission' && !hasAskOpts;
-    const reason = apTask.pendingAsk?.question || ap?.reason || apTask.waitingQuestion || apTask.error?.message || '等待审批或补充信息';
+    const reason = apTask.pendingAsk?.question || ap?.reason || apTask.waitingQuestion || '';
     const cardProjName = resolveProjectName(apTask.projectId || '');
     const sourceAgentLabel = formatOwnerLabel(ap?.requestedBy || apTask.proxyAgent || apTask.agentKey || '');
     const kindBanner = hasAskOpts

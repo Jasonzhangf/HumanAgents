@@ -140,7 +140,7 @@ pub fn project_registry_status(
             && t.pending_approval
                 .as_ref()
                 .map(|a| a.requires_human)
-                .unwrap_or(true);
+                .unwrap_or(false);
         if is_human_wait {
             out.global_waiting_count += 1;
             *out.project_waiting_counts.entry(proj_id).or_insert(0) += 1;

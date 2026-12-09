@@ -29,13 +29,9 @@ export function isHumanApprovalRequired(t) {
   if (!t || !isAttentionTaskStatus(t.status)) return false;
   if (String(t.agentKey || '').startsWith('design:')) return false;
   if (t.archived || t.subagentRole === 'reviewer' || t.subagentRole === 'auditor') return false;
-  if (t.error && !t.pendingApproval && !t.waitingQuestion && !t.pendingAsk) return false;
-  const ap = t.pendingApproval;
-  if (ap) return ap.requiresHuman === true;
-  const key = String(t.agentKey || '').toLowerCase();
-  const isUserFacingRole = key.endsWith(':explicit') || key.endsWith(':ceo') || key.endsWith(':auditor') || key === 'gp-mvp:ceo' || key === 'global:ceo';
-  if (!isUserFacingRole) return false;
-  return Boolean(t.waitingQuestion || t.pendingAsk);
+  // Passive UI Invariant: display human approval ONLY when backend explicitly recorded
+  // `pendingApproval.requiresHuman === true`. Never infer or fabricate from status/question.
+  return t.pendingApproval?.requiresHuman === true;
 }
 
 function projectIdFromAgentKey(agentKey) {

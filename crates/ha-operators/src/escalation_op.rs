@@ -115,39 +115,18 @@ pub fn build_escalation_chain_for_origin(
     (chain, current_approver, requires_human)
 }
 
-/// Normalizes user-facing approval / feedback options, ensuring feedback requests always
-/// provide default actions and a trailing custom-input option.
-pub fn normalize_approval_options(kind: &ApprovalKind, options: &[String]) -> Vec<String> {
-    if *kind == ApprovalKind::Feedback {
-        let mut opts: Vec<String> = Vec::new();
-        for raw in options {
-            let s = raw.trim();
-            if !s.is_empty() && !opts.iter().any(|x| x == s) {
-                opts.push(s.to_string());
-            }
+/// Strictly passive pass-through normalizer for caller-supplied approval/feedback options.
+/// Trims whitespace and deduplicates non-empty entries verbatim — NEVER fabricates default
+/// clickable options or appends synthetic "其他" slots when the caller omitted them.
+pub fn normalize_approval_options(_kind: &ApprovalKind, options: &[String]) -> Vec<String> {
+    let mut opts: Vec<String> = Vec::new();
+    for raw in options {
+        let s = raw.trim();
+        if !s.is_empty() && !opts.iter().any(|x| x == s) {
+            opts.push(s.to_string());
         }
-        if opts.is_empty() {
-            opts.extend([
-                "确认并继续".to_string(),
-                "需要调整方案".to_string(),
-                "暂停或关闭该任务".to_string(),
-            ]);
-        }
-        let has_custom = opts
-            .last()
-            .map(|s| s.contains("自定义") || s.starts_with("其他"))
-            .unwrap_or(false);
-        if !has_custom {
-            opts.push("其他（自定义补充说明）".to_string());
-        }
-        opts
-    } else {
-        options
-            .iter()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect()
     }
+    opts
 }
 
 #[cfg(test)]
@@ -181,9 +160,17 @@ mod tests {
     }
 
     #[test]
-    fn feedback_options_include_defaults_and_custom_slot() {
-        let opts = normalize_approval_options(&ApprovalKind::Feedback, &[]);
-        assert_eq!(opts.len(), 4);
-        assert!(opts.last().unwrap().contains("自定义"));
+    fn feedback_options_are_strictly_passthrough_without_fabricated_defaults() {
+        assert!(normalize_approval_options(&ApprovalKind::Feedback, &[]).is_empty());
+        let opts = normalize_approval_options(
+            &ApprovalKind::Feedback,
+            &[
+                " 方案 A ".to_string(),
+                "".to_string(),
+                "方案 A".to_string(),
+                "方案 B".to_string(),
+            ],
+        );
+        assert_eq!(opts, vec!["方案 A".to_string(), "方案 B".to_string()]);
     }
 }

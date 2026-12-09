@@ -84,27 +84,13 @@ impl KernelRuntime {
         if !matches!(snap.status, TaskStatus::Blocked | TaskStatus::Waiting) {
             return false;
         }
-        if snap.error.is_some()
-            && snap.pending_approval.is_none()
-            && snap.waiting_question.is_none()
-            && snap.pending_ask.is_none()
-        {
-            return false;
-        }
-        if let Some(ap) = snap.pending_approval.as_ref() {
-            return ap.requires_human;
-        }
-        let is_user_facing = snap
-            .agent_key
-            .as_deref()
-            .map(|k| {
-                matches!(
-                    ha_types::ConsoleAgentRole::from_agent_key(k),
-                    ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
-                )
-            })
-            .unwrap_or(false);
-        is_user_facing && (snap.waiting_question.is_some() || snap.pending_ask.is_some())
+        // Passive Framework Invariant: a task requires human approval ONLY when an explicit
+        // `PendingApproval` recorded `requires_human == true`. Never infer or fabricate human
+        // approval from `waiting_question`, `pending_ask`, or `status` alone.
+        snap.pending_approval
+            .as_ref()
+            .map(|ap| ap.requires_human)
+            .unwrap_or(false)
     }
 
     /// Unified Email-Style Approval Inbox:

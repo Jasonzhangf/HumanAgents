@@ -86,39 +86,37 @@ impl KernelRuntime {
         }
 
         if norm == "escalate" {
-            let existing = snap.pending_approval.clone();
+            let mut next_approval = snap.pending_approval.clone().ok_or_else(|| {
+                KernelError::Invalid(
+                    "当前任务不存在待处理的审批请求，框架拒绝凭空补造审批".to_string(),
+                )
+            })?;
             let reason = note
-                .filter(|n| !n.trim().is_empty())
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
                 .map(ToString::to_string)
-                .or_else(|| existing.as_ref().map(|a| a.reason.clone()))
-                .or_else(|| snap.waiting_question.clone())
-                .unwrap_or_else(|| "上一层无审批权限，继续上报人类审批".to_string());
-            let mut next_approval = existing.unwrap_or_else(|| {
-                let (chain, origin, approver, req_human) =
-                    self.build_escalation_chain(&snap, actor_label, &ApprovalKind::Permission);
-                PendingApproval {
-                    approval_id: format!("apr-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
-                    kind: ApprovalKind::Permission,
-                    reason: reason.clone(),
-                    requested_by: snap
-                        .current_owner
-                        .clone()
-                        .unwrap_or_else(|| actor_label.to_string()),
-                    origin_initiator: origin,
-                    current_approver: approver,
-                    escalation_chain: chain,
-                    requires_human: req_human,
-                    blocked_capability: None,
-                    created_at: chrono::Utc::now().to_rfc3339(),
-                }
-            });
+                .or_else(|| {
+                    let existing_reason = next_approval.reason.trim();
+                    (!existing_reason.is_empty()).then(|| existing_reason.to_string())
+                })
+                .ok_or_else(|| {
+                    KernelError::Invalid(
+                        "升级审批缺少明确的审批原因（note），框架不自动填充默认文案".to_string(),
+                    )
+                })?;
+            next_approval.reason = reason.clone();
             let actor_role = ha_types::ConsoleAgentRole::from_agent_key(actor_label);
             let is_actor_manager = matches!(
                 actor_role,
                 ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
             );
-            if is_actor_manager && next_approval.current_approver == actor_label {
-                // Explicit/CEO explicitly escalated an out-of-authority / dangerous action to human.
+            if ha_types::is_ceo_agent(actor_label)
+                || (is_actor_manager
+                    && next_approval.current_approver == actor_label
+                    && next_approval.origin_initiator == actor_label)
+            {
+                // CEO (or the project Explicit Manager who owns the direct user conversation)
+                // explicitly escalated an out-of-authority decision to the human user.
                 next_approval.current_approver = "human".to_string();
             } else if let Some(pos) = next_approval
                 .escalation_chain
@@ -131,10 +129,15 @@ impl KernelRuntime {
                     next_approval.current_approver = "human".to_string();
                 }
             } else {
-                next_approval.current_approver = "human".to_string();
+                return Err(KernelError::Invalid(format!(
+                    "当前审批人 `{}` 不在升级链中，框架拒绝自动跳转为人类审批",
+                    next_approval.current_approver
+                )));
             }
-            next_approval.requires_human = next_approval.current_approver == "human"
-                || next_approval.current_approver == DEFAULT_CEO_AGENT_KEY;
+            // Strictly passive boundary: ONLY `current_approver == "human"` requires human action.
+            // Escalating to CEO (`gp-mvp:ceo`) stays internal (`requires_human = false`) until CEO
+            // explicitly escalates to `"human"`.
+            next_approval.requires_human = next_approval.current_approver == "human";
             // Re-escalating never drops the capability truth: a bulk-delete request stays human-only
             // even if an intermediate layer moves it back down the chain.
             if next_approval.blocked_capability.is_some() {

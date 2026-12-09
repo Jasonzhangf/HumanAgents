@@ -1,11 +1,7 @@
 use super::*;
-use ha_operators::tool_ops::{is_permission_block_error, is_pure_readonly_tool};
+use ha_operators::tool_ops::is_pure_readonly_tool;
 
-/// Attaches a failed escalation to the tool result so the failure cannot be swallowed.
-///
-/// A failed escalation means the task is NOT waiting for any approver: ending the turn on it
-/// would drop the block with no human approval, no hand-off and no recovery owner. The result is
-/// therefore forced to `ok = false` and carries the real error to the model.
+#[cfg(test)]
 fn record_escalation_failure(
     res: &mut ha_types::ToolResult,
     hint: &str,
@@ -258,40 +254,11 @@ impl KernelRuntime {
                                 "\n（提示：当前任务只能访问本项目工作区 `{}` 下的内容，请直接列出或操作本项目目录，不要访问父目录或工作区外的路径，无需等待人工审批）",
                                 ws_root.display()
                             ));
-                        } else if !res.ok && is_permission_block_error(&res) {
-                            let blocked_label = parsed_shell_call
-                                .as_ref()
-                                .map(|sh| sh.display_name.as_str())
-                                .unwrap_or(call.name.as_str());
-                            // Capability refusals come from the guard's own structured field, so the
-                            // approval layer never re-parses refusal prose to decide routing.
-                            let capability = res
-                                .semantic
-                                .as_ref()
-                                .and_then(|s| s.blocked_capability);
-                            let capability_hint = capability
-                                .map(|c| format!("\n{}", c.agent_approval_limitation()))
-                                .unwrap_or_default();
-                            match self.escalate_task_blocked_with_capability(
-                                task_id,
-                                ha_types::ApprovalKind::Permission,
-                                &format!(
-                                    "工具 {} 权限受阻：{}{capability_hint}",
-                                    blocked_label,
-                                    res.output.chars().take(240).collect::<String>()
-                                ),
-                                &[],
-                                &holder,
-                                capability,
-                            ) {
-                                Ok(_) => turn_ended = true,
-                                // Never swallow this: the journal append inside can fail, and a
-                                // failed escalation means the task is NOT waiting for anyone.
-                                Err(e) => {
-                                    record_escalation_failure(&mut res, "升级审批", &e)
-                                }
-                            }
                         }
+                        // Passive Framework Invariant: NEVER auto-convert a tool/sandbox refusal
+                        // into a `PendingApproval` or human escalation. Return the real failure
+                        // directly to the model so the agent (or its Explicit Manager) explicitly
+                        // decides whether to adjust its approach or invoke `permission.request` / `ask.user`.
                         res
                     };
                     seq_out.push((call.clone(), tr, t0.elapsed().as_millis()));

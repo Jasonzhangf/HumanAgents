@@ -485,18 +485,46 @@ impl KernelRuntime {
                             }
                             let issue_report = if !text.trim().is_empty() {
                                 format!(
-                                    "执行方未调用停机合同工具已强制上报派发者处理：{}",
+                                    "执行方连续未调用停机合同工具（turn.end / ask.agent / permission.request），框架拒绝自动转换为审批，任务按契约违规显式失败：{}",
                                     text.trim()
                                 )
                             } else {
-                                "执行方未调用停机合同工具且无输出，已强制上报派发者介入处理。"
+                                "执行方连续未调用停机合同工具且无输出，框架拒绝自动转换为审批，任务按契约违规显式失败。"
                                     .to_string()
                             };
-                            let _ = self.escalate_task_blocked(
+                            let _ = commit_checkpoint(
+                                &self.store,
                                 task_id,
-                                ha_types::ApprovalKind::Permission,
-                                &issue_report,
+                                CommitCheckpointInput {
+                                    outcome: "failed".into(),
+                                    summary: issue_report.clone(),
+                                    turn_count: snap.turn_count + 1,
+                                    compressed: Some(CompressedCheckpoint {
+                                        summary: issue_report.clone(),
+                                        purpose: Some(snap.title.clone()),
+                                        process: Some("非显式执行方未调用合法收口工具，显式失败".into()),
+                                        result: Some(issue_report.clone()),
+                                        key_facts: Vec::new(),
+                                        artifacts: Vec::new(),
+                                        file_changes: turn_file_changes.clone(),
+                                    }),
+                                    recovery_state: None,
+                                },
+                            );
+                            let mut fm = BTreeMap::new();
+                            fm.insert("code".into(), Value::String("missing_exit_contract".into()));
+                            fm.insert("message".into(), Value::String(issue_report.clone()));
+                            fm.insert("retryable".into(), Value::Bool(false));
+                            let _ = self
+                                .store
+                                .append(&self.store.journal_path(task_id), "task.failed", fm);
+                            let _ = self.return_ownership_to_creator(
+                                task_id,
+                                &snap,
                                 &holder,
+                                "failed",
+                                None,
+                                &issue_report,
                             );
                             break;
                         }
@@ -517,19 +545,58 @@ impl KernelRuntime {
                                 });
                                 continue;
                             }
-                            // Escape hatch after 2 nudges: transfer authority cleanly to user with clickable options
-                            let fallback_q = if !text.trim().is_empty() {
-                                format!("{}\n\n请确认是否验收关闭或指示下一步：", text.trim())
+                            // Passive Framework Invariant: NEVER auto-convert an unclosed plain-text
+                            // turn into a synthetic human approval (`ask.user` / fabricated options).
+                            // Surface the contract violation honestly as an explicit failure.
+                            if !text.trim().is_empty()
+                                && matches!(
+                                    ConsoleAgentRole::from_agent_key(&holder),
+                                    ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
+                                )
+                            {
+                                self.append_chat(
+                                    "assistant",
+                                    text.trim(),
+                                    Some(&holder),
+                                    Some(task_id),
+                                    &[],
+                                );
+                            }
+                            let fail_msg = if !text.trim().is_empty() {
+                                format!(
+                                    "显式 Agent 连续未调用合法收口工具（task.close / ask.user / task.create / task.handoff），框架拒绝自动转换为人类审批，任务显式失败：{}",
+                                    text.trim().chars().take(240).collect::<String>()
+                                )
                             } else {
-                                "任务已执行完毕但尚未正式收口，请确认下一步：".to_string()
+                                "显式 Agent 连续未调用合法收口工具且无输出，框架拒绝自动转换为人类审批，任务显式失败。"
+                                    .to_string()
                             };
-                            let _ = self.escalate_task_blocked_with_options(
+                            let _ = commit_checkpoint(
+                                &self.store,
                                 task_id,
-                                ha_types::ApprovalKind::Feedback,
-                                &fallback_q,
-                                &["确认验收并关闭".to_string(), "需要补充修改".to_string()],
-                                &holder,
+                                CommitCheckpointInput {
+                                    outcome: "failed".into(),
+                                    summary: fail_msg.clone(),
+                                    turn_count: snap.turn_count + 1,
+                                    compressed: Some(CompressedCheckpoint {
+                                        summary: fail_msg.clone(),
+                                        purpose: Some(snap.title.clone()),
+                                        process: Some("未调用合法收口工具，框架拒绝兜底转换".into()),
+                                        result: Some(fail_msg.clone()),
+                                        key_facts: Vec::new(),
+                                        artifacts: Vec::new(),
+                                        file_changes: turn_file_changes.clone(),
+                                    }),
+                                    recovery_state: None,
+                                },
                             );
+                            let mut fm = BTreeMap::new();
+                            fm.insert("code".into(), Value::String("missing_exit_contract".into()));
+                            fm.insert("message".into(), Value::String(fail_msg));
+                            fm.insert("retryable".into(), Value::Bool(false));
+                            let _ = self
+                                .store
+                                .append(&self.store.journal_path(task_id), "task.failed", fm);
                             break;
                         }
                         let process_text = if turn_tool_trace.is_empty() {

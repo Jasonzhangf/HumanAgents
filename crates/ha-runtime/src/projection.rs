@@ -225,67 +225,9 @@ impl KernelRuntime {
                 .or_else(|| effective.creator_id.clone())
                 .or_else(|| Some(ha_types::DEFAULT_CEO_AGENT_KEY.to_string()));
         }
-        // Never synthesize a fake human permission approval for a provider/runtime error (`effective.error.is_some()`)
-        // OR for a rejected independent Reviewer subagent (review rejections bounce directly back to the
-        // parent Implicit Orchestrator for revision, never to the human Approval Inbox).
-        let is_provider_error_without_approval = effective.error.is_some()
-            && effective.waiting_question.is_none()
-            && effective.pending_ask.is_none();
-        let is_reviewer_rejection_without_ask = effective.subagent_role
-            == Some(ha_types::SubagentRole::Reviewer)
-            && effective.waiting_question.is_none()
-            && effective.pending_ask.is_none();
-        if effective.pending_approval.is_none()
-            && !is_provider_error_without_approval
-            && !is_reviewer_rejection_without_ask
-            && matches!(effective.status, TaskStatus::Blocked | TaskStatus::Waiting)
-        {
-            let kind = if effective.status == TaskStatus::Blocked {
-                ha_types::ApprovalKind::Permission
-            } else {
-                ha_types::ApprovalKind::Feedback
-            };
-            // Always identify the requester by the executing task's own `agent_key` first
-            // (NOT `current_owner`, which during `Blocked` points to the upstream Explicit approver!).
-            // Otherwise an internal `:implicit` task escalated to `:explicit` would falsely look like
-            // an Explicit Agent asking the human (`requires_human = true`).
-            let req_by = effective
-                .agent_key
-                .clone()
-                .or_else(|| effective.current_owner.clone())
-                .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
-            let (chain, origin, approver, mut req_human) =
-                self.build_escalation_chain(&effective, &req_by, &kind);
-            // Hard invariant: read-only projection fallback MUST NEVER fabricate `requires_human = true`
-            // for non-explicit (`:implicit`, `:memory`, `design:`, or subagent) tasks.
-            let is_non_explicit_task = effective.subagent_role.is_some()
-                || req_by.starts_with("design:")
-                || !matches!(
-                    ha_types::ConsoleAgentRole::from_agent_key(&req_by),
-                    ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
-                );
-            if is_non_explicit_task {
-                req_human = false;
-            }
-            let reason = effective
-                .waiting_question
-                .clone()
-                .or_else(|| effective.error.as_ref().map(|e| e.message.clone()))
-                .or_else(|| effective.checkpoint.as_ref().map(|c| c.summary.clone()))
-                .unwrap_or_else(|| "任务受阻或等待反馈，请审批或补充信息".to_string());
-            effective.pending_approval = Some(ha_types::PendingApproval {
-                approval_id: format!("apr-{}", effective.task_id),
-                kind,
-                reason,
-                requested_by: req_by,
-                origin_initiator: origin,
-                current_approver: approver,
-                escalation_chain: chain,
-                requires_human: req_human,
-                blocked_capability: None,
-                created_at: effective.updated_at.clone(),
-            });
-        }
+        // Passive Projection Invariant: read-only projection NEVER fabricates a synthetic
+        // `PendingApproval` when the journal did not record one. Human approvals exist ONLY when
+        // an Explicit Agent or CEO explicitly submitted one via `ask.user` / `approval.escalate`.
         let runtime_status = if is_active {
             AgentRuntimeStatus::Busy
         } else if waiting_on_timer

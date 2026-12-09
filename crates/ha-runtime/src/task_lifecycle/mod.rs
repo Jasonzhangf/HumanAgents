@@ -260,16 +260,31 @@ impl KernelRuntime {
                     (picked, failed_dep_blocks)
                 }
             };
-            for (blocked_tid, failed_deps, owner) in failed_dep_blocks {
+            for (blocked_tid, failed_deps, _owner) in failed_dep_blocks {
+                // Passive Framework Invariant: an upstream dependency failure is a real failure,
+                // NOT a synthetic human approval. Fail the downstream task explicitly instead of
+                // fabricating a `Feedback` approval card.
                 let reason = format!(
-                    "上游依赖任务已失败或停止（{}），当前下游任务自动阻塞待派发者决定重试、跳过或关闭",
+                    "上游依赖任务已失败或停止（{}），下游任务无法继续执行并显式失败",
                     failed_deps.join(", ")
                 );
-                let _ = self.escalate_task_blocked(
-                    &blocked_tid,
-                    ha_types::ApprovalKind::Feedback,
-                    &reason,
-                    &owner,
+                let mut fm = BTreeMap::new();
+                fm.insert(
+                    "code".into(),
+                    Value::String("upstream_dependency_failed".into()),
+                );
+                fm.insert("message".into(), Value::String(reason.clone()));
+                fm.insert("retryable".into(), Value::Bool(false));
+                let _ = self
+                    .store
+                    .append(&self.store.journal_path(&blocked_tid), "task.failed", fm);
+                if let Some(rebuilt) = self.store.rebuild_task_snapshot(&blocked_tid) {
+                    self.write_state().tasks.insert(blocked_tid.clone(), rebuilt);
+                }
+                self.bump_tasks_version();
+                self.broadcast_update(
+                    "task.updated",
+                    json!({ "taskId": blocked_tid, "status": "failed", "reason": "upstream_dependency_failed" }),
                 );
                 self.notify_dag_reevaluation(&blocked_tid, "upstream_dep_failed");
             }

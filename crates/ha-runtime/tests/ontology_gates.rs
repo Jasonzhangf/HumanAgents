@@ -868,9 +868,9 @@ async fn gate_ready_for_review_wakes_creator_and_ask_user_options() {
     let waiting_snap = rt.get_task(&top.snapshot.task_id).unwrap().snapshot;
     assert_eq!(waiting_snap.status, ha_types::TaskStatus::Waiting);
     let pa = waiting_snap.pending_ask.as_ref().expect("pending_ask must be populated");
-    assert_eq!(pa.options.len(), 3);
+    assert_eq!(pa.options.len(), 2);
     assert_eq!(pa.options[0].label, "确认验收并关闭");
-    assert_eq!(pa.options[2].label, "其他（自定义补充说明）");
+    assert_eq!(pa.options[1].label, "需要补充修改");
 
     // 3. task.update & task.resume are wired and succeed
     let mut upd_args = std::collections::BTreeMap::new();

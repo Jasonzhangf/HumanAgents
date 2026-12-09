@@ -421,23 +421,17 @@ impl KernelRuntime {
                             ..Default::default()
                         },
                         false,
-            CreateTrustLevel::Internal,
+                        CreateTrustLevel::Internal,
                     )?;
-                    let mut m = BTreeMap::new();
-                    m.insert("question".into(), Value::String(question.clone()));
-                    m.insert("proxyAgent".into(), Value::String(eff_agent.to_string()));
-                    let _ = self.store.append(
-                        &self.store.journal_path(&created.snapshot.task_id),
-                        "task.waiting",
-                        m,
+                    let _ = self.escalate_task_blocked_with_options_ex(
+                        &created.snapshot.task_id,
+                        ha_types::ApprovalKind::Feedback,
+                        &question,
+                        &[],
+                        eff_agent,
+                        false,
+                        None,
                     );
-                    if let Some(r) = self.store.rebuild_task_snapshot(&created.snapshot.task_id) {
-                        self.state
-                            .write()
-                            .unwrap()
-                            .tasks
-                            .insert(created.snapshot.task_id.clone(), r);
-                    }
                     self.append_chat(
                         "assistant",
                         &question,

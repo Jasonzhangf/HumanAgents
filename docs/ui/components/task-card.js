@@ -319,7 +319,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
           <div class="approval-head">
             <strong>${approval?.kind === 'permission' ? '待审批' : '需要确认'}</strong>
           </div>
-          <div class="approval-reason md-body">${renderMarkdown(approval?.reason || normalizedReason || t.waitingQuestion || '需要你的确认后继续执行')}</div>
+          <div class="approval-reason md-body">${renderMarkdown(approval?.reason || normalizedReason || t.waitingQuestion || '')}</div>
           ${taskAuditHtml}
           <div class="approval-actions">
             <input type="text" class="approval-note-input" placeholder="补充说明（可选）..." />
@@ -349,7 +349,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
         </div>
       </div>`
     : '';
-  const waitingQuestionRaw = t.waitingQuestion || t.pendingAsk?.question || '请选择下一步';
+  const waitingQuestionRaw = t.waitingQuestion || t.pendingAsk?.question || '';
   const waitingHtml = t.status === 'waiting'
     ? (allowUserAction && requiresHumanAction
       ? `<div class="task-waiting" data-approval-task="${esc(t.taskId)}">

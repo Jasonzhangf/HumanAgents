@@ -39,11 +39,18 @@ impl KernelRuntime {
                 }
             }
             "permission.request" => {
-                let reason = call
+                let Some(reason) = call
                     .arguments
                     .get("reason")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("需要权限审批");
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return Some(err(
+                        "permission.request 缺少必填参数 reason：框架不自动填充默认审批理由。"
+                            .to_string(),
+                    ));
+                };
                 match self.escalate_task_blocked(
                     task_id,
                     ha_types::ApprovalKind::Permission,
@@ -442,11 +449,18 @@ impl KernelRuntime {
                         )));
                     }
                 }
-                let q = call
+                let Some(q) = call
                     .arguments
                     .get("question")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("请确认或补充信息");
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return Some(err(
+                        "ask.user 缺少必填参数 question：所有人类审批/提问内容必须由显式 Agent 明确填写，框架不做自动补全。"
+                            .to_string(),
+                    ));
+                };
                 let options: Vec<String> = call
                     .arguments
                     .get("options")
@@ -499,11 +513,17 @@ impl KernelRuntime {
                             .to_string(),
                     ));
                 }
-                let q = call
+                let Some(q) = call
                     .arguments
                     .get("question")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("需要上游派发者确认或审批");
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return Some(err(
+                        "ask.agent 缺少必填参数 question：框架不自动填充默认提问内容。".to_string(),
+                    ));
+                };
                 let options: Vec<String> = call
                     .arguments
                     .get("options")
