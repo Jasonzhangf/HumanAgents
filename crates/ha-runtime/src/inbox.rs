@@ -45,28 +45,7 @@ pub(crate) fn save_agent_inbox(data_root: &Path, items: &[AgentInboxItem]) {
     }
 }
 
-fn sort_inbox_items(items: &mut [AgentInboxItem]) {
-    items.sort_by(|a, b| {
-        let status_rank = |s: InboxItemStatus| match s {
-            InboxItemStatus::Queued => 0u8,
-            InboxItemStatus::Claimed => 1,
-            InboxItemStatus::Done => 2,
-            InboxItemStatus::Dismissed => 3,
-        };
-        let cat_rank = |c: InboxCategory| match c {
-            InboxCategory::Resource => 0u8,
-            InboxCategory::Approval => 1,
-            InboxCategory::Task => 2,
-            InboxCategory::Memory => 3,
-            InboxCategory::Watchdog => 4,
-        };
-        status_rank(a.status)
-            .cmp(&status_rank(b.status))
-            .then_with(|| a.priority.rank().cmp(&b.priority.rank()))
-            .then_with(|| cat_rank(a.category).cmp(&cat_rank(b.category)))
-            .then_with(|| a.created_at.cmp(&b.created_at))
-    });
-}
+use ha_operators::inbox_op::sort_inbox_items;
 
 impl KernelRuntime {
     /// Enqueues a prioritized item into `target_agent_key`'s persistent task bar.
