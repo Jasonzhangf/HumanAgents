@@ -211,8 +211,13 @@ impl KernelRuntime {
 
     /// Claims one or more `Queued` inbox items on behalf of `agent_key` / `claimed_by_task_id`.
     /// Unclaimed items remain untouched in `Queued` status in the agent's task bar.
+    /// Lifecycle bridge (zero broken circuit):
+    /// - If a claimed item references a deferred `TaskStatus::Created` task (`ref_task_id`),
+    ///   claiming it transitions that task `Created -> Queued -> Running` via `enqueue()`.
+    /// - If a claimed item references an `Open` Ticket (`ref_ticket_id`), claiming it marks
+    ///   the Ticket `Triaged` (acknowledging ownership without prematurely faking `InProgress`).
     pub fn claim_inbox_items(
-        &self,
+        self: &std::sync::Arc<Self>,
         agent_key: Option<&str>,
         ids: &[String],
         claimed_by_task_id: Option<&str>,
@@ -256,6 +261,45 @@ impl KernelRuntime {
             ));
         }
         save_agent_inbox(&self.config.data_root, &snapshot);
+
+        // Bridge 1: Enqueue any referenced `TaskStatus::Created` tasks (batch enqueue then drain once).
+        let mut enqueued_any = false;
+        for it in &claimed {
+            if let Some(ref tid) = it.ref_task_id {
+                let is_created = {
+                    let st = self.read_state();
+                    st.tasks.get(tid).map_or(false, |t| {
+                        !t.archived
+                            && t.stage != Some(ha_types::TaskStage::Closed)
+                            && t.status == ha_types::TaskStatus::Created
+                    })
+                };
+                if is_created && self.enqueue_without_drain(tid).unwrap_or(false) {
+                    enqueued_any = true;
+                }
+            }
+            // Bridge 2: Mark referenced `Open` Ticket as `Triaged` on claim.
+            if let Some(ref tkt_id) = it.ref_ticket_id {
+                let is_open = self
+                    .list_structured_tickets(None)
+                    .into_iter()
+                    .any(|t| t.ticket_id == *tkt_id && t.status == ha_types::TicketStatus::Open);
+                if is_open {
+                    let actor = agent_key.unwrap_or(it.target_agent_key.as_str());
+                    let _ = self.update_structured_ticket(
+                        tkt_id,
+                        actor,
+                        Some(ha_types::TicketStatus::Triaged),
+                        None,
+                        Some("Agent 已从优先级任务栏认领（inbox.claim）"),
+                    );
+                }
+            }
+        }
+        if enqueued_any {
+            self.drain_queue();
+        }
+
         self.broadcast_update(
             "inbox.updated",
             json!({
@@ -264,6 +308,52 @@ impl KernelRuntime {
             }),
         );
         Ok(claimed)
+    }
+
+    /// Automatically closes any `Queued` or `Claimed` inbox items linked to a completed Task
+    /// or terminal Ticket so no stale/orphaned items remain in an agent's task bar.
+    pub fn complete_inbox_items_by_ref(
+        &self,
+        ref_task_id: Option<&str>,
+        ref_ticket_id: Option<&str>,
+    ) -> usize {
+        if ref_task_id.is_none() && ref_ticket_id.is_none() {
+            return 0;
+        }
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let (closed_ids, snapshot) = {
+            let mut st = self.write_state();
+            let mut closed_ids = Vec::new();
+            for it in &mut st.agent_inbox {
+                if !matches!(it.status, InboxItemStatus::Queued | InboxItemStatus::Claimed) {
+                    continue;
+                }
+                let task_match = ref_task_id
+                    .map(|tid| {
+                        it.ref_task_id.as_deref() == Some(tid)
+                            || it.claimed_by_task_id.as_deref() == Some(tid)
+                    })
+                    .unwrap_or(false);
+                let ticket_match = ref_ticket_id
+                    .map(|tkt| it.ref_ticket_id.as_deref() == Some(tkt))
+                    .unwrap_or(false);
+                if task_match || ticket_match {
+                    it.status = InboxItemStatus::Done;
+                    it.updated_at = now.clone();
+                    closed_ids.push(it.id.clone());
+                }
+            }
+            if closed_ids.is_empty() {
+                return 0;
+            }
+            (closed_ids, st.agent_inbox.clone())
+        };
+        save_agent_inbox(&self.config.data_root, &snapshot);
+        self.broadcast_update(
+            "inbox.updated",
+            json!({ "action": "auto_done", "ids": closed_ids }),
+        );
+        closed_ids.len()
     }
 
     /// Marks one or more inbox items as `Done` (or `Dismissed` when `dismiss == true`).
@@ -551,6 +641,125 @@ mod tests {
             mem_inbox.len(),
             2,
             "memory agent inbox must hold both queued major tasks for batch/sequential claim"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ticket_inbox_claim_to_task_dag_and_close_full_lifecycle() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-lifecycle-bridge-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let proj_dir = dir.join("demo");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let make_cfg = || {
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(dir.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            }))
+        };
+
+        let (proj_id, tkt_id, task_id, inbox_id) = {
+            let rt = KernelRuntime::new(make_cfg(), true);
+            let ws = rt.create_workspace("demo", &proj_dir.display().to_string());
+            let proj_id = ws.projects[0].id.clone();
+            let implicit_key = format!("{proj_id}:implicit");
+
+            // 1) Create persistent Ticket (Open) without auto-running
+            let tkt = rt
+                .create_structured_ticket_with_wakeup_opt(
+                    &proj_id,
+                    "feature",
+                    "Deferred claimable feature",
+                    "Only runs after agent claims it",
+                    Some(&format!("{proj_id}:explicit")),
+                    "user",
+                    None,
+                    &[],
+                    None,
+                    true,
+                )
+                .unwrap();
+            assert_eq!(tkt.status, ha_types::TicketStatus::Open);
+
+            // 2) Create deferred Task in `TaskStatus::Created` (auto_dispatch = false)
+            let created = rt
+                .create_task(
+                    crate::TaskCreateInput {
+                        title: "Deferred exec task".into(),
+                        directive: "run after claim".into(),
+                        project_id: Some(proj_id.clone()),
+                        ticket_id: Some(tkt.ticket_id.clone()),
+                        initial_owner: Some(implicit_key.clone()),
+                        agent_key: Some(implicit_key.clone()),
+                        ..Default::default()
+                    },
+                    false,
+                    crate::CreateTrustLevel::Internal,
+                )
+                .unwrap();
+            assert_eq!(created.snapshot.status, ha_types::TaskStatus::Created);
+
+            // 3) Enqueue into agent's Priority Inbox
+            let (ibx, _) = rt.enqueue_inbox_item(InboxEnqueueInput {
+                target_agent_key: implicit_key,
+                project_id: Some(proj_id.clone()),
+                category: InboxCategory::Task,
+                priority: InboxPriority::P1,
+                title: "Deferred exec task".into(),
+                summary: "waiting for claim".into(),
+                source: "explicit".into(),
+                dedupe_key: Some(format!("task:{}", created.snapshot.task_id)),
+                ref_task_id: Some(created.snapshot.task_id.clone()),
+                ref_ticket_id: Some(tkt.ticket_id.clone()),
+            });
+            (proj_id, tkt.ticket_id, created.snapshot.task_id, ibx.id)
+        };
+
+        // 4) Restart daemon BEFORE claim: unclaimed `Created` task MUST stay `Created` (NOT started!)
+        let rt2 = KernelRuntime::new(make_cfg(), false);
+        assert_eq!(
+            rt2.get_task(&task_id).unwrap().snapshot.status,
+            ha_types::TaskStatus::Created,
+            "unclaimed Created task must NOT auto-start on restart"
+        );
+
+        // 5) Agent claims the inbox item -> Ticket transitions Open -> Triaged AND Task enqueues!
+        let implicit_key = format!("{proj_id}:implicit");
+        let claimed = rt2
+            .claim_inbox_items(Some(&implicit_key), &[inbox_id.clone()], None)
+            .unwrap();
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].status, InboxItemStatus::Claimed);
+
+        let tkt_after_claim = rt2
+            .list_structured_tickets(Some(&proj_id))
+            .into_iter()
+            .find(|t| t.ticket_id == tkt_id)
+            .unwrap();
+        assert_eq!(
+            tkt_after_claim.status,
+            ha_types::TicketStatus::Triaged,
+            "claiming inbox item must transition Open ticket to Triaged"
+        );
+        let task_after_claim = rt2.get_task(&task_id).unwrap().snapshot.status;
+        assert_ne!(
+            task_after_claim,
+            ha_types::TaskStatus::Created,
+            "claiming inbox item must enqueue deferred Created task"
+        );
+
+        // 6) Resolving the Ticket automatically marks the linked inbox item Done (zero orphan!)
+        let _ = rt2
+            .resolve_or_reject_ticket(&tkt_id, &implicit_key, false, "done")
+            .unwrap();
+        let active_inbox = rt2.list_inbox_items(Some(&implicit_key), None, false);
+        assert!(
+            active_inbox.is_empty(),
+            "resolving ticket must auto-complete linked inbox items: {active_inbox:?}"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

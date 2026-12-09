@@ -299,6 +299,7 @@ impl KernelRuntime {
             let _ = tx.send(true);
         }
         self.cascade_close_reviewed_children(task_id, "succeeded");
+        self.complete_inbox_items_by_ref(Some(task_id), None);
         self.broadcast_update("task.updated", json!({ "taskId": task_id, "closed": true }));
         self.notify_dag_reevaluation(task_id, "task_closed");
         let _ = self.inspect_task_anomalies();

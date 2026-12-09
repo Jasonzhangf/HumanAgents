@@ -532,16 +532,21 @@ impl KernelRuntime {
                         .ok()
                         .map(|t| t.ticket_id),
                 };
+                let deferred = call
+                    .arguments
+                    .get("deferred")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 match self.create_task(
                     TaskCreateInput {
-                        title,
-                        directive: effective_directive,
-                        project_id: target_proj_id,
+                        title: title.clone(),
+                        directive: effective_directive.clone(),
+                        project_id: target_proj_id.clone(),
                         parent_task_id: Some(task_id.to_string()),
                         ticket_id: minted_ticket_id.clone(),
                         creator_id: Some(creator_key),
                         initial_owner: to_agent.clone(),
-                        agent_key: to_agent,
+                        agent_key: to_agent.clone(),
                         workspace_cwd: target_cwd,
                         subagent_role: parsed_subagent_role,
                         task_kind: parsed_task_kind,
@@ -550,10 +555,26 @@ impl KernelRuntime {
                         write_scope,
                         ..Default::default()
                     },
-                    true,
-            CreateTrustLevel::Internal,
+                    !deferred,
+                    CreateTrustLevel::Internal,
                 ) {
                     Ok(c) => {
+                        if deferred {
+                            if let Some(ref target_ak) = c.snapshot.agent_key {
+                                let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+                                    target_agent_key: target_ak.clone(),
+                                    project_id: c.snapshot.project_id.clone(),
+                                    category: ha_types::InboxCategory::Task,
+                                    priority: ha_types::InboxPriority::P1,
+                                    title: c.snapshot.title.clone(),
+                                    summary: c.snapshot.directive.chars().take(240).collect(),
+                                    source: holder.to_string(),
+                                    dedupe_key: Some(format!("task:{}", c.snapshot.task_id)),
+                                    ref_task_id: Some(c.snapshot.task_id.clone()),
+                                    ref_ticket_id: minted_ticket_id.clone(),
+                                });
+                            }
+                        }
                         self.record_dispatch_event(
                             &c.snapshot.task_id,
                             Some(task_id),

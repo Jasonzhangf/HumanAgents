@@ -1054,6 +1054,9 @@ impl KernelRuntime {
             }
         }
 
+        // Auto-complete any Priority Inbox items referencing this now-terminal Ticket.
+        self.complete_inbox_items_by_ref(None, Some(ticket_id));
+
         if !emit_callback {
             self.broadcast_update("ticket.updated", json!({ "ticket": updated }));
             return Ok(updated);

@@ -587,8 +587,9 @@ impl KernelRuntime {
                             && !Self::is_shared_main_session_task(&snap)
                         {
                             // Already waiting/blocked/ready-for-review tasks remain live in RAM;
-                            // only Created/Stopped tasks linked to an unclosed Ticket need enqueue.
-                            if matches!(snap.status, TaskStatus::Created | TaskStatus::Stopped) {
+                            // unclaimed `Created` tasks wait in the Priority Inbox until claimed;
+                            // only `Stopped` tasks of an unclosed `InProgress` Ticket resume in-place.
+                            if snap.status == TaskStatus::Stopped {
                                 let holder = snap
                                     .current_owner
                                     .clone()
