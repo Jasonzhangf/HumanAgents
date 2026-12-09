@@ -26,74 +26,70 @@ pub enum DesignRoundOp {
     Fail,
 }
 
-/// Pure isolated operation-enablement table for `DesignSession`.
+const ALL_DESIGN_OPS: &[DesignOp] = &[
+    DesignOp::Start,
+    DesignOp::Pause,
+    DesignOp::Resume,
+    DesignOp::Revise,
+    DesignOp::Approve,
+    DesignOp::Fail,
+    DesignOp::Stop,
+    DesignOp::Delete,
+];
+
+const DESIGN_SESSION_TRANSITIONS: &[TransitionRule<DesignSessionStatus, DesignOp>] = &[
+    TransitionRule::new(DesignSessionStatus::Ready, DesignOp::Start, DesignSessionStatus::Running),
+    TransitionRule::new(DesignSessionStatus::Running, DesignOp::Pause, DesignSessionStatus::PausedForHuman),
+    TransitionRule::new(DesignSessionStatus::PausedForHuman, DesignOp::Resume, DesignSessionStatus::Running),
+    TransitionRule::new(DesignSessionStatus::Stopped, DesignOp::Resume, DesignSessionStatus::Running),
+    TransitionRule::new(DesignSessionStatus::Failed, DesignOp::Resume, DesignSessionStatus::Running),
+    TransitionRule::new(DesignSessionStatus::PausedForHuman, DesignOp::Revise, DesignSessionStatus::Running),
+    TransitionRule::new(DesignSessionStatus::Stopped, DesignOp::Revise, DesignSessionStatus::Running),
+    TransitionRule::new(DesignSessionStatus::Failed, DesignOp::Revise, DesignSessionStatus::Running),
+    TransitionRule::new(DesignSessionStatus::Approved, DesignOp::Revise, DesignSessionStatus::Running),
+    TransitionRule::new(DesignSessionStatus::Ready, DesignOp::Approve, DesignSessionStatus::Approved),
+    TransitionRule::new(DesignSessionStatus::Running, DesignOp::Approve, DesignSessionStatus::Approved),
+    TransitionRule::new(DesignSessionStatus::PausedForHuman, DesignOp::Approve, DesignSessionStatus::Approved),
+    TransitionRule::new(DesignSessionStatus::Stopped, DesignOp::Approve, DesignSessionStatus::Approved),
+    TransitionRule::new(DesignSessionStatus::Failed, DesignOp::Approve, DesignSessionStatus::Approved),
+    TransitionRule::new(DesignSessionStatus::Running, DesignOp::Fail, DesignSessionStatus::Failed),
+    TransitionRule::new(DesignSessionStatus::Running, DesignOp::Stop, DesignSessionStatus::Stopped),
+    TransitionRule::new(DesignSessionStatus::PausedForHuman, DesignOp::Stop, DesignSessionStatus::Stopped),
+    TransitionRule::new(DesignSessionStatus::Ready, DesignOp::Delete, DesignSessionStatus::Ready),
+    TransitionRule::new(DesignSessionStatus::PausedForHuman, DesignOp::Delete, DesignSessionStatus::PausedForHuman),
+    TransitionRule::new(DesignSessionStatus::Approved, DesignOp::Delete, DesignSessionStatus::Approved),
+    TransitionRule::new(DesignSessionStatus::Stopped, DesignOp::Delete, DesignSessionStatus::Stopped),
+    TransitionRule::new(DesignSessionStatus::Failed, DesignOp::Delete, DesignSessionStatus::Failed),
+];
+
+fn design_session_deny_reason(_status: DesignSessionStatus, op: DesignOp) -> &'static str {
+    match op {
+        DesignOp::Start => "仅就绪（ready）态可启动设计会审",
+        DesignOp::Pause => "仅运行中（running）态可暂停等待人工",
+        DesignOp::Resume => "当前状态无需或不可恢复运行",
+        DesignOp::Revise => "运行中或尚未开始的会话不可直接发起修订",
+        DesignOp::Approve => "该设计方案已批准",
+        DesignOp::Fail => "仅运行中会话可转入失败态",
+        DesignOp::Stop => "仅运行中或待人工暂停会话可停止",
+        DesignOp::Delete => "请先停止运行中的设计会审再删除",
+    }
+}
+
+/// Pure table-driven operation-enablement query for `DesignSession`.
 pub fn enabled_design_operations(
     status: DesignSessionStatus,
     has_draft: bool,
 ) -> Vec<EnabledOp<DesignOp>> {
-    let start = if status == DesignSessionStatus::Ready {
-        EnabledOp::allow(DesignOp::Start)
-    } else {
-        EnabledOp::deny(DesignOp::Start, "仅就绪（ready）态可启动设计会审")
-    };
-
-    let pause = if status == DesignSessionStatus::Running {
-        EnabledOp::allow(DesignOp::Pause)
-    } else {
-        EnabledOp::deny(DesignOp::Pause, "仅运行中（running）态可暂停等待人工")
-    };
-
-    let resume = if matches!(
-        status,
-        DesignSessionStatus::PausedForHuman | DesignSessionStatus::Stopped | DesignSessionStatus::Failed
-    ) {
-        EnabledOp::allow(DesignOp::Resume)
-    } else {
-        EnabledOp::deny(DesignOp::Resume, "当前状态无需或不可恢复运行")
-    };
-
-    let revise = if matches!(
-        status,
-        DesignSessionStatus::PausedForHuman
-            | DesignSessionStatus::Stopped
-            | DesignSessionStatus::Failed
-            | DesignSessionStatus::Approved
-    ) {
-        EnabledOp::allow(DesignOp::Revise)
-    } else {
-        EnabledOp::deny(DesignOp::Revise, "运行中或尚未开始的会话不可直接发起修订")
-    };
-
-    let approve = if status == DesignSessionStatus::Approved {
-        EnabledOp::deny(DesignOp::Approve, "该设计方案已批准")
-    } else if !has_draft {
-        EnabledOp::deny(DesignOp::Approve, "尚未产出可批准的设计草稿")
-    } else {
-        EnabledOp::allow(DesignOp::Approve)
-    };
-
-    let fail = if status == DesignSessionStatus::Running {
-        EnabledOp::allow(DesignOp::Fail)
-    } else {
-        EnabledOp::deny(DesignOp::Fail, "仅运行中会话可转入失败态")
-    };
-
-    let stop = if matches!(
-        status,
-        DesignSessionStatus::Running | DesignSessionStatus::PausedForHuman
-    ) {
-        EnabledOp::allow(DesignOp::Stop)
-    } else {
-        EnabledOp::deny(DesignOp::Stop, "仅运行中或待人工暂停会话可停止")
-    };
-
-    let delete = if status == DesignSessionStatus::Running {
-        EnabledOp::deny(DesignOp::Delete, "请先停止运行中的设计会审再删除")
-    } else {
-        EnabledOp::allow(DesignOp::Delete)
-    };
-
-    vec![start, pause, resume, revise, approve, fail, stop, delete]
+    table_enabled_operations(status, ALL_DESIGN_OPS, DESIGN_SESSION_TRANSITIONS, design_session_deny_reason)
+        .into_iter()
+        .map(|op| {
+            if op.op == DesignOp::Approve && op.enabled && !has_draft {
+                EnabledOp::deny(DesignOp::Approve, "尚未产出可批准的设计草稿")
+            } else {
+                op
+            }
+        })
+        .collect()
 }
 
 const ALL_DESIGN_ROUND_OPS: &[DesignRoundOp] = &[
@@ -103,6 +99,8 @@ const ALL_DESIGN_ROUND_OPS: &[DesignRoundOp] = &[
 ];
 const DESIGN_ROUND_TRANSITIONS: &[TransitionRule<DesignRoundStatus, DesignRoundOp>] = &[
     TransitionRule::new(DesignRoundStatus::Authoring, DesignRoundOp::BeginReview, DesignRoundStatus::Reviewing),
+    TransitionRule::new(DesignRoundStatus::Reviewing, DesignRoundOp::BeginReview, DesignRoundStatus::Reviewing),
+    TransitionRule::new(DesignRoundStatus::Failed, DesignRoundOp::BeginReview, DesignRoundStatus::Reviewing),
     TransitionRule::new(DesignRoundStatus::Authoring, DesignRoundOp::Fail, DesignRoundStatus::Failed),
     TransitionRule::new(DesignRoundStatus::Reviewing, DesignRoundOp::Complete, DesignRoundStatus::Completed),
     TransitionRule::new(DesignRoundStatus::Reviewing, DesignRoundOp::Fail, DesignRoundStatus::Failed),
@@ -129,28 +127,21 @@ pub fn evaluate_design_round_transition(
     table_evaluate_transition(status, op, DESIGN_ROUND_TRANSITIONS, design_round_deny_reason)
 }
 
-/// Pure state-transition validator for `DesignSessionStatus`.
+/// Pure table-driven state-transition validator for `DesignSessionStatus`.
 pub fn evaluate_design_transition(
     status: DesignSessionStatus,
     op: DesignOp,
     has_draft: bool,
 ) -> Result<DesignSessionStatus, String> {
-    let ops = enabled_design_operations(status, has_draft);
-    if let Some(entry) = ops.into_iter().find(|o| o.op == op) {
-        if !entry.enabled {
-            return Err(entry
-                .reason
-                .unwrap_or_else(|| format!("[DesignFSM 拒绝] 状态 {:?} 不允许执行 {:?}", status, op)));
-        }
+    let next = table_evaluate_transition(
+        status,
+        op,
+        DESIGN_SESSION_TRANSITIONS,
+        design_session_deny_reason,
+    )?;
+    if op == DesignOp::Approve && !has_draft {
+        return Err("尚未产出可批准的设计草稿".to_string());
     }
-    let next = match op {
-        DesignOp::Start | DesignOp::Resume | DesignOp::Revise => DesignSessionStatus::Running,
-        DesignOp::Pause => DesignSessionStatus::PausedForHuman,
-        DesignOp::Approve => DesignSessionStatus::Approved,
-        DesignOp::Fail => DesignSessionStatus::Failed,
-        DesignOp::Stop => DesignSessionStatus::Stopped,
-        DesignOp::Delete => status,
-    };
     Ok(next)
 }
 

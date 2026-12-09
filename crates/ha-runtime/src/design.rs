@@ -172,6 +172,26 @@ impl KernelRuntime {
         );
     }
 
+    /// Single FSM-gated state-transition + persist + SSE broadcast exit for `DesignSession`.
+    fn apply_design_session_transition(
+        &self,
+        session: &mut DesignSession,
+        op: ha_operators::fsm::DesignOp,
+        has_draft: bool,
+        status_message: String,
+        event_type: &str,
+    ) -> Result<(), KernelError> {
+        let next_status = ha_operators::fsm::evaluate_design_transition(session.status, op, has_draft)
+            .map_err(KernelError::Invalid)?;
+        session.status = next_status;
+        session.active_ticket_holder_id = None;
+        session.active_task_id = None;
+        session.status_message = Some(status_message);
+        session.updated_at = chrono::Utc::now().to_rfc3339();
+        self.persist_and_broadcast_design(session, event_type);
+        Ok(())
+    }
+
     pub fn create_design_session(
         self: &Arc<Self>,
         input: DesignCreateInput,
@@ -443,24 +463,15 @@ impl KernelRuntime {
             DesignSessionStatus::Approved => ha_operators::fsm::DesignOp::Revise,
             _ => ha_operators::fsm::DesignOp::Resume,
         };
-        session.status = ha_operators::fsm::evaluate_design_transition(
-            session.status,
-            design_op,
-            was_approved,
-        )
-        .map_err(KernelError::Invalid)?;
-        session.active_ticket_holder_id = None;
-        session.active_task_id = None;
-        session.status_message = Some(if was_approved {
+        let status_msg = if was_approved {
             format!(
                 "已基于用户新反馈重新开启第 {} 轮评审（定稿后若已关联 Feature/Bug 将自动同步更新）…",
                 session.current_round
             )
         } else {
             format!("已启动，正在进入第 {} 轮设计…", session.current_round)
-        });
-        session.updated_at = now;
-        self.persist_and_broadcast_design(&session, "design.updated");
+        };
+        self.apply_design_session_transition(&mut session, design_op, was_approved, status_msg, "design.updated")?;
         self.spawn_design_loop(session.design_id.clone());
         Ok(session)
     }
@@ -479,17 +490,13 @@ impl KernelRuntime {
                 }
             }
         }
-        if let Ok(next_status) = ha_operators::fsm::evaluate_design_transition(
-            session.status,
+        let _ = self.apply_design_session_transition(
+            &mut session,
             ha_operators::fsm::DesignOp::Stop,
             false,
-        ) {
-            session.status = next_status;
-            session.active_ticket_holder_id = None;
-            session.status_message = Some("已由用户手动停止，当前无任何 Agent 在推理。".to_string());
-            session.updated_at = chrono::Utc::now().to_rfc3339();
-            self.persist_and_broadcast_design(&session, "design.updated");
-        }
+            "已由用户手动停止，当前无任何 Agent 在推理。".to_string(),
+            "design.updated",
+        );
         Ok(session)
     }
 
@@ -1180,15 +1187,17 @@ impl KernelRuntime {
             }
             let round_num = session.current_round.max(1);
             if round_num > session.round_budget {
-                session.status = DesignSessionStatus::PausedForHuman;
-                session.active_ticket_holder_id = None;
-                session.active_task_id = None;
-                session.status_message = Some(format!(
+                let msg = format!(
                     "已完成 {} 轮讨论，尚未全票通过；可补充意见后继续讨论，或直接定稿。",
                     session.rounds.len()
-                ));
-                session.updated_at = chrono::Utc::now().to_rfc3339();
-                self.persist_and_broadcast_design(&session, "design.updated");
+                );
+                let _ = self.apply_design_session_transition(
+                    &mut session,
+                    ha_operators::fsm::DesignOp::Pause,
+                    false,
+                    msg,
+                    "design.updated",
+                );
                 return;
             }
 
@@ -1253,7 +1262,12 @@ impl KernelRuntime {
             let (round_summary, diff_path_opt, diff_preview_opt) = if has_preserved_author {
                 let er = existing_round.unwrap();
                 if let Some(r) = session.rounds.iter_mut().find(|r| r.round == round_num) {
-                    r.status = DesignRoundStatus::Reviewing;
+                    if let Ok(next_rs) = ha_operators::fsm::evaluate_design_round_transition(
+                        r.status,
+                        ha_operators::fsm::DesignRoundOp::BeginReview,
+                    ) {
+                        r.status = next_rs;
+                    }
                     r.error = None;
                     r.reviews = preserved_reviews.clone();
                 }
@@ -1387,21 +1401,16 @@ impl KernelRuntime {
                             r.error = Some(err_msg.clone());
                             r.finished_at = Some(chrono::Utc::now().to_rfc3339());
                         }
-                        if let Ok(next_ss) = ha_operators::fsm::evaluate_design_transition(
-                            sess_after_author.status,
+                        let _ = self.apply_design_session_transition(
+                            &mut sess_after_author,
                             ha_operators::fsm::DesignOp::Fail,
                             false,
-                        ) {
-                            sess_after_author.status = next_ss;
-                        }
-                        sess_after_author.active_ticket_holder_id = None;
-                        sess_after_author.active_task_id = None;
-                        sess_after_author.status_message = Some(format!(
-                            "第 {} 轮主笔在连续重试后仍失败（已自动停机）：{}",
-                            round_num, err_msg
-                        ));
-                        sess_after_author.updated_at = chrono::Utc::now().to_rfc3339();
-                        self.persist_and_broadcast_design(&sess_after_author, "design.updated");
+                            format!(
+                                "第 {} 轮主笔在连续重试后仍失败（已自动停机）：{}",
+                                round_num, err_msg
+                            ),
+                            "design.updated",
+                        );
                         return;
                     }
                 }
@@ -1585,21 +1594,13 @@ impl KernelRuntime {
                     r.error = Some(err_summary.clone());
                     r.finished_at = Some(now_done.clone());
                 }
-                if let Ok(next_ss) = ha_operators::fsm::evaluate_design_transition(
-                    session.status,
+                let _ = self.apply_design_session_transition(
+                    &mut session,
                     ha_operators::fsm::DesignOp::Fail,
                     false,
-                ) {
-                    session.status = next_ss;
-                }
-                session.active_ticket_holder_id = None;
-                session.active_task_id = None;
-                session.status_message = Some(format!(
-                    "第 {} 轮评审失败（已自动停机）：{}",
-                    round_num, err_summary
-                ));
-                session.updated_at = now_done;
-                self.persist_and_broadcast_design(&session, "design.updated");
+                    format!("第 {} 轮评审失败（已自动停机）：{}", round_num, err_summary),
+                    "design.updated",
+                );
                 return;
             }
 
@@ -1626,22 +1627,18 @@ impl KernelRuntime {
                         .ok();
                 session.final_design_markdown = Some(final_doc_body);
                 session.final_design_path = final_path;
-                if let Ok(next_ss) = ha_operators::fsm::evaluate_design_transition(
-                    session.status,
-                    ha_operators::fsm::DesignOp::Approve,
-                    true,
-                ) {
-                    session.status = next_ss;
-                }
-                session.active_ticket_holder_id = None;
-                session.active_task_id = None;
-                session.status_message = Some(format!(
+                let msg = format!(
                     "全部 {} 位成员已在第 {} 轮全票会签通过！已生成最终共享文档与人类可读变更单。",
                     session.participants.len(),
                     round_num
-                ));
-                session.updated_at = now_done;
-                self.persist_and_broadcast_design(&session, "design.approved");
+                );
+                let _ = self.apply_design_session_transition(
+                    &mut session,
+                    ha_operators::fsm::DesignOp::Approve,
+                    true,
+                    msg,
+                    "design.approved",
+                );
                 if session.delivered_bug_id.is_some() {
                     let sync_kind = session
                         .delivered_bug_kind
@@ -1656,20 +1653,16 @@ impl KernelRuntime {
             session.current_round = next_round;
             session.active_task_id = None;
             if next_round > session.round_budget {
-                if let Ok(next_ss) = ha_operators::fsm::evaluate_design_transition(
-                    session.status,
+                let _ = self.apply_design_session_transition(
+                    &mut session,
                     ha_operators::fsm::DesignOp::Pause,
                     true,
-                ) {
-                    session.status = next_ss;
-                }
-                session.active_ticket_holder_id = None;
-                session.status_message = Some(format!(
-                    "已完成 {} 轮讨论，尚未全票通过；可换模型或补充人类意见后继续讨论，或直接定稿。",
-                    round_num
-                ));
-                session.updated_at = now_done;
-                self.persist_and_broadcast_design(&session, "design.updated");
+                    format!(
+                        "已完成 {} 轮讨论，尚未全票通过；可换模型或补充人类意见后继续讨论，或直接定稿。",
+                        round_num
+                    ),
+                    "design.updated",
+                );
                 return;
             } else {
                 let next_author_idx =

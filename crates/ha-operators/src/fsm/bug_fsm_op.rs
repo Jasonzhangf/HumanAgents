@@ -1,5 +1,6 @@
 //! Pure FSM Operator for `Bug / Feature` ledger lifecycle and enabled operations.
 
+use super::table_engine::{table_enabled_operations, table_is_op_enabled, TransitionRule};
 use super::EnabledOp;
 use ha_types::{BugRecord, BugStatus};
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,54 @@ pub enum BugOp {
     Audit,
 }
 
+const ALL_BUG_OPS: &[BugOp] = &[
+    BugOp::DispatchTicket,
+    BugOp::StartProgress,
+    BugOp::Resolve,
+    BugOp::Close,
+    BugOp::Reopen,
+    BugOp::Audit,
+];
+
+const BUG_TRANSITIONS: &[TransitionRule<BugStatus, BugOp>] = &[
+    // DispatchTicket allowed in non-closed-like states
+    TransitionRule::new(BugStatus::Open, BugOp::DispatchTicket, BugStatus::Open),
+    TransitionRule::new(BugStatus::InProgress, BugOp::DispatchTicket, BugStatus::InProgress),
+    TransitionRule::new(BugStatus::Reopened, BugOp::DispatchTicket, BugStatus::Reopened),
+    // StartProgress allowed from Open / Reopened
+    TransitionRule::new(BugStatus::Open, BugOp::StartProgress, BugStatus::InProgress),
+    TransitionRule::new(BugStatus::Reopened, BugOp::StartProgress, BugStatus::InProgress),
+    // Resolve allowed from non-closed-like states
+    TransitionRule::new(BugStatus::Open, BugOp::Resolve, BugStatus::Resolved),
+    TransitionRule::new(BugStatus::InProgress, BugOp::Resolve, BugStatus::Resolved),
+    TransitionRule::new(BugStatus::Reopened, BugOp::Resolve, BugStatus::Resolved),
+    // Close allowed from any non-Closed state
+    TransitionRule::new(BugStatus::Open, BugOp::Close, BugStatus::Closed),
+    TransitionRule::new(BugStatus::InProgress, BugOp::Close, BugStatus::Closed),
+    TransitionRule::new(BugStatus::Reopened, BugOp::Close, BugStatus::Closed),
+    TransitionRule::new(BugStatus::Resolved, BugOp::Close, BugStatus::Closed),
+    // Reopen allowed from closed-like states
+    TransitionRule::new(BugStatus::Resolved, BugOp::Reopen, BugStatus::Reopened),
+    TransitionRule::new(BugStatus::Closed, BugOp::Reopen, BugStatus::Reopened),
+    // Audit allowed in every state
+    TransitionRule::new(BugStatus::Open, BugOp::Audit, BugStatus::Open),
+    TransitionRule::new(BugStatus::InProgress, BugOp::Audit, BugStatus::InProgress),
+    TransitionRule::new(BugStatus::Reopened, BugOp::Audit, BugStatus::Reopened),
+    TransitionRule::new(BugStatus::Resolved, BugOp::Audit, BugStatus::Resolved),
+    TransitionRule::new(BugStatus::Closed, BugOp::Audit, BugStatus::Closed),
+];
+
+fn bug_deny_reason(_status: BugStatus, op: BugOp) -> &'static str {
+    match op {
+        BugOp::DispatchTicket => "已解决或已关闭的 Bug/Feature 须先重开后再派单",
+        BugOp::StartProgress => "仅 open / reopened 状态可转入处理中",
+        BugOp::Resolve => "该记录已处于终态",
+        BugOp::Close => "该记录已关闭",
+        BugOp::Reopen => "记录尚未关闭，无需重开",
+        BugOp::Audit => "不可审计",
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BugTransitionPlan {
     pub next_status: BugStatus,
@@ -22,36 +71,14 @@ pub struct BugTransitionPlan {
     pub increment_reopen_count: bool,
 }
 
-/// Pure isolated operation-enablement table for `BugRecord`.
+/// Pure table-driven operation-enablement query for `BugRecord`.
 pub fn enabled_bug_operations(rec: &BugRecord) -> Vec<EnabledOp<BugOp>> {
-    let closed_like = rec.status.is_closed_like();
-    let dispatch_ticket = if closed_like {
-        EnabledOp::deny(BugOp::DispatchTicket, "已解决或已关闭的 Bug/Feature 须先重开后再派单")
-    } else {
-        EnabledOp::allow(BugOp::DispatchTicket)
-    };
-    let start_progress = if matches!(rec.status, BugStatus::Open | BugStatus::Reopened) {
-        EnabledOp::allow(BugOp::StartProgress)
-    } else {
-        EnabledOp::deny(BugOp::StartProgress, "仅 open / reopened 状态可转入处理中")
-    };
-    let resolve = if closed_like {
-        EnabledOp::deny(BugOp::Resolve, "该记录已处于终态")
-    } else {
-        EnabledOp::allow(BugOp::Resolve)
-    };
-    let close = if rec.status == BugStatus::Closed {
-        EnabledOp::deny(BugOp::Close, "该记录已关闭")
-    } else {
-        EnabledOp::allow(BugOp::Close)
-    };
-    let reopen = if closed_like {
-        EnabledOp::allow(BugOp::Reopen)
-    } else {
-        EnabledOp::deny(BugOp::Reopen, "记录尚未关闭，无需重开")
-    };
-    let audit = EnabledOp::allow(BugOp::Audit);
-    vec![dispatch_ticket, start_progress, resolve, close, reopen, audit]
+    table_enabled_operations(rec.status, ALL_BUG_OPS, BUG_TRANSITIONS, bug_deny_reason)
+}
+
+/// Zero-allocation table check whether a `BugOp` is enabled for a `BugStatus`.
+pub fn is_bug_op_enabled(status: BugStatus, op: BugOp) -> bool {
+    table_is_op_enabled(status, op, BUG_TRANSITIONS)
 }
 
 /// Pure coupled guard for closing/resolving a `Bug / Feature`:

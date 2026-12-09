@@ -5,6 +5,7 @@
 //! 3. `evaluate_ticket_transition`: strict legal state-edge validator
 //! 4. `apply_ticket_journal_entry` & `fold_ticket_journal`: single deterministic journal fold
 
+use super::table_engine::{table_enabled_operations, TransitionRule};
 use super::EnabledOp;
 use ha_types::{BugKind, JournalEntry, TaskCategory, TaskKind, TicketRecord, TicketStatus};
 use serde::{Deserialize, Serialize};
@@ -163,57 +164,67 @@ pub fn classify_ticket_dispatch_kind(raw_kind: &str) -> Result<TicketKindPolicy,
     }
 }
 
-fn is_ticket_terminal(status: TicketStatus) -> bool {
+pub fn is_ticket_terminal(status: TicketStatus) -> bool {
     matches!(status, TicketStatus::Resolved | TicketStatus::Rejected)
 }
 
-/// Pure isolated operation-enablement table for `Ticket`.
+const ALL_TICKET_OPS: &[TicketOp] = &[
+    TicketOp::Triage,
+    TicketOp::StartProgress,
+    TicketOp::DispatchTask,
+    TicketOp::Resolve,
+    TicketOp::Reject,
+];
+
+const TICKET_TRANSITIONS: &[TransitionRule<TicketStatus, TicketOp>] = &[
+    TransitionRule::new(TicketStatus::Open, TicketOp::Triage, TicketStatus::Triaged),
+    TransitionRule::new(TicketStatus::Open, TicketOp::StartProgress, TicketStatus::InProgress),
+    TransitionRule::new(TicketStatus::Triaged, TicketOp::StartProgress, TicketStatus::InProgress),
+    TransitionRule::new(TicketStatus::Open, TicketOp::DispatchTask, TicketStatus::InProgress),
+    TransitionRule::new(TicketStatus::Triaged, TicketOp::DispatchTask, TicketStatus::InProgress),
+    TransitionRule::new(TicketStatus::InProgress, TicketOp::DispatchTask, TicketStatus::InProgress),
+    TransitionRule::new(TicketStatus::Open, TicketOp::Resolve, TicketStatus::Resolved),
+    TransitionRule::new(TicketStatus::Triaged, TicketOp::Resolve, TicketStatus::Resolved),
+    TransitionRule::new(TicketStatus::InProgress, TicketOp::Resolve, TicketStatus::Resolved),
+    TransitionRule::new(TicketStatus::Open, TicketOp::Reject, TicketStatus::Rejected),
+    TransitionRule::new(TicketStatus::Triaged, TicketOp::Reject, TicketStatus::Rejected),
+    TransitionRule::new(TicketStatus::InProgress, TicketOp::Reject, TicketStatus::Rejected),
+];
+
+fn ticket_deny_reason(_status: TicketStatus, op: TicketOp) -> &'static str {
+    match op {
+        TicketOp::Triage => "仅待处理（open）工单可执行分诊",
+        TicketOp::StartProgress => "仅 open/triaged 工单可进入执行中",
+        TicketOp::DispatchTask => "已结案工单不可再派发执行任务",
+        TicketOp::Resolve | TicketOp::Reject => "工单已结案",
+    }
+}
+
+/// Pure table-driven operation-enablement query for `Ticket`.
 pub fn enabled_ticket_operations(
     rec: &TicketRecord,
     has_live_linked_task: bool,
     has_valid_ok_review: bool,
 ) -> Vec<EnabledOp<TicketOp>> {
-    let terminal = is_ticket_terminal(rec.status);
     let needs_review = ticket_kind_requires_review(&rec.kind);
-
-    let triage = if rec.status == TicketStatus::Open {
-        EnabledOp::allow(TicketOp::Triage)
-    } else {
-        EnabledOp::deny(TicketOp::Triage, "仅待处理（open）工单可执行分诊")
-    };
-
-    let start_progress = if matches!(rec.status, TicketStatus::Open | TicketStatus::Triaged) {
-        EnabledOp::allow(TicketOp::StartProgress)
-    } else {
-        EnabledOp::deny(TicketOp::StartProgress, "仅 open/triaged 工单可进入执行中")
-    };
-
-    let dispatch_task = if terminal {
-        EnabledOp::deny(TicketOp::DispatchTask, "已结案工单不可再派发执行任务")
-    } else if has_live_linked_task {
-        EnabledOp::deny(TicketOp::DispatchTask, "工单已绑定运行中的执行任务，禁止重复派单")
-    } else {
-        EnabledOp::allow(TicketOp::DispatchTask)
-    };
-
-    let resolve = if terminal {
-        EnabledOp::deny(TicketOp::Resolve, "工单已结案")
-    } else if needs_review && !has_valid_ok_review {
-        EnabledOp::deny(
-            TicketOp::Resolve,
-            "工程类工单必须先由独立 Reviewer 生成 .md 审查报告并签发 verdict=\"ok\" 的 ReviewReceipt 后才可 resolve",
-        )
-    } else {
-        EnabledOp::allow(TicketOp::Resolve)
-    };
-
-    let reject = if terminal {
-        EnabledOp::deny(TicketOp::Reject, "工单已结案")
-    } else {
-        EnabledOp::allow(TicketOp::Reject)
-    };
-
-    vec![triage, start_progress, dispatch_task, resolve, reject]
+    table_enabled_operations(rec.status, ALL_TICKET_OPS, TICKET_TRANSITIONS, ticket_deny_reason)
+        .into_iter()
+        .map(|entry| {
+            if !entry.enabled {
+                return entry;
+            }
+            match entry.op {
+                TicketOp::DispatchTask if has_live_linked_task => {
+                    EnabledOp::deny(TicketOp::DispatchTask, "工单已绑定运行中的执行任务，禁止重复派单")
+                }
+                TicketOp::Resolve if needs_review && !has_valid_ok_review => EnabledOp::deny(
+                    TicketOp::Resolve,
+                    "工程类工单必须先由独立 Reviewer 生成 .md 审查报告并签发 verdict=\"ok\" 的 ReviewReceipt 后才可 resolve",
+                ),
+                _ => entry,
+            }
+        })
+        .collect()
 }
 
 /// Pure state-transition validator for `TicketStatus` edges (`ticket.update` / `resolve` / `reject`).

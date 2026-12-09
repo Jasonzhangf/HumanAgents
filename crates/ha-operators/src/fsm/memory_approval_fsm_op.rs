@@ -3,6 +3,7 @@
 //! - Independent Reviewer may ONLY auto-reject (`ReviewAutoReject`), NEVER approve into memory files.
 //! - Human user is the SOLE authority for `HumanApprove` (`Pending -> Approved`).
 
+use super::table_engine::{table_enabled_operations, table_evaluate_transition, TransitionRule};
 use super::EnabledOp;
 use ha_types::{MemoryApprovalStatus, MemoryEntry};
 use serde::{Deserialize, Serialize};
@@ -15,30 +16,40 @@ pub enum MemoryApprovalOp {
     HumanReject,
 }
 
-/// Pure isolated operation-enablement table for `MemoryEntry`.
+const ALL_MEMORY_APPROVAL_OPS: &[MemoryApprovalOp] = &[
+    MemoryApprovalOp::ReviewAutoReject,
+    MemoryApprovalOp::HumanApprove,
+    MemoryApprovalOp::HumanReject,
+];
+
+const MEMORY_APPROVAL_TRANSITIONS: &[TransitionRule<MemoryApprovalStatus, MemoryApprovalOp>] = &[
+    TransitionRule::new(MemoryApprovalStatus::Pending, MemoryApprovalOp::ReviewAutoReject, MemoryApprovalStatus::Removed),
+    TransitionRule::new(MemoryApprovalStatus::Pending, MemoryApprovalOp::HumanApprove, MemoryApprovalStatus::Approved),
+    TransitionRule::new(MemoryApprovalStatus::Pending, MemoryApprovalOp::HumanReject, MemoryApprovalStatus::Removed),
+    TransitionRule::new(MemoryApprovalStatus::Approved, MemoryApprovalOp::HumanReject, MemoryApprovalStatus::Removed),
+];
+
+fn memory_approval_deny_reason(_status: MemoryApprovalStatus, op: MemoryApprovalOp) -> &'static str {
+    match op {
+        MemoryApprovalOp::ReviewAutoReject => "仅待审批（pending）提案可由独立审查自动驳回",
+        MemoryApprovalOp::HumanApprove => "该记忆提案已终态，不可重复批准",
+        MemoryApprovalOp::HumanReject => "该记忆条目已移除",
+    }
+}
+
+/// Pure table-driven operation-enablement query for `MemoryEntry`.
 pub fn enabled_memory_approval_operations(
     entry: &MemoryEntry,
 ) -> Vec<EnabledOp<MemoryApprovalOp>> {
-    let pending = entry.status == MemoryApprovalStatus::Pending;
-    let auto_reject = if pending {
-        EnabledOp::allow(MemoryApprovalOp::ReviewAutoReject)
-    } else {
-        EnabledOp::deny(MemoryApprovalOp::ReviewAutoReject, "仅待审批（pending）提案可由独立审查自动驳回")
-    };
-    let approve = if pending {
-        EnabledOp::allow(MemoryApprovalOp::HumanApprove)
-    } else {
-        EnabledOp::deny(MemoryApprovalOp::HumanApprove, "该记忆提案已终态，不可重复批准")
-    };
-    let reject = if entry.status != MemoryApprovalStatus::Removed {
-        EnabledOp::allow(MemoryApprovalOp::HumanReject)
-    } else {
-        EnabledOp::deny(MemoryApprovalOp::HumanReject, "该记忆条目已移除")
-    };
-    vec![auto_reject, approve, reject]
+    table_enabled_operations(
+        entry.status,
+        ALL_MEMORY_APPROVAL_OPS,
+        MEMORY_APPROVAL_TRANSITIONS,
+        memory_approval_deny_reason,
+    )
 }
 
-/// Pure state-transition validator enforcing two-layer authority (human-only approval).
+/// Pure table-driven state-transition validator enforcing two-layer authority (human-only approval).
 pub fn evaluate_memory_approval_transition(
     entry: &MemoryEntry,
     op: MemoryApprovalOp,
@@ -50,24 +61,12 @@ pub fn evaluate_memory_approval_transition(
                 .to_string(),
         );
     }
-    let ops = enabled_memory_approval_operations(entry);
-    if let Some(found) = ops.into_iter().find(|o| o.op == op) {
-        if !found.enabled {
-            return Err(found.reason.unwrap_or_else(|| {
-                format!(
-                    "[MemoryApprovalFSM 拒绝] 状态 {:?} 不允许执行 {:?}",
-                    entry.status, op
-                )
-            }));
-        }
-    }
-    let next = match op {
-        MemoryApprovalOp::HumanApprove => MemoryApprovalStatus::Approved,
-        MemoryApprovalOp::ReviewAutoReject | MemoryApprovalOp::HumanReject => {
-            MemoryApprovalStatus::Removed
-        }
-    };
-    Ok(next)
+    table_evaluate_transition(
+        entry.status,
+        op,
+        MEMORY_APPROVAL_TRANSITIONS,
+        memory_approval_deny_reason,
+    )
 }
 
 #[cfg(test)]

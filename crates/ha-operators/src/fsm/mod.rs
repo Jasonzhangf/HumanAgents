@@ -33,8 +33,8 @@ pub use boot_fsm_op::{
     resolve_boot_recovery_plan, BootRecoveryPlan, BootResumeTask, BootWakeHolder, HolderWakeupItem,
 };
 pub use bug_fsm_op::{
-    enabled_bug_operations, evaluate_bug_transition, validate_bug_close_no_active_tickets, BugOp,
-    BugTransitionPlan,
+    enabled_bug_operations, evaluate_bug_transition, is_bug_op_enabled,
+    validate_bug_close_no_active_tickets, BugOp, BugTransitionPlan,
 };
 pub use circuit_fsm_op::{enabled_circuit_operations, evaluate_circuit_transition, CircuitOp};
 pub use cluster_lease_fsm_op::{
@@ -70,7 +70,9 @@ pub use plan_step_fsm_op::{
     enabled_plan_step_operations, evaluate_plan_step_transition,
     reconcile_plan_step_on_task_terminal, PlanStepOp,
 };
-pub use table_engine::{table_enabled_operations, table_evaluate_transition, TransitionRule};
+pub use table_engine::{
+    table_enabled_operations, table_evaluate_transition, table_is_op_enabled, TransitionRule,
+};
 pub use task_fsm_op::{
     effective_execution_holder, enabled_task_operations, evaluate_task_stage_update,
     evaluate_task_transition, is_task_op_enabled, validate_preserve_ticket_close,
@@ -79,9 +81,9 @@ pub use task_fsm_op::{
 pub use ticket_fsm_op::{
     apply_ticket_journal_entry, classify_ticket_dispatch_kind, default_task_kind_for_ticket,
     enabled_ticket_operations, evaluate_ticket_resolve_guard, evaluate_ticket_transition,
-    fold_ticket_journal, should_upgrade_ticket_kind_on_reuse, ticket_kind_requires_review,
-    validate_task_ticket_kind_coupling, TicketJournalFoldOutcome, TicketKindPolicy, TicketOp,
-    TicketProjection, TicketResolveGuardContext,
+    fold_ticket_journal, is_ticket_terminal, should_upgrade_ticket_kind_on_reuse,
+    ticket_kind_requires_review, validate_task_ticket_kind_coupling, TicketJournalFoldOutcome,
+    TicketKindPolicy, TicketOp, TicketProjection, TicketResolveGuardContext,
 };
 pub use turn_fsm_op::{
     check_anti_spin_breaker, classify_turn_error_kind, compute_transient_retry_limit,

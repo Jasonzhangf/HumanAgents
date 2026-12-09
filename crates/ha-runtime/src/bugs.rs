@@ -432,11 +432,7 @@ impl KernelRuntime {
     /// Dispatch 1..N bugs from the Bug Center to their owning project's Explicit Agent.
     /// Creates an independent canonical Ticket per bug (auto-linking and marking `in_progress`),
     /// waking `<projectId>:explicit` to assign each bug to an independent Implicit Agent concurrently.
-    pub fn dispatch_bugs_to_explicit(
-        self: &std::sync::Arc<Self>,
-        bug_ids: &[String],
-        actor: &str,
-    ) -> Result<Value, KernelError> {
+    fn normalize_unique_bug_ids(bug_ids: &[String]) -> Result<Vec<String>, KernelError> {
         let mut unique_ids: Vec<String> = Vec::new();
         for raw in bug_ids {
             let clean = raw.trim().to_string();
@@ -447,6 +443,15 @@ impl KernelRuntime {
         if unique_ids.is_empty() {
             return Err(KernelError::Invalid("bugIds must not be empty".into()));
         }
+        Ok(unique_ids)
+    }
+
+    pub fn dispatch_bugs_to_explicit(
+        self: &std::sync::Arc<Self>,
+        bug_ids: &[String],
+        actor: &str,
+    ) -> Result<Value, KernelError> {
+        let unique_ids = Self::normalize_unique_bug_ids(bug_ids)?;
 
         let mut dispatched = Vec::new();
         let mut errors = Vec::new();
@@ -465,7 +470,7 @@ impl KernelRuntime {
                 errors.push(json!({ "bugId": bid, "error": format!("未找到 Bug：{bid}") }));
                 continue;
             };
-            if matches!(bug.status, BugStatus::Closed | BugStatus::Resolved) {
+            if !ha_operators::fsm::is_bug_op_enabled(bug.status, ha_operators::fsm::BugOp::DispatchTicket) {
                 errors.push(json!({ "bugId": bug.bug_id, "error": "该单据已关闭/解决，请先重新打开后再派发" }));
                 continue;
             }
@@ -582,16 +587,7 @@ impl KernelRuntime {
         bug_ids: &[String],
         actor: &str,
     ) -> Result<Value, KernelError> {
-        let mut unique_ids: Vec<String> = Vec::new();
-        for raw in bug_ids {
-            let clean = raw.trim().to_string();
-            if !clean.is_empty() && !unique_ids.iter().any(|x| x.eq_ignore_ascii_case(&clean)) {
-                unique_ids.push(clean);
-            }
-        }
-        if unique_ids.is_empty() {
-            return Err(KernelError::Invalid("bugIds must not be empty".into()));
-        }
+        let unique_ids = Self::normalize_unique_bug_ids(bug_ids)?;
 
         let mut dispatched = Vec::new();
         let mut errors = Vec::new();
@@ -601,7 +597,7 @@ impl KernelRuntime {
                 errors.push(json!({ "bugId": bid, "error": format!("未找到 Bug：{bid}") }));
                 continue;
             };
-            if matches!(bug.status, BugStatus::Closed | BugStatus::Resolved) {
+            if !ha_operators::fsm::is_bug_op_enabled(bug.status, ha_operators::fsm::BugOp::DispatchTicket) {
                 errors.push(json!({ "bugId": bug.bug_id, "error": "该单据已关闭/解决，请先重新打开后再派发" }));
                 continue;
             }
@@ -690,7 +686,7 @@ impl KernelRuntime {
                             Some(&exec_task.snapshot.task_id),
                             None,
                         );
-                        if matches!(bug.status, BugStatus::Open | BugStatus::Reopened) {
+                        if ha_operators::fsm::is_bug_op_enabled(bug.status, ha_operators::fsm::BugOp::StartProgress) {
                             let _ = self.update_bug(
                                 &bug.bug_id,
                                 Some(BugStatus::InProgress),
@@ -1689,7 +1685,7 @@ impl KernelRuntime {
                     .count();
                 let open_count = proj_bugs
                     .iter()
-                    .filter(|b| matches!(b.status, BugStatus::Open | BugStatus::Reopened))
+                    .filter(|b| ha_operators::fsm::is_bug_op_enabled(b.status, ha_operators::fsm::BugOp::StartProgress))
                     .count();
                 let proj_tickets = self.list_structured_tickets(Some(&proj.id));
                 let in_flight_ids = self.compute_in_flight_ticket_ids(&proj_tickets);
@@ -1723,19 +1719,12 @@ impl KernelRuntime {
                     // Priority 2: only fill remaining slots with Open/Reopened Bugs that have no active Ticket.
                     let active_ticket_bug_ids: std::collections::HashSet<String> = proj_tickets
                         .iter()
-                        .filter(|t| {
-                            matches!(
-                                t.status,
-                                ha_types::TicketStatus::Open
-                                    | ha_types::TicketStatus::Triaged
-                                    | ha_types::TicketStatus::InProgress
-                            )
-                        })
+                        .filter(|t| !ha_operators::fsm::is_ticket_terminal(t.status))
                         .flat_map(|t| t.bug_ids.iter().map(|b| b.to_ascii_lowercase()))
                         .collect();
                     let open_bugs: Vec<&BugRecord> = proj_bugs
                         .iter()
-                        .filter(|b| matches!(b.status, BugStatus::Open | BugStatus::Reopened))
+                        .filter(|b| ha_operators::fsm::is_bug_op_enabled(b.status, ha_operators::fsm::BugOp::StartProgress))
                         .collect();
                     let mut candidate_ids: Vec<String> = Vec::with_capacity(slots);
                     for b in &open_bugs {

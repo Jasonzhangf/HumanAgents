@@ -756,7 +756,13 @@ impl KernelRuntime {
                 ) {
                     if Self::is_dedicated_ticket_execution_task(&exec_task.snapshot, &ticket_id) {
                         rec.linked_task_id = Some(exec_task.snapshot.task_id);
-                        rec.status = TicketStatus::InProgress;
+                        if let Ok(next_st) = ha_operators::fsm::evaluate_ticket_transition(
+                            &rec,
+                            TicketStatus::InProgress,
+                            false,
+                        ) {
+                            rec.status = next_st;
+                        }
                     }
                 }
             }
@@ -771,14 +777,16 @@ impl KernelRuntime {
         self.store
             .append(&self.tickets_journal_path(), "ticket.created", data)?;
 
-        // Auto-link referenced Bug/Feature records to this Ticket and advance Open/Reopened -> InProgress.
+        // Auto-link referenced Bug/Feature records to this Ticket and advance via BugFSM table.
         for bid in &normalized_bug_ids {
             if let Some(existing_bug) = self.get_bug(bid) {
-                let next_status = match existing_bug.status {
-                    ha_types::BugStatus::Open | ha_types::BugStatus::Reopened => {
-                        Some(ha_types::BugStatus::InProgress)
-                    }
-                    _ => None,
+                let next_status = if ha_operators::fsm::is_bug_op_enabled(
+                    existing_bug.status,
+                    ha_operators::fsm::BugOp::StartProgress,
+                ) {
+                    Some(ha_types::BugStatus::InProgress)
+                } else {
+                    None
                 };
                 let _ = self.update_bug(
                     &existing_bug.bug_id,
@@ -1448,21 +1456,18 @@ impl KernelRuntime {
                     .filter(|c| c.parent_ticket_id.as_deref() == Some(t.ticket_id.as_str()))
                     .collect();
                 let has_live_child = children.iter().any(|c| {
-                    matches!(
-                        c.status,
-                        TicketStatus::Open | TicketStatus::Triaged | TicketStatus::InProgress
-                    ) && c
-                        .linked_task_id
-                        .as_deref()
-                        .map(|id| live_task_ids.contains(id))
-                        .unwrap_or(false)
+                    !ha_operators::fsm::is_ticket_terminal(c.status)
+                        && c.linked_task_id
+                            .as_deref()
+                            .map(|id| live_task_ids.contains(id))
+                            .unwrap_or(false)
                 });
                 if has_live_child {
                     continue;
                 }
                 if !children.is_empty() && matches!(t.status, TicketStatus::InProgress | TicketStatus::Triaged) {
                     let all_children_terminal = children.iter().all(|c| {
-                        matches!(c.status, TicketStatus::Resolved | TicketStatus::Rejected)
+                        ha_operators::fsm::is_ticket_terminal(c.status)
                             || c.linked_task_id
                                 .as_deref()
                                 .map(|id| !live_task_ids.contains(id))
@@ -1490,7 +1495,7 @@ impl KernelRuntime {
                     .parent_ticket_id
                     .as_deref()
                     .and_then(|pid| tickets_by_id.get(pid))
-                    .map(|p| matches!(p.status, TicketStatus::Resolved | TicketStatus::Rejected))
+                    .map(|p| ha_operators::fsm::is_ticket_terminal(p.status))
                     .unwrap_or(false);
                 // Persistent Ticket Invariant: an unclosed Open ticket without a linked task
                 // MUST remain persistent across daemon restarts and idle periods until explicitly
@@ -1499,9 +1504,7 @@ impl KernelRuntime {
                 let _ = now_utc;
                 let all_bugs_terminal = !t.bug_ids.is_empty()
                     && t.bug_ids.iter().all(|bid| {
-                        self.get_bug(bid).map_or(false, |b| {
-                            matches!(b.status, BugStatus::Resolved | BugStatus::Closed)
-                        })
+                        self.get_bug(bid).map_or(false, |b| b.status.is_closed_like())
                     });
                 if parent_terminal || all_bugs_terminal {
                     let reason = if parent_terminal {
@@ -1562,7 +1565,7 @@ impl KernelRuntime {
         let mut reconciled_bugs: Vec<String> = Vec::new();
 
         for b in self.list_bugs(None, None, true) {
-            if matches!(b.status, BugStatus::Resolved | BugStatus::Closed) {
+            if b.status.is_closed_like() {
                 continue;
             }
             let linked: Vec<&TicketRecord> = fresh_tickets

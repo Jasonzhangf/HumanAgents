@@ -1,5 +1,6 @@
 //! Pure FSM Operator for Task Checklist `PlanStep` lifecycle (`Pending | InProgress | Edited | Done | Skipped | Removed`).
 
+use super::table_engine::{table_enabled_operations, table_evaluate_transition, TransitionRule};
 use super::EnabledOp;
 use ha_types::PlanStepStatus;
 use serde::{Deserialize, Serialize};
@@ -14,65 +15,52 @@ pub enum PlanStepOp {
     Remove,
 }
 
-fn is_plan_step_open(status: &PlanStepStatus) -> bool {
-    matches!(
-        status,
-        PlanStepStatus::Pending | PlanStepStatus::InProgress | PlanStepStatus::Edited
-    )
+const ALL_PLAN_STEP_OPS: &[PlanStepOp] = &[
+    PlanStepOp::Start,
+    PlanStepOp::Edit,
+    PlanStepOp::Complete,
+    PlanStepOp::Skip,
+    PlanStepOp::Remove,
+];
+
+const PLAN_STEP_TRANSITIONS: &[TransitionRule<PlanStepStatus, PlanStepOp>] = &[
+    TransitionRule::new(PlanStepStatus::Pending, PlanStepOp::Start, PlanStepStatus::InProgress),
+    TransitionRule::new(PlanStepStatus::Edited, PlanStepOp::Start, PlanStepStatus::InProgress),
+    TransitionRule::new(PlanStepStatus::Pending, PlanStepOp::Edit, PlanStepStatus::Edited),
+    TransitionRule::new(PlanStepStatus::Pending, PlanStepOp::Complete, PlanStepStatus::Done),
+    TransitionRule::new(PlanStepStatus::InProgress, PlanStepOp::Complete, PlanStepStatus::Done),
+    TransitionRule::new(PlanStepStatus::Edited, PlanStepOp::Complete, PlanStepStatus::Done),
+    TransitionRule::new(PlanStepStatus::Pending, PlanStepOp::Skip, PlanStepStatus::Skipped),
+    TransitionRule::new(PlanStepStatus::InProgress, PlanStepOp::Skip, PlanStepStatus::Skipped),
+    TransitionRule::new(PlanStepStatus::Edited, PlanStepOp::Skip, PlanStepStatus::Skipped),
+    TransitionRule::new(PlanStepStatus::Pending, PlanStepOp::Remove, PlanStepStatus::Removed),
+    TransitionRule::new(PlanStepStatus::InProgress, PlanStepOp::Remove, PlanStepStatus::Removed),
+    TransitionRule::new(PlanStepStatus::Done, PlanStepOp::Remove, PlanStepStatus::Removed),
+    TransitionRule::new(PlanStepStatus::Edited, PlanStepOp::Remove, PlanStepStatus::Removed),
+    TransitionRule::new(PlanStepStatus::Failed, PlanStepOp::Remove, PlanStepStatus::Removed),
+    TransitionRule::new(PlanStepStatus::Skipped, PlanStepOp::Remove, PlanStepStatus::Removed),
+];
+
+fn plan_step_deny_reason(_status: PlanStepStatus, op: PlanStepOp) -> &'static str {
+    match op {
+        PlanStepOp::Start => "仅待执行或已修订步骤可开始执行",
+        PlanStepOp::Edit => "仅待执行步骤可标记为已修订",
+        PlanStepOp::Complete | PlanStepOp::Skip => "步骤已处于终态",
+        PlanStepOp::Remove => "步骤已移除",
+    }
 }
 
-/// Pure isolated operation-enablement table for `PlanStepStatus`.
+/// Pure table-driven operation-enablement query for `PlanStepStatus`.
 pub fn enabled_plan_step_operations(status: &PlanStepStatus) -> Vec<EnabledOp<PlanStepOp>> {
-    let open = is_plan_step_open(status);
-    vec![
-        if matches!(status, PlanStepStatus::Pending | PlanStepStatus::Edited) {
-            EnabledOp::allow(PlanStepOp::Start)
-        } else {
-            EnabledOp::deny(PlanStepOp::Start, "仅待执行或已修订步骤可开始执行")
-        },
-        if *status == PlanStepStatus::Pending {
-            EnabledOp::allow(PlanStepOp::Edit)
-        } else {
-            EnabledOp::deny(PlanStepOp::Edit, "仅待执行步骤可标记为已修订")
-        },
-        if open {
-            EnabledOp::allow(PlanStepOp::Complete)
-        } else {
-            EnabledOp::deny(PlanStepOp::Complete, "步骤已处于终态")
-        },
-        if open {
-            EnabledOp::allow(PlanStepOp::Skip)
-        } else {
-            EnabledOp::deny(PlanStepOp::Skip, "步骤已处于终态")
-        },
-        if *status != PlanStepStatus::Removed {
-            EnabledOp::allow(PlanStepOp::Remove)
-        } else {
-            EnabledOp::deny(PlanStepOp::Remove, "步骤已移除")
-        },
-    ]
+    table_enabled_operations(*status, ALL_PLAN_STEP_OPS, PLAN_STEP_TRANSITIONS, plan_step_deny_reason)
 }
 
-/// Pure deterministic transition evaluator for `PlanStepStatus`.
+/// Pure table-driven deterministic transition evaluator for `PlanStepStatus`.
 pub fn evaluate_plan_step_transition(
     status: &PlanStepStatus,
     op: PlanStepOp,
 ) -> Result<PlanStepStatus, String> {
-    let ops = enabled_plan_step_operations(status);
-    if let Some(entry) = ops.into_iter().find(|o| o.op == op) {
-        if !entry.enabled {
-            return Err(entry
-                .reason
-                .unwrap_or_else(|| format!("[PlanStepFSM 拒绝] 状态 {:?} 不允许执行 {:?}", status, op)));
-        }
-    }
-    Ok(match op {
-        PlanStepOp::Start => PlanStepStatus::InProgress,
-        PlanStepOp::Edit => PlanStepStatus::Edited,
-        PlanStepOp::Complete => PlanStepStatus::Done,
-        PlanStepOp::Skip => PlanStepStatus::Skipped,
-        PlanStepOp::Remove => PlanStepStatus::Removed,
-    })
+    table_evaluate_transition(*status, op, PLAN_STEP_TRANSITIONS, plan_step_deny_reason)
 }
 
 /// Pure terminal-reconciliation helper: maps an open step on task termination to `Done` (succeeded)

@@ -60,3 +60,12 @@ where
         Err(deny_reason(state, op).to_string())
     }
 }
+
+/// Zero-allocation check whether `(state, op)` is allowed by a declarative rule table.
+pub fn table_is_op_enabled<S: Copy + Eq, Op: Copy + Eq>(
+    state: S,
+    op: Op,
+    rules: &[TransitionRule<S, Op>],
+) -> bool {
+    rules.iter().any(|r| r.from == state && r.op == op)
+}
