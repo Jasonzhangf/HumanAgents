@@ -2,11 +2,14 @@ use ha_types::{ConsoleAgentRole, SubagentRole};
 
 pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] {
     match role {
-        // CEO: top-level human-facing orchestrator & adjudicator.
-        // Read-only code inspection + cross-project routing/approval + human interaction (`ask.user`,
-        // `browser.takeover`, `vault.request_credential`). Never runs shell commands or edits code.
+        // CEO: top-level human-facing orchestrator & adjudicator with full tool access.
+        // Role discipline (preferring routing/orchestration over hands-on edits) is guided by prompt,
+        // NOT enforced by withholding tools.
         ConsoleAgentRole::Ceo => &[
             "read_file",
+            "write_file",
+            "edit_file",
+            "exec_command",
             "code.search",
             "code.symbols",
             "code.calls",
