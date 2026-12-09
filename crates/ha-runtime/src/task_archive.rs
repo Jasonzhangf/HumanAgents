@@ -632,14 +632,13 @@ impl KernelRuntime {
     /// Report headless/primary storage warnings or backup failures to CEO so the user can always see them
     /// (local CEO inbox + visible system chat message, plus best-effort relay to remote `ceo_url` on headless workers).
     fn report_storage_alert_to_ceo(&self, subject: &str, body: &str) {
-        use std::sync::atomic::{AtomicI64, Ordering};
-        static LAST_STORAGE_ALERT_EPOCH: AtomicI64 = AtomicI64::new(0);
+        use std::sync::atomic::Ordering;
         let now_secs = chrono::Utc::now().timestamp();
-        let prev = LAST_STORAGE_ALERT_EPOCH.load(Ordering::Relaxed);
+        let prev = self.last_storage_alert_epoch.load(Ordering::Relaxed);
         if prev > 0 && now_secs - prev < 6 * 3600 {
             return;
         }
-        LAST_STORAGE_ALERT_EPOCH.store(now_secs, Ordering::Relaxed);
+        self.last_storage_alert_epoch.store(now_secs, Ordering::Relaxed);
 
         let full_text = format!("[{subject}] {body}");
         let _ = self.send_agent_comm(

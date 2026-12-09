@@ -161,15 +161,19 @@ fn compute_fingerprint(status: &str, severity: InboxPriority, summary: &str, exp
 }
 
 fn load_json_map<T: for<'de> Deserialize<'de>>(path: &Path) -> BTreeMap<String, T> {
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return BTreeMap::new();
-    };
-    serde_json::from_str::<BTreeMap<String, T>>(&raw).unwrap_or_default()
+    match ha_store::read_json_document::<BTreeMap<String, T>>(path) {
+        Ok(Some(map)) => map,
+        Ok(None) => BTreeMap::new(),
+        Err(err) => {
+            eprintln!("[ha-runtime] failed to load patrol json map {}: {err}", path.display());
+            BTreeMap::new()
+        }
+    }
 }
 
 fn save_json_map<T: Serialize>(path: &Path, map: &BTreeMap<String, T>) {
-    if let Ok(text) = serde_json::to_string_pretty(map) {
-        let _ = crate::workspace::write_file_atomic(path, &text);
+    if let Err(err) = ha_store::write_json_document(path, map) {
+        eprintln!("[ha-runtime] failed to persist patrol json map {}: {err}", path.display());
     }
 }
 

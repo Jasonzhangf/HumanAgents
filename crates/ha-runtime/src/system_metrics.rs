@@ -1,5 +1,5 @@
 use crate::cluster::now_epoch_ms;
-use crate::workspace::write_file_atomic;
+use ha_store::write_file_atomic;
 use crate::KernelRuntime;
 #[cfg(target_os = "linux")]
 use ha_operators::system_metrics_op::{compute_cpu_pct_from_totals, parse_proc_stat_totals};

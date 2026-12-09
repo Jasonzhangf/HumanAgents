@@ -28,16 +28,20 @@ pub struct InboxEnqueueInput {
 
 pub(crate) fn load_agent_inbox(data_root: &Path) -> Vec<AgentInboxItem> {
     let path = data_root.join(AGENT_INBOX_FILE);
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    serde_json::from_str::<Vec<AgentInboxItem>>(&raw).unwrap_or_default()
+    match ha_store::read_json_document::<Vec<AgentInboxItem>>(&path) {
+        Ok(Some(items)) => items,
+        Ok(None) => Vec::new(),
+        Err(err) => {
+            eprintln!("[ha-runtime] failed to load agent inbox {}: {err}", path.display());
+            Vec::new()
+        }
+    }
 }
 
 pub(crate) fn save_agent_inbox(data_root: &Path, items: &[AgentInboxItem]) {
     let path = data_root.join(AGENT_INBOX_FILE);
-    if let Ok(text) = serde_json::to_string_pretty(items) {
-        let _ = crate::workspace::write_file_atomic(&path, &text);
+    if let Err(err) = ha_store::write_json_document(&path, items) {
+        eprintln!("[ha-runtime] failed to persist agent inbox {}: {err}", path.display());
     }
 }
 

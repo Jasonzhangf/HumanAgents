@@ -855,4 +855,38 @@ impl KernelRuntime {
         self.rewrite_chat_journal_where(agent_key, |e| e.seq <= seq)
     }
 
+    /// Single-entry runtime facade for error sample inspection (prevents ha-server -> ha-operators bypass).
+    pub fn load_recent_error_samples(
+        &self,
+        limit: usize,
+    ) -> Vec<ha_operators::error_sample_op::ErrorSampleIndexEntry> {
+        ha_operators::error_sample_op::load_recent_error_samples(self.data_root(), limit)
+    }
+
+    /// Single-entry runtime facade for dispatch event log inspection.
+    pub fn load_dispatch_events(
+        &self,
+        root_task_id: Option<&str>,
+        limit: usize,
+    ) -> Vec<ha_operators::dispatch_log_op::DispatchLogEvent> {
+        ha_operators::dispatch_log_op::load_dispatch_events(self.data_root(), root_task_id, limit)
+    }
+
+    /// Single-entry runtime facade for safety-guard dry-run evaluation.
+    pub fn test_safety_guard(&self, command: Option<&str>, path: Option<&str>) -> Option<String> {
+        let cfg = self.get_safety_guard();
+        let cmd_reason = command
+            .and_then(|c| ha_operators::tool_ops::detect_dangerous_shell_command_with_config(c, &cfg));
+        let path_reason = path
+            .and_then(|p| ha_operators::tool_ops::detect_dangerous_file_write(std::path::Path::new(p), &cfg));
+        cmd_reason.or(path_reason)
+    }
+
+    /// Single-entry runtime facade for workspace instruction token breakdown.
+    pub fn inspect_workspace_instructions(
+        &self,
+        cwd: Option<&str>,
+    ) -> ha_operators::context_op::WorkspaceInstructionsBreakdown {
+        ha_operators::context_op::inspect_workspace_instructions(cwd)
+    }
 }

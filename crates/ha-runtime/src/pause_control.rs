@@ -27,16 +27,20 @@ pub struct InferencePauseState {
 
 pub(crate) fn load_inference_pause_state(data_root: &Path) -> InferencePauseState {
     let path = data_root.join(INFERENCE_PAUSE_FILE);
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return InferencePauseState::default();
-    };
-    serde_json::from_str::<InferencePauseState>(&raw).unwrap_or_default()
+    match ha_store::read_json_document::<InferencePauseState>(&path) {
+        Ok(Some(st)) => st,
+        Ok(None) => InferencePauseState::default(),
+        Err(err) => {
+            eprintln!("[ha-runtime] failed to load inference pause state {}: {err}", path.display());
+            InferencePauseState::default()
+        }
+    }
 }
 
 pub(crate) fn save_inference_pause_state(data_root: &Path, state: &InferencePauseState) {
     let path = data_root.join(INFERENCE_PAUSE_FILE);
-    if let Ok(text) = serde_json::to_string_pretty(state) {
-        let _ = crate::workspace::write_file_atomic(&path, &text);
+    if let Err(err) = ha_store::write_json_document(&path, state) {
+        eprintln!("[ha-runtime] failed to persist inference pause state {}: {err}", path.display());
     }
 }
 

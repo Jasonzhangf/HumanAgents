@@ -227,6 +227,8 @@ pub struct KernelRuntime {
     pub(crate) rejection_reflection_gen: std::sync::atomic::AtomicU64,
     pub(crate) tasks_version: std::sync::atomic::AtomicU64,
     pub(crate) restarting_freeze: std::sync::atomic::AtomicBool,
+    pub(crate) last_auto_audit: std::sync::Mutex<HashMap<String, Instant>>,
+    pub(crate) last_storage_alert_epoch: std::sync::atomic::AtomicI64,
 }
 
 impl KernelRuntime {
@@ -326,6 +328,8 @@ impl KernelRuntime {
             rejection_reflection_gen: std::sync::atomic::AtomicU64::new(0),
             tasks_version: std::sync::atomic::AtomicU64::new(1),
             restarting_freeze: std::sync::atomic::AtomicBool::new(false),
+            last_auto_audit: std::sync::Mutex::new(HashMap::new()),
+            last_storage_alert_epoch: std::sync::atomic::AtomicI64::new(0),
         });
         runtime.load_and_recover(skip_recovery);
         if !skip_recovery {

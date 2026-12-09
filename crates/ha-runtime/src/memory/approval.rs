@@ -704,7 +704,7 @@ impl KernelRuntime {
                         "\n{marker}\n- [已审批] {}: {}\n<!-- /mem:{} -->\n",
                         entry.title, entry.content, entry.id
                     );
-                    if let Err(e) = crate::workspace::write_file_atomic(&target, &format!("{existing}{block}")) {
+                    if let Err(e) = ha_store::write_file_atomic(&target, &format!("{existing}{block}")) {
                         eprintln!("[ha-runtime] failed to write approved memory {}: {e}", target.display());
                         ok = false;
                     }
@@ -716,7 +716,7 @@ impl KernelRuntime {
                     let mut cleaned = String::new();
                     cleaned.push_str(&existing[..s]);
                     cleaned.push_str(&existing[e + end_tag.len()..]);
-                    if let Err(err) = crate::workspace::write_file_atomic(&target, &cleaned) {
+                    if let Err(err) = ha_store::write_file_atomic(&target, &cleaned) {
                         eprintln!("[ha-runtime] failed to clean removed memory {}: {err}", target.display());
                         ok = false;
                     }

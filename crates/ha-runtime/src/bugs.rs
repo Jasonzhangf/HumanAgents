@@ -1531,11 +1531,8 @@ impl KernelRuntime {
         if self.is_restarting_freeze() {
             return json!({ "ok": true, "evaluated": 0, "skipped": "restarting_freeze", "auditsTriggered": [], "bugsDispatched": [] });
         }
-        use std::sync::{Mutex, OnceLock};
         use std::time::{Duration, Instant};
 
-        static LAST_AUTO_AUDIT: OnceLock<Mutex<std::collections::HashMap<String, Instant>>> =
-            OnceLock::new();
         let cooldown_secs = std::env::var("HA_AUTO_AUDIT_COOLDOWN_SECS")
             .ok()
             .and_then(|s| s.parse::<u64>().ok())
@@ -1584,8 +1581,8 @@ impl KernelRuntime {
                     })
                 };
                 let within_cooldown = {
-                    let map = LAST_AUTO_AUDIT
-                        .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+                    let map = self
+                        .last_auto_audit
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
                     map.get(&proj.id)
@@ -1615,8 +1612,7 @@ impl KernelRuntime {
                         self.dispatch_auditor_batch(&proj.id, cwd_opt, &[(title, directive)])
                     {
                         if let Some(first) = created.first() {
-                            LAST_AUTO_AUDIT
-                                .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+                            self.last_auto_audit
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
                                 .insert(proj.id.clone(), Instant::now());

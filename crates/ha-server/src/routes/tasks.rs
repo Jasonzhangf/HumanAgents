@@ -349,7 +349,7 @@ pub async fn get_agent_debug_context(
         .rev()
         .collect();
     let eff_cwd = proj.effective_cwd;
-    let ws_bd = ha_operators::context_op::inspect_workspace_instructions(eff_cwd.as_deref());
+    let ws_bd = st.runtime.inspect_workspace_instructions(eff_cwd.as_deref());
     let window_tokens = st.runtime.context_window_tokens().max(1);
     let used_tokens = if live_turn_tokens > 0 {
         live_turn_tokens
