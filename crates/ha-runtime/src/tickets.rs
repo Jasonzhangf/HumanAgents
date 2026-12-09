@@ -98,7 +98,11 @@ pub fn fold_ticket_journal(entries: &[JournalEntry]) -> TicketProjection {
         apply_ticket_journal_entry(&mut by_id, entry);
     }
     let mut tickets: Vec<TicketRecord> = by_id.into_values().collect();
-    tickets.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    tickets.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then_with(|| a.ticket_id.cmp(&b.ticket_id))
+    });
     TicketProjection { tickets }
 }
 
@@ -133,7 +137,11 @@ impl KernelRuntime {
                 apply_ticket_journal_entry(by_id, &e);
             });
         let mut all: Vec<TicketRecord> = by_id.into_values().collect();
-        all.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        all.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| a.ticket_id.cmp(&b.ticket_id))
+        });
         let out = TicketProjection {
             tickets: all.clone(),
         }
