@@ -49,8 +49,10 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
             "patrol.create",
             "patrol.list",
             "patrol.update",
+            "patrol.silence",
             "patrol.delete",
             "patrol.trigger",
+            "patrol.silence",
             "approval.approve",
             "approval.reject",
             "plan.update",
@@ -108,8 +110,10 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
             "patrol.create",
             "patrol.list",
             "patrol.update",
+            "patrol.silence",
             "patrol.delete",
             "patrol.trigger",
+            "patrol.silence",
             "approval.approve",
             "approval.reject",
             "approval.escalate",
@@ -126,10 +130,9 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
             "qqbot.send",
             "turn.end",
         ],
-        // Patrol: scheduled & event-triggered background sentinel runtime.
-        // Holds shell/file tools (protected by `safety_guard`) to author cron/trigger sentinel scripts
-        // and execute reversible emergency stabilization, while remaining non-human-interactive
-        // (escalates to Explicit/CEO via `ask.agent` / `comm.send`; never calls `ask.user`).
+        // Patrol: scheduled & event-pool background sentinel runtime.
+        // External triggers are configured outside the Agent; Patrol evaluates pool alerts,
+        // executes reversible stabilization, and extends silence via `patrol.silence`.
         ConsoleAgentRole::Patrol => &[
             "exec_command",
             "read_file",
@@ -165,6 +168,7 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
             "patrol.status",
             "patrol.list",
             "patrol.update",
+            "patrol.silence",
             "plan.update",
             "ask.agent",
             "remote.machines",
@@ -293,7 +297,8 @@ pub fn read_only_subagent_tools(role: SubagentRole) -> Option<&'static [&'static
             "turn.end",
         ]),
         // Reviewer: independent read-only code & memory reviewer.
-        // Zero file writes, zero bug mutations, zero human-interactive tools; keeps `ask.agent` for clarification.
+        // Zero workspace file writes, zero bug mutations, zero human-interactive tools;
+        // uses dedicated `review.write_report` to emit its standalone `.md` report under `~/.humanagent/reviews/`.
         SubagentRole::Reviewer => Some(&[
             "read_file",
             "exec_command",
@@ -308,6 +313,7 @@ pub fn read_only_subagent_tools(role: SubagentRole) -> Option<&'static [&'static
             "task.inspect",
             "bug.search",
             "ask.agent",
+            "review.write_report",
             "turn.end",
         ]),
         // Deep Audit Agent: strictly read-only code/git/task/ticket inspection + `turn.end`.

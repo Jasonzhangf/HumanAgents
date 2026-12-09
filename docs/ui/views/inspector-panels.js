@@ -587,16 +587,79 @@ export async function openPanel(kind, taskId, els) {
       if (ticketStatusFilter === 'failed') return isTicketFailed(st);
       return true;
     });
+    const { proj } = findCurrentSelection();
     const structuredHtml = filteredStructuredTickets.slice(0, 80).map((tk) => {
       const [stText, stCls] = statusLabelMap[String(tk.status || '').toLowerCase()] || [tk.status || '待处理', 'track-muted'];
-      const fromLabel = formatOwnerLabel(tk.createdBy || 'user');
+      const fromLabel = formatOwnerLabel(tk.fromAgentKey || tk.createdBy || 'user');
       const toLabel = formatOwnerLabel(tk.assigneeAgentKey || agent.key || '');
       const timeLabel = formatTimelineTime(tk.updatedAt || tk.createdAt);
-      const linkedTask = tk.taskId
-        ? (state.allTasks || []).find((t) => t.taskId === tk.taskId)
+      const linkedTaskId = tk.linkedTaskId || tk.taskId || '';
+      const linkedTask = linkedTaskId
+        ? (state.allTasks || []).find((t) => t.taskId === linkedTaskId)
         : liveTaskByTicketId.get(tk.ticketId);
-      const resolution = String(tk.resolution || '').trim();
-      const statusCardCls = ['in_progress', 'open'].includes(tk.status) ? 'live' : (tk.status === 'blocked' ? 'fail' : 'done');
+      const resolution = String(tk.resolution || tk.summary || '').trim();
+      const statusCardCls = ['in_progress', 'open'].includes(tk.status) ? 'live' : (['blocked', 'rejected'].includes(tk.status) ? 'fail' : 'done');
+      const kindLabelMap = {
+        simple: '简单任务',
+        simple_task: '简单任务',
+        fast: '快速任务',
+        search: '只读调研',
+        discussion: '讨论',
+        bug: 'Bug 修复',
+        debug: 'Debug 排障',
+        feature: '功能需求',
+        dev: '代码开发',
+        coding: '代码开发',
+        work: '工程任务',
+        subticket: '子工单',
+      };
+      const rawKind = String(tk.kind || '').toLowerCase();
+      const kindText = kindLabelMap[rawKind] || (tk.kind || '');
+      const bugIds = Array.isArray(tk.bugIds) ? tk.bugIds.filter(Boolean) : [];
+      const reviewReceipts = Array.isArray(tk.reviewReceipts) ? tk.reviewReceipts : [];
+      const metaBadgesHtml = (kindText || bugIds.length > 0)
+        ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;align-items:center;">
+            ${kindText ? `<span class="timeline-time-pill" style="background:rgba(148,163,184,0.14);color:var(--text);">${esc(kindText)}</span>` : ''}
+            ${bugIds.map((bid) => `<span class="timeline-time-pill" style="background:rgba(56,189,248,0.14);border:1px solid rgba(56,189,248,0.35);color:#7dd3fc;">${esc(bid)}</span>`).join('')}
+          </div>`
+        : '';
+      const reviewReceiptsHtml = reviewReceipts.length > 0
+        ? `<div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:rgba(15,23,42,0.45);border:1px solid rgba(148,163,184,0.22);display:flex;flex-direction:column;gap:8px;">
+            <div style="font-size:11.5px;color:var(--muted);display:flex;align-items:center;justify-content:space-between;">
+              <span>独立 Review 留痕（共 ${reviewReceipts.length} 条 · 内核签发）</span>
+            </div>
+            ${reviewReceipts.map((rec) => {
+              const isOk = rec.verdict === 'ok';
+              const isRejected = rec.verdict === 'rejected';
+              const vText = isOk ? '审查通过' : (isRejected ? '审查打回' : (rec.verdict || '未知'));
+              const vStyle = isOk
+                ? 'background:rgba(34,197,94,0.15);border:1px solid rgba(34,197,94,0.4);color:#86efac;'
+                : (isRejected
+                  ? 'background:rgba(239,68,68,0.15);border:1px solid rgba(239,68,68,0.4);color:#fca5a5;'
+                  : 'background:rgba(148,163,184,0.14);border:1px solid rgba(148,163,184,0.3);color:var(--text);');
+              const reviewTicketLabel = rec.reviewTicketId || rec.reviewerTaskId || '';
+              const modelLabel = [rec.reviewerProvider, rec.reviewerModel].filter(Boolean).join(' / ');
+              const recTime = formatTimelineTime(rec.issuedAt);
+              const recSummary = String(rec.summary || '').trim();
+              const recReport = String(rec.reportPath || '').trim();
+              return `<div style="padding:7px 9px;border-radius:6px;background:rgba(30,41,59,0.5);border:1px solid rgba(148,163,184,0.16);font-size:12px;">
+                <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;justify-content:space-between;">
+                  <span style="display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px;">
+                    <span style="padding:1px 7px;border-radius:999px;font-size:11px;${vStyle}">${esc(vText)}</span>
+                    ${reviewTicketLabel ? `<span class="timeline-time-pill">Review 单：${esc(reviewTicketLabel)}</span>` : ''}
+                    ${modelLabel ? `<span class="muted" style="font-size:11px;">${esc(modelLabel)}</span>` : ''}
+                  </span>
+                  ${recTime ? `<span class="muted" style="font-size:11px;">${esc(recTime)}</span>` : ''}
+                </div>
+                ${recSummary ? `<div style="margin-top:5px;white-space:pre-wrap;line-height:1.45;color:var(--text);">${esc(recSummary)}</div>` : ''}
+                ${recReport ? `<div style="margin-top:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <button type="button" class="subtle-btn" data-open-review-doc="${esc(recReport)}">查看独立 Review 报告 (.md)</button>
+                  <span class="muted" style="font-size:11px;word-break:break-all;">${esc(recReport.split('/').pop() || recReport)}</span>
+                </div>` : ''}
+              </div>`;
+            }).join('')}
+          </div>`
+        : '';
       return `
         <div class="flow-ticket-card timeline-item ${statusCardCls}">
           <div class="flow-ticket-head">
@@ -606,11 +669,13 @@ export async function openPanel(kind, taskId, els) {
               <span class="track-badge ${stCls}">${esc(stText)}</span>
             </span>
           </div>
+          ${metaBadgesHtml}
           <div class="flow-ticket-chain">
             <span class="flow-mini-box origin">${esc(fromLabel)}</span>
             <span class="flow-inline-arrow">──▶</span>
             <span class="flow-mini-box current">${esc(toLabel)}</span>
           </div>
+          ${reviewReceiptsHtml}
           ${resolution ? `<details style="margin-top:6px;font-size:12px;"><summary style="cursor:pointer;color:var(--muted);">查看结案 / 处理摘要</summary><div style="white-space:pre-wrap;margin-top:4px;color:var(--text);line-height:1.5;">${esc(resolution)}</div></details>` : ''}
           ${linkedTask ? `<div class="flow-box-actions"><button type="button" class="subtle-btn" data-open-callchain-task="${esc(linkedTask.taskId)}">查看框图调用链</button><button type="button" class="subtle-btn" data-jump-callchain-task="${esc(linkedTask.taskId)}">进入会话 →</button></div>` : ''}
         </div>
@@ -677,6 +742,14 @@ export async function openPanel(kind, taskId, els) {
           targetContentEl.dataset.ticketStatusFilter = btn.getAttribute('data-ticket-status-filter') || 'all';
           delete targetContentEl.dataset.lastTicketsHtml;
           void openPanel('tickets', taskId, els);
+        });
+      });
+      targetContentEl.querySelectorAll('[data-open-review-doc]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const docPath = btn.getAttribute('data-open-review-doc') || '';
+          if (docPath) {
+            void openPanel('doc', { path: docPath, cwd: proj?.cwd || '' }, els);
+          }
         });
       });
       document.getElementById('panel-ticket-form')?.addEventListener('submit', async (ev) => {

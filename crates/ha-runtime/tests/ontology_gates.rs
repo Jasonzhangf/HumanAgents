@@ -2687,6 +2687,7 @@ async fn gate_hierarchical_ticket_chain_mandatory_summary_and_issuer_only_displa
     let mut tc_args = std::collections::BTreeMap::new();
     tc_args.insert("title".into(), serde_json::json!("Implicit orchestration ticket"));
     tc_args.insert("directive".into(), serde_json::json!("Run workers and return summary"));
+    tc_args.insert("taskKind".into(), serde_json::json!("fast"));
     let imp_res = rt
         .handle_kernel_tool(
             &exp_task.snapshot.task_id,

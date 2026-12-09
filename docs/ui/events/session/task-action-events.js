@@ -627,50 +627,73 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
     }
     const batchSelAllBtn = e.target.closest('button[data-board-batch-select-all]');
     if (batchSelAllBtn) {
-      const host = batchSelAllBtn.closest('[data-board-completed-fold]') || document;
+      const host = batchSelAllBtn.closest('[data-board-completed-block], [data-board-completed-fold]') || document;
       host.querySelectorAll('input[type="checkbox"][data-board-batch-check]').forEach((cb) => { cb.checked = true; });
       return;
     }
     const batchClearBtn = e.target.closest('button[data-board-batch-clear]');
     if (batchClearBtn) {
-      const host = batchClearBtn.closest('[data-board-completed-fold]') || document;
+      const host = batchClearBtn.closest('[data-board-completed-block], [data-board-completed-fold]') || document;
       host.querySelectorAll('input[type="checkbox"][data-board-batch-check]').forEach((cb) => { cb.checked = false; });
       return;
     }
-    const batchAuditBtn = e.target.closest('button[data-board-batch-audit]');
+    const batchAuditBtn = e.target.closest('button[data-board-batch-audit], button[data-board-review-block]');
     if (batchAuditBtn) {
-      const host = batchAuditBtn.closest('[data-board-completed-fold]') || document;
-      const checked = Array.from(host.querySelectorAll('input[type="checkbox"][data-board-batch-check]:checked'))
+      const host = batchAuditBtn.closest('[data-board-completed-block], [data-board-completed-fold]') || document;
+      const isWholeBlock = batchAuditBtn.hasAttribute('data-board-review-block');
+      const boxes = isWholeBlock
+        ? Array.from(host.querySelectorAll('input[type="checkbox"][data-board-batch-check]'))
+        : Array.from(host.querySelectorAll('input[type="checkbox"][data-board-batch-check]:checked'));
+      const checked = boxes
         .map((cb) => cb.getAttribute('data-board-batch-check') || '')
         .filter(Boolean);
       if (checked.length === 0) {
-        alert('请先勾选至少一项已完成任务或已结案 Ticket。');
+        alert('请先勾选至少一项已完成任务。');
         return;
       }
+      const taskIds = checked
+        .filter((tok) => tok.startsWith('task:'))
+        .map((tok) => tok.slice('task:'.length));
+      const ticketIds = checked
+        .filter((tok) => tok.startsWith('ticket:'))
+        .map((tok) => tok.slice('ticket:'.length));
       const statusEl = host.querySelector('[data-board-batch-status]');
       const origLabel = batchAuditBtn.textContent;
       batchAuditBtn.disabled = true;
-      batchAuditBtn.textContent = `并发派发中 (${checked.length})...`;
-      if (statusEl) statusEl.textContent = `正在并发派发 ${checked.length} 个独立 Review 任务...`;
+      batchAuditBtn.textContent = `解析锚点并派发中 (${checked.length})...`;
+      if (statusEl) statusEl.textContent = `正在按 Bug/Feature 锚点解析并派发 ${checked.length} 项独立 Review...`;
       try {
-        const results = await Promise.allSettled(checked.map((token) => {
-          if (token.startsWith('ticket:')) {
-            return apiClient.auditTicket(token.slice('ticket:'.length));
+        const summaryLines = [];
+        if (taskIds.length > 0) {
+          const res = await apiClient.batchReviewTasks(taskIds);
+          const bugAnchored = Array.isArray(res?.bugAnchored) ? res.bugAnchored : [];
+          const unlinked = Array.isArray(res?.unlinkedTasks) ? res.unlinkedTasks : [];
+          if (bugAnchored.length > 0) {
+            const labels = bugAnchored.map((b) => `${b.bugId}（${b.title}）`).join('、');
+            summaryLines.push(`已按关联 Bug/Feature 锚点派发 Review（${bugAnchored.length} 项）：${labels}`);
           }
-          if (token.startsWith('task:')) {
-            return apiClient.auditTask(token.slice('task:'.length));
+          if (unlinked.length > 0) {
+            const labels = unlinked.map((u) => `「${u.title}」`).join('、');
+            summaryLines.push(`未关联 Bug/Feature，已单独按任务派发 Review（${unlinked.length} 项）：${labels}`);
           }
-          return Promise.reject(new Error(`未知目标：${token}`));
-        }));
-        const okCount = results.filter((r) => r.status === 'fulfilled').length;
-        const failCount = results.length - okCount;
+          if ((res?.failedCount || 0) > 0) {
+            summaryLines.push(`失败 ${res.failedCount} 项。`);
+          }
+        }
+        if (ticketIds.length > 0) {
+          const tRes = await Promise.allSettled(ticketIds.map((id) => apiClient.auditTicket(id)));
+          const okT = tRes.filter((r) => r.status === 'fulfilled').length;
+          summaryLines.push(`已按 Ticket 派发 Review（${okT}/${ticketIds.length} 项）。`);
+        }
         host.querySelectorAll('input[type="checkbox"][data-board-batch-check]').forEach((cb) => { cb.checked = false; });
         if (statusEl) {
-          statusEl.textContent = failCount > 0
-            ? `已并发派发 ${okCount} 项独立 Review，失败 ${failCount} 项。`
-            : `已成功并发派发 ${okCount} 项独立 Review，请在左侧「深度审计 Auditor」查看进度。`;
+          statusEl.textContent = summaryLines.length > 0
+            ? `${summaryLines.join('\n')}\n请在左侧「深度审计 Auditor」查看进度。`
+            : '已派发独立 Review，请在左侧「深度审计 Auditor」查看进度。';
         }
         await refreshAll();
+      } catch (err) {
+        if (statusEl) statusEl.textContent = `发起 Review 失败：${err?.message || err}`;
       } finally {
         if (document.body.contains(batchAuditBtn)) {
           batchAuditBtn.disabled = false;

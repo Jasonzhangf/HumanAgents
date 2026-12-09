@@ -9,9 +9,35 @@ impl KernelRuntime {
         title: &str,
         content: &str,
     ) -> MemoryEntry {
+        self.propose_memory_for_approval_with_skill(scope, project_id, task_id, title, content, None)
+    }
+
+    pub fn propose_memory_for_approval_with_skill(
+        &self,
+        scope: MemoryTargetScope,
+        project_id: Option<&str>,
+        task_id: Option<&str>,
+        title: &str,
+        content: &str,
+        target_skill: Option<&str>,
+    ) -> MemoryEntry {
         let (effective_scope, effective_proj) =
             self.resolve_memory_scope_and_project(scope, project_id, task_id, title, content);
-        let target_path = self.memory_target_file(&effective_scope, Some(&effective_proj));
+        let normalized_skill = target_skill
+            .and_then(|raw| Self::sanitize_erp_skill_slug(raw).ok());
+        let target_path = if effective_scope == MemoryTargetScope::ErpSkill {
+            if let Some(ref slug) = normalized_skill {
+                self.config
+                    .data_root
+                    .join("skills")
+                    .join(slug)
+                    .join("SKILL.md")
+            } else {
+                self.memory_target_file(&effective_scope, Some(&effective_proj))
+            }
+        } else {
+            self.memory_target_file(&effective_scope, Some(&effective_proj))
+        };
         let is_meta_reflection = task_id
             .and_then(|tid| self.get_task(tid))
             .map(|t| t.snapshot.creator_id.as_deref() == Some("framework-memory-auditor"))
@@ -26,6 +52,7 @@ impl KernelRuntime {
             checkpoint_id: None,
             title: title.to_string(),
             content: content.trim().to_string(),
+            target_skill: normalized_skill,
             target_file: target_path.display().to_string(),
             status: MemoryApprovalStatus::Pending,
             approved: false,
@@ -86,6 +113,82 @@ impl KernelRuntime {
                 rt.run_daily_midnight_consolidation();
             }
         });
+    }
+
+    /// Collects real ERP workflow friction signals (gate rejections, wrong tool calls,
+    /// review bounces) from `root_task_id` and its direct child subtree so the Memory Agent
+    /// can learn where agents guessed or erred and propose concrete Skill/ERP doc updates.
+    pub(super) fn collect_erp_friction_signals_for_task(&self, root_task_id: &str) -> Vec<String> {
+        let mut target_tids = vec![root_task_id.to_string()];
+        {
+            let st = self.read_state();
+            for t in st.tasks.values() {
+                if t.parent_task_id.as_deref() == Some(root_task_id) {
+                    target_tids.push(t.task_id.clone());
+                }
+            }
+        }
+        let mut signals: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for tid in target_tids {
+            let entries = self.store.replay(&self.store.journal_path(&tid));
+            for e in entries {
+                if signals.len() >= 8 {
+                    break;
+                }
+                if e.kind == "tool.result" {
+                    let ok_flag = e.data.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
+                    if !ok_flag {
+                        let tool_name = e
+                            .data
+                            .get("name")
+                            .or_else(|| e.data.get("tool"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("tool");
+                        let raw_out = e
+                            .data
+                            .get("output")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim();
+                        let first_line: String = raw_out
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .chars()
+                            .take(180)
+                            .collect();
+                        if !first_line.is_empty() {
+                            let key = format!("{tool_name}:{first_line}");
+                            if seen.insert(key) {
+                                signals.push(format!("- [工具拒收 `{tool_name}` @ {tid}] {first_line}"));
+                            }
+                        }
+                    }
+                } else if e.kind == "review.receipt" {
+                    let verdict = e
+                        .data
+                        .get("verdict")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if verdict == "rejected" {
+                        let summary: String = e
+                            .data
+                            .get("summary")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .chars()
+                            .take(180)
+                            .collect();
+                        let key = format!("review_rej:{summary}");
+                        if seen.insert(key) {
+                            signals.push(format!("- [Review 打回 @ {tid}] {summary}"));
+                        }
+                    }
+                }
+            }
+        }
+        signals
     }
 
     /// Activate the project's independent Memory Agent (`<projectId>:memory`) whenever a
@@ -163,6 +266,15 @@ impl KernelRuntime {
                 user_signals.join("\n")
             )
         };
+        let erp_friction_signals = self.collect_erp_friction_signals_for_task(&closed.task_id);
+        let erp_friction_block = if erp_friction_signals.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\n\n[本任务期 ERP 流程摩擦与执行错误信号（门禁拒收 / 工具失败 / Review 打回）]\n{}",
+                erp_friction_signals.join("\n")
+            )
+        };
         let host_resource_block = self
             .record_periodic_host_resource_summary("memory_agent_patrol")
             .map(|summary_text| {
@@ -177,8 +289,8 @@ impl KernelRuntime {
             "2. 项目记忆与全局总控记忆更新核查：对照现有 `project_memory`（本项目定位、唯一 owner、架构边界与核心流程）以及 `global_memory` / `user_preference`（跨项目通用原则、用户长期偏好与全局协作/拓扑变化），检查是否有需要新增、更新或替代过时条目的内容；仅当确有真实增量或纠偏时调用 `memory.propose_approval`，无变化则不重复提交；"
         };
         let audit_directive = format!(
-            "[任务结案触发 · 独立记忆与架构审计]\n已关闭任务：「{}」（{}，结果：{}）\n结案摘要：{}{}{}\n\n请作为独立只读的记忆审计 Agent（{}），严格遵循 `memory-curation` Skill 与已审批用户偏好执行以下 6 项扫描：\n1. 语义与架构审计：调用 task.inspect / checkpoint.read / session.list / code.query / code.search / file.read，核对本次任务及全部子任务的改动是否符合项目架构、唯一 owner 与语义不变量；如发现代码与语义漂移，立即通过 comm.send 通知本项目显式与隐式 Agent 自动修复；\n{freshness_check_clause}\n3. 第一宝贵资产优先筛选与项目 Skill 补充检查（Ontology + 用户记忆习惯画像 + Skill 补充）：对照现有记忆、工作区 `.agents/skills/` 与上方用户会话信号，仅当发现**现有记忆中缺失且高价值**的内容时，才将其**抽象为“在什么情况下做什么/禁做什么”的共有行为规则**并调用 `memory.propose_approval` 提交用户审批：\n   (a) 项目 Ontology、架构边界与流程真实规律（第一优先，经代码核实）；\n   (b) 用户在该项目中的关注点/不关注点、高频纠偏规律与筛选习惯（第一优先，结合会话对话）；\n   (c) Skills 补充建议与重点错误/痛苦记忆的抽象防复发规则。\n   (d) 项目记忆与全局记忆归属红线：即使任务由 CEO 发起，只要该记忆对应某个具体项目（或由 CEO 派发给具体项目执行的工单/子任务），必须使用 `scope=\"project_memory\"` 并填具体项目的 `projectId`，严禁归入 `global_memory`；只有跨所有项目通用的原则、全局总控协作规范与多机/工作区拓扑才归入 `global_memory`。\n4. 本机资源占用变化巡检：结合上方「本机资源状态与任务期 Agent 占用变化估算」，简明总结任务运行期间本机 CPU、GPU 与内存（Agent RSS / 整机内存）的占用变化与是否存在异常峰值/限流；常规数值仅写入巡检结论与 `host-resource-summary.md`，不要作为日常流水提交到 `memory.propose_approval`，仅当发现持续性资源瓶颈或需要调整低功耗/并发策略的长期规律时再提议；\n5. 零过程流水账禁令：严禁提交单次任务、票号、PR、分支或 commit 的具体执行过程描述，严禁提交启动诊断/自检、状态核对、常规交付摘要或已有重复事实。若无法抽象为长期可复用的共有行为规则或真实记忆更新，不要调用 `memory.propose_approval`；\n6. 审计收口：完成后调用 turn.end 输出简洁审计结论（说明是否发现架构漂移、本机 CPU/GPU/内存占用变化估算、是否检查了记忆更新以及是否提交了高价值审批项）。记忆 Agent 独立运行，不阻塞交付，也不替主任务宣称完成。",
-            closed.title, closed.task_id, outcome, summary, user_signal_block, host_resource_block, memory_agent_key
+            "[任务结案触发 · 独立记忆与 ERP 流程演进审计]\n已关闭任务：「{}」（{}，结果：{}）\n结案摘要：{}{}{}{}\n\n请作为独立只读的记忆审计 Agent（{}），严格遵循 `memory-curation` Skill 与已审批用户偏好执行以下 7 项扫描：\n1. 语义与架构审计：调用 task.inspect / checkpoint.read / session.list / code.query / code.search / file.read，核对本次任务及全部子任务的改动是否符合项目架构、唯一 owner 与语义不变量；如发现代码与语义漂移，立即通过 comm.send 通知本项目显式与隐式 Agent 自动修复；\n{freshness_check_clause}\n3. ERP 流程与 Skill 进化优化（让 Agent 执行不用猜、流程更顺）：结合上方「ERP 流程摩擦与执行错误信号」、任务执行轨迹与现有 Skill（`internal-collaboration-ticket`、`ceo-explicit-routing`、`concurrent-dag-scheduling`、`internal-tools` 及项目 `.agents/skills/`），检查各角色（CEO / 显式 / 隐式 / Worker / Reviewer）在本次执行中哪些环节做错了、猜错了、反复试错或因流程文档不清导致卡顿；若发现可消除猜测、理顺状态流转或补齐明确选项的具体流程改进，调用 `memory.propose_approval(scope=\"erp_skill\", targetSkill=\"<目标 Skill 名>\", title=\"...\", content=\"...\")` 提交至记忆审批中心（用户批准后，内核将自动更新该 Skill 文档并归档至 `memory/erp-improvements.md`，下次执行立即生效）；\n4. 第一宝贵资产优先筛选（Ontology + 用户记忆习惯画像 + 重点防复发规则）：对照现有记忆与上方用户会话信号，仅当发现**现有记忆中缺失且高价值**的内容时，才将其**抽象为“在什么情况下做什么/禁做什么”的共有行为规则**并调用 `memory.propose_approval` 提交用户审批：\n   (a) 项目 Ontology、架构边界与流程真实规律（第一优先，经代码核实）；\n   (b) 用户在该项目中的关注点/不关注点、高频纠偏规律与筛选习惯（第一优先，结合会话对话）；\n   (c) 重点错误/痛苦记忆的抽象防复发规则。\n   (d) 项目记忆与全局记忆归属红线：即使任务由 CEO 发起，只要该记忆对应某个具体项目（或由 CEO 派发给具体项目执行的工单/子任务），必须使用 `scope=\"project_memory\"` 并填具体项目的 `projectId`，严禁归入 `global_memory`；只有跨所有项目通用的原则、全局总控协作规范与多机/工作区拓扑才归入 `global_memory`。\n5. 本机资源占用变化巡检：结合上方「本机资源状态与任务期 Agent 占用变化估算」，简明总结任务运行期间本机 CPU、GPU 与内存（Agent RSS / 整机内存）的占用变化与是否存在异常峰值/限流；常规数值仅写入巡检结论与 `host-resource-summary.md`，不要作为日常流水提交到 `memory.propose_approval`，仅当发现持续性资源瓶颈或需要调整低功耗/并发策略的长期规律时再提议；\n6. 零过程流水账禁令：严禁提交单次任务、票号、PR、分支或 commit 的具体执行过程描述，严禁提交启动诊断/自检、状态核对、常规交付摘要或已有重复事实。若无法抽象为长期可复用的共有行为规则、ERP Skill 改进或真实记忆更新，不要调用 `memory.propose_approval`；\n7. 审计收口：完成后调用 turn.end 输出简洁审计结论（说明是否发现架构漂移、ERP 执行摩擦与 Skill 优化提案、本机 CPU/GPU/内存占用变化估算以及是否提交了高价值审批项）。记忆 Agent 独立运行，不阻塞交付，也不替主任务宣称完成。",
+            closed.title, closed.task_id, outcome, summary, erp_friction_block, user_signal_block, host_resource_block, memory_agent_key
         );
         // Always enqueue into Memory Agent's Priority Inbox (`Memory` / `P2`) first.
         self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
@@ -383,6 +495,7 @@ impl KernelRuntime {
                     MemoryTargetScope::UserPreference => "用户偏好",
                     MemoryTargetScope::GlobalMemory => "全局记忆",
                     MemoryTargetScope::ProjectMemory => "项目记忆",
+                    MemoryTargetScope::ErpSkill => "ERP 流程与 Skill 优化",
                 };
                 lines.push(format!("- {tag}[{scope_label}] {}: {}", m.title, m.content));
             }
@@ -412,6 +525,7 @@ impl KernelRuntime {
                 MemoryTargetScope::UserPreference => "用户喜好与偏好",
                 MemoryTargetScope::GlobalMemory => "全局记忆",
                 MemoryTargetScope::ProjectMemory => "项目记忆",
+                MemoryTargetScope::ErpSkill => "ERP 流程与 Skill 优化",
             };
             if let Ok(v) = serde_json::to_value(item) {
                 by_scope.entry(key).or_default().push(v);
@@ -462,6 +576,11 @@ impl KernelRuntime {
             .get("scope")
             .and_then(|v| v.as_str())
             .unwrap_or("project_memory");
+        let target_skill_hint = entry
+            .get("targetSkill")
+            .and_then(|v| v.as_str())
+            .map(|s| format!(", targetSkill=\"{s}\""))
+            .unwrap_or_default();
         let orig_title = entry
             .get("title")
             .and_then(|v| v.as_str())
@@ -471,7 +590,7 @@ impl KernelRuntime {
             .and_then(|v| v.as_str())
             .unwrap_or("");
         let directive = format!(
-            "[记忆修订 · 按用户意见重新整理]\n用户对原待审批记忆提案给出了修改意见，请你按意见重新提炼并再次调用 `memory.propose_approval(scope=\"{scope_str}\", projectId=\"{pid}\", title=\"...\", content=\"...\")` 提交新版提案，完成后立即 `turn.end`。\n\n【原标题】{}\n【原内容】\n{}\n\n【用户修改意见】\n{}\n\n要求：\n1. 严格遵循用户修改意见；\n2. 只保留项目级抽象、有价值的方法或高价值规则，去除日常流水账；\n3. 使用清晰易读的 Markdown 结构（如 `### 适用场景`、`### 核心方法或抽象规则`、`### 价值与边界`）。",
+            "[记忆修订 · 按用户意见重新整理]\n用户对原待审批记忆提案给出了修改意见，请你按意见重新提炼并再次调用 `memory.propose_approval(scope=\"{scope_str}\", projectId=\"{pid}\"{target_skill_hint}, title=\"...\", content=\"...\")` 提交新版提案，完成后立即 `turn.end`。\n\n【原标题】{}\n【原内容】\n{}\n\n【用户修改意见】\n{}\n\n要求：\n1. 严格遵循用户修改意见；\n2. 只保留项目级抽象、有价值的方法或高价值规则，去除日常流水账；\n3. 使用清晰易读的 Markdown 结构（如 `### 适用场景`、`### 核心方法或抽象规则`、`### 价值与边界`）。",
             orig_title, orig_content, trimmed
         );
         let cwd = self.find_project_cwd(&pid);
@@ -536,6 +655,7 @@ impl KernelRuntime {
             MemoryTargetScope::UserPreference => "用户偏好 (user_preference)",
             MemoryTargetScope::GlobalMemory => "全局记忆 (global_memory)",
             MemoryTargetScope::ProjectMemory => "项目记忆 (project_memory)",
+            MemoryTargetScope::ErpSkill => "ERP 流程与 Skill 优化 (erp_skill)",
         };
         let auto_flag = if auto_reject { "auto" } else { "manual" };
         let creator_tag = format!("framework-memory-reviewer:{id}:{auto_flag}");
@@ -726,30 +846,122 @@ impl KernelRuntime {
             }
         };
         if let Some(entry) = entry_opt {
-            let target = PathBuf::from(&entry.target_file);
-            if approved {
-                let marker = format!("<!-- mem:{} -->", entry.id);
-                let existing = std::fs::read_to_string(&target).unwrap_or_default();
-                if !existing.contains(&marker) {
-                    let block = format!(
-                        "\n{marker}\n- [已审批] {}: {}\n<!-- /mem:{} -->\n",
-                        entry.title, entry.content, entry.id
-                    );
-                    if let Err(e) = crate::workspace::write_file_atomic(&target, &format!("{existing}{block}")) {
-                        eprintln!("[ha-runtime] failed to write approved memory {}: {e}", target.display());
-                        ok = false;
+            let marker = format!("<!-- mem:{} -->", entry.id);
+            let end_tag = format!("<!-- /mem:{} -->", entry.id);
+            if entry.scope == MemoryTargetScope::ErpSkill {
+                // 1) Archive/clean in `~/.humanagent/memory/erp-improvements.md` (Memory directory ledger)
+                let erp_ledger = self.memory_target_file(
+                    &MemoryTargetScope::ErpSkill,
+                    entry.project_id.as_deref(),
+                );
+                let skill_tag = entry
+                    .target_skill
+                    .as_deref()
+                    .map(|s| format!("[Skill: {s}] "))
+                    .unwrap_or_default();
+                if approved {
+                    let existing = std::fs::read_to_string(&erp_ledger).unwrap_or_default();
+                    if !existing.contains(&marker) {
+                        let block = format!(
+                            "\n{marker}\n- [已审批] {skill_tag}{}: {}\n{end_tag}\n",
+                            entry.title, entry.content
+                        );
+                        if let Err(e) = crate::workspace::write_file_atomic(
+                            &erp_ledger,
+                            &format!("{existing}{block}"),
+                        ) {
+                            eprintln!(
+                                "[ha-runtime] failed to write approved ERP memory ledger {}: {e}",
+                                erp_ledger.display()
+                            );
+                            ok = false;
+                        }
+                    }
+                    // 2) Apply directly onto the target Skill `SKILL.md` doc(s) below
+                    //    `ha_config::APPROVED_SKILL_UPDATES_MARKER` so agents immediately read it
+                    //    on their next turn and OTA upgrades preserve it across restarts!
+                    if let Some(ref slug) = entry.target_skill {
+                        for skill_path in
+                            self.erp_skill_target_files(slug, entry.project_id.as_deref())
+                        {
+                            let mut existing = std::fs::read_to_string(&skill_path).unwrap_or_else(|_| {
+                                format!(
+                                    "---\nname: {slug}\ndescription: HumanAgent ERP workflow & Skill rules curated by Memory Agent.\n---\n\n# {slug}\n"
+                                )
+                            });
+                            if !existing.contains(&marker) {
+                                if !existing.contains(ha_config::APPROVED_SKILL_UPDATES_MARKER) {
+                                    existing = format!(
+                                        "{}\n\n{}\n\n## 已审批 ERP 流程演进规则（由记忆 Agent 沉淀）\n",
+                                        existing.trim_end(),
+                                        ha_config::APPROVED_SKILL_UPDATES_MARKER
+                                    );
+                                }
+                                let block = format!(
+                                    "\n{marker}\n### {}\n\n{}\n{end_tag}\n",
+                                    entry.title, entry.content
+                                );
+                                if let Err(e) = crate::workspace::write_file_atomic(
+                                    &skill_path,
+                                    &format!("{}{block}", existing.trim_end()),
+                                ) {
+                                    eprintln!(
+                                        "[ha-runtime] failed to update approved ERP skill doc {}: {e}",
+                                        skill_path.display()
+                                    );
+                                    ok = false;
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    let mut clean_paths = vec![erp_ledger];
+                    if let Some(ref slug) = entry.target_skill {
+                        clean_paths
+                            .extend(self.erp_skill_target_files(slug, entry.project_id.as_deref()));
+                    }
+                    for p in clean_paths {
+                        if let Ok(existing) = std::fs::read_to_string(&p) {
+                            if let (Some(s), Some(e)) =
+                                (existing.find(&marker), existing.find(&end_tag))
+                            {
+                                let mut cleaned = String::new();
+                                cleaned.push_str(&existing[..s]);
+                                cleaned.push_str(&existing[e + end_tag.len()..]);
+                                if let Err(err) = crate::workspace::write_file_atomic(&p, &cleaned) {
+                                    eprintln!(
+                                        "[ha-runtime] failed to clean removed ERP skill update {}: {err}",
+                                        p.display()
+                                    );
+                                    ok = false;
+                                }
+                            }
+                        }
                     }
                 }
-            } else if let Ok(existing) = std::fs::read_to_string(&target) {
-                let start_tag = format!("<!-- mem:{} -->", entry.id);
-                let end_tag = format!("<!-- /mem:{} -->", entry.id);
-                if let (Some(s), Some(e)) = (existing.find(&start_tag), existing.find(&end_tag)) {
-                    let mut cleaned = String::new();
-                    cleaned.push_str(&existing[..s]);
-                    cleaned.push_str(&existing[e + end_tag.len()..]);
-                    if let Err(err) = crate::workspace::write_file_atomic(&target, &cleaned) {
-                        eprintln!("[ha-runtime] failed to clean removed memory {}: {err}", target.display());
-                        ok = false;
+            } else {
+                let target = PathBuf::from(&entry.target_file);
+                if approved {
+                    let existing = std::fs::read_to_string(&target).unwrap_or_default();
+                    if !existing.contains(&marker) {
+                        let block = format!(
+                            "\n{marker}\n- [已审批] {}: {}\n{end_tag}\n",
+                            entry.title, entry.content
+                        );
+                        if let Err(e) = crate::workspace::write_file_atomic(&target, &format!("{existing}{block}")) {
+                            eprintln!("[ha-runtime] failed to write approved memory {}: {e}", target.display());
+                            ok = false;
+                        }
+                    }
+                } else if let Ok(existing) = std::fs::read_to_string(&target) {
+                    if let (Some(s), Some(e)) = (existing.find(&marker), existing.find(&end_tag)) {
+                        let mut cleaned = String::new();
+                        cleaned.push_str(&existing[..s]);
+                        cleaned.push_str(&existing[e + end_tag.len()..]);
+                        if let Err(err) = crate::workspace::write_file_atomic(&target, &cleaned) {
+                            eprintln!("[ha-runtime] failed to clean removed memory {}: {err}", target.display());
+                            ok = false;
+                        }
                     }
                 }
             }

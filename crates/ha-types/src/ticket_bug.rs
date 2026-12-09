@@ -113,6 +113,8 @@ pub struct TicketRecord {
     pub remote_origin: Option<RemoteTicketOrigin>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bug_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review_receipts: Vec<crate::ReviewReceipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

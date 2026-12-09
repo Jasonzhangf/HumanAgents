@@ -32,6 +32,28 @@ pub fn builtin_skill_entries() -> &'static [(&'static str, &'static str)] {
     ]
 }
 
+/// Delimiter separating built-in base Skill text (refreshed on OTA upgrades) from user-approved
+/// ERP workflow improvements appended by Memory Agent approvals (preserved across restarts & OTA).
+pub const APPROVED_SKILL_UPDATES_MARKER: &str = "<!-- ha:approved-erp-updates -->";
+
+/// Merges a fresh built-in Skill document with any user-approved ERP updates already persisted
+/// below `APPROVED_SKILL_UPDATES_MARKER`, ensuring OTA upgrades never wipe approved skill rules.
+pub fn merge_builtin_skill_preserving_approved_updates(
+    builtin_content: &str,
+    existing_content: Option<&str>,
+) -> String {
+    let base = builtin_content.trim_end();
+    if let Some(existing) = existing_content {
+        if let Some(idx) = existing.find(APPROVED_SKILL_UPDATES_MARKER) {
+            let tail = existing[idx..].trim_end();
+            if !tail.is_empty() {
+                return format!("{base}\n\n{tail}\n");
+            }
+        }
+    }
+    format!("{base}\n")
+}
+
 pub fn install_builtin_skills(data_root: &Path) {
     let builtin_skills = builtin_skill_entries();
     let home = user_home();
@@ -44,11 +66,12 @@ pub fn install_builtin_skills(data_root: &Path) {
         for dir in targets {
             if fs::create_dir_all(&dir).is_ok() {
                 let skill_path = dir.join("SKILL.md");
-                let needs_write = fs::read_to_string(&skill_path)
-                    .map(|cur| cur != *content)
-                    .unwrap_or(true);
+                let existing = fs::read_to_string(&skill_path).ok();
+                let merged =
+                    merge_builtin_skill_preserving_approved_updates(content, existing.as_deref());
+                let needs_write = existing.as_deref().map(|cur| cur != merged).unwrap_or(true);
                 if needs_write {
-                    let _ = fs::write(skill_path, content);
+                    let _ = fs::write(skill_path, merged);
                 }
             }
         }

@@ -20,6 +20,7 @@ pub mod topology;
 mod dispatch;
 mod memory;
 pub mod patrol_jobs;
+pub mod patrol_pool;
 pub mod provider_health;
 pub mod stats;
 mod storage;
@@ -331,6 +332,7 @@ impl KernelRuntime {
             runtime.ensure_today_daily_backup();
             runtime.restore_patrol_subscriptions();
             runtime.restore_and_spawn_patrol_jobs();
+            runtime.spawn_patrol_comparator_loop();
             runtime.restore_pending_timers();
             runtime.spawn_midnight_memory_consolidator();
             runtime.spawn_zterm_bridge_loop();
@@ -2616,7 +2618,7 @@ mod tests {
         );
 
         // 3b) Now that no children are in-flight and NO `ok` ReviewReceipt exists,
-        //     attempting final `turn.end(succeeded)` on parent MUST be rejected by ReviewReceipt gate!
+        //     attempting final `turn.end(succeeded)` on parent MUST be rejected by the hard ReviewReceipt gate!
         let parent_after_rej = rt.get_task(&pid).unwrap().snapshot;
         let blocked_end = rt
             .handle_kernel_tool(
@@ -2635,13 +2637,57 @@ mod tests {
             )
             .await
             .unwrap();
-        // ReviewReceipt gate was intentionally ablated from a hard deadlock to soft guidance;
-        // verify turn.end succeeds cleanly without deadlocking.
-        assert!(blocked_end.ok, "turn.end should not hard-deadlock after ReviewReceipt gate ablation");
+        assert!(
+            !blocked_end.ok,
+            "turn.end MUST be rejected when latest ReviewReceipt is rejected / missing ok standalone .md report"
+        );
 
-        // 4) Complete the reviewer with ok via `turn.end` ->
-        //    MUST succeed on first try and automatically mint runtime `ReviewReceipt(ok)` on parent!
+        // 4) Inline-only reviewer `turn.end` without `review.write_report` MUST be rejected,
+        //    and after calling `review.write_report` + `turn.end(verdict="ok", reportPath=...)`,
+        //    parent `turn.end(succeeded)` MUST pass the hard acceptance gate!
         let rev_snap2 = rt.get_task(&rev_tid).unwrap().snapshot;
+        let inline_rev_end = rt
+            .handle_kernel_tool(
+                &rev_tid,
+                &rev_snap2,
+                "global:implicit",
+                &ha_types::ToolCall {
+                    call_id: "c-rev-inline-end".into(),
+                    name: "turn.end".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "verdict": "ok",
+                        "summary": "仅内联文本试图通过审查",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            !inline_rev_end.ok,
+            "inline-only reviewer turn.end without standalone .md report MUST be rejected"
+        );
+        let write_rep = rt
+            .handle_kernel_tool(
+                &rev_tid,
+                &rev_snap2,
+                "global:implicit",
+                &ha_types::ToolCall {
+                    call_id: "c-rev-write-md".into(),
+                    name: "review.write_report".into(),
+                    arguments: mk_args(json!({
+                        "title": "独立复核报告",
+                        "content": "# Review Report\n\n- Gate 1: Verified root cause fix and tests pass.\n- Gate 2: Matches plan scope.\n- Verdict: ok\n",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(write_rep.ok, "reviewer review.write_report must succeed: {}", write_rep.output);
+        let rep_json: serde_json::Value = serde_json::from_str(&write_rep.output).unwrap();
+        let report_path = rep_json["reportPath"].as_str().unwrap().to_string();
         let rev_end = rt
             .handle_kernel_tool(
                 &rev_tid,
@@ -2652,6 +2698,8 @@ mod tests {
                     name: "turn.end".into(),
                     arguments: mk_args(json!({
                         "outcome": "succeeded",
+                        "verdict": "ok",
+                        "reportPath": report_path,
                         "summary": "独立复核通过",
                     })),
                 },
@@ -3650,12 +3698,14 @@ mod tests {
         for idx in 1..=2 {
             rejected_snap.review_receipts.push(ha_types::ReviewReceipt {
                 receipt_id: format!("rev-rej-{idx}"),
+                review_ticket_id: None,
                 reviewer_task_id: format!("task-rev-{idx}"),
                 reviewer_agent_key: implicit_key.clone(),
                 reviewer_provider: None,
                 reviewer_model: None,
                 verdict: "rejected".into(),
                 summary: "rejected".into(),
+                report_path: None,
                 issued_at: chrono::Utc::now().to_rfc3339(),
             });
         }

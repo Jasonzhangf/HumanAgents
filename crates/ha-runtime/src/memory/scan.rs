@@ -1,10 +1,69 @@
 use super::*;
 impl KernelRuntime {
+    pub fn sanitize_erp_skill_slug(raw: &str) -> Result<String, String> {
+        let slug = raw.trim().to_ascii_lowercase();
+        if slug.is_empty() || slug.len() > 64 {
+            return Err("scope=\"erp_skill\" 必须填写合法的 targetSkill（1–64 字符，仅允许小写字母、数字、连字符 `-` 或下划线 `_`，例如 `internal-collaboration-ticket`、`ceo-explicit-routing`、`concurrent-dag-scheduling`、`internal-tools`）。".to_string());
+        }
+        if !slug
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_'))
+        {
+            return Err(format!(
+                "非法的 targetSkill `{raw}`：仅允许小写字母、数字、`-` 与 `_`，严禁包含路径分隔符或 `..`。"
+            ));
+        }
+        Ok(slug)
+    }
+
+    /// Resolves all Skill `SKILL.md` files to update when a user approves an `erp_skill` proposal:
+    /// always updates `<data_root>/skills/<slug>/SKILL.md`; mirrors to `~/.agents/skills/<slug>/SKILL.md`
+    /// when running against the user's real `~/.humanagent`; and mirrors to `<project_cwd>/.agents/skills/<slug>/SKILL.md`
+    /// if that project mirror already exists.
+    pub(super) fn erp_skill_target_files(
+        &self,
+        skill_slug: &str,
+        project_id: Option<&str>,
+    ) -> Vec<PathBuf> {
+        let mut out = vec![self
+            .config
+            .data_root
+            .join("skills")
+            .join(skill_slug)
+            .join("SKILL.md")];
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            if self.config.data_root == home.join(".humanagent") {
+                let home_skill = home
+                    .join(".agents")
+                    .join("skills")
+                    .join(skill_slug)
+                    .join("SKILL.md");
+                if !out.contains(&home_skill) {
+                    out.push(home_skill);
+                }
+            }
+        }
+        if let Some(pid) = project_id.filter(|s| !s.trim().is_empty() && !ha_types::is_global_project(s)) {
+            if let Some(cwd) = self.find_project_cwd(pid) {
+                let proj_skill = PathBuf::from(cwd)
+                    .join(".agents")
+                    .join("skills")
+                    .join(skill_slug)
+                    .join("SKILL.md");
+                if proj_skill.is_file() && !out.contains(&proj_skill) {
+                    out.push(proj_skill);
+                }
+            }
+        }
+        out
+    }
+
     pub(super) fn memory_target_file(&self, scope: &MemoryTargetScope, project_id: Option<&str>) -> PathBuf {
         let root = self.config.data_root.join("memory");
         match scope {
             MemoryTargetScope::UserPreference => root.join("user-preferences.md"),
             MemoryTargetScope::GlobalMemory => root.join("global-memory.md"),
+            MemoryTargetScope::ErpSkill => root.join("erp-improvements.md"),
             MemoryTargetScope::ProjectMemory => {
                 let pid = project_id.unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
                 let safe: String = pid
@@ -67,6 +126,12 @@ impl KernelRuntime {
         if requested_scope == MemoryTargetScope::UserPreference {
             return (
                 MemoryTargetScope::UserPreference,
+                req_pid.unwrap_or(DEFAULT_GLOBAL_PROJECT_ID).to_string(),
+            );
+        }
+        if requested_scope == MemoryTargetScope::ErpSkill {
+            return (
+                MemoryTargetScope::ErpSkill,
                 req_pid.unwrap_or(DEFAULT_GLOBAL_PROJECT_ID).to_string(),
             );
         }

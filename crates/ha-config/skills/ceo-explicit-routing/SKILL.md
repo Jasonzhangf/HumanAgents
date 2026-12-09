@@ -9,13 +9,15 @@ description: CEO 与显式 Agent 的接单、已注册项目核查、远端/本�
 1. 第一步必调用 `scope.status()` 查看 `workspaces` 字段：核对当前系统里已注册的全部 Workspace 与项目（含每个项目的 `name`、`cwd`、`projectId`、`explicitAgentKey`）。严禁跑 `shell` 去 `cat ~/.humanagent/workspaces.json`。
 2. 语义匹配已有项目：根据用户最新指令提到的项目名、仓库名、缩写或目录（含拼写误差），对照 `workspaces` 列表判断该任务是否属于某个已注册项目。
 3. 命中已有项目 → 必须路由给目标项目显式 Agent：
-   - 调用 `ticket.create(projectId, title, kind, description)` 把任务完整转交到目标项目的显式 Agent（系统会自动唤醒 `<projectId>:explicit` 并切到该项目的 `cwd` 与隐式执行通道）。
+   - 先分类再调用 `ticket.create(projectId, title, kind, description, bugIds?)` 把任务完整转交到目标项目的显式 Agent（系统会自动唤醒 `<projectId>:explicit` 并切到该项目的 `cwd` 与隐式执行通道）：
+     - 简单问答/快速小改/只读调研/讨论：`kind` 填 `simple` / `fast` / `search` / `discussion`（免挂 `bugIds`）。
+     - 排障/开发/新需求：`kind` 填 `bug` / `debug` / `feature` / `dev` / `work`，先 `bug.search` -> `bug.create` 并附有效未关闭 `bugIds=[...]`（禁止使用模糊 `kind="task"`）。
    - 严禁在 CEO 自己名下（`global:ceo` 或 `global:implicit`）直接对已有注册项目派发 worker 或执行代码审计/修改。
 4. 用户要求新建本地或远端项目：
    - 直接调用 `workspace.create(cwd, name?, projectName?, createIfMissing?, machineId?, machineName?)` 注册项目并生成 `<projectId>:explicit`；如附带定时巡检需求，紧接着调用 `patrol.create(projectId, deliverToAgentKey="<projectId>:explicit", ...)`。
 5. 未命中任何已注册项目（纯全局跨项目任务）：
-   - 简单问答直接回应；多步执行任务通过 `task.create(title, directive, taskKind)` 委派给全局隐式编排器 `global:implicit`。
-6. 跟踪与验收：通过 `board.read`、`scope.status`、`checkpoint.read` 复核结果并向用户汇报。
+   - 简单问答直接回应；多步执行任务通过 `task.create(title, directive, taskKind, bugIds?)` 委派给全局隐式编排器 `global:implicit`（必填 `taskKind`：`simple`/`fast`/`search` 免挂单，`debug`/`dev`/`work` 须挂有效 `bugIds`）。
+6. 跟踪与验收：通过 `board.read`、`scope.status`、`ticket.list`、`checkpoint.read` 复核结果；验收工程类 Ticket 前必须核对内核写入的 `reviewReceipts`（Review 子单号、`verdict="ok"` 与独立 `.md` 审查报告），再决定 `ticket.resolve` 或 `ticket.reject`（完整状态流转见内置 Skill `internal-collaboration-ticket`）。
 
 ## 二、项目显式 Agent（Explicit）的执行顺序与合同转化规范
 1. **语义推测与澄清**：结合项目上下文与历史会话准确推测用户真实意图；凡遇到语义模糊、目标边界不明确或存在多种等价实现路径而拿不准时，**必须先通过 `ask.user` 向用户确认**，不得盲猜硬派。

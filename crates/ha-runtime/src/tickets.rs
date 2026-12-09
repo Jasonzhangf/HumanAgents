@@ -87,6 +87,26 @@ pub fn apply_ticket_journal_entry(by_id: &mut HashMap<String, TicketRecord>, ent
                 }
             }
         }
+        "ticket.review_receipt" => {
+            if let Some(tid) = str_f("ticketId") {
+                if let Some(rec) = by_id.get_mut(&tid) {
+                    if let Some(rv) = d.get("receipt") {
+                        if let Ok(receipt) =
+                            serde_json::from_value::<ha_types::ReviewReceipt>(rv.clone())
+                        {
+                            if !rec
+                                .review_receipts
+                                .iter()
+                                .any(|existing| existing.receipt_id == receipt.receipt_id)
+                            {
+                                rec.review_receipts.push(receipt);
+                            }
+                            rec.updated_at = entry.ts.clone();
+                        }
+                    }
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -286,6 +306,7 @@ impl KernelRuntime {
                 linked_task_id: linked_task_id.map(ToString::to_string),
                 remote_origin: None,
                 bug_ids: normalized_bug_ids.clone(),
+                review_receipts: Vec::new(),
                 summary: None,
                 resolution: None,
                 created_at: now.clone(),
@@ -606,10 +627,13 @@ impl KernelRuntime {
         let caller_proj = project_id_from_agent_key(from_agent_key);
         let is_cross_project = !target_proj.is_empty() && target_proj != caller_proj;
         let derived_task_kind = match kind.trim().to_ascii_lowercase().as_str() {
-            "bug" => Some(ha_types::TaskKind::Debug),
-            "feature" | "task" => Some(ha_types::TaskKind::Coding),
-            "fast" | "small" | "minor" | "simple" => Some(ha_types::TaskKind::Fast),
-            "discussion" => Some(ha_types::TaskKind::Search),
+            "bug" | "debug" => Some(ha_types::TaskKind::Debug),
+            "feature" | "dev" | "coding" => Some(ha_types::TaskKind::Coding),
+            "work" => Some(ha_types::TaskKind::Work),
+            "simple" => Some(ha_types::TaskKind::Simple),
+            "fast" | "small" | "minor" => Some(ha_types::TaskKind::Fast),
+            "discussion" | "search" => Some(ha_types::TaskKind::Search),
+            "task" => Some(ha_types::TaskKind::Coding),
             _ => None,
         };
         // Single-Active-Ticket-Per-Bug Guard: if a single-bug ticket is requested and an unclosed
@@ -737,6 +761,7 @@ impl KernelRuntime {
             linked_task_id: None,
             remote_origin,
             bug_ids: normalized_bug_ids.clone(),
+            review_receipts: Vec::new(),
             summary: None,
             resolution: None,
             created_at: now.clone(),
@@ -907,6 +932,71 @@ impl KernelRuntime {
             .unwrap_or(existing);
         self.broadcast_update("ticket.updated", json!({ "ticket": updated }));
         Ok(updated)
+    }
+
+    /// Appends a runtime-minted, unforgeable `ReviewReceipt` directly onto `ticket_id` and its
+    /// ancestor Ticket chain (up to root) in `tickets.jsonl`, so every Ticket carries verifiable
+    /// independent Reviewer traces (`reviewTicketId`, model, verdict, answer summary, standalone `.md` report).
+    pub fn attach_ticket_review_receipt(
+        &self,
+        ticket_id: &str,
+        receipt: &ha_types::ReviewReceipt,
+    ) {
+        let start = ticket_id.trim();
+        if start.is_empty() {
+            return;
+        }
+        let all = self.list_structured_tickets(None);
+        let by_id: HashMap<&str, &TicketRecord> =
+            all.iter().map(|t| (t.ticket_id.as_str(), t)).collect();
+        let receipt_val = match serde_json::to_value(receipt) {
+            Ok(v) => v,
+            Err(_) => return,
+        };
+        let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut updated_ids: Vec<String> = Vec::new();
+        let mut cur = Some(start.to_string());
+        for _ in 0..16 {
+            let Some(cid) = cur.take() else {
+                break;
+            };
+            if !visited.insert(cid.clone()) {
+                break;
+            }
+            let Some(rec) = by_id.get(cid.as_str()) else {
+                break;
+            };
+            let already_attached = rec
+                .review_receipts
+                .iter()
+                .any(|existing| existing.receipt_id == receipt.receipt_id);
+            if !already_attached {
+                let mut data = BTreeMap::new();
+                data.insert("ticketId".into(), Value::String(cid.clone()));
+                data.insert("receipt".into(), receipt_val.clone());
+                if self
+                    .store
+                    .append(&self.tickets_journal_path(), "ticket.review_receipt", data)
+                    .is_ok()
+                {
+                    updated_ids.push(cid.clone());
+                }
+            }
+            cur = rec
+                .parent_ticket_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+        }
+        if !updated_ids.is_empty() {
+            let fresh = self.list_structured_tickets(None);
+            for uid in updated_ids {
+                if let Some(t) = fresh.iter().find(|t| t.ticket_id == uid) {
+                    self.broadcast_update("ticket.updated", json!({ "ticket": t }));
+                }
+            }
+        }
     }
 
     /// Single-exit sub-ticket closure used by subagent `task.close`: writes to `tickets.jsonl`,

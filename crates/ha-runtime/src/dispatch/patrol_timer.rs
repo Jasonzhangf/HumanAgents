@@ -50,7 +50,36 @@ impl KernelRuntime {
             "patrol.status" => {
                 let subs = self.list_patrol_subscriptions();
                 let report = self.inspect_task_anomalies();
-                Some(ok(json!({ "subscriptions": subs, "anomalyReport": report }).to_string()))
+                let silences = self.list_patrol_silences();
+                let pool_count = self.list_patrol_event_pool(None).len();
+                Some(ok(json!({
+                    "subscriptions": subs,
+                    "anomalyReport": report,
+                    "silences": silences,
+                    "eventPoolCount": pool_count,
+                }).to_string()))
+            }
+            "patrol.silence" => {
+                let source_id = call
+                    .arguments
+                    .get("sourceId")
+                    .or_else(|| call.arguments.get("jobId"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let duration_secs = call
+                    .arguments
+                    .get("durationSecs")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(crate::patrol_pool::DEFAULT_PATROL_SILENCE_SECS);
+                let reason = call
+                    .arguments
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("agent_post_wakeup_silence");
+                match self.silence_patrol_source(source_id, duration_secs, reason, holder, false) {
+                    Ok(entry) => Some(ok(json!({ "ok": true, "silence": entry }).to_string())),
+                    Err(e) => Some(err(e.to_string())),
+                }
             }
             "patrol.subscribe" => {
                 let interval_secs = call

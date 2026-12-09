@@ -80,12 +80,14 @@ impl KernelRuntime {
                             parts.join("、")
                         )));
                     }
-                    match self.check_review_receipt_gate(tid) {
-                        Ok(Some(rec)) => {
-                            verified_review_receipt_id = Some(rec.receipt_id);
+                    if !preserve_ticket {
+                        match self.check_review_receipt_gate(tid) {
+                            Ok(Some(rec)) => {
+                                verified_review_receipt_id = Some(rec.receipt_id);
+                            }
+                            Ok(None) => {}
+                            Err(msg) => return Some(err(msg)),
                         }
-                        Ok(None) => {}
-                        Err(msg) => return Some(err(msg)),
                     }
                 }
                 self.record_dispatch_event(
@@ -178,6 +180,87 @@ impl KernelRuntime {
                     Err(e) => Some(err(e.to_string())),
                 }
             }
+            "review.write_report" => {
+                if snap.subagent_role != Some(ha_types::SubagentRole::Reviewer) {
+                    return Some(err(
+                        "权限契约拒绝：仅独立 Reviewer 子任务可调用 review.write_report 写入独立 .md 审查报告，执行方严禁伪造审查报告。".to_string(),
+                    ));
+                }
+                let content = call
+                    .arguments
+                    .get("content")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("");
+                if content.len() < ha_operators::review_op::MIN_REVIEW_REPORT_BYTES {
+                    return Some(err(format!(
+                        "review.write_report 拒绝空/过短内容：审查报告必须至少 {} 字节，包含核查文件、Gate 1 正确性实测证据、Gate 2 计划一致性核对及结论。",
+                        ha_operators::review_op::MIN_REVIEW_REPORT_BYTES
+                    )));
+                }
+                let report_title = call
+                    .arguments
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(snap.title.as_str());
+                let reviews_dir = self.config.data_root.join("reviews");
+                if let Err(e) = std::fs::create_dir_all(&reviews_dir) {
+                    return Some(err(format!("创建审查报告目录失败：{e}")));
+                }
+                let slug_src = snap
+                    .ticket_id
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(task_id);
+                let safe_slug: String = slug_src
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                            c
+                        } else {
+                            '-'
+                        }
+                    })
+                    .collect();
+                let filename = format!("{safe_slug}-{task_id}.md");
+                let report_path = reviews_dir.join(&filename);
+                let full_md = format!(
+                    "# Review Report · {report_title}\n\n\
+                     - Review Ticket: `{}`\n\
+                     - Reviewer Task: `{task_id}`\n\
+                     - Parent Task: `{}`\n\
+                     - Reviewer Agent: `{holder}`\n\
+                     - Generated At: `{}`\n\n\
+                     ---\n\n\
+                     {content}\n",
+                    snap.ticket_id.as_deref().unwrap_or("N/A"),
+                    snap.parent_task_id.as_deref().unwrap_or("N/A"),
+                    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                );
+                if let Err(e) = std::fs::write(&report_path, &full_md) {
+                    return Some(err(format!("写入独立审查报告失败：{e}")));
+                }
+                let abs_path = report_path.display().to_string();
+                let mut ev_data = std::collections::BTreeMap::new();
+                ev_data.insert("reportPath".into(), serde_json::Value::String(abs_path.clone()));
+                if let Some(ref rtkt) = snap.ticket_id {
+                    ev_data.insert("reviewTicketId".into(), serde_json::Value::String(rtkt.clone()));
+                }
+                let _ = self.store.append(
+                    &self.store.journal_path(task_id),
+                    "review.report_written",
+                    ev_data,
+                );
+                Some(ok(json!({
+                    "ok": true,
+                    "reportPath": abs_path,
+                    "reviewTicketId": snap.ticket_id,
+                    "bytes": full_md.len(),
+                })
+                .to_string()))
+            }
             "turn.end" => {
                 let outcome = call
                     .arguments
@@ -190,11 +273,62 @@ impl KernelRuntime {
                     .get("verdict")
                     .and_then(|v| v.as_str())
                     .map(|s| s.trim().to_ascii_lowercase());
-                let preserve_ticket = call
+                let raw_report_path = call
                     .arguments
-                    .get("preserveTicket")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
+                    .get("reportPath")
+                    .or_else(|| call.arguments.get("reviewReportPath"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                // Hard Standalone Review Report Contract for independent Reviewer subagents:
+                // Inline-only reviews are strictly rejected — Reviewer MUST write a standalone `.md`
+                // report file (via `review.write_report`) and declare explicit `verdict` (`ok`|`rejected`).
+                let is_reviewer_turn = snap.subagent_role == Some(ha_types::SubagentRole::Reviewer);
+                let is_memory_or_approval_audit = snap.creator_id.as_deref()
+                    == Some("framework-memory-reviewer")
+                    || snap.creator_id.as_deref() == Some("framework-approval-auditor")
+                    || snap.creator_id.as_deref() == Some("framework-memory-reconciler");
+                let mut verified_review_report_path: Option<String> = None;
+                if is_reviewer_turn && !is_memory_or_approval_audit && outcome == "succeeded" {
+                    let has_explicit_verdict = matches!(
+                        explicit_verdict.as_deref(),
+                        Some("ok" | "pass" | "passed" | "approved" | "approve" | "rejected" | "reject" | "failed" | "fail")
+                    );
+                    if !has_explicit_verdict {
+                        return Some(err(
+                            "独立 Review 契约拒绝：Reviewer 调用 turn.end 必须显式传入 verdict=\"ok\" 或 verdict=\"rejected\"。".to_string(),
+                        ));
+                    }
+                    let written_report = self
+                        .store
+                        .replay(&self.store.journal_path(task_id))
+                        .into_iter()
+                        .rev()
+                        .find(|e| e.kind == "review.report_written")
+                        .and_then(|e| {
+                            e.data
+                                .get("reportPath")
+                                .and_then(|v| v.as_str())
+                                .map(ToString::to_string)
+                        });
+                    let Some(rp) = written_report else {
+                        return Some(err(
+                            "独立 Review 契约拒绝：严禁内联文本或引用无关文档代替审查报告！请先调用 review.write_report(content=\"...\") 生成独立 .md 审查报告文件，再在 turn.end 中传入 reportPath。".to_string(),
+                        ));
+                    };
+                    if let Some(ref passed) = raw_report_path {
+                        if passed.trim() != rp.trim() {
+                            return Some(err(format!(
+                                "独立 Review 契约拒绝：turn.end 传入的 reportPath（`{passed}`）与 review.write_report 实际生成的独立报告路径（`{rp}`）不一致。"
+                            )));
+                        }
+                    }
+                    match ha_operators::review_op::validate_review_report_file(&rp) {
+                        Ok(valid_path) => verified_review_report_path = Some(valid_path),
+                        Err(msg) => return Some(err(msg)),
+                    }
+                }
                 let raw_summary = call
                     .arguments
                     .get("summary")
@@ -404,13 +538,14 @@ impl KernelRuntime {
                         self.reconcile_plan_steps_on_terminal(task_id, &outcome);
                         // Return ownership back to creator FIRST so Reviewer ReviewReceipt is minted
                         // cleanly using the typed `explicit_verdict` directly (no outcome hack).
-                        let _ = self.return_ownership_to_creator(
+                        let _ = self.return_ownership_to_creator_with_report(
                             task_id,
                             snap,
                             holder,
                             &outcome,
                             explicit_verdict.as_deref(),
                             &user_summary,
+                            verified_review_report_path.as_deref(),
                         );
                         // Record mandatory return summary on the bound hierarchical Ticket/Sub-Ticket:
                         // for top-level ticket-bound tasks, route through `resolve_or_reject_ticket`
