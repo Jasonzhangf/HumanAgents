@@ -309,6 +309,21 @@ fn memory_events(events: &mut broadcast::Receiver<Value>, target: &str) -> Vec<V
     }
 }
 
+fn inbox_events(events: &mut broadcast::Receiver<Value>) -> Vec<Value> {
+    let mut matching = Vec::new();
+    loop {
+        match events.try_recv() {
+            Ok(event) => {
+                if event["kind"] == "inbox.updated" {
+                    matching.push(event);
+                }
+            }
+            Err(broadcast::error::TryRecvError::Empty) => return matching,
+            Err(error) => panic!("event evidence lost: {error}"),
+        }
+    }
+}
+
 // Isolate OS stderr capture in the test executable itself, with no production capture hook.
 fn replay_with_stderr(name: &str, op: &str) -> bool {
     if std::env::var("BUG0103_CLOSE_CHILD").as_deref() == Ok(name) {
@@ -827,6 +842,303 @@ fn inbox_save_failure_does_not_publish_candidate() {
     println!(
         "BUG0103 candidate recovery item={} disk_status={:?}",
         persisted.id, persisted.status
+    );
+}
+
+// BUG0103/0145: `complete_inbox_items` is a sole-FSM operator. When *no* wanted id can legally
+// transition, it must be an exact zero-IO no-op success — never a save, never a broadcast, and
+// never a masked storage fault — while an eligible mixed batch still propagates the real IO error.
+#[test]
+fn inbox_complete_zero_transitions_do_not_write_or_publish() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let fixture = runtime.block_on(Fixture::new());
+    let target = format!("{}:implicit", fixture.pid);
+    let inbox_path = fixture.inbox_path();
+    let enqueue = |title: &str, dedupe: &str| InboxEnqueueInput {
+        target_agent_key: target.clone(),
+        project_id: Some(fixture.pid.clone()),
+        category: InboxCategory::Task,
+        priority: InboxPriority::P3,
+        title: title.into(),
+        summary: "BUG0103/0145 zero-transition fixture".into(),
+        source: "user".into(),
+        dedupe_key: Some(dedupe.into()),
+        ref_task_id: None,
+        ref_ticket_id: None,
+    };
+    let read_disk = || {
+        serde_json::from_str::<Vec<AgentInboxItem>>(
+            &std::fs::read_to_string(&inbox_path).unwrap(),
+        )
+        .unwrap()
+    };
+    let memory_snapshot = || {
+        serde_json::to_string(&fixture.rt.list_inbox_items(
+            Some(&target),
+            Some(InboxCategory::Task),
+            true,
+        ))
+        .unwrap()
+    };
+
+    // A terminal item: the sole existing InboxFSM can never move it again, so a batch holding only
+    // it is a zero-transition batch.
+    let (terminal, _) = fixture
+        .rt
+        .enqueue_inbox_item(enqueue(
+            "Already terminal memory report",
+            "bug0103-0145-terminal",
+        ))
+        .expect("persist terminal fixture item");
+    let claimed = fixture
+        .rt
+        .claim_inbox_items(
+            Some(&target),
+            &[terminal.id.clone()],
+            Some("zero-transition-claimer"),
+        )
+        .expect("claim terminal item");
+    assert_eq!(claimed.len(), 1);
+    let dismissed = fixture
+        .rt
+        .complete_inbox_items(&[terminal.id.clone()], true)
+        .expect("dismiss terminal fixture item");
+    assert_eq!(dismissed.len(), 1);
+    assert_eq!(dismissed[0].status, InboxItemStatus::Dismissed);
+    // An independently queued item: the eligible half of a mixed batch.
+    let (queued, _) = fixture
+        .rt
+        .enqueue_inbox_item(enqueue(
+            "Fresh independently queued report",
+            "bug0103-0145-queued",
+        ))
+        .expect("persist independently queued fixture item");
+    assert_eq!(queued.status, InboxItemStatus::Queued);
+
+    let healthy_bytes = std::fs::read(&inbox_path).expect("durable inbox is readable before fault");
+    let memory_before = memory_snapshot();
+    let disk_before = read_disk();
+    let terminal_json = serde_json::to_string(
+        disk_before.iter().find(|it| it.id == terminal.id).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        disk_before
+            .iter()
+            .find(|it| it.id == queued.id)
+            .unwrap()
+            .status,
+        InboxItemStatus::Queued
+    );
+
+    // Real disk fault: the atomic write destination is a directory, so `rename(tmp, path)` fails.
+    let saved = fixture.rt.config.data_root.join("agent-inbox.json.saved");
+    std::fs::rename(&inbox_path, &saved).expect("move durable inbox aside");
+    std::fs::create_dir(&inbox_path).expect("replace inbox file with directory");
+    assert!(inbox_path.is_dir());
+    let probe = fixture.rt.config.data_root.join("inbox-rename-probe-0145.tmp");
+    std::fs::write(&probe, "[]").expect("same-parent probe is writable");
+    let rename_error =
+        std::fs::rename(&probe, &inbox_path).expect_err("file-to-directory rename must fail");
+    assert!(probe.is_file());
+    std::fs::remove_file(&probe).expect("remove owned rename probe");
+    let expected = KernelError::Io(rename_error).to_string();
+    println!(
+        "BUG0103 0145 fault: mv {} {}; mkdir {} (is_dir=true)",
+        inbox_path.display(),
+        saved.display(),
+        inbox_path.display()
+    );
+    println!("BUG0103 0145 expected_error={expected}");
+
+    let mut events = fixture.rt.subscribe_events();
+
+    // Under the fault: terminal-only (dismiss=false then dismiss=true) and missing-only batches are
+    // exact successful empty receipts with zero IO and zero broadcast.
+    for (label, dismiss) in [("complete", false), ("dismiss", true)] {
+        let result = fixture
+            .rt
+            .complete_inbox_items(&[terminal.id.clone()], dismiss)
+            .unwrap_or_else(|error| {
+                panic!(
+                    "old candidate masked a real IO fault as a {label} failure: {error:?}"
+                )
+            });
+        assert!(
+            result.is_empty(),
+            "{label} terminal-only must update nothing: {result:?}"
+        );
+        assert!(
+            inbox_path.is_dir(),
+            "{label} zero-transition batch must not replace the faulted destination"
+        );
+        assert_eq!(
+            memory_snapshot(),
+            memory_before,
+            "{label} zero-transition batch must not mutate memory"
+        );
+    }
+    let missing_only = fixture
+        .rt
+        .complete_inbox_items(&["ibx-does-not-exist".to_string()], false)
+        .expect("missing-only batch must be an exact successful empty receipt");
+    assert!(missing_only.is_empty(), "missing-only must update nothing");
+    assert!(inbox_path.is_dir());
+    assert_eq!(memory_snapshot(), memory_before);
+    assert!(
+        matches!(
+            events.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ),
+        "zero-transition batches must not emit inbox.updated"
+    );
+
+    // An eligible mixed batch must expose the exact original IO error and publish nothing.
+    let mixed = fixture
+        .rt
+        .complete_inbox_items(&[terminal.id.clone(), queued.id.clone()], false);
+    match mixed {
+        Err(KernelError::Io(error)) => {
+            assert_eq!(
+                KernelError::Io(error).to_string(),
+                expected,
+                "eligible mixed batch must expose the exact original rename error"
+            );
+            println!("BUG0103 0145 mixed batch surfaced the real io error: {expected}");
+        }
+        other => panic!("eligible mixed batch must surface the original IO fault: {other:?}"),
+    }
+    assert_eq!(
+        memory_snapshot(),
+        memory_before,
+        "failed mixed batch must not mutate memory"
+    );
+    assert!(
+        inbox_path.is_dir(),
+        "failed mixed batch must not replace the faulted destination"
+    );
+    let residue = std::fs::read_dir(&fixture.rt.config.data_root)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("agent-inbox.json.tmp-")
+        })
+        .count();
+    assert_eq!(
+        residue,
+        0,
+        "failed writers must not leave atomic-write residue in data_root"
+    );
+    assert!(
+        matches!(
+            events.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ),
+        "failed writers must not emit inbox.updated"
+    );
+
+    // Restore the durable file.
+    std::fs::remove_dir(&inbox_path).expect("remove directory fault");
+    std::fs::rename(&saved, &inbox_path).expect("restore durable inbox file");
+    println!(
+        "BUG0103 0145 restore: rmdir {}; mv {} {}",
+        inbox_path.display(),
+        saved.display(),
+        inbox_path.display()
+    );
+
+    // Healthy zero-transition batch: exact empty receipt, byte-identical file, same unix inode.
+    let healthy_noop = fixture
+        .rt
+        .complete_inbox_items(&[terminal.id.clone()], false)
+        .expect("healthy terminal-only batch stays a successful empty receipt");
+    assert!(healthy_noop.is_empty());
+    let after_noop_bytes =
+        std::fs::read(&inbox_path).expect("read inbox after healthy no-op");
+    assert_eq!(
+        after_noop_bytes, healthy_bytes,
+        "healthy zero-transition batch must not rewrite the file"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let before = std::fs::metadata(&inbox_path).expect("stat healthy inbox");
+        assert!(before.file_type().is_file());
+        let healthy_dismiss = fixture
+            .rt
+            .complete_inbox_items(&[terminal.id.clone()], true)
+            .expect("healthy terminal-only dismiss stays a successful empty receipt");
+        assert!(healthy_dismiss.is_empty());
+        let after = std::fs::metadata(&inbox_path).expect("stat after no-op");
+        assert!(after.file_type().is_file());
+        assert_eq!(
+            (after.dev(), after.ino()),
+            (before.dev(), before.ino()),
+            "healthy zero-transition batch must not rewrite the file (same unix dev/ino)"
+        );
+        println!(
+            "BUG0103 0145 healthy no-op inode dev={} ino={} unchanged",
+            after.dev(),
+            after.ino()
+        );
+    }
+    assert_eq!(memory_snapshot(), memory_before);
+    assert!(
+        matches!(
+            events.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ),
+        "no-op completion must not emit inbox.updated"
+    );
+
+    // Healthy mixed batch: only the eligible item is written; the terminal item is untouched.
+    let healthy_mixed = fixture
+        .rt
+        .complete_inbox_items(&[terminal.id.clone(), queued.id.clone()], false)
+        .expect("healthy mixed batch persists the eligible item only");
+    assert_eq!(healthy_mixed.len(), 1);
+    assert_eq!(healthy_mixed[0].id, queued.id);
+    assert_eq!(healthy_mixed[0].status, InboxItemStatus::Done);
+    let on_disk = read_disk();
+    let persisted_terminal = on_disk
+        .iter()
+        .find(|it| it.id == terminal.id)
+        .expect("terminal item survives the healthy mixed batch");
+    assert_eq!(persisted_terminal.status, InboxItemStatus::Dismissed);
+    assert_eq!(
+        serde_json::to_string(persisted_terminal).unwrap(),
+        terminal_json,
+        "terminal item must stay byte-identical in the mixed batch"
+    );
+    let persisted_queued = on_disk
+        .iter()
+        .find(|it| it.id == queued.id)
+        .expect("eligible item is persisted by the healthy mixed batch");
+    assert_eq!(persisted_queued.status, InboxItemStatus::Done);
+    assert_eq!(persisted_queued.title, queued.title);
+    assert_eq!(
+        persisted_queued.dedupe_key.as_deref(),
+        queued.dedupe_key.as_deref()
+    );
+    let published = inbox_events(&mut events);
+    assert_eq!(
+        published.len(),
+        1,
+        "exactly one inbox.updated for the eligible item"
+    );
+    assert_eq!(published[0]["data"]["action"], "done");
+    assert_eq!(published[0]["data"]["ids"], json!([queued.id]));
+    println!(
+        "BUG0103 0145 healthy mixed item={} action={} ids={}",
+        persisted_queued.id,
+        published[0]["data"]["action"],
+        published[0]["data"]["ids"]
     );
 }
 

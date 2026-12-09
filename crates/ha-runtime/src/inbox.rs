@@ -369,6 +369,9 @@ impl KernelRuntime {
                     }
                 }
             }
+            if updated.is_empty() {
+                return Ok(updated);
+            }
             save_agent_inbox(&self.config.data_root, &candidate)?;
             st.agent_inbox = candidate;
             updated
