@@ -1526,7 +1526,7 @@ impl KernelRuntime {
                     // Enqueue genuinely open legacy/unowned tickets into the project Explicit Agent's
                     // Priority Inbox (deduped) so Explicit can triage: resume via task.create or reject if obsolete.
                     let target_explicit = default_explicit_agent_for_project(&t.project_id);
-                    let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+                    if let Err(err) = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
                         target_agent_key: target_explicit,
                         project_id: Some(t.project_id.clone()),
                         category: ha_types::InboxCategory::Task,
@@ -1540,7 +1540,12 @@ impl KernelRuntime {
                         dedupe_key: Some(format!("legacy-orphan-ticket:{}", t.ticket_id)),
                         ref_task_id: None,
                         ref_ticket_id: Some(t.ticket_id.clone()),
-                    });
+                    }) {
+                        eprintln!(
+                            "[ha-runtime] reconcile legacy-orphan ticket inbox wake failed for ticket_id={}: {err}",
+                            t.ticket_id
+                        );
+                    }
                 }
             }
         }

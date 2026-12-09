@@ -166,6 +166,31 @@ impl Fixture {
         ticket.ticket_id
     }
 
+    fn open_unlinked_ticket(&self) -> String {
+        // Same-project self-assignment keeps `create_structured_ticket` on the branch that only
+        // appends the journal record, so this fixture proves it launches no dispatch task.
+        let explicit = format!("{}:explicit", self.pid);
+        let ticket = self
+            .rt
+            .create_structured_ticket(
+                &self.pid,
+                "task",
+                "Legacy orphan triage regression",
+                "Awaiting explicit triage",
+                Some(&explicit),
+                &explicit,
+                None,
+            )
+            .expect("create genuinely Open unlinked ticket");
+        assert_eq!(ticket.status, TicketStatus::Open);
+        assert!(ticket.linked_task_id.is_none());
+        assert!(
+            self.rt.list_tasks(Some(&self.pid)).is_empty(),
+            "ticket creation must not launch a dispatch"
+        );
+        ticket.ticket_id
+    }
+
     fn memory_items(&self, root: &TaskSnapshot) -> Vec<AgentInboxItem> {
         self.rt
             .list_inbox_items(
@@ -383,6 +408,133 @@ async fn ticket_resolve_memory_inbox_write_failure_is_isolated() {
     let mut events = fixture.rt.subscribe_events();
     fixture.close(&good, Some(&good_ticket)).await;
     fixture.assert_success_branch(&good, &mut events);
+}
+
+// Replay the reconcile regression in a child process so the failure report can be asserted
+// exactly, with no production capture hook.
+fn replay_reconcile_with_stderr(name: &str) -> bool {
+    if std::env::var("BUG0103_RECONCILE_CHILD").as_deref() == Ok(name) {
+        return false;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env("BUG0103_RECONCILE_CHILD", name)
+        .output()
+        .expect("run real reconcile child test");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    print!("{stdout}");
+    eprint!("{stderr}");
+    assert!(
+        output.status.success(),
+        "real reconcile child failed: {}",
+        output.status
+    );
+    let evidence = stdout
+        .lines()
+        .find(|line| line.starts_with("BUG0103 reconcile failure evidence "))
+        .expect("reconcile failure evidence line");
+    let ticket = evidence
+        .split_whitespace()
+        .find_map(|part| part.strip_prefix("ticket="))
+        .expect("evidence ticket id");
+    let expected = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("BUG0103 expected_error="))
+        .expect("actual rename failure reason");
+    let diagnostic = stderr
+        .lines()
+        .find(|line| {
+            line.contains("reconcile legacy-orphan ticket inbox wake failed for ticket_id=")
+                && line.contains(ticket)
+        })
+        .expect("reconcile failure must record the ticket id");
+    assert!(
+        diagnostic.contains(expected),
+        "original io/OS error must be preserved: {diagnostic}"
+    );
+    true
+}
+
+#[test]
+fn reconcile_legacy_orphan_ticket_keeps_open_and_retries_inbox_on_disk_failure() {
+    if replay_reconcile_with_stderr(
+        "reconcile_legacy_orphan_ticket_keeps_open_and_retries_inbox_on_disk_failure",
+    ) {
+        return;
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let fixture = runtime.block_on(Fixture::new());
+    let ticket_id = fixture.open_unlinked_ticket();
+    let target = format!("{}:explicit", fixture.pid);
+    let dedupe = format!("legacy-orphan-ticket:{ticket_id}");
+    fixture.inject_directory();
+    let mut events = fixture.rt.subscribe_events();
+    fixture.rt.reconcile_global_ticket_and_bug_states();
+    let persisted = fixture
+        .rt
+        .list_structured_tickets(Some(&fixture.pid))
+        .into_iter()
+        .find(|t| t.ticket_id == ticket_id)
+        .expect("reconcile must never drop the persistent ticket");
+    let orphan_items = fixture
+        .rt
+        .list_inbox_items(Some(&target), Some(InboxCategory::Task), true)
+        .into_iter()
+        .filter(|it| it.dedupe_key.as_deref() == Some(dedupe.as_str()))
+        .collect::<Vec<_>>();
+    let published = memory_events(&mut events, &target);
+    println!(
+        "BUG0103 reconcile failure evidence ticket={ticket_id} status={:?} items={:?} events={}",
+        persisted.status,
+        orphan_items.iter().map(|it| &it.id).collect::<Vec<_>>(),
+        json!(published)
+    );
+    assert_eq!(
+        persisted.status,
+        TicketStatus::Open,
+        "failed inbox persistence must keep the ticket Open"
+    );
+    assert!(
+        orphan_items.is_empty(),
+        "failed inbox save published phantom items: {orphan_items:?}"
+    );
+    assert!(
+        published.is_empty(),
+        "failed inbox save emitted inbox.updated: {published:?}"
+    );
+    assert!(fixture.inbox_path().is_dir());
+    fixture.restore_directory();
+    fixture.rt.reconcile_global_ticket_and_bug_states();
+    let retried = fixture
+        .rt
+        .list_inbox_items(Some(&target), Some(InboxCategory::Task), true)
+        .into_iter()
+        .filter(|it| it.dedupe_key.as_deref() == Some(dedupe.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(retried.len(), 1, "next reconcile tick must publish once");
+    let item = &retried[0];
+    assert_eq!(item.ref_ticket_id.as_deref(), Some(ticket_id.as_str()));
+    assert_eq!(item.status, InboxItemStatus::Queued);
+    let on_disk: Vec<AgentInboxItem> =
+        serde_json::from_str(&std::fs::read_to_string(fixture.inbox_path()).unwrap()).unwrap();
+    assert_eq!(on_disk.iter().filter(|it| it.id == item.id).count(), 1);
+    let reloaded = KernelRuntime::new(fixture.rt.config.clone(), true);
+    let recovered = reloaded
+        .list_inbox_items(Some(&target), Some(InboxCategory::Task), true)
+        .into_iter()
+        .filter(|it| it.dedupe_key.as_deref() == Some(dedupe.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(recovered.len(), 1, "reload must not duplicate the item");
+    assert_eq!(recovered[0].id, item.id);
+    assert_eq!(recovered[0].ref_ticket_id, item.ref_ticket_id);
+    println!(
+        "BUG0103 reconcile recovery ticket={ticket_id} item_id={} disk_id={} reload_id={}",
+        item.id, item.id, recovered[0].id
+    );
 }
 
 #[test]
