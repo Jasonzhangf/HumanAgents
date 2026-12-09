@@ -14,6 +14,38 @@ function normalizeUrl(raw) {
   return String(raw || '').trim().replace(/\/+$/, '');
 }
 
+const READONLY_ACP_METHODS = new Set([
+  'meta/get',
+  'nodes/list',
+  'tasks/list',
+  'tasks/get',
+  'tickets/list',
+  'bugs/list',
+  'approvals/inbox',
+  'runtime/status',
+  'workspaces/list',
+]);
+
+export function isReadOnlyNodeRequest(path, options = {}) {
+  if (options.readOnly === true) return true;
+  if (options.readOnly === false) return false;
+  const cleanPath = String(path || '').split('?')[0];
+  if (cleanPath === '/acp') {
+    let acpMethod = typeof options.acpMethod === 'string' ? options.acpMethod : '';
+    if (!acpMethod && typeof options.body === 'string') {
+      try {
+        acpMethod = String(JSON.parse(options.body)?.method || '');
+      } catch {
+        acpMethod = '';
+      }
+    }
+    // Unknown ACP methods are treated as writes (never auto-retried).
+    return READONLY_ACP_METHODS.has(acpMethod);
+  }
+  const method = String(options.method || 'GET').toUpperCase();
+  return method === 'GET' || method === 'HEAD';
+}
+
 /**
  * Isolated multi-node connection pool for decoupled Web / Mac / Mobile UIs.
  * - Discovers cluster nodes from a single anchor Daemon (`GET /api/nodes`).
@@ -158,24 +190,44 @@ export class NodeConnectionPool {
   async requestNode(nodeId, path, options = {}) {
     const transport = this.resolveNodeTransport(nodeId);
     const client = this.getNodeClient(nodeId);
+    const reqOptions = { ...options };
+    if (options.idempotencyKey) {
+      reqOptions.headers = {
+        ...(options.headers || {}),
+        'X-Idempotency-Key': String(options.idempotencyKey),
+      };
+    }
     try {
-      return await client.requestJson(path, options);
+      return await client.requestJson(path, reqOptions);
     } catch (err) {
-      // Network/CORS failure on direct IP (no HTTP status) -> transparently fall back to anchor proxy
+      // Network/CORS failure on direct IP (no HTTP status):
+      // - Read-only queries automatically fall back to anchor proxy.
+      // - Write commands (including unknown ACP methods) NEVER auto-retry unless explicitly
+      //   opted in with an idempotencyKey backed by server-side persistent deduplication.
       if (transport.mode === 'direct' && (err?.status === undefined || err?.status === null)) {
         this._directReachable.set(nodeId, false);
         this._clients.delete(nodeId);
-        const proxyClient = this.getNodeClient(nodeId);
-        return await proxyClient.requestJson(path, options);
+        const allowFallback = isReadOnlyNodeRequest(path, options)
+          || Boolean(options.idempotencyKey && options.allowIdempotentRetry === true);
+        if (allowFallback) {
+          const proxyClient = this.getNodeClient(nodeId);
+          return await proxyClient.requestJson(path, reqOptions);
+        }
+        const unknownErr = new Error('结果未知，请查询（直连写命令丢响应，未自动经代理重投以避免重复执行）');
+        unknownErr.unknownOutcome = true;
+        unknownErr.cause = err;
+        throw unknownErr;
       }
       throw err;
     }
   }
 
-  async acpCall(nodeId, method, params = {}) {
+  async acpCall(nodeId, method, params = {}, options = {}) {
     return this.requestNode(nodeId, '/acp', {
+      ...options,
+      acpMethod: method,
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...(options.headers || {}) },
       body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method, params }),
     });
   }

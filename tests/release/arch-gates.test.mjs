@@ -408,3 +408,84 @@ test('gate_stage1_and_stage2a_approval_inbox_narrow_port_and_negative_proofs', (
     'negative proof: tickets.jsonl bypass outside tickets.rs must be rejected',
   );
 });
+
+test('gate_stage3_gateway_no_write_guard_and_node_pool_write_fallback_safety', async () => {
+  const gwSrc = stripRustTests(fs.readFileSync(path.join(ROOT, 'crates/ha-runtime/src/gateway.rs'), 'utf8'));
+  assert.equal(/ClusterWriteGuard/.test(gwSrc), false, 'gateway.rs must not expose ClusterWriteGuard');
+  assert.equal(/impl\s+DerefMut/.test(gwSrc), false, 'gateway.rs must not expose DerefMut lock guards');
+  assert.equal(/\bfn\s+write_cluster\b/.test(gwSrc), false, 'OrchestrationGateway must not expose write_cluster');
+  assert.ok(
+    /\bfn\s+publish_local_infra_state\b/.test(gwSrc),
+    'OrchestrationGateway must expose explicit publish_local_infra_state command',
+  );
+
+  const poolMod = await import(new URL('../../docs/ui/api/node-pool.js', import.meta.url).href);
+  assert.equal(poolMod.isReadOnlyNodeRequest('/api/meta', { method: 'GET' }), true);
+  assert.equal(poolMod.isReadOnlyNodeRequest('/api/tasks', { method: 'POST' }), false);
+  assert.equal(poolMod.isReadOnlyNodeRequest('/acp', { method: 'POST', acpMethod: 'tasks/list' }), true);
+  assert.equal(poolMod.isReadOnlyNodeRequest('/acp', { method: 'POST', acpMethod: 'unknown/write' }), false);
+
+  const calls = [];
+  const pool = poolMod.createNodePool({
+    anchorBaseUrl: 'http://100.64.0.1:10086',
+    clientFactory: (baseUrl) => ({
+      requestJson: async (p, opts = {}) => {
+        calls.push({ baseUrl, path: p, method: opts.method || 'GET', headers: opts.headers || {} });
+        if (baseUrl === 'http://100.64.0.1:10086' && p === '/api/nodes') {
+          return {
+            ok: true,
+            selfNodeId: 'ceo-node',
+            activeCeoNodeId: 'ceo-node',
+            nodes: [
+              { nodeId: 'ceo-node', isSelf: true, online: true, endpointUrl: 'http://100.64.0.1:10086' },
+              { nodeId: 'worker-w', isSelf: false, online: true, endpointUrl: 'http://100.64.0.3:10086', proxyBase: '/api/nodes/worker-w/proxy' },
+            ],
+          };
+        }
+        if (baseUrl === 'http://100.64.0.3:10086') {
+          throw new Error('ECONNRESET');
+        }
+        return { ok: true, via: baseUrl, headers: opts.headers || {} };
+      },
+      getDaemonMeta: async () => ({ ok: true }),
+    }),
+  });
+  await pool.discoverNodes();
+
+  // Normal write POST dropping direct connection must NOT auto-retry via anchor proxy
+  let writeErr = null;
+  try {
+    await pool.requestNode('worker-w', '/api/tasks', { method: 'POST', body: '{}' });
+  } catch (e) {
+    writeErr = e;
+  }
+  assert.ok(writeErr && writeErr.unknownOutcome === true, 'dropped write must report unknownOutcome');
+  const proxyWriteCalls = calls.filter((c) => c.baseUrl.includes('/proxy') && c.path === '/api/tasks');
+  assert.equal(proxyWriteCalls.length, 0, 'normal write must trigger ZERO proxy retries');
+
+  // Unknown ACP method dropping direct connection must NOT auto-retry via anchor proxy
+  pool._directReachable.delete('worker-w');
+  pool._clients.delete('worker-w');
+  let acpErr = null;
+  try {
+    await pool.acpCall('worker-w', 'custom/mutate', { x: 1 });
+  } catch (e) {
+    acpErr = e;
+  }
+  assert.ok(acpErr && acpErr.unknownOutcome === true, 'dropped unknown ACP call must report unknownOutcome');
+  const proxyAcpCalls = calls.filter((c) => c.baseUrl.includes('/proxy') && c.path === '/acp');
+  assert.equal(proxyAcpCalls.length, 0, 'unknown ACP method must trigger ZERO proxy retries');
+
+  // Explicit idempotent write retry forwards the same X-Idempotency-Key header
+  pool._directReachable.delete('worker-w');
+  pool._clients.delete('worker-w');
+  const idemRes = await pool.requestNode('worker-w', '/api/tickets', {
+    method: 'POST',
+    body: '{}',
+    idempotencyKey: 'idem-key-123',
+    allowIdempotentRetry: true,
+  });
+  assert.equal(idemRes.ok, true);
+  assert.equal(idemRes.headers['X-Idempotency-Key'], 'idem-key-123');
+  pool.dispose();
+});

@@ -21,8 +21,7 @@ impl KernelRuntime {
             ));
         }
 
-        let (dispatch, peer_online) = {
-            let mut cluster = self.write_cluster();
+        let (dispatch, peer_online) = self.mutate_cluster(|cluster| -> Result<_, KernelError> {
             if cluster.role != ClusterNodeRole::ActiveCeo {
                 return Err(KernelError::Invalid(
                     "only active_ceo can originate cross-machine ticket dispatch".into(),
@@ -85,7 +84,7 @@ impl KernelRuntime {
             let payload = serde_json::to_value(&dispatch).unwrap_or_else(|_| json!({}));
             if !peer_online {
                 enqueue_outbox_item(
-                    &mut cluster,
+                    cluster,
                     PendingClusterOutboxItem {
                         id: msg_id,
                         target_node_id: target.to_string(),
@@ -95,8 +94,8 @@ impl KernelRuntime {
                     },
                 );
             }
-            (dispatch, peer_online)
-        };
+            Ok((dispatch, peer_online))
+        })?;
 
         self.persist_cluster_state();
         self.gateway_broadcast("cluster.updated", json!({ "cluster": self.cluster_status() }));
@@ -117,18 +116,18 @@ impl KernelRuntime {
                     .await
                     .is_err()
                 {
-                    let mut cluster = rt.write_cluster();
-                    enqueue_outbox_item(
-                        &mut cluster,
-                        PendingClusterOutboxItem {
-                            id: dispatch_c.message_id.clone(),
-                            target_node_id: target_s,
-                            topic: CLUSTER_TICKET_DISPATCH_PROTOCOL.to_string(),
-                            payload,
-                            created_at_ms: now_epoch_ms(),
-                        },
-                    );
-                    drop(cluster);
+                    rt.mutate_cluster(|cluster| {
+                        enqueue_outbox_item(
+                            cluster,
+                            PendingClusterOutboxItem {
+                                id: dispatch_c.message_id.clone(),
+                                target_node_id: target_s,
+                                topic: CLUSTER_TICKET_DISPATCH_PROTOCOL.to_string(),
+                                payload,
+                                created_at_ms: now_epoch_ms(),
+                            },
+                        );
+                    });
                     rt.persist_cluster_state();
                 }
             });
@@ -174,16 +173,16 @@ impl KernelRuntime {
             None
         };
 
-        let newly_accepted = {
-            let mut cluster = self.write_cluster();
-            record_incoming_ticket_dispatch(
-                &mut cluster,
-                &dispatch,
-                created_local_ticket_id.clone(),
-                now,
-            )
-            .map_err(KernelError::Invalid)?
-        };
+        let newly_accepted = self
+            .mutate_cluster(|cluster| {
+                record_incoming_ticket_dispatch(
+                    cluster,
+                    &dispatch,
+                    created_local_ticket_id.clone(),
+                    now,
+                )
+            })
+            .map_err(KernelError::Invalid)?;
         self.persist_cluster_state();
         self.gateway_broadcast("cluster.updated", json!({ "cluster": self.cluster_status() }));
         Ok(json!({
@@ -205,8 +204,7 @@ impl KernelRuntime {
         block_reason: Option<String>,
     ) -> Result<Value, KernelError> {
         let now = now_epoch_ms();
-        let (report, origin_online) = {
-            let mut cluster = self.write_cluster();
+        let (report, origin_online) = self.mutate_cluster(|cluster| -> Result<_, KernelError> {
             let rec = cluster
                 .remote_tickets
                 .get(ticket_id)
@@ -227,7 +225,7 @@ impl KernelRuntime {
                 lease_epoch: cluster.lease_epoch,
                 sent_at_ms: now,
             };
-            apply_ticket_report(&mut cluster, &report, now).map_err(KernelError::Invalid)?;
+            apply_ticket_report(cluster, &report, now).map_err(KernelError::Invalid)?;
             let origin_online = cluster
                 .peers
                 .get(&rec.issuer_node_id)
@@ -236,7 +234,7 @@ impl KernelRuntime {
             if !origin_online {
                 let payload = serde_json::to_value(&report).unwrap_or_else(|_| json!({}));
                 enqueue_outbox_item(
-                    &mut cluster,
+                    cluster,
                     PendingClusterOutboxItem {
                         id: msg_id,
                         target_node_id: rec.issuer_node_id.clone(),
@@ -246,8 +244,8 @@ impl KernelRuntime {
                     },
                 );
             }
-            (report, origin_online)
-        };
+            Ok((report, origin_online))
+        })?;
         self.persist_cluster_state();
         self.gateway_broadcast("cluster.updated", json!({ "cluster": self.cluster_status() }));
 
@@ -266,18 +264,18 @@ impl KernelRuntime {
                     .await
                     .is_err()
                 {
-                    let mut cluster = rt.write_cluster();
-                    enqueue_outbox_item(
-                        &mut cluster,
-                        PendingClusterOutboxItem {
-                            id: report_c.message_id.clone(),
-                            target_node_id: report_c.origin_node_id.clone(),
-                            topic: CLUSTER_TICKET_REPORT_PROTOCOL.to_string(),
-                            payload,
-                            created_at_ms: now_epoch_ms(),
-                        },
-                    );
-                    drop(cluster);
+                    rt.mutate_cluster(|cluster| {
+                        enqueue_outbox_item(
+                            cluster,
+                            PendingClusterOutboxItem {
+                                id: report_c.message_id.clone(),
+                                target_node_id: report_c.origin_node_id.clone(),
+                                topic: CLUSTER_TICKET_REPORT_PROTOCOL.to_string(),
+                                payload,
+                                created_at_ms: now_epoch_ms(),
+                            },
+                        );
+                    });
                     rt.persist_cluster_state();
                 }
             });
@@ -296,10 +294,9 @@ impl KernelRuntime {
         report: ClusterTicketReport,
     ) -> Result<Value, KernelError> {
         let now = now_epoch_ms();
-        let next_status = {
-            let mut cluster = self.write_cluster();
-            apply_ticket_report(&mut cluster, &report, now).map_err(KernelError::Invalid)?
-        };
+        let next_status = self
+            .mutate_cluster(|cluster| apply_ticket_report(cluster, &report, now))
+            .map_err(KernelError::Invalid)?;
         self.persist_cluster_state();
         let status_label = match next_status {
             CrossMachineTicketStatus::Completed => "已完成",
@@ -343,10 +340,7 @@ impl KernelRuntime {
 
     /// Flushes queued `pending_outbox` items for a peer once it reconnects.
     pub(crate) async fn flush_cluster_outbox_for_peer(&self, peer_node_id: &str) {
-        let items = {
-            let mut cluster = self.write_cluster();
-            drain_outbox_for_peer(&mut cluster, peer_node_id)
-        };
+        let items = self.mutate_cluster(|cluster| drain_outbox_for_peer(cluster, peer_node_id));
         if items.is_empty() {
             return;
         }
@@ -361,10 +355,11 @@ impl KernelRuntime {
             }
         }
         if !failed.is_empty() {
-            let mut cluster = self.write_cluster();
-            for item in failed {
-                enqueue_outbox_item(&mut cluster, item);
-            }
+            self.mutate_cluster(|cluster| {
+                for item in failed {
+                    enqueue_outbox_item(cluster, item);
+                }
+            });
         }
         self.persist_cluster_state();
     }
@@ -413,8 +408,7 @@ impl KernelRuntime {
         }
         let body = resp.json::<Value>().await.unwrap_or_else(|_| json!({ "ok": true }));
         let now = now_epoch_ms();
-        {
-            let mut cluster = self.write_cluster();
+        self.mutate_cluster(|cluster| {
             cluster.last_ceo_heartbeat_ms = now;
             if let Some(ceo_id) = body
                 .get("activeCeoNodeId")
@@ -424,7 +418,7 @@ impl KernelRuntime {
             {
                 cluster.active_ceo_node_id = Some(ceo_id.to_string());
             }
-        }
+        });
         Ok(body)
     }
 

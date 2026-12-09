@@ -230,7 +230,7 @@ impl KernelRuntime {
         let crate::gateway::LocalInfraState {
             local_node_id, account_id, role, lease_epoch, sync_version,
             live_tasks, waiting_tasks, projects,
-        } = self.local_infra_state();
+        } = self.publish_local_infra_state();
 
         let system_metrics = self.latest_system_metrics();
         let power_mode = Some(self.power_mode_config());
@@ -266,10 +266,9 @@ impl KernelRuntime {
     /// persists `cluster-state.json` + `node.json`, and returns the `CeoHandover` envelope.
     pub fn promote_local_to_active_ceo(self: &Arc<Self>) -> ClusterEnvelope {
         let now = now_epoch_ms();
-        {
-            let mut cluster = self.write_cluster();
-            promote_to_active_ceo(&mut cluster, now);
-        }
+        self.mutate_cluster(|cluster| {
+            promote_to_active_ceo(cluster, now);
+        });
         self.persist_cluster_state();
         let env = self.build_local_infra_envelope(ClusterEnvelopeKind::CeoHandover, None);
         self.gateway_broadcast("cluster.updated", json!({ "cluster": self.cluster_status() }));
@@ -289,10 +288,7 @@ impl KernelRuntime {
     pub fn receive_cluster_envelope(self: &Arc<Self>, env: ClusterEnvelope) -> Result<Value, KernelError> {
         let now = now_epoch_ms();
         let peer_id = env.from_node_id.clone();
-        let outcome = {
-            let mut cluster = self.write_cluster();
-            apply_cluster_envelope(&mut cluster, &env, now)
-        };
+        let outcome = self.mutate_cluster(|cluster| apply_cluster_envelope(cluster, &env, now));
         match outcome {
             EnvelopeApplyOutcome::RejectedStaleEpoch {
                 current_epoch,
@@ -348,11 +344,10 @@ impl KernelRuntime {
                     let _ = rt.sync_with_ceo_url(ceo_url).await;
                 }
                 let now = now_epoch_ms();
-                let (role, active_ceo, should_elect) = {
-                    let mut cluster = rt.write_cluster();
-                    refresh_peer_liveness(&mut cluster, now, DEFAULT_CEO_LEASE_TTL_MS);
+                let (role, active_ceo, should_elect) = rt.mutate_cluster(|cluster| {
+                    refresh_peer_liveness(cluster, now, DEFAULT_CEO_LEASE_TTL_MS);
                     let elect = matches!(
-                        evaluate_lease_timeout(&cluster, now, DEFAULT_CEO_LEASE_TTL_MS),
+                        evaluate_lease_timeout(cluster, now, DEFAULT_CEO_LEASE_TTL_MS),
                         LeaseCheckOutcome::ShouldElect { .. }
                     );
                     (
@@ -360,7 +355,7 @@ impl KernelRuntime {
                         cluster.active_ceo_node_id.clone(),
                         elect,
                     )
-                };
+                });
                 if role == ClusterNodeRole::LocalPresident && should_elect && rt.configured_ceo_url().is_none() {
                     let _ = rt.promote_local_to_active_ceo();
                     continue;

@@ -6,9 +6,9 @@
 use crate::{KernelRuntime, RuntimeState, WorkspaceRegistry};
 use ha_operators::cluster_op::{ClusterState, RemoteProjectSummary};
 use ha_types::{TaskSnapshot, TaskStatus};
-use std::ops::{Deref, DerefMut};
+use std::ops::Deref;
 use std::path::Path;
-use std::sync::{RwLockReadGuard, RwLockWriteGuard};
+use std::sync::RwLockReadGuard;
 
 pub struct ClusterReadGuard<'a>(RwLockReadGuard<'a, RuntimeState>);
 
@@ -16,21 +16,6 @@ impl Deref for ClusterReadGuard<'_> {
     type Target = ClusterState;
     fn deref(&self) -> &ClusterState {
         &self.0.cluster
-    }
-}
-
-pub struct ClusterWriteGuard<'a>(RwLockWriteGuard<'a, RuntimeState>);
-
-impl Deref for ClusterWriteGuard<'_> {
-    type Target = ClusterState;
-    fn deref(&self) -> &ClusterState {
-        &self.0.cluster
-    }
-}
-
-impl DerefMut for ClusterWriteGuard<'_> {
-    fn deref_mut(&mut self) -> &mut ClusterState {
-        &mut self.0.cluster
     }
 }
 
@@ -90,9 +75,18 @@ pub trait OrchestrationGateway {
         max_bytes: u64,
     ) -> Vec<ha_types::JournalEntry>;
     fn read_cluster(&self) -> ClusterReadGuard<'_>;
-    fn write_cluster(&self) -> ClusterWriteGuard<'_>;
-    fn local_infra_state(&self) -> LocalInfraState;
+    /// Explicit publish command: atomically increments `sync_version` and captures the matching
+    /// local workspace/task projection within a single critical section.
+    fn publish_local_infra_state(&self) -> LocalInfraState;
     fn task_and_cluster_snapshot(&self) -> (Vec<TaskSnapshot>, ClusterState);
+}
+
+impl KernelRuntime {
+    /// Crate-internal scoped mutation of cluster state; never leaks a raw `RwLockWriteGuard`.
+    pub(crate) fn mutate_cluster<R>(&self, f: impl FnOnce(&mut ClusterState) -> R) -> R {
+        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+        f(&mut st.cluster)
+    }
 }
 
 impl OrchestrationGateway for KernelRuntime {
@@ -197,16 +191,12 @@ impl OrchestrationGateway for KernelRuntime {
         ClusterReadGuard(self.state.read().unwrap_or_else(|e| e.into_inner()))
     }
 
-    fn write_cluster(&self) -> ClusterWriteGuard<'_> {
-        ClusterWriteGuard(self.state.write().unwrap_or_else(|e| e.into_inner()))
-    }
-
     fn task_and_cluster_snapshot(&self) -> (Vec<TaskSnapshot>, ClusterState) {
         let st = self.state.read().unwrap_or_else(|e| e.into_inner());
         (st.tasks.values().cloned().collect(), st.cluster.clone())
     }
 
-    fn local_infra_state(&self) -> LocalInfraState {
+    fn publish_local_infra_state(&self) -> LocalInfraState {
         let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
         st.cluster.sync_version = st.cluster.sync_version.saturating_add(1);
         let mut proj_map = std::collections::BTreeMap::new();
