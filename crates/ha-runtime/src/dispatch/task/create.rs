@@ -404,15 +404,29 @@ impl KernelRuntime {
                     .and_then(|v| v.as_str())
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
-                let inherited_ticket_bug_ids: Vec<String> = explicit_ticket_arg_early
+                let referenced_ticket = explicit_ticket_arg_early
                     .or(snap.ticket_id.as_deref())
                     .and_then(|tid_ref| {
                         self.list_structured_tickets(Some(dispatch_proj))
                             .into_iter()
                             .find(|t| t.ticket_id == tid_ref)
-                            .map(|t| t.bug_ids)
-                    })
+                    });
+                let inherited_ticket_bug_ids: Vec<String> = referenced_ticket
+                    .as_ref()
+                    .map(|t| t.bug_ids.clone())
                     .unwrap_or_default();
+                // Migration grandfathering: existing open pre-migration legacy tickets (`kind="task"`,
+                // empty `bugIds`) already in the system are allowed to be dispatched/continued via
+                // explicit `ticketId` without blocking in-flight work; brand-new dispatches MUST
+                // strictly classify and attach valid `bugIds`.
+                let is_legacy_grandfathered_ticket = referenced_ticket
+                    .as_ref()
+                    .map(|t| {
+                        !matches!(t.status, ha_types::TicketStatus::Resolved | ha_types::TicketStatus::Rejected)
+                            && t.kind.eq_ignore_ascii_case("task")
+                            && t.bug_ids.is_empty()
+                    })
+                    .unwrap_or(false);
                 let is_top_level_business_dispatch = matches!(
                     caller_role,
                     ha_types::ConsoleAgentRole::Explicit
@@ -421,7 +435,7 @@ impl KernelRuntime {
                 ) && !explicit_requested_reviewer;
                 if is_top_level_business_dispatch && parsed_task_kind.is_none() {
                     return Some(err(
-                        "派发契约拒绝：顶层 task.create 必须先声明分类 taskKind（简单/快速/只读用 simple / fast / search，可不挂单；开发/修复/工程任务用 debug / dev / work，必须挂有效 bugIds=[...]）。".to_string(),
+                        "[ERP 派发门禁拒绝] 缺少必填分类字段 `taskKind`。\n可选下一步：\n1. 简单问答 / 快速小改 / 只读调研：传 `taskKind=\"simple\" | \"fast\" | \"search\"`（免挂 `bugIds` 与系统性 Review）；\n2. 排障 / 开发 / 工程任务：先查重或建单（`bug.search` -> `bug.create`），再传 `taskKind=\"debug\" | \"dev\" | \"work\"` 与有效 `bugIds=[\"BUG-...\" / \"FEAT-...\"]`。\n（详见内置 Skill `internal-collaboration-ticket`）".to_string(),
                     ));
                 }
                 let effective_raw_bug_ids = if !raw_bug_ids.is_empty() {
@@ -429,7 +443,7 @@ impl KernelRuntime {
                 } else {
                     inherited_ticket_bug_ids
                 };
-                let (require_bug_for_task, expected_bug_kind_for_task, kind_label_for_task) =
+                let (mut require_bug_for_task, expected_bug_kind_for_task, kind_label_for_task) =
                     if is_top_level_business_dispatch {
                         match parsed_task_kind {
                             Some(ha_types::TaskKind::Debug) => {
@@ -445,6 +459,9 @@ impl KernelRuntime {
                     } else {
                         (false, None, "subagent")
                     };
+                if is_legacy_grandfathered_ticket && effective_raw_bug_ids.is_empty() {
+                    require_bug_for_task = false;
+                }
                 let bug_ids = match self.validate_dispatch_bug_ids(
                     dispatch_proj,
                     expected_bug_kind_for_task,

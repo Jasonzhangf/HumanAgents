@@ -1,26 +1,41 @@
 ---
 name: internal-collaboration-ticket
-description: HumanAgent 内部跨项目协作、Bug 提单、任务委派与结构化讨论 SOP（明确何时使用 comm.send、ticket.create、bug.create、task.create 与 permission.request）。
+description: HumanAgent Ticket ERP 状态流转、角色分工与门禁验收规范（明确 CEO / 显式 / 隐式 / Worker / Reviewer 在派发、执行、独立 .md Review、打回返工、交付验收与存量迁移各阶段的必填字段、前置动作与可选路径）。
 ---
 
-# HumanAgent 内部协作与 Ticket 规范
+# HumanAgent Ticket ERP 协作与状态流转规范
 
-在 HumanAgent 中，每个工作区项目与全局总控节点（`global`）彼此平行、独立维护各自的 Session、Board 和 Ticket。不要猜测跨项目协作方式，严格按以下规则选用内置工具：
+HumanAgent 的 Ticket 是覆盖跨项目与项目内交付的 ERP 工单系统：内核在每个状态迁移口做被动硬校验（缺必填字段或类型不匹配时直接拒绝并给出可选下一步），各角色在当前状态下按本 Skill 主动执行对应动作，推进工单进入下一阶段。
 
-## 1. 工具选型矩阵
+## 1. 角色 × 阶段 ERP 状态流转表
+
+| 当前阶段 | 责任角色 | 进入下一步前必须主动完成的动作 | 内核卡控字段 | 可选路径 / 分支 |
+| --- | --- | --- | --- | --- |
+| 1. 接单与分类 | `CEO` / `Explicit` | 先判断请求属于「免挂单轻任务」还是「工程开发/排障」，再查重 `bug.search` / `ticket.list` | `kind` / `taskKind` 必填；严禁使用模糊 `kind="task"` | A. 简单问答/快速小改/只读调研/讨论 -> `simple` / `fast` / `search` / `discussion`（免挂 `bugIds`）<br>B. Bug/排障/需求/开发/工程 -> 先建或复用未关闭 Bug/Feature，再挂 `bugIds` |
+| 2. 建单与派发 | `CEO` / `Explicit` | 跨项目或跨角色建单调 `ticket.create`；本项目内派发调 `task.create` | `bug`/`debug` 须挂未关闭 `BUG-*`；`feature` 须挂未关闭 `FEAT-*`；`dev`/`work` 须挂有效未关闭 `BUG-*` 或 `FEAT-*`（无效 ID 严禁静默丢弃） | A. 新任务 -> 严格按分类与 `bugIds` 派发<br>B. 已有存量旧单（迁移前 `kind="task"` 且未关闭）-> 显式传既有 `ticketId` 续办（免重新补挂单）<br>C. 仅跨项目沟通同步 -> 用 `comm.send` |
+| 3. 执行编排 | `Implicit` / `Worker` | 在独占 worktree 定位根因、实施修复并完成真实入口验证 | 子任务遵循 `writeScope` 与 `dependsOn` | A. `simple` / `fast` / `search` -> 完成后直接 `turn.end(succeeded)` / `ticket.resolve`<br>B. `debug` / `dev` / `work` -> 交付前必须先进入阶段 4（主动派独立 Reviewer） |
+| 4. 交付前独立审查 | `Implicit` 发起 -> `Reviewer` 执行 | `Implicit` 在交付前主动调用 `task.create(subagentRole="reviewer", ...)`；`Reviewer` 只读核查代码与证据后，先调用 `review.write_report(content, title?)` 生成独立 `.md` 报告，再调用 `turn.end` | 仅 `Reviewer` 可调用 `review.write_report`；`Reviewer` 的 `turn.end(succeeded)` 必须显式传 `verdict`（`ok` / `rejected`）与匹配 `review.write_report` 的独立 `.md` `reportPath`（严禁内联文本或引用无关 `.md`） | 内核自动签发不可伪造的 `ReviewReceipt`（含 `reviewTicketId`、模型、`verdict`、摘要与 `.md` 路径）并写入父任务日志与 `tickets.jsonl` 父/根 Ticket |
+| 5. 审查打回返工 | `Implicit` | 当最新回执为 `verdict="rejected"` 时，读取回执中的 `.md` 报告路径逐项修复，修复后重新派发 `Reviewer` 复核 | 最新 `ReviewReceipt` 为 `rejected` 时禁止 `turn.end(succeeded)` / `ticket.resolve` | A. 第 1–2 轮打回 -> 退回 Worker 修复并重审<br>B. 满 2 轮未收敛或发现上游阻断 -> 退回 `Explicit` / `CEO` 或 `ticket.reject` |
+| 6. 交付验收与结案 | `Implicit` -> `Explicit` / `CEO` | 核对 Ticket 上挂载的 `reviewReceipts`（Review 子单号、结论 `ok`、独立 `.md` 报告与实测证据），然后收口 | `debug` / `dev` / `work` 的 `turn.end(succeeded)`、`ticket.resolve`、`task.close(succeeded)` 强校验最新 `ReviewReceipt.verdict == "ok"` 且 `.md` 文件存在非空；摘要必填 | A. 正常结案 -> `ticket.resolve` + 显式 `bug.update(status="resolved", ...)` + `task.close`<br>B. 重复/过时/放弃 -> `ticket.reject(reason="...")` + `bug.update(status="closed", resolution="obsolete: ...")`<br>C. 仅关闭过程子任务保留业务 Ticket -> `task.close(..., preserveTicket=true)` |
+
+## 2. 工具选型速查
 
 | 场景 | 必用工具 | 目标对象 | 说明 |
 | --- | --- | --- | --- |
-| 跨项目显式 Agent 间沟通、询问、同步进度 | `comm.send` | `<targetProjectId>:explicit` 或 `global:ceo` | 用于同步信息与协商，不直接侵入对方工作区代码 |
-| 委派跨项目任务给对方项目处理 | `ticket.create` (`kind="task"`) | 目标项目 `projectId` + `assigneeAgentKey` | 建单后系统自动通知目标项目显式 Agent 接单 |
-| 记录或查重 Bug / 缺陷 / 回归 | `bug.search` -> `bug.create` / `bug.reopen` | 归属项目 `projectId` | 先查重再提单，保留复现入口与源码定位 |
-| 发起架构/需求/语义冲突的结构化内部讨论 | `ticket.create` (`kind="discussion"`) | 相关项目 `projectId` | 用 Ticket 留痕讨论结论，不要散落在临时消息中 |
-| 本项目内拆分子任务并发执行 | `task.create` | 本项目 `<proj>:implicit` | 仅限本项目内部执行，写明 `dependsOn` / `writeScope` |
-| 权限不足或遇到外部阻断需要审批 | `permission.request` | 自动沿发起链路逐层上报 | 上级有权限直接用 `approval.approve` / `approval.reject`，无权用 `approval.escalate` 上报至 CEO / 人类 |
+| 跨项目显式 Agent 间沟通、同步进度 | `comm.send` | `<targetProjectId>:explicit` 或 `global:ceo` | 同步信息与协商，不直接侵入对方代码 |
+| 派发免挂单轻任务 | `ticket.create`（`kind="simple"\|"fast"\|"search"\|"discussion"`）或 `task.create`（`taskKind="simple"\|"fast"\|"search"`） | 目标项目显式或本项目隐式 | 免挂 `bugIds` 与系统性 Review |
+| 派发工程开发/排障任务 | 先 `bug.search` -> `bug.create`，再 `ticket.create`（`kind="bug"\|"debug"\|"feature"\|"dev"\|"work"`, `bugIds=[...]`）或 `task.create`（`taskKind="debug"\|"dev"\|"work"`, `bugIds=[...]`） | 目标项目显式或本项目隐式 | 派发入口强制校验单号存在、未关闭且类型匹配 |
+| 独立只读审查产报告 | `review.write_report({ content, title? })` + `turn.end({ outcome: "succeeded", verdict, reportPath, summary })` | 仅 `SubagentRole::Reviewer` | 严禁内联代替报告；内核自动回写 `ReviewReceipt` 到 Ticket |
+| 交付收口或退单作废 | `ticket.resolve({ ticketId, summary })` / `ticket.reject({ ticketId, reason })` | 对应 Ticket | 工程单 `ticket.resolve` 强卡独立 `.md` Review 回执；作废/重复走 `ticket.reject` |
+| 权限不足或遇到外部阻断 | `permission.request` | 自动沿发起链路逐层上报 | 上级有权限直接 `approval.approve` / `approval.reject`；不可自决时 `approval.escalate` |
 
-## 2. 发现问题时的标准处置流程
+## 3. 存量任务迁移策略（升级不中断在途任务）
 
-1. 先调用 `ticket.list(projectId)` 或 `bug.search(...)` 确认是否已有同类记录，避免重复提单。
-2. 若无同类记录，调用 `ticket.create(projectId, title, kind, description, assigneeAgentKey)` 或 `bug.create(...)`，写明现象、复现入口、源码位置与期望验收结果。
-3. 如需紧急协调或补充上下文，再配合 `comm.send` 通知对方项目的显式 Agent。
-4. 严禁越权直接修改其他项目的代码目录、直接访问其他项目的 `:implicit`，或将其他项目任务混入本项目的 Board。
+1. 已派发且正在运行的任务不会被派发门禁打断，可继续执行并正常派生内部 `worker` / `reviewer`。
+2. 迁移前已创建且尚未关闭的旧 `kind="task"` Ticket，允许显式 Agent 传入既有 `ticketId` 继续派发推进，不强制补建 Bug 单；但所有新建派发严格走新分类与 `bugIds` 校验。
+3. 在途工程任务执行完毕准备交付（`turn.end(succeeded)` / `ticket.resolve` / `task.close`）时，若尚未有独立 `.md` Review 回执，门禁会拒绝交付并明确提示缺失字段与可选动作——此时隐式 Agent 应按本 Skill 阶段 4 主动派发独立 `reviewer` 生成 `.md` 报告并取得 `verdict="ok"` 回执，随后即可顺利结案。
+
+## 4. 跨项目封装红线
+
+1. 严禁越权直接修改其他项目的代码目录、直接访问其他项目的 `:implicit`，或将其他项目任务混入本项目的 Board。
+2. 跨项目协作一律挂单到目标项目的 `<projectId>:explicit`，由目标项目显式 Agent 自行拆解、执行并在结案后回传。

@@ -23,3 +23,11 @@ description: HumanAgent 并发 DAG 拆解、瓶颈优先与任务完结/Checklis
 2. 重新核对剩余 DAG 拓扑是否因本轮新发现而变更：
    - 若有新缺口、前提变化或写域变更：增删/重连子任务并同步更新 `plan.update` checklist。
    - 若 DAG 无变更且仍有就绪节点：立即继续拉满并发推进，直到全部收口。
+
+## 四、交付前 ERP 验收前置自检（先主动 Review 再交付）
+在调用 `turn.end(outcome="succeeded")` 或 `ticket.resolve` 交付任务之前，先核对当前任务分类（详见 `internal-collaboration-ticket` Skill）：
+1. `simple` / `fast` / `search` 任务：免系统性 Review，验证完成后直接 `turn.end(outcome="succeeded", summary="...")` 或 `ticket.resolve` 交付。
+2. `debug` / `dev` / `work` 工程任务（含迁移前已在途执行的同类任务）：
+   - 交付前必须先主动派发独立只读 `task.create(subagentRole="reviewer", title="...", directive="...")`，由 Reviewer 调用 `review.write_report` 写入独立 `.md` 报告并通过 `turn.end(outcome="succeeded", verdict="ok"|"rejected", reportPath="...", summary="...")` 签发不可伪造的 `ReviewReceipt`（自动挂到当前任务与父 Ticket）。
+   - 若 Reviewer 打回（`verdict="rejected"`）：按报告路径逐项退回 Worker 修复并重审（最多 2 轮，满 2 轮未收敛则交回 Explicit/CEO 裁决或 `ticket.reject`）。
+   - 仅当最新 `ReviewReceipt.verdict == "ok"` 且独立 `.md` 报告存在非空后，再调用 `ticket.resolve` 与 `turn.end(outcome="succeeded", summary="...")` 正式交付。

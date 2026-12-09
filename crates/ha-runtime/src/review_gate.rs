@@ -450,21 +450,27 @@ impl KernelRuntime {
         }
         let verify_receipt = |rec: &ha_types::ReviewReceipt| -> Result<ha_types::ReviewReceipt, String> {
             if rec.verdict != "ok" {
+                let report_hint = rec
+                    .report_path
+                    .as_deref()
+                    .map(|p| format!("（独立审查报告：`{p}`）"))
+                    .unwrap_or_default();
                 return Err(format!(
-                    "验收门禁拒绝：最新独立 Review（{} / {}）结论为 `{}`，尚未通过审查。请修复问题并重新派发独立 Reviewer 通过后再验收。",
+                    "[ERP 验收门禁拒绝] 当前阶段：审查打回待返工。最新独立 Review（{} / {}）结论为 `{}`{}，尚未通过。\n可选下一步：\n1. 按审查报告逐项修复问题并验证后，重新派发 `task.create(subagentRole=\"reviewer\")` 生成新的独立 `.md` 报告并取得 `verdict=\"ok\"`；\n2. 若连续 2 轮未收敛或确认无法继续，使用 `ticket.reject(reason=\"...\")` 或 `turn.end(outcome=\"failed\", ...)` 退回派发者。\n（详见内置 Skill `internal-collaboration-ticket`）",
                     rec.receipt_id,
                     rec.review_ticket_id.as_deref().unwrap_or(&rec.reviewer_task_id),
-                    rec.verdict
+                    rec.verdict,
+                    report_hint
                 ));
             }
             let Some(rp) = rec.report_path.as_deref() else {
                 return Err(format!(
-                    "验收门禁拒绝：审查回执 `{}` 缺少独立 .md 审查报告路径（严禁内联文本代替审查报告）。请派发独立 Reviewer 调用 review.write_report 生成独立 .md 报告后重新验收。",
+                    "[ERP 验收门禁拒绝] 审查回执 `{}` 缺少独立 `.md` 报告路径 `reportPath`（严禁内联文本代替报告）。\n可选下一步：\n1. 派发独立只读 Reviewer `task.create(subagentRole=\"reviewer\")`，由 Reviewer 调用 `review.write_report` 生成独立 `.md` 报告并 `turn.end(outcome=\"succeeded\", verdict=\"ok\", reportPath=\"...\")` 后重新交付；\n2. 若本单已过时/重复，改用 `ticket.reject(reason=\"...\")`。\n（详见内置 Skill `internal-collaboration-ticket`）",
                     rec.receipt_id
                 ));
             };
             ha_operators::review_op::validate_review_report_file(rp)
-                .map_err(|e| format!("验收门禁拒绝（审查回执 `{}`）：{e}", rec.receipt_id))?;
+                .map_err(|e| format!("[ERP 验收门禁拒绝] 审查回执 `{}` 的独立 `.md` 报告校验失败：{e}\n请重新派发独立 Reviewer 调用 `review.write_report` 生成有效 `.md` 报告并签发回执。", rec.receipt_id))?;
             Ok(rec.clone())
         };
         // 1) Check LATEST ReviewReceipt on the task itself (a newer `"rejected"` invalidates stale `"ok"`).
@@ -488,7 +494,7 @@ impl KernelRuntime {
             for child in &coding_children {
                 let Some(latest_child_rev) = child.review_receipts.last() else {
                     return Err(format!(
-                        "验收门禁拒绝：子任务 `{}`（{}）缺少独立 Reviewer 的审查回执与独立 .md 审查报告，不予验收。",
+                        "[ERP 验收门禁拒绝] 当前阶段：等待交付验收。子任务 `{}`（{}）缺失必填验收字段：`ReviewReceipt(verdict=\"ok\")` 与独立 `.md` 审查报告。\n可选下一步：\n1. 通知隐式 Agent 或直接派发独立只读 Reviewer `task.create(subagentRole=\"reviewer\")`，完成 `review.write_report` + `turn.end(verdict=\"ok\", reportPath=\"...\")` 后再验收；\n2. 若该工单作废/重复，使用 `ticket.reject(reason=\"...\")`；\n3. 若仅关闭过程子任务并保留业务 Ticket，调用 `task.close(..., preserveTicket=true)`。\n（详见内置 Skill `internal-collaboration-ticket`）",
                         child.task_id, child.title
                     ));
                 };
@@ -500,7 +506,7 @@ impl KernelRuntime {
         }
         // 3) Hard Acceptance Gate: no valid ReviewReceipt + standalone `.md` report -> REFUSE acceptance!
         Err(format!(
-            "验收门禁拒绝：任务 `{tid}` 属于需要系统性 Review 的开发/修复/工程任务，当前缺少由独立 Reviewer 签发的 ReviewReceipt（verdict=\"ok\"）与独立 .md 审查报告文件。请先派发独立 Reviewer（task.create(subagentRole=\"reviewer\")），由 Reviewer 调用 review.write_report 写入独立 .md 报告并通过 turn.end 签发回执后再验收。"
+            "[ERP 验收门禁拒绝] 当前阶段：执行完成 -> 待验收交付。任务 `{tid}` 属于需要系统性 Review 的工程任务（debug / dev / work），当前缺失必填验收字段：`ReviewReceipt(verdict=\"ok\")` 与独立 `.md` 审查报告路径。\n可选下一步：\n1. 正常交付：先派发独立只读 Reviewer `task.create(subagentRole=\"reviewer\", title=\"...\", directive=\"...\")`，由 Reviewer 调用 `review.write_report` 写入独立 `.md` 报告后调用 `turn.end(outcome=\"succeeded\", verdict=\"ok\", reportPath=\"...\", summary=\"...\")`；内核自动将回执写入本任务与 Ticket，随后即可重新 `turn.end` / `ticket.resolve`；\n2. 退回/作废：若发现重复、过时或无法交付，改用 `ticket.reject(reason=\"...\")` 或 `turn.end(outcome=\"failed\", summary=\"...\")`；\n3. 仅关闭过程任务（保留业务 Ticket）：调用 `task.close(..., preserveTicket=true)`。\n（详见内置 Skill `internal-collaboration-ticket`）"
         ))
     }
 
@@ -1631,6 +1637,240 @@ mod contract_gate_tests {
             .await
             .unwrap();
         assert!(final_end.ok, "turn.end(succeeded) after verified ok ReviewReceipt + .md MUST succeed: {}", final_end.output);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn contract_gate_migration_grandfathers_legacy_ticket_dispatch_and_guides_delivery_review() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-contract-migration-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let proj_dir = dir.join("ws-mig");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("MigWS", &proj_dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+        let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
+
+        // Simulate a pre-migration legacy open Ticket (`kind = "task"`, empty `bug_ids`) already in `tickets.jsonl`
+        let legacy_tkt = rt
+            .create_structured_ticket(
+                &proj_id,
+                "task",
+                "迁移前遗留工单",
+                "升级前已建单但无 bugIds",
+                Some(&explicit_key),
+                ha_types::DEFAULT_CEO_AGENT_KEY,
+                None,
+            )
+            .unwrap();
+        assert_eq!(legacy_tkt.kind, "task");
+        assert!(legacy_tkt.bug_ids.is_empty());
+
+        let exp_task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "显式迁移续办会话".into(),
+                    directive: "续办存量工单".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    creator_id: Some("user".into()),
+                    workspace_cwd: Some(proj_dir.display().to_string()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+
+        // 1) Continuing the pre-migration legacy ticket via explicit `ticketId` MUST NOT be blocked by bugIds gate
+        let cont_res = rt
+            .handle_kernel_tool(
+                &exp_task.snapshot.task_id,
+                &exp_task.snapshot,
+                &explicit_key,
+                &ToolCall {
+                    call_id: "mig-continue".into(),
+                    name: "task.create".into(),
+                    arguments: mk_args(json!({
+                        "title": "续办迁移前工单",
+                        "directive": "继续完成修复并验证",
+                        "taskKind": "debug",
+                        "ticketId": legacy_tkt.ticket_id,
+                        "toAgentKey": implicit_key,
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            cont_res.ok,
+            "legacy open kind=task ticket MUST be grandfathered on dispatch: {}",
+            cont_res.output
+        );
+        let imp_tid = serde_json::from_str::<Value>(&cont_res.output).unwrap()["taskId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // 2) Brand-new debug dispatch without legacy ticketId and without bugIds MUST still fail
+        let fresh_fail = rt
+            .handle_kernel_tool(
+                &exp_task.snapshot.task_id,
+                &exp_task.snapshot,
+                &explicit_key,
+                &ToolCall {
+                    call_id: "mig-fresh-fail".into(),
+                    name: "task.create".into(),
+                    arguments: mk_args(json!({
+                        "title": "新建无单号排障",
+                        "directive": "没有 bugId",
+                        "taskKind": "debug",
+                        "toAgentKey": implicit_key,
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!fresh_fail.ok, "brand-new debug dispatch without bugIds must still be rejected");
+
+        // 3) At delivery, the in-flight legacy debug task hits the ERP gate with actionable next-step guidance
+        let imp_snap = rt.get_task(&imp_tid).unwrap().snapshot;
+        let early_end = rt
+            .handle_kernel_tool(
+                &imp_tid,
+                &imp_snap,
+                &implicit_key,
+                &ToolCall {
+                    call_id: "mig-early-end".into(),
+                    name: "turn.end".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "summary": "在途任务试图直接交付",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!early_end.ok, "delivery without independent .md review must be rejected");
+        assert!(
+            early_end.output.contains("[ERP 验收门禁拒绝]")
+                && early_end.output.contains("review.write_report")
+                && early_end.output.contains("internal-collaboration-ticket"),
+            "ERP rejection must clearly guide the agent to next steps, got: {}",
+            early_end.output
+        );
+
+        // 4) Agent follows ERP guidance -> dispatches Reviewer -> writes standalone `.md` -> delivery succeeds!
+        let rev_create = rt
+            .handle_kernel_tool(
+                &imp_tid,
+                &imp_snap,
+                &implicit_key,
+                &ToolCall {
+                    call_id: "mig-spawn-rev".into(),
+                    name: "task.create".into(),
+                    arguments: mk_args(json!({
+                        "title": "存量任务交付前独立审查",
+                        "directive": "核验修复并写入独立 .md 报告",
+                        "subagentRole": "reviewer",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(rev_create.ok, "spawning reviewer must succeed: {}", rev_create.output);
+        let rev_tid = serde_json::from_str::<Value>(&rev_create.output).unwrap()["taskId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let rev_snap = rt.get_task(&rev_tid).unwrap().snapshot;
+
+        let rev_md = rt
+            .handle_kernel_tool(
+                &rev_tid,
+                &rev_snap,
+                &implicit_key,
+                &ToolCall {
+                    call_id: "mig-rev-md".into(),
+                    name: "review.write_report".into(),
+                    arguments: mk_args(json!({
+                        "title": "迁移在途任务审查报告",
+                        "content": "# 存量任务独立审查\n\n- Gate 1 通过：根因已修复，测试通过。\n- Gate 2 通过：符合任务范围。\n- 结论：ok\n",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(rev_md.ok);
+        let rep_path = serde_json::from_str::<Value>(&rev_md.output).unwrap()["reportPath"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let rev_end = rt
+            .handle_kernel_tool(
+                &rev_tid,
+                &rev_snap,
+                &implicit_key,
+                &ToolCall {
+                    call_id: "mig-rev-end".into(),
+                    name: "turn.end".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "verdict": "ok",
+                        "reportPath": rep_path,
+                        "summary": "存量任务独立审查通过",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(rev_end.ok, "reviewer turn.end must succeed: {}", rev_end.output);
+        let _ = rt.close_task_by_actor(&rev_tid, &implicit_key, Some("审查通过"));
+
+        let imp_snap_final = rt.get_task(&imp_tid).unwrap().snapshot;
+        let final_end = rt
+            .handle_kernel_tool(
+                &imp_tid,
+                &imp_snap_final,
+                &implicit_key,
+                &ToolCall {
+                    call_id: "mig-final-end".into(),
+                    name: "turn.end".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "summary": "已按 ERP 门禁补齐独立审查报告并交付",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(final_end.ok, "delivery after proactive review must succeed: {}", final_end.output);
+
+        // Verify legacy Ticket now carries the unforgeable ReviewReceipt trace too
+        let updated_legacy = rt
+            .list_structured_tickets(Some(&proj_id))
+            .into_iter()
+            .find(|t| t.ticket_id == legacy_tkt.ticket_id)
+            .unwrap();
+        assert_eq!(updated_legacy.review_receipts.len(), 1);
+        assert_eq!(updated_legacy.review_receipts[0].verdict, "ok");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
