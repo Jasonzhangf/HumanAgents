@@ -387,17 +387,74 @@ impl KernelRuntime {
                         .filter(|s| !s.is_empty())
                         .map(ToString::to_string)
                 };
-                let bug_ids: Vec<String> = call
+                let raw_bug_ids: Vec<String> = call
                     .arguments
                     .get("bugIds")
                     .and_then(|v| v.as_array())
                     .map(|arr| {
                         arr.iter()
-                            .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
-                            .filter(|s| !s.is_empty() && self.get_bug(s).is_some())
+                            .filter_map(|x| x.as_str().map(ToString::to_string))
                             .collect()
                     })
                     .unwrap_or_default();
+                let explicit_ticket_arg_early = call
+                    .arguments
+                    .get("ticketId")
+                    .or_else(|| call.arguments.get("ticket_id"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let inherited_ticket_bug_ids: Vec<String> = explicit_ticket_arg_early
+                    .or(snap.ticket_id.as_deref())
+                    .and_then(|tid_ref| {
+                        self.list_structured_tickets(Some(dispatch_proj))
+                            .into_iter()
+                            .find(|t| t.ticket_id == tid_ref)
+                            .map(|t| t.bug_ids)
+                    })
+                    .unwrap_or_default();
+                let is_top_level_business_dispatch = matches!(
+                    caller_role,
+                    ha_types::ConsoleAgentRole::Explicit
+                        | ha_types::ConsoleAgentRole::Ceo
+                        | ha_types::ConsoleAgentRole::Patrol
+                ) && !explicit_requested_reviewer;
+                if is_top_level_business_dispatch && parsed_task_kind.is_none() {
+                    return Some(err(
+                        "派发契约拒绝：顶层 task.create 必须先声明分类 taskKind（简单/快速/只读用 simple / fast / search，可不挂单；开发/修复/工程任务用 debug / dev / work，必须挂有效 bugIds=[...]）。".to_string(),
+                    ));
+                }
+                let effective_raw_bug_ids = if !raw_bug_ids.is_empty() {
+                    raw_bug_ids
+                } else {
+                    inherited_ticket_bug_ids
+                };
+                let (require_bug_for_task, expected_bug_kind_for_task, kind_label_for_task) =
+                    if is_top_level_business_dispatch {
+                        match parsed_task_kind {
+                            Some(ha_types::TaskKind::Debug) => {
+                                (true, Some(ha_types::BugKind::Bug), "debug")
+                            }
+                            Some(ha_types::TaskKind::Coding) => (true, None, "dev/coding"),
+                            Some(ha_types::TaskKind::Work) => (true, None, "work"),
+                            Some(ha_types::TaskKind::Simple) => (false, None, "simple"),
+                            Some(ha_types::TaskKind::Fast) => (false, None, "fast"),
+                            Some(ha_types::TaskKind::Search) => (false, None, "search"),
+                            None => (false, None, "unknown"),
+                        }
+                    } else {
+                        (false, None, "subagent")
+                    };
+                let bug_ids = match self.validate_dispatch_bug_ids(
+                    dispatch_proj,
+                    expected_bug_kind_for_task,
+                    &effective_raw_bug_ids,
+                    require_bug_for_task,
+                    kind_label_for_task,
+                ) {
+                    Ok(v) => v,
+                    Err(msg) => return Some(err(msg)),
+                };
                 if !bug_ids.is_empty() {
                     let bug_ctx = self.format_bugs_context_for_ticket(&bug_ids);
                     if !bug_ctx.is_empty() {

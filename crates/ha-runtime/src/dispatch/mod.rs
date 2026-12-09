@@ -24,7 +24,7 @@ impl KernelRuntime {
     ) -> Option<ha_types::ToolResult> {
         match call.name.as_str() {
             "task.create" | "task.handoff" | "task.resume" | "task.update" | "task.close"
-            | "task.inspect" | "plan.update" | "turn.end" => {
+            | "task.inspect" | "plan.update" | "review.write_report" | "turn.end" => {
                 self.handle_task_tool(task_id, snap, holder, call, turn_file_changes).await
             }
             "ticket.create" | "ticket.list" | "ticket.update" | "ticket.resolve" | "ticket.reject"

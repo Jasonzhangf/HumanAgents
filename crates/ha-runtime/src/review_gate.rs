@@ -284,6 +284,7 @@ impl KernelRuntime {
             ha_types::TaskKind::Search => "search".to_string(),
             ha_types::TaskKind::Coding => "coding".to_string(),
             ha_types::TaskKind::Debug => "debug".to_string(),
+            ha_types::TaskKind::Work => "work".to_string(),
         });
         let ev = ha_operators::dispatch_log_op::DispatchLogEvent {
             ts: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
@@ -303,8 +304,8 @@ impl KernelRuntime {
         ha_operators::dispatch_log_op::append_dispatch_event(&self.config.data_root, &ev);
     }
 
-    /// Mints an unforgeable runtime `ReviewReceipt` on the parent task's journal when an
-    /// independent `reviewer` subagent finishes.
+    /// Mints an unforgeable runtime `ReviewReceipt` on BOTH the parent task's journal AND
+    /// the authoritative Ticket ledger (`tickets.jsonl`) when an independent `reviewer` finishes.
     pub fn mint_review_receipt_for_parent(
         &self,
         reviewer_snap: &TaskSnapshot,
@@ -312,6 +313,7 @@ impl KernelRuntime {
         outcome: &str,
         explicit_verdict: Option<&str>,
         summary_note: &str,
+        report_path: Option<&str>,
     ) -> Option<ha_types::ReviewReceipt> {
         let parent_tid = reviewer_snap.parent_task_id.as_deref()?;
         let receipt = ha_operators::review_op::build_review_receipt(
@@ -320,6 +322,7 @@ impl KernelRuntime {
             outcome,
             explicit_verdict,
             summary_note,
+            report_path,
         );
         if let Ok(Value::Object(map)) = serde_json::to_value(&receipt) {
             let mut bm = BTreeMap::new();
@@ -335,6 +338,23 @@ impl KernelRuntime {
                     .unwrap_or_else(|e| e.into_inner())
                     .tasks
                     .insert(parent_tid.to_string(), rebuilt);
+            }
+        }
+        // Attach the unforgeable ReviewReceipt directly onto the Ticket lineage in `tickets.jsonl`
+        // (both the reviewer sub-ticket and the parent/root business Ticket) so anyone inspecting
+        // the Ticket sees the exact review sub-ticket, reviewer model, verdict, answer, and `.md` report.
+        let parent_ticket_id = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.tasks
+                .get(parent_tid)
+                .and_then(|t| t.ticket_id.clone())
+        };
+        if let Some(ref rtkt) = reviewer_snap.ticket_id {
+            self.attach_ticket_review_receipt(rtkt, &receipt);
+        }
+        if let Some(ref ptkt) = parent_ticket_id {
+            if Some(ptkt.as_str()) != reviewer_snap.ticket_id.as_deref() {
+                self.attach_ticket_review_receipt(ptkt, &receipt);
             }
         }
         self.record_dispatch_event(
@@ -428,12 +448,31 @@ impl KernelRuntime {
                 }
             }
         }
-        // Require the LATEST ReviewReceipt to be `"ok"` (a newer `"rejected"` receipt invalidates stale `"ok"`).
-        if let Some(ok_rec) = task.review_receipts.last().filter(|r| r.verdict == "ok") {
-            return Ok(Some(ok_rec.clone()));
+        let verify_receipt = |rec: &ha_types::ReviewReceipt| -> Result<ha_types::ReviewReceipt, String> {
+            if rec.verdict != "ok" {
+                return Err(format!(
+                    "验收门禁拒绝：最新独立 Review（{} / {}）结论为 `{}`，尚未通过审查。请修复问题并重新派发独立 Reviewer 通过后再验收。",
+                    rec.receipt_id,
+                    rec.review_ticket_id.as_deref().unwrap_or(&rec.reviewer_task_id),
+                    rec.verdict
+                ));
+            }
+            let Some(rp) = rec.report_path.as_deref() else {
+                return Err(format!(
+                    "验收门禁拒绝：审查回执 `{}` 缺少独立 .md 审查报告路径（严禁内联文本代替审查报告）。请派发独立 Reviewer 调用 review.write_report 生成独立 .md 报告后重新验收。",
+                    rec.receipt_id
+                ));
+            };
+            ha_operators::review_op::validate_review_report_file(rp)
+                .map_err(|e| format!("验收门禁拒绝（审查回执 `{}`）：{e}", rec.receipt_id))?;
+            Ok(rec.clone())
+        };
+        // 1) Check LATEST ReviewReceipt on the task itself (a newer `"rejected"` invalidates stale `"ok"`).
+        if let Some(latest) = task.review_receipts.last() {
+            return verify_receipt(latest).map(Some);
         }
-        // For Explicit/CEO closing a parent task: verify ALL direct coding/debug child Implicit tasks
-        // have their LATEST ReviewReceipt == `"ok"` (never pass if any sibling is unreviewed or rejected).
+        // 2) For Explicit/CEO closing a parent task: verify ALL direct coding/debug/work child Implicit tasks
+        //    have their LATEST ReviewReceipt == `"ok"` WITH a verified standalone `.md` report.
         let coding_children: Vec<&TaskSnapshot> = st
             .tasks
             .values()
@@ -444,24 +483,25 @@ impl KernelRuntime {
                     && c.task_kind.map(|k| k.requires_plan_and_review()).unwrap_or(false)
             })
             .collect();
-        if !coding_children.is_empty()
-            && coding_children
-                .iter()
-                .all(|c| c.review_receipts.last().map(|r| r.verdict == "ok").unwrap_or(false))
-        {
-            if let Some(ok_rec) = coding_children
-                .iter()
-                .rev()
-                .find_map(|c| c.review_receipts.last().cloned())
-            {
-                return Ok(Some(ok_rec));
+        if !coding_children.is_empty() {
+            let mut last_verified: Option<ha_types::ReviewReceipt> = None;
+            for child in &coding_children {
+                let Some(latest_child_rev) = child.review_receipts.last() else {
+                    return Err(format!(
+                        "验收门禁拒绝：子任务 `{}`（{}）缺少独立 Reviewer 的审查回执与独立 .md 审查报告，不予验收。",
+                        child.task_id, child.title
+                    ));
+                };
+                last_verified = Some(verify_receipt(latest_child_rev)?);
+            }
+            if let Some(rec) = last_verified {
+                return Ok(Some(rec));
             }
         }
-        // Minimal-Necessity Framework Principle:
-        // Record any available ReviewReceipt (`Ok(Some(rec))` above), but NEVER hard-deadlock
-        // task closure, ticket resolution, or turn.end when a receipt is absent — review discipline
-        // is guided by skills and role prompts so corner cases never trap the runtime.
-        Ok(None)
+        // 3) Hard Acceptance Gate: no valid ReviewReceipt + standalone `.md` report -> REFUSE acceptance!
+        Err(format!(
+            "验收门禁拒绝：任务 `{tid}` 属于需要系统性 Review 的开发/修复/工程任务，当前缺少由独立 Reviewer 签发的 ReviewReceipt（verdict=\"ok\"）与独立 .md 审查报告文件。请先派发独立 Reviewer（task.create(subagentRole=\"reviewer\")），由 Reviewer 调用 review.write_report 写入独立 .md 报告并通过 turn.end 签发回执后再验收。"
+        ))
     }
 
     pub fn return_ownership_to_creator(
@@ -472,6 +512,28 @@ impl KernelRuntime {
         outcome: &str,
         explicit_verdict: Option<&str>,
         summary_note: &str,
+    ) -> Option<String> {
+        self.return_ownership_to_creator_with_report(
+            task_id,
+            snap,
+            holder,
+            outcome,
+            explicit_verdict,
+            summary_note,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn return_ownership_to_creator_with_report(
+        &self,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        holder: &str,
+        outcome: &str,
+        explicit_verdict: Option<&str>,
+        summary_note: &str,
+        report_path: Option<&str>,
     ) -> Option<String> {
         // Memory Approval independent Reviewer callback: record advice, auto-reject only on
         // REJECT when auto mode is enabled (APPROVE always requires human confirmation), and self-close.
@@ -510,6 +572,7 @@ impl KernelRuntime {
                 outcome,
                 explicit_verdict,
                 summary_note,
+                report_path,
             );
         }
         let is_same_agent_subagent = target == holder
@@ -893,4 +956,682 @@ impl KernelRuntime {
         }
     }
 
+}
+
+#[cfg(test)]
+mod contract_gate_tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use ha_types::{BugKind, BugStatus, ToolCall};
+    use serde_json::{json, Value};
+    use std::collections::BTreeMap;
+
+    fn mk_args(v: Value) -> BTreeMap<String, Value> {
+        v.as_object()
+            .cloned()
+            .map(|m| m.into_iter().collect())
+            .unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn contract_gate_dispatch_classification_and_bug_ids() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-contract-dispatch-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let proj_dir = dir.join("ws-demo");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("DemoWS", &proj_dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+        let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
+
+        let exp_task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "显式分诊会话".into(),
+                    directive: "处理派单".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    creator_id: Some("user".into()),
+                    workspace_cwd: Some(proj_dir.display().to_string()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let exp_tid = exp_task.snapshot.task_id.clone();
+        let exp_snap = exp_task.snapshot.clone();
+
+        let open_bug = rt
+            .create_bug(Some(&proj_id), BugKind::Bug, "空指针崩溃", "复现路径", Some("P1"), None, vec![], vec![], &explicit_key)
+            .unwrap();
+        let open_feat = rt
+            .create_bug(Some(&proj_id), BugKind::Feature, "新增导出按钮", "需求说明", Some("P2"), None, vec![], vec![], &explicit_key)
+            .unwrap();
+        let closed_bug = rt
+            .create_bug(Some(&proj_id), BugKind::Bug, "旧历史问题", "已关闭", Some("P2"), None, vec![], vec![], &explicit_key)
+            .unwrap();
+        rt.update_bug(&closed_bug.bug_id, Some(BugStatus::Closed), None, None, Some("done"), None, &explicit_key)
+            .unwrap();
+
+        // 1) ticket.create: simple / fast succeed WITHOUT bugIds
+        for kind in ["simple", "fast", "search"] {
+            let res = rt
+                .handle_kernel_tool(
+                    &exp_tid,
+                    &exp_snap,
+                    &explicit_key,
+                    &ToolCall {
+                        call_id: format!("tkt-{kind}"),
+                        name: "ticket.create".into(),
+                        arguments: mk_args(json!({
+                            "projectId": proj_id,
+                            "kind": kind,
+                            "title": format!("{kind} inquiry"),
+                            "description": "no bug needed",
+                            "assigneeAgentKey": implicit_key,
+                        })),
+                    },
+                    &[],
+                )
+                .await
+                .unwrap();
+            assert!(res.ok, "ticket.create(kind={kind}) should succeed without bugIds: {}", res.output);
+        }
+
+        // 2) ticket.create: legacy kind="task" or omitted kind MUST fail
+        for bad_args in [
+            json!({ "projectId": proj_id, "title": "missing kind", "assigneeAgentKey": implicit_key }),
+            json!({ "projectId": proj_id, "kind": "task", "title": "legacy task", "assigneeAgentKey": implicit_key }),
+        ] {
+            let res = rt
+                .handle_kernel_tool(
+                    &exp_tid,
+                    &exp_snap,
+                    &explicit_key,
+                    &ToolCall {
+                        call_id: "tkt-bad-kind".into(),
+                        name: "ticket.create".into(),
+                        arguments: mk_args(bad_args),
+                    },
+                    &[],
+                )
+                .await
+                .unwrap();
+            assert!(!res.ok, "unclassified/legacy ticket.create MUST fail");
+        }
+
+        // 3) ticket.create: debug/bug/feature/dev/work reject missing, nonexistent, closed, or mismatched bugIds
+        let invalid_cases = [
+            ("debug", json!([]), "empty bugIds"),
+            ("bug", json!(["BUG-nonexistent-9999"]), "nonexistent bugId"),
+            ("debug", json!([open_feat.bug_id]), "feature ID on debug ticket"),
+            ("feature", json!([open_bug.bug_id]), "bug ID on feature ticket"),
+            ("bug", json!([closed_bug.bug_id]), "closed bug ID"),
+            ("dev", json!([]), "dev without bugIds"),
+            ("work", json!(["BUG-missing-0001"]), "work with missing bugId"),
+        ];
+        for (kind, bugs, label) in invalid_cases {
+            let res = rt
+                .handle_kernel_tool(
+                    &exp_tid,
+                    &exp_snap,
+                    &explicit_key,
+                    &ToolCall {
+                        call_id: format!("tkt-invalid-{kind}"),
+                        name: "ticket.create".into(),
+                        arguments: mk_args(json!({
+                            "projectId": proj_id,
+                            "kind": kind,
+                            "title": format!("invalid {label}"),
+                            "description": "should fail",
+                            "bugIds": bugs,
+                            "assigneeAgentKey": implicit_key,
+                        })),
+                    },
+                    &[],
+                )
+                .await
+                .unwrap();
+            assert!(!res.ok, "ticket.create({label}) MUST fail explicitly, got: {}", res.output);
+        }
+
+        // 4) ticket.create: valid matching bugIds succeed
+        for (kind, bid) in [
+            ("debug", open_bug.bug_id.as_str()),
+            ("feature", open_feat.bug_id.as_str()),
+            ("dev", open_bug.bug_id.as_str()),
+            ("work", open_feat.bug_id.as_str()),
+        ] {
+            let res = rt
+                .handle_kernel_tool(
+                    &exp_tid,
+                    &exp_snap,
+                    &explicit_key,
+                    &ToolCall {
+                        call_id: format!("tkt-ok-{kind}"),
+                        name: "ticket.create".into(),
+                        arguments: mk_args(json!({
+                            "projectId": proj_id,
+                            "kind": kind,
+                            "title": format!("valid {kind} dispatch"),
+                            "description": "has valid open bugId",
+                            "bugIds": [bid],
+                            "assigneeAgentKey": implicit_key,
+                        })),
+                    },
+                    &[],
+                )
+                .await
+                .unwrap();
+            assert!(res.ok, "ticket.create(kind={kind}, bug={bid}) must succeed: {}", res.output);
+        }
+
+        // 5) top-level task.create: missing taskKind fails; simple/fast succeed without bugIds; debug/dev/work require bugIds
+        let no_kind = rt
+            .handle_kernel_tool(
+                &exp_tid,
+                &exp_snap,
+                &explicit_key,
+                &ToolCall {
+                    call_id: "tc-no-kind".into(),
+                    name: "task.create".into(),
+                    arguments: mk_args(json!({
+                        "title": "未分类任务",
+                        "directive": "做点什么",
+                        "toAgentKey": implicit_key,
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!no_kind.ok, "top-level task.create without taskKind MUST fail");
+
+        let fast_ok = rt
+            .handle_kernel_tool(
+                &exp_tid,
+                &exp_snap,
+                &explicit_key,
+                &ToolCall {
+                    call_id: "tc-fast".into(),
+                    name: "task.create".into(),
+                    arguments: mk_args(json!({
+                        "title": "快速改一行文案",
+                        "directive": "改 README 拼写",
+                        "taskKind": "fast",
+                        "toAgentKey": implicit_key,
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(fast_ok.ok, "task.create(taskKind=fast) should succeed without bugIds: {}", fast_ok.output);
+
+        let dev_no_bug = rt
+            .handle_kernel_tool(
+                &exp_tid,
+                &exp_snap,
+                &explicit_key,
+                &ToolCall {
+                    call_id: "tc-dev-no-bug".into(),
+                    name: "task.create".into(),
+                    arguments: mk_args(json!({
+                        "title": "无单号开发",
+                        "directive": "直接写功能",
+                        "taskKind": "dev",
+                        "toAgentKey": implicit_key,
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!dev_no_bug.ok, "task.create(taskKind=dev) without bugIds MUST fail");
+
+        let work_ok = rt
+            .handle_kernel_tool(
+                &exp_tid,
+                &exp_snap,
+                &explicit_key,
+                &ToolCall {
+                    call_id: "tc-work-ok".into(),
+                    name: "task.create".into(),
+                    arguments: mk_args(json!({
+                        "title": "有单号工程任务",
+                        "directive": "实现导出按钮",
+                        "taskKind": "work",
+                        "bugIds": [open_feat.bug_id],
+                        "toAgentKey": implicit_key,
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(work_ok.ok, "task.create(taskKind=work) with valid open FEAT must succeed: {}", work_ok.output);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn contract_gate_unforgeable_standalone_md_review_and_ticket_trace() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-contract-review-md-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let proj_dir = dir.join("ws-rev");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("RevWS", &proj_dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+        let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
+
+        let exp_task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "显式会话".into(),
+                    directive: "派发 debug 任务".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    creator_id: Some("user".into()),
+                    workspace_cwd: Some(proj_dir.display().to_string()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let bug = rt
+            .create_bug(Some(&proj_id), BugKind::Bug, "状态未同步", "复现", Some("P1"), None, vec![], vec![], &explicit_key)
+            .unwrap();
+
+        // Dispatch a `debug` ticket bound to the Bug -> automatically creates linked `:implicit` task
+        let tkt_res = rt
+            .handle_kernel_tool(
+                &exp_task.snapshot.task_id,
+                &exp_task.snapshot,
+                &explicit_key,
+                &ToolCall {
+                    call_id: "tkt-debug".into(),
+                    name: "ticket.create".into(),
+                    arguments: mk_args(json!({
+                        "projectId": proj_id,
+                        "kind": "debug",
+                        "title": "修复状态同步 Bug",
+                        "description": "根因修复并验证",
+                        "bugIds": [bug.bug_id],
+                        "assigneeAgentKey": implicit_key,
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(tkt_res.ok, "debug ticket.create must succeed: {}", tkt_res.output);
+        let tkt_json: Value = serde_json::from_str(&tkt_res.output).unwrap();
+        let root_ticket_id = tkt_json["ticket"]["ticketId"].as_str().unwrap().to_string();
+        let imp_tid = tkt_json["ticket"]["linkedTaskId"].as_str().unwrap().to_string();
+        let imp_snap = rt.get_task(&imp_tid).unwrap().snapshot;
+
+        // 1) Non-reviewer (executor) attempting to forge `review.write_report` MUST FAIL
+        let forged_rep = rt
+            .handle_kernel_tool(
+                &imp_tid,
+                &imp_snap,
+                &implicit_key,
+                &ToolCall {
+                    call_id: "forge-md".into(),
+                    name: "review.write_report".into(),
+                    arguments: mk_args(json!({
+                        "content": "# Fake Review\n\nI reviewed my own code and it looks fine."
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!forged_rep.ok, "non-reviewer MUST NOT be allowed to call review.write_report");
+
+        // 2) Attempting `ticket.resolve` or `turn.end(succeeded)` BEFORE any ReviewReceipt MUST FAIL
+        let early_resolve = rt
+            .handle_kernel_tool(
+                &imp_tid,
+                &imp_snap,
+                &implicit_key,
+                &ToolCall {
+                    call_id: "early-resolve".into(),
+                    name: "ticket.resolve".into(),
+                    arguments: mk_args(json!({
+                        "ticketId": root_ticket_id,
+                        "resolution": "声称已修完但未做 review",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!early_resolve.ok, "ticket.resolve before review MUST be rejected");
+
+        let early_end = rt
+            .handle_kernel_tool(
+                &imp_tid,
+                &imp_snap,
+                &implicit_key,
+                &ToolCall {
+                    call_id: "early-end".into(),
+                    name: "turn.end".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "summary": "试图无 review 直接收口",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!early_end.ok, "turn.end(succeeded) on debug task before review MUST be rejected");
+
+        // 3) Spawn independent Reviewer #1 (gets review sub-ticket `<root>.1`)
+        let rev1_create = rt
+            .handle_kernel_tool(
+                &imp_tid,
+                &imp_snap,
+                &implicit_key,
+                &ToolCall {
+                    call_id: "spawn-rev1".into(),
+                    name: "task.create".into(),
+                    arguments: mk_args(json!({
+                        "title": "独立审查第一轮",
+                        "directive": "审查根因修复与测试证据",
+                        "subagentRole": "reviewer",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(rev1_create.ok, "spawning reviewer #1 must succeed: {}", rev1_create.output);
+        let rev1_json: Value = serde_json::from_str(&rev1_create.output).unwrap();
+        let rev1_tid = rev1_json["taskId"].as_str().unwrap().to_string();
+        let rev1_snap = rt.get_task(&rev1_tid).unwrap().snapshot;
+        let rev1_ticket_id = rev1_snap.ticket_id.clone().expect("reviewer must have review sub-ticket");
+
+        // 3a) Reviewer #1 inline-only turn.end MUST be rejected
+        let inline_fail = rt
+            .handle_kernel_tool(
+                &rev1_tid,
+                &rev1_snap,
+                &implicit_key,
+                &ToolCall {
+                    call_id: "rev1-inline".into(),
+                    name: "turn.end".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "verdict": "rejected",
+                        "summary": "内联打回不写 md",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!inline_fail.ok, "inline-only reviewer turn.end MUST be rejected");
+
+        // 3b) Reviewer #1 writes standalone `.md` report and submits `verdict="rejected"`
+        let rev1_md = rt
+            .handle_kernel_tool(
+                &rev1_tid,
+                &rev1_snap,
+                &implicit_key,
+                &ToolCall {
+                    call_id: "rev1-md".into(),
+                    name: "review.write_report".into(),
+                    arguments: mk_args(json!({
+                        "title": "第一轮独立审查报告（打回）",
+                        "content": "# 第一轮审查\n\n- Gate 1 失败：边界条件空值未覆盖，缺少负向单测。\n- 结论：rejected\n",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(rev1_md.ok, "reviewer #1 review.write_report must succeed: {}", rev1_md.output);
+        let rev1_report_path = serde_json::from_str::<Value>(&rev1_md.output).unwrap()["reportPath"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(std::path::Path::new(&rev1_report_path).is_file());
+
+        // Passing a spoofed/mismatched path MUST fail
+        let fake_file = proj_dir.join("README.md");
+        std::fs::write(&fake_file, "# Not a real review report content exceeding 30 bytes\n").unwrap();
+        let spoof_fail = rt
+            .handle_kernel_tool(
+                &rev1_tid,
+                &rev1_snap,
+                &implicit_key,
+                &ToolCall {
+                    call_id: "rev1-spoof".into(),
+                    name: "turn.end".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "verdict": "ok",
+                        "reportPath": fake_file.display().to_string(),
+                        "summary": "试图用 README.md 冒充审查报告",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!spoof_fail.ok, "spoofing reportPath with unrelated workspace .md MUST fail");
+
+        let rev1_end = rt
+            .handle_kernel_tool(
+                &rev1_tid,
+                &rev1_snap,
+                &implicit_key,
+                &ToolCall {
+                    call_id: "rev1-end".into(),
+                    name: "turn.end".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "verdict": "rejected",
+                        "reportPath": rev1_report_path,
+                        "summary": "第一轮审查打回：缺少空值边界单测",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(rev1_end.ok, "reviewer #1 turn.end(rejected) must succeed: {}", rev1_end.output);
+        let _ = rt.close_task_by_actor(&rev1_tid, &implicit_key, Some("已收到打回意见"));
+
+        // Verify root Ticket now carries Reviewer #1's unforgeable rejected receipt!
+        let root_tkt_after_rev1 = rt
+            .list_structured_tickets(Some(&proj_id))
+            .into_iter()
+            .find(|t| t.ticket_id == root_ticket_id)
+            .expect("root ticket must exist");
+        assert_eq!(root_tkt_after_rev1.review_receipts.len(), 1);
+        assert_eq!(root_tkt_after_rev1.review_receipts[0].verdict, "rejected");
+        assert_eq!(
+            root_tkt_after_rev1.review_receipts[0].review_ticket_id.as_deref(),
+            Some(rev1_ticket_id.as_str())
+        );
+        assert_eq!(
+            root_tkt_after_rev1.review_receipts[0].report_path.as_deref(),
+            Some(rev1_report_path.as_str())
+        );
+
+        // Parent still CANNOT resolve or close after rejected receipt
+        let imp_snap_after_rev1 = rt.get_task(&imp_tid).unwrap().snapshot;
+        let still_blocked = rt
+            .handle_kernel_tool(
+                &imp_tid,
+                &imp_snap_after_rev1,
+                &implicit_key,
+                &ToolCall {
+                    call_id: "blocked-after-rej".into(),
+                    name: "ticket.resolve".into(),
+                    arguments: mk_args(json!({
+                        "ticketId": root_ticket_id,
+                        "resolution": "强行结案",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!still_blocked.ok, "ticket.resolve MUST fail when latest review verdict is rejected");
+
+        // 4) Spawn independent Reviewer #2 -> writes standalone `.md` report -> `verdict="ok"`
+        let rev2_create = rt
+            .handle_kernel_tool(
+                &imp_tid,
+                &imp_snap_after_rev1,
+                &implicit_key,
+                &ToolCall {
+                    call_id: "spawn-rev2".into(),
+                    name: "task.create".into(),
+                    arguments: mk_args(json!({
+                        "title": "独立审查第二轮",
+                        "directive": "复核修复后的边界单测与根因",
+                        "subagentRole": "reviewer",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(rev2_create.ok, "spawning reviewer #2 must succeed: {}", rev2_create.output);
+        let rev2_tid = serde_json::from_str::<Value>(&rev2_create.output).unwrap()["taskId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let rev2_snap = rt.get_task(&rev2_tid).unwrap().snapshot;
+        let rev2_ticket_id = rev2_snap.ticket_id.clone().expect("reviewer #2 must have review sub-ticket");
+
+        let rev2_md = rt
+            .handle_kernel_tool(
+                &rev2_tid,
+                &rev2_snap,
+                &implicit_key,
+                &ToolCall {
+                    call_id: "rev2-md".into(),
+                    name: "review.write_report".into(),
+                    arguments: mk_args(json!({
+                        "title": "第二轮独立审查报告（通过）",
+                        "content": "# 第二轮审查\n\n- Gate 1 通过：空值边界单测已补充并通过。\n- Gate 2 通过：严格符合计划范围。\n- 结论：ok\n",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(rev2_md.ok);
+        let rev2_report_path = serde_json::from_str::<Value>(&rev2_md.output).unwrap()["reportPath"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let rev2_end = rt
+            .handle_kernel_tool(
+                &rev2_tid,
+                &rev2_snap,
+                &implicit_key,
+                &ToolCall {
+                    call_id: "rev2-end".into(),
+                    name: "turn.end".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "verdict": "ok",
+                        "reportPath": rev2_report_path,
+                        "summary": "第二轮独立审查通过，所有边界与计划项核验无误",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(rev2_end.ok, "reviewer #2 turn.end(ok) must succeed: {}", rev2_end.output);
+        let _ = rt.close_task_by_actor(&rev2_tid, &implicit_key, Some("二审通过"));
+
+        // Verify root Ticket now carries BOTH receipts (rejected -> ok) with review ticket IDs and `.md` paths
+        let root_tkt_final = rt
+            .list_structured_tickets(Some(&proj_id))
+            .into_iter()
+            .find(|t| t.ticket_id == root_ticket_id)
+            .expect("root ticket must exist");
+        assert_eq!(root_tkt_final.review_receipts.len(), 2);
+        assert_eq!(root_tkt_final.review_receipts[0].verdict, "rejected");
+        assert_eq!(root_tkt_final.review_receipts[1].verdict, "ok");
+        assert_eq!(
+            root_tkt_final.review_receipts[1].review_ticket_id.as_deref(),
+            Some(rev2_ticket_id.as_str())
+        );
+        assert_eq!(
+            root_tkt_final.review_receipts[1].report_path.as_deref(),
+            Some(rev2_report_path.as_str())
+        );
+
+        // 5) Now `ticket.resolve` and `turn.end(succeeded)` MUST SUCCEED!
+        let imp_snap_final = rt.get_task(&imp_tid).unwrap().snapshot;
+        let resolved = rt
+            .handle_kernel_tool(
+                &imp_tid,
+                &imp_snap_final,
+                &implicit_key,
+                &ToolCall {
+                    call_id: "valid-resolve".into(),
+                    name: "ticket.resolve".into(),
+                    arguments: mk_args(json!({
+                        "ticketId": root_ticket_id,
+                        "resolution": "已修复并通过独立审查（见二审独立 .md 报告）",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(resolved.ok, "ticket.resolve after verified ok ReviewReceipt + .md MUST succeed: {}", resolved.output);
+
+        let final_end = rt
+            .handle_kernel_tool(
+                &imp_tid,
+                &imp_snap_final,
+                &implicit_key,
+                &ToolCall {
+                    call_id: "valid-end".into(),
+                    name: "turn.end".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "summary": "修复完成并通过独立审查",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(final_end.ok, "turn.end(succeeded) after verified ok ReviewReceipt + .md MUST succeed: {}", final_end.output);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

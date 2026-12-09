@@ -34,7 +34,7 @@ impl KernelRuntime {
                 self.handle_task_mutate_tool(task_id, snap, holder, call, turn_file_changes)
                     .await
             }
-            "task.close" | "turn.end" => {
+            "task.close" | "review.write_report" | "turn.end" => {
                 self.handle_task_close_turn_tool(task_id, snap, holder, call, turn_file_changes)
                     .await
             }

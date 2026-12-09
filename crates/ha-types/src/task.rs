@@ -330,42 +330,53 @@ pub const MAX_REVIEW_REJECT_ROUNDS: usize = 2;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskKind {
+    #[serde(alias = "simple_task")]
     Simple,
     #[serde(alias = "small", alias = "minor", alias = "quick")]
     Fast,
-    #[serde(alias = "research")]
+    #[serde(alias = "research", alias = "readonly", alias = "audit")]
     Search,
+    #[serde(alias = "dev", alias = "code", alias = "feature")]
     Coding,
+    #[serde(alias = "fix", alias = "bugfix")]
     Debug,
+    Work,
 }
 
 impl TaskKind {
     pub fn parse_loose(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "simple" => Some(Self::Simple),
+            "simple" | "simple_task" | "simple-task" => Some(Self::Simple),
             "fast" | "small" | "minor" | "quick" => Some(Self::Fast),
             "search" | "research" | "readonly" | "audit" => Some(Self::Search),
-            "coding" | "code" | "implement" | "refactor" | "feature" => Some(Self::Coding),
-            "debug" | "fix" | "bugfix" => Some(Self::Debug),
+            "coding" | "dev" | "code" | "implement" | "refactor" | "feature" => Some(Self::Coding),
+            "debug" | "fix" | "bugfix" | "bug" => Some(Self::Debug),
+            "work" => Some(Self::Work),
             _ => None,
         }
     }
 
+    pub fn requires_bug_id(self) -> bool {
+        matches!(self, Self::Coding | Self::Debug | Self::Work)
+    }
+
     pub fn requires_plan_and_review(self) -> bool {
-        matches!(self, Self::Coding | Self::Debug)
+        matches!(self, Self::Coding | Self::Debug | Self::Work)
     }
 
     pub fn skips_plan_and_review_gate(self) -> bool {
-        matches!(self, Self::Simple | Self::Fast)
+        matches!(self, Self::Simple | Self::Fast | Self::Search)
     }
 }
 
 /// Runtime-minted, unforgeable receipt issued ONLY when an independent `reviewer`
-/// subagent finishes its turn. Required before closing/returning coding/debug tickets.
+/// subagent finishes its turn with a verified standalone `.md` review report.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewReceipt {
     pub receipt_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_ticket_id: Option<String>,
     pub reviewer_task_id: String,
     pub reviewer_agent_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -374,6 +385,8 @@ pub struct ReviewReceipt {
     pub reviewer_model: Option<String>,
     pub verdict: String,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_path: Option<String>,
     pub issued_at: String,
 }
 

@@ -4,6 +4,71 @@ use serde_json::json;
 use std::sync::Arc;
 
 impl KernelRuntime {
+    /// Single authoritative Bug-ID contract validator shared by `ticket.create` and `task.create`.
+    /// - Strictly rejects nonexistent, cross-project, already-closed, or wrong-kind Bug IDs
+    ///   (NEVER silently filters invalid IDs away).
+    /// - When `require_non_empty == true` (for `debug` / `bug` / `dev` / `feature` / `work`),
+    ///   rejects empty `bugIds` so non-simple work always binds to a canonical Bug/Feature ledger entry.
+    pub(crate) fn validate_dispatch_bug_ids(
+        &self,
+        target_proj: &str,
+        expected_bug_kind: Option<ha_types::BugKind>,
+        raw_bug_ids: &[String],
+        require_non_empty: bool,
+        kind_label: &str,
+    ) -> Result<Vec<String>, String> {
+        let mut cleaned: Vec<String> = Vec::new();
+        for raw in raw_bug_ids {
+            let s = raw.trim();
+            if !s.is_empty() && !cleaned.iter().any(|x| x == s) {
+                cleaned.push(s.to_string());
+            }
+        }
+        if require_non_empty && cleaned.is_empty() {
+            let need_hint = match expected_bug_kind {
+                Some(ha_types::BugKind::Bug) => "kind=\"bug\" 的 Bug 单号（BUG-...）",
+                Some(ha_types::BugKind::Feature) => "kind=\"feature\" 的需求单号（FEAT-...）",
+                None => "对应的 Bug/Feature 单号（BUG-... 或 FEAT-...）",
+            };
+            return Err(format!(
+                "派发契约拒绝：当前类型为 `{kind_label}`（非简单/fast 任务），必须先通过 bug.search / bug.create 建立{need_hint}，并在派发时显式填入 bugIds=[...]。仅 simple / fast / search / discussion 可不挂单。"
+            ));
+        }
+        let canon_target = ha_types::canonical_project_id(target_proj);
+        for bid in &cleaned {
+            let Some(bug) = self.get_bug(bid) else {
+                return Err(format!(
+                    "派发契约拒绝：bugIds 中的单号 `{bid}` 不存在（框架拒绝静默忽略非法单号）。请先用 bug.search 核实或 bug.create 建单。"
+                ));
+            };
+            if !ha_types::is_global_project(&canon_target)
+                && !ha_types::is_global_project(&bug.project_id)
+                && ha_types::canonical_project_id(&bug.project_id) != canon_target
+            {
+                return Err(format!(
+                    "派发契约拒绝：单号 `{bid}` 属于项目 `{}`，与目标项目 `{canon_target}` 不匹配。",
+                    bug.project_id
+                ));
+            }
+            if bug.status.is_closed_like() {
+                return Err(format!(
+                    "派发契约拒绝：单号 `{bid}` 当前状态为 `{:?}`（已关闭/已解决），严禁挂单派发。请先 bug.reopen 或新建有效单号。",
+                    bug.status
+                ));
+            }
+            if let Some(ref exp_kind) = expected_bug_kind {
+                if &bug.kind != exp_kind {
+                    return Err(format!(
+                        "派发契约拒绝：类型不匹配——当前派发类型为 `{kind_label}`，要求单号类型为 `{}`，但 `{bid}` 的实际类型为 `{}`。请选对单据类型或建对应类型的单号。",
+                        exp_kind.as_str(),
+                        bug.kind.as_str()
+                    ));
+                }
+            }
+        }
+        Ok(cleaned)
+    }
+
     pub(super) async fn handle_ticket_bug_tool(
         self: &Arc<Self>,
         task_id: &str,
@@ -33,36 +98,91 @@ impl KernelRuntime {
                     .and_then(|v| v.as_str())
                     .or(snap.project_id.as_deref())
                     .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
-                let kind = call
+                let assignee = call
+                    .arguments
+                    .get("assigneeAgentKey")
+                    .and_then(|v| v.as_str());
+                let caller_proj_early = ha_types::project_id_from_agent_key(holder);
+                if let Some(req_assignee) = assignee.map(str::trim).filter(|s| !s.is_empty()) {
+                    let target_proj_early = ha_types::project_id_from_agent_key(req_assignee);
+                    let is_cross_proj = !target_proj_early.is_empty()
+                        && target_proj_early != caller_proj_early;
+                    if is_cross_proj
+                        && ha_types::ConsoleAgentRole::from_agent_key(req_assignee)
+                            == ha_types::ConsoleAgentRole::Implicit
+                    {
+                        let explicit_key =
+                            ha_types::default_explicit_agent_for_project(target_proj_early);
+                        return Some(err(format!(
+                            "跨项目封装红线：跨项目 Ticket 只能挂单到目标项目的显式 Agent（{explicit_key}），禁止直接指派给对方隐式 Agent（{req_assignee}）。"
+                        )));
+                    }
+                }
+                let Some(kind_raw) = call
                     .arguments
                     .get("kind")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("bug");
-                let title = call
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return Some(err(
+                        "派发契约拒绝：ticket.create 必须显式填写 kind 分类（简单/快速/只读用 simple / fast / search / discussion；需挂单的开发或修复用 bug / debug / feature / dev / work）。".to_string(),
+                    ));
+                };
+                let kind_norm = kind_raw.to_ascii_lowercase();
+                let (require_bug, expected_bug_kind) = match kind_norm.as_str() {
+                    "simple" | "fast" | "search" | "discussion" => (false, None),
+                    "bug" | "debug" => (true, Some(ha_types::BugKind::Bug)),
+                    "feature" => (true, Some(ha_types::BugKind::Feature)),
+                    "dev" | "coding" | "work" => (true, None),
+                    "task" => {
+                        return Some(err(
+                            "派发契约拒绝：禁止使用模糊类型 kind=\"task\" 绕过单号校验。请先分类：简单问题填 simple / fast / search / discussion（可不挂单）；开发/修复/工程任务填 bug / debug / feature / dev / work 并附 bugIds=[...]。".to_string(),
+                        ));
+                    }
+                    other => {
+                        return Some(err(format!(
+                            "派发契约拒绝：未知 Ticket 类型 `{other}`。合法值：simple / fast / search / discussion（免挂单），或 bug / debug / feature / dev / work（必须挂 bugIds）。"
+                        )));
+                    }
+                };
+                let kind = kind_norm.as_str();
+                let Some(title) = call
                     .arguments
                     .get("title")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("未命名 Ticket");
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return Some(err(
+                        "派发契约拒绝：ticket.create 缺少必填字段 title。".to_string(),
+                    ));
+                };
                 let desc = call
                     .arguments
                     .get("description")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                let assignee = call
-                    .arguments
-                    .get("assigneeAgentKey")
-                    .and_then(|v| v.as_str());
-                let bug_ids: Vec<String> = call
+                let raw_bug_ids: Vec<String> = call
                     .arguments
                     .get("bugIds")
                     .and_then(|v| v.as_array())
                     .map(|arr| {
                         arr.iter()
-                            .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
-                            .filter(|s| !s.is_empty() && self.get_bug(s).is_some())
+                            .filter_map(|x| x.as_str().map(ToString::to_string))
                             .collect()
                     })
                     .unwrap_or_default();
+                let bug_ids = match self.validate_dispatch_bug_ids(
+                    target_proj,
+                    expected_bug_kind,
+                    &raw_bug_ids,
+                    require_bug,
+                    kind,
+                ) {
+                    Ok(v) => v,
+                    Err(msg) => return Some(err(msg)),
+                };
                 let effective_desc = desc.to_string();
                 let caller_proj_for_tkt = ha_types::project_id_from_agent_key(holder);
                 let is_cross_proj_tkt = !target_proj.is_empty()
@@ -377,17 +497,55 @@ impl KernelRuntime {
                 }
                 let mut ticket_review_receipt_id: Option<String> = None;
                 if !rejected {
-                    let linked_tid = self
+                    let target_ticket = self
                         .list_structured_tickets(None)
                         .into_iter()
-                        .find(|t| t.ticket_id == tid)
-                        .and_then(|t| t.linked_task_id);
+                        .find(|t| t.ticket_id == tid);
+                    let linked_tid = target_ticket.as_ref().and_then(|t| t.linked_task_id.clone());
                     let check_tid = linked_tid.as_deref().unwrap_or(task_id);
                     match self.check_review_receipt_gate(check_tid) {
                         Ok(Some(rec)) => {
                             ticket_review_receipt_id = Some(rec.receipt_id);
                         }
-                        Ok(None) => {}
+                        Ok(None) => {
+                            if let Some(ref tkt) = target_ticket {
+                                let k = tkt.kind.trim().to_ascii_lowercase();
+                                let kind_requires_review = matches!(
+                                    k.as_str(),
+                                    "bug" | "debug" | "feature" | "dev" | "coding" | "work"
+                                );
+                                if kind_requires_review {
+                                    if let Some(latest) = tkt.review_receipts.last() {
+                                        if latest.verdict != "ok" {
+                                            return Some(err(format!(
+                                                "验收门禁拒绝：Ticket `{}` 最新独立 Review（{}）结论为 `{}`，尚未通过审查。",
+                                                tkt.ticket_id, latest.receipt_id, latest.verdict
+                                            )));
+                                        }
+                                        let Some(rp) = latest.report_path.as_deref() else {
+                                            return Some(err(format!(
+                                                "验收门禁拒绝：Ticket `{}` 的审查回执 `{}` 缺少独立 .md 报告路径。",
+                                                tkt.ticket_id, latest.receipt_id
+                                            )));
+                                        };
+                                        if let Err(e) =
+                                            ha_operators::review_op::validate_review_report_file(rp)
+                                        {
+                                            return Some(err(format!(
+                                                "验收门禁拒绝（Ticket `{}` 审查回执 `{}`）：{e}",
+                                                tkt.ticket_id, latest.receipt_id
+                                            )));
+                                        }
+                                        ticket_review_receipt_id = Some(latest.receipt_id.clone());
+                                    } else {
+                                        return Some(err(format!(
+                                            "验收门禁拒绝：Ticket `{}`（类型 `{}`）尚未完成独立 Reviewer 审查并生成独立 .md 审查报告；若为重复/过时工单请使用 ticket.reject，严禁无审查回执直接 ticket.resolve。",
+                                            tkt.ticket_id, tkt.kind
+                                        )));
+                                    }
+                                }
+                            }
+                        }
                         Err(msg) => return Some(err(msg)),
                     }
                 }
