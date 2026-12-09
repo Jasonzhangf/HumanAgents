@@ -4,7 +4,9 @@
 //! - `evaluate_task_transition(snap, op, ctx)`: legal state-transition check & target state
 
 use super::EnabledOp;
-use ha_types::{ConsoleAgentRole, SubagentRole, TaskSnapshot, TaskStage, TaskStatus};
+use ha_types::{
+    ApprovalChannel, ConsoleAgentRole, SubagentRole, TaskSnapshot, TaskStage, TaskStatus,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -20,7 +22,12 @@ pub enum TaskOp {
     InspectStall,
     Audit,
     Enqueue,
+    StartExecution,
     AskUser,
+    AskAgent,
+    ApproveApproval,
+    RejectApproval,
+    EscalateApproval,
     AcceptHumanReply,
 }
 
@@ -31,6 +38,7 @@ pub struct TaskOpContext {
     pub waiting_on_timer: bool,
     pub is_paused: bool,
     pub caller_role: Option<ConsoleAgentRole>,
+    pub approval_channel: Option<ApprovalChannel>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -237,6 +245,78 @@ pub fn enabled_task_operations(
         EnabledOp::deny(TaskOp::AcceptHumanReply, "当前任务未在等待人类回复")
     };
 
+    let start_execution = if snap.archived {
+        EnabledOp::deny(TaskOp::StartExecution, "任务已归档，禁止启动执行")
+    } else if closed_or_term {
+        EnabledOp::deny(TaskOp::StartExecution, "已关闭或终态任务禁止启动执行")
+    } else if ctx.is_paused {
+        EnabledOp::deny(TaskOp::StartExecution, "所属项目或 Agent 已暂停推理，禁止启动执行")
+    } else if matches!(
+        snap.status,
+        TaskStatus::Queued | TaskStatus::Created | TaskStatus::Running
+    ) {
+        EnabledOp::allow(TaskOp::StartExecution)
+    } else {
+        EnabledOp::deny(
+            TaskOp::StartExecution,
+            format!("任务当前处于 {:?} 状态，不可直接启动执行", snap.status),
+        )
+    };
+
+    let ask_agent = if snap.archived || closed_or_term {
+        EnabledOp::deny(TaskOp::AskAgent, "已关闭或已归档任务不可发起内部审批/上报")
+    } else {
+        EnabledOp::allow(TaskOp::AskAgent)
+    };
+
+    let internal_only_approval = snap
+        .pending_approval
+        .as_ref()
+        .filter(|ap| !ap.requires_human && ap.current_approver != "human");
+    let human_denied_internal = ctx
+        .approval_channel
+        .is_some_and(|ch| ch.is_human_authority())
+        && internal_only_approval.is_some();
+
+    let (approve_approval, reject_approval) = if snap.archived || closed_or_term {
+        (
+            EnabledOp::deny(TaskOp::ApproveApproval, "已关闭或已归档任务不可审批"),
+            EnabledOp::deny(TaskOp::RejectApproval, "已关闭或已归档任务不可审批"),
+        )
+    } else if !matches!(snap.status, TaskStatus::Waiting | TaskStatus::Blocked) {
+        (
+            EnabledOp::deny(TaskOp::ApproveApproval, "当前任务未处于等待/阻塞审批态"),
+            EnabledOp::deny(TaskOp::RejectApproval, "当前任务未处于等待/阻塞审批态"),
+        )
+    } else if human_denied_internal {
+        let ap = internal_only_approval.unwrap();
+        let req_label = ha_types::display_name_for_agent_key(&ap.requested_by);
+        let app_label = ha_types::display_name_for_agent_key(&ap.current_approver);
+        let msg = format!(
+            "该申请属于 Agent 内部审批（{req_label} → {app_label}），不向用户开放审批权限，正由上游显式 Agent 自主处理。"
+        );
+        (
+            EnabledOp::deny(TaskOp::ApproveApproval, msg.clone()),
+            EnabledOp::deny(TaskOp::RejectApproval, msg),
+        )
+    } else {
+        (
+            EnabledOp::allow(TaskOp::ApproveApproval),
+            EnabledOp::allow(TaskOp::RejectApproval),
+        )
+    };
+
+    let escalate_approval = if snap.archived || closed_or_term {
+        EnabledOp::deny(TaskOp::EscalateApproval, "已关闭或已归档任务不可升级审批")
+    } else if snap.pending_approval.is_none() {
+        EnabledOp::deny(
+            TaskOp::EscalateApproval,
+            "当前任务不存在待处理的审批请求，框架拒绝凭空补造审批",
+        )
+    } else {
+        EnabledOp::allow(TaskOp::EscalateApproval)
+    };
+
     vec![
         stop,
         resume,
@@ -248,7 +328,12 @@ pub fn enabled_task_operations(
         inspect_stall,
         audit,
         enqueue,
+        start_execution,
         ask_user,
+        ask_agent,
+        approve_approval,
+        reject_approval,
+        escalate_approval,
         accept_human_reply,
     ]
 }
@@ -332,17 +417,47 @@ pub fn evaluate_task_transition(
             next_stage: Some(TaskStage::Executing),
             event_kind: "task.queued",
         },
+        TaskOp::StartExecution => TaskTransitionPlan {
+            op,
+            next_status: TaskStatus::Running,
+            next_stage: Some(TaskStage::Executing),
+            event_kind: "task.started",
+        },
         TaskOp::AskUser => TaskTransitionPlan {
             op,
             next_status: TaskStatus::Waiting,
             next_stage: Some(TaskStage::WaitingUser),
-            event_kind: "task.waiting_user",
+            event_kind: "task.waiting",
+        },
+        TaskOp::AskAgent => TaskTransitionPlan {
+            op,
+            next_status: TaskStatus::Blocked,
+            next_stage: Some(TaskStage::BlockedEscalated),
+            event_kind: "task.blocked",
+        },
+        TaskOp::ApproveApproval => TaskTransitionPlan {
+            op,
+            next_status: TaskStatus::Queued,
+            next_stage: Some(TaskStage::Executing),
+            event_kind: "task.approval_resolved",
+        },
+        TaskOp::RejectApproval => TaskTransitionPlan {
+            op,
+            next_status: TaskStatus::Failed,
+            next_stage: Some(TaskStage::Closed),
+            event_kind: "task.approval_resolved",
+        },
+        TaskOp::EscalateApproval => TaskTransitionPlan {
+            op,
+            next_status: TaskStatus::Blocked,
+            next_stage: Some(TaskStage::BlockedEscalated),
+            event_kind: "task.blocked",
         },
         TaskOp::AcceptHumanReply => TaskTransitionPlan {
             op,
             next_status: TaskStatus::Queued,
             next_stage: Some(TaskStage::Executing),
-            event_kind: "approval.resolved",
+            event_kind: "task.approval_resolved",
         },
     };
     Ok(plan)
@@ -438,5 +553,49 @@ mod tests {
         assert!(is_task_op_enabled(&ops, TaskOp::Unarchive));
         assert!(!is_task_op_enabled(&ops, TaskOp::Resume));
         assert!(!is_task_op_enabled(&ops, TaskOp::Archive));
+    }
+
+    #[test]
+    fn task_fsm_governs_start_execution_and_approval_lifecycle_transitions() {
+        let mut s = mk_snap(TaskStatus::Queued, Some(TaskStage::Executing));
+        assert!(evaluate_task_transition(&s, TaskOp::StartExecution, &TaskOpContext::default()).is_ok());
+
+        // Waiting/Blocked cannot start execution
+        s.status = TaskStatus::Waiting;
+        assert!(evaluate_task_transition(&s, TaskOp::StartExecution, &TaskOpContext::default()).is_err());
+
+        // Internal Blocked approval denies Human channel Approve/Reject, allows Agent channel
+        s.status = TaskStatus::Blocked;
+        s.pending_approval = Some(ha_types::PendingApproval {
+            approval_id: "ap-1".into(),
+            kind: ha_types::ApprovalKind::Feedback,
+            reason: "internal".into(),
+            requested_by: "proj-a:implicit".into(),
+            origin_initiator: "proj-a:explicit".into(),
+            current_approver: "proj-a:explicit".into(),
+            escalation_chain: vec!["proj-a:explicit".into(), "human".into()],
+            requires_human: false,
+            blocked_capability: None,
+            created_at: "2026-12-09T00:00:00Z".into(),
+        });
+        assert!(evaluate_task_transition(
+            &s,
+            TaskOp::ApproveApproval,
+            &TaskOpContext {
+                approval_channel: Some(ApprovalChannel::Human),
+                ..Default::default()
+            }
+        )
+        .is_err());
+        assert!(evaluate_task_transition(
+            &s,
+            TaskOp::ApproveApproval,
+            &TaskOpContext {
+                approval_channel: Some(ApprovalChannel::Agent),
+                ..Default::default()
+            }
+        )
+        .is_ok());
+        assert!(evaluate_task_transition(&s, TaskOp::EscalateApproval, &TaskOpContext::default()).is_ok());
     }
 }

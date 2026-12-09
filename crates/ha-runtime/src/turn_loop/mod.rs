@@ -73,6 +73,28 @@ impl KernelRuntime {
             (s, tripped)
         };
 
+        // Single authoritative FSM execution gate (`TaskOp::StartExecution`):
+        // a Waiting/Blocked/Closed/Archived/Paused task can NEVER acquire a lease or overwrite state.
+        let is_paused = {
+            let st = self.read_state();
+            Self::is_task_inference_paused_in_state(&st, &snap)
+        };
+        if ha_operators::fsm::evaluate_task_transition(
+            &snap,
+            ha_operators::fsm::TaskOp::StartExecution,
+            &ha_operators::fsm::TaskOpContext {
+                is_paused,
+                ..Default::default()
+            },
+        )
+        .is_err()
+        {
+            let mut st = self.write_state();
+            st.active.remove(task_id);
+            st.abort_txs.remove(task_id);
+            return;
+        }
+
         let holder = ha_operators::fsm::effective_execution_holder(&snap).to_string();
 
         if let Some(restart_count) = spin_tripped {

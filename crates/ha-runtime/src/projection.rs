@@ -319,6 +319,7 @@ impl KernelRuntime {
                 waiting_on_timer,
                 is_paused,
                 caller_role: None,
+                approval_channel: None,
             },
         );
         ProjectedTask {

@@ -70,19 +70,22 @@ impl KernelRuntime {
             actor.trim()
         };
 
-        // Strict Internal-vs-Human Approval Boundary:
-        // Internal Worker/Implicit -> Explicit/CEO approvals (`requires_human == false` and
-        // `current_approver != "human"`) are NOT for the human user to approve or reject.
-        if channel.is_human_authority() && norm != "escalate" {
-            if let Some(ap) = snap.pending_approval.as_ref() {
-                if !ap.requires_human && ap.current_approver != "human" {
-                    let req_label = ha_types::display_name_for_agent_key(&ap.requested_by);
-                    let app_label = ha_types::display_name_for_agent_key(&ap.current_approver);
-                    return Err(KernelError::Invalid(format!(
-                        "该申请属于 Agent 内部审批（{req_label} → {app_label}），不向用户开放审批权限，正由上游显式 Agent 自主处理。"
-                    )));
-                }
-            }
+        // Single authoritative FSM gate (`TaskOp::ApproveApproval` / `RejectApproval` / `EscalateApproval`):
+        // validates task state, pending approval presence, and internal-vs-human channel authority.
+        let fsm_op = match norm.as_str() {
+            "escalate" => ha_operators::fsm::TaskOp::EscalateApproval,
+            "reject" | "rejected" => ha_operators::fsm::TaskOp::RejectApproval,
+            _ => ha_operators::fsm::TaskOp::ApproveApproval,
+        };
+        if let Err(reason) = ha_operators::fsm::evaluate_task_transition(
+            &snap,
+            fsm_op,
+            &ha_operators::fsm::TaskOpContext {
+                approval_channel: Some(channel),
+                ..Default::default()
+            },
+        ) {
+            return Err(KernelError::Invalid(reason));
         }
 
         if norm == "escalate" {

@@ -366,6 +366,32 @@ impl KernelRuntime {
             .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
 
         let my_role = ha_types::ConsoleAgentRole::from_agent_key(requested_by);
+        // Single authoritative FSM gate (`TaskOp::AskUser` / `TaskOp::AskAgent`):
+        // rejects escalation on archived/closed/terminal tasks and enforces role boundaries.
+        if capability.is_none() {
+            let ask_op = if agent_only {
+                ha_operators::fsm::TaskOp::AskAgent
+            } else if matches!(
+                my_role,
+                ha_types::ConsoleAgentRole::Explicit
+                    | ha_types::ConsoleAgentRole::Ceo
+                    | ha_types::ConsoleAgentRole::Auditor
+            ) {
+                ha_operators::fsm::TaskOp::AskUser
+            } else {
+                ha_operators::fsm::TaskOp::AskAgent
+            };
+            if let Err(reason) = ha_operators::fsm::evaluate_task_transition(
+                &snap,
+                ask_op,
+                &ha_operators::fsm::TaskOpContext {
+                    caller_role: Some(my_role),
+                    ..Default::default()
+                },
+            ) {
+                return Err(KernelError::Invalid(reason));
+            }
+        }
         // Do NOT block a new task's escalation just because another (possibly stale/expired)
         // task in the same lineage still holds a pending approval. Each task escalates cleanly
         // to its own authoritative approver without deadlocking sibling/new tasks.
