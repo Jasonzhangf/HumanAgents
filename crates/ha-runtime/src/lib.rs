@@ -507,10 +507,15 @@ impl KernelRuntime {
     ///   (unless it is `Waiting`/`Blocked` on approval), appends the merged wakeup message as
     ///   `task.input`, and enqueues it without draining.
     /// - Otherwise creates a single canonical `WakeupRelay` task (`auto_dispatch = false`) and enqueues it.
-    fn wake_agent_holder_for_boot_recovery(
+    /// Single authoritative ticket-holder wakeup operator shared by boot recovery and runtime
+    /// ticket-holder watchdog (zero duplicate wakeup skeletons).
+    /// Reopens/inputs the holder's shared main session when idle, or creates a `WakeupRelay` task
+    /// if the holder has no shared main session; never interrupts busy or human-waiting sessions.
+    pub(crate) fn wake_idle_ticket_holder(
         self: &Arc<Self>,
         holder: &str,
         project_id: Option<&str>,
+        reason: &str,
         wakeup_msg: &str,
     ) -> bool {
         let existing_busy_or_main: (bool, Option<(String, TaskStatus, bool)>) = {
@@ -558,10 +563,7 @@ impl KernelRuntime {
                 )
             {
                 let mut reopen_data = BTreeMap::new();
-                reopen_data.insert(
-                    "reason".into(),
-                    Value::String("boot_authority_recovery".into()),
-                );
+                reopen_data.insert("reason".into(), Value::String(reason.to_string()));
                 let _ = self.store.append(
                     &self.store.journal_path(&mtid),
                     "task.reopened",
@@ -581,12 +583,12 @@ impl KernelRuntime {
         let recovered_cwd = project_id.and_then(|pid| self.find_project_cwd(pid));
         let created = self.create_task(
             TaskCreateInput {
-                title: format!("重启恢复推进：{holder}"),
+                title: format!("持票唤醒推进：{holder}"),
                 directive: wakeup_msg.to_string(),
                 project_id: project_id.map(str::to_string),
                 agent_key: Some(holder.to_string()),
                 workspace_cwd: recovered_cwd,
-                creator_id: Some("framework-boot-recovery".to_string()),
+                creator_id: Some(format!("framework-{reason}")),
                 task_category: Some(ha_types::TaskCategory::WakeupRelay),
                 ..Default::default()
             },
@@ -598,7 +600,7 @@ impl KernelRuntime {
                 .enqueue_without_drain(&proj.snapshot.task_id)
                 .unwrap_or(false),
             Err(err) => {
-                eprintln!("[ha-runtime] boot recovery failed to wake holder {holder}: {err}");
+                eprintln!("[ha-runtime] {reason} failed to wake holder {holder}: {err}");
                 false
             }
         }
@@ -827,9 +829,10 @@ impl KernelRuntime {
                 }
                 lines.push("请基于当前持久化状态直接继续推进，不要重复派发已存在的活跃子任务。".to_string());
                 let wakeup_msg = lines.join("\n");
-                if self.wake_agent_holder_for_boot_recovery(
+                if self.wake_idle_ticket_holder(
                     &wh.holder,
                     wh.project_id.as_deref(),
+                    "boot_authority_recovery",
                     &wakeup_msg,
                 ) {
                     enqueued_any = true;

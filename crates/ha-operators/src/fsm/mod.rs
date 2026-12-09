@@ -25,6 +25,7 @@ pub mod plan_step_fsm_op;
 pub mod table_engine;
 pub mod task_fsm_op;
 pub mod ticket_fsm_op;
+pub mod ticket_holder_watchdog_op;
 pub mod turn_fsm_op;
 pub mod turn_tool_policy_op;
 
@@ -48,10 +49,10 @@ pub use design_fsm_op::{
 };
 pub use error_fsm_op::{
     classify_error_kind, enabled_error_operations, evaluate_retry_policy,
-    evaluate_terminal_escalation, evaluate_tool_failure_breaker, ErrorHandlingState, ErrorKind,
-    ErrorOp, ErrorRetryDecision, TerminalEscalationInput, TerminalEscalationMode,
-    TerminalEscalationPlan, ToolFailureDecision, DESIGN_MAX_4XX_RETRY_ATTEMPTS,
-    DESIGN_MAX_RETRY_ATTEMPTS, MAX_CONSECUTIVE_TOOL_FAILURES,
+    evaluate_terminal_escalation, evaluate_tool_failure_breaker, is_provider_error,
+    ErrorHandlingState, ErrorKind, ErrorOp, ErrorRetryDecision, TerminalEscalationInput,
+    TerminalEscalationMode, TerminalEscalationPlan, ToolFailureDecision,
+    DESIGN_MAX_4XX_RETRY_ATTEMPTS, DESIGN_MAX_RETRY_ATTEMPTS, MAX_CONSECUTIVE_TOOL_FAILURES,
 };
 pub use inbox_fsm_op::{
     enabled_inbox_operations, evaluate_inbox_transition, is_inbox_active, is_inbox_terminal,
@@ -86,6 +87,13 @@ pub use ticket_fsm_op::{
     fold_ticket_journal, is_ticket_terminal, should_upgrade_ticket_kind_on_reuse,
     ticket_kind_requires_review, validate_task_ticket_kind_coupling, TicketJournalFoldOutcome,
     TicketKindPolicy, TicketOp, TicketProjection, TicketResolveGuardContext,
+};
+pub use ticket_holder_watchdog_op::{
+    classify_ticket_holder_watchdog_state, enabled_ticket_holder_watchdog_ops,
+    evaluate_ticket_holder_watchdog, format_holder_wake_marker, parse_holder_wake_marker,
+    TicketHolderWatchdogFacts, TicketHolderWatchdogOp, TicketHolderWatchdogState,
+    HOLDER_WATCHDOG_GRACE_SECS, HOLDER_WATCHDOG_MAX_AGE_SECS, HOLDER_WATCHDOG_MAX_WAKES,
+    HOLDER_WATCHDOG_WAKE_COOLDOWN_SECS,
 };
 pub use turn_fsm_op::{
     check_anti_spin_breaker, classify_turn_error_kind, compute_transient_retry_limit,

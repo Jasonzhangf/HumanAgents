@@ -534,102 +534,286 @@ impl KernelRuntime {
             woken_reviewers.push(task.task_id);
         }
 
-        // Phase 4: detect genuinely forgotten Open Tickets (> 5m old, no dedicated linked task,
-        // AND target project's Explicit Main Session is currently idle) and nudge Explicit once.
-        // Skip bug-linked tickets ONLY when the project has `auto_dispatch_bugs_enabled == true`
-        // (those are owned by `evaluate_project_automations`); manually dispatched Bug-Center
-        // tickets on projects with auto-dispatch disabled MUST still be recovered here!
-        let auto_dispatch_enabled_projs: std::collections::HashSet<String> = {
+        // Phase 4: Table-driven Runtime Ticket-Holder Watchdog (anti-silent-failure).
+        // Inspects ALL unclosed non-auto-dispatched Tickets (`Open` | `Triaged` | `InProgress`)
+        // that have no live dedicated execution task and no live child ticket:
+        // - No provider error & holder idle -> actively wakes holder via single `wake_idle_ticket_holder`
+        //   (bounded cooldown & cap, merged per holder) so tickets never sit silently in Inbox.
+        // - Provider error detected (failed ticket/holder task with provider error or open provider circuit)
+        //   -> does NOT wastefully wake the broken holder; escalates directly to Active CEO.
+        let (auto_dispatch_enabled_projs, startup_gate_paused, default_provider_id) = {
             let st = self.read_state();
-            st.workspaces
+            let auto_projs: std::collections::HashSet<String> = st
+                .workspaces
                 .workspaces
                 .iter()
                 .flat_map(|w| w.projects.iter())
                 .filter(|p| p.auto_dispatch_bugs_enabled)
                 .map(|p| p.id.clone())
-                .collect()
+                .collect();
+            (
+                auto_projs,
+                st.startup_inference_gate.paused,
+                self.config.default_provider_id.clone(),
+            )
         };
         let mut woken_orphan_tickets: Vec<String> = Vec::new();
+        let mut reported_provider_error_tickets: Vec<String> = Vec::new();
         let now_utc = chrono::Utc::now();
-        let open_tickets: Vec<ha_types::TicketRecord> = self
-            .list_structured_tickets(None)
+        let now_secs = now_utc.timestamp();
+        let all_tickets = self.list_structured_tickets(None);
+        let active_parent_ticket_ids: std::collections::HashSet<String> = all_tickets
+            .iter()
+            .filter(|c| !ha_operators::fsm::is_ticket_terminal(c.status))
+            .filter_map(|c| c.parent_ticket_id.clone())
+            .collect();
+        let candidate_tickets: Vec<ha_types::TicketRecord> = all_tickets
             .into_iter()
             .filter(|t| {
-                t.status == ha_types::TicketStatus::Open
+                !ha_operators::fsm::is_ticket_terminal(t.status)
+                    && !active_parent_ticket_ids.contains(&t.ticket_id)
                     && (t.bug_ids.is_empty() || !auto_dispatch_enabled_projs.contains(&t.project_id))
             })
             .collect();
-        let mut grouped_by_proj: std::collections::BTreeMap<String, Vec<ha_types::TicketRecord>> =
-            std::collections::BTreeMap::new();
-        for tkt in open_tickets {
-            if let Ok(parsed_ts) = chrono::DateTime::parse_from_rfc3339(&tkt.created_at) {
-                let age_secs = (now_utc - parsed_ts.with_timezone(&chrono::Utc)).num_seconds();
-                // Skip brand-new tickets (< 5m triage grace) and stale tickets (> 24h)
-                if age_secs < 300 || age_secs > 86_400 {
-                    continue;
-                }
-            }
+
+        struct ProviderErrHit {
+            task_id: String,
+            code: String,
+            message: String,
+            provider_id: String,
+            model: String,
+        }
+
+        let mut wake_grouped_by_holder: std::collections::BTreeMap<
+            String,
+            (String, Vec<ha_types::TicketRecord>),
+        > = std::collections::BTreeMap::new();
+        let mut report_provider_hits: Vec<(ha_types::TicketRecord, String, ProviderErrHit)> =
+            Vec::new();
+
+        for tkt in candidate_tickets {
             let has_live_linked_task = tkt.linked_task_id.as_deref().map_or(false, |ltid| {
                 let st = self.read_state();
                 st.tasks.get(ltid).map_or(false, |snap| {
                     !snap.archived
                         && snap.stage != Some(TaskStage::Closed)
                         && !Self::is_shared_main_session_task(snap)
+                        && snap.status.is_live()
                 })
             });
             if has_live_linked_task {
                 continue;
             }
-            // If target project's Explicit Main Session is already Running/Queued, it is actively
-            // triaging its inbox — do NOT spam duplicate wakeup prompts.
-            if self.is_project_explicit_session_live(&tkt.project_id) {
-                continue;
-            }
-            let sig = format!("orphan_ticket:{}", tkt.ticket_id);
-            {
-                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-                if st.patrol_woken_parents.contains_key(&sig) {
-                    continue;
+
+            // Resolve true ticket holder (`assignee_agent_key` -> `<proj>:explicit` -> `global:ceo`).
+            let holder = {
+                let raw = tkt.assignee_agent_key.trim();
+                if !raw.is_empty() && self.is_registered_agent(raw) {
+                    raw.to_string()
+                } else {
+                    let target_explicit =
+                        ha_types::default_explicit_agent_for_project(&tkt.project_id);
+                    if self.is_registered_agent(&target_explicit) {
+                        target_explicit
+                    } else {
+                        ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
+                    }
                 }
-                st.patrol_woken_parents.insert(sig, "woken".into());
-            }
-            grouped_by_proj.entry(tkt.project_id.clone()).or_default().push(tkt);
-        }
-        // Send at most ONE consolidated reminder per idle project (not N stacked wakeups)
-        for (proj_id, tkts) in grouped_by_proj {
-            let target_explicit = ha_types::default_explicit_agent_for_project(&proj_id);
-            let fallback_owner = if self.is_registered_agent(&target_explicit) {
-                target_explicit
-            } else {
-                ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
             };
+
+            let ref_ts_str = if !tkt.updated_at.trim().is_empty() {
+                tkt.updated_at.as_str()
+            } else {
+                tkt.created_at.as_str()
+            };
+            let age_secs = chrono::DateTime::parse_from_rfc3339(ref_ts_str)
+                .map(|dt| (now_utc - dt.with_timezone(&chrono::Utc)).num_seconds())
+                .unwrap_or(ha_operators::fsm::HOLDER_WATCHDOG_GRACE_SECS);
+
+            let (holder_is_busy, holder_is_paused, provider_err_hit, wake_marker_raw, err_reported) = {
+                let st = self.read_state();
+                let busy = st.active.iter().chain(st.queue.iter()).any(|tid| {
+                    st.tasks.get(tid).is_some_and(|t| {
+                        t.agent_key.as_deref() == Some(holder.as_str())
+                            || t.current_owner.as_deref() == Some(holder.as_str())
+                    })
+                });
+                let paused = startup_gate_paused
+                    || st.inference_pause.paused_agents.contains_key(&holder)
+                    || st
+                        .inference_pause
+                        .paused_projects
+                        .contains_key(&tkt.project_id)
+                    || st
+                        .inference_pause
+                        .paused_projects
+                        .contains_key(ha_types::canonical_project_id(&tkt.project_id));
+
+                // Detect recent provider error on any task bound to this ticket OR on the holder's
+                // latest failed task updated at/after ticket creation, OR an open provider circuit.
+                let failed_task_err = st
+                    .tasks
+                    .values()
+                    .filter(|t| {
+                        !t.archived
+                            && t.status == TaskStatus::Failed
+                            && (t.ticket_id.as_deref() == Some(tkt.ticket_id.as_str())
+                                || (t.agent_key.as_deref() == Some(holder.as_str())
+                                    && t.updated_at >= tkt.created_at))
+                    })
+                    .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                    .and_then(|t| {
+                        let err = t.error.as_ref()?;
+                        if ha_operators::fsm::is_provider_error(&err.code, &err.message) {
+                            Some(ProviderErrHit {
+                                task_id: t.task_id.clone(),
+                                code: err.code.clone(),
+                                message: err.message.clone(),
+                                provider_id: t
+                                    .provider_id
+                                    .clone()
+                                    .or_else(|| default_provider_id.clone())
+                                    .unwrap_or_else(|| "default".into()),
+                                model: t.model_override.clone().unwrap_or_default(),
+                            })
+                        } else {
+                            None
+                        }
+                    });
+                let provider_err = failed_task_err.or_else(|| {
+                    let pid = default_provider_id.as_deref()?;
+                    if self.is_provider_circuit_open(pid) {
+                        Some(ProviderErrHit {
+                            task_id: tkt.linked_task_id.clone().unwrap_or_else(|| tkt.ticket_id.clone()),
+                            code: "provider.circuit_open".into(),
+                            message: format!(
+                                "持票 Agent `{holder}` 对应默认 Provider `{pid}` 熔断打开，工单 `{}` 无法推进",
+                                tkt.ticket_id
+                            ),
+                            provider_id: pid.to_string(),
+                            model: String::new(),
+                        })
+                    } else {
+                        None
+                    }
+                });
+                let wake_key = format!("orphan_ticket:{}", tkt.ticket_id);
+                let wake_marker = st.patrol_woken_parents.get(&wake_key).cloned();
+                let err_sig = provider_err
+                    .as_ref()
+                    .map(|e| format!("orphan_ticket_err:{}:{}:{}", tkt.ticket_id, e.task_id, e.code));
+                let reported = err_sig
+                    .as_ref()
+                    .is_some_and(|sig| st.patrol_woken_parents.contains_key(sig));
+                (busy, paused, provider_err, wake_marker, reported)
+            };
+
+            let (wake_count, last_wake_ts) =
+                ha_operators::fsm::parse_holder_wake_marker(wake_marker_raw.as_deref());
+            let facts = ha_operators::fsm::TicketHolderWatchdogFacts {
+                age_secs,
+                holder_is_busy,
+                holder_is_paused,
+                has_provider_error: provider_err_hit.is_some(),
+                provider_error_already_reported: err_reported,
+                wake_count,
+                secs_since_last_wake: last_wake_ts.map(|ts| now_secs.saturating_sub(ts)),
+            };
+
+            match ha_operators::fsm::evaluate_ticket_holder_watchdog(&facts) {
+                Some(ha_operators::fsm::TicketHolderWatchdogOp::WakeHolder) => {
+                    let wake_key = format!("orphan_ticket:{}", tkt.ticket_id);
+                    self.write_state().patrol_woken_parents.insert(
+                        wake_key,
+                        ha_operators::fsm::format_holder_wake_marker(
+                            wake_count.saturating_add(1),
+                            now_secs,
+                        ),
+                    );
+                    wake_grouped_by_holder
+                        .entry(holder)
+                        .or_insert_with(|| (tkt.project_id.clone(), Vec::new()))
+                        .1
+                        .push(tkt);
+                }
+                Some(ha_operators::fsm::TicketHolderWatchdogOp::ReportProviderErrorToCeo) => {
+                    let hit = provider_err_hit.expect("guaranteed by FSM facts");
+                    let err_sig = format!(
+                        "orphan_ticket_err:{}:{}:{}",
+                        tkt.ticket_id, hit.task_id, hit.code
+                    );
+                    self.write_state()
+                        .patrol_woken_parents
+                        .insert(err_sig, "reported".into());
+                    report_provider_hits.push((tkt, holder, hit));
+                }
+                None => {}
+            }
+        }
+
+        // Action 1 (No Provider Error): consolidated real wakeup per idle holder via single exit.
+        let mut enqueued_holder_wake = false;
+        for (holder, (proj_id, tkts)) in wake_grouped_by_holder {
             let list_block = tkts
                 .iter()
-                .map(|t| format!("- {}：{}（指派：{}）", t.ticket_id, t.title, t.assignee_agent_key))
+                .map(|t| {
+                    format!(
+                        "- {} [{:?}]：{}（指派：{}）",
+                        t.ticket_id, t.status, t.title, t.assignee_agent_key
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join("\n");
             let recovery_directive = format!(
-                "[待分诊 Open 工单提醒 · 共 {} 单]\n以下工单创建超过 5 分钟仍处于 Open 状态且尚无独立执行任务：\n{}\n\n请显式 Agent 核查并逐单处理：\n1. 仍需执行的工单请立即通过 task.create 派发给本项目隐式 Agent（将自动绑定 1:1 执行任务）；\n2. 已重复或过时的工单请调用 ticket.reject / ticket.resolve 关闭。",
+                "[持票未转交自动唤醒 · 共 {} 单]\n你名下以下未结案工单当前无存活执行任务且无 Provider 异常：\n{}\n\n请立即处理避免静默卡滞：\n1. 仍需推进的工单请立即派发/转交执行（项目内用 task.create 派给隐式 Agent，跨项目用 ticket.create 转交目标显式 Agent）；\n2. 已完成、重复或过时的工单请调用 ticket.resolve / ticket.reject 正式结案。",
                 tkts.len(),
                 list_block
             );
-            // Enqueue into the agent's Priority Inbox (Watchdog / P3) instead of mechanically
-            // calling `create_task` from the background watchdog.
             let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
-                target_agent_key: fallback_owner,
+                target_agent_key: holder.clone(),
                 project_id: Some(proj_id.clone()),
                 category: ha_types::InboxCategory::Watchdog,
-                priority: ha_types::InboxPriority::P3,
-                title: format!("待分诊工单提醒（{} 单）", tkts.len()),
-                summary: recovery_directive,
+                priority: ha_types::InboxPriority::P1,
+                title: format!("持票未转交自动唤醒（{} 单）", tkts.len()),
+                summary: recovery_directive.clone(),
                 source: "framework-monitor".into(),
-                dedupe_key: Some(format!("orphan_tickets:{proj_id}")),
+                dedupe_key: Some(format!("orphan_tickets:{holder}")),
                 ref_task_id: None,
                 ref_ticket_id: tkts.first().map(|t| t.ticket_id.clone()),
             });
+            if self.wake_idle_ticket_holder(
+                &holder,
+                Some(&proj_id),
+                "ticket_holder_watchdog",
+                &recovery_directive,
+            ) {
+                enqueued_holder_wake = true;
+            }
             for t in tkts {
                 woken_orphan_tickets.push(t.ticket_id);
             }
+        }
+        if enqueued_holder_wake {
+            self.drain_queue();
+        }
+
+        // Action 2 (Provider Error Present): escalate directly to Active CEO (never empty-wake broken holder).
+        for (tkt, holder, hit) in report_provider_hits {
+            self.report_provider_error_to_active_ceo(crate::cluster::ProviderErrorReport {
+                source_node_id: self.local_node_id(),
+                task_id: hit.task_id,
+                task_title: format!("持票阻塞 [{}] {}", tkt.ticket_id, tkt.title),
+                project_id: Some(tkt.project_id.clone()),
+                agent_key: holder,
+                provider_id: hit.provider_id,
+                model: hit.model,
+                code: hit.code,
+                message: hit.message,
+                tried_providers: Vec::new(),
+                ticket_id: Some(tkt.ticket_id.clone()),
+                error_sample_path: None,
+            });
+            reported_provider_error_tickets.push(tkt.ticket_id);
         }
 
         json!({
@@ -639,6 +823,7 @@ impl KernelRuntime {
             "wokenParents": woken_parents,
             "wokenReviewers": woken_reviewers,
             "wokenOrphanTickets": woken_orphan_tickets,
+            "reportedProviderErrorTickets": reported_provider_error_tickets,
         })
     }
 }
@@ -801,6 +986,132 @@ mod tests {
             !rt.read_state().pending_requeue.contains(&pid),
             "terminal parent MUST NEVER be inserted into pending_requeue"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn phase4_unhanded_triaged_ticket_without_provider_error_truly_wakes_idle_holder() {
+        let (rt, dir) = isolated_runtime("holder-wake-no-err");
+        let stale_ts = (chrono::Utc::now() - chrono::Duration::seconds(120))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let mut data = BTreeMap::new();
+        data.insert("ticketId".into(), Value::String("tkt-triaged-wake-01".into()));
+        data.insert(
+            "projectId".into(),
+            Value::String(ha_types::DEFAULT_GLOBAL_PROJECT_ID.into()),
+        );
+        data.insert("kind".into(), Value::String("simple".into()));
+        data.insert("title".into(), Value::String("已认领未转交工单".into()));
+        data.insert("description".into(), Value::String("无 provider error 应立即真正唤醒持票人".into()));
+        data.insert("status".into(), Value::String("triaged".into()));
+        data.insert(
+            "assigneeAgentKey".into(),
+            Value::String(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+        );
+        data.insert("fromAgentKey".into(), Value::String("user".into()));
+        data.insert("createdAt".into(), Value::String(stale_ts.clone()));
+        data.insert("updatedAt".into(), Value::String(stale_ts));
+        rt.store
+            .append(&rt.tickets_journal_path_for_test(), "ticket.created", data)
+            .unwrap();
+
+        let res = rt.inspect_task_anomalies();
+        assert!(
+            res["wokenOrphanTickets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str() == Some("tkt-triaged-wake-01")),
+            "triaged ticket held by idle CEO with no provider error must be woken: {res}"
+        );
+        assert!(
+            res["reportedProviderErrorTickets"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "no provider error should be reported when none exists: {res}"
+        );
+        // Must have ACTUALLY scheduled/created a real wakeup task (not just a passive Inbox row!)
+        let woke_task = rt.list_tasks(None).into_iter().any(|t| {
+            t.snapshot.agent_key.as_deref() == Some(ha_types::DEFAULT_CEO_AGENT_KEY)
+                && t.snapshot.directive.contains("tkt-triaged-wake-01")
+        });
+        assert!(
+            woke_task,
+            "Phase 4 MUST actively wake idle ticket holder via wake_idle_ticket_holder"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn phase4_unhanded_ticket_with_provider_error_reports_to_ceo_without_waking_holder() {
+        let (rt, dir) = isolated_runtime("holder-wake-prov-err");
+        let ws = rt.create_workspace("err-proj", dir.to_str().unwrap());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+
+        let stale_ts = (chrono::Utc::now() - chrono::Duration::seconds(120))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let mut data = BTreeMap::new();
+        data.insert("ticketId".into(), Value::String("tkt-prov-err-01".into()));
+        data.insert("projectId".into(), Value::String(proj_id.clone()));
+        data.insert("kind".into(), Value::String("simple".into()));
+        data.insert("title".into(), Value::String("因 Provider 故障滞留的工单".into()));
+        data.insert("description".into(), Value::String("有 provider error 应上报 CEO 而非空唤醒".into()));
+        data.insert("status".into(), Value::String("open".into()));
+        data.insert("assigneeAgentKey".into(), Value::String(explicit_key.clone()));
+        data.insert("fromAgentKey".into(), Value::String("user".into()));
+        data.insert("createdAt".into(), Value::String(stale_ts.clone()));
+        data.insert("updatedAt".into(), Value::String(stale_ts));
+        rt.store
+            .append(&rt.tickets_journal_path_for_test(), "ticket.created", data)
+            .unwrap();
+
+        // Record a failed task bound to this ticket with a genuine provider error (`provider.503`)
+        let failed = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "failed provider attempt".into(),
+                    directive: "handle tkt-prov-err-01".into(),
+                    project_id: Some(proj_id.clone()),
+                    ticket_id: Some("tkt-prov-err-01".into()),
+                    agent_key: Some(explicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        {
+            let mut st = rt.write_state();
+            if let Some(s) = st.tasks.get_mut(&failed.snapshot.task_id) {
+                s.status = TaskStatus::Failed;
+                s.error = Some(ha_types::TaskErrorInfo {
+                    code: "provider.503".into(),
+                    message: "upstream 503 service unavailable".into(),
+                    retryable: false,
+                });
+            }
+        }
+
+        let res = rt.inspect_task_anomalies();
+        assert!(
+            res["reportedProviderErrorTickets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str() == Some("tkt-prov-err-01")),
+            "ticket blocked by provider error must be reported to Active CEO: {res}"
+        );
+        assert!(
+            res["wokenOrphanTickets"].as_array().unwrap().is_empty(),
+            "ticket blocked by provider error must NOT trigger empty holder wakeup: {res}"
+        );
+        // Second pass must dedupe the identical error report
+        let res2 = rt.inspect_task_anomalies();
+        assert!(res2["reportedProviderErrorTickets"].as_array().unwrap().is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

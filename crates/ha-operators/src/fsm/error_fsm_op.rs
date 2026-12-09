@@ -205,6 +205,26 @@ pub fn classify_error_kind(code: &str, message: &str) -> ErrorKind {
     }
 }
 
+/// Single authoritative predicate determining whether an error `(code, message)` is a
+/// provider/model-transport failure (as opposed to tool/contract/abort failure).
+pub fn is_provider_error(code: &str, message: &str) -> bool {
+    let c = code.trim();
+    if c.starts_with("provider.") || c == "UPSTREAM_EMPTY_RESPONSE" || c == "agy.exec_failed" {
+        return true;
+    }
+    matches!(
+        classify_error_kind(c, message),
+        ErrorKind::StreamDecode
+            | ErrorKind::StreamIdleTimeout
+            | ErrorKind::HeaderTimeout
+            | ErrorKind::RateLimited
+            | ErrorKind::Network
+            | ErrorKind::Upstream5xx
+            | ErrorKind::Client4xx
+            | ErrorKind::NonRetryableConfig
+    )
+}
+
 /// Unified backoff + retry limit evaluator (replaces standalone design retry helpers).
 /// `failed_attempt` is 1-based (1 after first failure).
 pub fn evaluate_retry_policy(

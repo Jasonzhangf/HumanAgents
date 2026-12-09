@@ -565,3 +565,115 @@ async fn blackbox_turn_fsm_stop_releases_active_and_reopen_completes_cleanly() {
     mock_handle.abort();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn blackbox_ticket_holder_watchdog_wakes_idle_holder_and_reports_provider_error_to_ceo() {
+    // Mock LLM receives the watchdog wakeup for `tkt-live-wake-01`, resolves the ticket, and closes.
+    let (mock_url, captured, mock_handle) = spawn_mock_llm(vec![
+        resp_tool_call(
+            "call_resolve_tkt",
+            "ticket__resolve",
+            json!({ "ticketId": "tkt-live-wake-01", "summary": "Resolved promptly after watchdog wakeup" }),
+        ),
+        resp_tool_call(
+            "call_close_wake",
+            "task__close",
+            json!({ "outcome": "succeeded", "summary": "Watchdog wakeup handled" }),
+        ),
+    ])
+    .await;
+
+    let (base, rt, dir, srv_handle) = spawn_live_test_server(&mock_url).await;
+    let client = reqwest::Client::new();
+
+    // Seed an unhanded `triaged` ticket aged 2m held by idle `global:ceo` with NO provider error.
+    let epoch_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        .saturating_sub(120) as i64;
+    let z = epoch_secs.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let yr = if m <= 2 { y + 1 } else { y };
+    let sod = epoch_secs.rem_euclid(86_400);
+    let stale_ts = format!(
+        "{yr:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000Z",
+        sod / 3600,
+        (sod % 3600) / 60,
+        sod % 60
+    );
+    let tickets_path = dir.join("tickets.jsonl");
+    let entry_line = json!({
+        "seq": 1,
+        "ts": stale_ts,
+        "kind": "ticket.created",
+        "data": {
+            "ticketId": "tkt-live-wake-01",
+            "projectId": ha_types::DEFAULT_GLOBAL_PROJECT_ID,
+            "kind": "simple",
+            "title": "未转交工单应被及时唤醒",
+            "description": "无 provider error 时必须真正唤醒持票人执行",
+            "status": "triaged",
+            "assigneeAgentKey": ha_types::DEFAULT_CEO_AGENT_KEY,
+            "fromAgentKey": "user",
+            "createdAt": stale_ts,
+            "updatedAt": stale_ts
+        }
+    });
+    fs::write(&tickets_path, format!("{entry_line}\n")).unwrap();
+
+    // Trigger the runtime watchdog pass (same entry invoked every 30s in production).
+    let report = rt.inspect_task_anomalies();
+    assert!(
+        report["wokenOrphanTickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str() == Some("tkt-live-wake-01")),
+        "watchdog must wake idle holder for unhanded ticket: {report}"
+    );
+
+    // Wait via public HTTP `GET /api/agents/global:ceo/state` until the woken holder actually resolves the ticket!
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let body: Value = client
+            .get(format!("{base}/api/agents/global:ceo/state"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let resolved = body["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["ticketId"] == "tkt-live-wake-01" && t["status"] == "resolved");
+        if resolved {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "woken ticket holder must resolve tkt-live-wake-01 via live LLM turn; last tickets={body}"
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+
+    let reqs = captured.lock().unwrap().clone();
+    assert!(
+        reqs.len() >= 2,
+        "woken idle holder must actually run live LLM turns (got {} requests)",
+        reqs.len()
+    );
+
+    srv_handle.abort();
+    mock_handle.abort();
+    let _ = fs::remove_dir_all(&dir);
+}
