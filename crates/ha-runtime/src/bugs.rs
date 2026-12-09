@@ -25,7 +25,7 @@ impl KernelRuntime {
         self.config.data_root.join("bugs.jsonl")
     }
 
-    fn list_bugs_raw(
+    pub(crate) fn list_bugs_raw(
         &self,
         project_id: Option<&str>,
         kind: Option<BugKind>,
@@ -83,20 +83,31 @@ impl KernelRuntime {
             let active_ticket_ids = self.compute_in_flight_ticket_ids(&all_tickets);
             let live_task_texts: Vec<String> = {
                 let st = self.read_state();
+                let gate_paused = st.startup_inference_gate.paused;
+                let gate_pending: std::collections::HashSet<&str> = if gate_paused {
+                    st.startup_inference_gate
+                        .pending_task_ids
+                        .iter()
+                        .map(String::as_str)
+                        .collect()
+                } else {
+                    std::collections::HashSet::new()
+                };
                 st.tasks
                     .values()
                     .filter(|t| {
                         !t.archived
                             && t.stage != Some(ha_types::TaskStage::Closed)
                             && !Self::is_shared_main_session_task(t)
-                            && matches!(
-                                Self::effective_task_status_in_state(&st, t),
-                                ha_types::TaskStatus::Running
-                                    | ha_types::TaskStatus::Queued
-                                    | ha_types::TaskStatus::Waiting
-                                    | ha_types::TaskStatus::Blocked
-                                    | ha_types::TaskStatus::ReadyForReview
-                            )
+                            && (gate_pending.contains(t.task_id.as_str())
+                                || matches!(
+                                    Self::effective_task_status_in_state(&st, t),
+                                    ha_types::TaskStatus::Running
+                                        | ha_types::TaskStatus::Queued
+                                        | ha_types::TaskStatus::Waiting
+                                        | ha_types::TaskStatus::Blocked
+                                        | ha_types::TaskStatus::ReadyForReview
+                                ))
                     })
                     .map(|t| format!("{} {}", t.title, t.directive).to_lowercase())
                     .collect()
@@ -1981,6 +1992,256 @@ mod tests {
             tkt_count_before,
             "restarted daemon must NOT mint duplicate tickets"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn restart_recovers_dispatched_in_progress_tickets_and_bugs_in_place_without_waking_explicit() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-restart-inplace-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let proj_dir = dir.join("demo");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let make_cfg = || {
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(dir.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            }))
+        };
+
+        let (proj_id, phase_b_bugs, phase_a_bugs, original_task_ids) = {
+            let rt = KernelRuntime::new(make_cfg(), true);
+            let ws = rt.create_workspace("demo", &proj_dir.display().to_string());
+            let proj_id = ws.projects[0].id.clone();
+
+            let mut phase_b_bugs = Vec::new();
+            for i in 1..=3 {
+                let b = rt
+                    .create_bug(
+                        Some(&proj_id),
+                        BugKind::Bug,
+                        &format!("Phase-B Bug #{i}"),
+                        &format!("desc B{i}"),
+                        Some("p1"),
+                        Some("test"),
+                        vec![],
+                        vec![],
+                        "tester",
+                    )
+                    .unwrap();
+                phase_b_bugs.push(b.bug_id);
+            }
+            let disp_b = rt
+                .dispatch_bugs_to_implicit(&phase_b_bugs, "auto-dispatch")
+                .expect("dispatch_bugs_to_implicit");
+            assert_eq!(disp_b["dispatchedCount"], 3);
+            let mut orig_tids = std::collections::HashMap::new();
+            for item in disp_b["dispatched"].as_array().unwrap() {
+                let bid = item["bugId"].as_str().unwrap().to_string();
+                let tid = item["taskId"].as_str().unwrap().to_string();
+                // Persist `task.started` so the journal snapshot reflects active execution before crash
+                let mut m = std::collections::BTreeMap::new();
+                m.insert("status".into(), Value::String("running".into()));
+                let _ = rt
+                    .store
+                    .append(&rt.store.journal_path(&tid), "task.started", m);
+                orig_tids.insert(bid, tid);
+            }
+
+            let mut phase_a_bugs = Vec::new();
+            for i in 1..=2 {
+                let b = rt
+                    .create_bug(
+                        Some(&proj_id),
+                        BugKind::Bug,
+                        &format!("Phase-A Bug #{i}"),
+                        &format!("desc A{i}"),
+                        Some("p1"),
+                        Some("test"),
+                        vec![],
+                        vec![],
+                        "tester",
+                    )
+                    .unwrap();
+                phase_a_bugs.push(b.bug_id);
+            }
+            let disp_a = rt
+                .dispatch_bugs_to_explicit(&phase_a_bugs, "user")
+                .expect("dispatch_bugs_to_explicit");
+            assert_eq!(disp_a["dispatchedCount"], 2);
+
+            (proj_id, phase_b_bugs, phase_a_bugs, orig_tids)
+        };
+
+        // Full daemon restart (skip_recovery = false) on the same persisted `dir`
+        let rt_restarted = KernelRuntime::new(make_cfg(), false);
+        assert!(
+            !rt_restarted.get_startup_inference_gate().paused,
+            "single restart must not trigger storm gate"
+        );
+        assert!(
+            !rt_restarted.is_project_explicit_session_live(&proj_id),
+            "restart recovery must NOT wake Explicit Main Session to re-dispatch"
+        );
+
+        let tickets = rt_restarted.list_structured_tickets(Some(&proj_id));
+        assert_eq!(tickets.len(), 5, "restart must preserve exact 5 tickets with 0 duplicates");
+
+        // All 3 Phase-B tickets must keep their EXACT original linked_task_id and stay InProgress
+        for bid in &phase_b_bugs {
+            let tkt = tickets
+                .iter()
+                .find(|t| t.bug_ids.iter().any(|x| x == bid))
+                .expect("phase-b ticket");
+            assert_eq!(
+                tkt.status,
+                ha_types::TicketStatus::InProgress,
+                "phase-b ticket {} must stay InProgress after restart",
+                tkt.ticket_id
+            );
+            assert_eq!(
+                tkt.linked_task_id.as_deref(),
+                original_task_ids.get(bid).map(String::as_str),
+                "phase-b ticket {} must recover its EXACT original task in-place",
+                tkt.ticket_id
+            );
+            let bug = rt_restarted.get_bug(bid).expect("phase-b bug");
+            assert_eq!(
+                bug.status,
+                BugStatus::InProgress,
+                "phase-b bug {bid} must remain InProgress after restart"
+            );
+        }
+
+        // All 2 Phase-A tickets (whose bugs were persisted InProgress before crash) must recover
+        // in-place onto dedicated implicit tasks and stay InProgress
+        for bid in &phase_a_bugs {
+            let tkt = tickets
+                .iter()
+                .find(|t| t.bug_ids.iter().any(|x| x == bid))
+                .expect("phase-a ticket");
+            assert_eq!(
+                tkt.status,
+                ha_types::TicketStatus::InProgress,
+                "phase-a ticket {} must recover to InProgress in-place on restart",
+                tkt.ticket_id
+            );
+            assert!(
+                tkt.linked_task_id
+                    .as_deref()
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false),
+                "phase-a ticket {} must bind a dedicated implicit task on restart",
+                tkt.ticket_id
+            );
+            let bug = rt_restarted.get_bug(bid).expect("phase-a bug");
+            assert_eq!(
+                bug.status,
+                BugStatus::InProgress,
+                "phase-a bug {bid} must remain InProgress after restart"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn storm_gated_restart_preserves_in_progress_tickets_and_bugs_until_gate_resolved() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-storm-gate-preserve-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let proj_dir = dir.join("demo");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let make_cfg = || {
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(dir.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            }))
+        };
+
+        let (proj_id, bug_ids, original_task_ids) = {
+            let rt = KernelRuntime::new(make_cfg(), true);
+            let ws = rt.create_workspace("demo", &proj_dir.display().to_string());
+            let proj_id = ws.projects[0].id.clone();
+
+            let mut bug_ids = Vec::new();
+            for i in 1..=3 {
+                let b = rt
+                    .create_bug(
+                        Some(&proj_id),
+                        BugKind::Bug,
+                        &format!("Storm Bug #{i}"),
+                        &format!("desc S{i}"),
+                        Some("p1"),
+                        Some("test"),
+                        vec![],
+                        vec![],
+                        "tester",
+                    )
+                    .unwrap();
+                bug_ids.push(b.bug_id);
+            }
+            let disp = rt
+                .dispatch_bugs_to_implicit(&bug_ids, "auto-dispatch")
+                .expect("dispatch_bugs_to_implicit");
+            assert_eq!(disp["dispatchedCount"], 3);
+            let mut orig_tids = std::collections::HashMap::new();
+            for item in disp["dispatched"].as_array().unwrap() {
+                let bid = item["bugId"].as_str().unwrap().to_string();
+                let tid = item["taskId"].as_str().unwrap().to_string();
+                let mut m = std::collections::BTreeMap::new();
+                m.insert("status".into(), Value::String("running".into()));
+                let _ = rt
+                    .store
+                    .append(&rt.store.journal_path(&tid), "task.started", m);
+                orig_tids.insert(bid, tid);
+            }
+            // Seed 10 recent startups so the next boot triggers the global restart-storm gate
+            let now = chrono::Utc::now().timestamp();
+            let recent: Vec<i64> = (1..=10).map(|i| now - i * 10).collect();
+            ha_store::write_json_document(&dir.join("startup-history.json"), &recent).unwrap();
+            (proj_id, bug_ids, orig_tids)
+        };
+
+        let rt_storm = KernelRuntime::new(make_cfg(), false);
+        let gate = rt_storm.get_startup_inference_gate();
+        assert!(gate.paused, "storm gate must pause inference");
+        assert_eq!(gate.pending_task_ids.len(), 3);
+
+        // Reconcile while storm-gated MUST NOT unlink tickets or demote bugs!
+        let rec = rt_storm.reconcile_global_ticket_and_bug_states();
+        assert_eq!(rec["reconciledTickets"], 0, "storm-gated tickets must not be unlinked: {rec}");
+        assert_eq!(rec["reconciledBugs"], 0, "storm-gated bugs must not be demoted: {rec}");
+
+        let tickets = rt_storm.list_structured_tickets(Some(&proj_id));
+        for bid in &bug_ids {
+            let tkt = tickets
+                .iter()
+                .find(|t| t.bug_ids.iter().any(|x| x == bid))
+                .expect("storm ticket");
+            assert_eq!(tkt.status, ha_types::TicketStatus::InProgress);
+            assert_eq!(
+                tkt.linked_task_id.as_deref(),
+                original_task_ids.get(bid).map(String::as_str),
+                "storm gate must preserve linked_task_id on {}",
+                tkt.ticket_id
+            );
+            assert_eq!(
+                rt_storm.get_bug(bid).unwrap().status,
+                BugStatus::InProgress,
+                "storm-gated bug {bid} must remain InProgress in list_bugs"
+            );
+        }
+
+        // Resolving gate with allow_inference = true resumes those exact tasks in-place
+        let resolved = rt_storm.resolve_startup_inference_gate(true);
+        assert!(!resolved.paused);
+        assert!(resolved.pending_task_ids.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

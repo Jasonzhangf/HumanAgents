@@ -444,6 +444,11 @@ impl KernelRuntime {
             let mut live_ded = std::collections::HashSet::<String>::new();
             let mut shared_main = std::collections::HashSet::<String>::new();
             let mut live_exp_projs = std::collections::HashSet::<String>::new();
+            if st.startup_inference_gate.paused {
+                for pid in &st.startup_inference_gate.pending_task_ids {
+                    live_ded.insert(pid.clone());
+                }
+            }
             for t in st.tasks.values() {
                 if t.archived || t.stage == Some(TaskStage::Closed) {
                     continue;
@@ -1250,11 +1255,26 @@ impl KernelRuntime {
                     | TaskStatus::ReadyForReview
             )
         };
-        let live_task_ids: std::collections::HashSet<String> = all_tasks
+        let mut live_task_ids: std::collections::HashSet<String> = all_tasks
             .iter()
             .filter(|t| is_live_task_status(&t.snapshot.status))
             .map(|t| t.snapshot.task_id.clone())
             .collect();
+        // Tasks paused under the global startup restart-storm gate are still in-flight recovery
+        // tasks (awaiting user click to resume); NEVER unlink their Tickets or demote their Bugs.
+        let gate_pending_ids: std::collections::HashSet<String> = {
+            let st = self.read_state();
+            if st.startup_inference_gate.paused {
+                st.startup_inference_gate
+                    .pending_task_ids
+                    .iter()
+                    .cloned()
+                    .collect()
+            } else {
+                std::collections::HashSet::new()
+            }
+        };
+        live_task_ids.extend(gate_pending_ids.iter().cloned());
 
         // Pass 1: Reconcile Tickets against dedicated execution Tasks & triage grace window
         let initial_tickets = self.list_structured_tickets(None);
@@ -1428,12 +1448,20 @@ impl KernelRuntime {
         let in_flight_ticket_ids = self.compute_in_flight_ticket_ids(&fresh_tickets);
         let live_task_texts: Vec<String> = all_tasks
             .iter()
-            .filter(|t| is_live_task_status(&t.snapshot.status) && !Self::is_shared_main_session_task(&t.snapshot))
+            .filter(|t| {
+                (is_live_task_status(&t.snapshot.status)
+                    || gate_pending_ids.contains(&t.snapshot.task_id))
+                    && !Self::is_shared_main_session_task(&t.snapshot)
+            })
             .map(|t| format!("{} {}", t.snapshot.title, t.snapshot.directive).to_lowercase())
             .collect();
         let live_ticket_ids_from_tasks: std::collections::HashSet<String> = all_tasks
             .iter()
-            .filter(|t| is_live_task_status(&t.snapshot.status) && !Self::is_shared_main_session_task(&t.snapshot))
+            .filter(|t| {
+                (is_live_task_status(&t.snapshot.status)
+                    || gate_pending_ids.contains(&t.snapshot.task_id))
+                    && !Self::is_shared_main_session_task(&t.snapshot)
+            })
             .filter_map(|t| t.snapshot.ticket_id.clone())
             .collect();
         let mut reconciled_bugs: Vec<String> = Vec::new();

@@ -1,31 +1,36 @@
 use super::*;
 
 impl KernelRuntime {
-    pub fn enqueue(self: &Arc<Self>, task_id: &str) -> Result<(), KernelError> {
-        {
-            let mut st = self.write_state();
-            if !st.tasks.contains_key(task_id) {
-                return Err(KernelError::UnknownTask(task_id.to_string()));
-            }
-            if st.active.contains(task_id) {
-                return Ok(());
-            }
-            if st.queue.iter().any(|id| id == task_id) {
-                drop(st);
-                self.drain_queue();
-                return Ok(());
-            }
-            let _ = self.store.append(
-                &self.store.journal_path(task_id),
-                "task.queued",
-                BTreeMap::new(),
-            );
-            if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                st.tasks.insert(task_id.to_string(), rebuilt);
-            }
-            st.queue.push_back(task_id.to_string());
+    /// Appends `task.queued`, refreshes snapshot in RAM, and pushes `task_id` into `st.queue`
+    /// without draining. Used by batch boot/gate recovery so dependent tasks are all queued
+    /// before `drain_queue()` evaluates `depends_on`.
+    pub(crate) fn enqueue_without_drain(&self, task_id: &str) -> Result<bool, KernelError> {
+        let mut st = self.write_state();
+        if !st.tasks.contains_key(task_id) {
+            return Err(KernelError::UnknownTask(task_id.to_string()));
         }
-        self.drain_queue();
+        if st.active.contains(task_id) {
+            return Ok(false);
+        }
+        if st.queue.iter().any(|id| id == task_id) {
+            return Ok(true);
+        }
+        let _ = self.store.append(
+            &self.store.journal_path(task_id),
+            "task.queued",
+            BTreeMap::new(),
+        );
+        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+            st.tasks.insert(task_id.to_string(), rebuilt);
+        }
+        st.queue.push_back(task_id.to_string());
+        Ok(true)
+    }
+
+    pub fn enqueue(self: &Arc<Self>, task_id: &str) -> Result<(), KernelError> {
+        if self.enqueue_without_drain(task_id)? {
+            self.drain_queue();
+        }
         Ok(())
     }
 

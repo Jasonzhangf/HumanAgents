@@ -527,6 +527,157 @@ impl KernelRuntime {
             self.state.write().unwrap_or_else(|e| e.into_inner()).tasks.insert(tid, snap);
         }
 
+        // Snapshot-Preserving In-Place Ticket Recovery:
+        // Any Ticket / Bug persisted as active (`InProgress` / `Triaged`, or `Open` with a
+        // persisted `InProgress` Bug) BEFORE restart must recover directly from its persisted
+        // snapshot without dropping "处理中" or re-dispatching through the Explicit Agent.
+        if !skip_recovery {
+            let mut queued_task_ids: std::collections::HashSet<String> =
+                interrupted_notices.iter().map(|(tid, ..)| tid.clone()).collect();
+            let persisted_tickets = self.list_structured_tickets(None);
+            let persisted_in_progress_bugs: std::collections::HashSet<String> = self
+                .list_bugs_raw(None, None, false)
+                .into_iter()
+                .filter(|b| b.status == ha_types::BugStatus::InProgress)
+                .map(|b| b.bug_id.to_ascii_lowercase())
+                .collect();
+
+            for tkt in &persisted_tickets {
+                if !matches!(
+                    tkt.status,
+                    ha_types::TicketStatus::Open
+                        | ha_types::TicketStatus::Triaged
+                        | ha_types::TicketStatus::InProgress
+                ) {
+                    continue;
+                }
+                let has_in_progress_bug = tkt
+                    .bug_ids
+                    .iter()
+                    .any(|bid| persisted_in_progress_bugs.contains(&bid.to_ascii_lowercase()));
+                let should_recover_ticket = matches!(
+                    tkt.status,
+                    ha_types::TicketStatus::InProgress | ha_types::TicketStatus::Triaged
+                ) || has_in_progress_bug;
+                if !should_recover_ticket {
+                    continue;
+                }
+
+                let linked = tkt
+                    .linked_task_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+
+                if let Some(ltid) = linked {
+                    if queued_task_ids.contains(ltid) {
+                        continue;
+                    }
+                    let task_opt = {
+                        let st = self.read_state();
+                        st.tasks.get(ltid).cloned()
+                    };
+                    if let Some(snap) = task_opt {
+                        if !snap.archived
+                            && snap.stage != Some(TaskStage::Closed)
+                            && !Self::is_shared_main_session_task(&snap)
+                        {
+                            // Already waiting/blocked/ready-for-review tasks remain live in RAM;
+                            // only Created/Stopped tasks linked to an unclosed Ticket need enqueue.
+                            if matches!(snap.status, TaskStatus::Created | TaskStatus::Stopped) {
+                                let holder = snap
+                                    .current_owner
+                                    .clone()
+                                    .filter(|o| o != "user")
+                                    .or_else(|| snap.agent_key.clone())
+                                    .unwrap_or_else(|| {
+                                        ha_types::default_implicit_agent_for_project(
+                                            &tkt.project_id,
+                                        )
+                                    });
+                                queued_task_ids.insert(ltid.to_string());
+                                interrupted_notices.push((
+                                    ltid.to_string(),
+                                    holder,
+                                    snap.creator_id.clone(),
+                                    snap.status,
+                                    snap.title.clone(),
+                                ));
+                            }
+                            continue;
+                        }
+                    } else {
+                        // Linked task ID points to a purged/missing task: leave for reconcile.
+                        continue;
+                    }
+                }
+
+                // Unbound active Ticket (e.g. Phase-A Bug dispatch interrupted before Explicit
+                // bound a dedicated task, or misbound to a shared main session) with no live child:
+                // bind directly to a 1:1 `<project>:implicit` execution task in-place so restart
+                // NEVER loses "处理中" and NEVER forces Explicit Agent to re-dispatch.
+                let has_child_tickets = persisted_tickets
+                    .iter()
+                    .any(|c| c.parent_ticket_id.as_deref() == Some(tkt.ticket_id.as_str()));
+                if has_child_tickets {
+                    continue;
+                }
+                let explicit_key = ha_types::default_explicit_agent_for_project(&tkt.project_id);
+                let implicit_key = ha_types::default_implicit_agent_for_project(&tkt.project_id);
+                let target_cwd = self.find_project_cwd(&tkt.project_id);
+                let bug_ctx = self.format_bugs_context_for_ticket(&tkt.bug_ids);
+                let task_kind = if tkt.kind.eq_ignore_ascii_case("feature") {
+                    Some(ha_types::TaskKind::Coding)
+                } else {
+                    Some(ha_types::TaskKind::Debug)
+                };
+                let exec_directive = format!(
+                    "[重启就地恢复持久化 Ticket {} · 来自 {}]\n类型：{}\n标题：{}\n详情：{}{}\n\n该工单在服务重启前已派发且尚未关闭，框架已直接就地恢复执行。完成后请调用 ticket.resolve(ticketId=\"{}\", resolution=\"...\") 与 bug.update 更新状态并 turn.end 回传结果。",
+                    tkt.ticket_id,
+                    explicit_key,
+                    tkt.kind,
+                    tkt.title,
+                    tkt.description,
+                    bug_ctx,
+                    tkt.ticket_id
+                );
+                if let Ok(exec_task) = self.create_task(
+                    ha_operators::task_ops::TaskCreateInput {
+                        title: format!("Ticket [{}] {}", tkt.ticket_id, tkt.title),
+                        directive: exec_directive,
+                        project_id: Some(tkt.project_id.clone()),
+                        parent_task_id: None,
+                        ticket_id: Some(tkt.ticket_id.clone()),
+                        creator_id: Some(explicit_key.clone()),
+                        initial_owner: Some(implicit_key.clone()),
+                        agent_key: Some(implicit_key.clone()),
+                        workspace_cwd: target_cwd,
+                        task_kind,
+                        ..Default::default()
+                    },
+                    false,
+                    crate::CreateTrustLevel::Internal,
+                ) {
+                    let new_tid = exec_task.snapshot.task_id.clone();
+                    let _ = self.update_structured_ticket(
+                        &tkt.ticket_id,
+                        "system:restart-recovery",
+                        Some(ha_types::TicketStatus::InProgress),
+                        Some(&new_tid),
+                        None,
+                    );
+                    queued_task_ids.insert(new_tid.clone());
+                    interrupted_notices.push((
+                        new_tid,
+                        implicit_key,
+                        Some(explicit_key),
+                        TaskStatus::Created,
+                        exec_task.snapshot.title,
+                    ));
+                }
+            }
+        }
+
         // Global Startup Restart-Storm Gate (replaces per-task/per-agent restart approvals):
         // Track recent process startups in `<data_root>/startup-history.json`. If >= 3 restarts
         // happen within 5 minutes AND there are interrupted/queued tasks to run, pause inference
@@ -558,6 +709,9 @@ impl KernelRuntime {
                 };
             }
         } else {
+            // Phase 1: enqueue ALL recovered tasks into `st.queue` BEFORE draining so DAG
+            // `depends_on` edges between recovered tasks never observe a sibling as `Stopped`.
+            let mut enqueued_any = false;
             for (tid, holder, creator_opt, prev_status, title) in interrupted_notices {
                 let notice = format!(
                     "[启动自检·唤醒当前责任人] 任务「{title}」（{tid}）重启前持久化状态为 {:?}，当前责任人为 {}（尚未交回或关闭）。框架已自动唤醒当前责任人继续处理并交回结果。",
@@ -579,7 +733,12 @@ impl KernelRuntime {
                         "reason": "server_restart_wake_current_owner",
                     }),
                 );
-                let _ = self.enqueue(&tid);
+                if self.enqueue_without_drain(&tid).unwrap_or(false) {
+                    enqueued_any = true;
+                }
+            }
+            if enqueued_any {
+                self.drain_queue();
             }
         }
         // Single-Owner Boot Reconciliation:
@@ -704,13 +863,13 @@ impl KernelRuntime {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn(async move {
                     for tid in pending_ids {
-                        let _ = rt.enqueue(&tid);
+                        let _ = rt.enqueue_without_drain(&tid);
                     }
                     rt.drain_queue();
                 });
             } else {
                 for tid in pending_ids {
-                    let _ = self.enqueue(&tid);
+                    let _ = self.enqueue_without_drain(&tid);
                 }
                 self.drain_queue();
             }
