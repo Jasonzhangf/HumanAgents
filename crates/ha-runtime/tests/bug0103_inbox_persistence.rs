@@ -1,0 +1,518 @@
+//! Real public-kernel regression for failed atomic inbox writes after committed closure.
+//! The old save owner drops rename errors after publishing memory, so these assertions
+//! protect durable work and close isolation. No provider/model execution is needed.
+use ha_config::{resolve_kernel_config, ConfigOverrides};
+use ha_operators::task_ops::TaskCreateInput;
+use ha_runtime::{inbox::InboxEnqueueInput, CreateTrustLevel, KernelRuntime};
+use ha_types::{
+    AgentInboxItem, InboxCategory, InboxItemStatus, InboxPriority, KernelError, TaskSnapshot,
+    TaskStage, TicketStatus, ToolCall,
+};
+use serde_json::{json, Value};
+use std::{path::PathBuf, sync::Arc};
+use tokio::sync::broadcast;
+
+struct Fixture {
+    rt: Arc<KernelRuntime>,
+    base: PathBuf,
+    pid: String,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let base =
+            std::env::temp_dir().join(format!("ha-bug0103-{}", uuid::Uuid::new_v4().simple()));
+        let project = base.join("project");
+        std::fs::create_dir_all(&project).expect("create real project directory");
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(base.join("data")),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("Inbox persistence regression", project.to_str().unwrap());
+        let pid = ws.projects[0].id.clone();
+        rt.pause_project(&pid).await;
+        assert!(rt.list_inbox_items(None, None, true).is_empty());
+        Self { rt, base, pid }
+    }
+
+    fn inbox_path(&self) -> PathBuf {
+        self.rt.config.data_root.join("agent-inbox.json")
+    }
+
+    fn inject_directory(&self) {
+        let path = self.inbox_path();
+        assert!(
+            !path.exists(),
+            "empty fixture must not have a persisted inbox"
+        );
+        std::fs::create_dir(&path).expect("replace absent inbox with a directory");
+        assert!(path.is_dir());
+        // Same-parent writes work; renaming a file onto the directory is the actual failure.
+        let probe = self.rt.config.data_root.join("inbox-rename-probe.tmp");
+        std::fs::write(&probe, "[]").expect("same-directory temporary file is writable");
+        let error = std::fs::rename(&probe, &path).expect_err("file-to-directory rename must fail");
+        assert!(probe.is_file());
+        std::fs::remove_file(&probe).expect("remove owned rename probe");
+        println!(
+            "BUG0103 fault: mkdir {} (is_dir=true); same-parent write succeeded",
+            path.display()
+        );
+        println!("BUG0103 expected_error=io error: {error}");
+    }
+
+    fn restore_directory(&self) {
+        std::fs::remove_dir(self.inbox_path()).expect("restore inbox destination");
+        println!("BUG0103 restore: rmdir {}", self.inbox_path().display());
+        assert!(!self.inbox_path().exists());
+    }
+
+    fn root(&self, title: &str) -> TaskSnapshot {
+        let implicit = format!("{}:implicit", self.pid);
+        self.rt
+            .create_task(
+                TaskCreateInput {
+                    title: title.into(),
+                    directive: "Summarize project findings".into(),
+                    creator_id: Some("user".into()),
+                    project_id: Some(self.pid.clone()),
+                    initial_owner: Some(implicit.clone()),
+                    agent_key: Some(implicit),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .expect("create ordinary root task")
+            .snapshot
+    }
+
+    async fn close(&self, root: &TaskSnapshot, ticket: Option<&str>) {
+        let (name, arguments) = match ticket {
+            Some(id) => (
+                "ticket.resolve",
+                json!({"ticketId": id, "summary": "Project findings delivered"}),
+            ),
+            None => (
+                "task.close",
+                json!({"taskId": root.task_id, "outcome": "succeeded", "summary": "Project findings delivered"}),
+            ),
+        };
+        let result = self
+            .rt
+            .handle_kernel_tool(
+                &root.task_id,
+                root,
+                &format!("{}:explicit", self.pid),
+                &ToolCall {
+                    call_id: format!("bug0103-{}", root.task_id),
+                    name: name.into(),
+                    arguments: serde_json::from_value(arguments).unwrap(),
+                },
+                &[],
+            )
+            .await
+            .expect("recognized real kernel tool");
+        assert!(result.ok, "{name} must commit closure: {}", result.output);
+        assert!(self
+            .rt
+            .read_task_journal_tail(&root.task_id, 100)
+            .iter()
+            .any(|e| e.kind == "task.closed"));
+        assert_eq!(
+            self.rt.get_task(&root.task_id).unwrap().snapshot.stage,
+            Some(TaskStage::Closed)
+        );
+        if let Some(ticket_id) = ticket {
+            let persisted = self
+                .rt
+                .list_structured_tickets(Some(&self.pid))
+                .into_iter()
+                .find(|t| t.ticket_id == ticket_id)
+                .unwrap();
+            assert_eq!(persisted.status, TicketStatus::Resolved);
+            assert_eq!(
+                persisted.linked_task_id.as_deref(),
+                Some(root.task_id.as_str())
+            );
+        }
+        println!("BUG0103 closed op={name} root={} ticket={ticket:?} tool_ok=true journal=task.closed stage=Closed", root.task_id);
+    }
+
+    fn mint_ticket(&self, root: &TaskSnapshot) -> String {
+        let ticket = self
+            .rt
+            .mint_dispatch_ticket(
+                &self.pid,
+                None,
+                "Project report",
+                "Summarize findings",
+                "user",
+                None,
+                &format!("{}:implicit", self.pid),
+                Some(&root.task_id),
+            )
+            .expect("mint real linked ticket");
+        assert_eq!(
+            ticket.linked_task_id.as_deref(),
+            Some(root.task_id.as_str())
+        );
+        assert!(!matches!(
+            ticket.status,
+            TicketStatus::Resolved | TicketStatus::Rejected
+        ));
+        assert!(ticket.remote_origin.is_none());
+        ticket.ticket_id
+    }
+
+    fn memory_items(&self, root: &TaskSnapshot) -> Vec<AgentInboxItem> {
+        self.rt
+            .list_inbox_items(
+                Some(&format!("{}:memory", self.pid)),
+                Some(InboxCategory::Memory),
+                true,
+            )
+            .into_iter()
+            .filter(|it| it.ref_task_id.as_deref() == Some(root.task_id.as_str()))
+            .collect()
+    }
+
+    fn audit_ids(&self, root: &TaskSnapshot) -> Vec<String> {
+        let marker = format!("[记忆审计:{}]", root.task_id);
+        self.rt
+            .list_tasks(Some(&self.pid))
+            .into_iter()
+            .filter(|t| t.snapshot.title.starts_with(&marker))
+            .map(|t| t.snapshot.task_id)
+            .collect()
+    }
+
+    fn assert_failed_branch(&self, root: &TaskSnapshot, events: &mut broadcast::Receiver<Value>) {
+        let items = self.memory_items(root);
+        let published = memory_events(events, &format!("{}:memory", self.pid));
+        let audits = self.audit_ids(root);
+        println!(
+            "BUG0103 failure evidence root={} items={:?} events={} audit_task_ids={audits:?}",
+            root.task_id,
+            items.iter().map(|it| &it.id).collect::<Vec<_>>(),
+            json!(published)
+        );
+        assert!(
+            items.is_empty(),
+            "failed inbox save published ghost Memory items: {items:?}"
+        );
+        assert!(
+            published.is_empty(),
+            "failed inbox save emitted success events: {published:?}"
+        );
+        assert!(
+            audits.is_empty(),
+            "failed inbox save spawned audit tasks: {audits:?}"
+        );
+        assert!(self.inbox_path().is_dir());
+    }
+
+    fn assert_success_branch(&self, root: &TaskSnapshot, events: &mut broadcast::Receiver<Value>) {
+        let items = self.memory_items(root);
+        assert_eq!(items.len(), 1);
+        let item = &items[0];
+        assert_eq!(item.category, InboxCategory::Memory);
+        assert_eq!(item.priority, InboxPriority::P2);
+        assert_eq!(item.status, InboxItemStatus::Queued);
+        assert_eq!(
+            item.dedupe_key.as_deref(),
+            Some(format!("memory_task:{}", root.task_id).as_str())
+        );
+        assert_eq!(item.ref_task_id.as_deref(), Some(root.task_id.as_str()));
+        assert_eq!(item.ref_ticket_id, root.ticket_id);
+        let published = memory_events(events, &format!("{}:memory", self.pid));
+        assert_eq!(
+            published.len(),
+            1,
+            "exactly one durable enqueue success event"
+        );
+        assert_eq!(published[0]["data"]["itemId"], item.id);
+        let audits = self.audit_ids(root);
+        assert_eq!(
+            audits.len(),
+            1,
+            "idle Memory agent gets exactly one independent audit"
+        );
+        let on_disk: Vec<AgentInboxItem> =
+            serde_json::from_str(&std::fs::read_to_string(self.inbox_path()).unwrap()).unwrap();
+        assert_eq!(on_disk.iter().filter(|it| it.id == item.id).count(), 1);
+        let reloaded = KernelRuntime::new(self.rt.config.clone(), true);
+        let recovered = reloaded.list_inbox_items(
+            Some(&format!("{}:memory", self.pid)),
+            Some(InboxCategory::Memory),
+            true,
+        );
+        assert_eq!(
+            recovered
+                .iter()
+                .filter(|it| it.id == item.id && it.ref_task_id == item.ref_task_id)
+                .count(),
+            1
+        );
+        println!(
+            "BUG0103 success root={} item_id={} event={} audit_task_id={} disk_id={} reload_id={}",
+            root.task_id, item.id, published[0], audits[0], item.id, item.id
+        );
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.base).expect("clean owned UUID fixture directory");
+    }
+}
+
+fn memory_events(events: &mut broadcast::Receiver<Value>, target: &str) -> Vec<Value> {
+    let mut matching = Vec::new();
+    loop {
+        match events.try_recv() {
+            Ok(event) => {
+                if event["kind"] == "inbox.updated" && event["data"]["agentKey"] == target {
+                    matching.push(event);
+                }
+            }
+            Err(broadcast::error::TryRecvError::Empty) => return matching,
+            Err(error) => panic!("event evidence lost: {error}"),
+        }
+    }
+}
+
+// Isolate OS stderr capture in the test executable itself, with no production capture hook.
+fn replay_with_stderr(name: &str, op: &str) -> bool {
+    if std::env::var("BUG0103_CLOSE_CHILD").as_deref() == Ok(name) {
+        return false;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env("BUG0103_CLOSE_CHILD", name)
+        .output()
+        .expect("run real kernel child test");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    print!("{stdout}");
+    eprint!("{stderr}");
+    assert!(
+        output.status.success(),
+        "real kernel child failed: {}",
+        output.status
+    );
+    let expected = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("BUG0103 expected_error="))
+        .expect("actual rename failure reason");
+    let closed = stdout
+        .lines()
+        .find(|line| line.starts_with("BUG0103 closed "))
+        .unwrap();
+    let root = closed
+        .split_whitespace()
+        .find_map(|part| part.strip_prefix("root="))
+        .unwrap();
+    let diagnostic = stderr
+        .lines()
+        .find(|line| {
+            line.contains(&format!("{op} post-close memory activation failed for"))
+                && line.contains(root)
+        })
+        .expect("post-close failure must record the entry point and original task ID");
+    assert!(
+        diagnostic.contains(expected),
+        "original io/OS rename error must be preserved: {diagnostic}"
+    );
+    if op == "ticket.resolve" {
+        let ticket = closed
+            .split("ticket=Some(\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap();
+        assert!(
+            diagnostic.contains(ticket),
+            "ticket failure must retain ticket ID: {diagnostic}"
+        );
+    }
+    true
+}
+
+#[tokio::test]
+async fn task_close_memory_inbox_write_failure_is_isolated() {
+    if replay_with_stderr(
+        "task_close_memory_inbox_write_failure_is_isolated",
+        "task.close",
+    ) {
+        return;
+    }
+    let fixture = Fixture::new().await;
+    let bad = fixture.root("Project report with unavailable inbox");
+    fixture.inject_directory();
+    let mut events = fixture.rt.subscribe_events();
+    fixture.close(&bad, None).await;
+    fixture.assert_failed_branch(&bad, &mut events);
+    fixture.restore_directory();
+    let good = fixture.root("Project report with durable inbox");
+    let mut events = fixture.rt.subscribe_events();
+    fixture.close(&good, None).await;
+    fixture.assert_success_branch(&good, &mut events);
+}
+
+#[tokio::test]
+async fn ticket_resolve_memory_inbox_write_failure_is_isolated() {
+    if replay_with_stderr(
+        "ticket_resolve_memory_inbox_write_failure_is_isolated",
+        "ticket.resolve",
+    ) {
+        return;
+    }
+    let fixture = Fixture::new().await;
+    let bad = fixture.root("Linked project report with unavailable inbox");
+    let bad_ticket = fixture.mint_ticket(&bad);
+    fixture.inject_directory();
+    let mut events = fixture.rt.subscribe_events();
+    fixture.close(&bad, Some(&bad_ticket)).await;
+    fixture.assert_failed_branch(&bad, &mut events);
+    fixture.restore_directory();
+    let good = fixture.root("Linked project report with durable inbox");
+    let good_ticket = fixture.mint_ticket(&good);
+    let mut events = fixture.rt.subscribe_events();
+    fixture.close(&good, Some(&good_ticket)).await;
+    fixture.assert_success_branch(&good, &mut events);
+}
+
+#[test]
+fn inbox_save_failure_does_not_publish_candidate() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let fixture = runtime.block_on(Fixture::new());
+    let target = format!("{}:implicit", fixture.pid);
+    let input = InboxEnqueueInput {
+        target_agent_key: target.clone(),
+        project_id: Some(fixture.pid.clone()),
+        category: InboxCategory::Task,
+        priority: InboxPriority::P3,
+        title: "Original queued report".into(),
+        summary: "Waiting for a claim".into(),
+        source: "user".into(),
+        dedupe_key: Some("bug0103-candidate".into()),
+        ref_task_id: None,
+        ref_ticket_id: None,
+    };
+    let (original, created) = fixture
+        .rt
+        .enqueue_inbox_item(input.clone())
+        .expect("persist original item");
+    assert!(created);
+    let path = fixture.inbox_path();
+    let saved = fixture.rt.config.data_root.join("agent-inbox.json.saved");
+    std::fs::rename(&path, &saved).expect("move original durable inbox aside");
+    std::fs::create_dir(&path).expect("replace inbox file with directory");
+    assert!(path.is_dir());
+    println!(
+        "BUG0103 candidate fault: mv {} {}; mkdir {} (is_dir=true)",
+        path.display(),
+        saved.display(),
+        path.display()
+    );
+    let mut events = fixture.rt.subscribe_events();
+    let mut update = input;
+    update.title = "Uncommitted replacement report".into();
+    update.priority = InboxPriority::P0;
+    assert_io_error(fixture.rt.enqueue_inbox_item(update), "enqueue");
+    assert_original_item(&fixture, &target, &original);
+    assert_io_error(
+        fixture.rt.claim_inbox_items(
+            Some(&target),
+            &[original.id.clone()],
+            Some("candidate-claimer"),
+        ),
+        "claim",
+    );
+    assert_original_item(&fixture, &target, &original);
+    assert_io_error(
+        fixture
+            .rt
+            .complete_inbox_items(&[original.id.clone()], false),
+        "complete",
+    );
+    assert_original_item(&fixture, &target, &original);
+    assert!(
+        matches!(
+            events.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ),
+        "failed writers must not emit inbox.updated"
+    );
+    std::fs::remove_dir(&path).expect("remove directory fault");
+    std::fs::rename(&saved, &path).expect("restore original durable inbox file");
+    println!(
+        "BUG0103 candidate restore: rmdir {}; mv {} {}",
+        path.display(),
+        saved.display(),
+        path.display()
+    );
+    let claimed = fixture
+        .rt
+        .claim_inbox_items(
+            Some(&target),
+            &[original.id.clone()],
+            Some("candidate-claimer"),
+        )
+        .expect("claim after restoring disk");
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].status, InboxItemStatus::Claimed);
+    assert_eq!(
+        claimed[0].claimed_by_task_id.as_deref(),
+        Some("candidate-claimer")
+    );
+    let dismissed = fixture
+        .rt
+        .complete_inbox_items(&[original.id.clone()], true)
+        .expect("dismiss after restoring disk");
+    assert_eq!(dismissed.len(), 1);
+    assert_eq!(dismissed[0].status, InboxItemStatus::Dismissed);
+    let on_disk: Vec<AgentInboxItem> =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let persisted = on_disk.iter().find(|it| it.id == original.id).unwrap();
+    assert_eq!(persisted.status, InboxItemStatus::Dismissed);
+    assert_eq!(
+        persisted.claimed_by_task_id.as_deref(),
+        Some("candidate-claimer")
+    );
+    assert_eq!(persisted.title, original.title);
+    assert_eq!(persisted.priority, original.priority);
+    println!(
+        "BUG0103 candidate recovery item={} disk_status={:?}",
+        persisted.id, persisted.status
+    );
+}
+
+fn assert_original_item(fixture: &Fixture, target: &str, original: &AgentInboxItem) {
+    let items = fixture
+        .rt
+        .list_inbox_items(Some(target), Some(InboxCategory::Task), true);
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        serde_json::to_value(&items[0]).unwrap(),
+        serde_json::to_value(original).unwrap()
+    );
+    assert_eq!(items[0].status, InboxItemStatus::Queued);
+    assert!(items[0].claimed_by_task_id.is_none());
+    assert!(items[0].claimed_at.is_none());
+}
+
+fn assert_io_error<T: std::fmt::Debug>(result: Result<T, KernelError>, op: &str) {
+    match result {
+        Err(KernelError::Io(error)) => {
+            println!("BUG0103 candidate {op} failed with actual io error: {error}")
+        }
+        other => panic!("{op} must expose the original IO failure: {other:?}"),
+    }
+}

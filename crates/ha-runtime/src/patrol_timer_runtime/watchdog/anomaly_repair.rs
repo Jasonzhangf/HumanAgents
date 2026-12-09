@@ -601,7 +601,7 @@ impl KernelRuntime {
             );
             // Enqueue into the agent's Priority Inbox (Watchdog / P3) instead of mechanically
             // calling `create_task` from the background watchdog.
-            let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+            if let Err(e) = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
                 target_agent_key: fallback_owner,
                 project_id: Some(proj_id.clone()),
                 category: ha_types::InboxCategory::Watchdog,
@@ -612,7 +612,17 @@ impl KernelRuntime {
                 dedupe_key: Some(format!("orphan_tickets:{proj_id}")),
                 ref_task_id: None,
                 ref_ticket_id: tkts.first().map(|t| t.ticket_id.clone()),
-            });
+            }) {
+                eprintln!(
+                    "[ha-runtime] inspect_task_anomalies orphan ticket inbox enqueue failed for {proj_id}: {e}"
+                );
+                let mut st = self.write_state();
+                for t in &tkts {
+                    st.patrol_woken_parents
+                        .remove(&format!("orphan_ticket:{}", t.ticket_id));
+                }
+                continue;
+            }
             for t in tkts {
                 woken_orphan_tickets.push(t.ticket_id);
             }
