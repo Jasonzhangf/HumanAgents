@@ -17,6 +17,8 @@ pub mod cluster_lease_fsm_op;
 pub mod design_fsm_op;
 pub mod inbox_fsm_op;
 pub mod memory_approval_fsm_op;
+pub mod patrol_fsm_op;
+pub mod pause_fsm_op;
 pub mod task_fsm_op;
 pub mod ticket_fsm_op;
 pub mod turn_fsm_op;
@@ -39,6 +41,13 @@ pub use inbox_fsm_op::{
 };
 pub use memory_approval_fsm_op::{
     enabled_memory_approval_operations, evaluate_memory_approval_transition, MemoryApprovalOp,
+};
+pub use patrol_fsm_op::{
+    enabled_patrol_operations, evaluate_patrol_trigger, PatrolOp, PatrolStateView,
+    PatrolTriggerDecision,
+};
+pub use pause_fsm_op::{
+    enabled_pause_operations, evaluate_pause_transition, PauseOp, PauseStatus,
 };
 pub use task_fsm_op::{
     effective_execution_holder, enabled_task_operations, evaluate_task_stage_update,

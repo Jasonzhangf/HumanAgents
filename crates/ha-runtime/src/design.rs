@@ -318,7 +318,34 @@ impl KernelRuntime {
         Ok(session)
     }
 
+    pub fn design_available_operations(
+        session: &DesignSession,
+    ) -> Vec<ha_operators::fsm::EnabledOp<ha_operators::fsm::DesignOp>> {
+        let has_draft = session.final_design_markdown.is_some()
+            || session
+                .doc_path
+                .as_deref()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .map_or(false, |s| !s.trim().is_empty())
+            || session
+                .rounds
+                .iter()
+                .any(|r| !r.draft_markdown.trim().is_empty());
+        ha_operators::fsm::enabled_design_operations(session.status, has_draft)
+    }
+
     pub fn delete_design_session(&self, design_id: &str) -> Result<(), KernelError> {
+        if let Ok(sess) = self.get_design_session(design_id) {
+            if ha_operators::fsm::evaluate_design_transition(
+                sess.status,
+                ha_operators::fsm::DesignOp::Delete,
+                false,
+            )
+            .is_err()
+            {
+                let _ = self.stop_design_session(design_id);
+            }
+        }
         let active_tid = self
             .get_design_session(design_id)
             .ok()
@@ -451,7 +478,17 @@ impl KernelRuntime {
             session.round_budget = completed_count.saturating_add(add);
         }
         let was_approved = session.status == DesignSessionStatus::Approved;
-        session.status = DesignSessionStatus::Running;
+        let design_op = match session.status {
+            DesignSessionStatus::Ready => ha_operators::fsm::DesignOp::Start,
+            DesignSessionStatus::Approved => ha_operators::fsm::DesignOp::Revise,
+            _ => ha_operators::fsm::DesignOp::Resume,
+        };
+        session.status = ha_operators::fsm::evaluate_design_transition(
+            session.status,
+            design_op,
+            was_approved,
+        )
+        .map_err(KernelError::Invalid)?;
         session.active_ticket_holder_id = None;
         session.active_task_id = None;
         session.status_message = Some(if was_approved {
@@ -525,7 +562,14 @@ impl KernelRuntime {
             save_final_design_deliverable(&self.config.data_root, &session, &latest_draft)?;
         session.final_design_markdown = Some(latest_draft);
         session.final_design_path = Some(final_path);
-        session.status = DesignSessionStatus::Approved;
+        if session.status != DesignSessionStatus::Approved {
+            session.status = ha_operators::fsm::evaluate_design_transition(
+                session.status,
+                ha_operators::fsm::DesignOp::Approve,
+                true,
+            )
+            .map_err(KernelError::Invalid)?;
+        }
         session.active_ticket_holder_id = None;
         session.active_task_id = None;
         session.status_message = Some("已人工确认定稿并生成会签变更单与最终设计文档。".to_string());

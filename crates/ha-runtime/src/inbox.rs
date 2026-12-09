@@ -389,6 +389,64 @@ impl KernelRuntime {
         Ok(updated)
     }
 
+    /// Boot/reconcile sweep via `InboxFSM`: releases any `Claimed` inbox item whose claiming task
+    /// is no longer live back to `Queued` so items never become permanent zombies after restarts.
+    pub fn reclaim_stale_claimed_inbox_items(&self) -> usize {
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let (reclaimed_ids, snapshot) = {
+            let mut st = self.write_state();
+            let live_ids: std::collections::HashSet<String> = st
+                .tasks
+                .values()
+                .filter(|t| {
+                    !t.archived
+                        && t.stage != Some(ha_types::TaskStage::Closed)
+                        && matches!(
+                            t.status,
+                            ha_types::TaskStatus::Running
+                                | ha_types::TaskStatus::Queued
+                                | ha_types::TaskStatus::Waiting
+                                | ha_types::TaskStatus::Blocked
+                        )
+                })
+                .map(|t| t.task_id.clone())
+                .chain(st.active.iter().cloned())
+                .chain(st.queue.iter().cloned())
+                .collect();
+
+            let mut reclaimed_ids = Vec::new();
+            for it in &mut st.agent_inbox {
+                let claiming_live = it
+                    .claimed_by_task_id
+                    .as_deref()
+                    .map(|tid| live_ids.contains(tid))
+                    .unwrap_or(false);
+                if ha_operators::fsm::should_reclaim_stale_claimed(it.status, claiming_live) {
+                    if let Ok(next_st) = ha_operators::fsm::evaluate_inbox_transition(
+                        it.status,
+                        ha_operators::fsm::InboxOp::Release,
+                    ) {
+                        it.status = next_st;
+                        it.claimed_by_task_id = None;
+                        it.claimed_at = None;
+                        it.updated_at = now.clone();
+                        reclaimed_ids.push(it.id.clone());
+                    }
+                }
+            }
+            if reclaimed_ids.is_empty() {
+                return 0;
+            }
+            (reclaimed_ids, st.agent_inbox.clone())
+        };
+        save_agent_inbox(&self.config.data_root, &snapshot);
+        self.broadcast_update(
+            "inbox.updated",
+            json!({ "action": "reclaimed_stale", "ids": reclaimed_ids }),
+        );
+        reclaimed_ids.len()
+    }
+
     /// Formats an agent's current priority-sorted pending task bar (`Queued` items) for injection
     /// into its turn context so the agent sees all queued items and decides which to claim.
     pub fn format_agent_inbox_prompt_section(&self, agent_key: &str) -> Option<String> {
