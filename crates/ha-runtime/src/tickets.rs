@@ -1497,18 +1497,43 @@ impl KernelRuntime {
                 // resolved or rejected by an agent/user (only close automatically if its parent
                 // ticket is already terminal).
                 let _ = now_utc;
-                if parent_terminal {
+                let all_bugs_terminal = !t.bug_ids.is_empty()
+                    && t.bug_ids.iter().all(|bid| {
+                        self.get_bug(bid).map_or(false, |b| {
+                            matches!(b.status, BugStatus::Resolved | BugStatus::Closed)
+                        })
+                    });
+                if parent_terminal || all_bugs_terminal {
+                    let reason = if parent_terminal {
+                        "父 Ticket 已终态，子票自动收口"
+                    } else {
+                        "关联 Bug/Feature 均已结案，遗留工单自动收口"
+                    };
                     if self
-                        .resolve_or_reject_ticket(
-                            &t.ticket_id,
-                            "system:reconcile",
-                            true,
-                            "父 Ticket 已终态，子票自动收口",
-                        )
+                        .resolve_or_reject_ticket(&t.ticket_id, "system:reconcile", true, reason)
                         .is_ok()
                     {
                         reconciled_tickets.push(t.ticket_id.clone());
                     }
+                } else {
+                    // Enqueue genuinely open legacy/unowned tickets into the project Explicit Agent's
+                    // Priority Inbox (deduped) so Explicit can triage: resume via task.create or reject if obsolete.
+                    let target_explicit = default_explicit_agent_for_project(&t.project_id);
+                    let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+                        target_agent_key: target_explicit,
+                        project_id: Some(t.project_id.clone()),
+                        category: ha_types::InboxCategory::Task,
+                        priority: ha_types::InboxPriority::P2,
+                        title: format!("[遗留无主工单待分诊] {} · {}", t.ticket_id, t.title),
+                        summary: format!(
+                            "工单 {}（status={:?}, kind={}）当前无活跃关联任务。请核查：若仍需推进请调用 task.create(ticketId=\"{}\", ...) 重派执行；若已过时/已完成请调用 ticket.reject / ticket.resolve 结案。",
+                            t.ticket_id, t.status, t.kind, t.ticket_id
+                        ),
+                        source: "system:reconcile".into(),
+                        dedupe_key: Some(format!("legacy-orphan-ticket:{}", t.ticket_id)),
+                        ref_task_id: None,
+                        ref_ticket_id: Some(t.ticket_id.clone()),
+                    });
                 }
             }
         }

@@ -511,6 +511,32 @@ pub fn evaluate_task_stage_update(
     }
 }
 
+/// Pure coupled guard for `turn.end`:
+/// Prevents a top-level holder from exiting with `outcome="succeeded"` while its bound Ticket is
+/// still active (`Open | Triaged | InProgress`) and there are zero in-flight delegations or parent
+/// receivers (symmetric counterpart to `evaluate_ticket_resolve_guard`).
+pub fn validate_turn_end_bound_ticket_conservation(
+    outcome: &str,
+    bound_ticket_id: Option<&str>,
+    bound_ticket_is_active: bool,
+    has_inflight_delegations: bool,
+    is_subagent: bool,
+    has_agent_creator: bool,
+) -> Result<(), String> {
+    if outcome == "succeeded"
+        && bound_ticket_is_active
+        && !has_inflight_delegations
+        && !is_subagent
+        && !has_agent_creator
+    {
+        let tid = bound_ticket_id.unwrap_or("unknown");
+        return Err(format!(
+            "[Ticket 守恒拒绝停机] 当前任务绑定的 Ticket `{tid}` 尚未结案，且名下已无在途子任务。严禁在未交付 Ticket 时以 succeeded 结束本轮；请先调用 ticket.resolve / ticket.reject 结案，或调用 task.create(ticketId=\"{tid}\", ...) 继续派发执行。"
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

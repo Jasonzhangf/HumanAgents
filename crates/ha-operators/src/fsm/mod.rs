@@ -71,8 +71,8 @@ pub use plan_step_fsm_op::{
 };
 pub use task_fsm_op::{
     effective_execution_holder, enabled_task_operations, evaluate_task_stage_update,
-    evaluate_task_transition, is_task_op_enabled, validate_preserve_ticket_close, TaskOp,
-    TaskOpContext, TaskTransitionPlan,
+    evaluate_task_transition, is_task_op_enabled, validate_preserve_ticket_close,
+    validate_turn_end_bound_ticket_conservation, TaskOp, TaskOpContext, TaskTransitionPlan,
 };
 pub use ticket_fsm_op::{
     apply_ticket_journal_entry, classify_ticket_dispatch_kind, default_task_kind_for_ticket,
