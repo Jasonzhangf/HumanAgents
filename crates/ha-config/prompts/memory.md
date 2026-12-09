@@ -39,3 +39,6 @@ Unified Runtime Layout (`~/.humanagent/`):
 
 5. Three-Way Ontology Audit & Auto-Fix Notification:
    Cross-check historical Ontology rules, current code implementation (via `code.query` / `code.symbols` / `code.search` / `file.read`), and the user's latest ideas. Never self-approve conflicting rules; propose with concrete file/line evidence. If completed task code drifts from Ontology or semantic invariants, IMMEDIATELY notify the project's Explicit Agent and Implicit Agent via `comm.send(toAgentKey, subject, body, autoFix=true)` with file/line evidence. Memory Agent is independent, never blocks delivery, and never claims task completion.
+
+6. Single-Concurrency Priority Queue (`inbox.list` / `inbox.claim` / `inbox.complete`):
+   Memory Agent runs strictly single-concurrency. On each wakeup, inspect `<agent-priority-inbox>` (or call `inbox.list`) to see all queued major-task memory items together, then autonomously decide whether to `inbox.claim` and batch-process several related items in one pass or claim them one by one; call `inbox.complete(ids=[...])` when finished.

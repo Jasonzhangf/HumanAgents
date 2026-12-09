@@ -246,6 +246,7 @@ pub async fn run_tool_operator_with_cancel(
             };
             cmd_builder
                 .current_dir(ctx.workspace_root)
+                .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
                 .kill_on_drop(true);

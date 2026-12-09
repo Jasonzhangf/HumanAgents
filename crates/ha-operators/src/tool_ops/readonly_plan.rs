@@ -1183,10 +1183,12 @@ async fn run_shell_argv(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    // A pipeline stage receives the previous stage's stdout as its stdin; every other process keeps
-    // the inherited stdin so a plain read-only command still behaves normally.
+    // A pipeline stage receives the previous stage's stdout as its stdin; every other process uses
+    // `/dev/null` so background process-group children (`process_group(0)`) never hang on SIGTTIN.
     if stdin_bytes.is_some() {
         cmd_builder.stdin(std::process::Stdio::piped());
+    } else {
+        cmd_builder.stdin(std::process::Stdio::null());
     }
     cmd_builder.env_clear();
     // Only executable lookup and the home path are inherited; all other values are fixed.
