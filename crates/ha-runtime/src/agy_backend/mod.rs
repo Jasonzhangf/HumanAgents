@@ -77,7 +77,7 @@ impl KernelRuntime {
             .unwrap_or_else(|| self.config.agent_cwd.clone());
         let cwd_display = cwd.display().to_string();
 
-        let is_readonly_role = (holder.starts_with("design:") && snap.write_scope.is_empty())
+        let is_readonly_role = (snap.is_design_member() && snap.write_scope.is_empty())
             || matches!(
                 snap.subagent_role,
                 Some(SubagentRole::Planner | SubagentRole::Reviewer | SubagentRole::Auditor)

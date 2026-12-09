@@ -535,15 +535,30 @@ impl KernelRuntime {
             woken_reviewers.push(task.task_id);
         }
 
-        // Phase 4: detect genuinely forgotten manual (non-Bug) Open Tickets (> 5m old, no dedicated
-        // linked task, AND target project's Explicit Main Session is currently idle) and nudge Explicit once.
-        // Bug-linked persistent Tickets are strictly owned by `evaluate_project_automations` (zero overlap).
+        // Phase 4: detect genuinely forgotten Open Tickets (> 5m old, no dedicated linked task,
+        // AND target project's Explicit Main Session is currently idle) and nudge Explicit once.
+        // Skip bug-linked tickets ONLY when the project has `auto_dispatch_bugs_enabled == true`
+        // (those are owned by `evaluate_project_automations`); manually dispatched Bug-Center
+        // tickets on projects with auto-dispatch disabled MUST still be recovered here!
+        let auto_dispatch_enabled_projs: std::collections::HashSet<String> = {
+            let st = self.read_state();
+            st.workspaces
+                .workspaces
+                .iter()
+                .flat_map(|w| w.projects.iter())
+                .filter(|p| p.auto_dispatch_bugs_enabled)
+                .map(|p| p.id.clone())
+                .collect()
+        };
         let mut woken_orphan_tickets: Vec<String> = Vec::new();
         let now_utc = chrono::Utc::now();
         let open_tickets: Vec<ha_types::TicketRecord> = self
             .list_structured_tickets(None)
             .into_iter()
-            .filter(|t| t.status == ha_types::TicketStatus::Open && t.bug_ids.is_empty())
+            .filter(|t| {
+                t.status == ha_types::TicketStatus::Open
+                    && (t.bug_ids.is_empty() || !auto_dispatch_enabled_projs.contains(&t.project_id))
+            })
             .collect();
         let mut grouped_by_proj: std::collections::BTreeMap<String, Vec<ha_types::TicketRecord>> =
             std::collections::BTreeMap::new();

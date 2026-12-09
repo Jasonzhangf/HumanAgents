@@ -15,6 +15,23 @@ export function isLiveTaskStatus(status) {
   return status === 'running' || status === 'queued';
 }
 
+export function isActiveRunningStatus(status) {
+  return status === 'created' || status === 'queued' || status === 'running';
+}
+
+export function isLiveSessionStatus(status) {
+  return status === 'created' || status === 'queued' || status === 'running' || status === 'waiting' || status === 'blocked';
+}
+
+/**
+ * Single authoritative frontend predicate for Design Mode panelist tasks.
+ * Consumes backend typed `taskCategory === 'design_member'` with legacy `design:` fallback.
+ */
+export function isDesignMemberTask(t) {
+  if (!t) return false;
+  return t.taskCategory === 'design_member' || String(t.agentKey || '').startsWith('design:');
+}
+
 export function isAttentionTaskStatus(status) {
   return status === 'waiting' || status === 'blocked';
 }
@@ -27,7 +44,7 @@ export function isAttentionTaskStatus(status) {
  */
 export function isHumanApprovalRequired(t) {
   if (!t || !isAttentionTaskStatus(t.status)) return false;
-  if (String(t.agentKey || '').startsWith('design:')) return false;
+  if (isDesignMemberTask(t)) return false;
   if (t.archived || t.subagentRole === 'reviewer' || t.subagentRole === 'auditor') return false;
   // Passive UI Invariant: display human approval ONLY when backend explicitly recorded
   // `pendingApproval.requiresHuman === true`. Never infer or fabricate from status/question.
@@ -135,7 +152,7 @@ export function computeStatusSnapshot(allTasks = [], globalProjects = [], worksp
 
   for (const t of allTasks || []) {
     if (!t || t.archived) continue;
-    if (String(t.agentKey || '').startsWith('design:')) continue;
+    if (isDesignMemberTask(t)) continue;
     const { projectId, agentKey } = attributeTaskScope(t, knownProjects, knownAgents);
     if (!projectTasks.has(projectId)) projectTasks.set(projectId, []);
     projectTasks.get(projectId).push(t);

@@ -2,6 +2,8 @@ use super::*;
 use std::path::PathBuf;
 use ha_types::DEFAULT_CEO_AGENT_KEY;
 
+pub const DEFAULT_STALL_SUSPECT_SECS: u64 = 300;
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskLiveStats {
@@ -21,6 +23,32 @@ pub struct TaskLiveStats {
     pub cached_input_tokens: u64,
     #[serde(default)]
     pub total_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_step_label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallChainStallDiagnosis {
+    pub suspected: bool,
+    pub threshold_secs: u64,
+    pub chain_last_activity_at: String,
+    pub chain_idle_secs: u64,
+    pub stalled_task_id: String,
+    pub stalled_title: String,
+    pub stalled_agent_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stalled_role: Option<String>,
+    pub stalled_status: String,
+    pub stalled_since: String,
+    pub stalled_idle_secs: u64,
+    pub stuck_step: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub call_chain_path: Vec<String>,
+    pub superior_target: String,
+    pub explicit_target: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,6 +62,13 @@ pub struct ProjectedTask {
     pub waiting_on_timer: bool,
     #[serde(default)]
     pub live_stats: TaskLiveStats,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_activity_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stall_diagnosis: Option<CallChainStallDiagnosis>,
+    pub board_lane: ha_operators::fsm::BoardLane,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub available_operations: Vec<ha_operators::fsm::EnabledOp<ha_operators::fsm::TaskOp>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audit_advice: Option<crate::ApprovalAuditAdvice>,
 }
@@ -247,17 +282,72 @@ impl KernelRuntime {
             to_semantic_stage(effective.status, effective.stage).to_string()
         };
         let live_stats = self.resolve_task_live_stats(&effective);
+        let (last_activity_at, stall_diagnosis) = self.compute_callchain_activity_and_stall_at(
+            &effective,
+            waiting_on_timer,
+            DEFAULT_STALL_SUSPECT_SECS,
+            chrono::Utc::now(),
+        );
+        let (has_live_subtasks, is_paused) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let live_kids = st.tasks.values().any(|c| {
+                !c.archived
+                    && c.parent_task_id.as_deref() == Some(effective.task_id.as_str())
+                    && matches!(
+                        Self::effective_task_status_in_state(&st, c),
+                        TaskStatus::Created
+                            | TaskStatus::Queued
+                            | TaskStatus::Running
+                            | TaskStatus::Waiting
+                            | TaskStatus::Blocked
+                    )
+            });
+            let paused = Self::is_task_inference_paused_in_state(&st, &effective);
+            (live_kids, paused)
+        };
+        let is_agent_issued = effective
+            .creator_id
+            .as_deref()
+            .map(|c| !c.trim().is_empty() && c != "user")
+            .unwrap_or(false);
+        let board_lane = ha_operators::fsm::classify_board_lane(&effective);
+        let available_operations = ha_operators::fsm::enabled_task_operations(
+            &effective,
+            &ha_operators::fsm::TaskOpContext {
+                is_agent_issued,
+                has_live_subtasks,
+                waiting_on_timer,
+                is_paused,
+                caller_role: None,
+                approval_channel: None,
+            },
+        );
         ProjectedTask {
             snapshot: effective,
             runtime_status,
             semantic_stage,
             waiting_on_timer,
             live_stats,
+            last_activity_at,
+            stall_diagnosis,
+            board_lane,
+            available_operations,
             audit_advice,
         }
     }
 
+    pub(crate) fn note_task_live_activity(&self, task_id: &str, step_label: Option<&str>) {
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let mut stats_map = self.task_live_stats.write().unwrap_or_else(|e| e.into_inner());
+        let entry = stats_map.entry(task_id.to_string()).or_default();
+        entry.last_activity_at = Some(now);
+        if let Some(lbl) = step_label.map(str::trim).filter(|s| !s.is_empty()) {
+            entry.last_step_label = Some(lbl.chars().take(120).collect());
+        }
+    }
+
     pub(crate) fn note_task_live_endpoint(&self, task_id: &str, provider_id: &str, model: &str) {
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let mut stats_map = self.task_live_stats.write().unwrap_or_else(|e| e.into_inner());
         let entry = stats_map.entry(task_id.to_string()).or_default();
         if !provider_id.trim().is_empty() {
@@ -265,16 +355,257 @@ impl KernelRuntime {
         }
         if !model.trim().is_empty() {
             entry.model = Some(model.trim().to_string());
+            entry.last_step_label = Some(format!("等待模型推理（{}）", model.trim()));
         }
+        entry.last_activity_at = Some(now);
     }
 
     pub(crate) fn note_task_live_tool_calls(&self, task_id: &str, count: u64) {
         if count == 0 {
             return;
         }
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let mut stats_map = self.task_live_stats.write().unwrap_or_else(|e| e.into_inner());
         let entry = stats_map.entry(task_id.to_string()).or_default();
         entry.tool_calls = entry.tool_calls.saturating_add(count);
+        entry.last_activity_at = Some(now);
+    }
+
+    /// Computes the effective latest execution activity timestamp across `snap` and its live
+    /// call-chain subtree, plus an exact `CallChainStallDiagnosis` whenever a live node has
+    /// had no progress for `>= threshold_secs`. Purely in-memory (no per-poll disk replay).
+    pub fn compute_callchain_activity_and_stall_at(
+        &self,
+        snap: &TaskSnapshot,
+        waiting_on_timer: bool,
+        threshold_secs: u64,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> (String, Option<CallChainStallDiagnosis>) {
+        let stats_map = self
+            .task_live_stats
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        let parse_ts = |raw: &str| -> Option<chrono::DateTime<chrono::Utc>> {
+            chrono::DateTime::parse_from_rfc3339(raw.trim())
+                .ok()
+                .map(|dt| dt.with_timezone(&chrono::Utc))
+        };
+        let node_last_activity = |t: &TaskSnapshot| -> (chrono::DateTime<chrono::Utc>, String) {
+            let mut best_dt = parse_ts(&t.updated_at)
+                .or_else(|| parse_ts(&t.created_at))
+                .unwrap_or(now);
+            let mut best_str = if !t.updated_at.trim().is_empty() {
+                t.updated_at.clone()
+            } else {
+                t.created_at.clone()
+            };
+            if let Some(c) = t.checkpoint.as_ref() {
+                if let Some(dt) = parse_ts(&c.created_at) {
+                    if dt > best_dt {
+                        best_dt = dt;
+                        best_str = c.created_at.clone();
+                    }
+                }
+            }
+            if let Some(ls) = stats_map.get(&t.task_id) {
+                if let Some(ref ts) = ls.last_activity_at {
+                    if let Some(dt) = parse_ts(ts) {
+                        if dt > best_dt {
+                            best_dt = dt;
+                            best_str = ts.clone();
+                        }
+                    }
+                }
+            }
+            (best_dt, best_str)
+        };
+        let node_stuck_step = |t: &TaskSnapshot, eff_status: TaskStatus| -> String {
+            if eff_status == TaskStatus::Queued {
+                return "排队等待执行槽位".to_string();
+            }
+            if let Some(active_step) = t
+                .plan_steps
+                .iter()
+                .find(|s| s.status == ha_types::PlanStepStatus::InProgress)
+            {
+                if !active_step.title.trim().is_empty() {
+                    return format!("计划步骤：{}", active_step.title.trim());
+                }
+            }
+            if let Some(ls) = stats_map.get(&t.task_id) {
+                if let Some(ref lbl) = ls.last_step_label {
+                    if !lbl.trim().is_empty() {
+                        return lbl.trim().to_string();
+                    }
+                }
+            }
+            if let Some(ref ckpt) = t.checkpoint {
+                if !ckpt.title.trim().is_empty() {
+                    return format!("最近阶段：{}", ckpt.title.trim());
+                }
+            }
+            to_semantic_stage(eff_status, t.stage).to_string()
+        };
+
+        let (own_dt, own_ts) = node_last_activity(snap);
+        let is_live_task = matches!(
+            snap.status,
+            TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created
+        );
+        if !is_live_task || waiting_on_timer {
+            return (own_ts, None);
+        }
+
+        // Walk live call-chain subtree under `snap.task_id` to find true latest activity & any stalled leaf.
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let mut queue: std::collections::VecDeque<(String, Vec<String>)> =
+            std::collections::VecDeque::new();
+        let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
+        visited.insert(snap.task_id.clone());
+        queue.push_back((snap.task_id.clone(), vec![snap.task_id.clone()]));
+
+        let mut chain_best_dt = own_dt;
+        let mut chain_best_ts = own_ts.clone();
+        let mut live_descendant_count: usize = 0;
+        let mut stalled_leaf: Option<(TaskSnapshot, TaskStatus, chrono::DateTime<chrono::Utc>, String, u64, Vec<String>, bool)> = None;
+
+        while let Some((cur_id, path)) = queue.pop_front() {
+            let children: Vec<&TaskSnapshot> = st
+                .tasks
+                .values()
+                .filter(|c| !c.archived && c.parent_task_id.as_deref() == Some(cur_id.as_str()))
+                .collect();
+            let mut has_live_child = false;
+            for child in children {
+                let child_eff = Self::effective_task_status_in_state(&st, child);
+                let child_live = matches!(
+                    child_eff,
+                    TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created
+                );
+                if !child_live {
+                    continue;
+                }
+                let child_timer_wait = !st.active.contains(&child.task_id)
+                    && st
+                        .pending_timers
+                        .values()
+                        .any(|tmr| tmr.task_id.as_deref() == Some(child.task_id.as_str()));
+                if child_timer_wait {
+                    continue;
+                }
+                has_live_child = true;
+                live_descendant_count += 1;
+                if visited.insert(child.task_id.clone()) {
+                    let mut next_path = path.clone();
+                    next_path.push(child.task_id.clone());
+                    let (cdt, cts) = node_last_activity(child);
+                    if cdt > chain_best_dt {
+                        chain_best_dt = cdt;
+                        chain_best_ts = cts.clone();
+                    }
+                    queue.push_back((child.task_id.clone(), next_path));
+                }
+            }
+            if cur_id != snap.task_id && !has_live_child {
+                if let Some(leaf) = st.tasks.get(&cur_id) {
+                    let leaf_eff = Self::effective_task_status_in_state(&st, leaf);
+                    let (ldt, lts) = node_last_activity(leaf);
+                    let lidle = now.signed_duration_since(ldt).num_seconds().max(0) as u64;
+                    if lidle >= threshold_secs {
+                        let replace = stalled_leaf
+                            .as_ref()
+                            .map(|prev| lidle > prev.4)
+                            .unwrap_or(true);
+                        if replace {
+                            stalled_leaf = Some((leaf.clone(), leaf_eff, ldt, lts, lidle, path, true));
+                        }
+                    }
+                }
+            }
+        }
+
+        let chain_idle_secs = now.signed_duration_since(chain_best_dt).num_seconds().max(0) as u64;
+        let chosen = if let Some(leaf_info) = stalled_leaf {
+            Some(leaf_info)
+        } else if live_descendant_count == 0 && chain_idle_secs >= threshold_secs {
+            Some((
+                snap.clone(),
+                snap.status,
+                own_dt,
+                own_ts.clone(),
+                chain_idle_secs,
+                vec![snap.task_id.clone()],
+                false,
+            ))
+        } else {
+            None
+        };
+
+        let Some((stalled_snap, stalled_eff, _sdt, stalled_since, stalled_idle_secs, call_chain_path, _is_child)) = chosen else {
+            return (chain_best_ts, None);
+        };
+
+        let stalled_agent_key = stalled_snap
+            .current_owner
+            .clone()
+            .or_else(|| stalled_snap.agent_key.clone())
+            .unwrap_or_else(|| DEFAULT_CEO_AGENT_KEY.to_string());
+        let proj_id = stalled_snap
+            .project_id
+            .as_deref()
+            .or(snap.project_id.as_deref())
+            .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
+        let explicit_target = if ha_types::is_global_project(proj_id) {
+            DEFAULT_CEO_AGENT_KEY.to_string()
+        } else {
+            ha_types::default_explicit_agent_for_project(proj_id)
+        };
+        let parent_agent = stalled_snap
+            .parent_task_id
+            .as_deref()
+            .and_then(|pid| st.tasks.get(pid))
+            .and_then(|p| p.current_owner.clone().or_else(|| p.agent_key.clone()))
+            .filter(|k| !k.trim().is_empty() && k != "user" && *k != stalled_agent_key);
+        let creator_agent = stalled_snap
+            .creator_id
+            .clone()
+            .filter(|k| !k.trim().is_empty() && k != "user" && *k != stalled_agent_key);
+        let superior_target = parent_agent
+            .or(creator_agent)
+            .unwrap_or_else(|| {
+                if stalled_agent_key == explicit_target {
+                    DEFAULT_CEO_AGENT_KEY.to_string()
+                } else {
+                    explicit_target.clone()
+                }
+            });
+        let stuck_step = node_stuck_step(&stalled_snap, stalled_eff);
+        let stalled_role = stalled_snap
+            .subagent_role
+            .map(|r| format!("{r:?}").to_lowercase());
+        let stalled_status = serde_json::to_value(stalled_eff)
+            .ok()
+            .and_then(|v| v.as_str().map(ToString::to_string))
+            .unwrap_or_else(|| "running".to_string());
+
+        let diag = CallChainStallDiagnosis {
+            suspected: true,
+            threshold_secs,
+            chain_last_activity_at: chain_best_ts.clone(),
+            chain_idle_secs,
+            stalled_task_id: stalled_snap.task_id.clone(),
+            stalled_title: stalled_snap.title.clone(),
+            stalled_agent_key,
+            stalled_role,
+            stalled_status,
+            stalled_since,
+            stalled_idle_secs,
+            stuck_step,
+            call_chain_path,
+            superior_target,
+            explicit_target,
+        };
+        (chain_best_ts, Some(diag))
     }
 
     fn resolve_task_live_stats(&self, snap: &TaskSnapshot) -> TaskLiveStats {
@@ -635,28 +966,31 @@ impl KernelRuntime {
         let tickets = self.list_structured_tickets(project_id);
         let approvals = self.list_pending_approvals_for_agent(Some(caller_agent_key));
         let mut lanes = serde_json::Map::new();
-        let lane = |pred: fn(TaskStatus) -> bool| -> Vec<Value> {
+        let lane = |target_lane: ha_operators::fsm::BoardLane| -> Vec<Value> {
             tasks
                 .iter()
-                .filter(|t| pred(t.snapshot.status))
+                .filter(|t| t.board_lane == target_lane)
                 .map(|t| {
                     json!({
                         "taskId": t.snapshot.task_id,
                         "ticketId": t.snapshot.ticket_id,
                         "title": t.snapshot.title,
                         "status": t.snapshot.status,
+                        "boardLane": t.board_lane,
                         "semanticStage": t.semantic_stage,
                         "agentKey": t.snapshot.agent_key,
                         "currentOwner": t.snapshot.current_owner,
                         "updatedAt": t.snapshot.updated_at,
+                        "lastActivityAt": t.last_activity_at,
+                        "availableOperations": t.available_operations,
                     })
                 })
                 .collect()
         };
-        lanes.insert("running".into(), json!(lane(|s| matches!(s, TaskStatus::Running | TaskStatus::Queued))));
-        lanes.insert("waiting".into(), json!(lane(|s| matches!(s, TaskStatus::Waiting | TaskStatus::Blocked))));
-        lanes.insert("readyForReview".into(), json!(lane(|s| s == TaskStatus::ReadyForReview)));
-        lanes.insert("completedRecent".into(), json!(lane(|s| matches!(s, TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Stopped)).into_iter().take(12).collect::<Vec<_>>()));
+        lanes.insert("running".into(), json!(lane(ha_operators::fsm::BoardLane::Running)));
+        lanes.insert("waiting".into(), json!(lane(ha_operators::fsm::BoardLane::Waiting)));
+        lanes.insert("readyForReview".into(), json!(lane(ha_operators::fsm::BoardLane::ReadyForReview)));
+        lanes.insert("completedRecent".into(), json!(lane(ha_operators::fsm::BoardLane::Completed).into_iter().take(12).collect::<Vec<_>>()));
 
         json!({
             "projectId": project_id,
@@ -855,4 +1189,38 @@ impl KernelRuntime {
         self.rewrite_chat_journal_where(agent_key, |e| e.seq <= seq)
     }
 
+    /// Single-entry runtime facade for error sample inspection (prevents ha-server -> ha-operators bypass).
+    pub fn load_recent_error_samples(
+        &self,
+        limit: usize,
+    ) -> Vec<ha_operators::error_sample_op::ErrorSampleIndexEntry> {
+        ha_operators::error_sample_op::load_recent_error_samples(self.data_root(), limit)
+    }
+
+    /// Single-entry runtime facade for dispatch event log inspection.
+    pub fn load_dispatch_events(
+        &self,
+        root_task_id: Option<&str>,
+        limit: usize,
+    ) -> Vec<ha_operators::dispatch_log_op::DispatchLogEvent> {
+        ha_operators::dispatch_log_op::load_dispatch_events(self.data_root(), root_task_id, limit)
+    }
+
+    /// Single-entry runtime facade for safety-guard dry-run evaluation.
+    pub fn test_safety_guard(&self, command: Option<&str>, path: Option<&str>) -> Option<String> {
+        let cfg = self.get_safety_guard();
+        let cmd_reason = command
+            .and_then(|c| ha_operators::tool_ops::detect_dangerous_shell_command_with_config(c, &cfg));
+        let path_reason = path
+            .and_then(|p| ha_operators::tool_ops::detect_dangerous_file_write(std::path::Path::new(p), &cfg));
+        cmd_reason.or(path_reason)
+    }
+
+    /// Single-entry runtime facade for workspace instruction token breakdown.
+    pub fn inspect_workspace_instructions(
+        &self,
+        cwd: Option<&str>,
+    ) -> ha_operators::context_op::WorkspaceInstructionsBreakdown {
+        ha_operators::context_op::inspect_workspace_instructions(cwd)
+    }
 }

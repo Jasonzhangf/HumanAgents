@@ -920,6 +920,7 @@ impl KernelRuntime {
                 creator_id: Some(design_orch_key.clone()),
                 manager_id: Some(design_orch_key),
                 project_id: Some(session.project_id.clone()),
+                task_category: Some(ha_types::TaskCategory::DesignMember),
                 workspace_cwd: session.workspace_cwd.clone(),
                 provider_id: Some(participant.provider_id.clone()),
                 model_override: Some(participant.model.clone()),

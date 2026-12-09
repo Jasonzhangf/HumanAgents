@@ -337,20 +337,5 @@ export async function renderRemoteMonitorView(containerEl) {
     });
   }
 
-  if (!refreshTimer) {
-    refreshTimer = setInterval(() => {
-      if (state.viewMode !== 'remote-monitor') {
-        stopAutoRefresh();
-        return;
-      }
-      // Avoid clobbering form inputs or open select pickers while user is editing
-      const ae = document.activeElement;
-      if (
-        expandedNodeConfigId
-        || document.querySelector('.ha-select-sheet-overlay')
-        || (ae && containerEl.contains(ae) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ae.tagName))
-      ) return;
-      void renderRemoteMonitorView(containerEl);
-    }, 5000);
-  }
+  stopAutoRefresh();
 }

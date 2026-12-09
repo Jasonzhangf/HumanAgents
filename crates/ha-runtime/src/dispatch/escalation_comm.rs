@@ -410,44 +410,19 @@ impl KernelRuntime {
                         Err(e) => Some(err(e.to_string())),
                     };
                 }
-                if !matches!(
-                    caller_role,
-                    ha_types::ConsoleAgentRole::Explicit
-                        | ha_types::ConsoleAgentRole::Ceo
-                        | ha_types::ConsoleAgentRole::Auditor
+                // Single authoritative FSM gate (`TaskOp::AskUser`):
+                // enforces role boundary (only Explicit/CEO/Auditor may ask human) and
+                // blocks system-diagnostic noise, while letting Explicit/CEO freely escalate
+                // genuine business showstoppers / missing external resources to human.
+                if let Err(reason) = ha_operators::fsm::evaluate_task_transition(
+                    snap,
+                    ha_operators::fsm::TaskOp::AskUser,
+                    &ha_operators::fsm::TaskOpContext {
+                        caller_role: Some(caller_role),
+                        ..Default::default()
+                    },
                 ) {
-                    return Some(err(
-                        "角色边界红线：非显式 Agent（隐式/记忆 Agent）禁止调用 ask.user 直接向用户提问；请调用 ask.agent(question, options) 向派发 Ticket 的上游 Agent 提问或申请审批。"
-                            .to_string(),
-                    ));
-                }
-                // Unified Human Adjudication Gateway: Project Explicit Agents act as autonomous Managers.
-                // NEVER allow Explicit to call `ask.user` on internal/agent-created/implicit/child tasks
-                // or during execution/startup-diagnosis/CEO-originated work — adjudicate directly!
-                if caller_role == ha_types::ConsoleAgentRole::Explicit {
-                    let is_internal_or_non_user_task = snap
-                        .creator_id
-                        .as_deref()
-                        .map(|c| !c.is_empty() && c != "user")
-                        .unwrap_or(false)
-                        || snap.parent_task_id.is_some()
-                        || snap
-                            .agent_key
-                            .as_deref()
-                            .map(|k| k.ends_with(":implicit") || k.ends_with(":patrol") || k.ends_with(":memory"))
-                            .unwrap_or(false);
-                    let originated_from_ceo = snap.creator_id.as_deref() == Some(ha_types::DEFAULT_CEO_AGENT_KEY)
-                        || snap.ticket_id.as_deref().map(|t| t.starts_with("tkt-ceo-")).unwrap_or(false);
-                    let is_system_diag = snap.title.contains("[启动诊断]")
-                        || snap.title.contains("[生命周期守护")
-                        || snap.creator_id.as_deref() == Some("framework-monitor");
-                    let has_dispatched_execution = self.has_inflight_delegations(task_id);
-                    if is_internal_or_non_user_task || originated_from_ceo || is_system_diag || has_dispatched_execution {
-                        return Some(err(format!(
-                            "内部工程裁决红线：当前任务属于内部执行/子任务/系统诊断或源自 CEO，严禁通过 ask.user 甩给人类。请先核实代码与任务事实（复杂时可派 task.create(subagentRole=\"reviewer\") 独立审查）后直接自主裁决（approval.approve / approval.reject / task.update / task.close）；仅当确实无法判断且影响全局时，调用 approval.escalate 或 ask.agent 上报 CEO（{}）。",
-                            ha_types::DEFAULT_CEO_AGENT_KEY
-                        )));
-                    }
+                    return Some(err(reason));
                 }
                 let Some(q) = call
                     .arguments

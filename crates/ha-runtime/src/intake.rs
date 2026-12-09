@@ -187,18 +187,28 @@ impl KernelRuntime {
                 "角色入口红线：非显式 Agent（{eff_agent}）不接受用户直接对话或命令入口，所有入口与出口均归属派发方（{explicit_key}）。请向 {explicit_key} 发送指令。"
             )));
         }
-        // Scope implicit Waiting/Blocked-task matching strictly to the current agent/project so a
-        // new chat in Project B never hijacks an unrelated Waiting task in Project A.
+        // Single authoritative FSM gate (`TaskOp::AcceptHumanReply`):
+        // only match tasks genuinely waiting on human input (`requires_human == true` or
+        // `current_approver == "human"`). NEVER hijack a user's chat onto an internal approval.
+        let is_waiting_on_human = |snap: &ha_types::TaskSnapshot| {
+            ha_operators::fsm::is_task_op_enabled(
+                &ha_operators::fsm::enabled_task_operations(
+                    snap,
+                    &ha_operators::fsm::TaskOpContext::default(),
+                ),
+                ha_operators::fsm::TaskOp::AcceptHumanReply,
+            )
+        };
         let waiting_tid = task_id.map(ToString::to_string).or_else(|| {
             self.list_tasks_for_agent(Some(eff_agent))
                 .into_iter()
-                .find(|t| matches!(t.snapshot.status, TaskStatus::Waiting | TaskStatus::Blocked))
+                .find(|t| is_waiting_on_human(&t.snapshot))
                 .map(|t| t.snapshot.task_id)
         });
         if let Some(wtid) = waiting_tid {
             if self
                 .get_task(&wtid)
-                .map(|t| matches!(t.snapshot.status, TaskStatus::Waiting | TaskStatus::Blocked))
+                .map(|t| is_waiting_on_human(&t.snapshot))
                 .unwrap_or(false)
             {
                 self.append_chat("user", text, Some(eff_agent), Some(&wtid), &images);
@@ -390,11 +400,33 @@ impl KernelRuntime {
                     let proj_id = eff_target.split(':').next().map(ToString::to_string);
                     let proj_cwd = proj_id.as_deref().and_then(|pid| self.find_project_cwd(pid));
                     let title: String = text.chars().take(60).collect();
+                    // Active-Ticket Conservation Law: every dispatched project task starts with an
+                    // active Ticket (`kind="fast"` by default; Explicit upgrades to Bug/Feature +
+                    // engineering Ticket when complex).
+                    let auto_ticket_id = match (proj_id.as_deref(), proj_cwd.as_ref()) {
+                        (Some(pid), Some(_)) if !ha_types::is_global_project(pid) => self
+                            .create_structured_ticket_with_wakeup_opt(
+                                pid,
+                                "fast",
+                                &title,
+                                text,
+                                Some(&eff_target),
+                                "user",
+                                None,
+                                &[],
+                                None,
+                                false,
+                            )
+                            .ok()
+                            .map(|t| t.ticket_id),
+                        _ => None,
+                    };
                     let created = self.create_task(
                         TaskCreateInput {
                             title,
                             directive: text.to_string(),
                             project_id: proj_id,
+                            ticket_id: auto_ticket_id,
                             creator_id: Some("user".to_string()),
                             initial_owner: Some(eff_target.clone()),
                             agent_key: Some(eff_target),

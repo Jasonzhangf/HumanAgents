@@ -43,7 +43,8 @@ pub use tickets::{apply_ticket_journal_entry, fold_ticket_journal, TicketProject
 pub use turn_loop::AgentDebugContextProjection;
 pub use patrol_timer_runtime::{PatrolSubscription, PatrolTickOutcome, TimerScheduleRecord};
 pub use projection::{
-    AgentNode, ProjectNode, ProjectedTask, TaskLiveStats, WorkspaceNode, WorkspaceRegistry,
+    AgentNode, CallChainStallDiagnosis, ProjectNode, ProjectedTask, TaskLiveStats, WorkspaceNode,
+    WorkspaceRegistry, DEFAULT_STALL_SUSPECT_SECS,
 };
 pub use task_lifecycle::CreateTrustLevel;
 
@@ -227,6 +228,8 @@ pub struct KernelRuntime {
     pub(crate) rejection_reflection_gen: std::sync::atomic::AtomicU64,
     pub(crate) tasks_version: std::sync::atomic::AtomicU64,
     pub(crate) restarting_freeze: std::sync::atomic::AtomicBool,
+    pub(crate) last_auto_audit: std::sync::Mutex<HashMap<String, Instant>>,
+    pub(crate) last_storage_alert_epoch: std::sync::atomic::AtomicI64,
 }
 
 impl KernelRuntime {
@@ -326,6 +329,8 @@ impl KernelRuntime {
             rejection_reflection_gen: std::sync::atomic::AtomicU64::new(0),
             tasks_version: std::sync::atomic::AtomicU64::new(1),
             restarting_freeze: std::sync::atomic::AtomicBool::new(false),
+            last_auto_audit: std::sync::Mutex::new(HashMap::new()),
+            last_storage_alert_epoch: std::sync::atomic::AtomicI64::new(0),
         });
         runtime.load_and_recover(skip_recovery);
         if !skip_recovery {
@@ -471,9 +476,135 @@ impl KernelRuntime {
         }
     }
 
+    /// Returns `true` iff `tid` has a persisted inbound input (`task.input` / `task.created` /
+    /// `task.reopened`) strictly AFTER its latest `turn.end` / `task.closed` / `task.completed` /
+    /// `task.failed` / `task.stopped`, meaning the turn was cut off mid-flight before finishing.
+    fn has_unfinished_inbound_turn(&self, tid: &str) -> bool {
+        let entries = self.store.replay(&self.store.journal_path(tid));
+        let mut last_inbound_seq: u64 = 0;
+        let mut last_finished_seq: u64 = 0;
+        for e in entries {
+            match e.kind.as_str() {
+                "task.input" | "task.created" | "task.reopened" => {
+                    if e.seq > last_inbound_seq {
+                        last_inbound_seq = e.seq;
+                    }
+                }
+                "turn.end" | "task.closed" | "task.completed" | "task.failed" | "task.stopped" => {
+                    if e.seq > last_finished_seq {
+                        last_finished_seq = e.seq;
+                    }
+                }
+                _ => {}
+            }
+        }
+        last_inbound_seq > last_finished_seq
+    }
+
+    /// Wakes a Ticket / Review / Internal-Approval holder agent AT MOST ONCE on boot.
+    /// - If the holder already has an active or queued task in RAM, does nothing (zero duplicate wakeups).
+    /// - If the holder has an existing non-archived shared main session task, reopens it if needed
+    ///   (unless it is `Waiting`/`Blocked` on approval), appends the merged wakeup message as
+    ///   `task.input`, and enqueues it without draining.
+    /// - Otherwise creates a single canonical `WakeupRelay` task (`auto_dispatch = false`) and enqueues it.
+    fn wake_agent_holder_for_boot_recovery(
+        self: &Arc<Self>,
+        holder: &str,
+        project_id: Option<&str>,
+        wakeup_msg: &str,
+    ) -> bool {
+        let existing_busy_or_main: (bool, Option<(String, TaskStatus, bool)>) = {
+            let st = self.read_state();
+            let already_busy = st.active.iter().chain(st.queue.iter()).any(|tid| {
+                st.tasks.get(tid).is_some_and(|t| {
+                    t.agent_key.as_deref() == Some(holder)
+                        || t.current_owner.as_deref() == Some(holder)
+                })
+            });
+            if already_busy {
+                (true, None)
+            } else {
+                let main_task = st
+                    .tasks
+                    .values()
+                    .filter(|t| {
+                        !t.archived
+                            && t.agent_key.as_deref() == Some(holder)
+                            && Self::is_shared_main_session_task(t)
+                    })
+                    .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                    .map(|t| {
+                        (
+                            t.task_id.clone(),
+                            t.status,
+                            t.stage == Some(TaskStage::Closed),
+                        )
+                    });
+                (false, main_task)
+            }
+        };
+        if existing_busy_or_main.0 {
+            return false;
+        }
+        if let Some((mtid, mstatus, mclosed)) = existing_busy_or_main.1 {
+            // Never append `task.input` onto a main session actively waiting/blocked on approval.
+            if !mclosed && matches!(mstatus, TaskStatus::Waiting | TaskStatus::Blocked) {
+                return false;
+            }
+            if mclosed
+                || matches!(
+                    mstatus,
+                    TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
+                )
+            {
+                let mut reopen_data = BTreeMap::new();
+                reopen_data.insert(
+                    "reason".into(),
+                    Value::String("boot_authority_recovery".into()),
+                );
+                let _ = self.store.append(
+                    &self.store.journal_path(&mtid),
+                    "task.reopened",
+                    reopen_data,
+                );
+            }
+            let mut inp = BTreeMap::new();
+            inp.insert("text".into(), Value::String(wakeup_msg.to_string()));
+            let _ = self
+                .store
+                .append(&self.store.journal_path(&mtid), "task.input", inp);
+            if let Some(rebuilt) = self.store.rebuild_task_snapshot(&mtid) {
+                self.write_state().tasks.insert(mtid.clone(), rebuilt);
+            }
+            return self.enqueue_without_drain(&mtid).unwrap_or(false);
+        }
+        let created = self.create_task(
+            TaskCreateInput {
+                title: format!("重启恢复推进：{holder}"),
+                directive: wakeup_msg.to_string(),
+                project_id: project_id.map(str::to_string),
+                agent_key: Some(holder.to_string()),
+                creator_id: Some("framework-boot-recovery".to_string()),
+                task_category: Some(ha_types::TaskCategory::WakeupRelay),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        );
+        match created {
+            Ok(proj) => self
+                .enqueue_without_drain(&proj.snapshot.task_id)
+                .unwrap_or(false),
+            Err(err) => {
+                eprintln!("[ha-runtime] boot recovery failed to wake holder {holder}: {err}");
+                false
+            }
+        }
+    }
+
     fn load_and_recover(self: &Arc<Self>, skip_recovery: bool) {
         let task_ids = self.store.list_task_ids();
-        let mut interrupted_notices: Vec<(String, String, Option<String>, TaskStatus, String)> = Vec::new();
+        let mut pre_stop_snapshots: Vec<TaskSnapshot> = Vec::new();
         for tid in task_ids {
             let Some((mut snap, last_patrol_wakeup, last_review_wakeup)) =
                 self.store.rebuild_task_snapshot_with_wakeups(&tid)
@@ -498,6 +629,9 @@ impl KernelRuntime {
             // Slim heavy fields (historical checkpoints, long output, images) for terminal/archived
             // tasks in RAM; single-task detail / checkpoints endpoints load full data on demand.
             Self::slim_cold_task_snapshot(&mut snap);
+            if !skip_recovery {
+                pre_stop_snapshots.push(snap.clone());
+            }
             let was_interrupted = !skip_recovery
                 && !snap.archived
                 && snap.stage != Some(TaskStage::Closed)
@@ -507,176 +641,113 @@ impl KernelRuntime {
                 && (snap.active_lease.is_some()
                     || matches!(snap.status, TaskStatus::Running | TaskStatus::Queued));
             if was_interrupted {
-                let holder = snap
-                    .current_owner
-                    .clone()
-                    .filter(|o| o != "user")
-                    .or_else(|| snap.agent_key.clone())
-                    .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
                 let mut sm = BTreeMap::new();
-                sm.insert("previousStatus".into(), Value::String(format!("{:?}", snap.status)));
+                sm.insert(
+                    "previousStatus".into(),
+                    Value::String(format!("{:?}", snap.status)),
+                );
                 sm.insert("currentStatus".into(), Value::String("Stopped".into()));
-                sm.insert("reason".into(), Value::String("server_restart_interrupted".into()));
+                sm.insert(
+                    "reason".into(),
+                    Value::String("server_restart_interrupted".into()),
+                );
                 let _ = self
                     .store
                     .append(&self.store.journal_path(&tid), "task.startup_self_check", sm);
-                // Single-Owner Restart Recovery:
-                // - Shared Explicit/CEO Main Sessions are conversational orchestrators; on restart,
-                //   simply mark them Stopped (clear dead lease) without blindly replaying stale turns.
-                // - Tasks belonging to a paused project/agent stay cleanly frozen (not re-enqueued).
-                // - Dedicated execution tasks (Implicit/Worker/Planner/Reviewer/Auditor) are queued
-                //   once to resume from their persisted journal/checkpoint (unless storm-gated).
-                let is_paused = {
-                    let st = self.read_state();
-                    Self::is_task_inference_paused_in_state(&st, &snap)
-                };
-                // Design member turns (`design:<design_id>:<participant_id>`) are exclusively
-                // owned and recovered by `recover_running_design_sessions()`; never double-enqueue
-                // their inner task_id in generic boot recovery.
-                let is_design_inner = snap
-                    .agent_key
-                    .as_deref()
-                    .map(|k| k.starts_with("design:"))
-                    .unwrap_or(false);
-                if !Self::is_shared_main_session_task(&snap) && !is_paused && !is_design_inner {
-                    interrupted_notices.push((
-                        tid.clone(),
-                        holder,
-                        snap.creator_id.clone(),
-                        snap.status,
-                        snap.title.clone(),
-                    ));
-                }
                 // Memory truth on daemon restart: the old process is gone, so no task is
                 // running or holding a live lease until explicitly re-enqueued below.
                 snap.status = TaskStatus::Stopped;
                 snap.active_lease = None;
             }
-            self.state.write().unwrap_or_else(|e| e.into_inner()).tasks.insert(tid, snap);
+            self.state
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .tasks
+                .insert(tid, snap);
         }
 
-        // Snapshot-Preserving In-Place Ticket Recovery:
-        // Any Ticket / Bug persisted as active (`InProgress` / `Triaged`, or `Open` with a
-        // persisted `InProgress` Bug) BEFORE restart must recover directly from its persisted
-        // snapshot without dropping "处理中" or re-dispatching through the Explicit Agent.
-        if !skip_recovery {
-            let mut queued_task_ids: std::collections::HashSet<String> =
-                interrupted_notices.iter().map(|(tid, ..)| tid.clone()).collect();
-            let persisted_tickets = self.list_structured_tickets(None);
-            let persisted_in_progress_bugs: std::collections::HashSet<String> = self
-                .list_bugs_raw(None, None, false)
-                .into_iter()
-                .filter(|b| b.status == ha_types::BugStatus::InProgress)
-                .map(|b| b.bug_id.to_ascii_lowercase())
-                .collect();
-
-            for tkt in &persisted_tickets {
-                if !matches!(
-                    tkt.status,
-                    ha_types::TicketStatus::Open
-                        | ha_types::TicketStatus::Triaged
-                        | ha_types::TicketStatus::InProgress
-                ) {
-                    continue;
-                }
-                let has_in_progress_bug = tkt
-                    .bug_ids
-                    .iter()
-                    .any(|bid| persisted_in_progress_bugs.contains(&bid.to_ascii_lowercase()));
-                let should_recover_ticket = matches!(
-                    tkt.status,
-                    ha_types::TicketStatus::InProgress | ha_types::TicketStatus::Triaged
-                ) || has_in_progress_bug;
-                if !should_recover_ticket {
-                    continue;
-                }
-
-                let linked = tkt
-                    .linked_task_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-
-                if let Some(ltid) = linked {
-                    if queued_task_ids.contains(ltid) {
-                        continue;
-                    }
-                    let task_opt = {
-                        let st = self.read_state();
-                        st.tasks.get(ltid).cloned()
-                    };
-                    if let Some(snap) = task_opt {
-                        if !snap.archived
-                            && snap.stage != Some(TaskStage::Closed)
-                            && !Self::is_shared_main_session_task(&snap)
-                        {
-                            // Already waiting/blocked/ready-for-review tasks remain live in RAM;
-                            // unclaimed `Created` tasks wait in the Priority Inbox until claimed;
-                            // only `Stopped` tasks of an unclosed `InProgress` Ticket resume in-place.
-                            if snap.status == TaskStatus::Stopped {
-                                let holder = snap
-                                    .current_owner
-                                    .clone()
-                                    .filter(|o| o != "user")
-                                    .or_else(|| snap.agent_key.clone())
-                                    .unwrap_or_else(|| {
-                                        ha_types::default_implicit_agent_for_project(
-                                            &tkt.project_id,
-                                        )
-                                    });
-                                queued_task_ids.insert(ltid.to_string());
-                                interrupted_notices.push((
-                                    ltid.to_string(),
-                                    holder,
-                                    snap.creator_id.clone(),
-                                    snap.status,
-                                    snap.title.clone(),
-                                ));
-                            }
-                            continue;
-                        }
-                    } else {
-                        // Linked task ID points to a purged/missing task: leave for reconcile.
-                        continue;
-                    }
-                }
-                // Passive Framework Invariant: NEVER mechanically call `create_task` during boot
-                // recovery. Only tasks that already exist in the persisted snapshot are resumed
-                // in-place above; unbound Tickets remain persisted untouched until an agent/user
-                // explicitly creates their execution task.
-            }
+        if skip_recovery {
+            return;
         }
 
-        // Dynamic Runtime Topology Enumeration & Re-Attachment:
-        // Strip dead process leases, dynamically enumerate all registered Projects & Agents,
-        // and re-attach persistent logical relationships (Agents <-> Tasks <-> Tickets <-> Inbox)
-        // onto this fresh Runtime instance BEFORE queue drain and reconciliation.
-        if !skip_recovery {
-            let resuming_ids: std::collections::HashSet<String> = interrupted_notices
+        // Single-Entry Single-Exit (SESE) Boot Recovery Plan:
+        // Compute the deterministic Execution-Authority Conservation plan via pure operator
+        // `ha_operators::task_state_op::resolve_boot_recovery_plan`:
+        // 1. Every active/interrupted business task resumes in-place.
+        // 2. Every unclosed Ticket (`Open` | `Triaged` | `InProgress`) without an already-resumed
+        //    active linked task wakes its holder (at most ONE merged wakeup per holder agent).
+        // 3. Every `ReadyForReview` child task wakes its agent creator.
+        // 4. Every `Blocked` internal-approval task (`!requires_human`) wakes `current_approver`.
+        // 5. Paused projects/agents, human-waiting tasks, `DesignMember`, and background `Memory`
+        //    tasks are NEVER auto-woken.
+        let shared_main_with_unfinished_turn: std::collections::HashSet<String> =
+            pre_stop_snapshots
                 .iter()
-                .map(|(tid, ..)| tid.clone())
+                .filter(|s| {
+                    !s.archived
+                        && s.stage != Some(TaskStage::Closed)
+                        && !s.status.is_terminal()
+                        && Self::is_shared_main_session_task(s)
+                        && self.has_unfinished_inbound_turn(&s.task_id)
+                })
+                .map(|s| s.task_id.clone())
                 .collect();
-            let _ = self.rehydrate_runtime_topology(&resuming_ids);
-        }
-
-        // Global Startup Restart-Storm Gate (replaces per-task/per-agent restart approvals):
-        // Track recent process startups in `<data_root>/startup-history.json`. If >= 3 restarts
-        // happen within 5 minutes AND there are interrupted/queued tasks to run, pause inference
-        // globally with ONE single confirmation switch ("是否继续推理？") for both headless & UI.
-        let recent_restarts = if !skip_recovery {
-            self.record_and_count_recent_startups()
-        } else {
-            0
+        let (paused_projects, paused_agents): (
+            std::collections::HashSet<String>,
+            std::collections::HashSet<String>,
+        ) = {
+            let st = self.read_state();
+            (
+                st.inference_pause
+                    .paused_projects
+                    .keys()
+                    .cloned()
+                    .collect(),
+                st.inference_pause.paused_agents.keys().cloned().collect(),
+            )
         };
+        let persisted_tickets = self.list_structured_tickets(None);
+        let plan = ha_operators::fsm::resolve_boot_recovery_plan(
+            &pre_stop_snapshots,
+            &persisted_tickets,
+            &shared_main_with_unfinished_turn,
+            &paused_projects,
+            &paused_agents,
+        );
+
+        // Dynamic Runtime Topology Enumeration & Re-Attachment BEFORE queue drain & reconciliation.
+        let resuming_ids: std::collections::HashSet<String> = plan
+            .resume_tasks
+            .iter()
+            .map(|r| r.task_id.clone())
+            .collect();
+        let _ = self.rehydrate_runtime_topology(&resuming_ids);
+
+        // Planned OTA Restart vs Crash-Loop Storm Gate:
+        // A planned OTA restart (`freeze_for_graceful_restart`) writes `planned-restart.marker`.
+        // Planned restarts NEVER count toward crash-storm throttling and NEVER pause inference!
+        let is_planned_restart =
+            crate::pause_control::consume_planned_restart_marker(&self.config.data_root, 180);
+        let recent_restarts = if is_planned_restart {
+            0
+        } else {
+            self.record_and_count_recent_startups()
+        };
+        let has_boot_work = !plan.resume_tasks.is_empty() || !plan.wake_holders.is_empty();
         let storm_gate_triggered =
-            !skip_recovery && recent_restarts >= STARTUP_STORM_THRESHOLD && !interrupted_notices.is_empty();
+            !is_planned_restart && recent_restarts >= STARTUP_STORM_THRESHOLD && has_boot_work;
         if storm_gate_triggered {
-            let pending_ids: Vec<String> = interrupted_notices.iter().map(|(tid, ..)| tid.clone()).collect();
+            let pending_ids: Vec<String> = plan
+                .resume_tasks
+                .iter()
+                .map(|r| r.task_id.clone())
+                .collect();
             let reason = format!(
-                "检测到 {} 分钟内连续启动 {} 次，为防止重启风暴造成无效推理，已暂停自动推理（待恢复任务 {} 个）。请确认是否继续推理？",
+                "检测到 {} 分钟内连续非计划重启 {} 次，为防止崩溃循环造成无效推理，已暂停自动推理（待恢复任务 {} 个，待唤醒持票节点 {} 个）。请确认是否继续推理？",
                 STARTUP_STORM_WINDOW_SECS / 60,
                 recent_restarts,
-                pending_ids.len()
+                pending_ids.len(),
+                plan.wake_holders.len()
             );
             {
                 let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
@@ -690,47 +761,102 @@ impl KernelRuntime {
                 };
             }
         } else {
-            // Phase 1: enqueue ALL recovered tasks into `st.queue` BEFORE draining so DAG
-            // `depends_on` edges between recovered tasks never observe a sibling as `Stopped`.
             let mut enqueued_any = false;
-            for (tid, holder, creator_opt, prev_status, title) in interrupted_notices {
+            // Phase 1: Enqueue all in-place resumed tasks BEFORE draining so DAG `depends_on`
+            // edges between recovered tasks never observe a sibling as `Stopped`.
+            for r in &plan.resume_tasks {
                 let notice = format!(
-                    "[启动自检·唤醒当前责任人] 任务「{title}」（{tid}）重启前持久化状态为 {:?}，当前责任人为 {}（尚未交回或关闭）。框架已自动唤醒当前责任人继续处理并交回结果。",
-                    prev_status, holder
+                    "[启动自检·唤醒当前责任人] 任务「{}」（{}）重启前持久化状态为 {:?}，当前责任人为 {}（尚未交回或关闭）。框架已自动唤醒当前责任人继续处理并交回结果。",
+                    r.title, r.task_id, r.prev_status, r.holder
                 );
-                let _ = self.send_agent_comm("framework-self-check", &holder, "启动自检：唤醒当前责任人", &notice);
-                if let Some(creator) = creator_opt {
-                    if creator != holder {
-                        let _ = self.send_agent_comm("framework-self-check", &creator, "启动自检：已唤醒执行责任人", &notice);
+                let _ = self.send_agent_comm(
+                    "framework-self-check",
+                    &r.holder,
+                    "启动自检：唤醒当前责任人",
+                    &notice,
+                );
+                if let Some(ref creator) = r.creator_id {
+                    if creator != &r.holder {
+                        let _ = self.send_agent_comm(
+                            "framework-self-check",
+                            creator,
+                            "启动自检：已唤醒执行责任人",
+                            &notice,
+                        );
                     }
                 }
                 self.broadcast_update(
                     "task.state_anomaly",
                     json!({
-                        "taskId": tid,
-                        "currentOwner": holder,
-                        "previousStatus": format!("{:?}", prev_status),
+                        "taskId": r.task_id,
+                        "currentOwner": r.holder,
+                        "previousStatus": format!("{:?}", r.prev_status),
                         "currentStatus": "queued",
                         "reason": "server_restart_wake_current_owner",
                     }),
                 );
-                if self.enqueue_without_drain(&tid).unwrap_or(false) {
+                if self.enqueue_without_drain(&r.task_id).unwrap_or(false) {
                     enqueued_any = true;
                 }
             }
+
+            // Phase 2: Ticket / Review / Internal-Approval Holder Conservation Wakeups.
+            // Strictly at most ONE merged wakeup per holder agent (Zero-Storm Guarantee).
+            for wh in &plan.wake_holders {
+                let mut persisted_items = Vec::with_capacity(wh.items.len());
+                for item in &wh.items {
+                    match self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+                        target_agent_key: wh.holder.clone(),
+                        project_id: item.project_id.clone().or_else(|| wh.project_id.clone()),
+                        category: item.category,
+                        priority: ha_types::InboxPriority::P1,
+                        title: item.inbox_title.clone(),
+                        summary: item.summary.clone(),
+                        source: "boot-authority-recovery".into(),
+                        dedupe_key: Some(item.dedupe_key.clone()),
+                        ref_task_id: None,
+                        ref_ticket_id: None,
+                    }) {
+                        Ok(_) => persisted_items.push(item),
+                        Err(e) => {
+                            eprintln!(
+                                "[ha-runtime] boot holder inbox enqueue failed for holder={} dedupe_key={}: {e}",
+                                wh.holder, item.dedupe_key
+                            );
+                            continue;
+                        }
+                    }
+                }
+                if persisted_items.is_empty() {
+                    continue;
+                }
+                let mut lines = Vec::with_capacity(persisted_items.len() + 2);
+                lines.push(format!(
+                    "[重启恢复·持票责任人继续推进] 服务已完成重启，你名下仍有 {} 项未结案事项等待继续处理：",
+                    persisted_items.len()
+                ));
+                for (idx, item) in persisted_items.iter().enumerate() {
+                    lines.push(format!("{}. {} — {}", idx + 1, item.inbox_title, item.summary));
+                }
+                lines.push("请基于当前持久化状态直接继续推进，不要重复派发已存在的活跃子任务。".to_string());
+                let wakeup_msg = lines.join("\n");
+                if self.wake_agent_holder_for_boot_recovery(
+                    &wh.holder,
+                    wh.project_id.as_deref(),
+                    &wakeup_msg,
+                ) {
+                    enqueued_any = true;
+                }
+            }
+
+            // Phase 3: Single unified queue drain.
             if enqueued_any {
                 self.drain_queue();
             }
         }
         // Single-Owner Boot Reconciliation:
-        // Dedicated interrupted tasks were already resumed above (unless storm-gated).
-        // Persistent Open Tickets survive restart untouched; `inspect_task_anomalies()` runs
-        // `reconcile_global_ticket_and_bug_states()` once to clear stale dead `linked_task_id`
-        // pointers without ever rejecting persistent tickets or spamming `[启动诊断]` into
-        // Explicit/CEO Main Sessions on every restart.
-        if !skip_recovery {
-            let _ = self.inspect_task_anomalies();
-        }
+        // Run `inspect_task_anomalies()` once to reconcile stale dead `linked_task_id` pointers.
+        let _ = self.inspect_task_anomalies();
     }
 
     pub fn get_safety_guard(&self) -> ha_types::SafetyGuardConfig {
@@ -3728,6 +3854,357 @@ mod tests {
             .await
             .unwrap();
         assert!(!spin_blocked.ok && spin_blocked.output.contains("审查打回次数熔断"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn sese_boot_recovery_planned_ota_and_ticket_holder_conservation() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-rt-sese-boot-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = || {
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(dir.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            }))
+        };
+
+        // 1) Seed an unclosed Open Ticket assigned to `<proj>:explicit` (no linked task)
+        //    and an interrupted `MemoryAudit` task, plus an archived task to test queue admission.
+        let rt1 = KernelRuntime::new(cfg(), true);
+        let ws = rt1.create_workspace("ws-sese-boot", dir.to_str().unwrap());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = format!("{proj_id}:explicit");
+        let memory_key = format!("{proj_id}:memory");
+        let tkt = rt1
+            .create_structured_ticket_with_wakeup_opt(
+                &proj_id,
+                "feature",
+                "重启后必须继续推进的票",
+                "持票人重启后自动恢复",
+                Some(&explicit_key),
+                "user",
+                None,
+                &[],
+                None,
+                false,
+            )
+            .unwrap();
+        assert_eq!(tkt.status, ha_types::TicketStatus::Open);
+
+        let mem_task = rt1
+            .create_task(
+                TaskCreateInput {
+                    title: "[记忆审计] 后台审计".into(),
+                    directive: "memory audit".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(memory_key),
+                    task_category: Some(ha_types::TaskCategory::MemoryAudit),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let mem_tid = mem_task.snapshot.task_id.clone();
+
+        // Single queue admission gate: archived task must NEVER enter `st.queue`.
+        let arch_task = rt1
+            .create_task(
+                TaskCreateInput {
+                    title: "已归档任务".into(),
+                    directive: "archived".into(),
+                    project_id: Some(proj_id.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let arch_tid = arch_task.snapshot.task_id.clone();
+        {
+            let mut st = rt1.write_state();
+            if let Some(t) = st.tasks.get_mut(&arch_tid) {
+                t.archived = true;
+            }
+        }
+        assert!(!rt1.enqueue_without_drain(&arch_tid).unwrap());
+
+        // 2) Simulate 4 consecutive planned OTA restarts via `freeze_for_graceful_restart`:
+        //    `startup_inference_gate.paused` must stay FALSE on every single boot!
+        for _ in 0..4 {
+            let _ = rt1.freeze_for_graceful_restart("ota_test", 100).await;
+            let rt_next = KernelRuntime::new(cfg(), false);
+            assert!(
+                !rt_next.get_startup_inference_gate().paused,
+                "planned OTA restart must never trigger crash-storm inference gate"
+            );
+            // Holder `<proj>:explicit` must have received a deduplicated P1 inbox item for the Open Ticket
+            let inbox = rt_next.list_inbox_items(Some(&explicit_key), None, true);
+            assert!(
+                inbox.iter().any(|it| it.dedupe_key.as_deref() == Some(&format!("ticket:{}", tkt.ticket_id))),
+                "Open Ticket holder must be woken with P1 inbox item on boot"
+            );
+            // MemoryAudit task must NEVER be re-enqueued on boot
+            let mem_queued_or_active = {
+                let st = rt_next.read_state();
+                st.active.contains(&mem_tid) || st.queue.iter().any(|q| q == &mem_tid)
+            };
+            assert!(
+                !mem_queued_or_active,
+                "MemoryAudit task must never be auto-resumed on boot"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn explicit_ask_user_routes_showstopper_to_human_and_intake_skips_internal_block() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-rt-esc-triage-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("ws-esc-triage", dir.to_str().unwrap());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = format!("{proj_id}:explicit");
+        let implicit_key = format!("{proj_id}:implicit");
+
+        // 1) CEO-originated Ticket task owned by Explicit Agent, with an in-flight Implicit child.
+        let exp_task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "手机镜像连接任务".into(),
+                    directive: "连接手机并建立镜像".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                    agent_key: Some(explicit_key.clone()),
+                    ticket_id: Some("tkt-ceo-9999".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let imp_child = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "探测手机 USB 连接".into(),
+                    directive: "执行 adb 探测".into(),
+                    project_id: Some(proj_id.clone()),
+                    parent_task_id: Some(exp_task.snapshot.task_id.clone()),
+                    creator_id: Some(explicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+
+        // 2) Implicit Agent STILL cannot call `ask.user` directly (must escalate to Explicit via `ask.agent`).
+        let imp_ask_res = rt
+            .handle_kernel_tool(
+                &imp_child.snapshot.task_id,
+                &imp_child.snapshot,
+                &implicit_key,
+                &ha_types::ToolCall {
+                    call_id: "tc-imp-ask".into(),
+                    name: "ask.user".into(),
+                    arguments: serde_json::from_value(serde_json::json!({
+                        "question": "请插上手机",
+                        "options": ["已插上手机，继续"]
+                    }))
+                    .unwrap(),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!imp_ask_res.ok, "implicit must not call ask.user directly");
+
+        // 3) Implicit escalates internal blocker (`requires_human == false`) via `ask.agent`.
+        let imp_agent_ask = rt
+            .handle_kernel_tool(
+                &imp_child.snapshot.task_id,
+                &imp_child.snapshot,
+                &implicit_key,
+                &ha_types::ToolCall {
+                    call_id: "tc-imp-agent-ask".into(),
+                    name: "ask.agent".into(),
+                    arguments: serde_json::from_value(serde_json::json!({
+                        "question": "Mac 上未检测到 USB 手机设备",
+                        "options": ["上报用户插线"]
+                    }))
+                    .unwrap(),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(imp_agent_ask.ok);
+        let blocked_child = rt.get_task(&imp_child.snapshot.task_id).unwrap().snapshot;
+        assert_eq!(blocked_child.status, TaskStatus::Blocked);
+        assert!(!blocked_child.pending_approval.as_ref().unwrap().requires_human);
+
+        // 4) User sends a normal chat message to `<proj>:explicit` while `imp_child` is `Blocked`
+        //    with `requires_human == false`: intake MUST NOT hijack it onto `imp_child` or error!
+        let chat_res = rt
+            .receive_chat_with_provider(
+                "现在任务什么状态？",
+                Some(&explicit_key),
+                None,
+                vec![],
+                None,
+                None,
+            )
+            .await;
+        assert!(
+            chat_res.is_ok(),
+            "normal user chat must never be hijacked onto internal requires_human=false approval: {:?}",
+            chat_res.err()
+        );
+
+        // 5) Explicit Agent diagnoses external physical showstopper and calls `ask.user`:
+        //    MUST succeed even though task originated from CEO and has an in-flight child,
+        //    and MUST route directly to `current_approver == "human"`, `requires_human == true`!
+        let exp_snap = rt.get_task(&exp_task.snapshot.task_id).unwrap().snapshot;
+        let exp_ask_res = rt
+            .handle_kernel_tool(
+                &exp_snap.task_id,
+                &exp_snap,
+                &explicit_key,
+                &ha_types::ToolCall {
+                    call_id: "tc-exp-ask".into(),
+                    name: "ask.user".into(),
+                    arguments: serde_json::from_value(serde_json::json!({
+                        "question": "未检测到手机 USB 连接，请插上数据线并允许 USB 调试后继续。",
+                        "options": ["已插上手机并允许 USB 调试，请继续"]
+                    }))
+                    .unwrap(),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            exp_ask_res.ok,
+            "Explicit must be able to escalate genuine showstoppers to human via ask.user: {}",
+            exp_ask_res.output
+        );
+        let after_exp = rt.get_task(&exp_snap.task_id).unwrap().snapshot;
+        let ap = after_exp
+            .pending_approval
+            .expect("Explicit ask.user must create PendingApproval");
+        assert_eq!(ap.current_approver, "human");
+        assert!(ap.requires_human);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn fsm_reopen_and_approval_restore_owner_and_never_serialize_ceo_behind_explicit() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-rt-owner-fold-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        // 1) Create a `global:ceo` task, close it by an external project's explicit agent
+        //    (which sets `current_owner = "proj-ext:explicit"`), then reopen it via `task.reopened`.
+        let ceo_task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "CEO 主会话".into(),
+                    directive: "处理跨项目审批".into(),
+                    agent_key: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let ceo_tid = ceo_task.snapshot.task_id.clone();
+
+        let mut close_data = BTreeMap::new();
+        close_data.insert("closedBy".into(), Value::String("proj-ext:explicit".into()));
+        close_data.insert("outcome".into(), Value::String("stopped".into()));
+        rt.store
+            .append(&rt.store.journal_path(&ceo_tid), "task.closed", close_data)
+            .unwrap();
+        let closed_snap = rt.store.rebuild_task_snapshot(&ceo_tid).unwrap();
+        assert_eq!(closed_snap.current_owner.as_deref(), Some("proj-ext:explicit"));
+
+        let mut reopen_data = BTreeMap::new();
+        reopen_data.insert("reason".into(), Value::String("reuse".into()));
+        rt.store
+            .append(&rt.store.journal_path(&ceo_tid), "task.reopened", reopen_data)
+            .unwrap();
+        let reopened_snap = rt.store.rebuild_task_snapshot(&ceo_tid).unwrap();
+        assert_eq!(
+            reopened_snap.current_owner.as_deref(),
+            Some(ha_types::DEFAULT_CEO_AGENT_KEY),
+            "task.reopened must restore current_owner back to agent_key"
+        );
+        assert_eq!(
+            ha_operators::fsm::effective_execution_holder(&reopened_snap),
+            ha_types::DEFAULT_CEO_AGENT_KEY
+        );
+
+        // 2) Approval resolved (`approved`) must also restore `current_owner = agent_key` & clear `proxy_agent`.
+        let mut blk = BTreeMap::new();
+        blk.insert("proxyAgent".into(), Value::String("proj-ext:explicit".into()));
+        rt.store
+            .append(&rt.store.journal_path(&ceo_tid), "task.blocked", blk)
+            .unwrap();
+        let mut res = BTreeMap::new();
+        res.insert("decision".into(), Value::String("approved".into()));
+        rt.store
+            .append(&rt.store.journal_path(&ceo_tid), "task.approval_resolved", res)
+            .unwrap();
+        let after_ap = rt.store.rebuild_task_snapshot(&ceo_tid).unwrap();
+        assert_eq!(after_ap.current_owner.as_deref(), Some(ha_types::DEFAULT_CEO_AGENT_KEY));
+        assert!(after_ap.proxy_agent.is_none());
+
+        // 3) `Waiting` task (`requires_human = true`) must NEVER be admitted by `TaskOp::Enqueue`
+        //    (preventing `ActiveTaskGuard::drop` from re-queueing behind `ask.user`).
+        let mut wait_snap = after_ap.clone();
+        wait_snap.status = TaskStatus::Waiting;
+        wait_snap.pending_approval = Some(ha_types::PendingApproval {
+            approval_id: "apr-wait".into(),
+            kind: ha_types::ApprovalKind::Feedback,
+            reason: "wait human".into(),
+            requested_by: "proj-a:explicit".into(),
+            origin_initiator: "user".into(),
+            current_approver: "human".into(),
+            escalation_chain: vec!["human".into()],
+            requires_human: true,
+            blocked_capability: None,
+            created_at: "2026-12-09T00:00:00Z".into(),
+        });
+        assert!(
+            ha_operators::fsm::evaluate_task_transition(
+                &wait_snap,
+                ha_operators::fsm::TaskOp::Enqueue,
+                &ha_operators::fsm::TaskOpContext::default(),
+            )
+            .is_err(),
+            "Waiting(requires_human=true) task must never be re-enqueued"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

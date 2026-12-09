@@ -301,6 +301,59 @@ impl KernelRuntime {
         let Some(existing) = self.get_bug(bug_id) else {
             return Err(KernelError::Invalid(format!("bug not found: {bug_id}")));
         };
+        if let Some(ref st) = status {
+            ha_operators::fsm::evaluate_bug_transition(&existing, st.clone(), false)
+                .map_err(KernelError::Invalid)?;
+            if st.is_closed_like() && updated_by != "framework-reconcile" {
+                let is_obsolete = resolution
+                    .or(note)
+                    .map(|s| s.trim().to_ascii_lowercase().starts_with("obsolete"))
+                    .unwrap_or(false);
+                let live_task_ids: std::collections::HashSet<String> = self
+                    .list_tasks(Some(&existing.project_id))
+                    .into_iter()
+                    .filter(|t| {
+                        !t.snapshot.archived
+                            && t.snapshot.stage != Some(ha_types::TaskStage::Closed)
+                            && matches!(
+                                t.snapshot.status,
+                                ha_types::TaskStatus::Queued
+                                    | ha_types::TaskStatus::Running
+                                    | ha_types::TaskStatus::Waiting
+                                    | ha_types::TaskStatus::Blocked
+                            )
+                    })
+                    .map(|t| t.snapshot.task_id)
+                    .collect();
+                let active_tkt_ids: Vec<String> = self
+                    .list_structured_tickets(Some(&existing.project_id))
+                    .into_iter()
+                    .filter(|t| {
+                        matches!(
+                            t.status,
+                            ha_types::TicketStatus::Open
+                                | ha_types::TicketStatus::Triaged
+                                | ha_types::TicketStatus::InProgress
+                        ) && t
+                            .bug_ids
+                            .iter()
+                            .any(|b| b.eq_ignore_ascii_case(&existing.bug_id))
+                            && t.linked_task_id
+                                .as_deref()
+                                .map(|ltid| live_task_ids.contains(ltid))
+                                .unwrap_or(false)
+                    })
+                    .map(|t| t.ticket_id)
+                    .collect();
+                ha_operators::fsm::validate_bug_close_no_active_tickets(
+                    &existing,
+                    st.clone(),
+                    &active_tkt_ids,
+                    is_obsolete,
+                )
+                .map_err(KernelError::Invalid)?;
+            }
+        }
         let mut data = BTreeMap::new();
         data.insert("bugId".into(), Value::String(existing.bug_id.clone()));
         if let Some(st) = status {
@@ -762,6 +815,7 @@ impl KernelRuntime {
                 workspace_cwd: cwd,
                 subagent_role: Some(ha_types::SubagentRole::Auditor),
                 task_kind: Some(ha_types::TaskKind::Search),
+                task_category: Some(ha_types::TaskCategory::DeepAudit),
                 ..Default::default()
             },
             true,
@@ -992,6 +1046,7 @@ impl KernelRuntime {
                 creator_id: Some("user".to_string()),
                 subagent_role: Some(ha_types::SubagentRole::Auditor),
                 task_kind: Some(ha_types::TaskKind::Search),
+                task_category: Some(ha_types::TaskCategory::DeepAudit),
                 ..Default::default()
             },
             true,
@@ -1132,6 +1187,7 @@ impl KernelRuntime {
                     creator_id: Some("user".to_string()),
                     subagent_role: Some(ha_types::SubagentRole::Auditor),
                     task_kind: Some(ha_types::TaskKind::Search),
+                    task_category: Some(ha_types::TaskCategory::DeepAudit),
                     ..Default::default()
                 },
                 true,
@@ -1225,6 +1281,7 @@ impl KernelRuntime {
                 creator_id: Some("user".to_string()),
                 subagent_role: Some(ha_types::SubagentRole::Auditor),
                 task_kind: Some(ha_types::TaskKind::Search),
+                task_category: Some(ha_types::TaskCategory::DeepAudit),
                 ..Default::default()
             },
             true,
@@ -1527,11 +1584,8 @@ impl KernelRuntime {
         if self.is_restarting_freeze() {
             return json!({ "ok": true, "evaluated": 0, "skipped": "restarting_freeze", "auditsTriggered": [], "bugsDispatched": [] });
         }
-        use std::sync::{Mutex, OnceLock};
         use std::time::{Duration, Instant};
 
-        static LAST_AUTO_AUDIT: OnceLock<Mutex<std::collections::HashMap<String, Instant>>> =
-            OnceLock::new();
         let cooldown_secs = std::env::var("HA_AUTO_AUDIT_COOLDOWN_SECS")
             .ok()
             .and_then(|s| s.parse::<u64>().ok())
@@ -1576,13 +1630,12 @@ impl KernelRuntime {
                             && t.stage != Some(ha_types::TaskStage::Closed)
                             && !t.status.is_terminal()
                             && t.project_id.as_deref() == Some(proj.id.as_str())
-                            && (t.subagent_role == Some(ha_types::SubagentRole::Auditor)
-                                || t.title.starts_with("[深度审计]"))
+                            && t.is_deep_audit()
                     })
                 };
                 let within_cooldown = {
-                    let map = LAST_AUTO_AUDIT
-                        .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+                    let map = self
+                        .last_auto_audit
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
                     map.get(&proj.id)
@@ -1612,8 +1665,7 @@ impl KernelRuntime {
                         self.dispatch_auditor_batch(&proj.id, cwd_opt, &[(title, directive)])
                     {
                         if let Some(first) = created.first() {
-                            LAST_AUTO_AUDIT
-                                .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+                            self.last_auto_audit
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
                                 .insert(proj.id.clone(), Instant::now());

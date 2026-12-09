@@ -98,14 +98,13 @@ mod tests {
                 );
             }
         }
-        // Explicit and CEO: no shell command, no file write, keep ask.user
+        // Explicit and CEO: full tools (guided by prompt, not withheld by tool allowlist) + ask.user
         for role in [ConsoleAgentRole::Explicit, ConsoleAgentRole::Ceo] {
             let tools = default_allowed_tools(role);
-            assert!(tools.contains(&"ask.user"));
-            for forbidden in ["write_file", "edit_file", "exec_command", "shell", "permission.request"] {
+            for required in ["ask.user", "read_file", "write_file", "edit_file", "exec_command"] {
                 assert!(
-                    !tools.contains(&forbidden),
-                    "{role:?} must NOT expose `{forbidden}`"
+                    tools.contains(&required),
+                    "{role:?} must expose `{required}`"
                 );
             }
         }

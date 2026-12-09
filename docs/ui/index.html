@@ -50,6 +50,7 @@
         </div>
         <div class="group" id="header-right-actions">
           <button type="button" class="ota-restart-pill hidden" id="ota-restart-update-btn" title="新版本已下载就绪，点击在合适时机重启更新">重启更新 →</button>
+          <button type="button" class="subtle-btn" id="manual-refresh-btn" title="手动刷新当前页面数据">↻ 刷新</button>
           <button type="button" class="subtle-btn" id="ui-density-btn" title="切换字号与平板紧凑排版（标准 / 小 / 极小）">字号·标准</button>
           <button type="button" class="subtle-btn hidden" id="toggle-runtime-btn">进入显式 Agent</button>
           <button type="button" class="subtle-btn" data-open-settings-modal="providers" title="系统设置">⚙ 系统设置</button>
@@ -57,8 +58,8 @@
       </div>
       <div class="toolbar-row" id="toolbar-row-2">
         <div class="group">
-          <button type="button" class="tool-tab active" data-panel="session">Session</button>
-          <button type="button" class="tool-tab" data-panel="board">Board</button>
+          <button type="button" class="tool-tab" data-panel="session">Session</button>
+          <button type="button" class="tool-tab active" data-panel="board">Board</button>
           <button type="button" class="tool-tab" data-panel="tickets">Ticket</button>
           <button type="button" class="tool-tab" data-panel="design">Design</button>
           <button type="button" class="tool-tab" data-panel="bugs">Bug / 需求</button>
@@ -89,9 +90,14 @@
         </div>
 
         <div class="session-wrap" id="agent-session">
-          <div class="session-scroll" id="session-scroll">
-            <div class="chat-feed" id="chat-feed" aria-label="对话流"></div>
-            <div class="active-tasks" id="active-tasks" aria-label="任务进度"></div>
+          <div class="session-scroll-host">
+            <div class="session-scroll" id="session-scroll">
+              <div class="chat-feed" id="chat-feed" aria-label="对话流"></div>
+              <div class="active-tasks" id="active-tasks" aria-label="任务进度"></div>
+            </div>
+            <button type="button" class="scroll-to-bottom-btn hidden" id="session-scroll-bottom-btn" title="回到最新消息" aria-label="回到底部">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v10M3.5 8.5L8 13l4.5-4.5"/></svg>
+            </button>
           </div>
 
           <div class="debug-bar hidden" id="rerun-banner">

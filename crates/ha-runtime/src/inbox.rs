@@ -28,43 +28,25 @@ pub struct InboxEnqueueInput {
 
 pub(crate) fn load_agent_inbox(data_root: &Path) -> Vec<AgentInboxItem> {
     let path = data_root.join(AGENT_INBOX_FILE);
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    serde_json::from_str::<Vec<AgentInboxItem>>(&raw).unwrap_or_default()
+    match ha_store::read_json_document::<Vec<AgentInboxItem>>(&path) {
+        Ok(Some(items)) => items,
+        Ok(None) => Vec::new(),
+        Err(err) => {
+            eprintln!("[ha-runtime] failed to load agent inbox {}: {err}", path.display());
+            Vec::new()
+        }
+    }
 }
 
 pub(crate) fn save_agent_inbox(
     data_root: &Path,
     items: &[AgentInboxItem],
 ) -> Result<(), KernelError> {
-    let text = serde_json::to_string_pretty(items)?;
-    crate::workspace::write_file_atomic(&data_root.join(AGENT_INBOX_FILE), &text)?;
+    ha_store::write_json_document(&data_root.join(AGENT_INBOX_FILE), items)?;
     Ok(())
 }
 
-fn sort_inbox_items(items: &mut [AgentInboxItem]) {
-    items.sort_by(|a, b| {
-        let status_rank = |s: InboxItemStatus| match s {
-            InboxItemStatus::Queued => 0u8,
-            InboxItemStatus::Claimed => 1,
-            InboxItemStatus::Done => 2,
-            InboxItemStatus::Dismissed => 3,
-        };
-        let cat_rank = |c: InboxCategory| match c {
-            InboxCategory::Resource => 0u8,
-            InboxCategory::Approval => 1,
-            InboxCategory::Task => 2,
-            InboxCategory::Memory => 3,
-            InboxCategory::Watchdog => 4,
-        };
-        status_rank(a.status)
-            .cmp(&status_rank(b.status))
-            .then_with(|| a.priority.rank().cmp(&b.priority.rank()))
-            .then_with(|| cat_rank(a.category).cmp(&cat_rank(b.category)))
-            .then_with(|| a.created_at.cmp(&b.created_at))
-    });
-}
+use ha_operators::inbox_op::sort_inbox_items;
 
 impl KernelRuntime {
     /// Enqueues a prioritized item into `target_agent_key`'s persistent task bar.
@@ -775,6 +757,16 @@ mod tests {
             ha_types::TaskStatus::Created,
             "claiming inbox item must enqueue deferred Created task"
         );
+
+        // Wait briefly for the fake-provider task to finish before resolving its last active Ticket
+        // (Active-Ticket Conservation Law forbids resolving the last active Ticket while its Task is live).
+        for _ in 0..40 {
+            let st = rt2.get_task(&task_id).unwrap().snapshot.status;
+            if st.is_terminal() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
 
         // 6) Resolving the Ticket automatically marks the linked inbox item Done (zero orphan!)
         let _ = rt2

@@ -31,7 +31,7 @@ impl KernelRuntime {
         let _ = (proj_cfg, project_busy);
         let scoped: HashMap<String, TaskSnapshot> = tasks
             .into_iter()
-            .filter(|t| !t.snapshot.title.starts_with("[启动诊断]"))
+            .filter(|t| !t.snapshot.is_system_diagnostic())
             .map(|t| (t.snapshot.task_id.clone(), t.snapshot))
             .collect();
         ha_operators::dag_sched_op::diagnose_manager_scope(
@@ -101,7 +101,7 @@ impl KernelRuntime {
                 st.tasks.values().find_map(|t| {
                     if !t.archived
                         && t.stage != Some(TaskStage::Closed)
-                        && t.title.starts_with("[启动诊断]")
+                        && t.is_system_diagnostic()
                         && t.agent_key.as_deref() == Some(manager_key.as_str())
                     {
                         let busy = st.active.contains(&t.task_id)
@@ -179,6 +179,7 @@ impl KernelRuntime {
                     project_id: Some(pid.clone()),
                     workspace_cwd: cwd,
                     agent_key: Some(manager_key.clone()),
+                    task_category: Some(ha_types::TaskCategory::SystemDiagnostic),
                     ..Default::default()
                 },
                 true,

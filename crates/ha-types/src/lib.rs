@@ -41,4 +41,17 @@ mod tests {
         let back: ImageAttachment = serde_json::from_str(&raw).unwrap();
         assert_eq!(back, img);
     }
+
+    #[test]
+    fn task_category_and_design_key_policy_roundtrip() {
+        assert!(is_design_agent_key("design:sess-1:agent-1"));
+        assert!(!is_design_agent_key("proj-1:explicit"));
+        assert_eq!(TaskCategory::parse_loose("design_member"), Some(TaskCategory::DesignMember));
+        assert_eq!(TaskCategory::parse_loose("deep_audit"), Some(TaskCategory::DeepAudit));
+        assert_eq!(TaskCategory::parse_loose("system_diagnostic"), Some(TaskCategory::SystemDiagnostic));
+        assert_eq!(TaskCategory::parse_loose("memory_audit"), Some(TaskCategory::MemoryAudit));
+        assert_eq!(serde_json::to_string(&TaskCategory::DeepAudit).unwrap(), "\"deep_audit\"");
+        assert!(TaskCategory::Standard.is_standard());
+        assert!(!TaskCategory::DesignMember.is_standard());
+    }
 }

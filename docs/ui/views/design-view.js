@@ -997,20 +997,8 @@ export async function renderDesignView(container, proj, navHooks = {}) {
     wireEvents(activeSession);
 
     const boundScrollEl = designScrollCtrl.bind();
-    if (!showCreator && activeSession) {
-      if (activeSession.status === 'approved') {
-        if ((enteringNewSession || transitionedToApproved) && boundScrollEl) {
-          boundScrollEl.scrollTop = 0;
-        } else if (boundScrollEl && prevMainScroll > 0) {
-          boundScrollEl.scrollTop = prevMainScroll;
-        }
-      } else if (enteringNewSession) {
-        designScrollCtrl.scrollToBottom({ forceStick: true });
-      } else if (designScrollCtrl.isSticking()) {
-        designScrollCtrl.scrollToBottom();
-      } else if (boundScrollEl && prevMainScroll > 0) {
-        boundScrollEl.scrollTop = prevMainScroll;
-      }
+    if (!showCreator && activeSession && boundScrollEl && prevMainScroll > 0) {
+      boundScrollEl.scrollTop = prevMainScroll;
     }
   }
 

@@ -7,6 +7,7 @@ import { apiClient, buildDaemonUrl, getDaemonBaseUrl, setDaemonBaseUrl, setActiv
 import { createNodePool } from './api/node-pool.js';
 import { state, findCurrentSelection } from './state/store.js';
 import { formatElapsed } from './operators/checkpoint-view.js';
+import { tickLiveActivityTimers } from './operators/task-activity.js';
 import { renderSidebar } from './views/sidebar-view.js';
 import { computeStatusSnapshot, selectAgentStatus } from './operators/status-selector.js';
 import { renderChat, renderTaskPills, syncProviderSelector } from './views/session-view.js';
@@ -151,12 +152,8 @@ function renderView() {
     els.agentSessionEl.classList.add('hidden');
     els.agentTabPanelEl?.classList.remove('hidden');
   } else {
-    const returningToSession = els.agentSessionEl.classList.contains('hidden');
     els.agentTabPanelEl?.classList.add('hidden');
     els.agentSessionEl.classList.remove('hidden');
-    if (returningToSession) {
-      state.sessionStickToBottom = true;
-    }
   }
   const isUserInputAllowed = Boolean(agent && (agent.role === 'ceo' || agent.role === 'explicit' || agent.role === 'auditor'));
   const hasRunning = isUserInputAllowed && state.tasks.some((t) => ['created', 'queued', 'running', 'waiting'].includes(t.status));
@@ -172,7 +169,9 @@ function renderView() {
     const scopeLabel = state.scopeType === 'global'
       ? (proj?.name || '全局总控处理中心')
       : (ws?.name || String(proj?.name || 'Workspace').replace(/\s*项目$/, ''));
-    els.headerTitleEl.textContent = `${scopeLabel} / ${agent.name}`;
+    els.headerTitleEl.textContent = state.activePanel === 'board'
+      ? `${scopeLabel} · Board`
+      : `${scopeLabel} / ${agent.name}`;
     els.headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
     const statusSnap = computeStatusSnapshot(state.allTasks, state.globalProjects, state.workspaces);
     const agentStatus = selectAgentStatus(statusSnap, agent);
@@ -409,6 +408,7 @@ setInterval(() => {
     const ts = el.getAttribute('data-started-at');
     if (ts) el.textContent = formatElapsed(ts);
   }
+  tickLiveActivityTimers();
 }, 200);
 
 const remoteSnapshotInFlight = new Set();
@@ -470,23 +470,36 @@ registerDomEvents({
   closePanel: () => lazyClosePanel(els),
 });
 
+const manualRefreshBtn = document.getElementById('manual-refresh-btn');
+const setPendingUpdateHint = (hasNewData) => {
+  if (!manualRefreshBtn) return;
+  manualRefreshBtn.classList.toggle('has-pending-updates', Boolean(hasNewData));
+};
+manualRefreshBtn?.addEventListener('click', async () => {
+  setPendingUpdateHint(false);
+  if (manualRefreshBtn) {
+    manualRefreshBtn.disabled = true;
+    manualRefreshBtn.textContent = '刷新中…';
+  }
+  try {
+    await refreshAll();
+  } finally {
+    if (manualRefreshBtn) {
+      manualRefreshBtn.disabled = false;
+      manualRefreshBtn.textContent = '↻ 刷新';
+    }
+  }
+});
+
 const sse = apiClient.openEventStream('/api/events');
-sse.addEventListener('snapshot', () => { if (!document.hidden) scheduleBackgroundRefresh(600); });
+// Never auto-refresh or wipe the user's current DOM/folds/scroll in the background;
+// only surface a non-intrusive indicator on the manual Refresh button.
+sse.addEventListener('snapshot', () => { setPendingUpdateHint(true); });
 sse.addEventListener('update', (ev) => {
-  if (!document.hidden) scheduleBackgroundRefresh(1200);
+  if (!document.hidden) setPendingUpdateHint(true);
   if (!ev?.data) return;
   try {
     const parsed = JSON.parse(ev.data);
-    if (
-      !document.hidden
-      && state.expandedRemoteNodes?.size > 0
-      && ['workspaces.updated', 'ticket.created', 'ticket.resolved', 'cluster.updated'].includes(parsed?.kind)
-    ) {
-      void refreshExpandedRemoteNodes();
-    }
-    if (parsed?.kind === 'design.updated' || parsed?.kind === 'design.approved' || parsed?.kind === 'design.trace.updated') {
-      window.dispatchEvent(new CustomEvent('ha:design-updated', { detail: parsed?.data || {} }));
-    }
     if (parsed?.kind === 'providers.updated') {
       window.dispatchEvent(new CustomEvent('ha:providers-updated', { detail: parsed?.data || {} }));
     }
@@ -520,8 +533,6 @@ const flushPendingRejectionsOnLeave = () => {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
     flushPendingRejectionsOnLeave();
-  } else if (document.visibilityState === 'visible' && state.expandedRemoteNodes?.size > 0) {
-    void refreshExpandedRemoteNodes();
   }
 });
 window.addEventListener('pagehide', flushPendingRejectionsOnLeave);
@@ -529,17 +540,6 @@ window.addEventListener('beforeunload', () => {
   flushPendingRejectionsOnLeave();
   sse.close();
 });
-setInterval(() => {
-  if (document.hidden || isGlobalBackgroundRefreshPaused()) return;
-  const hasActive = state.tasks.some((t) => ['created', 'queued', 'running'].includes(t.status));
-  if (hasActive || sse.readyState !== EventSource.OPEN) scheduleBackgroundRefresh(200);
-}, 3000);
-setInterval(() => {
-  if (document.hidden) return;
-  if (state.expandedRemoteNodes?.size > 0) {
-    void refreshExpandedRemoteNodes();
-  }
-}, 8000);
 
 void refreshAll().then(async () => {
   const params = new URLSearchParams(window.location.search || '');

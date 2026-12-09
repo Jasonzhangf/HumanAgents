@@ -212,20 +212,7 @@ impl KernelRuntime {
         if closed.parent_task_id.is_some() || closed.subagent_role.is_some() {
             return Ok(None);
         }
-        if let Some(akey) = closed.agent_key.as_deref() {
-            if ha_types::ConsoleAgentRole::from_agent_key(akey) == ha_types::ConsoleAgentRole::Memory {
-                return Ok(None);
-            }
-        }
-        if closed.title.starts_with("[记忆审计")
-            || closed.title.starts_with("[启动诊断")
-            || closed.title.starts_with("[记忆偏好复盘")
-            || closed.title.starts_with("Ticket [")
-            || closed.title.starts_with("[实例取证")
-            || closed.title.starts_with("[只读")
-            || closed.title.starts_with("[生命周期守护")
-            || closed.title.starts_with("[收到消息唤醒")
-        {
+        if closed.skips_memory_curation() {
             return Ok(None);
         }
         let marker = format!("[记忆审计:{}]", closed.task_id);
@@ -335,6 +322,7 @@ impl KernelRuntime {
                     creator_id: Some("framework-memory-auditor".into()),
                     initial_owner: Some(memory_agent_key.clone()),
                     agent_key: Some(memory_agent_key.clone()),
+                    task_category: Some(ha_types::TaskCategory::MemoryAudit),
                     workspace_cwd: cwd,
                     ..Default::default()
                 },
@@ -690,6 +678,7 @@ impl KernelRuntime {
                 creator_id: Some(creator_tag),
                 subagent_role: Some(ha_types::SubagentRole::Reviewer),
                 task_kind: Some(ha_types::TaskKind::Search),
+                task_category: Some(ha_types::TaskCategory::MemoryAudit),
                 write_scope: Vec::new(),
                 ..Default::default()
             },
@@ -866,7 +855,7 @@ impl KernelRuntime {
                             "\n{marker}\n- [已审批] {skill_tag}{}: {}\n{end_tag}\n",
                             entry.title, entry.content
                         );
-                        if let Err(e) = crate::workspace::write_file_atomic(
+                        if let Err(e) = ha_store::write_file_atomic(
                             &erp_ledger,
                             &format!("{existing}{block}"),
                         ) {
@@ -901,7 +890,7 @@ impl KernelRuntime {
                                     "\n{marker}\n### {}\n\n{}\n{end_tag}\n",
                                     entry.title, entry.content
                                 );
-                                if let Err(e) = crate::workspace::write_file_atomic(
+                                if let Err(e) = ha_store::write_file_atomic(
                                     &skill_path,
                                     &format!("{}{block}", existing.trim_end()),
                                 ) {
@@ -928,7 +917,7 @@ impl KernelRuntime {
                                 let mut cleaned = String::new();
                                 cleaned.push_str(&existing[..s]);
                                 cleaned.push_str(&existing[e + end_tag.len()..]);
-                                if let Err(err) = crate::workspace::write_file_atomic(&p, &cleaned) {
+                                if let Err(err) = ha_store::write_file_atomic(&p, &cleaned) {
                                     eprintln!(
                                         "[ha-runtime] failed to clean removed ERP skill update {}: {err}",
                                         p.display()
@@ -948,7 +937,7 @@ impl KernelRuntime {
                             "\n{marker}\n- [已审批] {}: {}\n{end_tag}\n",
                             entry.title, entry.content
                         );
-                        if let Err(e) = crate::workspace::write_file_atomic(&target, &format!("{existing}{block}")) {
+                        if let Err(e) = ha_store::write_file_atomic(&target, &format!("{existing}{block}")) {
                             eprintln!("[ha-runtime] failed to write approved memory {}: {e}", target.display());
                             ok = false;
                         }
@@ -958,7 +947,7 @@ impl KernelRuntime {
                         let mut cleaned = String::new();
                         cleaned.push_str(&existing[..s]);
                         cleaned.push_str(&existing[e + end_tag.len()..]);
-                        if let Err(err) = crate::workspace::write_file_atomic(&target, &cleaned) {
+                        if let Err(err) = ha_store::write_file_atomic(&target, &cleaned) {
                             eprintln!("[ha-runtime] failed to clean removed memory {}: {err}", target.display());
                             ok = false;
                         }

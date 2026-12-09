@@ -154,7 +154,7 @@ impl KernelRuntime {
             return self.list_tasks_raw(None, include_archived);
         };
         let role = ha_types::ConsoleAgentRole::from_agent_key(key);
-        if !key.starts_with("design:")
+        if !ha_types::is_design_agent_key(key)
             && matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit)
         {
             return self
@@ -163,13 +163,7 @@ impl KernelRuntime {
                     include_archived,
                 )
                 .into_iter()
-                .filter(|t| {
-                    !t.snapshot
-                        .agent_key
-                        .as_deref()
-                        .map(|k| k.starts_with("design:"))
-                        .unwrap_or(false)
-                })
+                .filter(|t| !t.snapshot.is_design_member())
                 .collect();
         }
         if let Some((proj_id, _role)) = key.split_once(':') {

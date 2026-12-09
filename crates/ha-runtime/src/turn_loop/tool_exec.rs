@@ -27,109 +27,14 @@ pub(crate) struct ToolBatchOutcome {
     pub state: TurnToolState,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) enum ToolAuthDecision {
-    Allowed(ToolCall),
-    Denied(ha_types::ToolResult),
-}
+pub(crate) use ha_operators::fsm::{
+    authorize_turn_tool_calls, detect_runaway_tool_spin, TurnToolAuthDecision, TurnToolPolicy,
+};
 
 #[derive(Debug, Clone)]
 pub(crate) enum ToolBatchPlan {
     ParallelReadonly(Vec<(usize, ToolCall)>),
     Sequential(Vec<(usize, ToolCall)>),
-}
-
-/// Detects runaway in-turn tool spin loops (e.g., an agent stuck alternating
-/// `task.create -> task.close` 3+ times in a row without doing any other work).
-pub(crate) fn detect_runaway_tool_spin(trace: &[String]) -> Option<String> {
-    if trace.len() < 6 {
-        return None;
-    }
-    let tail = &trace[trace.len() - 6..];
-    let is_create = |s: &str| s.starts_with("task.create(") || s.starts_with("task.create:");
-    let is_close = |s: &str| s.starts_with("task.close(") || s.starts_with("task.close:");
-    let create_close_pingpong = (is_create(&tail[0])
-        && is_close(&tail[1])
-        && is_create(&tail[2])
-        && is_close(&tail[3])
-        && is_create(&tail[4])
-        && is_close(&tail[5]))
-        || (is_close(&tail[0])
-            && is_create(&tail[1])
-            && is_close(&tail[2])
-            && is_create(&tail[3])
-            && is_close(&tail[4])
-            && is_create(&tail[5]));
-    if create_close_pingpong {
-        return Some(
-            "检测到单轮内连续 3 轮 task.create ↔ task.close 空转死循环，框架已触发熔断并终止本轮执行，防止无限消耗 token。"
-                .to_string(),
-        );
-    }
-    None
-}
-
-/// Pure authorization step executed BEFORE parallel/sequential batch planning so that
-/// unauthorized tools (including readonly ones) can never reach the parallel executor.
-pub(crate) fn authorize_tool_calls(
-    tool_calls: &[ToolCall],
-    allowed: &[&str],
-    holder: &str,
-    write_scope: &[String],
-    is_reviewer_subagent: bool,
-) -> Vec<(usize, ToolAuthDecision)> {
-    tool_calls
-        .iter()
-        .enumerate()
-        .map(|(idx, call)| {
-            let design_write_blocked = holder.starts_with("design:")
-                && matches!(
-                    call.name.as_str(),
-                    "write_file" | "edit_file" | "file.write" | "file.edit"
-                )
-                && {
-                    let target_p = call
-                        .arguments
-                        .get("path")
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .unwrap_or("");
-                    write_scope.is_empty()
-                        || !write_scope.iter().any(|allowed_p| allowed_p == target_p)
-                };
-            if design_write_blocked {
-                return (
-                    idx,
-                    ToolAuthDecision::Denied(ha_types::ToolResult {
-                        call_id: call.call_id.clone(),
-                        name: call.name.clone(),
-                        ok: false,
-                        output: format!(
-                            "Design 模式写域保护：项目代码严格只读，仅允许写入/编辑共享设计文档 {:?}",
-                            write_scope
-                        ),
-                        semantic: None,
-                    }),
-                );
-            }
-            if !allowed.contains(&call.name.as_str())
-                || (is_reviewer_subagent
-                    && matches!(call.name.as_str(), "ask.user" | "permission.request"))
-            {
-                return (
-                    idx,
-                    ToolAuthDecision::Denied(ha_types::ToolResult {
-                        call_id: call.call_id.clone(),
-                        name: call.name.clone(),
-                        ok: false,
-                        output: format!("工具白名单拒绝：当前角色不允许调用 `{}`。", call.name),
-                        semantic: None,
-                    }),
-                );
-            }
-            (idx, ToolAuthDecision::Allowed(call.clone()))
-        })
-        .collect()
 }
 
 /// Pure batch planner operating ONLY on already-authorized calls.
@@ -312,8 +217,7 @@ impl KernelRuntime {
         holder: &String,
         role: ConsoleAgentRole,
         ws_root: &PathBuf,
-        allowed: &[&str],
-        is_reviewer_subagent: bool,
+        tool_policy: &TurnToolPolicy,
         tool_calls: Vec<ToolCall>,
         round_model_timing: &Value,
         abort_rx: &mut watch::Receiver<bool>,
@@ -359,16 +263,19 @@ impl KernelRuntime {
             sandbox: &effective_sandbox,
         };
         self.note_task_live_tool_calls(task_id, tool_calls.len() as u64);
+        if let Some(first_tool) = tool_calls.first() {
+            let label = if tool_calls.len() > 1 {
+                format!("执行工具：{} 等 {} 项", first_tool.name, tool_calls.len())
+            } else {
+                format!("执行工具：{}", first_tool.name)
+            };
+            self.note_task_live_activity(task_id, Some(&label));
+        }
         let mut turn_ended = false;
 
-        // Step 1 (Pure): Authorize every tool call BEFORE parallel vs sequential planning.
-        let decisions = authorize_tool_calls(
-            &tool_calls,
-            allowed,
-            holder,
-            &snap.write_scope,
-            is_reviewer_subagent,
-        );
+        // Step 1 (Pure): Authorize every tool call via single-owner `turn_tool_policy_op`
+        // BEFORE parallel vs sequential planning.
+        let decisions = authorize_turn_tool_calls(&tool_calls, tool_policy, &snap.write_scope);
         let mut results_by_idx: std::collections::HashMap<
             usize,
             (ToolCall, ha_types::ToolResult, u128),
@@ -376,8 +283,8 @@ impl KernelRuntime {
         let mut authorized_calls: Vec<(usize, ToolCall)> = Vec::with_capacity(tool_calls.len());
         for (idx, decision) in decisions {
             match decision {
-                ToolAuthDecision::Allowed(call) => authorized_calls.push((idx, call)),
-                ToolAuthDecision::Denied(tr) => {
+                TurnToolAuthDecision::Allowed(call) => authorized_calls.push((idx, call)),
+                TurnToolAuthDecision::Denied(tr) => {
                     let call = tool_calls[idx].clone();
                     let mut cm = BTreeMap::new();
                     cm.insert("callId".into(), Value::String(call.call_id.clone()));
@@ -898,6 +805,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn test_tool_policy(allowed_names: &'static [&'static str]) -> TurnToolPolicy {
+        TurnToolPolicy {
+            allowed_names,
+            is_design_agent: false,
+            is_reviewer_subagent: false,
+            is_auditor_subagent: false,
+            allow_ask_user: true,
+            tools: Vec::new(),
+        }
+    }
+
     fn path_args(p: &PathBuf) -> BTreeMap<String, Value> {
         let mut m = BTreeMap::new();
         m.insert("path".into(), Value::String(p.display().to_string()));
@@ -952,6 +870,7 @@ mod tests {
                 arguments: path_args(&public_file),
             },
         ];
+        let policy = test_tool_policy(&["file.read"]);
         let outcome = rt
             .execute_turn_tools(
                 &tid,
@@ -959,8 +878,7 @@ mod tests {
                 &holder,
                 ConsoleAgentRole::Implicit,
                 &dir,
-                &["file.read"],
-                false,
+                &policy,
                 calls,
                 &json!({}),
                 &mut rx,
@@ -1050,6 +968,7 @@ mod tests {
                 arguments: path_args(&f3),
             },
         ];
+        let policy = test_tool_policy(&["read_file"]);
         let outcome = rt
             .execute_turn_tools(
                 &tid,
@@ -1057,8 +976,7 @@ mod tests {
                 &holder,
                 ConsoleAgentRole::Implicit,
                 &dir,
-                &["read_file"],
-                false,
+                &policy,
                 calls,
                 &json!({}),
                 &mut rx,
@@ -1133,6 +1051,7 @@ mod tests {
                 arguments: path_args(&f2),
             },
         ];
+        let policy = test_tool_policy(&["read_file"]);
         let outcome = rt
             .execute_turn_tools(
                 &tid,
@@ -1140,8 +1059,7 @@ mod tests {
                 &holder,
                 ConsoleAgentRole::Implicit,
                 &dir,
-                &["read_file"],
-                false,
+                &policy,
                 calls,
                 &json!({}),
                 &mut rx,

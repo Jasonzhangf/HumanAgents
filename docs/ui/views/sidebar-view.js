@@ -41,7 +41,7 @@ function getPinnedWorkspaceSet() {
 }
 
 export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
-  const isProjSel = state.viewMode === 'project' && state.projId === p.id;
+  const isProjSel = (state.viewMode === 'project' || (state.viewMode === 'agent' && state.activePanel === 'board')) && state.projId === p.id;
   const isGlobal = scopeType === 'global';
   if (!state.collapsedProjIds) state.collapsedProjIds = new Set();
   const pinnedSet = getPinnedWorkspaceSet();
@@ -106,7 +106,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
   return `
     <div class="proj-node ${isProjSel ? 'selected-proj' : ''} ${isBusyProj ? 'is-busy' : ''} ${isPinned ? 'is-pinned' : ''} ${isExpanded ? 'expanded' : 'collapsed'}">
       <div class="proj-row" data-select-proj="${esc(p.id)}" data-scope-type="${scopeType}" data-is-expanded="${isExpanded ? '1' : '0'}" title="${esc(wsMeta?.cwd || p.cwd || displayName)}">
-        <span class="proj-row-title">${isGlobal ? '' : `<span class="proj-caret">${isExpanded ? '▾' : '▸'}</span>`}<span class="proj-row-name">${esc(displayName)}</span>${machineTag}</span>
+        <span class="proj-row-title">${isGlobal ? '' : `<button type="button" class="proj-caret proj-caret-btn" data-toggle-proj-expand="${esc(p.id)}" data-is-expanded="${isExpanded ? '1' : '0'}" title="${isExpanded ? '折叠项目树' : '展开项目树'}" aria-label="${isExpanded ? '折叠项目树' : '展开项目树'}">${isExpanded ? '▾' : '▸'}</button>`}<span class="proj-row-name">${esc(displayName)}</span>${machineTag}</span>
         ${projActionsHtml}
       </div>
       ${cwdHint}
@@ -134,7 +134,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
             ? agentStatus.activeTasks.filter((rt) => !isIndependentAuditRole(rt))
             : (isAuditor ? liveAuditorTasks : agentStatus.activeTasks);
           const liveRtCount = (isImplicit || isAuditor) ? liveAgentTasks.length : agentStatus.liveCount;
-          const isAct = state.viewMode === 'agent' && state.agentKey === a.key && (!(isImplicit || isAuditor) || !state.selectedTaskId);
+          const isAct = state.viewMode === 'agent' && state.activePanel !== 'board' && state.agentKey === a.key && (!(isImplicit || isAuditor) || !state.selectedTaskId);
           const rtStatus = (isImplicit && liveAgentTasks.length === 0 && agentStatus.runtimeStatus === 'busy')
             ? 'online'
             : (isAuditor && liveAuditorTasks.length > 0 ? 'busy' : agentStatus.runtimeStatus);
@@ -552,8 +552,8 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
               </div>
               <div class="ws-cwd" style="font-size:10px;">${esc(w.cwd)}</div>
               ${(w.projects || []).map((p) => `
-                <div class="proj-node" style="margin-top:4px;padding:4px 6px;">
-                  <div style="font-size:11.5px;font-weight:600;margin-bottom:2px;">${esc(p.name)}</div>
+                <div class="proj-node ${isActiveNode && state.projId === p.id && state.activePanel === 'board' ? 'selected-proj' : ''}" style="margin-top:4px;padding:4px 6px;">
+                  <button type="button" class="proj-row remote-proj-row" data-select-remote-proj="${esc(p.id)}" data-remote-node-id="${esc(n.nodeId)}" data-remote-explicit-key="${esc((p.agents || []).find((x) => x.role === 'explicit' || x.role === 'ceo')?.key || p.agents?.[0]?.key || '')}" style="width:100%;background:none;border:none;color:inherit;text-align:left;cursor:pointer;padding:2px 0;font-size:11.5px;font-weight:600;margin-bottom:2px;">${esc(p.name)}</button>
                   ${(p.agents || []).map((a) => renderRemoteAgentWithTasks(a, p.id, 'workspace')).join('')}
                 </div>
               `).join('')}

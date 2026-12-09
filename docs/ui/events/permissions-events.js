@@ -80,7 +80,6 @@ export function registerPermissionsEvents(ctx) {
           const noteEl = projectOverviewEl.querySelector(`input[data-inbox-item-note="${CSS.escape(tid)}"]`);
           if (noteEl) {
             noteEl.focus();
-            noteEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
           }
         } else {
           // Board / Session card: fill the card's waiting-form or approval-note-input and highlight "其他"
@@ -96,7 +95,6 @@ export function registerPermissionsEvents(ctx) {
           if (inputEl) {
             inputEl.value = formattedAdvice;
             inputEl.focus();
-            inputEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
           }
         }
       }

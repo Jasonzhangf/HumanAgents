@@ -13,6 +13,10 @@ import {
   selectAgentStatus,
   isLiveTaskStatus,
 } from '../operators/status-selector.js';
+import {
+  renderLastActivitySpanHtml,
+  renderStallBadgeHtml,
+} from '../operators/task-activity.js';
 
 export async function renderGlobalDashboardView(containerEl) {
   const alreadyMounted = Boolean(containerEl.querySelector('.global-dashboard-root'));
@@ -107,15 +111,22 @@ export async function renderGlobalDashboardView(containerEl) {
 
   // Block 3: Live Running Tasks (flat clickable rows, symmetric back navigation)
   const liveRows = liveTasks.length > 0
-    ? liveTasks.slice(0, 8).map((t) => `
+    ? liveTasks.slice(0, 8).map((t) => {
+        const lastActHtml = renderLastActivitySpanHtml(t, allTasks, { prefix: '最近执行 ', compact: true });
+        const stallBadge = renderStallBadgeHtml(t, allTasks);
+        return `
         <button type="button" class="dash-row dash-row-link" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || t.currentOwner || '')}" data-proj-id="${esc(t.projectId || '')}">
           <div class="dash-row-main">
             <span class="dash-row-title">${esc(t.title || t.taskId)}</span>
-            <span class="dash-row-sub">${esc(t.semanticStage || '执行中')} · ${esc(t.agentKey || '')}</span>
+            <span class="dash-row-sub">${esc(t.semanticStage || '执行中')} · ${esc(t.agentKey || '')}${lastActHtml ? ` · ${lastActHtml}` : ''}</span>
           </div>
-          <span class="dash-pill busy"><span class="pulse-dot"></span>运行中</span>
+          <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
+            ${stallBadge}
+            <span class="dash-pill busy"><span class="pulse-dot"></span>运行中</span>
+          </span>
         </button>
-      `).join('')
+      `;
+      }).join('')
     : '<div class="dash-empty">当前无在线运行任务</div>';
 
   // Project Blocks: 1 uniform block per project in the same responsive grid (width > phone)

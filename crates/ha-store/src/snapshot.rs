@@ -51,6 +51,7 @@ impl JsonlStore {
         let mut requires_creator_close = false;
         let mut subagent_role: Option<SubagentRole> = None;
         let mut task_kind: Option<ha_types::TaskKind> = None;
+        let mut task_category: ha_types::TaskCategory = ha_types::TaskCategory::Standard;
         let mut provider_id: Option<String> = None;
         let mut model_override: Option<String> = None;
         let mut depends_on: Vec<String> = Vec::new();
@@ -131,6 +132,17 @@ impl JsonlStore {
                     {
                         task_kind = Some(tk);
                     }
+                    if let Some(tc) = d
+                        .get("taskCategory")
+                        .and_then(|v| v.as_str())
+                        .and_then(ha_types::TaskCategory::parse_loose)
+                    {
+                        task_category = tc;
+                    } else if agent_key.as_deref().is_some_and(ha_types::is_design_agent_key)
+                        || manager_id.as_deref().is_some_and(ha_types::is_design_agent_key)
+                    {
+                        task_category = ha_types::TaskCategory::DesignMember;
+                    }
                     if let Some(v) = str_field(d, "providerId").filter(|s| !s.trim().is_empty()) {
                         provider_id = Some(v);
                     }
@@ -166,10 +178,26 @@ impl JsonlStore {
                     status = TaskStatus::Queued;
                     closed_by = None;
                     closed_at = None;
+                    proxy_agent = None;
                     error = None;
                     waiting_question = None;
                     pending_ask = None;
                     pending_approval = None;
+                    if agent_key.is_some() {
+                        current_owner = agent_key.clone();
+                    }
+                }
+                "task.resumed" => {
+                    stage = Some(TaskStage::Executing);
+                    status = TaskStatus::Queued;
+                    proxy_agent = None;
+                    error = None;
+                    waiting_question = None;
+                    pending_ask = None;
+                    pending_approval = None;
+                    if agent_key.is_some() {
+                        current_owner = agent_key.clone();
+                    }
                 }
                 "task.updated" => {
                     if let Some(v) = str_field(d, "progressNote") { progress_note = Some(v); }
@@ -421,7 +449,11 @@ impl JsonlStore {
                     } else if dec == "approved" || dec == "approve" {
                         status = TaskStatus::Queued;
                         stage = Some(TaskStage::Executing);
+                        proxy_agent = None;
                         error = None;
+                        if agent_key.is_some() {
+                            current_owner = agent_key.clone();
+                        }
                         if let Some(arr) = d.get("grantedPaths").and_then(|v| v.as_array()) {
                             for item in arr.iter().filter_map(|v| v.as_str()) {
                                 let p = item.trim();
@@ -638,6 +670,7 @@ impl JsonlStore {
             requires_creator_close,
             subagent_role,
             task_kind,
+            task_category,
             provider_id,
             model_override,
             depends_on,

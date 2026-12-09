@@ -114,6 +114,23 @@ impl KernelRuntime {
                             .map(|p| p.reason.as_str())
                             .or_else(|| t.snapshot.error.as_ref().map(|e| e.message.as_str()))
                             .or(t.snapshot.waiting_question.as_deref());
+                        let mut dynamic_actions: Vec<&'static str> = Vec::new();
+                        if t.snapshot.pending_approval.is_some() {
+                            dynamic_actions.push("approval.approve");
+                            dynamic_actions.push("approval.reject");
+                        }
+                        for op_entry in &t.available_operations {
+                            if !op_entry.enabled {
+                                continue;
+                            }
+                            match op_entry.op {
+                                ha_operators::fsm::TaskOp::Steer => dynamic_actions.push("task.steer"),
+                                ha_operators::fsm::TaskOp::Resume => dynamic_actions.push("task.resume"),
+                                ha_operators::fsm::TaskOp::Stop => dynamic_actions.push("task.stop"),
+                                ha_operators::fsm::TaskOp::Close => dynamic_actions.push("task.close"),
+                                _ => {}
+                            }
+                        }
                         let mut out = json!(t);
                         if let Some(obj) = out.as_object_mut() {
                             obj.insert(
@@ -126,14 +143,7 @@ impl KernelRuntime {
                                     "blockedReason": blocked_reason,
                                     "recentSteps": recent_steps,
                                     "children": children_obs,
-                                    "availableActions": [
-                                        "approval.approve",
-                                        "approval.reject",
-                                        "task.steer",
-                                        "task.resume",
-                                        "task.stop",
-                                        "task.close"
-                                    ],
+                                    "availableActions": dynamic_actions,
                                 }),
                             );
                         }
@@ -428,26 +438,18 @@ impl KernelRuntime {
                     upd.insert("directive".into(), serde_json::Value::String(d.to_string()));
                 }
                 if let Some(s) = call.arguments.get("stage").and_then(|v| v.as_str()) {
-                    // Terminal state gate (`BUG-0025`): `task.update` must not be a second way to
-                    // revive a closed/terminal task. The judge is the one owned by
-                    // `task_lifecycle::transitions::resume_task_by_actor`
-                    // (`crates/ha-runtime/src/task_lifecycle/transitions.rs:515`) — same
-                    // expression, same ordering (decide before any journal append); it is not a
-                    // third rule. Keep the two literal expressions identical and update both
-                    // together.
-                    let revives = matches!(s, "executing" | "dispatching");
-                    if revives
-                        && (existing_task.snapshot.stage == Some(TaskStage::Closed)
-                            || existing_task.snapshot.status.is_terminal())
-                    {
-                        return Some(err(format!(
-                            "任务 {tid} 已关闭（stage={:?}, status={:?}），已关闭任务不可再置为 stage={s}，\
-                             请使用 task.resume 的 re-open 入口",
-                            existing_task.snapshot.stage, existing_task.snapshot.status
-                        )));
-                    }
-                    if s != "closed" {
-                        upd.insert("stage".into(), serde_json::Value::String(s.to_string()));
+                    // Single-owner terminal state gate (`BUG-0025`): delegates to
+                    // `ha_operators::fsm::evaluate_task_stage_update`, sharing the same
+                    // `is_closed_or_terminal` predicate as `evaluate_task_transition(Resume)`.
+                    match ha_operators::fsm::evaluate_task_stage_update(
+                        &existing_task.snapshot,
+                        s,
+                    ) {
+                        Ok(Some(stage_str)) => {
+                            upd.insert("stage".into(), serde_json::Value::String(stage_str));
+                        }
+                        Ok(None) => {}
+                        Err(msg) => return Some(err(msg)),
                     }
                 }
                 if let Err(e) = self.persist_task_update(tid, upd) {

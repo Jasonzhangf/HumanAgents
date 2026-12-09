@@ -366,11 +366,37 @@ impl KernelRuntime {
             .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
 
         let my_role = ha_types::ConsoleAgentRole::from_agent_key(requested_by);
+        // Single authoritative FSM gate (`TaskOp::AskUser` / `TaskOp::AskAgent`):
+        // rejects escalation on archived/closed/terminal tasks and enforces role boundaries.
+        if capability.is_none() {
+            let ask_op = if agent_only {
+                ha_operators::fsm::TaskOp::AskAgent
+            } else if matches!(
+                my_role,
+                ha_types::ConsoleAgentRole::Explicit
+                    | ha_types::ConsoleAgentRole::Ceo
+                    | ha_types::ConsoleAgentRole::Auditor
+            ) {
+                ha_operators::fsm::TaskOp::AskUser
+            } else {
+                ha_operators::fsm::TaskOp::AskAgent
+            };
+            if let Err(reason) = ha_operators::fsm::evaluate_task_transition(
+                &snap,
+                ask_op,
+                &ha_operators::fsm::TaskOpContext {
+                    caller_role: Some(my_role),
+                    ..Default::default()
+                },
+            ) {
+                return Err(KernelError::Invalid(reason));
+            }
+        }
         // Do NOT block a new task's escalation just because another (possibly stale/expired)
         // task in the same lineage still holds a pending approval. Each task escalates cleanly
         // to its own authoritative approver without deadlocking sibling/new tasks.
 
-        let (chain, origin_initiator, raw_approver, raw_requires_human) =
+        let (chain, origin_initiator, raw_approver, _raw_requires_human) =
             self.build_escalation_chain(&snap, requested_by, &kind);
         // Hard Invariant: ONLY Explicit Agent or CEO (via `ask.user`, never `ask.agent`) may wait on the human user.
         let requester_is_user_facing = !agent_only
@@ -403,9 +429,12 @@ impl KernelRuntime {
                 // agent-layer granter, so the human layer IS the authoritative approver.
                 Some(_) => ("human".to_string(), true),
                 None => {
-                    let req_human = requester_is_user_facing && raw_requires_human;
-                    let approver = if req_human {
-                        raw_approver
+                    // When an Explicit Agent or CEO explicitly calls `ask.user` (`!agent_only`),
+                    // they have already diagnosed that human input / unblocking is required:
+                    // route directly to `"human"` regardless of whether the task originated from
+                    // a CEO Ticket or direct user chat.
+                    if requester_is_user_facing {
+                        ("human".to_string(), true)
                     } else {
                         let mut mgr = normalize_manager_approver(
                             &raw_approver,
@@ -414,9 +443,8 @@ impl KernelRuntime {
                         if mgr == requested_by {
                             mgr = ha_types::DEFAULT_CEO_AGENT_KEY.to_string();
                         }
-                        mgr
-                    };
-                    (approver, req_human)
+                        (mgr, false)
+                    }
                 }
             }
         };

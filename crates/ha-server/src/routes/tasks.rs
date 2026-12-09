@@ -210,6 +210,13 @@ pub async fn resume_task(State(st): State<AppState>, AxumPath(id): AxumPath<Stri
     }
 }
 
+pub async fn reopen_task(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
+    match st.runtime.reopen_task_by_actor(&id, "user") {
+        Ok(t) => Json(json!(t)).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
+    }
+}
+
 pub async fn get_trace(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
     let entries = st.runtime.read_task_trace_tail(&id, 120);
     Json(json!({ "taskId": id, "trace": entries, "entries": entries }))
@@ -349,7 +356,7 @@ pub async fn get_agent_debug_context(
         .rev()
         .collect();
     let eff_cwd = proj.effective_cwd;
-    let ws_bd = ha_operators::context_op::inspect_workspace_instructions(eff_cwd.as_deref());
+    let ws_bd = st.runtime.inspect_workspace_instructions(eff_cwd.as_deref());
     let window_tokens = st.runtime.context_window_tokens().max(1);
     let used_tokens = if live_turn_tokens > 0 {
         live_turn_tokens
@@ -1016,6 +1023,30 @@ pub async fn post_task_audit_rework(
     let note = body.and_then(|b| b.0.note);
     match st.runtime.create_audit_rework_task(&id, note.as_deref()) {
         Ok(task) => (StatusCode::CREATED, Json(json!({ "ok": true, "task": task }))).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectStallBody {
+    pub target: Option<String>,
+}
+
+pub async fn post_task_inspect_stall(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<InspectStallBody>>,
+) -> Response {
+    let target = body
+        .and_then(|b| b.0.target)
+        .unwrap_or_else(|| "superior".to_string());
+    match st.runtime.dispatch_stall_inspection(&id, &target) {
+        Ok(payload) => Json(payload).into_response(),
         Err(err) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "ok": false, "error": err.to_string() })),

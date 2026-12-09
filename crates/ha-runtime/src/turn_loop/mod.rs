@@ -3,13 +3,13 @@
 //! Coordinates model and tool effects through operators and journal storage;
 //! queue admission remains in `task_lifecycle` and protocol codecs in `ha-operators`.
 use crate::KernelRuntime;
-use ha_config::{default_allowed_tools, role_system_prompt};
+use ha_config::role_system_prompt;
 use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
 use ha_operators::invoke_model_codec;
 use ha_operators::retry_op::{run_with_retry, RetryError};
 use ha_operators::task_ops::{task_acquire_lease_op, task_close_op};
 use ha_operators::tool_ops::{
-    core_tool_definitions_for_role, parse_shell_tool_call, run_tool_operator, ToolContext,
+    parse_shell_tool_call, run_tool_operator, ToolContext,
 };
 use ha_types::TaskSnapshot;
 use ha_types::{
@@ -28,29 +28,9 @@ mod stream;
 mod tool_exec;
 
 pub use context::AgentDebugContextProjection;
-
-/// Framework-level anti-spin circuit breaker: if the same task restarts >= 6 times within 120s,
-/// halt it immediately in `Blocked` state so a runaway wakeup/requeue bug can never burn tokens.
-pub const ANTI_SPIN_WINDOW_MS: i64 = 120_000;
-pub const ANTI_SPIN_MAX_STARTS: usize = 6;
-
-pub(crate) fn check_anti_spin_breaker(
-    timestamps: &mut std::collections::VecDeque<i64>,
-    now_ms: i64,
-    window_ms: i64,
-    max_starts: usize,
-) -> Option<usize> {
-    let cutoff = now_ms.saturating_sub(window_ms);
-    while timestamps.front().copied().is_some_and(|ts| ts < cutoff) {
-        timestamps.pop_front();
-    }
-    timestamps.push_back(now_ms);
-    if timestamps.len() >= max_starts {
-        Some(timestamps.len())
-    } else {
-        None
-    }
-}
+pub use ha_operators::fsm::{
+    check_anti_spin_breaker, ANTI_SPIN_MAX_STARTS, ANTI_SPIN_WINDOW_MS,
+};
 
 impl KernelRuntime {
     pub(crate) async fn run_task(self: &Arc<Self>, task_id: &str) {
@@ -58,6 +38,8 @@ impl KernelRuntime {
         let (snap, spin_tripped) = {
             let mut st = self.write_state();
             let Some(s) = st.tasks.get(task_id).cloned() else {
+                st.active.remove(task_id);
+                st.abort_txs.remove(task_id);
                 return;
             };
             // Hard Terminal Gate: a Closed / Succeeded / Failed / Stopped / Archived task MUST NEVER
@@ -68,6 +50,8 @@ impl KernelRuntime {
             {
                 st.pending_requeue.remove(task_id);
                 st.queue.retain(|id| id != task_id);
+                st.active.remove(task_id);
+                st.abort_txs.remove(task_id);
                 return;
             }
             let now_ms = chrono::Utc::now().timestamp_millis();
@@ -81,18 +65,37 @@ impl KernelRuntime {
                 st.pending_requeue.remove(task_id);
                 st.queue.retain(|id| id != task_id);
                 st.recent_turn_starts.remove(task_id);
+                st.active.remove(task_id);
+                st.abort_txs.remove(task_id);
             } else {
                 st.abort_txs.insert(task_id.to_string(), abort_tx);
             }
             (s, tripped)
         };
 
-        let holder = snap
-            .current_owner
-            .clone()
-            .filter(|o| o != "user")
-            .or_else(|| snap.agent_key.clone())
-            .unwrap_or_else(|| DEFAULT_CEO_AGENT_KEY.into());
+        // Single authoritative FSM execution gate (`TaskOp::StartExecution`):
+        // a Waiting/Blocked/Closed/Archived/Paused task can NEVER acquire a lease or overwrite state.
+        let is_paused = {
+            let st = self.read_state();
+            Self::is_task_inference_paused_in_state(&st, &snap)
+        };
+        if ha_operators::fsm::evaluate_task_transition(
+            &snap,
+            ha_operators::fsm::TaskOp::StartExecution,
+            &ha_operators::fsm::TaskOpContext {
+                is_paused,
+                ..Default::default()
+            },
+        )
+        .is_err()
+        {
+            let mut st = self.write_state();
+            st.active.remove(task_id);
+            st.abort_txs.remove(task_id);
+            return;
+        }
+
+        let holder = ha_operators::fsm::effective_execution_holder(&snap).to_string();
 
         if let Some(restart_count) = spin_tripped {
             let reason = format!(
@@ -166,14 +169,11 @@ impl KernelRuntime {
             self.run_fake_turn(task_id, &snap, &holder);
             None
         } else {
-            match self
-                .run_live_turn(task_id, &snap, &holder, &ws_root, &mut abort_rx)
+            self.run_live_turn(task_id, &snap, &holder, &ws_root, &mut abort_rx)
                 .await
-            {
-                Ok(ctx) => Some(ctx),
-                Err(()) => return,
-            }
         };
+        // Single unified exit funnel: ALWAYS rebuilds snapshot, persists/clears LiveTurnContext,
+        // removes `active`/`abort_txs`, and broadcasts `task.updated`.
         self.finalize_turn(task_id, live_turn_out);
     }
 }

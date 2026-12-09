@@ -3,6 +3,54 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use crate::{BlockedCapability, FileChangeRecord, ImageAttachment, KernelError};
 
+/// Single source of truth for identifying `design:<session_id>[:<member_id>]` agent keys.
+/// Generic runtime modules must call this helper or `TaskSnapshot::is_design_member()`
+/// instead of hardcoding `starts_with("design:")`.
+pub fn is_design_agent_key(key: &str) -> bool {
+    key.starts_with("design:")
+}
+
+/// Typed semantic classification of a task's execution domain & lifecycle policy.
+/// Replaces scattered `"design:"` prefix checks and Chinese title-prefix control flow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskCategory {
+    /// Normal user / project business task.
+    #[default]
+    Standard,
+    /// Multi-model collaborative Design panelist turn (`design:<session_id>:<member_id>`).
+    DesignMember,
+    /// Independent deep audit task for Bug/Feature/Ticket review.
+    DeepAudit,
+    /// Post-task memory curation, reflection, or audit task.
+    MemoryAudit,
+    /// Framework startup diagnostic or lifecycle guard task.
+    SystemDiagnostic,
+    /// Provider failure closure or system alert notification task.
+    SystemNotice,
+    /// Message wakeup or inbox relay task.
+    WakeupRelay,
+}
+
+impl TaskCategory {
+    pub fn is_standard(&self) -> bool {
+        matches!(self, Self::Standard)
+    }
+
+    pub fn parse_loose(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "standard" => Some(Self::Standard),
+            "design_member" | "designmember" | "design" => Some(Self::DesignMember),
+            "deep_audit" | "deepaudit" => Some(Self::DeepAudit),
+            "memory_audit" | "memoryaudit" => Some(Self::MemoryAudit),
+            "system_diagnostic" | "systemdiagnostic" => Some(Self::SystemDiagnostic),
+            "system_notice" | "systemnotice" => Some(Self::SystemNotice),
+            "wakeup_relay" | "wakeuprelay" => Some(Self::WakeupRelay),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SubagentRole {
@@ -431,6 +479,8 @@ pub struct TaskSnapshot {
     pub subagent_role: Option<SubagentRole>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_kind: Option<TaskKind>,
+    #[serde(default, skip_serializing_if = "TaskCategory::is_standard")]
+    pub task_category: TaskCategory,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -482,6 +532,50 @@ pub struct TaskSnapshot {
     pub review_receipts: Vec<ReviewReceipt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approved_extra_paths: Vec<String>,
+}
+
+impl TaskSnapshot {
+    /// True when this task is a Design Mode panelist turn (`design:<session_id>:<member_id>`).
+    pub fn is_design_member(&self) -> bool {
+        self.task_category == TaskCategory::DesignMember
+            || self.agent_key.as_deref().is_some_and(is_design_agent_key)
+            || self.manager_id.as_deref().is_some_and(is_design_agent_key)
+    }
+
+    /// True when this task is an independent deep audit task.
+    pub fn is_deep_audit(&self) -> bool {
+        self.task_category == TaskCategory::DeepAudit
+            || self.subagent_role == Some(SubagentRole::Auditor)
+    }
+
+    /// True when this task is a framework startup diagnostic or lifecycle guard task.
+    pub fn is_system_diagnostic(&self) -> bool {
+        self.task_category == TaskCategory::SystemDiagnostic
+    }
+
+    /// True when this task is a system notice / provider failure closure report.
+    pub fn is_system_notice(&self) -> bool {
+        self.task_category == TaskCategory::SystemNotice
+    }
+
+    /// True when post-task memory curation must skip this task (non-standard internal tasks
+    /// or tasks owned by the Memory Agent itself).
+    pub fn skips_memory_curation(&self) -> bool {
+        if self.task_category != TaskCategory::Standard {
+            return true;
+        }
+        if self.is_design_member() {
+            return true;
+        }
+        if self
+            .agent_key
+            .as_deref()
+            .is_some_and(|k| crate::ConsoleAgentRole::from_agent_key(k) == crate::ConsoleAgentRole::Memory)
+        {
+            return true;
+        }
+        false
+    }
 }
 
 

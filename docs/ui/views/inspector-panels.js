@@ -33,6 +33,11 @@ import { renderDesignView, refreshDesignView } from './design-view.js';
 import { buildTaskJournalStreamView } from './session/message-list.js';
 import { renderRegistryTree } from './debug-pane.js';
 import { withPreservedScroll } from '../operators/scroll-preserve.js';
+import {
+  renderLastActivitySpanHtml,
+  renderStallBadgeHtml,
+  renderStallDiagnosisBannerHtml,
+} from '../operators/task-activity.js';
 
 let activeTracePollTimer = null;
 function stopTracePollLoop() {
@@ -89,6 +94,19 @@ export function parseTraceSemantic(entry) {
   return { title: '运行记录', action: JSON.stringify(d) };
 }
 
+function syncHeaderTitleForActivePanel() {
+  const headerTitleEl = document.getElementById('header-title');
+  if (!headerTitleEl || state.viewMode !== 'agent') return;
+  const { ws, proj, agent } = findCurrentSelection();
+  if (!agent) return;
+  const scopeLabel = state.scopeType === 'global'
+    ? (proj?.name || '全局总控处理中心')
+    : (ws?.name || String(proj?.name || 'Workspace').replace(/\s*项目$/, ''));
+  headerTitleEl.textContent = state.activePanel === 'board'
+    ? `${scopeLabel} · Board`
+    : `${scopeLabel} / ${agent.name}`;
+}
+
 export function closePanel({ sidePanelEl, agentTabPanelEl, agentSessionEl, debugPaneEl, projectOverviewEl }) {
   stopTracePollLoop();
   if (MAIN_TAB_PANELS.has(state.activePanel) && sidePanelEl && !sidePanelEl.classList.contains('hidden')) {
@@ -106,6 +124,7 @@ export function closePanel({ sidePanelEl, agentTabPanelEl, agentSessionEl, debug
     projectOverviewEl.classList.remove('hidden');
   }
   for (const b of document.querySelectorAll('.tool-tab')) b.classList.toggle('active', b.dataset.panel === 'session');
+  syncHeaderTitleForActivePanel();
 }
 
 export async function openPanel(kind, taskId, els) {
@@ -174,10 +193,7 @@ export async function openPanel(kind, taskId, els) {
         ${res.truncated ? '<div class="muted" style="font-size:11.5px;margin-bottom:8px;">文件超过 512 KB，仅预览前 512 KB</div>' : ''}
         ${bodyContent}
       `;
-      if (hlStart != null) {
-        const targetRow = panelContentEl.querySelector(`[data-doc-line="${hlStart}"]`);
-        targetRow?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      }
+      // Keep user's scroll position untouched on document preview open.
     } catch (err) {
       panelContentEl.innerHTML = `<div class="task-error">读取文件失败：${esc(err?.message || String(err))}</div>`;
     }
@@ -195,6 +211,7 @@ export async function openPanel(kind, taskId, els) {
       debugPaneEl?.classList.remove('hidden');
     }
     for (const b of document.querySelectorAll('.tool-tab')) b.classList.toggle('active', b.dataset.panel === kind);
+    syncHeaderTitleForActivePanel();
   } else {
     sidePanelEl.classList.remove('hidden');
     debugPaneEl?.classList.add('hidden');
@@ -272,19 +289,28 @@ export async function openPanel(kind, taskId, els) {
       const statusCls = ['running', 'queued'].includes(tk.status)
         ? 'live'
         : (['failed', 'blocked'].includes(tk.status) ? 'fail' : (tk.status === 'succeeded' ? 'done' : ''));
-      return `<div class="flow-box ${statusCls}${isCurrent ? ' current' : ''}">
+      const isNodeLive = ['running', 'queued', 'created'].includes(tk.status);
+      const nodeLastAct = isNodeLive ? renderLastActivitySpanHtml(tk, allList, { prefix: '最近执行 ', compact: true }) : '';
+      const nodeStallBadge = isNodeLive ? renderStallBadgeHtml(tk, allList) : '';
+      const nodeStallBanner = isNodeLive ? renderStallDiagnosisBannerHtml(tk, allList, { compact: true }) : '';
+      return `<div class="flow-box ${statusCls}${isCurrent ? ' current' : ''}${nodeStallBadge ? ' is-stall-suspected' : ''}">
         <div class="flow-box-head">
           <span class="flow-box-tags">
             ${tag ? `<span class="board-count-pill">${esc(tag)}</span>` : ''}
             <span class="board-role-pill">${esc(role)}</span>
+            ${nodeStallBadge}
           </span>
-          ${formatTaskTrackingBadge(tk)}
+          <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            ${nodeLastAct}
+            ${formatTaskTrackingBadge(tk)}
+          </span>
         </div>
         <div class="flow-box-title" title="${esc(tk.title || tk.taskId)}">${esc(tk.title || tk.taskId)}</div>
         <div class="flow-box-meta">
           <span><code>${esc(tk.taskId)}</code></span>
           <span>子任务 ${childCnt} · Checkpoints ${ckptCnt}</span>
         </div>
+        ${nodeStallBanner}
         <div class="flow-box-actions">
           <button type="button" class="subtle-btn" data-jump-callchain-task="${esc(tk.taskId)}">${isCurrent ? '定位会话' : '进入会话 →'}</button>
           ${!isCurrent ? `<button type="button" class="subtle-btn" data-open-callchain-task="${esc(tk.taskId)}">设为中心</button>` : ''}
@@ -424,7 +450,7 @@ export async function openPanel(kind, taskId, els) {
             else openFolds.delete(fk);
           });
         });
-        newList.scrollTop = wasNearBot ? newList.scrollHeight : prevTop;
+        newList.scrollTop = prevTop;
       }
 
       if (!isLive) {
@@ -433,16 +459,6 @@ export async function openPanel(kind, taskId, els) {
     };
 
     await renderRichTrace();
-    const initialTask = (state.allTasks || []).find((t) => t.taskId === targetTaskId);
-    if (!initialTask || ['created', 'queued', 'running', 'waiting', 'blocked'].includes(initialTask.status)) {
-      activeTracePollTimer = setInterval(() => {
-        if (sidePanelEl.classList.contains('hidden')) {
-          stopTracePollLoop();
-          return;
-        }
-        void renderRichTrace();
-      }, 2000);
-    }
     return;
   }
 
@@ -1522,11 +1538,33 @@ export async function openPanel(kind, taskId, els) {
     return;
   }
 
-  const agentState = await apiClient.getAgentState(agent.key);
+  const { proj } = findCurrentSelection();
+  const isBoardKind = kind === 'board';
+  const designQueryProjId = agent.role === 'ceo' ? '' : (proj?.id || state.projId || '');
+  const [agentState, designsRes] = await Promise.all([
+    apiClient.getAgentState(agent.key),
+    isBoardKind
+      ? apiClient.listDesigns(designQueryProjId).catch(() => ({ designs: [] }))
+      : Promise.resolve(null),
+  ]);
   const currentAddr = resolveAgentAddress(agent.key, state);
   const sessionHeader = `<div class="sub-card"><strong>当前寻址</strong><span class="agent-addr-pill">${esc(currentAddr)}</span></div>`;
-  if (kind === 'board') {
-    renderBoardView({ targetTitleEl, targetContentEl, agent, agentState, sessionHeader, openPanel: (k, t) => openPanel(k, t, els) });
+  if (isBoardKind) {
+    const designs = Array.isArray(designsRes?.designs) ? designsRes.designs : [];
+    if (!state.designsByProject) state.designsByProject = new Map();
+    state.designsByProject.set(designQueryProjId || 'global', designs);
+    renderBoardView({
+      targetTitleEl,
+      targetContentEl,
+      agent,
+      agentState,
+      sessionHeader,
+      currentAddr,
+      designs,
+      proj,
+      openPanel: (k, t) => openPanel(k, t, els),
+      closePanel: () => closePanel(els),
+    });
   } else if (kind === 'inbox') {
     targetTitleEl.textContent = `收件箱与通讯投递 · ${agent.name}`;
     const machine = resolveMachineName(state);

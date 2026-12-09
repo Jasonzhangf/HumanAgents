@@ -141,12 +141,7 @@ impl KernelRuntime {
         snap: &TaskSnapshot,
         tried_providers: &mut std::collections::HashSet<String>,
     ) -> Result<Option<(ModelEndpointConfig, String, String)>, String> {
-        if snap
-            .agent_key
-            .as_deref()
-            .map(|k| k.starts_with("design:"))
-            .unwrap_or(false)
-        {
+        if snap.is_design_member() {
             return Ok(None);
         }
         let role_key = Self::role_routing_key_for_task(snap);

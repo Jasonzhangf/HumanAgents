@@ -125,10 +125,7 @@ pub async fn get_error_samples(
     Query(q): Query<ErrorSamplesQuery>,
 ) -> Json<Value> {
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
-    let items = ha_operators::error_sample_op::load_recent_error_samples(
-        st.runtime.data_root(),
-        limit,
-    );
+    let items = st.runtime.load_recent_error_samples(limit);
     Json(json!({
         "ok": true,
         "count": items.len(),
@@ -148,11 +145,7 @@ pub async fn get_dispatch_logs(
     Query(q): Query<DispatchLogQuery>,
 ) -> Json<Value> {
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
-    let items = ha_operators::dispatch_log_op::load_dispatch_events(
-        st.runtime.data_root(),
-        q.root_task_id.as_deref(),
-        limit,
-    );
+    let items = st.runtime.load_dispatch_events(q.root_task_id.as_deref(), limit);
     Json(json!({
         "ok": true,
         "count": items.len(),
@@ -769,16 +762,10 @@ pub async fn post_safety_guard_test(
     State(st): State<AppState>,
     Json(body): Json<Value>,
 ) -> Json<Value> {
-    let cfg = st.runtime.get_safety_guard();
-    let cmd_reason = body
-        .get("command")
-        .and_then(|v| v.as_str())
-        .and_then(|c| ha_operators::tool_ops::detect_dangerous_shell_command_with_config(c, &cfg));
-    let path_reason = body
-        .get("path")
-        .and_then(|v| v.as_str())
-        .and_then(|p| ha_operators::tool_ops::detect_dangerous_file_write(std::path::Path::new(p), &cfg));
-    let reason = cmd_reason.or(path_reason);
+    let reason = st.runtime.test_safety_guard(
+        body.get("command").and_then(|v| v.as_str()),
+        body.get("path").and_then(|v| v.as_str()),
+    );
     Json(json!({
         "ok": true,
         "blocked": reason.is_some(),

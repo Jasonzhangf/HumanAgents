@@ -226,6 +226,9 @@ impl KernelRuntime {
                 .cached_input_tokens
                 .saturating_add(rec.cached_input_tokens);
             entry.total_tokens = entry.total_tokens.saturating_add(rec.total_tokens);
+            entry.last_activity_at = Some(
+                chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            );
         }
         let path = self.usage_ledger_path();
         if let Some(parent) = path.parent() {

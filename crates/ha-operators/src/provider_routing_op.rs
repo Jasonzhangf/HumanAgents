@@ -22,12 +22,7 @@ pub fn role_routing_key_for_task(snap: &TaskSnapshot) -> &'static str {
             SubagentRole::Auditor => "auditor",
         };
     }
-    let owner = snap
-        .current_owner
-        .as_deref()
-        .filter(|o| *o != "user")
-        .or(snap.agent_key.as_deref())
-        .unwrap_or(DEFAULT_CEO_AGENT_KEY);
+    let owner = crate::fsm::effective_execution_holder(snap);
     match ConsoleAgentRole::from_agent_key(owner) {
         ConsoleAgentRole::Ceo => "ceo",
         ConsoleAgentRole::Explicit => "explicit",

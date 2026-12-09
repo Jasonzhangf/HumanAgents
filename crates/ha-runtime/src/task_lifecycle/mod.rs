@@ -27,17 +27,26 @@ impl Drop for ActiveTaskGuard {
                 .tasks
                 .get(&self.task_id)
                 .and_then(|t| t.agent_key.clone());
-            let task_is_terminal = st
+            // Single authoritative FSM gate (`TaskOp::Enqueue`): NEVER silently requeue a task
+            // that just entered `Waiting`/`Blocked(requires_human=true)`, `Closed`, terminal, or paused!
+            let can_requeue = st
                 .tasks
                 .get(&self.task_id)
                 .map(|t| {
-                    t.archived
-                        || t.stage == Some(TaskStage::Closed)
-                        || t.status.is_terminal()
+                    let is_paused = KernelRuntime::is_task_inference_paused_in_state(&st, t);
+                    ha_operators::fsm::evaluate_task_transition(
+                        t,
+                        ha_operators::fsm::TaskOp::Enqueue,
+                        &ha_operators::fsm::TaskOpContext {
+                            is_paused,
+                            ..Default::default()
+                        },
+                    )
+                    .is_ok()
                 })
-                .unwrap_or(true);
+                .unwrap_or(false);
             let requeued = if st.pending_requeue.remove(&self.task_id) {
-                if !task_is_terminal && !st.queue.iter().any(|id| id == &self.task_id) {
+                if can_requeue && !st.queue.iter().any(|id| id == &self.task_id) {
                     st.queue.push_back(self.task_id.clone());
                     true
                 } else {
@@ -116,14 +125,11 @@ impl KernelRuntime {
                             .get(*aid)
                             .map(|t| {
                                 t.status == TaskStatus::Running
-                                    && t.agent_key
-                                        .as_deref()
-                                        .map(|ak| {
-                                            !is_control_plane_role(
-                                                ha_types::ConsoleAgentRole::from_agent_key(ak),
-                                            )
-                                        })
-                                        .unwrap_or(true)
+                                    && !is_control_plane_role(
+                                        ha_types::ConsoleAgentRole::from_agent_key(
+                                            ha_operators::fsm::effective_execution_holder(t),
+                                        ),
+                                    )
                             })
                             .unwrap_or(false)
                     })
@@ -199,30 +205,8 @@ impl KernelRuntime {
                         // Strict Single-Runtime Law: CEO, Project Explicit, and Memory agents MUST
                         // run at most 1 active runtime at a time (FIFO serialized). ONLY Implicit
                         // orchestration agents (`:implicit`) may run concurrent runtimes.
-                        // If a queued Executing task has `agent_key = :implicit` and no pending
-                        // approval, treat it as an Implicit executor even if a stale approval
-                        // handoff left `current_owner = :explicit`.
-                        let is_resumed_implicit_exec = snap.stage != Some(TaskStage::Closed)
-                            && snap.pending_approval.is_none()
-                            && snap
-                                .agent_key
-                                .as_deref()
-                                .map(|ak| {
-                                    ha_types::ConsoleAgentRole::from_agent_key(ak)
-                                        == ha_types::ConsoleAgentRole::Implicit
-                                })
-                                .unwrap_or(false);
-                        let eff_holder = if is_resumed_implicit_exec {
-                            snap.agent_key
-                                .as_deref()
-                                .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY)
-                        } else {
-                            snap.current_owner
-                                .as_deref()
-                                .filter(|o| !o.trim().is_empty() && *o != "user")
-                                .or(snap.agent_key.as_deref())
-                                .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY)
-                        };
+                        // Both scheduler and runner share `fsm::effective_execution_holder(snap)`.
+                        let eff_holder = ha_operators::fsm::effective_execution_holder(snap);
                         let eff_role = ha_types::ConsoleAgentRole::from_agent_key(eff_holder);
                         let is_independent_subagent = snap.subagent_role.is_some();
                         let is_control_plane =
@@ -237,7 +221,10 @@ impl KernelRuntime {
                             let same_agent_busy = st.active.iter().any(|aid| {
                                 st.tasks
                                     .get(aid)
-                                    .map(|at| at.agent_key.as_deref() == Some(eff_holder))
+                                    .map(|at| {
+                                        ha_operators::fsm::effective_execution_holder(at)
+                                            == eff_holder
+                                    })
                                     .unwrap_or(false)
                             });
                             if same_agent_busy {

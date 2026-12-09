@@ -6,12 +6,19 @@
 import { state, findCurrentSelection } from '../../state/store.js';
 import {
   computeStatusSnapshot,
+  isActiveRunningStatus,
   isAttentionTaskStatus,
+  isDesignMemberTask,
   isHumanApprovalRequired,
+  isLiveSessionStatus,
   selectTaskTreeStatus,
 } from '../../operators/status-selector.js';
 import { esc, formatOwnerLabel } from '../../operators/task-tree.js';
 import { formatElapsed, renderMarkdown } from '../../operators/checkpoint-view.js';
+import {
+  renderLastActivitySpanHtml,
+  renderStallBadgeHtml,
+} from '../../operators/task-activity.js';
 import { captureFoldState, restoreFoldState } from '../../operators/fold-state.js';
 import { captureScrollState, restoreScrollState } from '../../operators/scroll-preserve.js';
 import { captureWaitingInputFocus, restoreWaitingInputFocus } from './composer-bar.js';
@@ -21,7 +28,13 @@ export function currentNavLabel() {
   if (state.viewMode === 'approval-inbox') return '审批收件箱';
   if (state.viewMode === 'memory-approvals') return '记忆中心';
   if (state.viewMode === 'history') return '任务历史';
-  const { proj, agent } = findCurrentSelection();
+  const { ws, proj, agent } = findCurrentSelection();
+  if (state.viewMode === 'agent' && state.activePanel === 'board') {
+    const scopeLabel = state.scopeType === 'global'
+      ? (proj?.name || '全局总控')
+      : (ws?.name || String(proj?.name || '项目').replace(/\s*项目$/, ''));
+    return `${scopeLabel} · Board`;
+  }
   if (state.selectedTaskId) {
     const t = state.tasks.find((x) => x.taskId === state.selectedTaskId)
       || state.allTasks.find((x) => x.taskId === state.selectedTaskId);
@@ -40,6 +53,7 @@ export function pushNavSnapshot() {
     projId: state.projId,
     agentKey: state.agentKey,
     selectedTaskId: state.selectedTaskId,
+    activePanel: state.activePanel || null,
     historyScope: state.historyScope,
   };
   const last = state.navStack[state.navStack.length - 1];
@@ -49,6 +63,7 @@ export function pushNavSnapshot() {
     && last.agentKey === snap.agentKey
     && last.selectedTaskId === snap.selectedTaskId
     && last.projId === snap.projId
+    && last.activePanel === snap.activePanel
   ) {
     return;
   }
@@ -105,7 +120,12 @@ export function restoreNavSnapshot(targetIndex, { closePanel, refreshAll }) {
   state.historyScope = snap.historyScope || null;
   state.openPillTaskId = null;
   state.debugLocked = false;
-  closePanel();
+  if (snap.activePanel) {
+    state.activePanel = snap.activePanel;
+    document.getElementById('side-panel')?.classList.add('hidden');
+  } else {
+    closePanel();
+  }
   void refreshAll();
 }
 
@@ -188,7 +208,7 @@ export function renderEventCardHtml(m, focusClass, attrs) {
   const taskTitle = card.taskTitle || taskId;
   const projId = card.projectId || state.projId || '';
   const liveInProj = projId
-    ? (state.allTasks || []).filter((t) => t.projectId === projId && !String(t.agentKey || '').startsWith('design:') && ['running', 'queued', 'created'].includes(t.status)).length
+    ? (state.allTasks || []).filter((t) => t.projectId === projId && !isDesignMemberTask(t) && isActiveRunningStatus(t.status)).length
     : 0;
   const projectDone = Boolean(card.projectDone) && liveInProj === 0;
   const projectPill = liveInProj > 0
@@ -212,12 +232,18 @@ export function renderEventCardHtml(m, focusClass, attrs) {
         </div>`;
       }).join('')}</div>`
     : `<div class="event-card-summary md-body">${renderMarkdown(String(card.summary || m.data?.content || ''))}</div>`;
+  const rawCardTs = m.ts || card.ts || m.data?.createdAt || '';
+  const cardTsDate = rawCardTs ? new Date(rawCardTs) : null;
+  const cardTimeLabel = (cardTsDate && !Number.isNaN(cardTsDate.getTime()))
+    ? `${String(cardTsDate.getMonth() + 1).padStart(2, '0')}-${String(cardTsDate.getDate()).padStart(2, '0')} ${String(cardTsDate.getHours()).padStart(2, '0')}:${String(cardTsDate.getMinutes()).padStart(2, '0')}`
+    : '';
   return `<div class="msg event-card-msg ${statusMeta.cls}${focusClass}"${attrs}>
     <div class="event-card-head">
       <div class="event-card-head-left">
         <span class="event-card-status ${statusMeta.cls}">${statusMeta.label}</span>
         ${sourceLabel ? `<span class="event-card-meta">来自 ${esc(sourceLabel)}</span>` : ''}
         ${taskLinkHtml}
+        ${cardTimeLabel ? `<span class="msg-channel-time" title="${esc(rawCardTs)}">${esc(cardTimeLabel)}</span>` : ''}
       </div>
       ${projectPill}
     </div>
@@ -301,6 +327,45 @@ export function parseIncomingAgentMessage(rawContent) {
   return { meta, subject, body };
 }
 
+export function classifyTaskDispatchSource(t, isImplicitView = false) {
+  const directive = String(t?.directive || '').trim();
+  const title = String(t?.title || '').trim();
+  const creator = String(t?.creatorId || '').trim();
+  if (
+    creator === 'auto-dispatch'
+    || directive.includes('来自 Bug 中心')
+    || directive.startsWith('[批量 Bug 派发清单')
+    || /^\[(BUG|FEAT)-\d+\]/i.test(title)
+  ) {
+    return {
+      label: creator === 'auto-dispatch' ? 'Bug 中心 · 自动派发' : 'Bug 中心派发',
+      isBugCenter: true,
+    };
+  }
+  if (t?.ticketId) {
+    return {
+      label: creator && creator !== 'user' ? `Ticket 派发 · ${formatOwnerLabel(creator)}` : 'Ticket 派发',
+      isBugCenter: false,
+    };
+  }
+  if (t?.parentTaskId) {
+    return {
+      label: `上级任务派发`,
+      isBugCenter: false,
+    };
+  }
+  if (creator && creator !== 'user') {
+    return {
+      label: isImplicitView ? `派发输入 · ${formatOwnerLabel(creator)}` : `外部派发 · ${formatOwnerLabel(creator)}`,
+      isBugCenter: false,
+    };
+  }
+  return {
+    label: isImplicitView ? '派发输入 · 显式 Agent' : '人类 · 任务派发',
+    isBugCenter: false,
+  };
+}
+
 export function resolveMessageChannelMeta(m, role) {
   const { proj, agent } = findCurrentSelection();
   const wsName = proj?.name ? String(proj.name).replace(/\s*项目$/, '') : '';
@@ -312,8 +377,22 @@ export function resolveMessageChannelMeta(m, role) {
   if (role === 'assistant') {
     return {
       side: 'left',
-      channel: m.data?.isTaskConclusion ? '任务总结' : '回复',
+      channel: m.data?.isTaskConclusion ? '任务结论' : '回复',
       actor: selfLabel,
+      isBugCenter: false,
+    };
+  }
+  if (
+    rawChannel.includes('bug')
+    || rawChannel.includes('auto-dispatch')
+    || content.startsWith('[批量 Bug 派发清单')
+    || content.includes('来自 Bug 中心')
+  ) {
+    return {
+      side: 'right',
+      channel: rawChannel.includes('auto-dispatch') ? 'Bug 中心 · 自动派发' : 'Bug 中心派发',
+      actor: 'Bug 中心',
+      isBugCenter: true,
     };
   }
   if (role === 'user') {
@@ -331,12 +410,13 @@ export function resolveMessageChannelMeta(m, role) {
       side: 'right',
       channel: channelLabel,
       actor: '外部输入',
+      isBugCenter: false,
     };
   }
   if (content.startsWith('[跨项目 Ticket')) {
-    return { side: 'right', channel: '跨项目 Ticket', actor: '外部回执' };
+    return { side: 'right', channel: '跨项目 Ticket', actor: '外部回执', isBugCenter: false };
   }
-  return { side: 'left', channel: '系统', actor: selfLabel };
+  return { side: 'left', channel: '系统', actor: selfLabel, isBugCenter: false };
 }
 
 export const LIVE_SESSION_STATUSES = ['created', 'queued', 'running', 'waiting', 'blocked'];
@@ -388,9 +468,9 @@ export function collectUserFacingScopedTasks(agent, proj, excludeIds = new Set()
   const seenDelegated = new Set();
   const pushDelegated = (t) => {
     if (!t || t.archived) return;
-    if (String(t.agentKey || '').startsWith('design:')) return;
+    if (isDesignMemberTask(t)) return;
     if (excludeIds.has(t.taskId) || relayedIds.has(t.taskId) || seenDelegated.has(t.taskId)) return;
-    if (!['created', 'queued', 'running'].includes(t.status)) return;
+    if (!isActiveRunningStatus(t.status)) return;
     seenDelegated.add(t.taskId);
     delegatedCandidates.push(t);
   };
@@ -422,12 +502,12 @@ export function renderTaskPills(taskPillBarEl) {
   const { proj, agent } = findCurrentSelection();
   const isImplicitView = Boolean(agent && agent.role === 'implicit');
   const isUserFacingAgent = Boolean(agent && (agent.role === 'explicit' || agent.role === 'ceo'));
-  const isLiveStatus = (s) => ['created', 'queued', 'running', 'waiting', 'blocked'].includes(s);
+  const isLiveStatus = isLiveSessionStatus;
   const allById = new Map();
   for (const t of state.allTasks || []) allById.set(t.taskId, t);
   for (const t of state.tasks || []) allById.set(t.taskId, t);
 
-  let scopedTasks = (state.tasks || []).filter((t) => !String(t?.agentKey || '').startsWith('design:'));
+  let scopedTasks = (state.tasks || []).filter((t) => !isDesignMemberTask(t));
   const isTaskFocused = Boolean(state.viewMode === 'agent' && isImplicitView && state.selectedTaskId);
   if (isTaskFocused) {
     const focusSet = new Set([state.selectedTaskId]);
@@ -441,12 +521,12 @@ export function renderTaskPills(taskPillBarEl) {
         }
       }
     }
-    scopedTasks = Array.from(focusSet).map((id) => allById.get(id)).filter((t) => t && !String(t.agentKey || '').startsWith('design:'));
+    scopedTasks = Array.from(focusSet).map((id) => allById.get(id)).filter((t) => t && !isDesignMemberTask(t));
   } else if (isUserFacingAgent && proj) {
     const { allScopedTasks } = collectUserFacingScopedTasks(agent, proj);
     const mergedMap = new Map();
-    for (const t of scopedTasks) if (t?.taskId && !String(t.agentKey || '').startsWith('design:')) mergedMap.set(t.taskId, t);
-    for (const t of allScopedTasks) if (t?.taskId && !String(t.agentKey || '').startsWith('design:') && !mergedMap.has(t.taskId)) mergedMap.set(t.taskId, t);
+    for (const t of scopedTasks) if (t?.taskId && !isDesignMemberTask(t)) mergedMap.set(t.taskId, t);
+    for (const t of allScopedTasks) if (t?.taskId && !isDesignMemberTask(t) && !mergedMap.has(t.taskId)) mergedMap.set(t.taskId, t);
     scopedTasks = Array.from(mergedMap.values());
   }
 
@@ -519,6 +599,10 @@ export function renderTaskPills(taskPillBarEl) {
     const timer = hasRunning
       ? `<span class="live-timer" data-started-at="${esc(activeTimerAnchor)}">${formatElapsed(activeTimerAnchor)}</span>`
       : '';
+    const lastActPill = hasRunning
+      ? renderLastActivitySpanHtml(root, allTaskList, { prefix: '最近 ', compact: true })
+      : '';
+    const stallPill = hasRunning ? renderStallBadgeHtml(root, allTaskList) : '';
     const ownerLabel = formatOwnerLabel(root.currentOwner || root.agentKey);
     const roleTag = root.subagentRole ? `[${root.subagentRole}] ` : `[${ownerLabel}] `;
     const shortTitle = root.title.length > 16 ? `${root.title.slice(0, 16)}…` : root.title;
@@ -535,7 +619,7 @@ export function renderTaskPills(taskPillBarEl) {
       : (treeStatus.effectiveStatus === 'blocked'
         ? '受阻待协调'
         : (treeStatus.effectiveStatus === 'waiting' ? '等待补充信息' : (root.semanticStage || root.status)));
-    return `<button type="button" class="task-pill ${esc(treeStatus.effectiveStatus)}${isOpen ? ' is-open' : ''}" data-pill-task="${esc(root.taskId)}">${dot}<span>${esc(roleTag)}${esc(shortTitle)}</span>${childBadge}<span class="muted">${esc(pillStageText)}</span>${timer}${caret}</button>`;
+    return `<button type="button" class="task-pill ${esc(treeStatus.effectiveStatus)}${isOpen ? ' is-open' : ''}" data-pill-task="${esc(root.taskId)}">${dot}<span>${esc(roleTag)}${esc(shortTitle)}</span>${childBadge}<span class="muted">${esc(pillStageText)}</span>${stallPill}${lastActPill}${timer}${caret}</button>`;
   }).join('');
 
   const openTask = state.openPillTaskId
@@ -580,6 +664,9 @@ export function renderTaskPills(taskPillBarEl) {
               const cTimer = child.status === 'running'
                 ? `<span class="live-timer" data-started-at="${esc(child.createdAt)}">${formatElapsed(child.createdAt)}</span>`
                 : '';
+              const cLastAct = ['running', 'queued', 'created'].includes(child.status)
+                ? renderLastActivitySpanHtml(child, allTaskList, { prefix: '最近 ', compact: true })
+                : '';
               const indentStyle = depth > 0 ? ` style="margin-left:${Math.min(depth, 3) * 14}px"` : '';
               return `<button type="button" class="pill-task-row pill-child-row status-${esc(child.status)}" data-open-drawer-task="${esc(child.taskId)}"${indentStyle}>
                 <span class="pill-row-main">
@@ -588,6 +675,7 @@ export function renderTaskPills(taskPillBarEl) {
                   <span class="pill-row-title">${esc(child.title)}</span>
                 </span>
                 <span class="pill-row-meta">
+                  ${cLastAct}
                   <span class="muted">${esc(child.semanticStage || child.status)}</span>
                   ${cTimer}
                   <span class="pill-row-enter">会话 ›</span>

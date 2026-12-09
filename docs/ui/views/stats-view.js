@@ -782,47 +782,5 @@ export async function renderUsageStatsView(containerEl) {
     });
   });
 
-  if (!metricsRefreshTimer) {
-    metricsRefreshTimer = setInterval(async () => {
-      if (state.viewMode !== 'usage-stats') {
-        stopMetricsRefresh();
-        return;
-      }
-      if (uiState.probingProvider) return;
-      const freshSys = await apiClient.getSystemMetrics().catch(() => null);
-      if (state.viewMode !== 'usage-stats' || !freshSys) return;
-      const panel = containerEl.querySelector('#stats-local-sys-panel');
-      if (panel) {
-        const tmp = document.createElement('div');
-        tmp.innerHTML = renderLocalSystemPanel(freshSys, cardStyle, kpiStyle);
-        const nextPanel = tmp.firstElementChild;
-        if (nextPanel) {
-          panel.replaceWith(nextPanel);
-          nextPanel.querySelector('#stats-open-remote-monitor')?.addEventListener('click', () => {
-            stopMetricsRefresh();
-            document.querySelector('[data-open-remote-monitor]')?.click();
-          });
-          nextPanel.querySelector('#stats-toggle-low-power')?.addEventListener('click', async (ev) => {
-            const btn = ev.currentTarget;
-            const cur = freshSys?.powerMode || {
-              enabled: false,
-              maxConcurrentTasks: 2,
-              memorySoftLimitMb: 512,
-              cpuSoftLimitPct: 80,
-              gpuSoftLimitPct: 85,
-              keepAliveHeartbeatMs: 15000,
-              pauseBackgroundPatrols: true,
-            };
-            btn.disabled = true;
-            try {
-              await apiClient.updateSystemPowerMode({ ...cur, enabled: !cur.enabled }, null, true);
-            } catch (err) {
-              alert(`切换低功耗模式失败：${err?.message || err}`);
-            }
-            void renderUsageStatsView(containerEl);
-          });
-        }
-      }
-    }, 5000);
-  }
+  stopMetricsRefresh();
 }

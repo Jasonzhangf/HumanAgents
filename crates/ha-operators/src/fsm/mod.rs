@@ -1,0 +1,77 @@
+//! Converged Pure Finite-State-Machine (FSM) Operators for Upper-Layer Domain Objects.
+//!
+//! Strict Architectural Separation:
+//! 1. `enabled_*_operations(state, ctx)` — pure query returning the exact set of operations
+//!    enabled/disabled in the current state (plus explicit disabled reason). Consumed identically
+//!    by runtime dispatch guards, API projections (`availableOperations`), and UI buttons.
+//! 2. `evaluate_*_transition(state, op/target, ctx)` — pure transition validator returning either
+//!    the next canonical state / transition plan or a structured refusal reason.
+//! 3. `apply_*_event` / `fold_*_journal` — pure deterministic state fold (zero IO).
+
+use serde::{Deserialize, Serialize};
+
+pub mod board_fsm_op;
+pub mod boot_fsm_op;
+pub mod bug_fsm_op;
+pub mod task_fsm_op;
+pub mod ticket_fsm_op;
+pub mod turn_fsm_op;
+pub mod turn_tool_policy_op;
+
+pub use board_fsm_op::{classify_board_lane, BoardLane};
+pub use boot_fsm_op::{
+    resolve_boot_recovery_plan, BootRecoveryPlan, BootResumeTask, BootWakeHolder, HolderWakeupItem,
+};
+pub use bug_fsm_op::{
+    enabled_bug_operations, evaluate_bug_transition, validate_bug_close_no_active_tickets, BugOp,
+    BugTransitionPlan,
+};
+pub use task_fsm_op::{
+    effective_execution_holder, enabled_task_operations, evaluate_task_stage_update,
+    evaluate_task_transition, is_task_op_enabled, validate_preserve_ticket_close, TaskOp,
+    TaskOpContext, TaskTransitionPlan,
+};
+pub use ticket_fsm_op::{
+    apply_ticket_journal_entry, classify_ticket_dispatch_kind, default_task_kind_for_ticket,
+    enabled_ticket_operations, evaluate_ticket_resolve_guard, evaluate_ticket_transition,
+    fold_ticket_journal, ticket_kind_requires_review, validate_task_ticket_kind_coupling,
+    TicketKindPolicy, TicketOp, TicketProjection, TicketResolveGuardContext,
+};
+pub use turn_fsm_op::{
+    check_anti_spin_breaker, compute_transient_retry_limit, detect_runaway_tool_spin,
+    enabled_turn_operations, evaluate_empty_response_retry, evaluate_turn_model_output,
+    evaluate_turn_provider_error, TurnErrorDecision, TurnLoopState, TurnModelOutputContext, TurnOp,
+    TurnStepCounters, TurnStepDecision, ANTI_SPIN_MAX_STARTS, ANTI_SPIN_WINDOW_MS,
+    MAX_AUTHORITY_NUDGES, MAX_EMPTY_RESPONSE_RETRIES,
+};
+pub use turn_tool_policy_op::{
+    authorize_turn_tool_calls, enabled_turn_tools, resolve_role_tool_definitions,
+    resolve_turn_tool_policy, TurnToolAuthDecision, TurnToolPolicy, TurnToolPolicyInput,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnabledOp<Op> {
+    pub op: Op,
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl<Op> EnabledOp<Op> {
+    pub fn allow(op: Op) -> Self {
+        Self {
+            op,
+            enabled: true,
+            reason: None,
+        }
+    }
+
+    pub fn deny(op: Op, reason: impl Into<String>) -> Self {
+        Self {
+            op,
+            enabled: false,
+            reason: Some(reason.into()),
+        }
+    }
+}

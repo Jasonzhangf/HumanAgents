@@ -6,14 +6,29 @@ impl KernelRuntime {
     /// before `drain_queue()` evaluates `depends_on`.
     pub(crate) fn enqueue_without_drain(&self, task_id: &str) -> Result<bool, KernelError> {
         let mut st = self.write_state();
-        if !st.tasks.contains_key(task_id) {
+        let Some(snap) = st.tasks.get(task_id) else {
             return Err(KernelError::UnknownTask(task_id.to_string()));
-        }
+        };
         if st.active.contains(task_id) {
             return Ok(false);
         }
         if st.queue.iter().any(|id| id == task_id) {
             return Ok(true);
+        }
+        // Single authoritative FSM queue admission gate (`TaskOp::Enqueue`):
+        // never resurrect archived, closed, non-stopped terminal, paused, or human-waiting tasks.
+        let is_paused = Self::is_task_inference_paused_in_state(&st, snap);
+        if ha_operators::fsm::evaluate_task_transition(
+            snap,
+            ha_operators::fsm::TaskOp::Enqueue,
+            &ha_operators::fsm::TaskOpContext {
+                is_paused,
+                ..Default::default()
+            },
+        )
+        .is_err()
+        {
+            return Ok(false);
         }
         let _ = self.store.append(
             &self.store.journal_path(task_id),
@@ -581,19 +596,14 @@ impl KernelRuntime {
             .get(task_id)
             .cloned()
             .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
-        if snap.archived {
-            return Err(KernelError::Invalid(format!(
-                "任务 {task_id} 已归档，请先取消归档再恢复执行"
-            )));
-        }
-        // Terminal state gate (`BUG-0025` A2): a Closed stage or any terminal status is never
-        // resumable. Both checks sit ahead of every side effect.
-        if snap.stage == Some(TaskStage::Closed) || snap.status.is_terminal() {
-            return Err(KernelError::Invalid(format!(
-                "任务 {task_id} 已关闭（stage={:?}, status={:?}），已关闭任务不可 resume，请使用 re-open 入口",
-                snap.stage, snap.status
-            )));
-        }
+        // Single authoritative Task FSM transition guard (`BUG-0025` A2):
+        // validates archived / Closed / terminal state via `task_fsm_op` BEFORE any side effect.
+        ha_operators::fsm::evaluate_task_transition(
+            &snap,
+            ha_operators::fsm::TaskOp::Resume,
+            &ha_operators::fsm::TaskOpContext::default(),
+        )
+        .map_err(KernelError::Invalid)?;
         let mut m = BTreeMap::new();
         m.insert("resumedBy".into(), Value::String(actor.to_string()));
         m.insert(
@@ -605,6 +615,44 @@ impl KernelRuntime {
         self.commit_task_state_and_broadcast(
             task_id,
             "task.resumed",
+            json!({ "taskId": task_id, "actor": actor }),
+        );
+        self.enqueue(task_id)?;
+        self.get_task(task_id)
+            .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))
+    }
+
+    /// Standard guarded task reopen transition: validates that the task is in a closed/terminal
+    /// non-archived state via `task_fsm_op::evaluate_task_transition(TaskOp::Reopen)` BEFORE any
+    /// side effect, then appends `task.reopened`, commits the snapshot, and enqueues for scheduling.
+    pub fn reopen_task_by_actor(
+        self: &Arc<Self>,
+        task_id: &str,
+        actor: &str,
+    ) -> Result<ProjectedTask, KernelError> {
+        let snap = self
+            .read_state()
+            .tasks
+            .get(task_id)
+            .cloned()
+            .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
+        let plan = ha_operators::fsm::evaluate_task_transition(
+            &snap,
+            ha_operators::fsm::TaskOp::Reopen,
+            &ha_operators::fsm::TaskOpContext::default(),
+        )
+        .map_err(KernelError::Invalid)?;
+        let mut m = BTreeMap::new();
+        m.insert("reopenedBy".into(), Value::String(actor.to_string()));
+        m.insert(
+            "previousStatus".into(),
+            Value::String(format!("{:?}", snap.status)),
+        );
+        self.store
+            .append(&self.store.journal_path(task_id), plan.event_kind, m)?;
+        self.commit_task_state_and_broadcast(
+            task_id,
+            plan.event_kind,
             json!({ "taskId": task_id, "actor": actor }),
         );
         self.enqueue(task_id)?;
@@ -839,6 +887,67 @@ mod tests {
             snap.stage,
             Some(TaskStage::Closed),
             "legal resume must never mark the task closed"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn projected_available_operations_and_reopen_match_fsm_source_of_truth() {
+        let (rt, dir) = isolated_runtime();
+        install_task(&rt, "task-stopped-fsm", TaskStatus::Stopped, Some(TaskStage::Closed));
+
+        let proj_stopped = rt.get_task("task-stopped-fsm").unwrap();
+        assert_eq!(proj_stopped.board_lane, ha_operators::fsm::BoardLane::Completed);
+        let ops = &proj_stopped.available_operations;
+        assert!(
+            !ha_operators::fsm::is_task_op_enabled(ops, ha_operators::fsm::TaskOp::Resume),
+            "Stopped task must advertise resume=false matching BUG-0025"
+        );
+        assert!(
+            ha_operators::fsm::is_task_op_enabled(ops, ha_operators::fsm::TaskOp::Reopen),
+            "Stopped task must advertise reopen=true"
+        );
+        assert!(
+            ha_operators::fsm::is_task_op_enabled(ops, ha_operators::fsm::TaskOp::Archive),
+            "Stopped task must advertise archive=true"
+        );
+
+        // Resume is refused, while explicit Reopen succeeds and moves task back to live lane
+        assert!(rt.resume_task_by_actor("task-stopped-fsm", "user").is_err());
+        let reopened = rt
+            .reopen_task_by_actor("task-stopped-fsm", "user")
+            .expect("explicit reopen on Stopped task must succeed");
+        assert!(
+            matches!(reopened.snapshot.status, TaskStatus::Queued | TaskStatus::Running),
+            "reopened task must be live (Queued/Running), got {:?}",
+            reopened.snapshot.status
+        );
+        assert!(
+            matches!(
+                reopened.board_lane,
+                ha_operators::fsm::BoardLane::Waiting | ha_operators::fsm::BoardLane::Running
+            ),
+            "reopened task must land in live BoardLane, got {:?}",
+            reopened.board_lane
+        );
+        assert!(
+            ha_operators::fsm::is_task_op_enabled(
+                &reopened.available_operations,
+                ha_operators::fsm::TaskOp::Stop
+            ),
+            "Reopened live task must advertise stop=true"
+        );
+        assert!(
+            !ha_operators::fsm::is_task_op_enabled(
+                &reopened.available_operations,
+                ha_operators::fsm::TaskOp::Reopen
+            ),
+            "Live task must advertise reopen=false"
+        );
+        assert!(
+            rt.reopen_task_by_actor("task-stopped-fsm", "user").is_err(),
+            "Reopen must be refused on an already live task"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

@@ -12,7 +12,14 @@ impl KernelRuntime {
         if let Some(ts_str) = entries
             .iter()
             .rev()
-            .find(|e| !matches!(e.kind.as_str(), "task.stall_self_wake" | "task.queued"))
+            .find(|e| {
+                !matches!(
+                    e.kind.as_str(),
+                    "task.stall_self_wake"
+                        | "task.stall_inspection_dispatched"
+                        | "task.queued"
+                )
+            })
             .map(|e| e.ts.as_str())
         {
             if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(ts_str) {
@@ -27,6 +34,159 @@ impl KernelRuntime {
                     fallback_updated_at.to_string(),
                 )
             })
+    }
+
+    /// One-click (and future auto-watchdog reusable) stall inspection dispatcher:
+    /// inspects `task_id`'s call chain, locates the exact stalled node & step + recent journal tail,
+    /// and dispatches a structured inspection request to either its immediate superior (`"superior"`)
+    /// or the project's Explicit Agent (`"explicit"`).
+    pub fn dispatch_stall_inspection(
+        self: &Arc<Self>,
+        task_id: &str,
+        target_mode: &str,
+    ) -> Result<Value, ha_types::KernelError> {
+        let Some(projected) = self.get_task(task_id) else {
+            return Err(ha_types::KernelError::Invalid(format!(
+                "未找到任务 {task_id}"
+            )));
+        };
+        let now = chrono::Utc::now();
+        // Force a fresh diagnosis (using threshold=0 fallback when manually triggered early so
+        // manual inspection ALWAYS produces a complete call-chain diagnosis).
+        let (last_activity_at, diag_opt) = self.compute_callchain_activity_and_stall_at(
+            &projected.snapshot,
+            projected.waiting_on_timer,
+            crate::DEFAULT_STALL_SUSPECT_SECS,
+            now,
+        );
+        let diag = match diag_opt {
+            Some(d) => d,
+            None => {
+                let (_, on_demand) = self.compute_callchain_activity_and_stall_at(
+                    &projected.snapshot,
+                    false,
+                    0,
+                    now,
+                );
+                on_demand.ok_or_else(|| {
+                    ha_types::KernelError::Invalid(format!(
+                        "任务 {task_id} 当前不在运行/排队态（状态：{:?}），无需派发卡滞检查。",
+                        projected.snapshot.status
+                    ))
+                })?
+            }
+        };
+
+        let mode = if target_mode.eq_ignore_ascii_case("explicit") {
+            "explicit"
+        } else {
+            "superior"
+        };
+        let target_agent = if mode == "explicit" {
+            diag.explicit_target.clone()
+        } else {
+            diag.superior_target.clone()
+        };
+
+        // Read the stalled node's recent journal tail for concrete evidence
+        let tail_entries = self
+            .store
+            .replay_tail(&self.store.journal_path(&diag.stalled_task_id), 6, 32 * 1024);
+        let recent_trace: Vec<String> = tail_entries
+            .iter()
+            .rev()
+            .take(4)
+            .map(|e| {
+                let detail = e
+                    .data
+                    .get("name")
+                    .or_else(|| e.data.get("title"))
+                    .or_else(|| e.data.get("summary"))
+                    .or_else(|| e.data.get("error"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let clipped: String = detail.chars().take(120).collect();
+                if clipped.is_empty() {
+                    format!("- [{}] {}", e.ts, e.kind)
+                } else {
+                    format!("- [{}] {} · {}", e.ts, e.kind, clipped)
+                }
+            })
+            .collect();
+        let trace_block = if recent_trace.is_empty() {
+            "（无近期日志记录）".to_string()
+        } else {
+            recent_trace.join("\n")
+        };
+        let idle_mins = diag.stalled_idle_secs / 60;
+        let idle_rem_secs = diag.stalled_idle_secs % 60;
+        let idle_human = if idle_mins > 0 {
+            format!("{idle_mins}m{idle_rem_secs:02}s")
+        } else {
+            format!("{idle_rem_secs}s")
+        };
+        let chain_str = diag.call_chain_path.join(" -> ");
+        let subject = format!(
+            "[疑似卡滞检查] {}（静默 {}）",
+            diag.stalled_title.chars().take(36).collect::<String>(),
+            idle_human
+        );
+        let body = format!(
+            "[调用链疑似卡滞检查派发 · 目标：{mode}]\n\
+             - 触发检查任务：{}（{}）\n\
+             - 疑似停止推理节点：{}（{}，角色：{}，状态：{}）\n\
+             - 调用链路径：{}\n\
+             - 最近有效执行时间：{}（已静默 {}）\n\
+             - 疑似卡在步骤：{}\n\
+             - 近期执行轨迹：\n{}\n\n\
+             请立即调用 `task.inspect({{ taskId: \"{}\" }})` 核查真实进度，并自主决定处置动作：\n\
+             1. 若确认仍在等待长命令/构建：记录观察结论即可，不要误杀；\n\
+             2. 若确认已停止推理或陷入死循环：立即 `task.steer` 纠偏、`task.resume` 唤醒，或 `task.stop` 后重派最小替代任务。",
+            projected.snapshot.title,
+            task_id,
+            diag.stalled_title,
+            diag.stalled_task_id,
+            diag.stalled_agent_key,
+            diag.stalled_status,
+            chain_str,
+            diag.stalled_since,
+            idle_human,
+            diag.stuck_step,
+            trace_block,
+            diag.stalled_task_id,
+        );
+
+        let _ = self.send_agent_comm("stall-inspector", &target_agent, &subject, &body);
+        let mut ev = BTreeMap::new();
+        ev.insert("targetMode".into(), Value::String(mode.to_string()));
+        ev.insert("targetAgentKey".into(), Value::String(target_agent.clone()));
+        ev.insert(
+            "stalledTaskId".into(),
+            Value::String(diag.stalled_task_id.clone()),
+        );
+        ev.insert("stuckStep".into(), Value::String(diag.stuck_step.clone()));
+        ev.insert("idleSecs".into(), json!(diag.stalled_idle_secs));
+        let _ = self.store.append(
+            &self.store.journal_path(task_id),
+            "task.stall_inspection_dispatched",
+            ev,
+        );
+        self.broadcast_update(
+            "task.updated",
+            json!({
+                "taskId": task_id,
+                "stallInspectionDispatchedTo": target_agent,
+            }),
+        );
+
+        Ok(json!({
+            "ok": true,
+            "taskId": task_id,
+            "targetMode": mode,
+            "targetAgentKey": target_agent,
+            "lastActivityAt": last_activity_at,
+            "diagnosis": diag,
+        }))
     }
 
     /// Framework-level active subagent stall detector (zero LLM tokens, no patrol required).
@@ -754,5 +914,196 @@ impl KernelRuntime {
             }
         }
         recovered
+    }
+}
+
+#[cfg(test)]
+mod stall_diagnosis_and_recovery_tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    #[tokio::test]
+    async fn callchain_last_activity_rolls_up_child_and_pinpoints_stalled_leaf_with_dispatch() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-stall-diag-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws_dir = dir.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("StallWS", &ws_dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+        let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
+
+        let parent = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "修复导出超时".into(),
+                    directive: "根因修复".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    creator_id: Some(explicit_key.clone()),
+                    workspace_cwd: Some(ws_dir.display().to_string()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let child = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "子任务跑集成测试".into(),
+                    directive: "执行测试".into(),
+                    project_id: Some(proj_id.clone()),
+                    parent_task_id: Some(parent.snapshot.task_id.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    creator_id: Some(implicit_key.clone()),
+                    subagent_role: Some(ha_types::SubagentRole::Worker),
+                    workspace_cwd: Some(ws_dir.display().to_string()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+
+        let now = chrono::Utc::now();
+        let ten_min_ago = (now - chrono::Duration::seconds(600))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let twenty_sec_ago = (now - chrono::Duration::seconds(20))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+
+        // Make parent Running & old (10m ago), child Running & active (20s ago)
+        {
+            let mut st = rt.state.write().unwrap();
+            let p = st.tasks.get_mut(&parent.snapshot.task_id).unwrap();
+            p.status = TaskStatus::Running;
+            p.updated_at = ten_min_ago.clone();
+            let c = st.tasks.get_mut(&child.snapshot.task_id).unwrap();
+            c.status = TaskStatus::Running;
+            c.updated_at = twenty_sec_ago.clone();
+            c.plan_steps = vec![ha_types::PlanStep {
+                id: "s1".into(),
+                title: "编译并运行回归测试".into(),
+                status: ha_types::PlanStepStatus::InProgress,
+                previous_title: None,
+            }];
+            st.active.insert(parent.snapshot.task_id.clone());
+            st.active.insert(child.snapshot.task_id.clone());
+        }
+
+        // 1) Active child means parent is NOT stalled and last_activity_at rolls up to child's 20s ago!
+        let parent_snap = rt.get_task(&parent.snapshot.task_id).unwrap().snapshot;
+        let (last_act, diag_active) =
+            rt.compute_callchain_activity_and_stall_at(&parent_snap, false, 300, now);
+        assert_eq!(last_act, twenty_sec_ago);
+        assert!(
+            diag_active.is_none(),
+            "parent with actively progressing child must NOT report stalled"
+        );
+
+        // 2) Now age child to 10m ago -> call-chain MUST pinpoint child & exact stuck step!
+        {
+            let mut st = rt.state.write().unwrap();
+            let c = st.tasks.get_mut(&child.snapshot.task_id).unwrap();
+            c.updated_at = ten_min_ago.clone();
+        }
+        let parent_snap2 = rt.get_task(&parent.snapshot.task_id).unwrap().snapshot;
+        let (last_act2, diag_stalled) =
+            rt.compute_callchain_activity_and_stall_at(&parent_snap2, false, 300, now);
+        assert_eq!(last_act2, ten_min_ago);
+        let d = diag_stalled.expect("stalled child leaf must produce CallChainStallDiagnosis");
+        assert!(d.suspected);
+        assert_eq!(d.stalled_task_id, child.snapshot.task_id);
+        assert_eq!(d.stuck_step, "计划步骤：编译并运行回归测试");
+        assert_eq!(
+            d.call_chain_path,
+            vec![parent.snapshot.task_id.clone(), child.snapshot.task_id.clone()]
+        );
+        assert_eq!(d.explicit_target, explicit_key);
+
+        // 3) One-click dispatch to Explicit Agent succeeds and appends audit event
+        let disp = rt
+            .dispatch_stall_inspection(&parent.snapshot.task_id, "explicit")
+            .expect("dispatch_stall_inspection must succeed");
+        assert_eq!(disp["ok"], true);
+        assert_eq!(disp["targetAgentKey"].as_str(), Some(explicit_key.as_str()));
+        let entries = rt
+            .store
+            .replay(&rt.store.journal_path(&parent.snapshot.task_id));
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.kind == "task.stall_inspection_dispatched"),
+            "stall inspection dispatch must be journaled"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn shared_explicit_main_session_with_unfinished_input_recovers_on_restart() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-explicit-restart-recover-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws_dir = dir.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg.clone(), true);
+        let ws = rt.create_workspace("RecoverWS", &ws_dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+
+        // Simulate Explicit Main Session receiving a fresh Ticket input and getting cut off mid-run
+        let exp = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "显式主会话".into(),
+                    directive: "处理工单".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    creator_id: Some("user".into()),
+                    workspace_cwd: Some(ws_dir.display().to_string()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let tid = exp.snapshot.task_id.clone();
+        let jpath = rt.store.journal_path(&tid);
+        let mut inp = BTreeMap::new();
+        inp.insert("text".into(), Value::String("新派发的 Ticket tkt-0144".into()));
+        rt.store.append(&jpath, "task.input", inp).unwrap();
+        let mut st_ev = BTreeMap::new();
+        st_ev.insert("holder".into(), Value::String(explicit_key.clone()));
+        rt.store.append(&jpath, "task.started", st_ev).unwrap();
+        drop(rt);
+
+        // Boot a fresh runtime (skip_recovery = false -> runs real startup recovery)
+        let rt_restarted = KernelRuntime::new(cfg, false);
+        let recovered = rt_restarted.get_task(&tid).expect("task must reload");
+        assert!(
+            matches!(
+                recovered.snapshot.status,
+                TaskStatus::Queued | TaskStatus::Running | TaskStatus::Succeeded
+            ),
+            "interrupted Explicit Main Session with unfinished task.input MUST recover on restart, got {:?}",
+            recovered.snapshot.status
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

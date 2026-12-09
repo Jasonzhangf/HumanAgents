@@ -23,7 +23,7 @@ pub fn resolve_agy_session_scope<'a>(
     has_parent_task: bool,
     subagent_role: Option<SubagentRole>,
 ) -> AgySessionScope<'a> {
-    if holder.starts_with("design:") {
+    if ha_types::is_design_agent_key(holder) {
         // AGY (ACP) keeps reusing the member's --conversation ID across rounds to preserve server-side KV cache.
         return AgySessionScope::Agent(holder);
     }
