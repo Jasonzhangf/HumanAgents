@@ -8,7 +8,7 @@ impl KernelRuntime {
         ws_root: &PathBuf,
         abort_rx: &mut watch::Receiver<bool>,
         mut messages: Vec<ModelMessage>,
-        tools: Vec<ToolDefinition>,
+        tool_policy: &ha_operators::fsm::TurnToolPolicy,
         mut endpoint: ha_types::ModelEndpointConfig,
         mut resolved_provider_id: String,
         mut resolved_key_id: String,
@@ -19,9 +19,8 @@ impl KernelRuntime {
         session_id: Option<String>,
         debug_path: PathBuf,
         role: ConsoleAgentRole,
-        allowed: &'static [&'static str],
-        is_reviewer_subagent: bool,
     ) -> Vec<ModelMessage> {
+        let tools = &tool_policy.tools;
         let mut turn_file_changes: Vec<FileChangeRecord> = Vec::new();
         let mut turn_tool_trace: Vec<String> = Vec::new();
         let mut step_index: usize = 0;
@@ -114,10 +113,8 @@ impl KernelRuntime {
                 session_id: session_id.clone(),
             };
             let client = self.client.clone();
-            // Non-retryable errors (e.g. 400/401/403) halt immediately in `run_with_retry` and trigger
-            // instant backup-provider failover. For transient errors (429/502/503/504), retry primary
-            // up to 3 times before failing over to backup; once on backup (or no backup), retry up to 10 times.
-            let transient_retry_limit = if !used_failover { 3 } else { 10 };
+            let transient_retry_limit =
+                ha_operators::fsm::compute_transient_retry_limit(used_failover);
             let retry_fut = run_with_retry(
                 transient_retry_limit,
                 2_000,
@@ -320,60 +317,103 @@ impl KernelRuntime {
                                 .append(&self.store.journal_path(task_id), "model.text", tm);
                     }
 
-                    if tool_calls.is_empty() && text.trim().is_empty() {
-                        const MAX_EMPTY_RETRIES: u8 = 5;
-                        // If primary provider repeatedly returns empty responses (>=2), immediately fail over
-                        // to the backup provider instead of wasting retries on a broken primary.
-                        if empty_nudge_count >= 2
-                            && (!used_failover
-                                || (is_ceo_emergency_pool && tried_providers.len() < 16))
+                    // Single-owner Turn Loop FSM transition decision (`turn_fsm_op`):
+                    // evaluates empty-response retry/failover, tool execution, and exit-contract enforcement.
+                    let is_design_agent = tool_policy.is_design_agent;
+                    let has_agent_creator = snap
+                        .creator_id
+                        .as_deref()
+                        .map(|c| !c.trim().is_empty() && c != holder && c != "user")
+                        .unwrap_or(false);
+                    let is_already_closed = tool_calls.is_empty()
+                        && !text.trim().is_empty()
+                        && self
+                            .get_task(task_id)
+                            .map(|t| t.snapshot.stage == Some(ha_types::TaskStage::Closed))
+                            .unwrap_or(false);
+                    let is_non_explicit_worker = !is_design_agent
+                        && matches!(
+                            ConsoleAgentRole::from_agent_key(&holder),
+                            ConsoleAgentRole::Implicit
+                        );
+                    let has_inflight_delegations =
+                        tool_calls.is_empty() && !text.trim().is_empty() && self.has_inflight_delegations(task_id);
+                    let has_pending_timer =
+                        tool_calls.is_empty() && !text.trim().is_empty() && self.has_pending_timer(task_id);
+
+                    let counters = ha_operators::fsm::TurnStepCounters {
+                        step_index,
+                        empty_nudge_count,
+                        authority_nudge_count,
+                        used_failover,
+                        tried_provider_count: tried_providers.len(),
+                    };
+                    let output_ctx = ha_operators::fsm::TurnModelOutputContext {
+                        has_tool_calls: !tool_calls.is_empty(),
+                        has_text: !text.trim().is_empty(),
+                        is_design_agent,
+                        is_non_explicit_worker,
+                        has_agent_creator,
+                        is_already_closed,
+                        has_inflight_delegations,
+                        has_pending_timer,
+                        is_ceo_emergency_pool,
+                    };
+                    let mut decision =
+                        ha_operators::fsm::evaluate_turn_model_output(&counters, &output_ctx);
+
+                    if matches!(decision, ha_operators::fsm::TurnStepDecision::TryFailoverOnEmptyResponse) {
+                        if let Ok(Some((fb_ep, fb_pid, fb_key))) = self
+                            .resolve_next_fallback_endpoint_with_meta_for_task(
+                                &snap,
+                                &mut tried_providers,
+                            )
+                            .await
                         {
-                            if let Ok(Some((fb_ep, fb_pid, fb_key))) = self
-                                .resolve_next_fallback_endpoint_with_meta_for_task(
-                                    &snap,
-                                    &mut tried_providers,
-                                )
-                                .await
-                            {
-                                if tried_providers.insert(fb_pid.clone()) {
-                                    used_failover = true;
-                                    empty_nudge_count = 0;
-                                    let mut fm = BTreeMap::new();
-                                    fm.insert(
-                                        "fromProvider".into(),
-                                        Value::String(resolved_provider_id.clone()),
-                                    );
-                                    fm.insert(
-                                        "fromModel".into(),
-                                        Value::String(endpoint.model.clone()),
-                                    );
-                                    fm.insert("toProvider".into(), Value::String(fb_pid.clone()));
-                                    fm.insert("toModel".into(), Value::String(fb_ep.model.clone()));
-                                    fm.insert(
-                                        "error".into(),
-                                        Value::String("consecutive_empty_responses".into()),
-                                    );
-                                    let _ = self.store.append(
-                                        &self.store.journal_path(task_id),
-                                        "provider.failover",
-                                        fm,
-                                    );
-                                    endpoint = fb_ep;
-                                    resolved_provider_id = fb_pid;
-                                    resolved_key_id = fb_key;
-                                    continue;
-                                }
+                            if tried_providers.insert(fb_pid.clone()) {
+                                used_failover = true;
+                                empty_nudge_count = 0;
+                                let mut fm = BTreeMap::new();
+                                fm.insert(
+                                    "fromProvider".into(),
+                                    Value::String(resolved_provider_id.clone()),
+                                );
+                                fm.insert(
+                                    "fromModel".into(),
+                                    Value::String(endpoint.model.clone()),
+                                );
+                                fm.insert("toProvider".into(), Value::String(fb_pid.clone()));
+                                fm.insert("toModel".into(), Value::String(fb_ep.model.clone()));
+                                fm.insert(
+                                    "error".into(),
+                                    Value::String("consecutive_empty_responses".into()),
+                                );
+                                let _ = self.store.append(
+                                    &self.store.journal_path(task_id),
+                                    "provider.failover",
+                                    fm,
+                                );
+                                endpoint = fb_ep;
+                                resolved_provider_id = fb_pid;
+                                resolved_key_id = fb_key;
+                                continue;
                             }
                         }
-                        if empty_nudge_count < MAX_EMPTY_RETRIES {
-                            empty_nudge_count += 1;
-                            let delay_secs = match empty_nudge_count {
-                                1 => 1,
-                                2 => 2,
-                                3 => 4,
-                                4 => 6,
-                                _ => 8,
-                            };
+                        // No fallback available -> evaluate bounded empty-response retry / terminal failure.
+                        decision = ha_operators::fsm::evaluate_empty_response_retry(&counters);
+                    }
+
+                    match decision {
+                        ha_operators::fsm::TurnStepDecision::TryFailoverOnEmptyResponse => {
+                            unreachable!("handled above")
+                        }
+                        ha_operators::fsm::TurnStepDecision::RetryEmptyResponse {
+                            next_empty_count,
+                            delay_secs,
+                            append_nudge,
+                            nudge_text,
+                        } => {
+                            empty_nudge_count = next_empty_count;
                             let mut rm = BTreeMap::new();
                             rm.insert("attempt".into(), Value::from(empty_nudge_count as u64));
                             rm.insert("delaySecs".into(), Value::from(delay_secs));
@@ -396,11 +436,10 @@ impl KernelRuntime {
                             }
                             // Do NOT push an empty assistant message into `messages`, as empty assistant turns
                             // cause upstream models to keep repeating empty responses.
-                            if empty_nudge_count == 1 || empty_nudge_count == 3 {
-                                let nudge_text = "你上一轮返回了空响应（无正文且无工具调用），严禁在未完成目标时静默停止。请立即继续调用工具完成本轮任务，或调用 turn.end / task.close / ask.user 合法收口。".to_string();
+                            if append_nudge {
                                 messages.push(ModelMessage {
                                     role: MessageRole::User,
-                                    content: nudge_text,
+                                    content: nudge_text.to_string(),
                                     images: Vec::new(),
                                     tool_calls: Vec::new(),
                                     tool_call_id: None,
@@ -408,97 +447,199 @@ impl KernelRuntime {
                             }
                             continue;
                         }
-                        let empty_err = format!(
-                            "上游模型连续 {} 次返回空响应（无正文且无工具调用），任务未完成且拒绝伪装成功收口（已执行 {} 次工具调用）。",
-                            MAX_EMPTY_RETRIES,
-                            turn_tool_trace.len()
-                        );
-                        self.escalate_terminal_task_failure(
-                            task_id,
-                            &snap,
-                            &holder,
-                            &resolved_provider_id,
-                            &resolved_key_id,
-                            &endpoint.model,
-                            "UPSTREAM_EMPTY_RESPONSE",
-                            &empty_err,
-                            &turn_file_changes,
-                            &tried_providers,
-                            Some(json!({
-                                "messageCount": messages.len(),
-                                "toolNames": tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>(),
-                                "stepIndex": step_index,
-                            })),
-                        );
-                        break;
-                    }
-                    // Keep live-turn `messages` strictly append-only (matching DSH's KV-cache
-                    // discipline): do not mutate or prune earlier messages mid-turn.
-                    messages.push(ModelMessage {
-                        role: MessageRole::Assistant,
-                        content: text.clone(),
-                        images: Vec::new(),
-                        tool_calls: tool_calls.clone(),
-                        tool_call_id: None,
-                    });
-                    if tool_calls.is_empty() {
-                        let is_design_agent = snap.is_design_member();
-                        let has_agent_creator = snap
-                            .creator_id
-                            .as_deref()
-                            .map(|c| !c.trim().is_empty() && c != holder && c != "user")
-                            .unwrap_or(false);
-                        let is_already_closed = self
-                            .get_task(task_id)
-                            .map(|t| t.snapshot.stage == Some(ha_types::TaskStage::Closed))
-                            .unwrap_or(false);
-                        let is_non_explicit_worker = !is_design_agent
-                            && matches!(
-                                ConsoleAgentRole::from_agent_key(&holder),
-                                ConsoleAgentRole::Implicit
+                        ha_operators::fsm::TurnStepDecision::FailTerminalEmptyResponse { max_retries } => {
+                            let empty_err = format!(
+                                "上游模型连续 {} 次返回空响应（无正文且无工具调用），任务未完成且拒绝伪装成功收口（已执行 {} 次工具调用）。",
+                                max_retries,
+                                turn_tool_trace.len()
                             );
-                        // Strict No-Wait / No-Silent-Stop Law for Non-Explicit Agents (Implicit & Sub-Agents):
-                        // They may ONLY pause inference when they have an active anchor guaranteed to wake them:
-                        // either in-flight delegated children (`has_inflight_delegations`) OR an active built-in
-                        // timer (`has_pending_timer`). Otherwise every turn MUST pass work down or report upward.
-                        if is_non_explicit_worker
-                            && !is_already_closed
-                            && !self.has_inflight_delegations(task_id)
-                            && !self.has_pending_timer(task_id)
-                        {
-                            if authority_nudge_count < 2 {
-                                authority_nudge_count += 1;
-                                let nudge_text = "严禁静默停机或原地等待：非显式 Agent / Sub-Agent 遇到任何情况只能「往下传」或「往上传」，不能纯文本停下来！请立即调用合同工具：1) 继续拆派子单用 task.create；2) 已完成用 turn.end(outcome=\"succeeded\", summary=\"<必填结果与证据>\") 交还派发者；3) 遇阻塞/需补充信息用 ask.agent(question=\"<阻塞原因与需补充信息>\") 或 permission.request(reason=\"<阻塞原因>\") 向上游派发者提交问题报告。".to_string();
-                                messages.push(ModelMessage {
-                                    role: MessageRole::User,
-                                    content: nudge_text,
-                                    images: Vec::new(),
-                                    tool_calls: Vec::new(),
-                                    tool_call_id: None,
-                                });
-                                continue;
-                            }
-                            let issue_report = if !text.trim().is_empty() {
-                                format!(
-                                    "执行方连续未调用停机合同工具（turn.end / ask.agent / permission.request），框架拒绝自动转换为审批，任务按契约违规显式失败：{}",
-                                    text.trim()
-                                )
+                            self.escalate_terminal_task_failure(
+                                task_id,
+                                &snap,
+                                &holder,
+                                &resolved_provider_id,
+                                &resolved_key_id,
+                                &endpoint.model,
+                                "UPSTREAM_EMPTY_RESPONSE",
+                                &empty_err,
+                                &turn_file_changes,
+                                &tried_providers,
+                                Some(json!({
+                                    "messageCount": messages.len(),
+                                    "toolNames": tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>(),
+                                    "stepIndex": step_index,
+                                })),
+                            );
+                            break;
+                        }
+                        ha_operators::fsm::TurnStepDecision::NudgeExitContract {
+                            next_authority_count,
+                            nudge_text,
+                            ..
+                        } => {
+                            // Append-only KV-cache discipline: append assistant text then user nudge.
+                            messages.push(ModelMessage {
+                                role: MessageRole::Assistant,
+                                content: text.clone(),
+                                images: Vec::new(),
+                                tool_calls: Vec::new(),
+                                tool_call_id: None,
+                            });
+                            authority_nudge_count = next_authority_count;
+                            messages.push(ModelMessage {
+                                role: MessageRole::User,
+                                content: nudge_text.to_string(),
+                                images: Vec::new(),
+                                tool_calls: Vec::new(),
+                                tool_call_id: None,
+                            });
+                            continue;
+                        }
+                        ha_operators::fsm::TurnStepDecision::FailMissingExitContract {
+                            for_non_explicit,
+                        } => {
+                            messages.push(ModelMessage {
+                                role: MessageRole::Assistant,
+                                content: text.clone(),
+                                images: Vec::new(),
+                                tool_calls: Vec::new(),
+                                tool_call_id: None,
+                            });
+                            if for_non_explicit {
+                                let issue_report = if !text.trim().is_empty() {
+                                    format!(
+                                        "执行方连续未调用停机合同工具（turn.end / ask.agent / permission.request），框架拒绝自动转换为审批，任务按契约违规显式失败：{}",
+                                        text.trim()
+                                    )
+                                } else {
+                                    "执行方连续未调用停机合同工具且无输出，框架拒绝自动转换为审批，任务按契约违规显式失败。"
+                                        .to_string()
+                                };
+                                let _ = commit_checkpoint(
+                                    &self.store,
+                                    task_id,
+                                    CommitCheckpointInput {
+                                        outcome: "failed".into(),
+                                        summary: issue_report.clone(),
+                                        turn_count: snap.turn_count + 1,
+                                        compressed: Some(CompressedCheckpoint {
+                                            summary: issue_report.clone(),
+                                            purpose: Some(snap.title.clone()),
+                                            process: Some("非显式执行方未调用合法收口工具，显式失败".into()),
+                                            result: Some(issue_report.clone()),
+                                            key_facts: Vec::new(),
+                                            artifacts: Vec::new(),
+                                            file_changes: turn_file_changes.clone(),
+                                        }),
+                                        recovery_state: None,
+                                    },
+                                );
+                                let mut fm = BTreeMap::new();
+                                fm.insert("code".into(), Value::String("missing_exit_contract".into()));
+                                fm.insert("message".into(), Value::String(issue_report.clone()));
+                                fm.insert("retryable".into(), Value::Bool(false));
+                                let _ = self
+                                    .store
+                                    .append(&self.store.journal_path(task_id), "task.failed", fm);
+                                let _ = self.return_ownership_to_creator(
+                                    task_id,
+                                    &snap,
+                                    &holder,
+                                    "failed",
+                                    None,
+                                    &issue_report,
+                                );
                             } else {
-                                "执行方连续未调用停机合同工具且无输出，框架拒绝自动转换为审批，任务按契约违规显式失败。"
-                                    .to_string()
+                                // Passive Framework Invariant: NEVER auto-convert an unclosed plain-text
+                                // turn into a synthetic human approval (`ask.user` / fabricated options).
+                                if !text.trim().is_empty()
+                                    && matches!(
+                                        ConsoleAgentRole::from_agent_key(&holder),
+                                        ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
+                                    )
+                                {
+                                    self.append_chat(
+                                        "assistant",
+                                        text.trim(),
+                                        Some(&holder),
+                                        Some(task_id),
+                                        &[],
+                                    );
+                                }
+                                let fail_msg = if !text.trim().is_empty() {
+                                    format!(
+                                        "显式 Agent 连续未调用合法收口工具（task.close / ask.user / task.create / task.handoff），框架拒绝自动转换为人类审批，任务显式失败：{}",
+                                        text.trim().chars().take(240).collect::<String>()
+                                    )
+                                } else {
+                                    "显式 Agent 连续未调用合法收口工具且无输出，框架拒绝自动转换为人类审批，任务显式失败。"
+                                        .to_string()
+                                };
+                                let _ = commit_checkpoint(
+                                    &self.store,
+                                    task_id,
+                                    CommitCheckpointInput {
+                                        outcome: "failed".into(),
+                                        summary: fail_msg.clone(),
+                                        turn_count: snap.turn_count + 1,
+                                        compressed: Some(CompressedCheckpoint {
+                                            summary: fail_msg.clone(),
+                                            purpose: Some(snap.title.clone()),
+                                            process: Some("未调用合法收口工具，框架拒绝兜底转换".into()),
+                                            result: Some(fail_msg.clone()),
+                                            key_facts: Vec::new(),
+                                            artifacts: Vec::new(),
+                                            file_changes: turn_file_changes.clone(),
+                                        }),
+                                        recovery_state: None,
+                                    },
+                                );
+                                let mut fm = BTreeMap::new();
+                                fm.insert("code".into(), Value::String("missing_exit_contract".into()));
+                                fm.insert("message".into(), Value::String(fail_msg));
+                                fm.insert("retryable".into(), Value::Bool(false));
+                                let _ = self
+                                    .store
+                                    .append(&self.store.journal_path(task_id), "task.failed", fm);
+                            }
+                            break;
+                        }
+                        ha_operators::fsm::TurnStepDecision::CompletePlainText => {
+                            messages.push(ModelMessage {
+                                role: MessageRole::Assistant,
+                                content: text.clone(),
+                                images: Vec::new(),
+                                tool_calls: Vec::new(),
+                                tool_call_id: None,
+                            });
+                            let process_text = if turn_tool_trace.is_empty() {
+                                "直接模型推理并输出结论".to_string()
+                            } else {
+                                format!(
+                                    "执行 {} 次工具调用：{}",
+                                    turn_tool_trace.len(),
+                                    turn_tool_trace
+                                        .iter()
+                                        .take(10)
+                                        .cloned()
+                                        .collect::<Vec<_>>()
+                                        .join(" → ")
+                                )
                             };
+                            let final_text = text.clone();
+                            let summary: String = final_text.chars().take(240).collect();
                             let _ = commit_checkpoint(
                                 &self.store,
                                 task_id,
                                 CommitCheckpointInput {
-                                    outcome: "failed".into(),
-                                    summary: issue_report.clone(),
+                                    outcome: "succeeded".into(),
+                                    summary: summary.clone(),
                                     turn_count: snap.turn_count + 1,
                                     compressed: Some(CompressedCheckpoint {
-                                        summary: issue_report.clone(),
+                                        summary: summary.clone(),
                                         purpose: Some(snap.title.clone()),
-                                        process: Some("非显式执行方未调用合法收口工具，显式失败".into()),
-                                        result: Some(issue_report.clone()),
+                                        process: Some(process_text),
+                                        result: Some(final_text.clone()),
                                         key_facts: Vec::new(),
                                         artifacts: Vec::new(),
                                         file_changes: turn_file_changes.clone(),
@@ -506,211 +647,92 @@ impl KernelRuntime {
                                     recovery_state: None,
                                 },
                             );
-                            let mut fm = BTreeMap::new();
-                            fm.insert("code".into(), Value::String("missing_exit_contract".into()));
-                            fm.insert("message".into(), Value::String(issue_report.clone()));
-                            fm.insert("retryable".into(), Value::Bool(false));
-                            let _ = self
-                                .store
-                                .append(&self.store.journal_path(task_id), "task.failed", fm);
-                            let _ = self.return_ownership_to_creator(
+                            let est_tokens = messages.iter().map(|m| m.content.len() / 4).sum();
+                            let _ = self.store.ensure_hierarchical_checkpoint_index(
                                 task_id,
-                                &snap,
-                                &holder,
-                                "failed",
-                                None,
-                                &issue_report,
+                                est_tokens,
+                                self.config.context_window_tokens,
                             );
-                            break;
-                        }
-                        if !is_design_agent
-                            && !has_agent_creator
-                            && !is_already_closed
-                            && !self.has_inflight_delegations(task_id)
-                        {
-                            if authority_nudge_count < 2 {
-                                authority_nudge_count += 1;
-                                let nudge_text = "执行权守恒约束：当前任务尚未关闭且没有任何在途子任务或接收方，执行权仍在你手中，你不能仅靠纯文本停下来。请立即选择合法出口之一：1) 调用 task.create / task.handoff 移交执行权；2) 若需用户确认/验收/授权，调用 ask.user(question, options=[...]) 移交执行权给用户；3) 若已完全收口无需确认，调用 task.close 正式关闭任务。".to_string();
-                                messages.push(ModelMessage {
-                                    role: MessageRole::User,
-                                    content: nudge_text,
-                                    images: Vec::new(),
-                                    tool_calls: Vec::new(),
-                                    tool_call_id: None,
-                                });
-                                continue;
-                            }
-                            // Passive Framework Invariant: NEVER auto-convert an unclosed plain-text
-                            // turn into a synthetic human approval (`ask.user` / fabricated options).
-                            // Surface the contract violation honestly as an explicit failure.
-                            if !text.trim().is_empty()
-                                && matches!(
+                            if is_design_agent {
+                                if let Ok(closed_design) = ha_operators::task_ops::task_close_op(
+                                    &self.store,
+                                    task_id,
+                                    "admin",
+                                    &[],
+                                    "succeeded",
+                                    Some(&summary),
+                                ) {
+                                    self.cache_task_snapshot_and_dequeue(task_id, closed_design);
+                                }
+                                self.broadcast_update(
+                                    "task.updated",
+                                    json!({ "taskId": task_id, "closed": true, "outcome": "succeeded" }),
+                                );
+                            } else {
+                                let _ = self.return_ownership_to_creator(
+                                    task_id,
+                                    &snap,
+                                    &holder,
+                                    "succeeded",
+                                    None,
+                                    &summary,
+                                );
+                                if matches!(
                                     ConsoleAgentRole::from_agent_key(&holder),
                                     ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
-                                )
-                            {
-                                self.append_chat(
-                                    "assistant",
-                                    text.trim(),
-                                    Some(&holder),
-                                    Some(task_id),
-                                    &[],
-                                );
+                                ) {
+                                    self.append_chat(
+                                        "assistant",
+                                        &final_text,
+                                        Some(&holder),
+                                        Some(task_id),
+                                        &[],
+                                    );
+                                }
                             }
-                            let fail_msg = if !text.trim().is_empty() {
-                                format!(
-                                    "显式 Agent 连续未调用合法收口工具（task.close / ask.user / task.create / task.handoff），框架拒绝自动转换为人类审批，任务显式失败：{}",
-                                    text.trim().chars().take(240).collect::<String>()
-                                )
-                            } else {
-                                "显式 Agent 连续未调用合法收口工具且无输出，框架拒绝自动转换为人类审批，任务显式失败。"
-                                    .to_string()
-                            };
-                            let _ = commit_checkpoint(
-                                &self.store,
-                                task_id,
-                                CommitCheckpointInput {
-                                    outcome: "failed".into(),
-                                    summary: fail_msg.clone(),
-                                    turn_count: snap.turn_count + 1,
-                                    compressed: Some(CompressedCheckpoint {
-                                        summary: fail_msg.clone(),
-                                        purpose: Some(snap.title.clone()),
-                                        process: Some("未调用合法收口工具，框架拒绝兜底转换".into()),
-                                        result: Some(fail_msg.clone()),
-                                        key_facts: Vec::new(),
-                                        artifacts: Vec::new(),
-                                        file_changes: turn_file_changes.clone(),
-                                    }),
-                                    recovery_state: None,
-                                },
-                            );
-                            let mut fm = BTreeMap::new();
-                            fm.insert("code".into(), Value::String("missing_exit_contract".into()));
-                            fm.insert("message".into(), Value::String(fail_msg));
-                            fm.insert("retryable".into(), Value::Bool(false));
-                            let _ = self
-                                .store
-                                .append(&self.store.journal_path(task_id), "task.failed", fm);
                             break;
                         }
-                        let process_text = if turn_tool_trace.is_empty() {
-                            "直接模型推理并输出结论".to_string()
-                        } else {
-                            format!(
-                                "执行 {} 次工具调用：{}",
-                                turn_tool_trace.len(),
-                                turn_tool_trace
-                                    .iter()
-                                    .take(10)
-                                    .cloned()
-                                    .collect::<Vec<_>>()
-                                    .join(" → ")
-                            )
-                        };
-                        let final_text = text.clone();
-                        let summary: String = final_text.chars().take(240).collect();
-                        let _ = commit_checkpoint(
-                            &self.store,
-                            task_id,
-                            CommitCheckpointInput {
-                                outcome: "succeeded".into(),
-                                summary: summary.clone(),
-                                turn_count: snap.turn_count + 1,
-                                compressed: Some(CompressedCheckpoint {
-                                    summary: summary.clone(),
-                                    purpose: Some(snap.title.clone()),
-                                    process: Some(process_text),
-                                    result: Some(final_text.clone()),
-                                    key_facts: Vec::new(),
-                                    artifacts: Vec::new(),
-                                    file_changes: turn_file_changes.clone(),
-                                }),
-                                recovery_state: None,
-                            },
-                        );
-                        let est_tokens = messages.iter().map(|m| m.content.len() / 4).sum();
-                        let _ = self.store.ensure_hierarchical_checkpoint_index(
-                            task_id,
-                            est_tokens,
-                            self.config.context_window_tokens,
-                        );
-                        if is_design_agent {
-                            // Design panelist tasks are orchestrated by `design:<sessionId>` and
-                            // self-close cleanly upon producing final output (never enter human
-                            // approval inbox or ReadyForReview).
-                            if let Ok(closed_design) = ha_operators::task_ops::task_close_op(
-                                &self.store,
-                                task_id,
-                                "admin",
-                                &[],
-                                "succeeded",
-                                Some(&summary),
-                            ) {
-                                self.cache_task_snapshot_and_dequeue(task_id, closed_design);
-                            }
-                            self.broadcast_update(
-                                "task.updated",
-                                json!({ "taskId": task_id, "closed": true, "outcome": "succeeded" }),
-                            );
-                        } else {
-                            let _ = self.return_ownership_to_creator(
-                                task_id,
-                                &snap,
-                                &holder,
-                                "succeeded",
-                                None,
-                                &summary,
-                            );
-                            // Strict Issuer-Only User Display Law: ONLY Explicit / CEO agents
-                            // present final text directly as "assistant" to the user. Non-explicit
-                            // agents (Implicit / Sub-agents) return `summary` to their issuer via
-                            // `return_ownership_to_creator` and NEVER impersonate "assistant" in
-                            // the Explicit/CEO user chat.
-                            if matches!(
-                                ConsoleAgentRole::from_agent_key(&holder),
-                                ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
-                            ) {
-                                self.append_chat(
-                                    "assistant",
-                                    &final_text,
-                                    Some(&holder),
-                                    Some(task_id),
-                                    &[],
-                                );
+                        ha_operators::fsm::TurnStepDecision::ExecuteToolCalls => {
+                            // Keep live-turn `messages` strictly append-only (matching DSH's KV-cache
+                            // discipline): do not mutate or prune earlier messages mid-turn.
+                            messages.push(ModelMessage {
+                                role: MessageRole::Assistant,
+                                content: text.clone(),
+                                images: Vec::new(),
+                                tool_calls: tool_calls.clone(),
+                                tool_call_id: None,
+                            });
+                            let batch_outcome = self
+                                .execute_turn_tools(
+                                    task_id,
+                                    snap,
+                                    holder,
+                                    role,
+                                    ws_root,
+                                    tool_policy,
+                                    tool_calls,
+                                    &round_model_timing,
+                                    abort_rx,
+                                    super::super::tool_exec::TurnToolState {
+                                        messages,
+                                        turn_file_changes,
+                                        turn_tool_trace,
+                                        last_failed_tool,
+                                        consecutive_tool_failures,
+                                    },
+                                )
+                                .await;
+                            let turn_ended = batch_outcome.turn_ended;
+                            messages = batch_outcome.state.messages;
+                            turn_file_changes = batch_outcome.state.turn_file_changes;
+                            turn_tool_trace = batch_outcome.state.turn_tool_trace;
+                            last_failed_tool = batch_outcome.state.last_failed_tool;
+                            consecutive_tool_failures =
+                                batch_outcome.state.consecutive_tool_failures;
+                            if turn_ended {
+                                break;
                             }
                         }
-                        break;
-                    }
-                    let batch_outcome = self
-                        .execute_turn_tools(
-                            task_id,
-                            snap,
-                            holder,
-                            role,
-                            ws_root,
-                            allowed,
-                            is_reviewer_subagent,
-                            tool_calls,
-                            &round_model_timing,
-                            abort_rx,
-                            super::super::tool_exec::TurnToolState {
-                                messages,
-                                turn_file_changes,
-                                turn_tool_trace,
-                                last_failed_tool,
-                                consecutive_tool_failures,
-                            },
-                        )
-                        .await;
-                    let turn_ended = batch_outcome.turn_ended;
-                    messages = batch_outcome.state.messages;
-                    turn_file_changes = batch_outcome.state.turn_file_changes;
-                    turn_tool_trace = batch_outcome.state.turn_tool_trace;
-                    last_failed_tool = batch_outcome.state.last_failed_tool;
-                    consecutive_tool_failures = batch_outcome.state.consecutive_tool_failures;
-                    if turn_ended {
-                        break;
                     }
                 }
                 Err(err) => {
@@ -722,11 +744,21 @@ impl KernelRuntime {
                         Some(&err.message),
                     );
                     let exclude: Vec<String> = tried_providers.iter().cloned().collect();
-                    if let Ok(Some((fb_ep, fb_pid, fb_key))) = self
+                    let fb_candidate = self
                         .resolve_next_healthy_fallback_endpoint(&snap, &exclude)
                         .await
-                    {
-                        if tried_providers.insert(fb_pid.clone()) {
+                        .ok()
+                        .flatten()
+                        .filter(|(_, fb_pid, _)| !tried_providers.contains(fb_pid));
+                    let is_aborted = *abort_rx.borrow();
+                    match ha_operators::fsm::evaluate_turn_provider_error(
+                        is_aborted,
+                        fb_candidate.is_some(),
+                    ) {
+                        ha_operators::fsm::TurnErrorDecision::Abort => break,
+                        ha_operators::fsm::TurnErrorDecision::Failover { delay_secs } => {
+                            let (fb_ep, fb_pid, fb_key) = fb_candidate.expect("checked Some");
+                            tried_providers.insert(fb_pid.clone());
                             self.record_provider_failover_event(&resolved_provider_id);
                             let now_utc = chrono::Utc::now();
                             let _ = ha_operators::error_sample_op::save_error_sample(
@@ -796,7 +828,7 @@ impl KernelRuntime {
                             endpoint = fb_ep;
                             resolved_provider_id = fb_pid;
                             resolved_key_id = fb_key;
-                            let failover_wait = std::time::Duration::from_secs(2);
+                            let failover_wait = std::time::Duration::from_secs(delay_secs);
                             tokio::select! {
                                 biased;
                                 _ = abort_rx.changed() => {
@@ -808,6 +840,7 @@ impl KernelRuntime {
                             }
                             continue;
                         }
+                        ha_operators::fsm::TurnErrorDecision::FailTerminal => {}
                     }
                     let err_summary = format!(
                         "Provider 执行失败（provider={} model={} code={}）：{}",

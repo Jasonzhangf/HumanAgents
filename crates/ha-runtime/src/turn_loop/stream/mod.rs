@@ -95,53 +95,19 @@ impl KernelRuntime {
         holder: &String,
         ws_root: &PathBuf,
         abort_rx: &mut watch::Receiver<bool>,
-    ) -> Result<crate::LiveTurnContext, ()> {
+    ) -> Option<crate::LiveTurnContext> {
         let role = ConsoleAgentRole::from_agent_key(&holder);
-        let is_design_agent = snap.is_design_member();
-        let is_design_author = is_design_agent && !snap.write_scope.is_empty();
-        let allowed: &[&str] = if is_design_author {
-            &[
-                "read_file",
-                "write_file",
-                "edit_file",
-                "code.search",
-                "code.symbols",
-                "code.calls",
-                "code.value_flow",
-                "code.query",
-                "task.close",
-                "turn.end",
-            ]
-        } else if is_design_agent {
-            &[
-                "read_file",
-                "code.search",
-                "code.symbols",
-                "code.calls",
-                "code.value_flow",
-                "code.query",
-                "task.close",
-                "turn.end",
-            ]
-        } else {
-            snap.subagent_role
-                .and_then(ha_config::read_only_subagent_tools)
-                .unwrap_or_else(|| default_allowed_tools(role))
-        };
-        let is_reviewer_subagent = snap.subagent_role == Some(ha_types::SubagentRole::Reviewer);
-        let mut tools: Vec<ToolDefinition> = if is_design_agent {
-            core_tool_definitions_for_role(ConsoleAgentRole::Implicit)
-                .into_iter()
-                .filter(|t| allowed.contains(&t.name.as_str()))
-                .collect()
-        } else {
-            Self::resolve_tools_for_role(role, snap.subagent_role)
-        };
-        // Remote (`local_president`) nodes operate under multi-level reporting:
-        // self-adjudicate first, and escalate to Primary Global CEO via `ask.agent` (never `ask.user`).
-        if !self.is_active_ceo_node() {
-            tools.retain(|t| t.name != "ask.user");
-        }
+        // Single-owner Turn Tool Policy computed ONCE at turn entry so the `tools` prefix sent
+        // to upstream LLMs stays byte-stable across steps (preserving Prompt KV Cache!).
+        let tool_policy = ha_operators::fsm::resolve_turn_tool_policy(
+            &ha_operators::fsm::TurnToolPolicyInput {
+                role,
+                subagent_role: snap.subagent_role,
+                is_design_agent: snap.is_design_member(),
+                write_scope: &snap.write_scope,
+                is_active_ceo_node: self.is_active_ceo_node(),
+            },
+        );
 
         let (mut messages, journal_len_at_start) =
             self.assemble_turn_context(task_id, snap, holder, role);
@@ -165,18 +131,9 @@ impl KernelRuntime {
                 _ = tokio::time::sleep(wait_dur) => false,
             };
             if aborted_during_backoff {
-                if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                    self.write_state()
-                        .tasks
-                        .insert(task_id.to_string(), rebuilt);
-                }
-                {
-                    let mut st = self.write_state();
-                    st.active.remove(task_id);
-                    st.abort_txs.remove(task_id);
-                }
-                self.broadcast_update("task.updated", json!({ "taskId": task_id }));
-                return Err(());
+                // Return `None` so caller's unified `finalize_turn` performs snapshot rebuild,
+                // active/abort_tx cleanup, and SSE broadcast in one place.
+                return None;
             }
         }
 
@@ -289,19 +246,8 @@ impl KernelRuntime {
             }
         };
         let Some((endpoint, resolved_provider_id, resolved_key_id)) = endpoint_opt else {
-            // Fall through to unified post-turn snapshot rebuild and active-lease cleanup below.
-            if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                self.write_state()
-                    .tasks
-                    .insert(task_id.to_string(), rebuilt);
-            }
-            {
-                let mut st = self.write_state();
-                st.active.remove(task_id);
-                st.abort_txs.remove(task_id);
-            }
-            self.broadcast_update("task.updated", json!({ "taskId": task_id }));
-            return Err(());
+            // Return `None` to fall through to the single unified `finalize_turn` exit funnel.
+            return None;
         };
 
         self.note_task_live_endpoint(task_id, &resolved_provider_id, &endpoint.model);
@@ -324,7 +270,7 @@ impl KernelRuntime {
                 ws_root,
                 abort_rx,
                 messages,
-                tools,
+                &tool_policy,
                 endpoint,
                 resolved_provider_id,
                 resolved_key_id,
@@ -335,11 +281,9 @@ impl KernelRuntime {
                 session_id,
                 debug_path,
                 role,
-                allowed,
-                is_reviewer_subagent,
             )
             .await;
-        Ok(crate::LiveTurnContext {
+        Some(crate::LiveTurnContext {
             holder: holder.clone(),
             role,
             workspace_cwd: snap.workspace_cwd.clone(),

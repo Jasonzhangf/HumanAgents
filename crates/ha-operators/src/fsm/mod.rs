@@ -15,6 +15,8 @@ pub mod boot_fsm_op;
 pub mod bug_fsm_op;
 pub mod task_fsm_op;
 pub mod ticket_fsm_op;
+pub mod turn_fsm_op;
+pub mod turn_tool_policy_op;
 
 pub use board_fsm_op::{classify_board_lane, BoardLane};
 pub use boot_fsm_op::{
@@ -31,6 +33,17 @@ pub use ticket_fsm_op::{
     apply_ticket_journal_entry, classify_ticket_dispatch_kind, enabled_ticket_operations,
     evaluate_ticket_transition, fold_ticket_journal, ticket_kind_requires_review, TicketKindPolicy,
     TicketOp, TicketProjection,
+};
+pub use turn_fsm_op::{
+    check_anti_spin_breaker, compute_transient_retry_limit, detect_runaway_tool_spin,
+    enabled_turn_operations, evaluate_empty_response_retry, evaluate_turn_model_output,
+    evaluate_turn_provider_error, TurnErrorDecision, TurnLoopState, TurnModelOutputContext, TurnOp,
+    TurnStepCounters, TurnStepDecision, ANTI_SPIN_MAX_STARTS, ANTI_SPIN_WINDOW_MS,
+    MAX_AUTHORITY_NUDGES, MAX_EMPTY_RESPONSE_RETRIES,
+};
+pub use turn_tool_policy_op::{
+    authorize_turn_tool_calls, enabled_turn_tools, resolve_role_tool_definitions,
+    resolve_turn_tool_policy, TurnToolAuthDecision, TurnToolPolicy, TurnToolPolicyInput,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
