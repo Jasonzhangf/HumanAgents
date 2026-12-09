@@ -62,6 +62,14 @@ pub fn default_task_kind_for_ticket(raw_ticket_kind: &str) -> TaskKind {
     }
 }
 
+/// Pure predicate: when reusing an existing active Ticket for the same Bug/title,
+/// if the existing Ticket was created with a lightweight kind (not requiring review) and the caller
+/// now explicitly requests an engineering kind (`Coding` / `Debug`), the Ticket's `kind` MUST be
+/// upgraded in-place so engineering sub-tasks are never trapped by the lightweight-ticket gate.
+pub fn should_upgrade_ticket_kind_on_reuse(existing_kind: &str, requested_kind: &str) -> bool {
+    !ticket_kind_requires_review(existing_kind) && ticket_kind_requires_review(requested_kind)
+}
+
 /// Enforces `BugKind <-> Ticket.kind <-> TaskKind / TaskCategory` coupling:
 /// - Non-business `TaskCategory` (`MemoryAudit`, `DesignMember`, `Patrol`, `SystemDiagnostic`, `WakeupRelay`) is exempt.
 /// - `Coding` / `Debug` business tasks CANNOT attach to a `simple` / `fast` / `search` Ticket (prevents bypassing Bug & Review).
@@ -269,6 +277,9 @@ pub fn apply_ticket_journal_entry(
         "ticket.updated" => {
             if let Some(tid) = str_f("ticketId") {
                 if let Some(rec) = by_id.get_mut(&tid) {
+                    if let Some(k) = str_f("kind").filter(|s| !s.trim().is_empty()) {
+                        rec.kind = k;
+                    }
                     if let Some(st) = d
                         .get("status")
                         .and_then(|v| serde_json::from_value::<TicketStatus>(v.clone()).ok())

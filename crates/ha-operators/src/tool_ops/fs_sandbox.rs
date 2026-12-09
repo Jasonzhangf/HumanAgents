@@ -124,7 +124,13 @@ pub fn writable_roots(workspace_root: &Path, sandbox: &SandboxConfig) -> Vec<Pat
         push_unique(canonicalize_or_normalize(&home));
     }
     #[cfg(unix)]
-    push_unique(canonicalize_or_normalize(Path::new("/tmp")));
+    {
+        push_unique(canonicalize_or_normalize(Path::new("/tmp")));
+        let playground_root = Path::new("/Volumes/extension/playground");
+        if playground_root.exists() {
+            push_unique(canonicalize_or_normalize(playground_root));
+        }
+    }
     push_unique(canonicalize_or_normalize(&std::env::temp_dir()));
     roots
 }

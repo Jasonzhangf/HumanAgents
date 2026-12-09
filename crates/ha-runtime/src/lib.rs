@@ -578,12 +578,14 @@ impl KernelRuntime {
             }
             return self.enqueue_without_drain(&mtid).unwrap_or(false);
         }
+        let recovered_cwd = project_id.and_then(|pid| self.find_project_cwd(pid));
         let created = self.create_task(
             TaskCreateInput {
                 title: format!("重启恢复推进：{holder}"),
                 directive: wakeup_msg.to_string(),
                 project_id: project_id.map(str::to_string),
                 agent_key: Some(holder.to_string()),
+                workspace_cwd: recovered_cwd,
                 creator_id: Some("framework-boot-recovery".to_string()),
                 task_category: Some(ha_types::TaskCategory::WakeupRelay),
                 ..Default::default()

@@ -528,9 +528,31 @@ impl KernelRuntime {
         // persistent Ticket (`Open` | `Triaged` | `InProgress`) ALREADY exists for that exact bug
         // in `target_proj`, REUSE that persistent Ticket instead of minting a duplicate or failing!
         if normalized_bug_ids.len() == 1 {
-            if let Some(existing_tkt) =
+            if let Some(mut existing_tkt) =
                 self.find_active_ticket_for_bug(target_proj, &normalized_bug_ids[0])
             {
+                if ha_operators::fsm::should_upgrade_ticket_kind_on_reuse(&existing_tkt.kind, kind)
+                {
+                    let mut up = BTreeMap::new();
+                    up.insert("ticketId".into(), Value::String(existing_tkt.ticket_id.clone()));
+                    up.insert("kind".into(), Value::String(kind.to_string()));
+                    up.insert("updatedBy".into(), Value::String(from_agent_key.to_string()));
+                    if self
+                        .store
+                        .append(&self.tickets_journal_path(), "ticket.updated", up)
+                        .is_ok()
+                    {
+                        existing_tkt.kind = kind.to_string();
+                        self.broadcast_update(
+                            "ticket.updated",
+                            json!({
+                                "ticketId": existing_tkt.ticket_id,
+                                "kind": existing_tkt.kind,
+                                "upgradedFromLightweight": true,
+                            }),
+                        );
+                    }
+                }
                 if let Some(existing_bug) = self.get_bug(&normalized_bug_ids[0]) {
                     if matches!(
                         existing_bug.status,

@@ -103,6 +103,16 @@ export function resolveTaskLastActivityAt(task, allTasks = []) {
 
 export function resolveCallChainStall(task, allTasks = [], thresholdSecs = STALL_SUSPECT_SECS) {
   if (!task || !LIVE_STATUSES.has(task.status) || task.waitingOnTimer) return null;
+  const lastIso = resolveTaskLastActivityAt(task, allTasks);
+  const lastMs = parseTsMs(lastIso);
+  const idleSecs = Number.isFinite(lastMs)
+    ? Math.max(0, Math.floor((Date.now() - lastMs) / 1000))
+    : null;
+  // Once fresh activity resumes after unblocking (`idleSecs < thresholdSecs`), immediately clear
+  // any stale `stallDiagnosis.suspected` banner so the red alert box disappears right away.
+  if (idleSecs !== null && idleSecs < thresholdSecs) {
+    return null;
+  }
   if (task.stallDiagnosis && task.stallDiagnosis.suspected) {
     const sinceMs = parseTsMs(task.stallDiagnosis.stalledSince);
     const liveIdleSecs = Number.isFinite(sinceMs)
@@ -113,11 +123,7 @@ export function resolveCallChainStall(task, allTasks = [], thresholdSecs = STALL
       stalledIdleSecs: liveIdleSecs,
     };
   }
-  const lastIso = resolveTaskLastActivityAt(task, allTasks);
-  const lastMs = parseTsMs(lastIso);
-  if (!Number.isFinite(lastMs)) return null;
-  const idleSecs = Math.max(0, Math.floor((Date.now() - lastMs) / 1000));
-  if (idleSecs < thresholdSecs) return null;
+  if (idleSecs === null || idleSecs < thresholdSecs) return null;
 
   const projId = String(task.projectId || '').trim();
   const explicitTarget = projId && projId !== 'global' ? `${projId}:explicit` : 'global:ceo';
@@ -152,7 +158,7 @@ export function renderLastActivitySpanHtml(task, allTasks = [], opts = {}) {
   const thresholdSecs = Number(opts.thresholdSecs || STALL_SUSPECT_SECS);
   const ms = parseTsMs(iso);
   const idleSecs = Number.isFinite(ms) ? Math.max(0, Math.floor((Date.now() - ms) / 1000)) : 0;
-  const stalled = !task.waitingOnTimer && (Boolean(task.stallDiagnosis?.suspected) || idleSecs >= thresholdSecs);
+  const stalled = !task.waitingOnTimer && idleSecs >= thresholdSecs;
   const text = formatLastActivityText(iso, { prefix, showClock });
   const clockHint = formatClockHHMM(iso);
   const titleText = `最近一次有效执行时间：${clockHint || iso}${stalled ? `（已静默 ${formatIdleDuration(idleSecs)}，疑似卡滞）` : ''}`;

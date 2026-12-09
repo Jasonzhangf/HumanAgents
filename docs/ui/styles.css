@@ -519,9 +519,10 @@ button.active { background: var(--text); color: var(--bg); font-weight: 500; }
   gap: 6px;
   border: 1.5px solid transparent;
 }
-.task-card.succeeded { border-color: transparent; }
+.task-card.succeeded { border-color: rgba(34, 197, 94, 0.45); }
 .task-card.failed, .task-card.blocked { border-color: var(--fail-border); }
-.task-card.active-run { border-color: var(--muted); }
+.task-card.active-run { border-color: rgba(34, 197, 94, 0.55); }
+.task-card.active-run.is-stall-suspected { border-color: var(--fail-border); }
 .task-card.selected-focus { border-color: rgba(255, 255, 255, 0.22); }
 .task-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 14px; }
 .task-title { font-weight: 600; }

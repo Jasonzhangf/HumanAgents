@@ -295,7 +295,8 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const approval = t.pendingApproval || null;
   const requiresHumanAction = isHumanApprovalRequired(t);
   const isPureProviderError = Boolean(t.error && !approval && !t.waitingQuestion && !t.pendingAsk);
-  const showApprovalCard = !isPureProviderError && (t.status === 'blocked' || (approval && approval.kind === 'permission'));
+  const isBlockedOrWaiting = t.status === 'blocked' || t.status === 'waiting';
+  const showApprovalCard = !isPureProviderError && isBlockedOrWaiting && (t.status === 'blocked' || (approval && approval.kind === 'permission'));
   const relayOwnerLabel = approval?.currentApprover && approval.currentApprover !== 'human'
     ? formatOwnerLabel(approval.currentApprover)
     : (approval?.originInitiator
