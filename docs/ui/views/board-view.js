@@ -212,6 +212,31 @@ export function renderBoardView(renderArgs) {
     return renderWinTreeNode({ cardClass: 'sub-card board-chain-card', foldKey: `board-node:${t.taskId}`, headHtml: rootHead, bodyHtml: rootBody, childrenHtml, open: openNode });
   };
 
+  const renderScopedTaskListHtml = (tasks, { groupKeyPrefix, countSuffix, listClass = 'win-tree', emptyText, nodeOpts = {} }) => {
+    if (!Array.isArray(tasks) || tasks.length === 0) {
+      return `<div class="muted" style="font-size:12px;">${esc(emptyText)}</div>`;
+    }
+    if (!isGlobalCeoBoard) {
+      return `<ul class="${listClass}">${tasks.map((t) => renderBoardTreeNode(t, 0, new Set(), nodeOpts)).join('')}</ul>`;
+    }
+    const groups = new Map();
+    for (const t of tasks) {
+      const pid = t.projectId || 'global';
+      if (!groups.has(pid)) groups.set(pid, []);
+      groups.get(pid).push(t);
+    }
+    return Array.from(groups.entries()).map(([pid, list]) => {
+      const pname = resolveProjectName(pid);
+      return `<details open class="sub-card" data-fold-key="${esc(groupKeyPrefix)}:${esc(pid)}" style="margin-bottom:8px;">
+        <summary style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600;font-size:12.5px;">
+          <span>项目：${esc(pname)}</span>
+          <span class="board-count-pill">${list.length} ${esc(countSuffix)}</span>
+        </summary>
+        <ul class="${listClass}" style="margin-top:8px;">${list.map((t) => renderBoardTreeNode(t, 0, new Set(), nodeOpts)).join('')}</ul>
+      </details>`;
+    }).join('');
+  };
+
   const renderCompletedBlockHtml = ({ blockKey, title, tasks, defaultOpen, emptyText, includeArchiveSearch = false }) => {
     const stateKey = `boardBlockOpen_${blockKey}`;
     const isOpen = targetContentEl.dataset[stateKey]
@@ -220,29 +245,13 @@ export function renderBoardView(renderArgs) {
     const blockIds = new Set(tasks.map((t) => t.taskId));
     const rootTasks = tasks.filter((t) => !t.parentTaskId || !blockIds.has(t.parentTaskId));
     const sliced = rootTasks.slice(0, 40);
-    let bodyListHtml = '';
-    if (sliced.length === 0) {
-      bodyListHtml = `<div class="muted" style="font-size:12px;">${esc(emptyText)}</div>`;
-    } else if (!isGlobalCeoBoard) {
-      bodyListHtml = `<ul class="win-tree timeline-list">${sliced.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: false, selectableForReview: true })).join('')}</ul>`;
-    } else {
-      const groups = new Map();
-      for (const t of sliced) {
-        const pid = t.projectId || 'global';
-        if (!groups.has(pid)) groups.set(pid, []);
-        groups.get(pid).push(t);
-      }
-      bodyListHtml = Array.from(groups.entries()).map(([pid, list]) => {
-        const pname = resolveProjectName(pid);
-        return `<details open class="sub-card" data-fold-key="board-done-grp:${esc(blockKey)}:${esc(pid)}" style="margin-bottom:8px;">
-          <summary style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600;font-size:12.5px;">
-            <span>项目：${esc(pname)}</span>
-            <span class="board-count-pill">${list.length} 项已完成</span>
-          </summary>
-          <ul class="win-tree timeline-list" style="margin-top:8px;">${list.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: false, selectableForReview: true })).join('')}</ul>
-        </details>`;
-      }).join('');
-    }
+    const bodyListHtml = renderScopedTaskListHtml(sliced, {
+      groupKeyPrefix: `board-done-grp:${blockKey}`,
+      countSuffix: '项已完成',
+      listClass: 'win-tree timeline-list',
+      emptyText,
+      nodeOpts: { defaultOpen: false, selectableForReview: true },
+    });
     const reviewBarHtml = sliced.length > 0
       ? `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;padding:6px 8px;border-radius:8px;background:rgba(56,189,248,0.06);border:1px solid rgba(56,189,248,0.2);">
           <button type="button" class="subtle-btn" data-board-batch-select-all="1" style="font-size:11.5px;padding:3px 8px;">全选本块</button>
@@ -514,7 +523,7 @@ export function renderBoardView(renderArgs) {
     }
     return Array.from(groups.entries()).map(([pid, list]) => {
       const pname = resolveProjectName(pid);
-      return `<details open class="sub-card" style="margin-bottom:10px;border-color:rgba(96,165,250,0.3);">
+      return `<details open class="sub-card" data-fold-key="board-ap-grp:${esc(pid)}" style="margin-bottom:10px;border-color:rgba(96,165,250,0.3);">
         <summary style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600;font-size:13px;padding:2px 0;">
           <span>项目：${esc(pname)}</span>
           <span class="board-count-pill">${list.length} 项待审批</span>
@@ -545,7 +554,13 @@ export function renderBoardView(renderArgs) {
           <span class="board-count-pill">${inProgressTasks.length} 项</span>
         </summary>
         <div style="margin-top:8px;">
-          ${inProgressTasks.length > 0 ? `<ul class="win-tree">${inProgressTasks.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: true })).join('')}</ul>` : '<div class="muted" style="font-size:12px;">暂无进行中的任务</div>'}
+          ${renderScopedTaskListHtml(inProgressTasks, {
+            groupKeyPrefix: 'board-online-run-grp',
+            countSuffix: '项运行中',
+            listClass: 'win-tree',
+            emptyText: '暂无进行中的任务',
+            nodeOpts: { defaultOpen: true },
+          })}
         </div>
       </details>
       <details class="sub-card" data-board-online-block="pending" data-fold-key="board-online:pending"${pendingTasks.length > 0 ? ' open' : ''} style="margin-top:8px;">
@@ -554,7 +569,13 @@ export function renderBoardView(renderArgs) {
           <span class="board-count-pill">${pendingTasks.length} 项</span>
         </summary>
         <div style="margin-top:8px;">
-          ${pendingTasks.length > 0 ? `<ul class="win-tree">${pendingTasks.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: true })).join('')}</ul>` : '<div class="muted" style="font-size:12px;">暂无待进行任务</div>'}
+          ${renderScopedTaskListHtml(pendingTasks, {
+            groupKeyPrefix: 'board-online-pend-grp',
+            countSuffix: '项待进行',
+            listClass: 'win-tree',
+            emptyText: '暂无待进行任务',
+            nodeOpts: { defaultOpen: true },
+          })}
         </div>
       </details>
     </section>
