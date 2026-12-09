@@ -444,6 +444,62 @@ pub(super) fn check_workspace_boundary(
     if !is_write {
         return Ok(joined);
     }
+    // Stage 4 hard write-scope isolation: protected governance/CI/fixture dirs are ALWAYS read-only.
+    for protected in &sandbox.readonly_protected_dirs {
+        let trimmed = protected.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let expanded_prot = expand_home_token(trimmed);
+        let prot_path = Path::new(&expanded_prot);
+        let prot_joined = if prot_path.is_absolute() {
+            prot_path.to_path_buf()
+        } else {
+            workspace_root.join(prot_path)
+        };
+        let prot_canon = canonicalize_or_normalize(&prot_joined);
+        if path_starts_with_root(&target_canon, &prot_canon) {
+            return Err(format!(
+                "sandbox: write denied to protected read-only path: {} (protected root: {})",
+                joined.display(),
+                prot_canon.display()
+            ));
+        }
+    }
+    // Stage 4 hard write-scope isolation: when `restricted_write_dirs` is set, ONLY those dirs are writable.
+    if !sandbox.restricted_write_dirs.is_empty() {
+        let mut allowed_dirs: Vec<PathBuf> = Vec::new();
+        for dir in &sandbox.restricted_write_dirs {
+            let trimmed = dir.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let expanded_dir = expand_home_token(trimmed);
+            let dir_path = Path::new(&expanded_dir);
+            let dir_joined = if dir_path.is_absolute() {
+                dir_path.to_path_buf()
+            } else {
+                workspace_root.join(dir_path)
+            };
+            allowed_dirs.push(canonicalize_or_normalize(&dir_joined));
+        }
+        if allowed_dirs
+            .iter()
+            .any(|root| path_starts_with_root(&target_canon, root))
+        {
+            return Ok(joined);
+        }
+        let display_dirs = allowed_dirs
+            .iter()
+            .map(|r| r.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!(
+            "sandbox: write denied outside restricted write scope: {} (allowed write dirs: [{}])",
+            joined.display(),
+            display_dirs
+        ));
+    }
     let roots = writable_roots(workspace_root, sandbox);
     if roots.iter().any(|root| path_starts_with_root(&target_canon, root)) {
         return Ok(joined);
@@ -698,7 +754,13 @@ pub(super) fn check_shell_command_workspace_paths(
             || clean.starts_with("../")
             || clean.contains("/../")
             || clean.ends_with("/..");
-        if !(is_home_expr || is_abs || has_parent_escape) {
+        let enforce_strict_write_scope = is_write_cmd
+            && (!sandbox.restricted_write_dirs.is_empty()
+                || !sandbox.readonly_protected_dirs.is_empty());
+        let looks_like_rel_path = enforce_strict_write_scope
+            && !clean.starts_with('-')
+            && (clean.contains('/') || clean.contains('.'));
+        if !(is_home_expr || is_abs || has_parent_escape || looks_like_rel_path) {
             continue;
         }
         if is_abs && (clean == "/" || is_system_toolchain_or_device_path(clean)) {

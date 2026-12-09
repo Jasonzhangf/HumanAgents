@@ -226,6 +226,14 @@ pub struct SandboxConfig {
     pub allow_env_keys: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_allowed_paths: Vec<String>,
+    /// Optional directory-level write-scope lock (Stage 4 constrained self-upgrade):
+    /// when non-empty, ONLY paths strictly inside these directories are writable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restricted_write_dirs: Vec<String>,
+    /// Optional always-read-only protected directories/files (governance rules, contract
+    /// fixtures, CI scripts, credentials) that cannot be written even inside workspace_root.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub readonly_protected_dirs: Vec<String>,
     #[serde(default)]
     pub safety_guard: SafetyGuardConfig,
 }
@@ -237,6 +245,8 @@ impl Default for SandboxConfig {
             network: true,
             allow_env_keys: Vec::new(),
             extra_allowed_paths: Vec::new(),
+            restricted_write_dirs: Vec::new(),
+            readonly_protected_dirs: Vec::new(),
             safety_guard: SafetyGuardConfig::default(),
         }
     }
