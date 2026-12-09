@@ -69,6 +69,11 @@ function showOverviewShell(hideAgentControls = true) {
   els.projectOverviewEl.classList.remove('hidden');
 }
 
+async function lazyRenderTaskView(el, taskId) {
+  const m = await import('./views/task-view.js');
+  return m.renderTaskView(el, taskId);
+}
+
 function renderView() {
   if (state.viewMode !== 'memory-approvals' && state.hasUnflushedMemoryRejections) {
     state.hasUnflushedMemoryRejections = false;
@@ -128,6 +133,17 @@ function renderView() {
     els.headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
     showOverviewShell(true);
     void lazyRenderTaskHistory(els.projectOverviewEl, state.historyScope);
+    return;
+  }
+
+  if (state.viewMode === 'task' && state.selectedTaskId) {
+    const tObj = (state.allTasks || []).find((x) => x.taskId === state.selectedTaskId)
+      || (state.tasks || []).find((x) => x.taskId === state.selectedTaskId);
+    els.headerTitleEl.textContent = `任务拆解 · ${tObj?.title || state.selectedTaskId}`;
+    els.livenessBadgeEl.textContent = '纯任务派发关系视图（不含会话）';
+    els.headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
+    showOverviewShell(true);
+    void lazyRenderTaskView(els.projectOverviewEl, state.selectedTaskId);
     return;
   }
 

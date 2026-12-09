@@ -645,6 +645,37 @@ export function registerSidebarEvents(ctx) {
   }
 
   async function agents(e, next) {
+    const taskBackBtn = e.target.closest('[data-task-view-back]');
+    if (taskBackBtn) {
+      e.preventDefault();
+      state.viewMode = state.agentKey ? 'agent' : 'project';
+      state.selectedTaskId = null;
+      closePanel();
+      void refreshAll();
+      return;
+    }
+    const openSessionBtn = e.target.closest('[data-open-agent-session]');
+    if (openSessionBtn) {
+      e.preventDefault();
+      const targetAgentKey = openSessionBtn.getAttribute('data-open-agent-session') || state.agentKey;
+      const targetProjId = openSessionBtn.getAttribute('data-proj-id') || state.projId;
+      pushNavSnapshot();
+      state.viewMode = 'agent';
+      state.historyScope = null;
+      state.sessionStickToBottom = true;
+      state.debugStickToBottom = true;
+      if (targetAgentKey) state.agentKey = targetAgentKey;
+      if (targetProjId) {
+        state.projId = targetProjId;
+        state.expandedProjIds.add(targetProjId);
+      }
+      state.selectedTaskId = null;
+      state.openPillTaskId = null;
+      state.debugLocked = false;
+      closePanel();
+      void refreshAll();
+      return;
+    }
     const enterTaskBtn = e.target.closest('[data-enter-task]');
     if (enterTaskBtn && !e.target.closest('button:not([data-enter-task])')) {
       e.preventDefault();
@@ -652,10 +683,8 @@ export function registerSidebarEvents(ctx) {
       const targetAgentKey = enterTaskBtn.getAttribute('data-agent-key') || state.agentKey;
       const targetProjId = enterTaskBtn.getAttribute('data-proj-id') || state.projId;
       pushNavSnapshot();
-      state.viewMode = 'agent';
+      state.viewMode = 'task';
       state.historyScope = null;
-      state.sessionStickToBottom = true;
-      state.debugStickToBottom = true;
       if (targetAgentKey) state.agentKey = targetAgentKey;
       if (targetProjId) {
         state.projId = targetProjId;

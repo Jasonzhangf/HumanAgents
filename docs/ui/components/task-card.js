@@ -538,7 +538,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
             <span class="codex-live-stage">${esc(liveStageText)}</span>
             ${lastActivityInline}
             ${stageTimer}
-            ${canEnterDirect ? `<button type="button" class="codex-live-enter-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">进入会话 →</button>` : ''}
+            ${canEnterDirect ? `<button type="button" class="codex-live-enter-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">查看任务拆解 →</button>` : ''}
           </span>
         </summary>
         <div class="codex-live-body">
@@ -551,7 +551,8 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
           ${subtasksHtml}
           ${stepsHtml}
           <div class="task-actions">
-            ${canEnterDirect ? `<button type="button" class="send-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">${t.subagentRole ? '进入子任务会话 →' : '查看执行详情 →'}</button>` : ''}
+            ${canEnterDirect ? `<button type="button" class="send-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">查看任务拆解 →</button>` : ''}
+            ${(t.currentOwner || t.agentKey) ? `<button type="button" class="subtle-btn" data-open-agent-session="${esc(t.currentOwner || t.agentKey)}" data-proj-id="${esc(t.projectId || state.projId || '')}">进入会话 →</button>` : ''}
             <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
             <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">只读观测</button>
             <button type="button" class="subtle-btn" data-ckpt-task="${esc(t.taskId)}">Checkpoint</button>
@@ -587,7 +588,8 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
       ${approvalCardHtml}
       ${waitingHtml}
       <div class="task-actions">
-        ${canEnterDirect ? `<button type="button" class="send-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">${showApprovalCard || t.status === 'waiting' ? '进入审批 / 反馈 →' : (isLiveTask ? (t.subagentRole ? '查看子任务执行 →' : '查看执行详情 →') : '进入任务会话 →')}</button>` : ''}
+        ${canEnterDirect ? `<button type="button" class="send-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">查看任务拆解 →</button>` : ''}
+        ${(t.currentOwner || t.agentKey) ? `<button type="button" class="subtle-btn" data-open-agent-session="${esc(t.currentOwner || t.agentKey)}" data-proj-id="${esc(t.projectId || state.projId || '')}">进入会话 →</button>` : ''}
         <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
         <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">只读观测</button>
         <button type="button" class="subtle-btn" data-ckpt-task="${esc(t.taskId)}">Checkpoint</button>
