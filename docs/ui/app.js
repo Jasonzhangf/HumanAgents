@@ -173,7 +173,9 @@ function renderView() {
     const scopeLabel = state.scopeType === 'global'
       ? (proj?.name || '全局总控处理中心')
       : (ws?.name || String(proj?.name || 'Workspace').replace(/\s*项目$/, ''));
-    els.headerTitleEl.textContent = `${scopeLabel} / ${agent.name}`;
+    els.headerTitleEl.textContent = state.activePanel === 'board'
+      ? `${scopeLabel} · Board`
+      : `${scopeLabel} / ${agent.name}`;
     els.headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
     const statusSnap = computeStatusSnapshot(state.allTasks, state.globalProjects, state.workspaces);
     const agentStatus = selectAgentStatus(statusSnap, agent);

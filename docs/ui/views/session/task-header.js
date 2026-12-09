@@ -28,7 +28,13 @@ export function currentNavLabel() {
   if (state.viewMode === 'approval-inbox') return '审批收件箱';
   if (state.viewMode === 'memory-approvals') return '记忆中心';
   if (state.viewMode === 'history') return '任务历史';
-  const { proj, agent } = findCurrentSelection();
+  const { ws, proj, agent } = findCurrentSelection();
+  if (state.viewMode === 'agent' && state.activePanel === 'board') {
+    const scopeLabel = state.scopeType === 'global'
+      ? (proj?.name || '全局总控')
+      : (ws?.name || String(proj?.name || '项目').replace(/\s*项目$/, ''));
+    return `${scopeLabel} · Board`;
+  }
   if (state.selectedTaskId) {
     const t = state.tasks.find((x) => x.taskId === state.selectedTaskId)
       || state.allTasks.find((x) => x.taskId === state.selectedTaskId);
@@ -47,6 +53,7 @@ export function pushNavSnapshot() {
     projId: state.projId,
     agentKey: state.agentKey,
     selectedTaskId: state.selectedTaskId,
+    activePanel: state.activePanel || null,
     historyScope: state.historyScope,
   };
   const last = state.navStack[state.navStack.length - 1];
@@ -56,6 +63,7 @@ export function pushNavSnapshot() {
     && last.agentKey === snap.agentKey
     && last.selectedTaskId === snap.selectedTaskId
     && last.projId === snap.projId
+    && last.activePanel === snap.activePanel
   ) {
     return;
   }
@@ -112,7 +120,12 @@ export function restoreNavSnapshot(targetIndex, { closePanel, refreshAll }) {
   state.historyScope = snap.historyScope || null;
   state.openPillTaskId = null;
   state.debugLocked = false;
-  closePanel();
+  if (snap.activePanel) {
+    state.activePanel = snap.activePanel;
+    document.getElementById('side-panel')?.classList.add('hidden');
+  } else {
+    closePanel();
+  }
   void refreshAll();
 }
 
@@ -219,12 +232,18 @@ export function renderEventCardHtml(m, focusClass, attrs) {
         </div>`;
       }).join('')}</div>`
     : `<div class="event-card-summary md-body">${renderMarkdown(String(card.summary || m.data?.content || ''))}</div>`;
+  const rawCardTs = m.ts || card.ts || m.data?.createdAt || '';
+  const cardTsDate = rawCardTs ? new Date(rawCardTs) : null;
+  const cardTimeLabel = (cardTsDate && !Number.isNaN(cardTsDate.getTime()))
+    ? `${String(cardTsDate.getMonth() + 1).padStart(2, '0')}-${String(cardTsDate.getDate()).padStart(2, '0')} ${String(cardTsDate.getHours()).padStart(2, '0')}:${String(cardTsDate.getMinutes()).padStart(2, '0')}`
+    : '';
   return `<div class="msg event-card-msg ${statusMeta.cls}${focusClass}"${attrs}>
     <div class="event-card-head">
       <div class="event-card-head-left">
         <span class="event-card-status ${statusMeta.cls}">${statusMeta.label}</span>
         ${sourceLabel ? `<span class="event-card-meta">来自 ${esc(sourceLabel)}</span>` : ''}
         ${taskLinkHtml}
+        ${cardTimeLabel ? `<span class="msg-channel-time" title="${esc(rawCardTs)}">${esc(cardTimeLabel)}</span>` : ''}
       </div>
       ${projectPill}
     </div>
@@ -308,6 +327,45 @@ export function parseIncomingAgentMessage(rawContent) {
   return { meta, subject, body };
 }
 
+export function classifyTaskDispatchSource(t, isImplicitView = false) {
+  const directive = String(t?.directive || '').trim();
+  const title = String(t?.title || '').trim();
+  const creator = String(t?.creatorId || '').trim();
+  if (
+    creator === 'auto-dispatch'
+    || directive.includes('来自 Bug 中心')
+    || directive.startsWith('[批量 Bug 派发清单')
+    || /^\[(BUG|FEAT)-\d+\]/i.test(title)
+  ) {
+    return {
+      label: creator === 'auto-dispatch' ? 'Bug 中心 · 自动派发' : 'Bug 中心派发',
+      isBugCenter: true,
+    };
+  }
+  if (t?.ticketId) {
+    return {
+      label: creator && creator !== 'user' ? `Ticket 派发 · ${formatOwnerLabel(creator)}` : 'Ticket 派发',
+      isBugCenter: false,
+    };
+  }
+  if (t?.parentTaskId) {
+    return {
+      label: `上级任务派发`,
+      isBugCenter: false,
+    };
+  }
+  if (creator && creator !== 'user') {
+    return {
+      label: isImplicitView ? `派发输入 · ${formatOwnerLabel(creator)}` : `外部派发 · ${formatOwnerLabel(creator)}`,
+      isBugCenter: false,
+    };
+  }
+  return {
+    label: isImplicitView ? '派发输入 · 显式 Agent' : '人类 · 任务派发',
+    isBugCenter: false,
+  };
+}
+
 export function resolveMessageChannelMeta(m, role) {
   const { proj, agent } = findCurrentSelection();
   const wsName = proj?.name ? String(proj.name).replace(/\s*项目$/, '') : '';
@@ -319,8 +377,22 @@ export function resolveMessageChannelMeta(m, role) {
   if (role === 'assistant') {
     return {
       side: 'left',
-      channel: m.data?.isTaskConclusion ? '任务总结' : '回复',
+      channel: m.data?.isTaskConclusion ? '任务结论' : '回复',
       actor: selfLabel,
+      isBugCenter: false,
+    };
+  }
+  if (
+    rawChannel.includes('bug')
+    || rawChannel.includes('auto-dispatch')
+    || content.startsWith('[批量 Bug 派发清单')
+    || content.includes('来自 Bug 中心')
+  ) {
+    return {
+      side: 'right',
+      channel: rawChannel.includes('auto-dispatch') ? 'Bug 中心 · 自动派发' : 'Bug 中心派发',
+      actor: 'Bug 中心',
+      isBugCenter: true,
     };
   }
   if (role === 'user') {
@@ -338,12 +410,13 @@ export function resolveMessageChannelMeta(m, role) {
       side: 'right',
       channel: channelLabel,
       actor: '外部输入',
+      isBugCenter: false,
     };
   }
   if (content.startsWith('[跨项目 Ticket')) {
-    return { side: 'right', channel: '跨项目 Ticket', actor: '外部回执' };
+    return { side: 'right', channel: '跨项目 Ticket', actor: '外部回执', isBugCenter: false };
   }
-  return { side: 'left', channel: '系统', actor: selfLabel };
+  return { side: 'left', channel: '系统', actor: selfLabel, isBugCenter: false };
 }
 
 export const LIVE_SESSION_STATUSES = ['created', 'queued', 'running', 'waiting', 'blocked'];
