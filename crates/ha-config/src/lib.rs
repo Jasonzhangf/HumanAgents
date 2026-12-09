@@ -146,13 +146,25 @@ mod tests {
         assert!(
             reviewer.contains("enabled_operations")
                 && reviewer.contains("finalize")
-                && reviewer.contains("blackbox"),
-            "reviewer prompt must enforce FSM/Operator rejection redlines"
+                && reviewer.contains("blackbox")
+                && reviewer.contains("是否双重实现")
+                && reviewer.contains("是否写了 fallback")
+                && reviewer.contains("是否硬编码")
+                && reviewer.contains("建议实现"),
+            "reviewer prompt must enforce FSM/Operator, dual-impl, fallback, hardcoding checks and require recommended replacement implementations"
         );
         let implicit = role_system_prompt(ha_types::ConsoleAgentRole::Implicit);
         assert!(implicit.contains("fsm-operator-architecture") && implicit.contains("enabled_operations"));
         let auditor = auditor_system_prompt();
-        assert!(auditor.contains("fsm-operator-architecture") && auditor.contains("enabled_operations"));
+        assert!(
+            auditor.contains("fsm-operator-architecture")
+                && auditor.contains("enabled_operations")
+                && auditor.contains("是否双重实现")
+                && auditor.contains("是否写了 Fallback")
+                && auditor.contains("是否硬编码")
+                && auditor.contains("建议实现"),
+            "auditor prompt must enforce dual-impl, fallback, hardcoding checks and require concrete recommended implementations"
+        );
         let explicit = role_system_prompt(ha_types::ConsoleAgentRole::Explicit);
         assert!(explicit.contains("subagentRole=\"reviewer\"") && explicit.contains("Verify Truth First"));
         let ceo = role_system_prompt(ha_types::ConsoleAgentRole::Ceo);
