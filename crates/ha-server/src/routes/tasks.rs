@@ -461,20 +461,22 @@ pub async fn patch_chat_queue_item(
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(body): Json<EditQueuePromptBody>,
 ) -> Response {
-    match st.runtime.edit_queued_prompt(&id, &body.text) {
-        Ok(item) => Json(json!({ "ok": true, "item": item })).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
-    }
+    super::json_ok_or_bad_request(
+        st.runtime
+            .edit_queued_prompt(&id, &body.text)
+            .map(|item| json!({ "ok": true, "item": item })),
+    )
 }
 
 pub async fn delete_chat_queue_item(
     State(st): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
-    match st.runtime.delete_queued_prompt(&id) {
-        Ok(removed) => Json(json!({ "ok": true, "removed": removed })).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
-    }
+    super::json_ok_or_bad_request(
+        st.runtime
+            .delete_queued_prompt(&id)
+            .map(|removed| json!({ "ok": true, "removed": removed })),
+    )
 }
 
 #[derive(Deserialize)]
@@ -490,26 +492,23 @@ pub async fn post_chat_queue_merge(
     State(st): State<AppState>,
     Json(body): Json<MergeQueuePromptsBody>,
 ) -> Response {
-    match st
-        .runtime
-        .merge_queued_prompts(&body.agent_key, &body.ids, body.text.as_deref())
-    {
-        Ok(item) => Json(json!({ "ok": true, "item": item })).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
-    }
+    super::json_ok_or_bad_request(
+        st.runtime
+            .merge_queued_prompts(&body.agent_key, &body.ids, body.text.as_deref())
+            .map(|item| json!({ "ok": true, "item": item })),
+    )
 }
 
 pub async fn post_chat_queue_steer(
     State(st): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
-    match st.runtime.promote_queued_prompt_to_steer(&id).await {
-        Ok(val) => {
+    super::json_ok_or_bad_request(
+        st.runtime.promote_queued_prompt_to_steer(&id).await.map(|val| {
             let _ = st.runtime.record_successful_request();
-            Json(val).into_response()
-        }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
-    }
+            val
+        }),
+    )
 }
 
 pub async fn post_task_kernel_tool(
@@ -524,30 +523,19 @@ pub async fn post_task_kernel_tool(
         .unwrap_or("")
         .trim();
     if tool_name.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": "missing tool name" })),
-        )
-            .into_response();
+        return super::json_ok_or_bad_request::<&str>(Err("missing tool name"));
     }
     let args: std::collections::BTreeMap<String, Value> = body
         .get("arguments")
         .and_then(|v| v.as_object())
         .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
         .unwrap_or_default();
-    match st.runtime.invoke_kernel_tool_http(&id, tool_name, args).await {
-        Ok(res) => Json(json!({
-            "ok": res.ok,
-            "tool": res.name,
-            "output": res.output,
-        }))
-        .into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": err.to_string() })),
-        )
-            .into_response(),
-    }
+    super::json_ok_or_bad_request(
+        st.runtime
+            .invoke_kernel_tool_http(&id, tool_name, args)
+            .await
+            .map(|res| json!({ "ok": res.ok, "tool": res.name, "output": res.output })),
+    )
 }
 
 #[derive(Deserialize)]
@@ -577,15 +565,11 @@ pub async fn post_agent_comm(
     AxumPath(key): AxumPath<String>,
     Json(body): Json<CommBody>,
 ) -> Response {
-    match st.runtime.send_agent_comm(
-        &key,
-        &body.to_agent_key,
-        body.subject.as_deref().unwrap_or("消息"),
-        &body.body,
-    ) {
-        Ok(()) => Json(json!({ "ok": true })).into_response(),
-        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
-    }
+    super::json_ok_or_bad_request(
+        st.runtime
+            .send_agent_comm(&key, &body.to_agent_key, body.subject.as_deref().unwrap_or("消息"), &body.body)
+            .map(|()| json!({ "ok": true })),
+    )
 }
 
 #[derive(Deserialize)]
@@ -623,13 +607,15 @@ pub async fn post_session_rerun(
     Json(body): Json<RerunBody>,
 ) -> Response {
     let _ = st.runtime.remove_chat_seq(&key, body.seq);
-    match st.runtime.receive_chat(&body.input, Some(&key), None, Vec::new()).await {
-        Ok(val) => {
-            let _ = st.runtime.record_successful_request();
-            Json(val).into_response()
-        }
-        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
-    }
+    super::json_ok_or_bad_request(
+        st.runtime
+            .receive_chat(&body.input, Some(&key), None, Vec::new())
+            .await
+            .map(|val| {
+                let _ = st.runtime.record_successful_request();
+                val
+            }),
+    )
 }
 
 pub async fn post_task_remove(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
@@ -653,10 +639,11 @@ pub async fn post_task_close(
         .actor
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
-    match st.runtime.close_task_by_actor(&id, &actor, b.note.as_deref()) {
-        Ok(t) => Json(json!({ "ok": true, "task": compact_projected_task(t) })).into_response(),
-        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": err.to_string() }))).into_response(),
-    }
+    super::json_ok_or_bad_request(
+        st.runtime
+            .close_task_by_actor(&id, &actor, b.note.as_deref())
+            .map(|t| json!({ "ok": true, "task": compact_projected_task(t) })),
+    )
 }
 
 pub async fn get_task_detail(
@@ -667,17 +654,19 @@ pub async fn get_task_detail(
 }
 
 pub async fn post_task_archive(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
-    match st.runtime.set_task_archived(&id, true) {
-        Ok(t) => Json(json!({ "ok": true, "task": compact_projected_task(t) })).into_response(),
-        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": err.to_string() }))).into_response(),
-    }
+    super::json_ok_or_bad_request(
+        st.runtime
+            .set_task_archived(&id, true)
+            .map(|t| json!({ "ok": true, "task": compact_projected_task(t) })),
+    )
 }
 
 pub async fn post_task_unarchive(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
-    match st.runtime.set_task_archived(&id, false) {
-        Ok(t) => Json(json!({ "ok": true, "task": compact_projected_task(t) })).into_response(),
-        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": err.to_string() }))).into_response(),
-    }
+    super::json_ok_or_bad_request(
+        st.runtime
+            .set_task_archived(&id, false)
+            .map(|t| json!({ "ok": true, "task": compact_projected_task(t) })),
+    )
 }
 
 #[derive(Deserialize)]
@@ -765,26 +754,22 @@ pub async fn post_checkpoint_edit(
     AxumPath((task_id, ckpt_id)): AxumPath<(String, String)>,
     Json(body): Json<EditCheckpointBody>,
 ) -> Response {
-    match st.runtime.edit_checkpoint(
-        &task_id,
-        &ckpt_id,
-        body.title.as_deref(),
-        body.summary.as_deref(),
-        body.detail.as_deref(),
-    ) {
-        Ok(t) => Json(json!({ "ok": true, "task": compact_projected_task(t) })).into_response(),
-        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": err.to_string() }))).into_response(),
-    }
+    super::json_ok_or_bad_request(
+        st.runtime
+            .edit_checkpoint(&task_id, &ckpt_id, body.title.as_deref(), body.summary.as_deref(), body.detail.as_deref())
+            .map(|t| json!({ "ok": true, "task": compact_projected_task(t) })),
+    )
 }
 
 pub async fn post_checkpoint_remove(
     State(st): State<AppState>,
     AxumPath((task_id, ckpt_id)): AxumPath<(String, String)>,
 ) -> Response {
-    match st.runtime.remove_checkpoint(&task_id, &ckpt_id) {
-        Ok(t) => Json(json!({ "ok": true, "task": compact_projected_task(t) })).into_response(),
-        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": err.to_string() }))).into_response(),
-    }
+    super::json_ok_or_bad_request(
+        st.runtime
+            .remove_checkpoint(&task_id, &ckpt_id)
+            .map(|t| json!({ "ok": true, "task": compact_projected_task(t) })),
+    )
 }
 
 #[derive(Deserialize)]
@@ -801,21 +786,12 @@ pub async fn post_task_escalate(
     Json(body): Json<EscalateBody>,
 ) -> Response {
     let kind = body.kind.unwrap_or(ha_types::ApprovalKind::Permission);
-    match st.runtime.escalate_task_blocked(
-        &id,
-        kind,
-        &body.reason,
-        body.requested_by
-            .as_deref()
-            .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY),
-    ) {
-        Ok(task) => Json(json!({ "ok": true, "task": task })).into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": err.to_string() })),
-        )
-            .into_response(),
-    }
+    let req_by = body.requested_by.as_deref().unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
+    super::json_ok_or_bad_request(
+        st.runtime
+            .escalate_task_blocked(&id, kind, &body.reason, req_by)
+            .map(|task| json!({ "ok": true, "task": task })),
+    )
 }
 
 #[derive(Deserialize)]
@@ -956,17 +932,10 @@ pub async fn post_batch_review_tasks(
     State(st): State<AppState>,
     Json(body): Json<BatchReviewTasksBody>,
 ) -> Response {
-    match st
-        .runtime
-        .batch_review_completed_tasks(&body.task_ids, body.focus.as_deref())
-    {
-        Ok(result) => (StatusCode::CREATED, Json(result)).into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": err.to_string() })),
-        )
-            .into_response(),
-    }
+    super::json_created_or_bad_request(
+        st.runtime
+            .batch_review_completed_tasks(&body.task_ids, body.focus.as_deref()),
+    )
 }
 
 pub async fn post_task_audit(
@@ -976,22 +945,11 @@ pub async fn post_task_audit(
 ) -> Response {
     let focus = body.and_then(|b| b.0.focus);
     let anchored_bug_ids = st.runtime.resolve_bug_ids_for_task(&id);
-    match st.runtime.create_task_audit(&id, focus.as_deref()) {
-        Ok(task) => (
-            StatusCode::CREATED,
-            Json(json!({
-                "ok": true,
-                "task": task,
-                "anchoredBugIds": anchored_bug_ids,
-            })),
-        )
-            .into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": err.to_string() })),
-        )
-            .into_response(),
-    }
+    super::json_created_or_bad_request(
+        st.runtime
+            .create_task_audit(&id, focus.as_deref())
+            .map(|task| json!({ "ok": true, "task": task, "anchoredBugIds": anchored_bug_ids })),
+    )
 }
 
 pub async fn post_ticket_audit(
@@ -1000,14 +958,11 @@ pub async fn post_ticket_audit(
     body: Option<Json<AuditTaskBody>>,
 ) -> Response {
     let focus = body.and_then(|b| b.0.focus);
-    match st.runtime.create_ticket_audit(&id, focus.as_deref()) {
-        Ok(task) => (StatusCode::CREATED, Json(json!({ "ok": true, "task": task }))).into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": err.to_string() })),
-        )
-            .into_response(),
-    }
+    super::json_created_or_bad_request(
+        st.runtime
+            .create_ticket_audit(&id, focus.as_deref())
+            .map(|task| json!({ "ok": true, "task": task })),
+    )
 }
 
 #[derive(Deserialize, Default)]
@@ -1021,14 +976,11 @@ pub async fn post_task_audit_rework(
     body: Option<Json<AuditReworkBody>>,
 ) -> Response {
     let note = body.and_then(|b| b.0.note);
-    match st.runtime.create_audit_rework_task(&id, note.as_deref()) {
-        Ok(task) => (StatusCode::CREATED, Json(json!({ "ok": true, "task": task }))).into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": err.to_string() })),
-        )
-            .into_response(),
-    }
+    super::json_created_or_bad_request(
+        st.runtime
+            .create_audit_rework_task(&id, note.as_deref())
+            .map(|task| json!({ "ok": true, "task": task })),
+    )
 }
 
 #[derive(Deserialize, Default)]
@@ -1042,17 +994,8 @@ pub async fn post_task_inspect_stall(
     AxumPath(id): AxumPath<String>,
     body: Option<Json<InspectStallBody>>,
 ) -> Response {
-    let target = body
-        .and_then(|b| b.0.target)
-        .unwrap_or_else(|| "superior".to_string());
-    match st.runtime.dispatch_stall_inspection(&id, &target) {
-        Ok(payload) => Json(payload).into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": err.to_string() })),
-        )
-            .into_response(),
-    }
+    let target = body.and_then(|b| b.0.target).unwrap_or_else(|| "superior".to_string());
+    super::json_ok_or_bad_request(st.runtime.dispatch_stall_inspection(&id, &target))
 }
 
 #[derive(Deserialize, Default)]

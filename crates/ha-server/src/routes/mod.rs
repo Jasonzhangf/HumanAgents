@@ -34,6 +34,14 @@ pub(crate) fn json_ok_or_bad_request<E: std::fmt::Display>(res: Result<Value, E>
     }
 }
 
+/// Uniform HTTP JSON adapter for `Result<Value, E>` (201 Created or 400 Bad Request).
+pub(crate) fn json_created_or_bad_request<E: std::fmt::Display>(res: Result<Value, E>) -> Response {
+    match res {
+        Ok(v) => (StatusCode::CREATED, Json(v)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
 /// Uniform `(StatusCode, Json<Value>)` adapter for domain handlers with configurable status codes.
 pub(crate) fn json_tuple_or_err<E: std::fmt::Display>(
     res: Result<Value, E>,
