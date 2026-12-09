@@ -491,7 +491,7 @@ impl KernelRuntime {
             let tid = snap.task_id.clone();
             match snap.status {
                 TaskStatus::Blocked => {
-                    // Only auto-wake Manager for internal Blocked tasks (not human-only WaitingUser).
+                    // Only auto-recover internal Blocked tasks (not human-only WaitingUser).
                     if snap
                         .pending_approval
                         .as_ref()
@@ -500,40 +500,120 @@ impl KernelRuntime {
                     {
                         continue;
                     }
-                    let dedup_key = format!("zombie-blocked:{tid}:{}", snap.updated_at);
+                    let target_tag = format!("[{tid}]");
+                    let has_live_adjudication = {
+                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                        st.tasks.values().any(|t| {
+                            !t.archived
+                                && t.task_id != tid
+                                && t.stage != Some(TaskStage::Closed)
+                                && matches!(
+                                    t.status,
+                                    TaskStatus::Created | TaskStatus::Queued | TaskStatus::Running
+                                )
+                                && t.title.contains(&target_tag)
+                        })
+                    };
+                    if has_live_adjudication {
+                        continue;
+                    }
+                    let retry_key = format!("zombie-blocked-v2:{tid}:{}", snap.updated_at);
+                    let now_unix = now.timestamp();
+                    let retry_cooldown_secs = (threshold_secs.max(600)) as i64;
+                    let (prev_attempts, last_wake_unix) = {
+                        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                        st.patrol_woken_parents
+                            .get(&retry_key)
+                            .and_then(|v| {
+                                let (a, ts) = v.split_once(':')?;
+                                Some((a.parse::<u32>().ok()?, ts.parse::<i64>().ok()?))
+                            })
+                            .unwrap_or((0, 0))
+                    };
+                    if prev_attempts > 0 && (now_unix - last_wake_unix) < retry_cooldown_secs {
+                        continue;
+                    }
+                    let base_owner = crate::escalation::escalate_flow::normalize_manager_approver(
+                        snap.pending_approval
+                            .as_ref()
+                            .map(|a| a.current_approver.as_str())
+                            .or(snap.current_owner.as_deref())
+                            .unwrap_or(""),
+                        snap.project_id.as_deref(),
+                    );
+                    if prev_attempts >= 2 {
+                        // Circuit-breaker: after 2 failed adjudication wakeups (Explicit + CEO),
+                        // converge the stuck internal Blocked task to terminal Failed so it never
+                        // hangs indefinitely in the Board/Session.
+                        let reason = format!(
+                            "[协调超时熔断] 内部协调任务「{}」（{tid}）已滞留 {idle_secs} 秒且 2 轮裁决唤醒后仍未收口，框架已自动将其收敛为终态 Failed，请按需在原业务 Ticket/Bug 入口重派。",
+                            snap.title
+                        );
+                        let mut fail_data = BTreeMap::new();
+                        fail_data.insert("code".into(), Value::String("coordination_timeout".into()));
+                        fail_data.insert("message".into(), Value::String(reason.clone()));
+                        fail_data.insert("reason".into(), Value::String(reason.clone()));
+                        let _ = self
+                            .store
+                            .append(&self.store.journal_path(&tid), "task.failed", fail_data);
+                        let rebuilt_failed = self.store.rebuild_task_snapshot(&tid);
+                        {
+                            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                            if let Some(rebuilt) = rebuilt_failed {
+                                st.tasks.insert(tid.clone(), rebuilt);
+                            } else if let Some(cur) = st.tasks.get_mut(&tid) {
+                                cur.status = TaskStatus::Failed;
+                                cur.pending_approval = None;
+                                cur.updated_at = chrono::Utc::now().to_rfc3339();
+                            }
+                            st.patrol_woken_parents.remove(&retry_key);
+                        }
+                        let _ = self.send_agent_comm(
+                            "framework-monitor",
+                            &base_owner,
+                            "内部协调超时已自动收敛",
+                            &reason,
+                        );
+                        self.broadcast_update(
+                            "task.updated",
+                            json!({ "taskId": tid, "status": "failed", "reason": "coordination_timeout" }),
+                        );
+                        recovered.push(tid);
+                        continue;
+                    }
+                    let wake_target = if prev_attempts == 0 {
+                        base_owner
+                    } else {
+                        ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
+                    };
                     {
                         let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-                        if st.patrol_woken_parents.contains_key(&dedup_key) {
-                            continue;
-                        }
-                        st.patrol_woken_parents.insert(dedup_key, "woken".into());
+                        st.patrol_woken_parents
+                            .insert(retry_key, format!("{}:{now_unix}", prev_attempts + 1));
                     }
-                    let owner = snap
-                        .current_owner
-                        .as_deref()
-                        .filter(|o| {
-                            matches!(
-                                ha_types::ConsoleAgentRole::from_agent_key(o),
-                                ha_types::ConsoleAgentRole::Explicit
-                                    | ha_types::ConsoleAgentRole::Ceo
-                            )
-                        })
-                        .map(ToString::to_string)
-                        .unwrap_or_else(|| self.resolve_registered_explicit_hub(&snap));
+                    let orig_reason = snap
+                        .pending_approval
+                        .as_ref()
+                        .map(|a| a.reason.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or("内部协调超时待裁决");
                     let notice = format!(
-                        "[生命周期守护 · 待裁决唤醒] 任务「{}」（{tid}）已在 Blocked 状态滞留 {idle_secs} 秒等待裁决。请按正规工程与架构规范立即审核并通过 approval.approve / approval.reject / task.close 推进。",
+                        "[生命周期守护 · 第 {} 轮待裁决唤醒] 任务「{}」（{tid}）已在 Blocked 状态滞留 {idle_secs} 秒等待裁决。原请示：{orig_reason}",
+                        prev_attempts + 1,
                         snap.title
                     );
                     let _ = self.send_agent_comm(
                         "framework-monitor",
-                        &owner,
-                        "待裁决任务超时提醒",
+                        &wake_target,
+                        "待裁决任务超时唤醒",
                         &notice,
                     );
-                    self.wake_explicit_hub_for_lifecycle(
-                        &owner,
-                        snap.project_id.as_deref(),
+                    self.wake_manager_for_approval_triage(
+                        &snap,
+                        &wake_target,
+                        "framework-monitor",
                         &notice,
+                        "",
                     );
                     recovered.push(tid);
                 }

@@ -1,6 +1,37 @@
 use crate::CreateTrustLevel;
 use super::*;
 
+/// Normalizes any internal approver/initiator candidate to a real Manager agent (`<projectId>:explicit`
+/// or `global:ceo`). Synthetic actors (`auto-dispatch`, `framework-monitor`, `user`) and non-manager
+/// roles (`:implicit`, `:reviewer`, `:planner`, `:worker`, `:auditor`, `:memory`, `:patrol`) NEVER
+/// hold approval tools and would otherwise silently drop escalation wakeups into a black hole.
+pub(crate) fn normalize_manager_approver(candidate: &str, project_id: Option<&str>) -> String {
+    let c = candidate.trim();
+    if c == "human" {
+        return "human".to_string();
+    }
+    if c.contains(':') && !c.starts_with("framework-") {
+        let role = ha_types::ConsoleAgentRole::from_agent_key(c);
+        if matches!(
+            role,
+            ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+        ) {
+            return c.to_string();
+        }
+        let pid = ha_types::project_id_from_agent_key(c);
+        if !pid.is_empty() && !ha_types::is_global_project(pid) {
+            return default_explicit_agent_for_project(pid);
+        }
+    }
+    if let Some(pid) = project_id
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && !ha_types::is_global_project(p))
+    {
+        return default_explicit_agent_for_project(pid);
+    }
+    DEFAULT_CEO_AGENT_KEY.to_string()
+}
+
 impl KernelRuntime {
     /// Resolve the canonical root lineage key & title for a task (root `ticket_id` if present
     /// on the task, any ancestor, or embedded `tkt-...` tag in title; otherwise root ancestor
@@ -184,8 +215,15 @@ impl KernelRuntime {
         ] {
             if let Some(c) = candidate {
                 let c = c.trim();
-                if !c.is_empty() && c != "user" {
-                    return normalize_to_explicit(c);
+                if !c.is_empty()
+                    && c != "user"
+                    && c != "auto-dispatch"
+                    && !c.starts_with("framework-")
+                {
+                    let normalized = normalize_manager_approver(c, cur.project_id.as_deref());
+                    if normalized != "human" {
+                        return normalized;
+                    }
                 }
             }
         }
@@ -341,22 +379,45 @@ impl KernelRuntime {
                 ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
             );
         let (current_approver, requires_human) = if agent_only {
-            let next_agent = if raw_approver == requested_by || raw_approver == "human" {
+            let candidate_next = if raw_approver == requested_by || raw_approver == "human" {
                 if my_role == ha_types::ConsoleAgentRole::Explicit {
                     ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
                 } else {
-                    ha_types::sibling_agent_key(requested_by, ha_types::ConsoleAgentRole::Explicit)
+                    ha_types::sibling_agent_key(
+                        requested_by,
+                        ha_types::ConsoleAgentRole::Explicit,
+                    )
                 }
             } else {
                 raw_approver
             };
+            let mut next_agent =
+                normalize_manager_approver(&candidate_next, snap.project_id.as_deref());
+            if next_agent == requested_by {
+                next_agent = ha_types::DEFAULT_CEO_AGENT_KEY.to_string();
+            }
             (next_agent, false)
         } else {
             match capability {
                 // Deliberate, single exception to the invariant: a human-only capability has no
                 // agent-layer granter, so the human layer IS the authoritative approver.
                 Some(_) => ("human".to_string(), true),
-                None => (raw_approver, requester_is_user_facing && raw_requires_human),
+                None => {
+                    let req_human = requester_is_user_facing && raw_requires_human;
+                    let approver = if req_human {
+                        raw_approver
+                    } else {
+                        let mut mgr = normalize_manager_approver(
+                            &raw_approver,
+                            snap.project_id.as_deref(),
+                        );
+                        if mgr == requested_by {
+                            mgr = ha_types::DEFAULT_CEO_AGENT_KEY.to_string();
+                        }
+                        mgr
+                    };
+                    (approver, req_human)
+                }
             }
         };
 
@@ -499,9 +560,10 @@ impl KernelRuntime {
         Ok(self.get_task(task_id).unwrap())
     }
 
-    /// Wake the Explicit Agent / CEO (`manager_key`) via single-runtime coalescing to decide on a
-    /// downstream `permission.request` / `ask.agent` autonomously without bothering the human.
-    fn wake_manager_for_approval_triage(
+    /// Wake the Explicit Agent / CEO (`manager_key`) by spawning a dedicated, trackable
+    /// adjudication task (deduped strictly by `[snap.task_id]`) so downstream `permission.request`
+    /// and `ask.agent` escalations are NEVER silently dropped or swallowed inside another task's journal.
+    pub(crate) fn wake_manager_for_approval_triage(
         self: &Arc<Self>,
         snap: &TaskSnapshot,
         manager_key: &str,
@@ -523,55 +585,28 @@ impl KernelRuntime {
             snap.title, snap.task_id, snap.task_id, snap.task_id, snap.task_id
         );
 
-        let target_role = ha_types::ConsoleAgentRole::from_agent_key(manager_key);
-        if !matches!(
-            target_role,
-            ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
-        ) {
+        let effective_manager_key =
+            normalize_manager_approver(manager_key, snap.project_id.as_deref());
+        if effective_manager_key == "human" {
             return;
         }
-        // Single-Runtime Explicit/CEO Coalescing: if manager already has a live runtime task,
-        // inject `task.input` instead of spawning extra runtimes.
-        let existing_live = {
+        let target_tag = format!("[{}]", snap.task_id);
+        let already_adjudicating = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            st.tasks
-                .values()
-                .find(|t| {
-                    !t.archived
-                        && t.task_id != snap.task_id
-                        && t.stage != Some(ha_types::TaskStage::Closed)
-                        && matches!(
-                            t.status,
-                            TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created
-                        )
-                        && (t.current_owner.as_deref() == Some(manager_key)
-                            || t.agent_key.as_deref() == Some(manager_key))
-                })
-                .map(|t| t.task_id.clone())
+            st.tasks.values().any(|t| {
+                !t.archived
+                    && t.task_id != snap.task_id
+                    && t.stage != Some(ha_types::TaskStage::Closed)
+                    && matches!(
+                        t.status,
+                        TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created
+                    )
+                    && t.title.contains(&target_tag)
+            })
         };
-        if let Some(existing_tid) = existing_live {
-            let mut inp = BTreeMap::new();
-            inp.insert("text".into(), Value::String(directive));
-            let _ = self
-                .store
-                .append(&self.store.journal_path(&existing_tid), "task.input", inp);
+        if already_adjudicating {
             return;
         }
-        // Never assign an autonomous adjudication task to a synthetic non-agent actor
-        // (such as "framework-monitor"); always route to the real project Explicit Agent or CEO.
-        let effective_manager_key = if manager_key.contains(':')
-            && !manager_key.starts_with("framework-")
-        {
-            manager_key.to_string()
-        } else if let Some(ref pid) = snap.project_id {
-            if ha_types::is_global_project(pid) {
-                DEFAULT_CEO_AGENT_KEY.to_string()
-            } else {
-                ha_types::default_explicit_agent_for_project(pid)
-            }
-        } else {
-            DEFAULT_CEO_AGENT_KEY.to_string()
-        };
         let target_proj = if effective_manager_key == DEFAULT_CEO_AGENT_KEY {
             Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string())
         } else {
@@ -590,7 +625,7 @@ impl KernelRuntime {
         // manager can autonomously adjudicate and close this task without mutating the business Ticket.
         let _ = self.create_task(
             crate::TaskCreateInput {
-                title: format!("自主裁决请示：{}", snap.title),
+                title: format!("自主裁决请示 [{}]：{}", snap.task_id, snap.title),
                 directive,
                 workspace_cwd: target_cwd,
                 project_id: target_proj,

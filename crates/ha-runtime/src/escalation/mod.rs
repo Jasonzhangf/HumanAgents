@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 mod approval;
-mod escalate_flow;
+pub(crate) mod escalate_flow;
 
 impl KernelRuntime {
     /// List all blocked/waiting tasks awaiting approval or feedback visible to `agent_key`
