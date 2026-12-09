@@ -599,6 +599,56 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       state.liveStreamScrollByTask.set(tid, { top: listEl.scrollTop, nearBottom: nearBot });
     }, { passive: true });
   };
+  const sessionScrollEl = document.getElementById('session-scroll');
+  const scrollBottomBtn = document.getElementById('session-scroll-bottom-btn');
+  const sessionScrollKey = `${agent?.key || ''}:${focusedTask?.taskId || 'main'}`;
+  const enteredNewSession = state.lastSessionScrollKey !== sessionScrollKey;
+  if (enteredNewSession) {
+    state.lastSessionScrollKey = sessionScrollKey;
+    state.sessionStickyBottom = true;
+  } else if (typeof state.sessionStickyBottom !== 'boolean') {
+    state.sessionStickyBottom = true;
+  }
+  const syncScrollBottomBtn = () => {
+    if (!sessionScrollEl || !scrollBottomBtn) return;
+    const dist = sessionScrollEl.scrollHeight - sessionScrollEl.scrollTop - sessionScrollEl.clientHeight;
+    const canScroll = sessionScrollEl.scrollHeight > sessionScrollEl.clientHeight + 48;
+    const show = canScroll && dist > 48 && !state.sessionStickyBottom;
+    scrollBottomBtn.classList.toggle('hidden', !show);
+  };
+  const scrollSessionToBottom = (smooth = false) => {
+    if (!sessionScrollEl) return;
+    sessionScrollEl._programmaticScroll = true;
+    if (smooth && typeof sessionScrollEl.scrollTo === 'function') {
+      sessionScrollEl.scrollTo({ top: sessionScrollEl.scrollHeight, behavior: 'smooth' });
+    } else {
+      sessionScrollEl.scrollTop = sessionScrollEl.scrollHeight;
+    }
+    requestAnimationFrame(() => {
+      sessionScrollEl._programmaticScroll = false;
+      syncScrollBottomBtn();
+    });
+  };
+  if (sessionScrollEl && sessionScrollEl.dataset.stickyBottomBound !== '1') {
+    sessionScrollEl.dataset.stickyBottomBound = '1';
+    sessionScrollEl.addEventListener('scroll', () => {
+      if (sessionScrollEl._programmaticScroll) return;
+      const dist = sessionScrollEl.scrollHeight - sessionScrollEl.scrollTop - sessionScrollEl.clientHeight;
+      state.sessionStickyBottom = dist <= 48;
+      syncScrollBottomBtn();
+    }, { passive: true });
+  }
+  if (scrollBottomBtn && scrollBottomBtn.dataset.jumpBottomBound !== '1') {
+    scrollBottomBtn.dataset.jumpBottomBound = '1';
+    scrollBottomBtn.addEventListener('click', () => {
+      state.sessionStickyBottom = true;
+      scrollBottomBtn.classList.add('hidden');
+      scrollSessionToBottom(true);
+      const liveList = document.querySelector('#focused-task-journal-stream .live-stream-list');
+      if (liveList) liveList.scrollTop = liveList.scrollHeight;
+    });
+  }
+
   if (chatFeedEl.dataset.lastHtml !== itemsHtml) {
     const prevContainer = document.getElementById('focused-task-journal-stream');
     const prevTid = prevContainer?.getAttribute('data-journal-task');
@@ -614,6 +664,15 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     restoreFoldState(chatFeedEl, chatFolds);
     restoreScrollState(chatFeedEl, chatScroll, { restoreRootTop: true });
     restoreWaitingInputFocus(chatFeedEl, chatFocus);
+    if (state.sessionStickyBottom) {
+      scrollSessionToBottom(false);
+    } else {
+      syncScrollBottomBtn();
+    }
+  } else if (enteredNewSession && state.sessionStickyBottom) {
+    scrollSessionToBottom(false);
+  } else {
+    syncScrollBottomBtn();
   }
   chatFeedEl._lastRenderChatArgs = { agent, activeTasksEl };
   if (chatFeedEl.dataset.fullDirectiveBound !== '1') {
@@ -722,7 +781,16 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
             else openFolds.delete(fk);
           });
         });
-        newList.scrollTop = prevScrollTop;
+        if (wasNearBottom) {
+          newList.scrollTop = newList.scrollHeight;
+        } else {
+          newList.scrollTop = prevScrollTop;
+        }
+      }
+      if (state.sessionStickyBottom) {
+        scrollSessionToBottom(false);
+      } else {
+        syncScrollBottomBtn();
       }
     }).catch(() => {});
   }

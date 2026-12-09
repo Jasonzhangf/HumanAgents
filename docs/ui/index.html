@@ -90,9 +90,14 @@
         </div>
 
         <div class="session-wrap" id="agent-session">
-          <div class="session-scroll" id="session-scroll">
-            <div class="chat-feed" id="chat-feed" aria-label="对话流"></div>
-            <div class="active-tasks" id="active-tasks" aria-label="任务进度"></div>
+          <div class="session-scroll-host">
+            <div class="session-scroll" id="session-scroll">
+              <div class="chat-feed" id="chat-feed" aria-label="对话流"></div>
+              <div class="active-tasks" id="active-tasks" aria-label="任务进度"></div>
+            </div>
+            <button type="button" class="scroll-to-bottom-btn hidden" id="session-scroll-bottom-btn" title="回到最新消息" aria-label="回到底部">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v10M3.5 8.5L8 13l4.5-4.5"/></svg>
+            </button>
           </div>
 
           <div class="debug-bar hidden" id="rerun-banner">
