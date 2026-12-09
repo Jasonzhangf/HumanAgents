@@ -40,6 +40,10 @@ HumanAgent 是独立的长程器官式 Harness。它拥有器官、任务、指�
   1. 唯一写入口与读出口：`bugs.jsonl` 仅允许 `crates/ha-runtime/src/bugs.rs` 读写（`bugs_journal_path` 私有），`tickets.jsonl` 仅允许 `crates/ha-runtime/src/tickets.rs` 读写（`tickets_journal_path` 私有）；主票与子票关闭一律经 `resolve_or_reject_ticket_inner` / `close_sub_ticket` 单出口完成写盘、Bug 级联与 SSE 广播，严禁外部模块旁路直写。
   2. 状态机与重开不变量：`bug.reopened` 与显式回退 `open`/`reopened` 时必须清空旧 `resolution`；驳回历史僵死 Ticket 严禁回退已 `resolved`/`closed` 的 Bug；深度审计只针对 Bug/Feature 档案，不针对过程 Task。
   3. 全局防卡死单向收敛：`reconcile_global_ticket_and_bug_states` 沿 `Task -> Ticket -> Bug` 单向依赖在巡检周期与 `POST /api/system/reconcile-states` 中幂等运行，自动收口已结束/已归档任务对应的滞留 Ticket 与无活动任务的滞留 Bug。
+- 派发字段硬校验与防伪独立 Review 验收门禁红线：
+  1. 派发入口先分类再卡字段：`simple` / `fast` / `search` / `discussion` 任务免挂 `bugIds` 与系统性 Review；凡 `bug` / `debug` / `feature` / `dev` / `work` 工程类派发（`ticket.create` 与顶层 `task.create`）必须在派发入口强制校验有效且未关闭的匹配 `bugIds`（`bug`/`debug` 须挂 `BUG-*`，`feature` 须挂 `FEAT-*`，`dev`/`work` 须挂有效未关闭 `BUG-*` 或 `FEAT-*`），严禁静默丢弃无效 ID、严禁省略 `taskKind` 或使用模糊 `kind="task"`。
+  2. 独立 `.md` Review 报告与防伪 Ticket 留痕：独立只读 Reviewer 必须通过专属工具 `review.write_report` 写入独立 `.md` 审查报告（严禁内联文本代替报告）并在 `turn.end` 显式携带 `verdict` 与 `reportPath`；内核自动签发不可伪造的 `ReviewReceipt`（含 `reviewTicketId`、模型、结论、摘要、`.md` 路径）并同步写入父任务日志与 `tickets.jsonl` 父/根 Ticket。
+  3. 强验收卡控：`debug` / `dev` / `work` 任务在 `turn.end(succeeded)`、`ticket.resolve`、`task.close(succeeded)` 时硬校验最新 `ReviewReceipt` 必须为 `verdict == "ok"` 且独立 `.md` 文件存在非空，否则直接拒收（错就错，无放行兜底）。
 - 当前项目处于开发阶段，未进入生产。开发所需的安装、重建与本地实例重启可直接执行，不需逐次请示；生产环境变更仍须单独授权。
 - 记忆 agent 与 MVP 主线彼此独立。记忆 agent 不可用不阻断任务交付；记忆 agent 只整理记忆、发现冲突并等待用户裁决，不替 master 宣称完成。
 - 潜意识必须可观测但默认不直接呈现给人：Pipeline Observation 只读展示节点树、状态、输入/输出和证据，支持 drawer、递归 scope、面包屑返回；不能在观测界面消费需求、修改队列、重试 operation 或执行 steer。

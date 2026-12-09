@@ -43,7 +43,8 @@ pub use tickets::{apply_ticket_journal_entry, fold_ticket_journal, TicketProject
 pub use turn_loop::AgentDebugContextProjection;
 pub use patrol_timer_runtime::{PatrolSubscription, PatrolTickOutcome, TimerScheduleRecord};
 pub use projection::{
-    AgentNode, ProjectNode, ProjectedTask, TaskLiveStats, WorkspaceNode, WorkspaceRegistry,
+    AgentNode, CallChainStallDiagnosis, ProjectNode, ProjectedTask, TaskLiveStats, WorkspaceNode,
+    WorkspaceRegistry, DEFAULT_STALL_SUSPECT_SECS,
 };
 pub use task_lifecycle::CreateTrustLevel;
 
@@ -475,6 +476,31 @@ impl KernelRuntime {
         }
     }
 
+    /// Returns `true` iff `tid` has a persisted inbound input (`task.input` / `task.created` /
+    /// `task.reopened`) strictly AFTER its latest `turn.end` / `task.closed` / `task.completed` /
+    /// `task.failed` / `task.stopped`, meaning the turn was cut off mid-flight before finishing.
+    fn has_unfinished_inbound_turn(&self, tid: &str) -> bool {
+        let entries = self.store.replay(&self.store.journal_path(tid));
+        let mut last_inbound_seq: u64 = 0;
+        let mut last_finished_seq: u64 = 0;
+        for e in entries {
+            match e.kind.as_str() {
+                "task.input" | "task.created" | "task.reopened" => {
+                    if e.seq > last_inbound_seq {
+                        last_inbound_seq = e.seq;
+                    }
+                }
+                "turn.end" | "task.closed" | "task.completed" | "task.failed" | "task.stopped" => {
+                    if e.seq > last_finished_seq {
+                        last_finished_seq = e.seq;
+                    }
+                }
+                _ => {}
+            }
+        }
+        last_inbound_seq > last_finished_seq
+    }
+
     fn load_and_recover(self: &Arc<Self>, skip_recovery: bool) {
         let task_ids = self.store.list_task_ids();
         let mut interrupted_notices: Vec<(String, String, Option<String>, TaskStatus, String)> = Vec::new();
@@ -538,7 +564,15 @@ impl KernelRuntime {
                 // owned and recovered by `recover_running_design_sessions()`; never double-enqueue
                 // their inner task_id in generic boot recovery.
                 let is_design_inner = snap.is_design_member();
-                if !Self::is_shared_main_session_task(&snap) && !is_paused && !is_design_inner {
+                // If a shared Explicit/CEO Main Session was interrupted mid-turn while actively
+                // handling a fresh inbound user message or Ticket (`task.input` after last `turn.end`),
+                // recover it automatically so manual dispatches never stall in IDLE after OTA restart!
+                let shared_main_has_unfinished_turn = Self::is_shared_main_session_task(&snap)
+                    && self.has_unfinished_inbound_turn(&tid);
+                if (!Self::is_shared_main_session_task(&snap) || shared_main_has_unfinished_turn)
+                    && !is_paused
+                    && !is_design_inner
+                {
                     interrupted_notices.push((
                         tid.clone(),
                         holder,
@@ -2618,7 +2652,7 @@ mod tests {
         );
 
         // 3b) Now that no children are in-flight and NO `ok` ReviewReceipt exists,
-        //     attempting final `turn.end(succeeded)` on parent MUST be rejected by ReviewReceipt gate!
+        //     attempting final `turn.end(succeeded)` on parent MUST be rejected by the hard ReviewReceipt gate!
         let parent_after_rej = rt.get_task(&pid).unwrap().snapshot;
         let blocked_end = rt
             .handle_kernel_tool(
@@ -2637,13 +2671,57 @@ mod tests {
             )
             .await
             .unwrap();
-        // ReviewReceipt gate was intentionally ablated from a hard deadlock to soft guidance;
-        // verify turn.end succeeds cleanly without deadlocking.
-        assert!(blocked_end.ok, "turn.end should not hard-deadlock after ReviewReceipt gate ablation");
+        assert!(
+            !blocked_end.ok,
+            "turn.end MUST be rejected when latest ReviewReceipt is rejected / missing ok standalone .md report"
+        );
 
-        // 4) Complete the reviewer with ok via `turn.end` ->
-        //    MUST succeed on first try and automatically mint runtime `ReviewReceipt(ok)` on parent!
+        // 4) Inline-only reviewer `turn.end` without `review.write_report` MUST be rejected,
+        //    and after calling `review.write_report` + `turn.end(verdict="ok", reportPath=...)`,
+        //    parent `turn.end(succeeded)` MUST pass the hard acceptance gate!
         let rev_snap2 = rt.get_task(&rev_tid).unwrap().snapshot;
+        let inline_rev_end = rt
+            .handle_kernel_tool(
+                &rev_tid,
+                &rev_snap2,
+                "global:implicit",
+                &ha_types::ToolCall {
+                    call_id: "c-rev-inline-end".into(),
+                    name: "turn.end".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "verdict": "ok",
+                        "summary": "仅内联文本试图通过审查",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            !inline_rev_end.ok,
+            "inline-only reviewer turn.end without standalone .md report MUST be rejected"
+        );
+        let write_rep = rt
+            .handle_kernel_tool(
+                &rev_tid,
+                &rev_snap2,
+                "global:implicit",
+                &ha_types::ToolCall {
+                    call_id: "c-rev-write-md".into(),
+                    name: "review.write_report".into(),
+                    arguments: mk_args(json!({
+                        "title": "独立复核报告",
+                        "content": "# Review Report\n\n- Gate 1: Verified root cause fix and tests pass.\n- Gate 2: Matches plan scope.\n- Verdict: ok\n",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(write_rep.ok, "reviewer review.write_report must succeed: {}", write_rep.output);
+        let rep_json: serde_json::Value = serde_json::from_str(&write_rep.output).unwrap();
+        let report_path = rep_json["reportPath"].as_str().unwrap().to_string();
         let rev_end = rt
             .handle_kernel_tool(
                 &rev_tid,
@@ -2654,6 +2732,8 @@ mod tests {
                     name: "turn.end".into(),
                     arguments: mk_args(json!({
                         "outcome": "succeeded",
+                        "verdict": "ok",
+                        "reportPath": report_path,
                         "summary": "独立复核通过",
                     })),
                 },
@@ -3652,12 +3732,14 @@ mod tests {
         for idx in 1..=2 {
             rejected_snap.review_receipts.push(ha_types::ReviewReceipt {
                 receipt_id: format!("rev-rej-{idx}"),
+                review_ticket_id: None,
                 reviewer_task_id: format!("task-rev-{idx}"),
                 reviewer_agent_key: implicit_key.clone(),
                 reviewer_provider: None,
                 reviewer_model: None,
                 verdict: "rejected".into(),
                 summary: "rejected".into(),
+                report_path: None,
                 issued_at: chrono::Utc::now().to_rfc3339(),
             });
         }

@@ -1025,6 +1025,30 @@ pub async fn post_task_audit_rework(
 }
 
 #[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectStallBody {
+    pub target: Option<String>,
+}
+
+pub async fn post_task_inspect_stall(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<InspectStallBody>>,
+) -> Response {
+    let target = body
+        .and_then(|b| b.0.target)
+        .unwrap_or_else(|| "superior".to_string());
+    match st.runtime.dispatch_stall_inspection(&id, &target) {
+        Ok(payload) => Json(payload).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
 pub struct StopBody {
     reason: Option<String>,
 }

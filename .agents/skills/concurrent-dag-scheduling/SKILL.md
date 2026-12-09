@@ -47,7 +47,10 @@ description: HumanAgent 最小必要性主线编排、分级门禁（小任务�
 1. 子 Worker 在完成本写域改动与适用验证后，默认拥有本地 `git commit` 权限，汇报 commit SHA；严禁 `git push` 或擅自开 PR。
 2. 全部主线子任务完成后，由项目隐式编排 Agent（`:implicit`）在通过适用验收/Review 后统一 `git push` 与提交 PR，并将 PR URL、commit SHA 与结论回传派发方收口。
 
-## 四、任务完结后的轻量收口核对
+## 四、任务完结后的轻量收口核对与交付前 ERP 主动 Review
 收到子任务完结/失败通知时：
 1. 若上游主线节点失败：优先在原主线内修好该阻断节点（非 P0/P1 旁支仅记 Bug 不插队）。
-2. 若主线目标已满足：立即进入收口验收，严禁借“重评”名义追加新旁支或无止境扩面。
+2. 若主线目标已满足：进入收口前先核对 ERP 验收门禁（详见 `internal-collaboration-ticket` Skill）：
+   - `simple` / `fast` / `search` 任务免系统性 Review，直接交付。
+   - `debug` / `dev` / `work` 任务（含迁移前已在途执行的同类任务）交付前必须主动派发独立只读 `subagentRole="reviewer"`，由 Reviewer 调用 `review.write_report` 生成独立 `.md` 报告并通过 `turn.end(verdict="ok", reportPath="...")` 签发 `ReviewReceipt` 挂入 Ticket 后，再执行 `ticket.resolve` 与 `turn.end(succeeded)`。
+3. 严禁借“重评”名义追加新旁支或无止境扩面。

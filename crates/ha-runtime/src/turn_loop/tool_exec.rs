@@ -359,6 +359,14 @@ impl KernelRuntime {
             sandbox: &effective_sandbox,
         };
         self.note_task_live_tool_calls(task_id, tool_calls.len() as u64);
+        if let Some(first_tool) = tool_calls.first() {
+            let label = if tool_calls.len() > 1 {
+                format!("执行工具：{} 等 {} 项", first_tool.name, tool_calls.len())
+            } else {
+                format!("执行工具：{}", first_tool.name)
+            };
+            self.note_task_live_activity(task_id, Some(&label));
+        }
         let mut turn_ended = false;
 
         // Step 1 (Pure): Authorize every tool call BEFORE parallel vs sequential planning.

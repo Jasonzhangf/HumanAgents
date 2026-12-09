@@ -297,7 +297,8 @@ pub fn read_only_subagent_tools(role: SubagentRole) -> Option<&'static [&'static
             "turn.end",
         ]),
         // Reviewer: independent read-only code & memory reviewer.
-        // Zero file writes, zero bug mutations, zero human-interactive tools; keeps `ask.agent` for clarification.
+        // Zero workspace file writes, zero bug mutations, zero human-interactive tools;
+        // uses dedicated `review.write_report` to emit its standalone `.md` report under `~/.humanagent/reviews/`.
         SubagentRole::Reviewer => Some(&[
             "read_file",
             "exec_command",
@@ -312,6 +313,7 @@ pub fn read_only_subagent_tools(role: SubagentRole) -> Option<&'static [&'static
             "task.inspect",
             "bug.search",
             "ask.agent",
+            "review.write_report",
             "turn.end",
         ]),
         // Deep Audit Agent: strictly read-only code/git/task/ticket inspection + `turn.end`.

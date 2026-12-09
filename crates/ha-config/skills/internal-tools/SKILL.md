@@ -24,13 +24,14 @@ description: HumanAgent 全量内置内核工具速查与零探路规范（覆�
 
 ## 3. 任务、Ticket、Bug 与协作工具
 - `scope.status()` / `board.read()` / `session.list()` / `checkpoint.read()`：查询已注册项目、任务看板与检查点。
-- `task.create({ title, directive, taskKind?, toAgentKey?, parentTaskId?, dependsOn?, writeScope? })`：创建任务或子任务。
+- `task.create({ title, directive, taskKind, bugIds?, ticketId?, toAgentKey?, parentTaskId?, dependsOn?, writeScope?, subagentRole? })`：创建任务或子任务（顶层派发必填 `taskKind`：`simple`/`fast`/`search` 免挂单，`debug`/`dev`/`work` 须挂有效 `bugIds`；`subagentRole="reviewer"` 派发独立只读审查者）。
 - `task.update` / `task.handoff` / `task.inspect` / `task.resume` / `task.close`：任务生命周期管理。
-- `ticket.create` / `ticket.list` / `ticket.update` / `ticket.resolve` / `ticket.reject`：跨项目 Ticket 协作。
-- `bug.search` / `bug.create` / `bug.reopen` / `bug.update`：Bug 追踪与查重。
+- `ticket.create({ projectId, kind, title, description, bugIds?, assigneeAgentKey? })` / `ticket.list` / `ticket.update` / `ticket.resolve` / `ticket.reject`：Ticket ERP 协作（`kind` 严禁填模糊 `task`；工程单 `ticket.resolve` 强卡独立 `.md` Review 回执，作废/重复走 `ticket.reject`）。
+- `review.write_report({ content, title? })`：独立只读 Reviewer 专属工具，将独立 Markdown 审查报告写入 `~/.humanagent/reviews/*.md` 并返回 `reportPath`（供 `turn.end` 签发不可伪造的 `ReviewReceipt`）。
+- `bug.search` / `bug.create` / `bug.reopen` / `bug.update`：Bug / Feature 追踪与查重。
 - `comm.send` / `comm.inbox`：显式 Agent 间消息通信。
 - `permission.request` / `approval.approve` / `approval.reject` / `approval.escalate` / `ask.user` / `ask.agent`：审批与人机交互。
-- `plan.update` / `timer.schedule` / `turn.end({ outcome, summary })`：计划清单、定时器与轮次收口。
+- `plan.update` / `timer.schedule` / `turn.end({ outcome, summary, verdict?, reportPath? })`：计划清单、定时器与轮次收口（Reviewer 结束时必传 `verdict` 与 `review.write_report` 返回的 `reportPath`）。
 
 
 ## 4. `task.inspect` 主动观测与受阻/无响应子任务处置指南

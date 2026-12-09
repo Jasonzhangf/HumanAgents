@@ -124,6 +124,7 @@ fn parse_stored_memory_entries(
         let fallback_title = match scope {
             "user_preference" => "用户偏好与习惯画像",
             "global_memory" => "全局架构与工程记忆",
+            "erp_skill" => "ERP 流程与 Skill 演进记录",
             _ => "项目语义记忆文档",
         };
         items.push(json!({
@@ -167,6 +168,15 @@ impl KernelRuntime {
                     "user_preference",
                     None,
                     "memory/user-preferences.md",
+                ));
+            }
+            let erp_path = mem_dir.join("erp-improvements.md");
+            if let Ok(raw) = std::fs::read_to_string(&erp_path) {
+                items.extend(parse_stored_memory_entries(
+                    &raw,
+                    "erp_skill",
+                    None,
+                    "memory/erp-improvements.md",
                 ));
             }
         }
@@ -736,6 +746,166 @@ mod tests {
         );
         let after = rt.build_scoped_core_memory_prompt(ha_types::ConsoleAgentRole::Implicit, Some("proj-a"));
         assert_eq!(before, after, "unapproved/stream memory must never mutate cached core memory prefix");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn memory_agent_erp_skill_proposal_updates_skill_doc_on_approval_and_survives_builtin_refresh() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-mem-erp-skill-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws_dir = dir.join("ws-erp");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("ErpWS", &ws_dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+        let mem_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Memory);
+
+        // 1) Simulate a closed root task that hit an ERP gate rejection during execution
+        let root_task = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "修复导出超时".into(),
+                    directive: "根因修复并交付".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    creator_id: Some("user".into()),
+                    workspace_cwd: Some(ws_dir.display().to_string()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let mut tool_err = BTreeMap::new();
+        tool_err.insert("name".into(), Value::String("ticket.create".into()));
+        tool_err.insert("ok".into(), Value::Bool(false));
+        tool_err.insert(
+            "output".into(),
+            Value::String("[ERP 派发门禁拒绝] 禁止使用模糊类型 kind=\"task\"".into()),
+        );
+        rt.store
+            .append(&rt.store.journal_path(&root_task.snapshot.task_id), "tool.result", tool_err)
+            .unwrap();
+
+        let mem_tid = rt
+            .activate_memory_agent_for_closed_task(&root_task.snapshot, "succeeded")
+            .expect("memory agent should activate on closed user root task");
+        let mem_snap = rt.get_task(&mem_tid).unwrap().snapshot;
+        assert!(
+            mem_snap.directive.contains("ERP 流程摩擦与执行错误信号")
+                && mem_snap.directive.contains("禁止使用模糊类型 kind=\"task\"")
+                && mem_snap.directive.contains("scope=\"erp_skill\""),
+            "memory agent directive must surface ERP friction signals and erp_skill instructions"
+        );
+
+        let mk_args = |v: Value| -> BTreeMap<String, Value> {
+            v.as_object()
+                .cloned()
+                .map(|m| m.into_iter().collect())
+                .unwrap_or_default()
+        };
+
+        // 2) Missing or path-traversal targetSkill MUST fail explicitly
+        for bad_target in ["", "../escape", "foo/bar"] {
+            let bad = rt
+                .handle_kernel_tool(
+                    &mem_tid,
+                    &mem_snap,
+                    &mem_key,
+                    &ha_types::ToolCall {
+                        call_id: "mem-bad-skill".into(),
+                        name: "memory.propose_approval".into(),
+                        arguments: mk_args(json!({
+                            "scope": "erp_skill",
+                            "targetSkill": bad_target,
+                            "title": "非法路径",
+                            "content": "should reject",
+                        })),
+                    },
+                    &[],
+                )
+                .await
+                .unwrap();
+            assert!(!bad.ok, "invalid targetSkill `{bad_target}` MUST be rejected");
+        }
+
+        // 3) Valid `scope="erp_skill"` proposal lands in pending memory WITHOUT editing SKILL.md yet
+        let skill_path = dir.join("skills").join("internal-collaboration-ticket").join("SKILL.md");
+        let before_skill = std::fs::read_to_string(&skill_path).unwrap();
+        let prop = rt
+            .handle_kernel_tool(
+                &mem_tid,
+                &mem_snap,
+                &mem_key,
+                &ha_types::ToolCall {
+                    call_id: "mem-erp-prop".into(),
+                    name: "memory.propose_approval".into(),
+                    arguments: mk_args(json!({
+                        "scope": "erp_skill",
+                        "projectId": proj_id,
+                        "targetSkill": "internal-collaboration-ticket",
+                        "title": "建单前先区分轻任务与工程单，禁用 kind=task",
+                        "content": "### 适用角色与阶段\nCEO / Explicit 建单阶段。\n### 明确动作与可选路径\n简单问答填 simple/fast；开发排障先 bug.create 再填 debug/dev/work + bugIds。",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(prop.ok, "valid erp_skill proposal must succeed: {}", prop.output);
+        let entry_id = serde_json::from_str::<Value>(&prop.output).unwrap()["entry"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            std::fs::read_to_string(&skill_path).unwrap(),
+            before_skill,
+            "SKILL.md MUST NOT be modified before explicit user approval"
+        );
+
+        // 4) User approves -> updates BOTH memory/erp-improvements.md AND skills/internal-collaboration-ticket/SKILL.md!
+        assert!(rt.resolve_pending_memory(&entry_id, true));
+        let updated_skill = std::fs::read_to_string(&skill_path).unwrap();
+        assert!(
+            updated_skill.contains(ha_config::APPROVED_SKILL_UPDATES_MARKER)
+                && updated_skill.contains(&format!("<!-- mem:{entry_id} -->"))
+                && updated_skill.contains("建单前先区分轻任务与工程单，禁用 kind=task"),
+            "approved erp_skill MUST update target SKILL.md"
+        );
+        let stored = rt.list_stored_memories(None);
+        let stored_items = stored["items"].as_array().unwrap();
+        assert!(
+            stored_items.iter().any(|it| it["id"].as_str() == Some(entry_id.as_str())
+                && it["scope"].as_str() == Some("erp_skill")),
+            "approved erp_skill must appear in stored memories under memory/erp-improvements.md"
+        );
+
+        // 5) Builtin skill refresh on daemon restart / OTA upgrade MUST preserve user-approved ERP updates!
+        ha_config::install_builtin_skills(&dir);
+        let after_refresh = std::fs::read_to_string(&skill_path).unwrap();
+        assert!(
+            after_refresh.contains(ha_config::APPROVED_SKILL_UPDATES_MARKER)
+                && after_refresh.contains(&format!("<!-- mem:{entry_id} -->"))
+                && after_refresh.contains("建单前先区分轻任务与工程单，禁用 kind=task"),
+            "install_builtin_skills refresh MUST preserve approved ERP skill updates"
+        );
+
+        // 6) Removing/revoking the entry cleanly strips it from BOTH SKILL.md and memory/erp-improvements.md
+        assert!(rt.resolve_pending_memory(&entry_id, false));
+        let cleaned_skill = std::fs::read_to_string(&skill_path).unwrap();
+        assert!(
+            !cleaned_skill.contains(&format!("<!-- mem:{entry_id} -->")),
+            "revoking erp_skill must cleanly remove its block from SKILL.md"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

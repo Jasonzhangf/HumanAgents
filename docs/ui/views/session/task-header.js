@@ -15,6 +15,10 @@ import {
 } from '../../operators/status-selector.js';
 import { esc, formatOwnerLabel } from '../../operators/task-tree.js';
 import { formatElapsed, renderMarkdown } from '../../operators/checkpoint-view.js';
+import {
+  renderLastActivitySpanHtml,
+  renderStallBadgeHtml,
+} from '../../operators/task-activity.js';
 import { captureFoldState, restoreFoldState } from '../../operators/fold-state.js';
 import { captureScrollState, restoreScrollState } from '../../operators/scroll-preserve.js';
 import { captureWaitingInputFocus, restoreWaitingInputFocus } from './composer-bar.js';
@@ -522,6 +526,10 @@ export function renderTaskPills(taskPillBarEl) {
     const timer = hasRunning
       ? `<span class="live-timer" data-started-at="${esc(activeTimerAnchor)}">${formatElapsed(activeTimerAnchor)}</span>`
       : '';
+    const lastActPill = hasRunning
+      ? renderLastActivitySpanHtml(root, allTaskList, { prefix: '最近 ', compact: true })
+      : '';
+    const stallPill = hasRunning ? renderStallBadgeHtml(root, allTaskList) : '';
     const ownerLabel = formatOwnerLabel(root.currentOwner || root.agentKey);
     const roleTag = root.subagentRole ? `[${root.subagentRole}] ` : `[${ownerLabel}] `;
     const shortTitle = root.title.length > 16 ? `${root.title.slice(0, 16)}…` : root.title;
@@ -538,7 +546,7 @@ export function renderTaskPills(taskPillBarEl) {
       : (treeStatus.effectiveStatus === 'blocked'
         ? '受阻待协调'
         : (treeStatus.effectiveStatus === 'waiting' ? '等待补充信息' : (root.semanticStage || root.status)));
-    return `<button type="button" class="task-pill ${esc(treeStatus.effectiveStatus)}${isOpen ? ' is-open' : ''}" data-pill-task="${esc(root.taskId)}">${dot}<span>${esc(roleTag)}${esc(shortTitle)}</span>${childBadge}<span class="muted">${esc(pillStageText)}</span>${timer}${caret}</button>`;
+    return `<button type="button" class="task-pill ${esc(treeStatus.effectiveStatus)}${isOpen ? ' is-open' : ''}" data-pill-task="${esc(root.taskId)}">${dot}<span>${esc(roleTag)}${esc(shortTitle)}</span>${childBadge}<span class="muted">${esc(pillStageText)}</span>${stallPill}${lastActPill}${timer}${caret}</button>`;
   }).join('');
 
   const openTask = state.openPillTaskId
@@ -583,6 +591,9 @@ export function renderTaskPills(taskPillBarEl) {
               const cTimer = child.status === 'running'
                 ? `<span class="live-timer" data-started-at="${esc(child.createdAt)}">${formatElapsed(child.createdAt)}</span>`
                 : '';
+              const cLastAct = ['running', 'queued', 'created'].includes(child.status)
+                ? renderLastActivitySpanHtml(child, allTaskList, { prefix: '最近 ', compact: true })
+                : '';
               const indentStyle = depth > 0 ? ` style="margin-left:${Math.min(depth, 3) * 14}px"` : '';
               return `<button type="button" class="pill-task-row pill-child-row status-${esc(child.status)}" data-open-drawer-task="${esc(child.taskId)}"${indentStyle}>
                 <span class="pill-row-main">
@@ -591,6 +602,7 @@ export function renderTaskPills(taskPillBarEl) {
                   <span class="pill-row-title">${esc(child.title)}</span>
                 </span>
                 <span class="pill-row-meta">
+                  ${cLastAct}
                   <span class="muted">${esc(child.semanticStage || child.status)}</span>
                   ${cTimer}
                   <span class="pill-row-enter">会话 ›</span>
