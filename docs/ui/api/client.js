@@ -190,65 +190,34 @@ async function anchorRequestJson(url, options = {}) {
   return anchorClient.requestJson(url, options);
 }
 
+const post = (url, body) => requestJson(url, body === undefined ? { method: 'POST' } : { method: 'POST', body: JSON.stringify(body) });
+const patch = (url, body) => requestJson(url, { method: 'PATCH', body: JSON.stringify(body) });
+const put = (url, body) => requestJson(url, { method: 'PUT', body: JSON.stringify(body) });
+const del = (url, body) => requestJson(url, body === undefined ? { method: 'DELETE' } : { method: 'DELETE', body: JSON.stringify(body) });
+const aPost = (url, body) => anchorRequestJson(url, body === undefined ? { method: 'POST' } : { method: 'POST', body: JSON.stringify(body) });
+const aPatch = (url, body) => anchorRequestJson(url, { method: 'PATCH', body: JSON.stringify(body) });
+const aPut = (url, body) => anchorRequestJson(url, { method: 'PUT', body: JSON.stringify(body) });
+const aDel = (url) => aDel(url);
+
 export const apiClient = {
   getDaemonMeta: () => requestJson('/api/meta').catch(() => null),
   getNodes: () => anchorRequestJson('/api/nodes').catch(() => null),
-  updateNodeNickname: (nodeId, nickname) => anchorRequestJson(`/api/nodes/${encodeURIComponent(nodeId)}`, {
-    method: 'PATCH',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ nickname: String(nickname || '') }),
-  }),
+  updateNodeNickname: (nodeId, nickname) => aPatch(`/api/nodes/${encodeURIComponent(nodeId)}`, { nickname: String(nickname || '') }),
   getAnchorWorkspaces: () => anchorRequestJson('/api/workspaces'),
   getDaemonReleases: () => requestJson('/api/daemon/releases').catch(() => null),
   checkDaemonUpdate: () => requestJson('/api/daemon/update/check').catch(() => null),
   getDaemonUpdateStatus: () => requestJson('/api/daemon/update/status').catch(() => null),
-  stageDaemonUpdate: (opts = {}) => requestJson('/api/daemon/update/stage', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(opts),
-  }),
-  applyDaemonUpdateAndRestart: () => requestJson('/api/daemon/update/apply-restart', {
-    method: 'POST',
-  }),
-  pullDaemonUpdate: (opts = {}) => requestJson('/api/daemon/update/pull', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(opts),
-  }),
-  upgradeNode: (nodeId, opts = {}) => anchorRequestJson(`/api/nodes/${encodeURIComponent(nodeId)}/upgrade`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(opts),
-  }),
-  upgradeAllNodes: (opts = {}) => anchorRequestJson('/api/nodes/upgrade-all', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(opts),
-  }),
-  execOnNode: (nodeId, payload) => anchorRequestJson(`/api/nodes/${encodeURIComponent(nodeId)}/exec`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  }),
+  stageDaemonUpdate: (opts = {}) => post('/api/daemon/update/stage', opts),
+  applyDaemonUpdateAndRestart: () => post('/api/daemon/update/apply-restart'),
+  pullDaemonUpdate: (opts = {}) => post('/api/daemon/update/pull', opts),
+  upgradeNode: (nodeId, opts = {}) => aPost(`/api/nodes/${encodeURIComponent(nodeId)}/upgrade`, opts),
+  upgradeAllNodes: (opts = {}) => aPost('/api/nodes/upgrade-all', opts),
+  execOnNode: (nodeId, payload) => aPost(`/api/nodes/${encodeURIComponent(nodeId)}/exec`, payload),
   getSecurityVault: () => anchorRequestJson('/api/security/vault').catch(() => null),
-  saveSecurityVaultEntry: (deviceKey, payload) => anchorRequestJson(`/api/security/vault/${encodeURIComponent(deviceKey)}`, {
-    method: 'PUT',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  }),
-  deleteSecurityVaultEntry: (deviceKey) => anchorRequestJson(`/api/security/vault/${encodeURIComponent(deviceKey)}`, {
-    method: 'DELETE',
-  }),
-  rollbackDaemon: (restart = true) => requestJson('/api/daemon/rollback', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ restart: Boolean(restart) }),
-  }),
-  rescueNode: (nodeId, action, deviceId = null) => requestJson(`/api/nodes/${encodeURIComponent(nodeId)}/rescue`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ action, ...(deviceId ? { deviceId } : {}) }),
-  }),
+  saveSecurityVaultEntry: (deviceKey, payload) => aPut(`/api/security/vault/${encodeURIComponent(deviceKey)}`, payload),
+  deleteSecurityVaultEntry: (deviceKey) => aDel(`/api/security/vault/${encodeURIComponent(deviceKey)}`),
+  rollbackDaemon: (restart = true) => post('/api/daemon/rollback', { restart: Boolean(restart) }),
+  rescueNode: (nodeId, action, deviceId = null) => post(`/api/nodes/${encodeURIComponent(nodeId)}/rescue`, { action, ...(deviceId ? { deviceId } : {}) }),
   acpCall: (method, params = {}) => defaultNode.acpCall(method, params),
   getRuntimeStatus: () => requestJson('/api/runtime/status'),
   getStartupGate: () => requestJson('/api/runtime/startup-gate').catch(() => null),
@@ -257,7 +226,6 @@ export const apiClient = {
     const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
     return requestJson('/api/runtime/startup-gate/resolve', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ allowInference: Boolean(allowInference) }),
       ...(controller ? { signal: controller.signal } : {}),
     }).finally(() => {
@@ -266,50 +234,18 @@ export const apiClient = {
   },
   getClusterStatus: () => requestJson('/api/cluster/status').catch(() => null),
   getDaemonPermissions: () => requestJson('/api/daemon/permissions').catch(() => null),
-  activateDaemonPermission: (id) => requestJson('/api/daemon/permissions/activate', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ id }),
-  }),
-  completeDaemonPermissionsSetup: () => requestJson('/api/daemon/permissions/complete', {
-    method: 'POST',
-  }),
-  restartDaemon: () => requestJson('/api/daemon/restart', {
-    method: 'POST',
-  }),
+  activateDaemonPermission: (id) => post('/api/daemon/permissions/activate', { id }),
+  completeDaemonPermissionsSetup: () => post('/api/daemon/permissions/complete'),
+  restartDaemon: () => post('/api/daemon/restart'),
   getProviders: () => requestJson('/api/providers').catch(() => ({ pool: [], subagentDefaults: {} })),
-  upsertProvider: (entry) => requestJson('/api/providers', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(entry),
-  }),
-  deleteProvider: (id) => requestJson(`/api/providers/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-  }),
-  updateProviderDefaults: (payload) => requestJson('/api/providers/defaults', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  }),
-  startProviderOAuth: (id) => requestJson(`/api/providers/${encodeURIComponent(id)}/oauth/start`, {
-    method: 'POST',
-  }),
-  importLocalCodexOAuth: (id) => requestJson(`/api/providers/${encodeURIComponent(id)}/oauth/import-local`, {
-    method: 'POST',
-  }),
-  disconnectProviderOAuth: (id) => requestJson(`/api/providers/${encodeURIComponent(id)}/oauth`, {
-    method: 'DELETE',
-  }),
-  discoverProviderModels: (payload) => requestJson('/api/providers/discover-models', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  }),
-  probeProvider: (payload) => requestJson('/api/providers/probe', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  }),
+  upsertProvider: (entry) => post('/api/providers', entry),
+  deleteProvider: (id) => del(`/api/providers/${encodeURIComponent(id)}`),
+  updateProviderDefaults: (payload) => post('/api/providers/defaults', payload),
+  startProviderOAuth: (id) => post(`/api/providers/${encodeURIComponent(id)}/oauth/start`),
+  importLocalCodexOAuth: (id) => post(`/api/providers/${encodeURIComponent(id)}/oauth/import-local`),
+  disconnectProviderOAuth: (id) => del(`/api/providers/${encodeURIComponent(id)}/oauth`),
+  discoverProviderModels: (payload) => post('/api/providers/discover-models', payload),
+  probeProvider: (payload) => post('/api/providers/probe', payload),
   getProviderQuota: (id, refresh = false) => requestJson(
     `/api/providers/${encodeURIComponent(id)}/quota${refresh ? '?refresh=1' : ''}`,
   ),
@@ -321,20 +257,10 @@ export const apiClient = {
     const q = qs.toString();
     return requestJson(q ? `/api/stats/usage?${q}` : '/api/stats/usage');
   },
-  addKnownCachePattern: (scope, targetKey, reason = '') => requestJson('/api/stats/cache-known-patterns', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ scope, targetKey, reason }),
-  }),
-  removeKnownCachePattern: (id) => requestJson(`/api/stats/cache-known-patterns/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-  }),
-  promoteClusterCeo: () => requestJson('/api/cluster/promote', { method: 'POST' }),
-  dispatchClusterTicket: (payload) => requestJson('/api/cluster/ticket/dispatch', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  }),
+  addKnownCachePattern: (scope, targetKey, reason = '') => post('/api/stats/cache-known-patterns', { scope, targetKey, reason }),
+  removeKnownCachePattern: (id) => del(`/api/stats/cache-known-patterns/${encodeURIComponent(id)}`),
+  promoteClusterCeo: () => post('/api/cluster/promote'),
+  dispatchClusterTicket: (payload) => post('/api/cluster/ticket/dispatch', payload),
   listDirs: (dirPath, opts = {}) => {
     const qs = new URLSearchParams();
     if (dirPath) qs.set('path', dirPath);
@@ -354,39 +280,15 @@ export const apiClient = {
   }),
   getZTermStatus: () => requestJson('/api/zterm/status'),
   getZTermMachines: () => requestJson('/api/zterm/machines'),
-  ztermLogin: (payload) => requestJson('/api/zterm/login', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  }),
-  ztermLogout: () => requestJson('/api/zterm/logout', { method: 'POST' }),
-  updateWorkspace: (wsId, payload) => requestJson(`/api/workspaces/${encodeURIComponent(wsId)}`, {
-    method: 'PATCH',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  }),
-  deleteWorkspace: (wsId) => requestJson(`/api/workspaces/${encodeURIComponent(wsId)}`, {
-    method: 'DELETE',
-  }),
-  createProject: (wsId, name) => requestJson(`/api/workspaces/${encodeURIComponent(wsId)}/projects`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name }),
-  }),
-  updateProject: (projId, payload) => requestJson(`/api/projects/${encodeURIComponent(projId)}`, {
-    method: 'PATCH',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  }),
-  deleteProject: (projId) => requestJson(`/api/projects/${encodeURIComponent(projId)}`, {
-    method: 'DELETE',
-  }),
+  ztermLogin: (payload) => post('/api/zterm/login', payload),
+  ztermLogout: () => post('/api/zterm/logout'),
+  updateWorkspace: (wsId, payload) => patch(`/api/workspaces/${encodeURIComponent(wsId)}`, payload),
+  deleteWorkspace: (wsId) => del(`/api/workspaces/${encodeURIComponent(wsId)}`),
+  createProject: (wsId, name) => post(`/api/workspaces/${encodeURIComponent(wsId)}/projects`, { name }),
+  updateProject: (projId, payload) => patch(`/api/projects/${encodeURIComponent(projId)}`, payload),
+  deleteProject: (projId) => del(`/api/projects/${encodeURIComponent(projId)}`),
   getProjectOverview: (projId) => requestJson(`/api/projects/${encodeURIComponent(projId)}/overview`),
-  setProjectConcurrency: (projId, payload) => requestJson(`/api/projects/${encodeURIComponent(projId)}/concurrency`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  }),
+  setProjectConcurrency: (projId, payload) => post(`/api/projects/${encodeURIComponent(projId)}/concurrency`, payload),
   getChatHistory: async (agentKey) => {
     const baseKey = activeRouteBaseUrl || getDaemonBaseUrl() || 'local';
     const cacheKey = `${baseKey}::${agentKey || '_default'}`;
@@ -439,19 +341,9 @@ export const apiClient = {
     agentKey ? `/api/approvals?agentKey=${encodeURIComponent(agentKey)}` : '/api/approvals',
   ).catch(() => ({ approvals: [] })),
   getApprovalInbox: () => requestJson('/api/approvals/inbox').catch(() => ({ totalTickets: 0, totalItems: 0, projects: [], tickets: [] })),
-  auditApprovalTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/approval/audit`, {
-    method: 'POST',
-  }),
-  dispatchAuditorBatch: ({ projectId, workspaceCwd, items }) => requestJson('/api/auditor/dispatch', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ projectId, workspaceCwd, items }),
-  }),
-  resolveApprovalInbox: (items, actor = 'human') => requestJson('/api/approvals/inbox/resolve', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ items, actor }),
-  }),
+  auditApprovalTask: (taskId) => post(`/api/tasks/${encodeURIComponent(taskId)}/approval/audit`),
+  dispatchAuditorBatch: ({ projectId, workspaceCwd, items }) => post('/api/auditor/dispatch', { projectId, workspaceCwd, items }),
+  resolveApprovalInbox: (items, actor = 'human') => post('/api/approvals/inbox/resolve', { items, actor }),
   getAgentState: (agentKey) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/state`),
   getAgentDebugContext: (agentKey, taskId, reqIndex = null) => {
     const params = new URLSearchParams();
@@ -472,47 +364,23 @@ export const apiClient = {
   },
   openEventStream: (path = '/api/events') => new EventSource(buildDaemonUrl(path)),
   getAgentPaths: (agentKey) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/paths`).catch(() => ({ ok: false, primaryPath: null, allowedPaths: [] })),
-  addAgentPath: (agentKey, path) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/paths`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ path }),
-  }),
-  removeAgentPath: (agentKey, path) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/paths/remove`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ path }),
-  }),
+  addAgentPath: (agentKey, path) => post(`/api/agents/${encodeURIComponent(agentKey)}/paths`, { path }),
+  removeAgentPath: (agentKey, path) => post(`/api/agents/${encodeURIComponent(agentKey)}/paths/remove`, { path }),
   getMemoryPending: (projectId) => requestJson(
     projectId ? `/api/memory/pending?projectId=${encodeURIComponent(projectId)}` : '/api/memory/pending',
   ).catch(() => ({ items: [], grouped: [] })),
   getMemoryStored: (projectId) => requestJson(
     projectId ? `/api/memory/stored?projectId=${encodeURIComponent(projectId)}` : '/api/memory/stored',
   ).catch(() => ({ items: [], grouped: [], total: 0 })),
-  approveMemory: (id) => requestJson(`/api/memory/${encodeURIComponent(id)}/approve`, { method: 'POST' }),
-  removeMemory: (id) => requestJson(`/api/memory/${encodeURIComponent(id)}/remove`, { method: 'POST' }),
-  reviseMemory: (id, comment) => requestJson(`/api/memory/${encodeURIComponent(id)}/revise`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ comment }),
-  }),
-  reviewMemory: (id, autoReject = false) => requestJson(`/api/memory/${encodeURIComponent(id)}/review`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ autoReject: Boolean(autoReject) }),
-  }),
+  approveMemory: (id) => post(`/api/memory/${encodeURIComponent(id)}/approve`),
+  removeMemory: (id) => post(`/api/memory/${encodeURIComponent(id)}/remove`),
+  reviseMemory: (id, comment) => post(`/api/memory/${encodeURIComponent(id)}/revise`, { comment }),
+  reviewMemory: (id, autoReject = false) => post(`/api/memory/${encodeURIComponent(id)}/review`, { autoReject: Boolean(autoReject) }),
   getMemoryReconcile: (projectId) => requestJson(
     projectId ? `/api/memory/reconcile?projectId=${encodeURIComponent(projectId)}` : '/api/memory/reconcile',
   ).catch(() => ({ ok: false, latestRun: null, openCount: 0, conflicts: [] })),
-  runMemoryReconcile: (projectId) => requestJson('/api/memory/reconcile/run', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(projectId ? { projectId } : {}),
-  }),
-  resolveMemoryReconcileConflict: (id, action, note = '') => requestJson(`/api/memory/reconcile/${encodeURIComponent(id)}/resolve`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ action, note }),
-  }),
+  runMemoryReconcile: (projectId) => post('/api/memory/reconcile/run', projectId ? { projectId } : {}),
+  resolveMemoryReconcileConflict: (id, action, note = '') => post(`/api/memory/reconcile/${encodeURIComponent(id)}/resolve`, { action, note }),
   listBugs: ({ projectId = '', q = '', kind = '', includeClosed = true } = {}) => {
     const qs = new URLSearchParams();
     if (projectId) qs.set('projectId', projectId);
@@ -521,52 +389,20 @@ export const apiClient = {
     qs.set('includeClosed', includeClosed ? 'true' : 'false');
     return requestJson(`/api/bugs?${qs.toString()}`).catch((err) => ({ ok: false, error: err?.message || 'failed', count: 0, bugs: [] }));
   },
-  createBug: (payload) => requestJson('/api/bugs', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload || {}),
-  }),
-  reopenBug: (id, reason, evidence = '') => requestJson(`/api/bugs/${encodeURIComponent(id)}/reopen`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ reason, evidence }),
-  }),
-  auditBug: (id, focus = '') => requestJson(`/api/bugs/${encodeURIComponent(id)}/review`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(focus ? { focus } : {}),
-  }),
-  inspectStalledTask: (id, target = 'superior') => requestJson(`/api/tasks/${encodeURIComponent(id)}/inspect-stall`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ target }),
-  }),
-  reviewProject: (projectId, focus = '') => requestJson(`/api/projects/${encodeURIComponent(projectId)}/review`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(focus ? { focus } : {}),
-  }),
-  updateBug: (id, payload) => requestJson(`/api/bugs/${encodeURIComponent(id)}/update`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload || {}),
-  }),
-  dispatchBugs: (bugIds) => requestJson('/api/bugs/dispatch', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ bugIds: Array.isArray(bugIds) ? bugIds : [bugIds] }),
-  }),
+  createBug: (payload) => post('/api/bugs', payload || {}),
+  reopenBug: (id, reason, evidence = '') => post(`/api/bugs/${encodeURIComponent(id)}/reopen`, { reason, evidence }),
+  auditBug: (id, focus = '') => post(`/api/bugs/${encodeURIComponent(id)}/review`, focus ? { focus } : {}),
+  inspectStalledTask: (id, target = 'superior') => post(`/api/tasks/${encodeURIComponent(id)}/inspect-stall`, { target }),
+  reviewProject: (projectId, focus = '') => post(`/api/projects/${encodeURIComponent(projectId)}/review`, focus ? { focus } : {}),
+  updateBug: (id, payload) => post(`/api/bugs/${encodeURIComponent(id)}/update`, payload || {}),
+  dispatchBugs: (bugIds) => post('/api/bugs/dispatch', { bugIds: Array.isArray(bugIds) ? bugIds : [bugIds] }),
   readFile: (path, cwd = '') => {
     const qs = new URLSearchParams({ path });
     if (cwd) qs.set('cwd', cwd);
     return requestJson(`/api/files/read?${qs.toString()}`);
   },
-  openFileInSystem: (path, cwd = '') => requestJson('/api/files/open', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ path, cwd }),
-  }),
-  flushMemoryRejectionReflection: () => requestJson('/api/memory/rejection-reflection/flush', { method: 'POST' }).catch(() => null),
+  openFileInSystem: (path, cwd = '') => post('/api/files/open', { path, cwd }),
+  flushMemoryRejectionReflection: () => post('/api/memory/rejection-reflection/flush').catch(() => null),
   searchCheckpoints: (params) => {
     const qs = new URLSearchParams(params);
     return requestJson(`/api/checkpoints/search?${qs.toString()}`).catch(() => ({ checkpoints: [] }));
@@ -579,12 +415,8 @@ export const apiClient = {
     `/api/tasks/${encodeURIComponent(taskId)}/checkpoints/${encodeURIComponent(ckptId)}/remove`,
     { method: 'POST' },
   ),
-  archiveTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/archive`, { method: 'POST' }),
-  auditTask: (taskId, focus = '') => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/audit`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(focus ? { focus } : {}),
-  }),
+  archiveTask: (taskId) => post(`/api/tasks/${encodeURIComponent(taskId)}/archive`),
+  auditTask: (taskId, focus = '') => post(`/api/tasks/${encodeURIComponent(taskId)}/audit`, focus ? { focus } : {}),
   batchReviewTasks: (taskIds, focus = '') => requestJson('/api/tasks/batch-review', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -593,30 +425,18 @@ export const apiClient = {
       ...(focus ? { focus } : {}),
     }),
   }),
-  auditTicket: (ticketId, focus = '') => requestJson(`/api/tickets/${encodeURIComponent(ticketId)}/audit`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(focus ? { focus } : {}),
-  }),
-  reworkFromAudit: (auditTaskId, note = '') => requestJson(`/api/tasks/${encodeURIComponent(auditTaskId)}/audit-rework`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(note ? { note } : {}),
-  }),
-  unarchiveTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/unarchive`, { method: 'POST' }),
-  removeTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/remove`, { method: 'POST' }),
-  closeTask: (taskId, actor, note) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/close`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ actor, note }),
-  }),
-  stopTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/stop`, { method: 'POST' }),
+  auditTicket: (ticketId, focus = '') => post(`/api/tickets/${encodeURIComponent(ticketId)}/audit`, focus ? { focus } : {}),
+  reworkFromAudit: (auditTaskId, note = '') => post(`/api/tasks/${encodeURIComponent(auditTaskId)}/audit-rework`, note ? { note } : {}),
+  unarchiveTask: (taskId) => post(`/api/tasks/${encodeURIComponent(taskId)}/unarchive`),
+  removeTask: (taskId) => post(`/api/tasks/${encodeURIComponent(taskId)}/remove`),
+  closeTask: (taskId, actor, note) => post(`/api/tasks/${encodeURIComponent(taskId)}/close`, { actor, note }),
+  stopTask: (taskId) => post(`/api/tasks/${encodeURIComponent(taskId)}/stop`),
   stopAllReasoning: (reason = 'global-emergency-brake') => requestJson('/api/runtime/stop-all', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ reason }),
   }),
-  resumeAllReasoning: () => requestJson('/api/runtime/resume-all', { method: 'POST' }),
+  resumeAllReasoning: () => post('/api/runtime/resume-all'),
   stopAgent: (agentKey, reason = 'agent-cascade-stop') => requestJson('/api/runtime/stop-agent', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -642,142 +462,48 @@ export const apiClient = {
     headers: { 'content-type': 'application/json' },
     body: '{}',
   }),
-  startTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/start`, { method: 'POST' }),
+  startTask: (taskId) => post(`/api/tasks/${encodeURIComponent(taskId)}/start`),
   getTaskDetail: (taskId, detailId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/detail/${encodeURIComponent(detailId)}`).catch(() => null),
   searchArchivedTasks: (q, agentKey) => {
     const qs = new URLSearchParams({ q: q || '' });
     if (agentKey) qs.set('agentKey', agentKey);
     return requestJson(`/api/tasks/archived?${qs.toString()}`).catch(() => ({ tasks: [] }));
   },
-  setAgentRuntime: (agentKey, live) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/runtime`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ live }),
-  }),
-  rerunSession: (agentKey, seq, input) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/session/rerun`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ seq, input }),
-  }),
-  removeSessionSeq: (agentKey, seq) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/session/remove`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ seq }),
-  }),
-  forkSessionSeq: (agentKey, seq) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/session/fork`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ seq }),
-  }),
-  approveTask: (taskId, decision, note) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/approval`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ decision, note }),
-  }),
-  addBoardTodo: (agentKey, item) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/board`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ item }),
-  }),
-  addTicket: (agentKey, ticket) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/tickets`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ ticket }),
-  }),
-  sendComm: (agentKey, toAgentKey, subject, body) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/comm`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ toAgentKey, subject, body }),
-  }),
-  addAllowedPath: (agentKey, path) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/paths`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ path }),
-  }),
-  setRuntimeMode: (mode) => requestJson('/api/runtime/mode', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ mode }),
-  }),
-  sendChat: (payload) => requestJson('/api/chat', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  }),
-  setBusyInputMode: (mode) => requestJson('/api/settings/busy-input-mode', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ mode }),
-  }),
+  setAgentRuntime: (agentKey, live) => post(`/api/agents/${encodeURIComponent(agentKey)}/runtime`, { live }),
+  rerunSession: (agentKey, seq, input) => post(`/api/agents/${encodeURIComponent(agentKey)}/session/rerun`, { seq, input }),
+  removeSessionSeq: (agentKey, seq) => post(`/api/agents/${encodeURIComponent(agentKey)}/session/remove`, { seq }),
+  forkSessionSeq: (agentKey, seq) => post(`/api/agents/${encodeURIComponent(agentKey)}/session/fork`, { seq }),
+  approveTask: (taskId, decision, note) => post(`/api/tasks/${encodeURIComponent(taskId)}/approval`, { decision, note }),
+  addBoardTodo: (agentKey, item) => post(`/api/agents/${encodeURIComponent(agentKey)}/board`, { item }),
+  addTicket: (agentKey, ticket) => post(`/api/agents/${encodeURIComponent(agentKey)}/tickets`, { ticket }),
+  sendComm: (agentKey, toAgentKey, subject, body) => post(`/api/agents/${encodeURIComponent(agentKey)}/comm`, { toAgentKey, subject, body }),
+  addAllowedPath: (agentKey, path) => post(`/api/agents/${encodeURIComponent(agentKey)}/paths`, { path }),
+  setRuntimeMode: (mode) => post('/api/runtime/mode', { mode }),
+  sendChat: (payload) => post('/api/chat', payload),
+  setBusyInputMode: (mode) => post('/api/settings/busy-input-mode', { mode }),
   getChatQueue: (agentKey) => requestJson(`/api/chat/queue${agentKey ? `?agentKey=${encodeURIComponent(agentKey)}` : ''}`),
-  editChatQueueItem: (id, text) => requestJson(`/api/chat/queue/${encodeURIComponent(id)}`, {
-    method: 'PATCH',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ text }),
-  }),
-  deleteChatQueueItem: (id) => requestJson(`/api/chat/queue/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-  }),
-  mergeChatQueueItems: (agentKey, ids = [], text = null) => requestJson('/api/chat/queue/merge', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ agentKey, ids, ...(text ? { text } : {}) }),
-  }),
-  steerChatQueueItem: (id) => requestJson(`/api/chat/queue/${encodeURIComponent(id)}/steer`, {
-    method: 'POST',
-  }),
+  editChatQueueItem: (id, text) => patch(`/api/chat/queue/${encodeURIComponent(id)}`, { text }),
+  deleteChatQueueItem: (id) => del(`/api/chat/queue/${encodeURIComponent(id)}`),
+  mergeChatQueueItems: (agentKey, ids = [], text = null) => post('/api/chat/queue/merge', { agentKey, ids, ...(text ? { text } : {}) }),
+  steerChatQueueItem: (id) => post(`/api/chat/queue/${encodeURIComponent(id)}/steer`),
   listPatrolJobs: (projectId) => requestJson(`/api/patrol-jobs${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
-  createPatrolJob: (payload) => requestJson('/api/patrol-jobs', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  }),
-  updatePatrolJob: (id, payload) => requestJson(`/api/patrol-jobs/${encodeURIComponent(id)}`, {
-    method: 'PATCH',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  }),
-  deletePatrolJob: (id) => requestJson(`/api/patrol-jobs/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-  }),
-  triggerPatrolJob: (id) => requestJson(`/api/patrol-jobs/${encodeURIComponent(id)}/trigger`, {
-    method: 'POST',
-  }),
+  createPatrolJob: (payload) => post('/api/patrol-jobs', payload),
+  updatePatrolJob: (id, payload) => patch(`/api/patrol-jobs/${encodeURIComponent(id)}`, payload),
+  deletePatrolJob: (id) => del(`/api/patrol-jobs/${encodeURIComponent(id)}`),
+  triggerPatrolJob: (id) => post(`/api/patrol-jobs/${encodeURIComponent(id)}/trigger`),
   getSafetyGuard: () => requestJson('/api/safety-guard'),
-  saveSafetyGuard: (cfg) => requestJson('/api/safety-guard', {
-    method: 'PUT',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(cfg),
-  }),
-  resetSafetyGuard: () => requestJson('/api/safety-guard/reset', {
-    method: 'POST',
-  }),
-  testSafetyGuard: (payload) => requestJson('/api/safety-guard/test', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  }),
+  saveSafetyGuard: (cfg) => put('/api/safety-guard', cfg),
+  resetSafetyGuard: () => post('/api/safety-guard/reset'),
+  testSafetyGuard: (payload) => post('/api/safety-guard/test', payload),
   getQqbotStatus: () => requestJson('/api/qqbot/status'),
-  startQqbotQr: () => requestJson('/api/qqbot/qr/start', { method: 'POST' }),
-  cancelQqbotQr: () => requestJson('/api/qqbot/qr/cancel', { method: 'POST' }),
-  generateQqbotPairCode: () => requestJson('/api/qqbot/pair/code', { method: 'POST' }),
-  startQqbotGateway: () => requestJson('/api/qqbot/gateway/start', { method: 'POST' }),
-  stopQqbotGateway: () => requestJson('/api/qqbot/gateway/stop', { method: 'POST' }),
-  selectQqbot: (appId) => requestJson('/api/qqbot/bots/select', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ appId }),
-  }),
-  removeQqbot: (appId) => requestJson('/api/qqbot/bots/remove', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ appId }),
-  }),
-  sendQqbotMessage: (payload) => requestJson('/api/qqbot/send', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload || {}),
-  }),
+  startQqbotQr: () => post('/api/qqbot/qr/start'),
+  cancelQqbotQr: () => post('/api/qqbot/qr/cancel'),
+  generateQqbotPairCode: () => post('/api/qqbot/pair/code'),
+  startQqbotGateway: () => post('/api/qqbot/gateway/start'),
+  stopQqbotGateway: () => post('/api/qqbot/gateway/stop'),
+  selectQqbot: (appId) => post('/api/qqbot/bots/select', { appId }),
+  removeQqbot: (appId) => post('/api/qqbot/bots/remove', { appId }),
+  sendQqbotMessage: (payload) => post('/api/qqbot/send', payload || {}),
   getSystemMetrics: () => requestJson('/api/system/metrics'),
   updateSystemPowerMode: (cfg, nodeId = null, isSelf = true) => {
     const opts = {
@@ -792,51 +518,19 @@ export const apiClient = {
   },
   getNodesMetrics: () => anchorRequestJson('/api/nodes/metrics'),
   getProvidersHealth: () => requestJson('/api/providers/health'),
-  probeProvidersHealth: (providerId = null) => requestJson('/api/providers/health/probe', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(providerId ? { providerId } : {}),
-  }),
+  probeProvidersHealth: (providerId = null) => post('/api/providers/health/probe', providerId ? { providerId } : {}),
   listDesigns: (projectId = '') => requestJson(`/api/designs${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
-  createDesign: (payload) => requestJson('/api/designs', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  }),
+  createDesign: (payload) => post('/api/designs', payload),
   getDesign: (designId) => requestJson(`/api/designs/${encodeURIComponent(designId)}`),
-  deleteDesign: (designId) => requestJson(`/api/designs/${encodeURIComponent(designId)}`, {
-    method: 'DELETE',
-  }),
-  interjectDesign: (designId, content) => requestJson(`/api/designs/${encodeURIComponent(designId)}/interject`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ content }),
-  }),
-  continueDesign: (designId, extraRounds = 3, guidance = '') => requestJson(`/api/designs/${encodeURIComponent(designId)}/continue`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ extraRounds, guidance: guidance || null }),
-  }),
-  stopDesign: (designId) => requestJson(`/api/designs/${encodeURIComponent(designId)}/stop`, {
-    method: 'POST',
-  }),
-  finalizeDesign: (designId) => requestJson(`/api/designs/${encodeURIComponent(designId)}/finalize`, {
-    method: 'POST',
-  }),
-  deliverDesignToTicket: (designId) => requestJson(`/api/designs/${encodeURIComponent(designId)}/deliver-ticket`, {
-    method: 'POST',
-  }),
-  deliverDesignToBug: (designId, kind = 'feature', severity = null) => requestJson(`/api/designs/${encodeURIComponent(designId)}/deliver-bug`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ kind, ...(severity ? { severity } : {}) }),
-  }),
+  deleteDesign: (designId) => del(`/api/designs/${encodeURIComponent(designId)}`),
+  interjectDesign: (designId, content) => post(`/api/designs/${encodeURIComponent(designId)}/interject`, { content }),
+  continueDesign: (designId, extraRounds = 3, guidance = '') => post(`/api/designs/${encodeURIComponent(designId)}/continue`, { extraRounds, guidance: guidance || null }),
+  stopDesign: (designId) => post(`/api/designs/${encodeURIComponent(designId)}/stop`),
+  finalizeDesign: (designId) => post(`/api/designs/${encodeURIComponent(designId)}/finalize`),
+  deliverDesignToTicket: (designId) => post(`/api/designs/${encodeURIComponent(designId)}/deliver-ticket`),
+  deliverDesignToBug: (designId, kind = 'feature', severity = null) => post(`/api/designs/${encodeURIComponent(designId)}/deliver-bug`, { kind, ...(severity ? { severity } : {}) }),
   getDesignDocumentUrl: (designId, download = false) => buildDaemonUrl(
     `/api/designs/${encodeURIComponent(designId)}/document${download ? '?download=1' : ''}`,
   ),
-  updateDesignParticipants: (designId, participants) => requestJson(`/api/designs/${encodeURIComponent(designId)}/participants`, {
-    method: 'PATCH',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ participants }),
-  }),
+  updateDesignParticipants: (designId, participants) => patch(`/api/designs/${encodeURIComponent(designId)}/participants`, { participants }),
 };

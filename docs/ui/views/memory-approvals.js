@@ -169,30 +169,6 @@ function computeMemoryRenderSignature(scopeKey, activeTab, selectedId, searchQue
   return parts.join('\u001e');
 }
 
-export function renderPendingMemoryGroupsHtml(groups) {
-  if (!Array.isArray(groups) || groups.length === 0) return '';
-  return groups.map((g) => {
-    const items = Array.isArray(g.items) ? g.items : [];
-    if (items.length === 0) return '';
-    return `
-      <section class="mem-proj-group">
-        <div class="mem-group-head">
-          <h4>${esc(g.group || '待审批记忆')}</h4>
-          <span class="mem-count-pill">${items.length}</span>
-        </div>
-        <div class="mem-card-grid">
-          ${items.map((item) => {
-            const cid = item.id || item.candidateId || '';
-            const raw = String(item.content || '').trim();
-            const titleText = String(item.title || '未命名记忆提案').trim();
-            return `<article class="mem-cand-row" data-mem-id="${esc(cid)}"><h5>${esc(titleText)}</h5><div class="md-body">${renderMarkdown(raw)}</div></article>`;
-          }).join('')}
-        </div>
-      </section>
-    `;
-  }).join('');
-}
-
 function renderMemoryReconcileSectionHtml(reconcileData) {
   const run = reconcileData?.latestRun || null;
   const conflicts = Array.isArray(reconcileData?.conflicts) ? reconcileData.conflicts : [];

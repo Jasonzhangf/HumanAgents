@@ -753,6 +753,38 @@ impl KernelRuntime {
 
     /// Launches an independent read-only Deep Audit Agent (`<projectId>:auditor`, `[subagents.auditor]`)
     /// to audit whether a closed/resolved Bug's fix and evidence actually hold in the codebase.
+    fn spawn_deep_audit_task(
+        self: &std::sync::Arc<Self>,
+        task_id: Option<String>,
+        title: String,
+        directive: String,
+        project_id: Option<String>,
+        ticket_id: Option<String>,
+        workspace_cwd: Option<String>,
+        agent_key: String,
+    ) -> Result<crate::ProjectedTask, KernelError> {
+        self.create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                task_id,
+                title,
+                directive,
+                project_id,
+                parent_task_id: None,
+                ticket_id,
+                creator_id: Some("user".to_string()),
+                initial_owner: Some(agent_key.clone()),
+                agent_key: Some(agent_key),
+                workspace_cwd,
+                subagent_role: Some(ha_types::SubagentRole::Auditor),
+                task_kind: Some(ha_types::TaskKind::Search),
+                task_category: Some(ha_types::TaskCategory::DeepAudit),
+                ..Default::default()
+            },
+            true,
+            crate::CreateTrustLevel::Internal,
+        )
+    }
+
     pub fn create_bug_review_task(
         self: &std::sync::Arc<Self>,
         bug_id: &str,
@@ -800,22 +832,14 @@ impl KernelRuntime {
             evidence_block,
             focus_line,
         );
-        self.create_task(
-            ha_operators::task_ops::TaskCreateInput {
-                title: format!("[深度审计] {} {}", bug.bug_id, bug.title),
-                directive,
-                project_id: Some(target_proj),
-                creator_id: Some("user".to_string()),
-                initial_owner: Some(auditor_key.clone()),
-                agent_key: Some(auditor_key),
-                workspace_cwd: cwd,
-                subagent_role: Some(ha_types::SubagentRole::Auditor),
-                task_kind: Some(ha_types::TaskKind::Search),
-                task_category: Some(ha_types::TaskCategory::DeepAudit),
-                ..Default::default()
-            },
-            true,
-            crate::CreateTrustLevel::Internal,
+        self.spawn_deep_audit_task(
+            None,
+            format!("[深度审计] {} {}", bug.bug_id, bug.title),
+            directive,
+            Some(target_proj),
+            None,
+            cwd,
+            auditor_key,
         )
     }
 
@@ -1029,24 +1053,14 @@ impl KernelRuntime {
             extra_focus = extra_focus,
         );
         let audit_task_id = format!("audit-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-        self.create_task(
-            ha_operators::task_ops::TaskCreateInput {
-                task_id: Some(audit_task_id),
-                title: audit_title,
-                directive,
-                project_id,
-                parent_task_id: None,
-                ticket_id: None,
-                agent_key: Some(audit_agent_key),
-                workspace_cwd: snap.workspace_cwd.clone(),
-                creator_id: Some("user".to_string()),
-                subagent_role: Some(ha_types::SubagentRole::Auditor),
-                task_kind: Some(ha_types::TaskKind::Search),
-                task_category: Some(ha_types::TaskCategory::DeepAudit),
-                ..Default::default()
-            },
-            true,
-            crate::CreateTrustLevel::Internal,
+        self.spawn_deep_audit_task(
+            Some(audit_task_id),
+            audit_title,
+            directive,
+            project_id,
+            None,
+            snap.workspace_cwd.clone(),
+            audit_agent_key,
         )
     }
 
@@ -1170,24 +1184,14 @@ impl KernelRuntime {
             }
             let audit_task_id =
                 format!("audit-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-            let task = self.create_task(
-                ha_operators::task_ops::TaskCreateInput {
-                    task_id: Some(audit_task_id),
-                    title: format!("[深度审计] {clean_title}"),
-                    directive: clean_dir.to_string(),
-                    project_id: Some(pid.clone()),
-                    parent_task_id: None,
-                    ticket_id: None,
-                    agent_key: Some(audit_agent_key.clone()),
-                    workspace_cwd: resolved_cwd.clone(),
-                    creator_id: Some("user".to_string()),
-                    subagent_role: Some(ha_types::SubagentRole::Auditor),
-                    task_kind: Some(ha_types::TaskKind::Search),
-                    task_category: Some(ha_types::TaskCategory::DeepAudit),
-                    ..Default::default()
-                },
-                true,
-                crate::CreateTrustLevel::Internal,
+            let task = self.spawn_deep_audit_task(
+                Some(audit_task_id),
+                format!("[深度审计] {clean_title}"),
+                clean_dir.to_string(),
+                Some(pid.clone()),
+                None,
+                resolved_cwd.clone(),
+                audit_agent_key.clone(),
             )?;
             created.push(task);
         }
@@ -1264,24 +1268,14 @@ impl KernelRuntime {
             extra_focus = extra_focus,
         );
         let audit_task_id = format!("audit-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-        self.create_task(
-            ha_operators::task_ops::TaskCreateInput {
-                task_id: Some(audit_task_id),
-                title: audit_title,
-                directive,
-                project_id: (!project_id.is_empty()).then_some(project_id),
-                parent_task_id: None,
-                ticket_id: Some(ticket.ticket_id.clone()),
-                agent_key: Some(audit_agent_key),
-                workspace_cwd,
-                creator_id: Some("user".to_string()),
-                subagent_role: Some(ha_types::SubagentRole::Auditor),
-                task_kind: Some(ha_types::TaskKind::Search),
-                task_category: Some(ha_types::TaskCategory::DeepAudit),
-                ..Default::default()
-            },
-            true,
-            crate::CreateTrustLevel::Internal,
+        self.spawn_deep_audit_task(
+            Some(audit_task_id),
+            audit_title,
+            directive,
+            (!project_id.is_empty()).then_some(project_id),
+            Some(ticket.ticket_id.clone()),
+            workspace_cwd,
+            audit_agent_key,
         )
     }
 
