@@ -449,6 +449,9 @@ impl KernelRuntime {
                     live_ded.insert(pid.clone());
                 }
             }
+            for frozen_id in Self::collect_paused_task_ids_in_state(&st) {
+                live_ded.insert(frozen_id);
+            }
             for t in st.tasks.values() {
                 if t.archived || t.stage == Some(TaskStage::Closed) {
                     continue;
@@ -1267,15 +1270,11 @@ impl KernelRuntime {
         // tasks (awaiting user click to resume); NEVER unlink their Tickets or demote their Bugs.
         let gate_pending_ids: std::collections::HashSet<String> = {
             let st = self.read_state();
+            let mut set = Self::collect_paused_task_ids_in_state(&st);
             if st.startup_inference_gate.paused {
-                st.startup_inference_gate
-                    .pending_task_ids
-                    .iter()
-                    .cloned()
-                    .collect()
-            } else {
-                std::collections::HashSet::new()
+                set.extend(st.startup_inference_gate.pending_task_ids.iter().cloned());
             }
+            set
         };
         live_task_ids.extend(gate_pending_ids.iter().cloned());
 

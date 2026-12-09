@@ -341,6 +341,40 @@ export function registerPermissionsEvents(ctx) {
       }
       return;
     }
+    const toggleProjPauseBtn = e.target.closest('button[data-toggle-project-pause]');
+    if (toggleProjPauseBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const pid = toggleProjPauseBtn.getAttribute('data-toggle-project-pause');
+      const nextPaused = toggleProjPauseBtn.getAttribute('data-next-paused') === '1';
+      if (pid) {
+        toggleProjPauseBtn.disabled = true;
+        toggleProjPauseBtn.textContent = '…';
+        try {
+          await apiClient.setProjectPaused(pid, nextPaused);
+        } finally {
+          await refreshAll();
+        }
+      }
+      return;
+    }
+    const toggleAgentPauseBtn = e.target.closest('button[data-toggle-agent-pause]');
+    if (toggleAgentPauseBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const akey = toggleAgentPauseBtn.getAttribute('data-toggle-agent-pause');
+      const nextPaused = toggleAgentPauseBtn.getAttribute('data-next-paused') === '1';
+      if (akey) {
+        toggleAgentPauseBtn.disabled = true;
+        toggleAgentPauseBtn.textContent = '…';
+        try {
+          await apiClient.setAgentPaused(akey, nextPaused);
+        } finally {
+          await refreshAll();
+        }
+      }
+      return;
+    }
     const stopAgentBtn = e.target.closest('button[data-stop-agent]');
     if (stopAgentBtn) {
       e.preventDefault();

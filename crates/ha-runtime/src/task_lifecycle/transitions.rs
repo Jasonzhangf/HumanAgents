@@ -67,7 +67,7 @@ impl KernelRuntime {
         descendants
     }
 
-    async fn stop_task_set_internal(
+    pub(crate) async fn stop_task_set_internal(
         self: &Arc<Self>,
         task_ids: &[String],
         reason: &str,

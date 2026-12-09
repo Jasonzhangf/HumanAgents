@@ -609,6 +609,16 @@ export const apiClient = {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ agentKey, reason }),
   }),
+  setProjectPaused: (projectId, paused) => requestJson(`/api/projects/${encodeURIComponent(projectId)}/pause`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ paused: Boolean(paused) }),
+  }),
+  setAgentPaused: (agentKey, paused) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/pause`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ paused: Boolean(paused) }),
+  }),
   resumeTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/resume`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

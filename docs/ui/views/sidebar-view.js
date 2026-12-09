@@ -70,13 +70,20 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
   const memApprovalBtn = isGlobal
     ? `<button type="button" class="history-row ${isMemSel ? 'active' : ''} ${memCount > 0 ? 'needs-attention' : ''}" data-open-memory-approvals="global"><span>记忆中心</span>${memBadge}</button>`
     : `<button type="button" class="history-row ${isMemSel ? 'active' : ''} ${memCount > 0 ? 'needs-attention' : ''}" data-open-memory-approvals="${esc(p.id)}"><span>记忆中心</span>${memBadge}</button>`;
-  const projStatusPill = projLiveCount > 0 && projWaitingCount > 0
-    ? `<span class="proj-busy-badge" title="运行中 ${esc(projLiveCount)} · 待审 ${esc(projWaitingCount)}"><span class="pulse-dot"></span>${esc(projLiveCount)} · ${esc(projWaitingCount)}</span>`
-    : (projLiveCount > 0
-      ? `<span class="proj-busy-badge" title="运行中 ${esc(projLiveCount)}"><span class="pulse-dot"></span>${esc(projLiveCount)}</span>`
-      : (projWaitingCount > 0
-        ? `<span class="proj-busy-badge waiting" title="待审批 ${esc(projWaitingCount)}">${esc(projWaitingCount)}</span>`
-        : '<span class="idle-dot" title="空闲"></span>'));
+  const pauseState = state.liveness?.pauseState || {};
+  const pausedProjectsMap = pauseState.pausedProjects || {};
+  const pausedAgentsMap = pauseState.pausedAgents || {};
+  const isProjPaused = Boolean(Object.prototype.hasOwnProperty.call(pausedProjectsMap, p.id) || (isGlobal && Object.prototype.hasOwnProperty.call(pausedProjectsMap, 'global')));
+  const projPauseBtn = `<button type="button" class="icon-mini-btn${isProjPaused ? ' is-paused' : ''}" data-toggle-project-pause="${esc(p.id)}" data-next-paused="${isProjPaused ? '0' : '1'}" title="${isProjPaused ? '恢复本项目推理（保留现场继续）' : '暂停本项目推理（冻结现场、不丢状态）'}" aria-label="${isProjPaused ? '恢复本项目推理' : '暂停本项目推理'}" style="${isProjPaused ? 'color:#fbbf24;' : ''}">${isProjPaused ? '▶' : '⏸'}</button>`;
+  const projStatusPill = isProjPaused
+    ? '<span class="proj-busy-badge waiting" title="本项目推理已暂停（现场已保留，点击 ▶ 恢复）" style="color:#fbbf24;border-color:rgba(251,191,36,0.45);">已暂停</span>'
+    : (projLiveCount > 0 && projWaitingCount > 0
+      ? `<span class="proj-busy-badge" title="运行中 ${esc(projLiveCount)} · 待审 ${esc(projWaitingCount)}"><span class="pulse-dot"></span>${esc(projLiveCount)} · ${esc(projWaitingCount)}</span>`
+      : (projLiveCount > 0
+        ? `<span class="proj-busy-badge" title="运行中 ${esc(projLiveCount)}"><span class="pulse-dot"></span>${esc(projLiveCount)}</span>`
+        : (projWaitingCount > 0
+          ? `<span class="proj-busy-badge waiting" title="待审批 ${esc(projWaitingCount)}">${esc(projWaitingCount)}</span>`
+          : '<span class="idle-dot" title="空闲"></span>')));
   const displayName = isGlobal
     ? p.name
     : (wsMeta?.name || String(p.name || p.id).replace(/\s*项目$/, ''));
@@ -86,12 +93,13 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
   const projActionsHtml = !isGlobal
     ? `<span class="proj-row-right">
         <span class="proj-icon-actions">
+          ${projPauseBtn}
           <button type="button" class="icon-mini-btn ws-pin-btn${isPinned ? ' is-pinned' : ''}" data-pin-workspace="${esc(pinKey)}" title="${isPinned ? '取消收藏置顶' : '收藏并置顶'}" aria-label="${isPinned ? '取消收藏置顶' : '收藏并置顶'}">${isPinned ? '★' : '☆'}</button>
           ${wsMeta?.id ? `<button type="button" class="icon-mini-btn" data-edit-ws="${esc(wsMeta.id)}" title="编辑 Workspace" aria-label="编辑 Workspace">✎</button><button type="button" class="icon-mini-btn" data-delete-ws="${esc(wsMeta.id)}" title="移除 Workspace" aria-label="移除 Workspace">×</button>` : ''}
         </span>
         ${projStatusPill}
       </span>`
-    : projStatusPill;
+    : `<span class="proj-row-right"><span class="proj-icon-actions">${projPauseBtn}</span>${projStatusPill}</span>`;
   const cwdHint = (!isGlobal && isExpanded && (wsMeta?.cwd || p.cwd))
     ? `<div class="ws-cwd-inline" title="${esc(wsMeta?.cwd || p.cwd)}">${esc(wsMeta?.cwd || p.cwd)}</div>`
     : '';
@@ -180,7 +188,12 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
                   </div>`;
                 }).join('')}</div>`
               : '');
-          const statusBadge = `<span class="rt-badge-toggle rt-badge-${esc(rtStatus)}" style="cursor:default;pointer-events:none;">${esc(statusLabel)}</span>`;
+          const isAgentSelfPaused = Object.prototype.hasOwnProperty.call(pausedAgentsMap, a.key);
+          const isAgentEffectivelyPaused = isProjPaused || isAgentSelfPaused;
+          const statusBadge = isAgentEffectivelyPaused
+            ? '<span class="rt-badge-toggle rt-badge-waiting" style="cursor:default;pointer-events:none;color:#fbbf24;border-color:rgba(251,191,36,0.45);">已暂停</span>'
+            : `<span class="rt-badge-toggle rt-badge-${esc(rtStatus)}" style="cursor:default;pointer-events:none;">${esc(statusLabel)}</span>`;
+          const agentPauseBtn = `<button type="button" class="icon-mini-btn${isAgentSelfPaused ? ' is-paused' : ''}" data-toggle-agent-pause="${esc(a.key)}" data-next-paused="${isAgentSelfPaused ? '0' : '1'}" title="${isAgentSelfPaused ? `恢复 ${esc(a.name)} 推理` : `暂停 ${esc(a.name)} 推理（空闲时也可暂停，现场保留）`}" style="margin-left:2px;${isAgentSelfPaused ? 'color:#fbbf24;' : ''}">${isAgentSelfPaused ? '▶' : '⏸'}</button>`;
           const agentStopBtn = (liveRtCount > 0 || liveAgentTasks.length > 0)
             ? `<button type="button" class="rt-stop-btn" data-stop-agent="${esc(a.key)}" title="停止 ${esc(a.name)} 及其全部子 Agent 推理">■ 停</button>`
             : '';
@@ -189,6 +202,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
               <span>${esc(a.name)}</span>
             </button>
             ${statusBadge}
+            ${agentPauseBtn}
             ${agentStopBtn}
           </div>${nestedRts}`;
         }).join('')}

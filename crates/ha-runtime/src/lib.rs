@@ -15,6 +15,7 @@ mod escalation;
 mod design;
 mod intake;
 pub mod inbox;
+pub mod pause_control;
 mod dispatch;
 mod memory;
 pub mod patrol_jobs;
@@ -196,6 +197,7 @@ pub(crate) struct RuntimeState {
     pub(crate) latest_system_metrics: Option<ha_operators::system_metrics_op::SystemMetricsSnapshot>,
     pub(crate) system_metrics_history: VecDeque<ha_operators::system_metrics_op::SystemMetricsSnapshot>,
     pub(crate) startup_inference_gate: StartupInferenceGateState,
+    pub(crate) inference_pause: pause_control::InferencePauseState,
     pub(crate) task_error_backoff: HashMap<String, (u32, Instant)>,
     pub(crate) approval_audits: HashMap<String, ApprovalAuditAdvice>,
 }
@@ -233,6 +235,7 @@ impl KernelRuntime {
             load_runtime_settings(&config.data_root);
         let initial_queued_prompts = workspace::load_queued_prompts(&config.data_root);
         let initial_agent_inbox = inbox::load_agent_inbox(&config.data_root);
+        let initial_inference_pause = pause_control::load_inference_pause_state(&config.data_root);
         let save_success_logs = std::env::var("HA_SAVE_SUCCESS_LOGS")
             .ok()
             .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
@@ -299,6 +302,7 @@ impl KernelRuntime {
                 latest_system_metrics: None,
                 system_metrics_history: VecDeque::new(),
                 startup_inference_gate: StartupInferenceGateState::default(),
+                inference_pause: initial_inference_pause,
                 task_error_backoff: HashMap::new(),
                 approval_audits: HashMap::new(),
             }),

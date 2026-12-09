@@ -1,0 +1,458 @@
+//! Single owner for Project-level & Agent-level Inference Pause / Resume
+//! (`<data_root>/inference-pause.json`).
+//! Pausing a project or agent immediately halts live model inference while preserving the exact
+//! scene (journal, checkpoints, Tickets, Bugs, and frozen task IDs) so Resume continues cleanly
+//! in-place — works whether the project/agent is currently busy OR idle.
+
+use crate::{KernelRuntime, RuntimeState};
+use ha_types::{TaskStage, TaskStatus};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
+use std::sync::Arc;
+
+const INFERENCE_PAUSE_FILE: &str = "inference-pause.json";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InferencePauseState {
+    /// Paused project IDs (`projectId` -> frozen task IDs captured at pause time).
+    #[serde(default)]
+    pub paused_projects: BTreeMap<String, Vec<String>>,
+    /// Paused agent keys (`agentKey` -> frozen task IDs captured at pause time).
+    #[serde(default)]
+    pub paused_agents: BTreeMap<String, Vec<String>>,
+}
+
+pub(crate) fn load_inference_pause_state(data_root: &Path) -> InferencePauseState {
+    let path = data_root.join(INFERENCE_PAUSE_FILE);
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return InferencePauseState::default();
+    };
+    serde_json::from_str::<InferencePauseState>(&raw).unwrap_or_default()
+}
+
+pub(crate) fn save_inference_pause_state(data_root: &Path, state: &InferencePauseState) {
+    let path = data_root.join(INFERENCE_PAUSE_FILE);
+    if let Ok(text) = serde_json::to_string_pretty(state) {
+        let _ = crate::workspace::write_file_atomic(&path, &text);
+    }
+}
+
+impl KernelRuntime {
+    pub fn get_inference_pause_state(&self) -> InferencePauseState {
+        self.read_state().inference_pause.clone()
+    }
+
+    pub fn is_project_paused(&self, project_id: &str) -> bool {
+        let pid = ha_types::canonical_project_id(project_id);
+        self.read_state()
+            .inference_pause
+            .paused_projects
+            .contains_key(pid)
+    }
+
+    pub fn is_agent_paused(&self, agent_key: &str) -> bool {
+        let ak = agent_key.trim();
+        let st = self.read_state();
+        if st.inference_pause.paused_agents.contains_key(ak) {
+            return true;
+        }
+        let pid = ha_types::project_id_from_agent_key(ak);
+        !pid.is_empty() && st.inference_pause.paused_projects.contains_key(pid)
+    }
+
+    pub(crate) fn is_task_inference_paused_in_state(
+        st: &RuntimeState,
+        snap: &ha_types::TaskSnapshot,
+    ) -> bool {
+        if let Some(ref pid) = snap.project_id {
+            let norm = ha_types::canonical_project_id(pid);
+            if st.inference_pause.paused_projects.contains_key(norm) {
+                return true;
+            }
+        }
+        if let Some(ref ak) = snap.agent_key {
+            if st.inference_pause.paused_agents.contains_key(ak.as_str()) {
+                return true;
+            }
+            let norm = ha_types::project_id_from_agent_key(ak);
+            if !norm.is_empty() && st.inference_pause.paused_projects.contains_key(norm) {
+                return true;
+            }
+        }
+        if let Some(ref owner) = snap.current_owner {
+            if st.inference_pause.paused_agents.contains_key(owner.as_str()) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Returns all task IDs currently frozen under a paused project or paused agent so
+    /// `compute_in_flight_ticket_ids`, `reconcile_global_ticket_and_bug_states`, and `list_bugs`
+    /// preserve their `InProgress` Tickets & Bugs untouched while inference is paused.
+    pub(crate) fn collect_paused_task_ids_in_state(st: &RuntimeState) -> HashSet<String> {
+        let mut out = HashSet::new();
+        for tids in st.inference_pause.paused_projects.values() {
+            for tid in tids {
+                out.insert(tid.clone());
+            }
+        }
+        for tids in st.inference_pause.paused_agents.values() {
+            for tid in tids {
+                out.insert(tid.clone());
+            }
+        }
+        out
+    }
+
+    /// Pauses inference for an entire project (works whether busy or idle).
+    /// Stops active model streams while keeping all Tickets, Bugs, and task contexts intact
+    /// so `resume_project` continues directly from the exact frozen state.
+    pub async fn pause_project(self: &Arc<Self>, project_id: &str) -> Value {
+        let pid = ha_types::canonical_project_id(project_id).to_string();
+        let live_ids: Vec<String> = {
+            let mut st = self.write_state();
+            let ids: Vec<String> = st
+                .tasks
+                .values()
+                .filter(|t| {
+                    !t.archived
+                        && t.stage != Some(TaskStage::Closed)
+                        && t.project_id
+                            .as_deref()
+                            .map(|p| ha_types::canonical_project_id(p) == pid)
+                            .unwrap_or(false)
+                        && matches!(
+                            Self::effective_task_status_in_state(&st, t),
+                            TaskStatus::Running | TaskStatus::Queued
+                        )
+                })
+                .map(|t| t.task_id.clone())
+                .collect();
+            let entry = st
+                .inference_pause
+                .paused_projects
+                .entry(pid.clone())
+                .or_default();
+            for id in &ids {
+                if !entry.contains(id) {
+                    entry.push(id.clone());
+                }
+            }
+            let snap = st.inference_pause.clone();
+            save_inference_pause_state(&self.config.data_root, &snap);
+            ids
+        };
+        if !live_ids.is_empty() {
+            let _ = self
+                .stop_task_set_internal(&live_ids, "user_paused_project", false)
+                .await;
+        }
+        let updated = self.get_inference_pause_state();
+        self.broadcast_update(
+            "runtime.pause_updated",
+            json!({ "scope": "project", "projectId": pid, "paused": true, "pauseState": updated }),
+        );
+        json!({
+            "ok": true,
+            "projectId": pid,
+            "paused": true,
+            "frozenTaskIds": live_ids,
+            "pauseState": updated,
+        })
+    }
+
+    /// Resumes inference for a paused project and re-enqueues all frozen tasks in-place.
+    pub fn resume_project(self: &Arc<Self>, project_id: &str) -> Value {
+        let pid = ha_types::canonical_project_id(project_id).to_string();
+        let frozen_ids: Vec<String> = {
+            let mut st = self.write_state();
+            let removed = st
+                .inference_pause
+                .paused_projects
+                .remove(&pid)
+                .unwrap_or_default();
+            let snap = st.inference_pause.clone();
+            save_inference_pause_state(&self.config.data_root, &snap);
+            removed
+        };
+        let mut resumed_ids = Vec::new();
+        for tid in frozen_ids {
+            let can_resume = {
+                let st = self.read_state();
+                st.tasks.get(&tid).map_or(false, |t| {
+                    !t.archived
+                        && t.stage != Some(TaskStage::Closed)
+                        && !Self::is_task_inference_paused_in_state(&st, t)
+                        && !matches!(t.status, TaskStatus::Succeeded | TaskStatus::Failed)
+                })
+            };
+            if can_resume && self.enqueue_without_drain(&tid).unwrap_or(false) {
+                resumed_ids.push(tid);
+            }
+        }
+        self.drain_queue();
+        let updated = self.get_inference_pause_state();
+        self.broadcast_update(
+            "runtime.pause_updated",
+            json!({ "scope": "project", "projectId": pid, "paused": false, "pauseState": updated }),
+        );
+        json!({
+            "ok": true,
+            "projectId": pid,
+            "paused": false,
+            "resumedTaskIds": resumed_ids,
+            "pauseState": updated,
+        })
+    }
+
+    /// Pauses inference for a single agent (works whether busy or idle).
+    pub async fn pause_agent(self: &Arc<Self>, agent_key: &str) -> Value {
+        let ak = agent_key.trim().to_string();
+        let live_ids: Vec<String> = {
+            let mut st = self.write_state();
+            let ids: Vec<String> = st
+                .tasks
+                .values()
+                .filter(|t| {
+                    !t.archived
+                        && t.stage != Some(TaskStage::Closed)
+                        && (t.agent_key.as_deref() == Some(ak.as_str())
+                            || t.current_owner.as_deref() == Some(ak.as_str()))
+                        && matches!(
+                            Self::effective_task_status_in_state(&st, t),
+                            TaskStatus::Running | TaskStatus::Queued
+                        )
+                })
+                .map(|t| t.task_id.clone())
+                .collect();
+            let entry = st
+                .inference_pause
+                .paused_agents
+                .entry(ak.clone())
+                .or_default();
+            for id in &ids {
+                if !entry.contains(id) {
+                    entry.push(id.clone());
+                }
+            }
+            let snap = st.inference_pause.clone();
+            save_inference_pause_state(&self.config.data_root, &snap);
+            ids
+        };
+        if !live_ids.is_empty() {
+            let _ = self
+                .stop_task_set_internal(&live_ids, "user_paused_agent", false)
+                .await;
+        }
+        let updated = self.get_inference_pause_state();
+        self.broadcast_update(
+            "runtime.pause_updated",
+            json!({ "scope": "agent", "agentKey": ak, "paused": true, "pauseState": updated }),
+        );
+        json!({
+            "ok": true,
+            "agentKey": ak,
+            "paused": true,
+            "frozenTaskIds": live_ids,
+            "pauseState": updated,
+        })
+    }
+
+    /// Resumes inference for a paused agent and re-enqueues all frozen tasks in-place.
+    pub fn resume_agent(self: &Arc<Self>, agent_key: &str) -> Value {
+        let ak = agent_key.trim().to_string();
+        let frozen_ids: Vec<String> = {
+            let mut st = self.write_state();
+            let removed = st
+                .inference_pause
+                .paused_agents
+                .remove(&ak)
+                .unwrap_or_default();
+            let snap = st.inference_pause.clone();
+            save_inference_pause_state(&self.config.data_root, &snap);
+            removed
+        };
+        let mut resumed_ids = Vec::new();
+        for tid in frozen_ids {
+            let can_resume = {
+                let st = self.read_state();
+                st.tasks.get(&tid).map_or(false, |t| {
+                    !t.archived
+                        && t.stage != Some(TaskStage::Closed)
+                        && !Self::is_task_inference_paused_in_state(&st, t)
+                        && !matches!(t.status, TaskStatus::Succeeded | TaskStatus::Failed)
+                })
+            };
+            if can_resume && self.enqueue_without_drain(&tid).unwrap_or(false) {
+                resumed_ids.push(tid);
+            }
+        }
+        self.drain_queue();
+        let updated = self.get_inference_pause_state();
+        self.broadcast_update(
+            "runtime.pause_updated",
+            json!({ "scope": "agent", "agentKey": ak, "paused": false, "pauseState": updated }),
+        );
+        json!({
+            "ok": true,
+            "agentKey": ak,
+            "paused": false,
+            "resumedTaskIds": resumed_ids,
+            "pauseState": updated,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    #[tokio::test]
+    async fn project_and_agent_pause_freeze_scene_and_resume_in_place() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-pause-ctrl-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let proj_dir = dir.join("demo");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let make_cfg = || {
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(dir.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            }))
+        };
+        let rt = KernelRuntime::new(make_cfg(), true);
+        let ws = rt.create_workspace("demo", &proj_dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+
+        // 1) Pause while idle works cleanly and blocks new queued tasks from starting
+        let p_idle = rt.pause_project(&proj_id).await;
+        assert_eq!(p_idle["paused"], true);
+        assert!(rt.is_project_paused(&proj_id));
+        assert!(rt.is_agent_paused(&format!("{proj_id}:explicit")));
+
+        let bug = rt
+            .create_bug(
+                Some(&proj_id),
+                ha_types::BugKind::Bug,
+                "Paused project bug",
+                "desc",
+                Some("p1"),
+                Some("test"),
+                vec![],
+                vec![],
+                "tester",
+            )
+            .unwrap();
+        let disp = rt
+            .dispatch_bugs_to_implicit(&[bug.bug_id.clone()], "auto-dispatch")
+            .unwrap();
+        let tid = disp["dispatched"][0]["taskId"].as_str().unwrap().to_string();
+        // Because project is paused, `drain_queue` must NOT move `tid` into `st.active`!
+        assert!(
+            !rt.read_state().active.contains(&tid),
+            "paused project must NOT start inference for queued task"
+        );
+
+        // 2) Pause persists across daemon restart
+        let rt_restarted = KernelRuntime::new(make_cfg(), true);
+        assert!(rt_restarted.is_project_paused(&proj_id));
+
+        // 3) Pause while busy freezes an actively running task & preserves Bug/Ticket InProgress
+        rt.resume_project(&proj_id);
+        assert!(!rt.is_project_paused(&proj_id));
+        let bug2 = rt
+            .create_bug(
+                Some(&proj_id),
+                ha_types::BugKind::Bug,
+                "Active running bug to freeze",
+                "desc 2",
+                Some("p1"),
+                Some("test"),
+                vec![],
+                vec![],
+                "tester",
+            )
+            .unwrap();
+        let tkt2 = rt
+            .create_structured_ticket_with_wakeup_opt(
+                &proj_id,
+                "bug",
+                "Active ticket",
+                "desc 2",
+                Some(&format!("{proj_id}:explicit")),
+                "user",
+                None,
+                &[bug2.bug_id.clone()],
+                None,
+                true,
+            )
+            .unwrap();
+        let running_task = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "Running implicit task".into(),
+                    directive: "work in progress".into(),
+                    project_id: Some(proj_id.clone()),
+                    ticket_id: Some(tkt2.ticket_id.clone()),
+                    initial_owner: Some(format!("{proj_id}:implicit")),
+                    agent_key: Some(format!("{proj_id}:implicit")),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let tid2 = running_task.snapshot.task_id.clone();
+        let _ = rt.update_structured_ticket(
+            &tkt2.ticket_id,
+            &format!("{proj_id}:explicit"),
+            Some(ha_types::TicketStatus::InProgress),
+            Some(&tid2),
+            None,
+        );
+        {
+            let mut st = rt.write_state();
+            st.active.insert(tid2.clone());
+            if let Some(s) = st.tasks.get_mut(&tid2) {
+                s.status = TaskStatus::Running;
+            }
+        }
+        let p_busy = rt.pause_project(&proj_id).await;
+        assert!(
+            p_busy["frozenTaskIds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str() == Some(tid2.as_str())),
+            "frozenTaskIds must include active task {tid2}: {p_busy}"
+        );
+        let rec = rt.reconcile_global_ticket_and_bug_states();
+        assert_eq!(rec["reconciledTickets"], 0, "paused project tickets must stay InProgress: {rec}");
+        assert_eq!(rec["reconciledBugs"], 0, "paused project bugs must stay InProgress: {rec}");
+        assert_eq!(
+            rt.get_bug(&bug2.bug_id).unwrap().status,
+            ha_types::BugStatus::InProgress
+        );
+
+        // 4) Resume restores the exact frozen task in-place
+        let res = rt.resume_project(&proj_id);
+        assert_eq!(res["paused"], false);
+        assert!(
+            res["resumedTaskIds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str() == Some(tid2.as_str())),
+            "resumedTaskIds must restore frozen task {tid2}: {res}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

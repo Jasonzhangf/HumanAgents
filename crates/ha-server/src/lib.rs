@@ -148,6 +148,7 @@ pub fn build_router_with_options(
             "/api/runtime/startup-gate/resolve",
             post(routes::api::post_startup_gate_resolve),
         )
+        .route("/api/runtime/pause-state", get(routes::api::get_pause_state))
         .route("/api/dashboard", get(routes::api::runtime_status))
         .route("/api/scope/status", get(routes::api::scope_status))
         .route("/api/inbox", get(routes::api::get_agent_inbox))
@@ -169,6 +170,8 @@ pub fn build_router_with_options(
         .route("/api/projects/{id}/review", post(routes::api::post_project_review))
         .route("/api/system/reconcile-states", post(routes::api::post_system_reconcile_states))
         .route("/api/projects/{id}/concurrency", post(routes::api::set_project_concurrency))
+        .route("/api/projects/{id}/pause", post(routes::api::post_project_pause))
+        .route("/api/agents/{key}/pause", post(routes::api::post_agent_pause))
         .route("/api/agents/{key}/state", get(routes::api::get_agent_state))
         .route("/api/agents/{key}/debug-context", get(routes::api::get_agent_debug_context))
         .route("/api/agents/{key}/runtime", post(routes::api::post_agent_runtime))

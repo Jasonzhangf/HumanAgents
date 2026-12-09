@@ -876,3 +876,41 @@ pub async fn post_agent_inbox_complete(
     }
 }
 
+pub async fn get_pause_state(State(st): State<AppState>) -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "pauseState": st.runtime.get_inference_pause_state(),
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct PauseToggleBody {
+    paused: bool,
+}
+
+pub async fn post_project_pause(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<PauseToggleBody>,
+) -> Json<Value> {
+    let res = if body.paused {
+        st.runtime.pause_project(&id).await
+    } else {
+        st.runtime.resume_project(&id)
+    };
+    Json(res)
+}
+
+pub async fn post_agent_pause(
+    State(st): State<AppState>,
+    AxumPath(key): AxumPath<String>,
+    Json(body): Json<PauseToggleBody>,
+) -> Json<Value> {
+    let res = if body.paused {
+        st.runtime.pause_agent(&key).await
+    } else {
+        st.runtime.resume_agent(&key)
+    };
+    Json(res)
+}
+

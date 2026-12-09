@@ -432,6 +432,7 @@ impl KernelRuntime {
             "defaultModel": def.model,
             "providers": providers,
             "startupGate": self.get_startup_inference_gate(),
+            "pauseState": self.get_inference_pause_state(),
             "tasks": tasks,
         })
     }

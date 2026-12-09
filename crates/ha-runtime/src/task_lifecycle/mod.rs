@@ -144,6 +144,9 @@ impl KernelRuntime {
                         let Some(snap) = st.tasks.get(tid) else {
                             continue;
                         };
+                        if Self::is_task_inference_paused_in_state(&st, snap) {
+                            continue;
+                        }
                         let failed_deps: Vec<String> = snap
                             .depends_on
                             .iter()

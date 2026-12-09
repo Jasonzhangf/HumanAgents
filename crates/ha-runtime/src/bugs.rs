@@ -83,23 +83,20 @@ impl KernelRuntime {
             let active_ticket_ids = self.compute_in_flight_ticket_ids(&all_tickets);
             let live_task_texts: Vec<String> = {
                 let st = self.read_state();
-                let gate_paused = st.startup_inference_gate.paused;
-                let gate_pending: std::collections::HashSet<&str> = if gate_paused {
-                    st.startup_inference_gate
-                        .pending_task_ids
-                        .iter()
-                        .map(String::as_str)
-                        .collect()
-                } else {
-                    std::collections::HashSet::new()
-                };
+                let mut gate_pending: std::collections::HashSet<String> =
+                    Self::collect_paused_task_ids_in_state(&st);
+                if st.startup_inference_gate.paused {
+                    gate_pending.extend(
+                        st.startup_inference_gate.pending_task_ids.iter().cloned(),
+                    );
+                }
                 st.tasks
                     .values()
                     .filter(|t| {
                         !t.archived
                             && t.stage != Some(ha_types::TaskStage::Closed)
                             && !Self::is_shared_main_session_task(t)
-                            && (gate_pending.contains(t.task_id.as_str())
+                            && (gate_pending.contains(&t.task_id)
                                 || matches!(
                                     Self::effective_task_status_in_state(&st, t),
                                     ha_types::TaskStatus::Running
@@ -1340,6 +1337,9 @@ impl KernelRuntime {
         let mut bugs_dispatched: Vec<Value> = Vec::new();
 
         for proj in enabled_projects {
+            if self.is_project_paused(&proj.id) {
+                continue;
+            }
             // 1. Auto-Audit
             if proj.auto_audit_enabled {
                 let active_bug_count = self
