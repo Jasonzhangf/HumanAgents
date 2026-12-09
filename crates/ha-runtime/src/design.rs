@@ -450,11 +450,18 @@ impl KernelRuntime {
             let add = normalize_round_budget(extra_rounds);
             session.round_budget = completed_count.saturating_add(add);
         }
+        let was_approved = session.status == DesignSessionStatus::Approved;
         session.status = DesignSessionStatus::Running;
-        session.status_message = Some(format!(
-            "已启动，正在进入第 {} 轮设计…",
-            session.current_round
-        ));
+        session.active_ticket_holder_id = None;
+        session.active_task_id = None;
+        session.status_message = Some(if was_approved {
+            format!(
+                "已基于用户新反馈重新开启第 {} 轮评审（定稿后若已关联 Feature/Bug 将自动同步更新）…",
+                session.current_round
+            )
+        } else {
+            format!("已启动，正在进入第 {} 轮设计…", session.current_round)
+        });
         session.updated_at = now;
         self.persist_and_broadcast_design(&session, "design.updated");
         self.spawn_design_loop(session.design_id.clone());
@@ -516,6 +523,16 @@ impl KernelRuntime {
         session.status_message = Some("已人工确认定稿并生成会签变更单与最终设计文档。".to_string());
         session.updated_at = chrono::Utc::now().to_rfc3339();
         self.persist_and_broadcast_design(&session, "design.approved");
+        if session.delivered_bug_id.is_some() {
+            let sync_kind = session
+                .delivered_bug_kind
+                .clone()
+                .unwrap_or_else(|| "feature".to_string());
+            let _ = self.deliver_design_to_bug(&session.design_id, &sync_kind, None);
+            if let Ok(refreshed) = self.get_design_session(&session.design_id) {
+                return Ok(refreshed);
+            }
+        }
         Ok(session)
     }
 
@@ -624,11 +641,10 @@ impl KernelRuntime {
             })
             .ok_or_else(|| KernelError::Invalid("尚无设计方案内容可转化为 Bug / Feature 需求。".to_string()))?;
 
-        if session.final_design_path.is_none() {
-            let saved = save_final_design_deliverable(&self.config.data_root, &session, &final_md)?;
-            session.final_design_path = Some(saved);
-        }
-        let doc_path = session.final_design_path.clone().unwrap_or_default();
+        let saved = save_final_design_deliverable(&self.config.data_root, &session, &final_md)?;
+        session.final_design_path = Some(saved.clone());
+        session.final_design_markdown = Some(final_md.clone());
+        let doc_path = saved;
         let title_prefix = if kind_label == "bug" {
             "[Design Bug]"
         } else {
@@ -658,6 +674,46 @@ impl KernelRuntime {
             excerpt,
             suffix
         );
+        if let Some(existing_bug_id) = session.delivered_bug_id.clone() {
+            if self.get_bug(&existing_bug_id).is_some() {
+                let version_note = format!(
+                    "设计方案 `{}` 已修订至第 {} 轮新版本，关联文档已同步更新：{}",
+                    session.design_id,
+                    session.rounds.len(),
+                    doc_path
+                );
+                let updated_bug = self.update_bug_spec(
+                    &existing_bug_id,
+                    Some(&bug_title),
+                    Some(&bug_desc),
+                    Some(&version_note),
+                    Some(&doc_path),
+                    "design-council",
+                )?;
+                let explicit_key = ha_types::default_explicit_agent_for_project(&session.project_id);
+                let _ = self.send_agent_comm(
+                    "design-council",
+                    &explicit_key,
+                    "关联设计方案已更新版本",
+                    &format!(
+                        "需求 {} 关联的设计方案 `{}` 已更新至第 {} 轮新版本，最新文档路径：{}。若已有在途开发任务，请按最新设计同步调整。",
+                        existing_bug_id,
+                        session.design_id,
+                        session.rounds.len(),
+                        doc_path
+                    ),
+                );
+                session.updated_at = chrono::Utc::now().to_rfc3339();
+                self.persist_and_broadcast_design(&session, "design.updated");
+                return Ok(json!({
+                    "ok": true,
+                    "updated": true,
+                    "design": session,
+                    "bug": updated_bug,
+                    "docPath": doc_path,
+                }));
+            }
+        }
         let tags = vec![
             "design-deliverable".to_string(),
             kind_label.to_string(),
@@ -685,6 +741,7 @@ impl KernelRuntime {
         self.persist_and_broadcast_design(&session, "design.updated");
         Ok(json!({
             "ok": true,
+            "updated": false,
             "design": session,
             "bug": bug,
             "docPath": doc_path,
@@ -1490,6 +1547,13 @@ impl KernelRuntime {
                 ));
                 session.updated_at = now_done;
                 self.persist_and_broadcast_design(&session, "design.approved");
+                if session.delivered_bug_id.is_some() {
+                    let sync_kind = session
+                        .delivered_bug_kind
+                        .clone()
+                        .unwrap_or_else(|| "feature".to_string());
+                    let _ = self.deliver_design_to_bug(&session.design_id, &sync_kind, None);
+                }
                 return;
             }
 
@@ -1623,6 +1687,52 @@ mod tests {
         assert!(fname.ends_with(".md"));
         assert!(!abs_path.is_empty());
         assert!(content.contains("会签定稿变更单"));
+
+        // Re-open Approved design with new user feedback, re-approve, and verify the linked
+        // Feature is updated in-place (same bugId, no duplicate Feature, updated round count).
+        let reopened = rt
+            .continue_design_session(&created.design_id, Some(3), Some("请补充异常回滚细节"))
+            .expect("continue approved design with new user feedback");
+        assert_eq!(reopened.status, DesignSessionStatus::Running);
+        assert_eq!(reopened.delivered_bug_id.as_deref(), Some(bug_id.as_str()));
+
+        let mut revised_sess = reopened.clone();
+        for _ in 0..40 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            revised_sess = rt.get_design_session(&created.design_id).unwrap();
+            if revised_sess.status != DesignSessionStatus::Running {
+                break;
+            }
+        }
+        assert_eq!(revised_sess.status, DesignSessionStatus::Approved);
+        assert!(revised_sess.rounds.len() >= 3);
+        assert_eq!(revised_sess.delivered_bug_id.as_deref(), Some(bug_id.as_str()));
+
+        let all_features = rt.list_bugs(None, Some(ha_types::BugKind::Feature), true);
+        assert_eq!(
+            all_features.len(),
+            1,
+            "re-approving a linked design must update the existing Feature in-place, never duplicate"
+        );
+        assert_eq!(all_features[0].bug_id, bug_id);
+        assert!(
+            all_features[0].description.contains("共 3 轮"),
+            "updated Feature description should reflect revised round count, got: {}",
+            all_features[0].description
+        );
+        assert!(
+            all_features[0]
+                .evidence
+                .iter()
+                .any(|e| e.contains("已修订至第 3 轮新版本")),
+            "updated Feature evidence should record new revision version"
+        );
+
+        let manual_sync = rt
+            .deliver_design_to_bug(&created.design_id, "feature", None)
+            .expect("manual re-sync updates same feature");
+        assert_eq!(manual_sync["updated"], true);
+        assert_eq!(manual_sync["bug"]["bugId"], bug_id);
     }
 
     #[tokio::test]

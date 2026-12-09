@@ -461,12 +461,13 @@ function renderApprovedResultView(session, expandedKeys) {
           </div>
           <div class="muted" style="font-size:12px;line-height:1.5;">
             ${session.deliveredBugId
-              ? '已创建并关联上方独立设计文档，可在 Bug / 需求台账中自动派单执行。'
+              ? '已创建并关联上方独立设计文档；后续在下方继续修改并重新定稿时，将自动同步更新此需求记录（也可手动点击右侧按钮立即同步）。'
               : '一键写入 Bug / 需求系统并自动引用独立设计文档，建单后自动派单队列将直接拉起执行。'}
           </div>
           <div class="design-deliver-actions">
             ${session.deliveredBugId
-              ? `<button type="button" class="send-btn" data-open-tab="bugs">前往 Bug / 需求面板 →</button>`
+              ? `<button type="button" class="send-btn" data-open-tab="bugs">前往 Bug / 需求面板 →</button>
+                 <button type="button" class="subtle-btn" data-deliver-bug-kind="${esc(session.deliveredBugKind || 'feature')}" data-is-update="1">同步更新原 ${esc(bugKindLabel)}</button>`
               : `<button type="button" class="send-btn" data-deliver-bug-kind="feature">一键转为 Feature 需求</button>
                  <button type="button" class="subtle-btn" data-deliver-bug-kind="bug">一键转为 Bug</button>`}
           </div>
@@ -707,12 +708,12 @@ function renderSessionDetail(session, providers, editingModels, expandedKeys) {
           ${controlBarHtml}
         `}
 
-      ${!isApproved ? `
-        <form class="design-interject-form" id="design-interject-form">
-          <textarea id="design-interject-input" rows="2" placeholder="随时在群聊中插话指导：补充约束、否定方向或拍板细节（将在下一轮立即生效）…"></textarea>
-          <button type="submit" class="send-btn">发送指导</button>
-        </form>
-      ` : ''}
+      <form class="design-interject-form" id="design-interject-form">
+        <textarea id="design-interject-input" rows="2" placeholder="${isApproved
+          ? '对定稿不满意或有新补充？输入修改意见，将立即重新开启新一轮多模型评审并同步更新方案…'
+          : '随时在群聊中插话指导：补充约束、否定方向或拍板细节（将在下一轮立即生效）…'}"></textarea>
+        <button type="submit" class="send-btn">${isApproved ? '继续修改并评审' : '发送指导'}</button>
+      </form>
     </div>
   `;
 }
@@ -1366,7 +1367,10 @@ export async function renderDesignView(container, proj, navHooks = {}) {
           const kind = btn.dataset.deliverBugKind || 'feature';
           const origText = btn.textContent;
           for (const b of container.querySelectorAll('[data-deliver-bug-kind]')) b.disabled = true;
-          btn.textContent = kind === 'bug' ? '正在创建 Bug…' : '正在创建 Feature 需求…';
+          const isUpdate = btn.dataset.isUpdate === '1';
+          btn.textContent = isUpdate
+            ? (kind === 'bug' ? '正在同步更新原 Bug…' : '正在同步更新原 Feature…')
+            : (kind === 'bug' ? '正在创建 Bug…' : '正在创建 Feature 需求…');
           try {
             await apiClient.deliverDesignToBug(activeSession.designId, kind);
             await loadData(false);
@@ -1398,7 +1402,11 @@ export async function renderDesignView(container, proj, navHooks = {}) {
         const inputEl = container.querySelector('#design-interject-input');
         const text = inputEl?.value?.trim() || '';
         if (!text) return;
-        await apiClient.interjectDesign(activeSession.designId, text);
+        if (activeSession.status === 'approved') {
+          await apiClient.continueDesign(activeSession.designId, 6, text);
+        } else {
+          await apiClient.interjectDesign(activeSession.designId, text);
+        }
         inputEl.value = '';
         designScrollCtrl.setStick(true);
         await loadData(false);

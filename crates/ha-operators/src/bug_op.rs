@@ -120,6 +120,12 @@ pub fn fold_bug_journal(
                                 rec.resolution = None;
                             }
                         }
+                        if let Some(title) = str_f("title").filter(|s| !s.trim().is_empty()) {
+                            rec.title = title.trim().to_string();
+                        }
+                        if let Some(desc) = str_f("description").filter(|s| !s.trim().is_empty()) {
+                            rec.description = desc.trim().to_string();
+                        }
                         if let Some(res) = str_f("resolution").filter(|s| !s.trim().is_empty()) {
                             rec.resolution = Some(res.trim().to_string());
                         }

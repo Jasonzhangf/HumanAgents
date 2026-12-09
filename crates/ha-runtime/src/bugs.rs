@@ -326,6 +326,42 @@ impl KernelRuntime {
         Ok(updated)
     }
 
+    /// Updates a Bug/Feature record's title, description, evidence, and version note in-place
+    /// (used when a linked Design deliverable is revised after approval).
+    pub fn update_bug_spec(
+        &self,
+        bug_id: &str,
+        title: Option<&str>,
+        description: Option<&str>,
+        note: Option<&str>,
+        evidence: Option<&str>,
+        updated_by: &str,
+    ) -> Result<BugRecord, KernelError> {
+        let Some(existing) = self.get_bug(bug_id) else {
+            return Err(KernelError::Invalid(format!("bug not found: {bug_id}")));
+        };
+        let mut data = BTreeMap::new();
+        data.insert("bugId".into(), Value::String(existing.bug_id.clone()));
+        if let Some(t) = title.map(str::trim).filter(|s| !s.is_empty()) {
+            data.insert("title".into(), Value::String(t.to_string()));
+        }
+        if let Some(desc) = description.map(str::trim).filter(|s| !s.is_empty()) {
+            data.insert("description".into(), Value::String(desc.to_string()));
+        }
+        if let Some(n) = note.map(str::trim).filter(|s| !s.is_empty()) {
+            data.insert("note".into(), Value::String(n.to_string()));
+        }
+        if let Some(ev) = evidence.map(str::trim).filter(|s| !s.is_empty()) {
+            data.insert("evidence".into(), Value::String(ev.to_string()));
+        }
+        data.insert("updatedBy".into(), Value::String(updated_by.to_string()));
+        self.store
+            .append(&self.bugs_journal_path(), "bug.updated", data)?;
+        let updated = self.get_bug(&existing.bug_id).unwrap_or(existing);
+        self.broadcast_update("bug.updated", json!({ "bug": updated }));
+        Ok(updated)
+    }
+
     /// Build a compact structured truth block from `bug_ids` to inject into a dispatched Ticket
     /// so agents pass `bugIds` instead of duplicating verbose problem prose.
     pub fn format_bugs_context_for_ticket(&self, bug_ids: &[String]) -> String {
