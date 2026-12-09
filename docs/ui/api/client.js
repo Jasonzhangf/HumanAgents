@@ -201,6 +201,15 @@ export const apiClient = {
   getAnchorWorkspaces: () => anchorRequestJson('/api/workspaces'),
   getDaemonReleases: () => requestJson('/api/daemon/releases').catch(() => null),
   checkDaemonUpdate: () => requestJson('/api/daemon/update/check').catch(() => null),
+  getDaemonUpdateStatus: () => requestJson('/api/daemon/update/status').catch(() => null),
+  stageDaemonUpdate: (opts = {}) => requestJson('/api/daemon/update/stage', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(opts),
+  }),
+  applyDaemonUpdateAndRestart: () => requestJson('/api/daemon/update/apply-restart', {
+    method: 'POST',
+  }),
   pullDaemonUpdate: (opts = {}) => requestJson('/api/daemon/update/pull', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

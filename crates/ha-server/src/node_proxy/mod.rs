@@ -13,7 +13,9 @@ pub use remote_mgmt::{
     NodeExecBody, NodeRescueBody, PushNodeUpgradeBody, PutVaultEntryBody,
 };
 pub use sse_proxy::{
-    download_release_artifact, get_daemon_releases, get_daemon_update_check, list_release_artifacts,
-    post_daemon_update_pull, post_nodes_upgrade_all, proxy_to_node, put_release_artifact,
-    ClientPullUpdateBody, FleetUpgradeBody,
+    download_release_artifact, get_daemon_releases, get_daemon_update_check,
+    get_daemon_update_status, list_release_artifacts, post_daemon_update_apply_restart,
+    post_daemon_update_notify, post_daemon_update_pull, post_daemon_update_stage,
+    post_nodes_upgrade_all, proxy_to_node, put_release_artifact, run_wifi_ota_auto_download_once,
+    ClientPullUpdateBody, FleetUpgradeBody, StageUpdateBody,
 };

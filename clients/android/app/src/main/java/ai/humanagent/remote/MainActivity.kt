@@ -129,7 +129,12 @@ class MainActivity : AppCompatActivity() {
             },
             onCheckUpdate = {
                 runOnUiThread {
-                    AppUpdater.checkForUpdate(this@MainActivity, activeEndpoint, silent = false)
+                    AppUpdater.checkForUpdate(this@MainActivity, activeEndpoint, silent = false, webView = webView)
+                }
+            },
+            onInstallDownloadedUpdate = {
+                runOnUiThread {
+                    AppUpdater.installDownloadedUpdate(this@MainActivity)
                 }
             },
         )
@@ -149,6 +154,9 @@ class MainActivity : AppCompatActivity() {
                     view?.evaluateJavascript(NativeBridge.bootstrapJs(activeEndpoint), null)
                     // Learn all host candidate endpoints (Tailscale + LAN) from /api/meta for future network switches
                     refreshCandidateEndpointsAsync(activeEndpoint)
+                    // Re-sync any cached WiFi APK update pill & trigger silent WiFi-only latest check
+                    AppUpdater.notifyWebViewUpdateReady(view)
+                    AppUpdater.checkForUpdate(this@MainActivity, activeEndpoint, silent = true, webView = view)
                 }
             }
 
@@ -227,6 +235,10 @@ class MainActivity : AppCompatActivity() {
             override fun onAvailable(network: Network) {
                 val cur = activeEndpoint
                 if (cur.isEmpty()) return
+                // Whenever WiFi becomes available, silently pre-download the latest APK if newer
+                if (AppUpdater.isOnWifi(this@MainActivity)) {
+                    AppUpdater.checkForUpdate(this@MainActivity, cur, silent = true, webView = webView)
+                }
                 val candidates = EndpointStore.loadCandidates(this@MainActivity)
                 if (candidates.size <= 1) return
                 // On network transition (Wi-Fi <-> 5G / VPN), verify current endpoint; failover if dead

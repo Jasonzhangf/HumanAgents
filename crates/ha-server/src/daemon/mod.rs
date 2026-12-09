@@ -13,10 +13,10 @@ pub use lkg_rollback::{
     rollback_daemon_release, rollback_to_lkg_release, run_daemon_subcommand,
 };
 pub use ota_upgrade::{
-    ensure_node_identity, list_daemon_releases, maybe_auto_promote_lkg, node_identity_path,
-    permissions_setup_path, promote_current_to_lkg, read_node_identity, releases_dir,
-    set_headless_in_config_toml, stage_and_activate_release, DaemonReleaseEntry,
-    DaemonReleaseManifest, NodeIdentity,
+    apply_pending_release, detect_network_transport, ensure_node_identity, list_daemon_releases,
+    maybe_auto_promote_lkg, node_identity_path, permissions_setup_path, promote_current_to_lkg,
+    read_node_identity, releases_dir, set_headless_in_config_toml, stage_and_activate_release,
+    stage_pending_release, DaemonReleaseEntry, DaemonReleaseManifest, NodeIdentity,
 };
 pub use service_install::{
     activate_daemon_permission, complete_daemon_permissions_setup,

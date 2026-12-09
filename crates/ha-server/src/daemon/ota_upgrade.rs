@@ -2,7 +2,8 @@ use super::unix_now_string;
 use super::service_install::SYSTEMD_SERVICE;
 use ha_operators::ota_op::{
     evaluate_lkg_promotion, insert_lkg_backup_bounded, select_disaster_recovery_target,
-    DisasterRollbackState, LkgBackupEntry, LKG_MAX_BACKUPS,
+    DisasterRollbackState, LkgBackupEntry, NetworkTransportKind, PendingReleaseEntry,
+    LKG_MAX_BACKUPS,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -103,6 +104,9 @@ pub struct DaemonReleaseManifest {
     /// manual rollback can be cleanly undone/reversed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rollback_state: Option<DisasterRollbackState>,
+    /// Latest OTA release downloaded/staged on disk waiting for the user to click "Restart to Update".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_release: Option<PendingReleaseEntry>,
 }
 
 pub(super) fn read_release_manifest(data_root: &Path) -> DaemonReleaseManifest {
@@ -177,6 +181,11 @@ pub fn list_daemon_releases(data_root: &Path) -> Value {
                     .unwrap_or(false)
         })
         .unwrap_or(false);
+    let pending_ready = manifest
+        .pending_release
+        .as_ref()
+        .map(|p| Path::new(&p.binary_path).is_file())
+        .unwrap_or(false);
     json!({
         "ok": true,
         "releasesDir": dir.display().to_string(),
@@ -185,6 +194,8 @@ pub fn list_daemon_releases(data_root: &Path) -> Value {
         "previousReleaseId": manifest.previous_release_id,
         "currentTarget": current_target,
         "previousTarget": previous_target,
+        "pendingUpdateReady": pending_ready,
+        "pendingRelease": if pending_ready { manifest.pending_release } else { None },
         "canRollback": can_rollback_to_lkg || previous_target.is_some(),
         "canRollbackToLkg": can_rollback_to_lkg,
         "canReverseRollback": can_reverse_rollback,
@@ -271,6 +282,284 @@ pub fn stage_and_activate_release(
         "currentTarget": dest_bin.display().to_string(),
         "previousTarget": old_current_target.map(|p| p.display().to_string()),
         "canRollback": manifest.previous_release_id.is_some(),
+    }))
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dst)
+        .map_err(|e| format!("failed to create dir {}: {e}", dst.display()))?;
+    let entries = std::fs::read_dir(src)
+        .map_err(|e| format!("failed to read dir {}: {e}", src.display()))?;
+    for ent in entries.flatten() {
+        let from = ent.path();
+        let to = dst.join(ent.file_name());
+        if from.is_dir() {
+            copy_dir_recursive(&from, &to)?;
+        } else if from.is_file() {
+            std::fs::copy(&from, &to)
+                .map_err(|e| format!("failed to copy {} -> {}: {e}", from.display(), to.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Detects the active default network transport so background OTA downloads only run on
+/// unmetered WiFi / wired LAN connections (never cellular/metered tethering).
+pub fn detect_network_transport() -> NetworkTransportKind {
+    if cfg!(target_os = "macos") {
+        let route_out = Command::new("route").args(["-n", "get", "default"]).output().ok();
+        let Some(ro) = route_out else {
+            return NetworkTransportKind::Unknown;
+        };
+        if !ro.status.success() {
+            return NetworkTransportKind::Offline;
+        }
+        let route_text = String::from_utf8_lossy(&ro.stdout);
+        let iface = route_text
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("interface:").map(|s| s.trim().to_string()));
+        let Some(iface) = iface else {
+            return NetworkTransportKind::Offline;
+        };
+        if iface.starts_with("pdp_ip") || iface.starts_with("ipsec") {
+            return NetworkTransportKind::CellularOrMetered;
+        }
+        if let Ok(hw) = Command::new("networksetup")
+            .arg("-listallhardwareports")
+            .output()
+        {
+            if hw.status.success() {
+                let text = String::from_utf8_lossy(&hw.stdout);
+                let mut last_port = String::new();
+                for line in text.lines() {
+                    let t = line.trim();
+                    if let Some(p) = t.strip_prefix("Hardware Port:") {
+                        last_port = p.trim().to_ascii_lowercase();
+                    } else if let Some(dev) = t.strip_prefix("Device:") {
+                        if dev.trim() == iface {
+                            if last_port.contains("iphone")
+                                || last_port.contains("cellular")
+                                || last_port.contains("wwan")
+                                || last_port.contains("modem")
+                            {
+                                return NetworkTransportKind::CellularOrMetered;
+                            }
+                            if last_port.contains("wi-fi")
+                                || last_port.contains("wifi")
+                                || last_port.contains("ethernet")
+                                || last_port.contains("lan")
+                                || last_port.contains("thunderbolt")
+                            {
+                                return NetworkTransportKind::WifiOrWired;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if iface.starts_with("en") || iface.starts_with("bridge") || iface.starts_with("utun") {
+            return NetworkTransportKind::WifiOrWired;
+        }
+        return NetworkTransportKind::Unknown;
+    }
+
+    if cfg!(target_os = "linux") {
+        let Ok(raw) = std::fs::read_to_string("/proc/net/route") else {
+            return NetworkTransportKind::Unknown;
+        };
+        let iface = raw.lines().skip(1).find_map(|line| {
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            if cols.len() >= 2 && cols[1] == "00000000" {
+                Some(cols[0].to_string())
+            } else {
+                None
+            }
+        });
+        let Some(iface) = iface else {
+            return NetworkTransportKind::Offline;
+        };
+        let lower = iface.to_ascii_lowercase();
+        if lower.starts_with("wwan")
+            || lower.starts_with("rmnet")
+            || lower.starts_with("ppp")
+            || lower.starts_with("ccmni")
+            || lower.starts_with("usb")
+        {
+            return NetworkTransportKind::CellularOrMetered;
+        }
+        return NetworkTransportKind::WifiOrWired;
+    }
+
+    NetworkTransportKind::WifiOrWired
+}
+
+/// Stages a downloaded/built release into `<data_root>/releases/pending/<release_id>/` without
+/// touching the active daemon binary or interrupting running inference. Always supersedes and
+/// removes any older pending release so only the latest version is queued for user-chosen restart.
+pub fn stage_pending_release(
+    data_root: &Path,
+    source_binary: &Path,
+    source_ui_dir: Option<&Path>,
+    version_label: Option<&str>,
+    notes: Option<&str>,
+    source: &str,
+    published_at: Option<u64>,
+) -> Result<PendingReleaseEntry, String> {
+    if !source_binary.is_file() {
+        return Err(format!(
+            "source binary does not exist: {}",
+            source_binary.display()
+        ));
+    }
+    let size_bytes = std::fs::metadata(source_binary)
+        .map(|m| m.len())
+        .unwrap_or(0);
+    if size_bytes < 1024 {
+        return Err(format!("source binary too small ({size_bytes} bytes)"));
+    }
+
+    let pending_root = releases_dir(data_root).join("pending");
+    std::fs::create_dir_all(&pending_root)
+        .map_err(|e| format!("failed to create pending releases dir: {e}"))?;
+
+    let ver = version_label
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(env!("CARGO_PKG_VERSION"))
+        .to_string();
+    let ts = unix_now_string();
+    let short_uid = &uuid::Uuid::new_v4().simple().to_string()[..6];
+    let safe_ver: String = ver
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let release_id = format!("rel-{safe_ver}-{ts}-{short_uid}");
+    let stage_dir = pending_root.join(&release_id);
+    std::fs::create_dir_all(&stage_dir)
+        .map_err(|e| format!("failed to create pending release dir: {e}"))?;
+
+    let dest_bin = stage_dir.join("humanagent-rs");
+    std::fs::copy(source_binary, &dest_bin)
+        .map_err(|e| format!("failed to copy pending binary: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dest_bin, std::fs::Permissions::from_mode(0o755));
+    }
+
+    let staged_ui_dir = if let Some(ui_src) = source_ui_dir.filter(|p| p.is_dir()) {
+        let ui_dst = stage_dir.join("ui");
+        copy_dir_recursive(ui_src, &ui_dst)?;
+        Some(ui_dst.display().to_string())
+    } else {
+        None
+    };
+
+    let entry = PendingReleaseEntry {
+        release_id: release_id.clone(),
+        version: ver,
+        binary_path: dest_bin.display().to_string(),
+        ui_dir: staged_ui_dir,
+        staged_at: ts.clone(),
+        notes: notes.map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string),
+        source: source.to_string(),
+        size_bytes,
+        published_at: published_at.or_else(|| ts.parse::<u64>().ok()),
+    };
+
+    let mut manifest = read_release_manifest(data_root);
+    manifest.pending_release = Some(entry.clone());
+    manifest.updated_at = Some(ts);
+    write_release_manifest(data_root, &manifest)?;
+
+    // Prune any older superseded pending directories so only the latest version remains staged.
+    if let Ok(entries) = std::fs::read_dir(&pending_root) {
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if p.is_dir() && p.file_name().and_then(|n| n.to_str()) != Some(release_id.as_str()) {
+                let _ = std::fs::remove_dir_all(&p);
+            }
+        }
+    }
+
+    Ok(entry)
+}
+
+/// Applies the staged `pending_release` (binary + macOS App Bundle codesign + staged UI sync),
+/// clears `pending_release`, and leaves the caller to trigger daemon self-restart.
+pub fn apply_pending_release(data_root: &Path, ui_root: &Path) -> Result<Value, String> {
+    let manifest = read_release_manifest(data_root);
+    let Some(pending) = manifest.pending_release else {
+        return Err("当前没有已下载就绪的待更新版本，无法执行 OTA 更新".to_string());
+    };
+    let pending_bin = PathBuf::from(&pending.binary_path);
+    if !pending_bin.is_file() {
+        return Err(format!(
+            "待更新二进制文件不存在或已失效：{}",
+            pending_bin.display()
+        ));
+    }
+
+    let activated = stage_and_activate_release(data_root, &pending_bin, Some(&pending.version))?;
+    let activated_bin = activated
+        .get("currentTarget")
+        .and_then(|v| v.as_str())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| pending_bin.clone());
+
+    let mut macos_bundle_bin: Option<String> = None;
+    if cfg!(target_os = "macos") {
+        let bundled = super::service_install::ensure_macos_app_bundle(&activated_bin)?;
+        macos_bundle_bin = Some(bundled.display().to_string());
+    }
+
+    let mut ui_synced = false;
+    if let Some(ref staged_ui) = pending.ui_dir {
+        let src_ui = Path::new(staged_ui);
+        if src_ui.is_dir() {
+            let tmp_ui = ui_root.with_extension(format!("ota-new.{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp_ui);
+            copy_dir_recursive(src_ui, &tmp_ui)?;
+            let old_ui = ui_root.with_extension(format!("ota-old.{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&old_ui);
+            if ui_root.exists() {
+                std::fs::rename(ui_root, &old_ui)
+                    .map_err(|e| format!("failed to rotate existing ui dir: {e}"))?;
+            }
+            if let Err(e) = std::fs::rename(&tmp_ui, ui_root) {
+                if old_ui.exists() {
+                    let _ = std::fs::rename(&old_ui, ui_root);
+                }
+                return Err(format!("failed to activate new ui dir: {e}"));
+            }
+            let _ = std::fs::remove_dir_all(&old_ui);
+            ui_synced = true;
+        }
+    }
+
+    let mut refreshed = read_release_manifest(data_root);
+    refreshed.pending_release = None;
+    refreshed.updated_at = Some(unix_now_string());
+    write_release_manifest(data_root, &refreshed)?;
+
+    if let Some(pending_dir) = pending_bin.parent() {
+        if pending_dir.starts_with(releases_dir(data_root).join("pending")) {
+            let _ = std::fs::remove_dir_all(pending_dir);
+        }
+    }
+
+    Ok(json!({
+        "ok": true,
+        "applied": pending,
+        "activated": activated,
+        "macosBundleBinary": macos_bundle_bin,
+        "uiSynced": ui_synced,
     }))
 }
 

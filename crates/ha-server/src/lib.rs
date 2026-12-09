@@ -65,6 +65,10 @@ pub fn build_router_with_options(
         )
         .route("/api/daemon/releases/ui-bundle", get(node_proxy::get_ui_bundle))
         .route("/api/daemon/update/check", get(node_proxy::get_daemon_update_check))
+        .route("/api/daemon/update/status", get(node_proxy::get_daemon_update_status))
+        .route("/api/daemon/update/stage", post(node_proxy::post_daemon_update_stage))
+        .route("/api/daemon/update/notify", post(node_proxy::post_daemon_update_notify))
+        .route("/api/daemon/update/apply-restart", post(node_proxy::post_daemon_update_apply_restart))
         .route("/api/daemon/update/pull", post(node_proxy::post_daemon_update_pull))
         .route("/api/daemon/upgrade", post(node_proxy::post_daemon_upgrade))
         .route("/api/daemon/lkg/promote", post(node_proxy::post_daemon_lkg_promote))
@@ -817,6 +821,143 @@ mod tests {
             .unwrap()
             .iter()
             .any(|b| b["title"] == "cache invalidation check"));
+
+        handle.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ota_stage_supersedes_older_pending_and_exposes_status_without_violent_restart() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-server-ota-stage-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let app = build_router(rt, dir.join("ui"));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // 1. Initially no pending update ready, and apply-restart fails closed with 400
+        let st0: Value = client
+            .get(format!("{base}/api/daemon/update/status"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(st0["ok"], true);
+        assert_eq!(st0["pendingUpdateReady"], false);
+
+        let apply_empty = client
+            .post(format!("{base}/api/daemon/update/apply-restart"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(apply_empty.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        // 2. Stage v1, then stage v2 -> v2 supersedes v1 cleanly without restarting
+        let bin1 = dir.join("fake-bin-v1");
+        let bin2 = dir.join("fake-bin-v2");
+        let ui_src = dir.join("ui-v2");
+        fs::create_dir_all(&ui_src).unwrap();
+        fs::write(&bin1, vec![b'1'; 4096]).unwrap();
+        fs::write(&bin2, vec![b'2'; 8192]).unwrap();
+        fs::write(ui_src.join("index.html"), "<html>v2</html>").unwrap();
+
+        let r1: Value = client
+            .post(format!("{base}/api/daemon/update/stage"))
+            .json(&json!({
+                "binaryPath": bin1.display().to_string(),
+                "version": "0.1.50",
+                "notes": "first staged build"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(r1["ok"], true);
+        assert_eq!(r1["restartScheduled"], false);
+        let rel1_id = r1["pendingRelease"]["releaseId"].as_str().unwrap().to_string();
+
+        let r2: Value = client
+            .post(format!("{base}/api/daemon/update/stage"))
+            .json(&json!({
+                "binaryPath": bin2.display().to_string(),
+                "uiDir": ui_src.display().to_string(),
+                "version": "0.1.51",
+                "notes": "latest staged build"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(r2["ok"], true);
+        assert_eq!(r2["pendingRelease"]["version"], "0.1.51");
+        let rel2_id = r2["pendingRelease"]["releaseId"].as_str().unwrap().to_string();
+        assert_ne!(rel1_id, rel2_id);
+
+        // Old pending directory must be pruned; only latest v2 remains
+        let pending_dirs: Vec<String> = fs::read_dir(dir.join("releases").join("pending"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(pending_dirs, vec![rel2_id]);
+
+        // 3. Status endpoint reflects latest pending release
+        let st1: Value = client
+            .get(format!("{base}/api/daemon/update/status"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(st1["pendingUpdateReady"], true);
+        assert_eq!(st1["pendingRelease"]["version"], "0.1.51");
+        assert!(st1["pendingRelease"]["uiDir"].as_str().is_some());
+
+        // 4. Artifact upload preserves version metadata for cluster WiFi auto-download
+        let put_art: Value = client
+            .put(format!("{base}/api/daemon/releases/artifacts/macos/aarch64?version=0.1.51&notes=latest"))
+            .body(vec![b'3'; 4096])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(put_art["ok"], true);
+        assert_eq!(put_art["version"], "0.1.51");
+        let list_art: Value = client
+            .get(format!("{base}/api/daemon/releases/artifacts"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(list_art["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["os"] == "macos" && a["arch"] == "aarch64" && a["version"] == "0.1.51"));
 
         handle.abort();
         let _ = fs::remove_dir_all(&dir);

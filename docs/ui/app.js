@@ -13,6 +13,7 @@ import { renderChat, renderTaskPills, syncProviderSelector } from './views/sessi
 import { registerDomEvents } from './dom-events.js';
 import { installMobileSelectSheet } from './components/mobile-select-sheet.js';
 import { isGlobalBackgroundRefreshPaused, onGlobalEditingIdle } from './operators/render-guard.js';
+import { initOtaUpdater } from './operators/ota-updater.js';
 
 // On-demand lazy chunk loader: secondary views, inspector panels, debug pane, and modals
 // are fetched only when opened, keeping initial mobile cold-start minimal.
@@ -36,6 +37,7 @@ const lazyOpenVaultModal = async (...args) => (await loadChunk('./components/vau
 
 window.__HA_APP_BOOTED__ = true;
 installMobileSelectSheet();
+initOtaUpdater({ buttonEl: document.getElementById('ota-restart-update-btn') });
 const $ = (id) => document.getElementById(id);
 const els = {
   sidebarEl: $('sidebar'), globalProjListEl: $('global-proj-list'), workspaceTreeEl: $('workspace-tree'),
@@ -483,6 +485,9 @@ sse.addEventListener('update', (ev) => {
     }
     if (parsed?.kind === 'providers.updated') {
       window.dispatchEvent(new CustomEvent('ha:providers-updated', { detail: parsed?.data || {} }));
+    }
+    if (parsed?.kind === 'daemon.update_ready') {
+      window.dispatchEvent(new CustomEvent('ha:daemon-update-ready', { detail: parsed?.data || {} }));
     }
     if (parsed?.kind === 'vault.credential_required' && parsed?.data) {
       const payload = parsed.data;

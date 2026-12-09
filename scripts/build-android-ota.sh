@@ -54,11 +54,12 @@ echo "==> Signing APK with v1 + v2 + v3 (--min-sdk-version 21) for HarmonyOS/Hua
 
 echo "==> Verifying v1 + v2 + v3 signatures and META-INF JAR cert"
 VERIFY_OUT="$("$APKSIGNER" verify --verbose --min-sdk-version 21 "$APK_OUT")"
-echo "$VERIFY_OUT" | head -n 6
-echo "$VERIFY_OUT" | grep -q "Verified using v1 scheme (JAR signing): true"
-echo "$VERIFY_OUT" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true"
-echo "$VERIFY_OUT" | grep -q "Verified using v3 scheme (APK Signature Scheme v3): true"
-unzip -l "$APK_OUT" | grep -E "META-INF/.*\.RSA" >/dev/null
+echo "$VERIFY_OUT" | sed -n '1,6p'
+grep -q "Verified using v1 scheme (JAR signing): true" <<< "$VERIFY_OUT"
+grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" <<< "$VERIFY_OUT"
+grep -q "Verified using v3 scheme (APK Signature Scheme v3): true" <<< "$VERIFY_OUT"
+UNZIP_OUT="$(unzip -l "$APK_OUT")"
+grep -q -E "META-INF/.*\.RSA" <<< "$UNZIP_OUT"
 
 MAC_ZIP="$(ls -1 "$OUT_DIR"/HumanAgent-macOS-*.zip 2>/dev/null | sort -V | tail -n 1 | xargs -I{} basename {} || echo "HumanAgent-macOS-0.2.2.zip")"
 cat > "$OUT_DIR/latest.json" <<EOF

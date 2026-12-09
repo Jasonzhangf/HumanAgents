@@ -326,6 +326,132 @@ pub fn is_startup_crash_loop_disaster(
     count >= threshold
 }
 
+/// Network transport classification used to gate background OTA downloads (WiFi / wired only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NetworkTransportKind {
+    WifiOrWired,
+    CellularOrMetered,
+    Offline,
+    Unknown,
+}
+
+/// Staged OTA release waiting on disk for the user to choose when to click "Restart to Update".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingReleaseEntry {
+    pub release_id: String,
+    pub version: String,
+    pub binary_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_dir: Option<String>,
+    pub staged_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    /// `"local_stage"` | `"wifi_auto_download"` | `"manual_pull"`
+    pub source: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<u64>,
+}
+
+/// Upstream artifact catalog candidate considered by the OTA auto-downloader.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactReleaseCandidate {
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<u64>,
+    pub download_url: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+}
+
+fn parse_version_rank(raw: &str) -> (u64, u64, u64) {
+    let trimmed = raw.trim().trim_start_matches('v');
+    let core = trimmed.split(['-', '+']).next().unwrap_or("");
+    let mut parts = core.split('.');
+    let major = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let minor = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let patch = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    (major, minor, patch)
+}
+
+/// Pure gate: background OTA download runs ONLY on unmetered WiFi / wired networks and ONLY when
+/// a strictly newer candidate exists.
+pub fn should_auto_download_ota(
+    network: NetworkTransportKind,
+    has_newer_candidate: bool,
+) -> bool {
+    network == NetworkTransportKind::WifiOrWired && has_newer_candidate
+}
+
+/// Pure selector: given one or more upstream candidates, ALWAYS picks the single latest version
+/// (ranked by semantic version, then `published_at` timestamp) and skips it if it is already
+/// running or already staged in `pending_release`.
+pub fn select_latest_artifact_candidate<'a>(
+    candidates: &'a [ArtifactReleaseCandidate],
+    current_version: &str,
+    current_release_id: Option<&str>,
+    pending_release: Option<&PendingReleaseEntry>,
+) -> Option<&'a ArtifactReleaseCandidate> {
+    let best = candidates.iter().max_by(|a, b| {
+        parse_version_rank(&a.version)
+            .cmp(&parse_version_rank(&b.version))
+            .then_with(|| a.published_at.unwrap_or(0).cmp(&b.published_at.unwrap_or(0)))
+            .then_with(|| a.version.cmp(&b.version))
+    })?;
+
+    let best_ver = best.version.trim();
+    if best_ver.is_empty() {
+        return None;
+    }
+
+    if let (Some(cand_rid), Some(cur_rid)) = (
+        best.release_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        current_release_id.map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        if cand_rid == cur_rid {
+            return None;
+        }
+    }
+
+    if let Some(pending) = pending_release {
+        let same_rid = best
+            .release_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|r| r == pending.release_id.trim())
+            .unwrap_or(false);
+        let same_ver_and_pub = best_ver == pending.version.trim()
+            && best.published_at.unwrap_or(0) <= pending.published_at.unwrap_or(0);
+        if same_rid || same_ver_and_pub {
+            return None;
+        }
+        // Never downgrade a newer pending release to an older candidate.
+        if parse_version_rank(best_ver) < parse_version_rank(&pending.version) {
+            return None;
+        }
+    }
+
+    let cur_ver = current_version.trim();
+    let best_rank = parse_version_rank(best_ver);
+    let cur_rank = parse_version_rank(cur_ver);
+    if best_rank < cur_rank {
+        return None;
+    }
+    if best_ver == cur_ver && best.release_id.as_deref().map(str::trim) == current_release_id.map(str::trim) {
+        return None;
+    }
+    Some(best)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -453,5 +579,87 @@ mod tests {
         let starts_30: Vec<u64> = (0..30).map(|i| 1000 + i * 3).collect();
         assert!(!is_startup_crash_loop_disaster(&starts_29, 1100, DISASTER_CRASH_WINDOW_SECS, DISASTER_CRASH_THRESHOLD));
         assert!(is_startup_crash_loop_disaster(&starts_30, 1100, DISASTER_CRASH_WINDOW_SECS, DISASTER_CRASH_THRESHOLD));
+    }
+
+    #[test]
+    fn wifi_gate_and_latest_version_candidate_selection() {
+        assert!(should_auto_download_ota(NetworkTransportKind::WifiOrWired, true));
+        assert!(!should_auto_download_ota(NetworkTransportKind::CellularOrMetered, true));
+        assert!(!should_auto_download_ota(NetworkTransportKind::Offline, true));
+        assert!(!should_auto_download_ota(NetworkTransportKind::Unknown, true));
+        assert!(!should_auto_download_ota(NetworkTransportKind::WifiOrWired, false));
+
+        let cands = vec![
+            ArtifactReleaseCandidate {
+                version: "0.1.44".into(),
+                release_id: Some("rel-0.1.44".into()),
+                published_at: Some(100),
+                download_url: "http://host/v44".into(),
+                size_bytes: 1000,
+                notes: None,
+            },
+            ArtifactReleaseCandidate {
+                version: "0.1.46".into(),
+                release_id: Some("rel-0.1.46".into()),
+                published_at: Some(300),
+                download_url: "http://host/v46".into(),
+                size_bytes: 1000,
+                notes: Some("latest".into()),
+            },
+            ArtifactReleaseCandidate {
+                version: "0.1.45".into(),
+                release_id: Some("rel-0.1.45".into()),
+                published_at: Some(200),
+                download_url: "http://host/v45".into(),
+                size_bytes: 1000,
+                notes: None,
+            },
+        ];
+
+        // Among multiple versions, strictly selects the latest (0.1.46).
+        let picked = select_latest_artifact_candidate(&cands, "0.1.43", Some("rel-0.1.43"), None)
+            .expect("must pick latest candidate");
+        assert_eq!(picked.version, "0.1.46");
+
+        // When older 0.1.45 is already staged pending, supersedes with latest 0.1.46.
+        let pending_45 = PendingReleaseEntry {
+            release_id: "rel-0.1.45".into(),
+            version: "0.1.45".into(),
+            binary_path: "/tmp/p45".into(),
+            ui_dir: None,
+            staged_at: "200".into(),
+            notes: None,
+            source: "wifi_auto_download".into(),
+            size_bytes: 1000,
+            published_at: Some(200),
+        };
+        let supersede = select_latest_artifact_candidate(
+            &cands,
+            "0.1.43",
+            Some("rel-0.1.43"),
+            Some(&pending_45),
+        )
+        .expect("must supersede older pending release with latest");
+        assert_eq!(supersede.version, "0.1.46");
+
+        // When 0.1.46 is already staged pending, returns None (no duplicate download).
+        let pending_46 = PendingReleaseEntry {
+            release_id: "rel-0.1.46".into(),
+            version: "0.1.46".into(),
+            binary_path: "/tmp/p46".into(),
+            ui_dir: None,
+            staged_at: "300".into(),
+            notes: None,
+            source: "wifi_auto_download".into(),
+            size_bytes: 1000,
+            published_at: Some(300),
+        };
+        assert!(select_latest_artifact_candidate(
+            &cands,
+            "0.1.43",
+            Some("rel-0.1.43"),
+            Some(&pending_46),
+        )
+        .is_none());
     }
 }

@@ -5,7 +5,7 @@ use super::remote_mgmt::{
 use crate::AppState;
 use ha_runtime::OrchestrationGateway;
 use axum::body::{to_bytes, Body};
-use axum::extract::{Path as AxumPath, Request, State};
+use axum::extract::{Path as AxumPath, Query, Request, State};
 use axum::http::{header, HeaderName, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -290,6 +290,24 @@ fn artifact_binary_path(data_root: &std::path::Path, os: &str, arch: &str) -> st
         .join("humanagent-rs")
 }
 
+fn artifact_meta_path(data_root: &std::path::Path, os: &str, arch: &str) -> std::path::PathBuf {
+    crate::daemon::releases_dir(data_root)
+        .join("artifacts")
+        .join(format!("{os}-{arch}"))
+        .join("metadata.json")
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PutArtifactQuery {
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub release_id: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
 /// Lists platform release binaries hosted on this node for cluster-wide OTA distribution.
 pub async fn list_release_artifacts(State(st): State<AppState>) -> Json<Value> {
     let root = crate::daemon::releases_dir(st.runtime.data_root()).join("artifacts");
@@ -301,10 +319,40 @@ pub async fn list_release_artifacts(State(st): State<AppState>) -> Json<Value> {
             if let Ok(meta) = std::fs::metadata(&bin) {
                 if meta.is_file() {
                     let (os, arch) = name.split_once('-').unwrap_or((&name, "unknown"));
+                    let meta_json = std::fs::read_to_string(ent.path().join("metadata.json"))
+                        .ok()
+                        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+                    let mtime_secs = meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    let version = meta_json
+                        .as_ref()
+                        .and_then(|m| m.get("version").and_then(|v| v.as_str()))
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| format!("{}-{}", env!("CARGO_PKG_VERSION"), mtime_secs));
+                    let release_id = meta_json
+                        .as_ref()
+                        .and_then(|m| m.get("releaseId").and_then(|v| v.as_str()))
+                        .map(ToString::to_string);
+                    let published_at = meta_json
+                        .as_ref()
+                        .and_then(|m| m.get("publishedAt").and_then(|v| v.as_u64()))
+                        .unwrap_or(mtime_secs);
+                    let notes = meta_json
+                        .as_ref()
+                        .and_then(|m| m.get("notes").and_then(|v| v.as_str()))
+                        .map(ToString::to_string);
                     items.push(json!({
                         "platform": name,
                         "os": os,
                         "arch": arch,
+                        "version": version,
+                        "releaseId": release_id,
+                        "publishedAt": published_at,
+                        "notes": notes,
                         "sizeBytes": meta.len(),
                         "downloadPath": format!("/api/daemon/releases/download/{os}/{arch}"),
                     }));
@@ -319,6 +367,7 @@ pub async fn list_release_artifacts(State(st): State<AppState>) -> Json<Value> {
 pub async fn put_release_artifact(
     State(st): State<AppState>,
     AxumPath((os, arch)): AxumPath<(String, String)>,
+    Query(q): Query<PutArtifactQuery>,
     req: Request,
 ) -> Response {
     let (Some(os), Some(arch)) = (sanitize_platform_seg(&os), sanitize_platform_seg(&arch)) else {
@@ -365,10 +414,44 @@ pub async fn put_release_artifact(
         )
             .into_response();
     }
+    let published_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let version = q
+        .version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("{}-{published_at}", env!("CARGO_PKG_VERSION")));
+    let release_id = q
+        .release_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("art-{version}-{published_at}"));
+    let meta_val = json!({
+        "os": os,
+        "arch": arch,
+        "version": version,
+        "releaseId": release_id,
+        "publishedAt": published_at,
+        "notes": q.notes.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        "sizeBytes": bytes.len(),
+    });
+    let _ = std::fs::write(
+        artifact_meta_path(st.runtime.data_root(), &os, &arch),
+        serde_json::to_string_pretty(&meta_val).unwrap_or_default(),
+    );
     Json(json!({
         "ok": true,
         "os": os,
         "arch": arch,
+        "version": version,
+        "releaseId": release_id,
+        "publishedAt": published_at,
         "sizeBytes": bytes.len(),
         "downloadPath": format!("/api/daemon/releases/download/{os}/{arch}"),
     }))
@@ -500,7 +583,9 @@ pub struct ClientPullUpdateBody {
 }
 
 /// Client-initiated pull upgrade endpoint (`POST /api/daemon/update/pull`).
-/// Automatically applies silently on Linux/OpenWrt; requires `force: true` on macOS/Android unless user-confirmed.
+/// When `restart == false`, downloads and stages the latest release into `pendingRelease` on all
+/// platforms without interrupting active reasoning (waiting for user to click "Restart to Update").
+/// When `restart == true`, applies silently on Linux/OpenWrt and requires `force: true` on macOS/Android.
 pub async fn post_daemon_update_pull(
     State(st): State<AppState>,
     Json(body): Json<ClientPullUpdateBody>,
@@ -513,7 +598,7 @@ pub async fn post_daemon_update_pull(
         body.force,
         &policy,
     );
-    if decision == ha_operators::ota_op::OtaDecision::RequiresManualConsent && !body.force {
+    if body.restart && decision == ha_operators::ota_op::OtaDecision::RequiresManualConsent && !body.force {
         return (
             StatusCode::CONFLICT,
             Json(json!({
@@ -521,7 +606,7 @@ pub async fn post_daemon_update_pull(
                 "decision": decision,
                 "platformPolicy": policy,
                 "error": format!(
-                    "platform `{}` requires manual verification; pass `force: true` after user confirmation",
+                    "platform `{}` requires manual verification; pass `force: true` after user confirmation, or `restart: false` to stage without interrupting reasoning",
                     policy.platform_family
                 ),
             })),
@@ -550,6 +635,22 @@ pub async fn post_daemon_update_pull(
         u.to_string()
     };
 
+    if !body.restart {
+        return post_daemon_update_stage(
+            State(st),
+            Json(StageUpdateBody {
+                binary_path: None,
+                download_url: Some(resolved_url),
+                ui_dir: None,
+                version: body.version,
+                notes: None,
+                source: Some("manual_pull".into()),
+                published_at: None,
+            }),
+        )
+        .await;
+    }
+
     post_daemon_upgrade(
         State(st),
         Json(DaemonUpgradeBody {
@@ -562,6 +663,417 @@ pub async fn post_daemon_update_pull(
         }),
     )
     .await
+}
+
+/// Fetches upstream catalog candidates matching local `(os, arch)`.
+async fn fetch_upstream_candidates(
+    runtime: &std::sync::Arc<ha_runtime::KernelRuntime>,
+) -> Vec<ha_operators::ota_op::ArtifactReleaseCandidate> {
+    let os = std::env::consts::OS;
+    let arch = std::env::consts::ARCH;
+    let cluster = runtime.cluster_status();
+    let upstream_base = runtime
+        .config
+        .ceo_url
+        .clone()
+        .or_else(|| {
+            cluster
+                .peers
+                .values()
+                .find(|p| Some(p.node_id.as_str()) == cluster.active_ceo_node_id.as_deref())
+                .and_then(|p| p.endpoint_url.clone())
+        })
+        .or_else(|| runtime.config.advertise_url.clone());
+
+    let Some(base) = upstream_base
+        .as_deref()
+        .map(str::trim)
+        .map(|s| s.trim_end_matches('/'))
+        .filter(|s| !s.is_empty())
+    else {
+        return Vec::new();
+    };
+    let catalog_url = format!("{base}/api/daemon/releases/artifacts");
+    let Ok(resp) = proxy_http_client()
+        .get(&catalog_url)
+        .timeout(std::time::Duration::from_secs(8))
+        .send()
+        .await
+    else {
+        return Vec::new();
+    };
+    let Ok(val) = resp.json::<Value>().await else {
+        return Vec::new();
+    };
+    let Some(arr) = val.get("artifacts").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter(|a| {
+            a.get("os").and_then(|v| v.as_str()) == Some(os)
+                && a.get("arch").and_then(|v| v.as_str()) == Some(arch)
+        })
+        .filter_map(|a| {
+            let version = a.get("version").and_then(|v| v.as_str())?.trim().to_string();
+            let dl_path = a
+                .get("downloadPath")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("/api/daemon/releases/download/{os}/{arch}"));
+            let download_url = if dl_path.starts_with("http://") || dl_path.starts_with("https://") {
+                dl_path
+            } else {
+                format!("{base}/{}" , dl_path.trim_start_matches('/'))
+            };
+            Some(ha_operators::ota_op::ArtifactReleaseCandidate {
+                version,
+                release_id: a.get("releaseId").and_then(|v| v.as_str()).map(ToString::to_string),
+                published_at: a.get("publishedAt").and_then(|v| v.as_u64()),
+                download_url,
+                size_bytes: a.get("sizeBytes").and_then(|v| v.as_u64()).unwrap_or(0),
+                notes: a.get("notes").and_then(|v| v.as_str()).map(ToString::to_string),
+            })
+        })
+        .collect()
+}
+
+/// Runs one WiFi-gated background OTA check & download cycle:
+/// - Only downloads on `WifiOrWired` networks (never cellular/metered).
+/// - Always selects the single latest candidate when multiple versions exist.
+/// - Stages into `releases/pending/` without interrupting active inference, then broadcasts SSE `daemon.update_ready`.
+pub async fn run_wifi_ota_auto_download_once(
+    runtime: &std::sync::Arc<ha_runtime::KernelRuntime>,
+) -> Option<ha_operators::ota_op::PendingReleaseEntry> {
+    let network = tokio::task::spawn_blocking(crate::daemon::detect_network_transport)
+        .await
+        .unwrap_or(ha_operators::ota_op::NetworkTransportKind::Unknown);
+    if !ha_operators::ota_op::should_auto_download_ota(network, true) {
+        return None;
+    }
+    let candidates = fetch_upstream_candidates(runtime).await;
+    if candidates.is_empty() {
+        return None;
+    }
+    let releases = crate::daemon::list_daemon_releases(runtime.data_root());
+    let cur_rel_id = releases
+        .get("currentReleaseId")
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string);
+    let pending: Option<ha_operators::ota_op::PendingReleaseEntry> = releases
+        .get("pendingRelease")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok());
+    let best = ha_operators::ota_op::select_latest_artifact_candidate(
+        &candidates,
+        env!("CARGO_PKG_VERSION"),
+        cur_rel_id.as_deref(),
+        pending.as_ref(),
+    )?
+    .clone();
+
+    let resp = proxy_http_client()
+        .get(&best.download_url)
+        .timeout(std::time::Duration::from_secs(120))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let bytes = resp.bytes().await.ok()?;
+    if bytes.len() < 1024 {
+        return None;
+    }
+    let tmp_bin = runtime.data_root().join("releases").join(format!(
+        "wifi-ota-{}.bin",
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    ));
+    if let Some(parent) = tmp_bin.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if std::fs::write(&tmp_bin, &bytes).is_err() {
+        return None;
+    }
+    let staged = crate::daemon::stage_pending_release(
+        runtime.data_root(),
+        &tmp_bin,
+        None,
+        Some(&best.version),
+        best.notes.as_deref(),
+        "wifi_auto_download",
+        best.published_at,
+    );
+    let _ = std::fs::remove_file(&tmp_bin);
+    if let Ok(entry) = staged {
+        runtime.broadcast_update(
+            "daemon.update_ready",
+            json!({
+                "pendingUpdateReady": true,
+                "pendingRelease": entry,
+            }),
+        );
+        return Some(entry);
+    }
+    None
+}
+
+/// Authoritative UI status endpoint (`GET /api/daemon/update/status`) driving the top-bar
+/// "Restart to Update ->" pill: reports staged pending release, WiFi eligibility, and live
+/// running task count so the user chooses when to restart without interrupting reasoning.
+pub async fn get_daemon_update_status(State(st): State<AppState>) -> Json<Value> {
+    let releases = crate::daemon::list_daemon_releases(st.runtime.data_root());
+    let policy = crate::daemon::detect_platform_update_policy();
+    let network = tokio::task::spawn_blocking(crate::daemon::detect_network_transport)
+        .await
+        .unwrap_or(ha_operators::ota_op::NetworkTransportKind::Unknown);
+    let pending_ready = releases
+        .get("pendingUpdateReady")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let pending_release = releases.get("pendingRelease").cloned().unwrap_or(Value::Null);
+    let cur_rel_id = releases
+        .get("currentReleaseId")
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string);
+    let active_running_tasks = st
+        .runtime
+        .list_tasks(None)
+        .into_iter()
+        .filter(|t| {
+            matches!(
+                t.snapshot.status,
+                ha_types::TaskStatus::Running | ha_types::TaskStatus::Queued
+            )
+        })
+        .count();
+    Json(json!({
+        "ok": true,
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "currentVersion": env!("CARGO_PKG_VERSION"),
+        "currentReleaseId": cur_rel_id,
+        "pendingUpdateReady": pending_ready,
+        "pendingRelease": pending_release,
+        "networkKind": network,
+        "wifiAutoDownloadEligible": ha_operators::ota_op::should_auto_download_ota(network, true),
+        "activeRunningTasksCount": active_running_tasks,
+        "platformPolicy": policy,
+    }))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StageUpdateBody {
+    #[serde(default)]
+    pub binary_path: Option<String>,
+    #[serde(default)]
+    pub download_url: Option<String>,
+    #[serde(default)]
+    pub ui_dir: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub published_at: Option<u64>,
+}
+
+/// Stages an OTA update into `<data_root>/releases/pending/` without restarting the running daemon
+/// and immediately broadcasts `daemon.update_ready` to all connected clients.
+pub async fn post_daemon_update_stage(
+    State(st): State<AppState>,
+    Json(body): Json<StageUpdateBody>,
+) -> Response {
+    let mut temp_file: Option<std::path::PathBuf> = None;
+    let source_bin = if let Some(p) = body
+        .binary_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        std::path::PathBuf::from(p)
+    } else if let Some(url) = body
+        .download_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+    {
+        let resp = match proxy_http_client()
+            .get(url)
+            .timeout(std::time::Duration::from_secs(120))
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r,
+            Ok(r) => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({ "ok": false, "error": format!("downloadUrl returned HTTP {}", r.status()) })),
+                )
+                    .into_response();
+            }
+            Err(e) => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({ "ok": false, "error": format!("download failed: {e}") })),
+                )
+                    .into_response();
+            }
+        };
+        let bytes = match resp.bytes().await {
+            Ok(b) if !b.is_empty() => b,
+            Ok(_) => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({ "ok": false, "error": "downloaded binary is empty" })),
+                )
+                    .into_response();
+            }
+            Err(e) => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({ "ok": false, "error": format!("download read failed: {e}") })),
+                )
+                    .into_response();
+            }
+        };
+        let tmp = st.runtime.data_root().join("releases").join(format!(
+            "stage-{}.bin",
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        ));
+        if let Some(parent) = tmp.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Err(e) = std::fs::write(&tmp, &bytes) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": format!("write temp binary failed: {e}") })),
+            )
+                .into_response();
+        }
+        temp_file = Some(tmp.clone());
+        tmp
+    } else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "either `binaryPath` or `downloadUrl` is required" })),
+        )
+            .into_response();
+    };
+
+    let ui_path = body
+        .ui_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from);
+    let source = body.source.as_deref().unwrap_or("local_stage");
+    let res = crate::daemon::stage_pending_release(
+        st.runtime.data_root(),
+        &source_bin,
+        ui_path.as_deref(),
+        body.version.as_deref(),
+        body.notes.as_deref(),
+        source,
+        body.published_at,
+    );
+    if let Some(tmp) = temp_file {
+        let _ = std::fs::remove_file(tmp);
+    }
+    match res {
+        Ok(entry) => {
+            st.runtime.broadcast_update(
+                "daemon.update_ready",
+                json!({
+                    "pendingUpdateReady": true,
+                    "pendingRelease": entry,
+                }),
+            );
+            Json(json!({
+                "ok": true,
+                "pendingUpdateReady": true,
+                "pendingRelease": entry,
+                "restartScheduled": false,
+            }))
+            .into_response()
+        }
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+/// Broadcasts `daemon.update_ready` over SSE after an external CLI `humanagent-rs daemon stage`.
+pub async fn post_daemon_update_notify(State(st): State<AppState>) -> Json<Value> {
+    let releases = crate::daemon::list_daemon_releases(st.runtime.data_root());
+    let pending_ready = releases
+        .get("pendingUpdateReady")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let pending_release = releases.get("pendingRelease").cloned().unwrap_or(Value::Null);
+    if pending_ready {
+        st.runtime.broadcast_update(
+            "daemon.update_ready",
+            json!({
+                "pendingUpdateReady": true,
+                "pendingRelease": pending_release,
+            }),
+        );
+    }
+    Json(json!({
+        "ok": true,
+        "notified": pending_ready,
+        "pendingUpdateReady": pending_ready,
+        "pendingRelease": pending_release,
+    }))
+}
+
+/// User-triggered OTA apply & restart (`POST /api/daemon/update/apply-restart`):
+/// Atomically activates the staged `pendingRelease` (binary + macOS bundle codesign + UI sync),
+/// clears `pendingRelease`, and schedules a clean daemon self-restart.
+pub async fn post_daemon_update_apply_restart(State(st): State<AppState>) -> Response {
+    let data_root = st.runtime.data_root().to_path_buf();
+    let ui_root = st.ui_root.clone().unwrap_or_else(|| data_root.join("ui"));
+    let applied = match tokio::task::spawn_blocking(move || {
+        crate::daemon::apply_pending_release(&data_root, &ui_root)
+    })
+    .await
+    {
+        Ok(Ok(val)) => val,
+        Ok(Err(err)) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": err })),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": format!("apply worker failed: {err}") })),
+            )
+                .into_response();
+        }
+    };
+    st.runtime.broadcast_update(
+        "daemon.restarting",
+        json!({
+            "reason": "ota_apply_restart",
+            "applied": applied.get("applied").cloned().unwrap_or(Value::Null),
+        }),
+    );
+    let restart = crate::daemon::trigger_daemon_self_restart();
+    Json(json!({
+        "ok": true,
+        "restarting": true,
+        "applied": applied,
+        "restart": restart,
+    }))
+    .into_response()
 }
 
 #[derive(serde::Deserialize)]

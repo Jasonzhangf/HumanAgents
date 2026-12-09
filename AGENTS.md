@@ -71,7 +71,8 @@ HumanAgent 是独立的长程器官式 Harness。它拥有器官、任务、指�
 ## Git 交付流程
 
 - 默认流程是标准交付，视为已授权，不需要逐项申请：候选提交 -> merge 到 main ->
-  重建产物并重启本地运行实例 -> 验证修复 -> push `origin/main`。
+  通过 `scripts/stage-ota-release.sh`（或 `humanagent-rs daemon stage` / `POST /api/daemon/update/stage`）暂存最新二进制与前端资源包 -> push `origin/main`。
+- 非暴力重启（OTA 暂存优先）红线：日常开发、构建与多版本发布一律走 OTA 暂存（`releases/pending/`），由用户在顶部点击「重启更新 →」自主决定重启时机，严禁直接用命令行暴力执行 `humanagent-rs daemon restart` 打断正在运行的长程推理；多版本连续发布时自动覆盖保留最新版本；WiFi/有线环境下后台自动下载最新版本并通知前端就绪，移动网络不自动后台下载。仅在用户明确要求立即重启、当前服务不可用或首次安装引导时允许命令行直接重启。
 - 进入该流程的前提不变：改动在独占 Git worktree（存量任务在其原
   worktree）完成，适用 focused tests 与独立 review 通过，merge 后 main 保持可验证状态。
 - 需要单独授权的是超出该流程的操作：删除、回滚、迁移、清权限、生产变更、force push、

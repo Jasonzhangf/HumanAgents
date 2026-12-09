@@ -25,10 +25,12 @@ description: HumanAgent 多机自动升级（客户端拉取 + 远端强制推�
 
 ## 3. 远端更新的两种触发方式
 
-### 方式 A：客户端主动拉取（Client Pull）
-- 检查更新：`GET /api/daemon/update/check`
-- 触发拉取：`POST /api/daemon/update/pull`（参数：`{ downloadUrl?, version?, force?, restart?, autoPermissions? }`）
-- Linux / OpenWrt 节点可直接静默升级并自动完成权限修复；macOS / Android 节点在未传 `force: true` 时返回 `409 requires_manual_consent`。
+### 方式 A：WiFi 自动暂存与用户自主重启（默认推荐，不打断推理）
+- 暂存最新构建（不重启运行中的 Daemon）：运行 `scripts/stage-ota-release.sh` 或 `humanagent-rs daemon stage --binary <PATH> --ui-dir docs/ui --version <VER>`，或调用 `POST /api/daemon/update/stage`。连续发布多版本时自动覆盖并清理旧暂存包，只保留最新版本。
+- WiFi 后台自动下载：Daemon 后台轮询与 Android 客户端在 WiFi/有线网络下自动拉取最新版本到暂存区（移动网络不自动下载），完成后通过 SSE（`daemon.update_ready`）或原生桥接点亮顶部蓝色按钮「重启更新 →」。
+- 用户按需重启：用户确认合适时机后点击「重启更新 →」触发 `POST /api/daemon/update/apply-restart`（激活新二进制、macOS 自动按 `ai.humanagent.daemon` 重签、同步 UI 并优雅重启）。
+- 仅查询状态：`GET /api/daemon/update/status`、`GET /api/daemon/update/check`；非重启拉取：`POST /api/daemon/update/pull`（传 `restart: false`）。
+- Linux / OpenWrt 节点如需立即静默升级可传 `restart: true`；macOS / Android 节点默认仅暂存，等待用户点击确认。
 
 ### 方式 B：远端强制推送（Remote Force Upgrade）
 1. 先将目标架构二进制上传到主节点制品库：`PUT /api/daemon/releases/artifacts/{os}/{arch}`（如 `linux/x86_64`、`linux/aarch64`）。

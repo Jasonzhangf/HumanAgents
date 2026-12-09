@@ -292,6 +292,52 @@ async fn async_main(args: Vec<String>) {
             );
             return;
         }
+        if sub == "stage" {
+            let Some(bin_path) = read_arg(&args, "--binary").map(PathBuf::from) else {
+                eprintln!("Daemon stage error: --binary <PATH> is required");
+                std::process::exit(1);
+            };
+            let staged_ui = read_arg(&args, "--ui-dir").map(PathBuf::from);
+            let ver_tag = read_arg(&args, "--version");
+            let notes = read_arg(&args, "--notes");
+            match ha_server::daemon::stage_pending_release(
+                &cfg.data_root,
+                &bin_path,
+                staged_ui.as_deref(),
+                ver_tag.as_deref(),
+                notes.as_deref(),
+                "local_stage",
+                None,
+            ) {
+                Ok(entry) => {
+                    // Best-effort notify running daemon so connected Web/Android clients immediately
+                    // render the top-bar "Restart to Update ->" pill via SSE without restarting now.
+                    let notify_url = format!("http://127.0.0.1:{}/api/daemon/update/notify", cfg.port);
+                    let notified = reqwest::Client::new()
+                        .post(&notify_url)
+                        .timeout(std::time::Duration::from_secs(3))
+                        .send()
+                        .await
+                        .map(|r| r.status().is_success())
+                        .unwrap_or(false);
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "ok": true,
+                            "staged": entry,
+                            "notifiedRunningDaemon": notified,
+                            "restartScheduled": false,
+                        }))
+                        .unwrap_or_default()
+                    );
+                    return;
+                }
+                Err(e) => {
+                    eprintln!("Daemon stage error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         if sub == "upgrade" {
             let Some(bin_path) = read_arg(&args, "--binary").map(PathBuf::from) else {
                 eprintln!("Daemon upgrade error: --binary <PATH> is required");
@@ -457,6 +503,19 @@ async fn async_main(args: Vec<String>) {
                 if let Some(promoted) = ha_server::daemon::maybe_auto_promote_lkg(&lkg_data_root, uptime, ok_reqs) {
                     rt_lkg.broadcast_update("daemon.lkg_promoted", promoted);
                 }
+            }
+        });
+    }
+    // Background WiFi-only OTA auto-downloader: checks upstream catalog on unmetered WiFi/wired
+    // connections, downloads strictly the latest version into `releases/pending/`, and notifies
+    // connected UIs via SSE (`daemon.update_ready`) so the user decides when to click Restart.
+    {
+        let rt_ota = Arc::clone(&runtime);
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+            loop {
+                let _ = ha_server::node_proxy::run_wifi_ota_auto_download_once(&rt_ota).await;
+                tokio::time::sleep(std::time::Duration::from_secs(120)).await;
             }
         });
     }
