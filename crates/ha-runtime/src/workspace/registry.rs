@@ -55,6 +55,55 @@ impl KernelRuntime {
         reg
     }
 
+    /// Returns true if `raw_cwd` points to `self.config.data_root` (e.g. `~/.humanagent`)
+    /// or any subdirectory inside it (such as `~/.humanagent/task-notes`, `memory`, `tasks`).
+    /// Internal runtime storage directories must never be registered by agents as user workspaces.
+    pub(crate) fn is_inside_runtime_data_root(&self, raw_cwd: &str) -> bool {
+        fn normalize_lexical(p: &std::path::Path) -> std::path::PathBuf {
+            let mut out = std::path::PathBuf::new();
+            for comp in p.components() {
+                match comp {
+                    std::path::Component::CurDir => {}
+                    std::path::Component::ParentDir => {
+                        out.pop();
+                    }
+                    other => out.push(other),
+                }
+            }
+            out
+        }
+        let target_raw = std::path::Path::new(raw_cwd.trim());
+        if target_raw.as_os_str().is_empty() {
+            return false;
+        }
+        let root_canon = std::fs::canonicalize(&self.config.data_root)
+            .unwrap_or_else(|_| normalize_lexical(&self.config.data_root));
+        let target_canon = if let Ok(c) = std::fs::canonicalize(target_raw) {
+            c
+        } else {
+            // Walk up to the nearest existing ancestor so symlinks like `/var` -> `/private/var`
+            // are resolved even when `createIfMissing = true` targets a non-existent child dir.
+            let mut anc = target_raw;
+            let mut tail = Vec::new();
+            while let Some(parent) = anc.parent() {
+                if let Some(name) = anc.file_name() {
+                    tail.push(name.to_os_string());
+                }
+                if parent.exists() {
+                    let mut resolved = std::fs::canonicalize(parent)
+                        .unwrap_or_else(|_| normalize_lexical(parent));
+                    for seg in tail.into_iter().rev() {
+                        resolved.push(seg);
+                    }
+                    return resolved == root_canon || resolved.starts_with(&root_canon);
+                }
+                anc = parent;
+            }
+            normalize_lexical(target_raw)
+        };
+        target_canon == root_canon || target_canon.starts_with(&root_canon)
+    }
+
     pub fn create_workspace(&self, name: &str, cwd: &str) -> WorkspaceNode {
         self.create_workspace_with_machine(name, cwd, None, None)
     }

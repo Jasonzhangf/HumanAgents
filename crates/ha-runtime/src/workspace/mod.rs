@@ -67,4 +67,33 @@ mod tests {
         assert_eq!(rt.list_workspaces().workspaces.len(), 1);
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn runtime_data_root_guard_blocks_internal_dirs_and_allows_external_projects() {
+        let base = std::env::temp_dir().join(format!(
+            "ha-ws-guard-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let data_root = base.join(".humanagent");
+        let task_notes = data_root.join("task-notes");
+        let external_proj = base.join("my-repo");
+        std::fs::create_dir_all(&task_notes).unwrap();
+        std::fs::create_dir_all(&external_proj).unwrap();
+
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(data_root.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = crate::KernelRuntime::new(cfg, true);
+
+        assert!(rt.is_inside_runtime_data_root(&data_root.display().to_string()));
+        assert!(rt.is_inside_runtime_data_root(&task_notes.display().to_string()));
+        assert!(rt.is_inside_runtime_data_root(
+            &data_root.join("nonexistent-notes/sub").display().to_string()
+        ));
+        assert!(!rt.is_inside_runtime_data_root(&external_proj.display().to_string()));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

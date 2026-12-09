@@ -148,6 +148,12 @@ impl KernelRuntime {
                     .map(ToString::to_string);
 
                 if machine_id.is_none() {
+                    if self.is_inside_runtime_data_root(raw_cwd) {
+                        return Some(err(format!(
+                            "拒绝注册：路径「{raw_cwd}」位于 HumanAgent 内部运行态目录（{}）下，严禁将 task-notes/memory/tasks 等内部存储目录注册为用户工作区或项目。请直接读写文件，不要调用 workspace.create。",
+                            self.config.data_root.display()
+                        )));
+                    }
                     let path = std::path::Path::new(raw_cwd);
                     if !path.exists() {
                         if create_if_missing {
