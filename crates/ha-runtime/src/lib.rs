@@ -16,6 +16,7 @@ mod design;
 mod intake;
 pub mod inbox;
 pub mod pause_control;
+pub mod topology;
 mod dispatch;
 mod memory;
 pub mod patrol_jobs;
@@ -198,6 +199,7 @@ pub(crate) struct RuntimeState {
     pub(crate) system_metrics_history: VecDeque<ha_operators::system_metrics_op::SystemMetricsSnapshot>,
     pub(crate) startup_inference_gate: StartupInferenceGateState,
     pub(crate) inference_pause: pause_control::InferencePauseState,
+    pub(crate) runtime_topology: topology::RuntimeTopologySnapshot,
     pub(crate) task_error_backoff: HashMap<String, (u32, Instant)>,
     pub(crate) approval_audits: HashMap<String, ApprovalAuditAdvice>,
 }
@@ -303,6 +305,7 @@ impl KernelRuntime {
                 system_metrics_history: VecDeque::new(),
                 startup_inference_gate: StartupInferenceGateState::default(),
                 inference_pause: initial_inference_pause,
+                runtime_topology: topology::RuntimeTopologySnapshot::default(),
                 task_error_backoff: HashMap::new(),
                 approval_audits: HashMap::new(),
             }),
@@ -516,9 +519,14 @@ impl KernelRuntime {
                 // Single-Owner Restart Recovery:
                 // - Shared Explicit/CEO Main Sessions are conversational orchestrators; on restart,
                 //   simply mark them Stopped (clear dead lease) without blindly replaying stale turns.
+                // - Tasks belonging to a paused project/agent stay cleanly frozen (not re-enqueued).
                 // - Dedicated execution tasks (Implicit/Worker/Planner/Reviewer/Auditor) are queued
                 //   once to resume from their persisted journal/checkpoint (unless storm-gated).
-                if !Self::is_shared_main_session_task(&snap) {
+                let is_paused = {
+                    let st = self.read_state();
+                    Self::is_task_inference_paused_in_state(&st, &snap)
+                };
+                if !Self::is_shared_main_session_task(&snap) && !is_paused {
                     interrupted_notices.push((
                         tid.clone(),
                         holder,
@@ -625,6 +633,18 @@ impl KernelRuntime {
                 // in-place above; unbound Tickets remain persisted untouched until an agent/user
                 // explicitly creates their execution task.
             }
+        }
+
+        // Dynamic Runtime Topology Enumeration & Re-Attachment:
+        // Strip dead process leases, dynamically enumerate all registered Projects & Agents,
+        // and re-attach persistent logical relationships (Agents <-> Tasks <-> Tickets <-> Inbox)
+        // onto this fresh Runtime instance BEFORE queue drain and reconciliation.
+        if !skip_recovery {
+            let resuming_ids: std::collections::HashSet<String> = interrupted_notices
+                .iter()
+                .map(|(tid, ..)| tid.clone())
+                .collect();
+            let _ = self.rehydrate_runtime_topology(&resuming_ids);
         }
 
         // Global Startup Restart-Storm Gate (replaces per-task/per-agent restart approvals):

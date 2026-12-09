@@ -433,6 +433,7 @@ impl KernelRuntime {
             "providers": providers,
             "startupGate": self.get_startup_inference_gate(),
             "pauseState": self.get_inference_pause_state(),
+            "topology": self.get_runtime_topology(),
             "tasks": tasks,
         })
     }
