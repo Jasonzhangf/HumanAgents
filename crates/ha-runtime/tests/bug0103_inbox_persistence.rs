@@ -41,7 +41,7 @@ impl Fixture {
         self.rt.config.data_root.join("agent-inbox.json")
     }
 
-    fn inject_directory(&self) {
+    fn inject_directory(&self) -> std::io::Error {
         let path = self.inbox_path();
         assert!(
             !path.exists(),
@@ -60,6 +60,7 @@ impl Fixture {
             path.display()
         );
         println!("BUG0103 expected_error=io error: {error}");
+        error
     }
 
     fn restore_directory(&self) {
@@ -408,6 +409,189 @@ async fn ticket_resolve_memory_inbox_write_failure_is_isolated() {
     let mut events = fixture.rt.subscribe_events();
     fixture.close(&good, Some(&good_ticket)).await;
     fixture.assert_success_branch(&good, &mut events);
+}
+
+// A deferred dispatch that fails to persist its Inbox item must keep the original Inbox error and
+// may claim a Ticket reverse link only from the real Ticket-owner update receipt.
+#[cfg(unix)]
+#[tokio::test]
+async fn deferred_task_create_inbox_failure_reports_ticket_owner_receipt() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for deny_ticket_append in [false, true] {
+        let fixture = Fixture::new().await;
+        let ticket_id = fixture.open_unlinked_ticket();
+        let root = fixture.root("Deferred task parent");
+        let implicit = format!("{}:implicit", fixture.pid);
+        let explicit = format!("{}:explicit", fixture.pid);
+        let ticket_path = fixture.rt.config.data_root.join("tickets.jsonl");
+        let original_ticket_bytes =
+            std::fs::read(&ticket_path).expect("ticket ledger is readable before the fault");
+        let rename_error = fixture.inject_directory();
+        let inbox_expected = KernelError::Io(rename_error).to_string();
+        let append_error = if deny_ticket_append {
+            let permissions = std::fs::metadata(&ticket_path)
+                .expect("ticket ledger metadata")
+                .permissions();
+            std::fs::set_permissions(&ticket_path, std::fs::Permissions::from_mode(0o400))
+                .expect("deny ticket ledger appends");
+            let probe = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&ticket_path)
+                .expect_err("an unprivileged append to a 0o400 ledger must fail");
+            assert_eq!(probe.kind(), std::io::ErrorKind::PermissionDenied);
+            assert_eq!(
+                std::fs::read(&ticket_path).expect("denied ledger stays readable"),
+                original_ticket_bytes
+            );
+            let expected = KernelError::Io(probe).to_string();
+            Some((permissions, expected))
+        } else {
+            None
+        };
+
+        let result = fixture
+            .rt
+            .handle_kernel_tool(
+                &root.task_id,
+                &root,
+                &explicit,
+                &ToolCall {
+                    call_id: "bug0103-deferred-ticket-receipt".into(),
+                    name: "task.create".into(),
+                    arguments: serde_json::from_value(json!({
+                        "title": "Deferred Inbox regression child",
+                        "directive": "Summarize two project findings",
+                        "toAgentKey": implicit,
+                        "ticketId": ticket_id,
+                        "taskKind": "simple",
+                        "deferred": true,
+                    }))
+                    .unwrap(),
+                },
+                &[],
+            )
+            .await;
+
+        if let Some((permissions, _)) = &append_error {
+            std::fs::set_permissions(&ticket_path, permissions.clone())
+                .expect("restore ticket ledger permissions");
+        }
+        let result = result.expect("recognized real kernel tool");
+        if let Some((_, expected)) = append_error {
+            println!("BUG0103 denied append error={expected}");
+            assert!(
+                !result.output.contains("已链接"),
+                "rejected Ticket write must not claim a link: {}",
+                result.output
+            );
+            assert!(
+                result.output.contains(&format!("ticket {ticket_id} 未确认反向链接")),
+                "rejected Ticket write must report the unconfirmed link: {}",
+                result.output
+            );
+            assert!(
+                result.output.contains(&expected),
+                "rejected Ticket write must surface the actual append error: {}",
+                result.output
+            );
+            let ledger = std::fs::read(&ticket_path).expect("ticket ledger stays readable");
+            assert_eq!(
+                ledger, original_ticket_bytes,
+                "a rejected append must leave the ticket ledger byte-identical"
+            );
+        }
+
+        assert_eq!(result.call_id, "bug0103-deferred-ticket-receipt");
+        assert_eq!(result.name, "task.create");
+        assert!(!result.ok, "faulted deferred dispatch must fail: {}", result.output);
+        assert!(
+            result.output.contains("尚未 dispatch"),
+            "report must state the child was not dispatched: {}",
+            result.output
+        );
+        assert!(
+            result.output.contains("不要再创建副本"),
+            "report must keep the no-duplicate guidance: {}",
+            result.output
+        );
+
+        let children = fixture
+            .rt
+            .list_tasks(Some(&fixture.pid))
+            .into_iter()
+            .filter(|t| t.snapshot.parent_task_id.as_deref() == Some(root.task_id.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(children.len(), 1, "exactly one child task is created");
+        let child = &children[0].snapshot;
+        assert!(
+            result.output.starts_with(&format!(
+                "deferred task inbox enqueue failed for {}: {inbox_expected}",
+                child.task_id
+            )),
+            "the exact primary Inbox failure must be preserved: {}",
+            result.output
+        );
+        assert_eq!(child.ticket_id.as_deref(), Some(ticket_id.as_str()));
+        assert_eq!(child.status, ha_types::TaskStatus::Created);
+        let journal = fixture.rt.read_task_journal_tail(&child.task_id, 100);
+        assert!(journal.iter().any(|e| e.kind == "task.created"));
+        assert!(
+            !journal
+                .iter()
+                .any(|e| e.kind == "task.queued" || e.kind == "task.started"),
+            "failed deferred dispatch must not queue or start the child"
+        );
+        let child_items = fixture
+            .rt
+            .list_inbox_items(Some(&implicit), Some(InboxCategory::Task), true)
+            .into_iter()
+            .filter(|it| it.ref_task_id.as_deref() == Some(child.task_id.as_str()))
+            .collect::<Vec<_>>();
+        assert!(
+            child_items.is_empty(),
+            "failed Inbox save must not publish an item: {child_items:?}"
+        );
+        let queued = ha_operators::dispatch_log_op::load_dispatch_events(
+            &fixture.rt.config.data_root,
+            Some(root.task_id.as_str()),
+            100,
+        )
+        .into_iter()
+        .filter(|e| e.task_id == child.task_id && e.status == "queued")
+        .collect::<Vec<_>>();
+        assert!(
+            queued.is_empty(),
+            "failed deferred dispatch must not log a queued event: {queued:?}"
+        );
+
+        let persisted = fixture
+            .rt
+            .list_structured_tickets(Some(&fixture.pid))
+            .into_iter()
+            .find(|t| t.ticket_id == ticket_id)
+            .expect("ticket survives the failed dispatch");
+        println!(
+            "BUG0103 deferred receipt deny_ticket_append={deny_ticket_append} root={} child={} ticket={} status={:?} linked={:?} output={}",
+            root.task_id, child.task_id, ticket_id, persisted.status, persisted.linked_task_id,
+            result.output
+        );
+        if deny_ticket_append {
+            assert_eq!(persisted.status, TicketStatus::Open);
+            assert!(persisted.linked_task_id.is_none());
+        } else {
+            assert_eq!(persisted.status, TicketStatus::InProgress);
+            assert_eq!(
+                persisted.linked_task_id.as_deref(),
+                Some(child.task_id.as_str())
+            );
+            assert!(
+                result.output.contains(&format!("ticket {ticket_id} 已链接")),
+                "an actual owner receipt must be reported as linked: {}",
+                result.output
+            );
+        }
+    }
 }
 
 // Replay the reconcile regression in a child process so the failure report can be asserted

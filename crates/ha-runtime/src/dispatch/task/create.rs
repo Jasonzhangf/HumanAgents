@@ -674,34 +674,56 @@ impl KernelRuntime {
                             }
                         }
                         if inbox_error.is_none() {
-                        self.record_dispatch_event(
-                            &c.snapshot.task_id,
-                            Some(task_id),
-                            minted_ticket_id.as_deref(),
-                            holder,
-                            c.snapshot.agent_key.as_deref(),
-                            c.snapshot.subagent_role,
-                            c.snapshot.task_kind,
-                            "task.create",
-                            "queued",
-                            None,
-                            Some(&c.snapshot.title),
-                        );
-                        }
-                        if let Some(ref tid_str) = minted_ticket_id {
-                            let _ = self.update_structured_ticket(
-                                tid_str,
+                            self.record_dispatch_event(
+                                &c.snapshot.task_id,
+                                Some(task_id),
+                                minted_ticket_id.as_deref(),
                                 holder,
-                                Some(ha_types::TicketStatus::InProgress),
-                                Some(&c.snapshot.task_id),
+                                c.snapshot.agent_key.as_deref(),
+                                c.snapshot.subagent_role,
+                                c.snapshot.task_kind,
+                                "task.create",
+                                "queued",
                                 None,
+                                Some(&c.snapshot.title),
                             );
                         }
+                        // The reverse link is a fact only when the Ticket owner receipt carries it:
+                        // a minted Ticket ID alone proves no binding, and a rejected append must stay visible.
+                        let mut ticket_note = String::new();
+                        if let Some(tid) = minted_ticket_id.as_deref() {
+                            match self.update_structured_ticket(
+                                tid,
+                                holder,
+                                Some(ha_types::TicketStatus::InProgress),
+                                Some(c.snapshot.task_id.as_str()),
+                                None,
+                            ) {
+                                Ok(updated) => {
+                                    if inbox_error.is_some() {
+                                        ticket_note = if updated.linked_task_id.as_deref()
+                                            == Some(c.snapshot.task_id.as_str())
+                                        {
+                                            format!("，ticket {tid} 已链接")
+                                        } else {
+                                            format!(
+                                                "，ticket {tid} 未确认反向链接（回执未绑定该子任务）"
+                                            )
+                                        };
+                                    }
+                                }
+                                Err(link_err) => {
+                                    eprintln!(
+                                        "[ha-runtime] task.create ticket reverse-link update failed for task={} ticket={tid}: {link_err}",
+                                        c.snapshot.task_id
+                                    );
+                                    if inbox_error.is_some() {
+                                        ticket_note = format!("，ticket {tid} 未确认反向链接（{link_err}）");
+                                    }
+                                }
+                            }
+                        }
                         if let Some(e) = inbox_error {
-                            let ticket_note = minted_ticket_id
-                                .as_deref()
-                                .map(|t| format!("，ticket {t} 已链接"))
-                                .unwrap_or_default();
                             return Some(err(format!(
                                 "deferred task inbox enqueue failed for {}: {e}。已创建子任务 {}{}，尚未 dispatch。不要再创建副本；请先检查现有任务，再决定显式恢复或关闭。",
                                 c.snapshot.task_id, c.snapshot.task_id, ticket_note
