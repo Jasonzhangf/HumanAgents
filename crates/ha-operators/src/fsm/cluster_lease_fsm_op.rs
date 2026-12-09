@@ -1,6 +1,60 @@
 //! Pure FSM Operator for Multi-Machine Cluster CEO Lease & Role Transitions (`ActiveCeo <-> LocalPresident`).
 
+use super::EnabledOp;
+use crate::cluster_op::CrossMachineTicketStatus;
 use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrossMachineTicketOp {
+    Accept,
+    Complete,
+    Block,
+}
+
+/// Pure isolated operation-enablement table for `CrossMachineTicketStatus`.
+pub fn enabled_cross_machine_ticket_operations(
+    status: CrossMachineTicketStatus,
+) -> Vec<EnabledOp<CrossMachineTicketOp>> {
+    let terminal = status == CrossMachineTicketStatus::Completed;
+    vec![
+        if status == CrossMachineTicketStatus::Dispatched {
+            EnabledOp::allow(CrossMachineTicketOp::Accept)
+        } else {
+            EnabledOp::deny(CrossMachineTicketOp::Accept, "仅已派发状态可签收")
+        },
+        if !terminal {
+            EnabledOp::allow(CrossMachineTicketOp::Complete)
+        } else {
+            EnabledOp::deny(CrossMachineTicketOp::Complete, "跨机工单已完成")
+        },
+        if !terminal {
+            EnabledOp::allow(CrossMachineTicketOp::Block)
+        } else {
+            EnabledOp::deny(CrossMachineTicketOp::Block, "跨机工单已完成")
+        },
+    ]
+}
+
+/// Pure deterministic transition evaluator for `CrossMachineTicketStatus`.
+pub fn evaluate_cross_machine_ticket_transition(
+    status: CrossMachineTicketStatus,
+    op: CrossMachineTicketOp,
+) -> Result<CrossMachineTicketStatus, String> {
+    let ops = enabled_cross_machine_ticket_operations(status);
+    if let Some(entry) = ops.into_iter().find(|o| o.op == op) {
+        if !entry.enabled {
+            return Err(entry
+                .reason
+                .unwrap_or_else(|| format!("[CrossMachineTicketFSM 拒绝] 状态 {:?} 不允许执行 {:?}", status, op)));
+        }
+    }
+    Ok(match op {
+        CrossMachineTicketOp::Accept => CrossMachineTicketStatus::Accepted,
+        CrossMachineTicketOp::Complete => CrossMachineTicketStatus::Completed,
+        CrossMachineTicketOp::Block => CrossMachineTicketStatus::Blocked,
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

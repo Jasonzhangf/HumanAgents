@@ -1359,7 +1359,12 @@ impl KernelRuntime {
                             r.diff_preview = diff_preview.clone();
                             r.diff_added = fc.added;
                             r.diff_removed = fc.removed;
-                            r.status = DesignRoundStatus::Reviewing;
+                            if let Ok(next_rs) = ha_operators::fsm::evaluate_design_round_transition(
+                                r.status,
+                                ha_operators::fsm::DesignRoundOp::BeginReview,
+                            ) {
+                                r.status = next_rs;
+                            }
                             r.error = None;
                         }
                         sess_after_author.active_task_id = None;
@@ -1373,11 +1378,22 @@ impl KernelRuntime {
                             .iter_mut()
                             .find(|r| r.round == round_num)
                         {
-                            r.status = DesignRoundStatus::Failed;
+                            if let Ok(next_rs) = ha_operators::fsm::evaluate_design_round_transition(
+                                r.status,
+                                ha_operators::fsm::DesignRoundOp::Fail,
+                            ) {
+                                r.status = next_rs;
+                            }
                             r.error = Some(err_msg.clone());
                             r.finished_at = Some(chrono::Utc::now().to_rfc3339());
                         }
-                        sess_after_author.status = DesignSessionStatus::Failed;
+                        if let Ok(next_ss) = ha_operators::fsm::evaluate_design_transition(
+                            sess_after_author.status,
+                            ha_operators::fsm::DesignOp::Fail,
+                            false,
+                        ) {
+                            sess_after_author.status = next_ss;
+                        }
                         sess_after_author.active_ticket_holder_id = None;
                         sess_after_author.active_task_id = None;
                         sess_after_author.status_message = Some(format!(
@@ -1560,11 +1576,22 @@ impl KernelRuntime {
                 if let Some(r) = session.rounds.iter_mut().find(|r| r.round == round_num) {
                     r.reviews = reviews;
                     r.unanimous_approved = false;
-                    r.status = DesignRoundStatus::Failed;
+                    if let Ok(next_rs) = ha_operators::fsm::evaluate_design_round_transition(
+                        r.status,
+                        ha_operators::fsm::DesignRoundOp::Fail,
+                    ) {
+                        r.status = next_rs;
+                    }
                     r.error = Some(err_summary.clone());
                     r.finished_at = Some(now_done.clone());
                 }
-                session.status = DesignSessionStatus::Failed;
+                if let Ok(next_ss) = ha_operators::fsm::evaluate_design_transition(
+                    session.status,
+                    ha_operators::fsm::DesignOp::Fail,
+                    false,
+                ) {
+                    session.status = next_ss;
+                }
                 session.active_ticket_holder_id = None;
                 session.active_task_id = None;
                 session.status_message = Some(format!(
@@ -1580,7 +1607,12 @@ impl KernelRuntime {
             if let Some(r) = session.rounds.iter_mut().find(|r| r.round == round_num) {
                 r.reviews = reviews;
                 r.unanimous_approved = unanimous;
-                r.status = DesignRoundStatus::Completed;
+                if let Ok(next_rs) = ha_operators::fsm::evaluate_design_round_transition(
+                    r.status,
+                    ha_operators::fsm::DesignRoundOp::Complete,
+                ) {
+                    r.status = next_rs;
+                }
                 r.finished_at = Some(now_done.clone());
             }
 
@@ -1594,7 +1626,13 @@ impl KernelRuntime {
                         .ok();
                 session.final_design_markdown = Some(final_doc_body);
                 session.final_design_path = final_path;
-                session.status = DesignSessionStatus::Approved;
+                if let Ok(next_ss) = ha_operators::fsm::evaluate_design_transition(
+                    session.status,
+                    ha_operators::fsm::DesignOp::Approve,
+                    true,
+                ) {
+                    session.status = next_ss;
+                }
                 session.active_ticket_holder_id = None;
                 session.active_task_id = None;
                 session.status_message = Some(format!(
@@ -1618,7 +1656,13 @@ impl KernelRuntime {
             session.current_round = next_round;
             session.active_task_id = None;
             if next_round > session.round_budget {
-                session.status = DesignSessionStatus::PausedForHuman;
+                if let Ok(next_ss) = ha_operators::fsm::evaluate_design_transition(
+                    session.status,
+                    ha_operators::fsm::DesignOp::Pause,
+                    true,
+                ) {
+                    session.status = next_ss;
+                }
                 session.active_ticket_holder_id = None;
                 session.status_message = Some(format!(
                     "已完成 {} 轮讨论，尚未全票通过；可换模型或补充人类意见后继续讨论，或直接定稿。",
