@@ -564,6 +564,12 @@ impl KernelRuntime {
                 // owned and recovered by `recover_running_design_sessions()`; never double-enqueue
                 // their inner task_id in generic boot recovery.
                 let is_design_inner = snap.is_design_member();
+                // Background Memory Agent tasks are strictly decoupled from business mainlines:
+                // NEVER auto-re-enqueue an interrupted Memory Audit on daemon/OTA restart so
+                // background curation never steals slots or wakes ahead of real project work.
+                let is_memory_background = snap.task_category == ha_types::TaskCategory::MemoryAudit
+                    || ha_types::ConsoleAgentRole::from_agent_key(&holder)
+                        == ha_types::ConsoleAgentRole::Memory;
                 // If a shared Explicit/CEO Main Session was interrupted mid-turn while actively
                 // handling a fresh inbound user message or Ticket (`task.input` after last `turn.end`),
                 // recover it automatically so manual dispatches never stall in IDLE after OTA restart!
@@ -572,6 +578,7 @@ impl KernelRuntime {
                 if (!Self::is_shared_main_session_task(&snap) || shared_main_has_unfinished_turn)
                     && !is_paused
                     && !is_design_inner
+                    && !is_memory_background
                 {
                     interrupted_notices.push((
                         tid.clone(),
@@ -753,6 +760,82 @@ impl KernelRuntime {
                 }
             }
             if enqueued_any {
+                self.drain_queue();
+            }
+            // Internal-Approval Boot Recovery:
+            // If a business task is sitting in `Blocked` with an internal agent-to-agent approval
+            // (`requiresHuman == false`, e.g. `Explicit -> CEO 自动处理中`), the OTA restart killed
+            // the approver's in-flight turn. Ensure a deduplicated P1 Approval inbox item exists for
+            // `current_approver` and wake its paused-by-restart main session so business tasks never
+            // stall indefinitely in "内部协调中" after OTA restart.
+            let pending_internal_approvals: Vec<(String, String, Option<String>, String, String)> = {
+                let st = self.read_state();
+                st.tasks
+                    .values()
+                    .filter_map(|t| {
+                        if t.archived
+                            || t.stage == Some(TaskStage::Closed)
+                            || t.status != TaskStatus::Blocked
+                            || Self::is_task_inference_paused_in_state(&st, t)
+                        {
+                            return None;
+                        }
+                        let ap = t.pending_approval.as_ref()?;
+                        if ap.requires_human {
+                            return None;
+                        }
+                        let approver = ap.current_approver.trim();
+                        if approver.is_empty() || approver.eq_ignore_ascii_case("human") {
+                            return None;
+                        }
+                        if st.inference_pause.paused_agents.contains_key(approver) {
+                            return None;
+                        }
+                        Some((
+                            t.task_id.clone(),
+                            approver.to_string(),
+                            t.project_id.clone(),
+                            t.title.clone(),
+                            ap.reason.clone(),
+                        ))
+                    })
+                    .collect()
+            };
+            let mut woke_approver = false;
+            for (btid, approver, proj_id, btitle, breason) in pending_internal_approvals {
+                let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+                    target_agent_key: approver.clone(),
+                    project_id: proj_id,
+                    category: ha_types::InboxCategory::Approval,
+                    priority: ha_types::InboxPriority::P1,
+                    title: format!("待处理内部审批：{btitle}"),
+                    summary: breason,
+                    source: "boot-internal-approval-recovery".into(),
+                    dedupe_key: Some(format!("approval:{btid}")),
+                    ref_task_id: Some(btid),
+                    ref_ticket_id: None,
+                });
+                let approver_main_tid: Option<String> = {
+                    let st = self.read_state();
+                    st.tasks
+                        .values()
+                        .filter(|t| {
+                            !t.archived
+                                && t.stage != Some(TaskStage::Closed)
+                                && t.status == TaskStatus::Stopped
+                                && t.agent_key.as_deref() == Some(approver.as_str())
+                                && Self::is_shared_main_session_task(t)
+                        })
+                        .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                        .map(|t| t.task_id.clone())
+                };
+                if let Some(mtid) = approver_main_tid {
+                    if self.enqueue_without_drain(&mtid).unwrap_or(false) {
+                        woke_approver = true;
+                    }
+                }
+            }
+            if woke_approver {
                 self.drain_queue();
             }
         }
