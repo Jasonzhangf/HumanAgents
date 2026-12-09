@@ -226,8 +226,11 @@ impl KernelRuntime {
                         continue;
                     }
                 }
-                if it.status == InboxItemStatus::Queued {
-                    it.status = InboxItemStatus::Claimed;
+                if let Ok(next_st) = ha_operators::fsm::evaluate_inbox_transition(
+                    it.status,
+                    ha_operators::fsm::InboxOp::Claim,
+                ) {
+                    it.status = next_st;
                     it.claimed_by_task_id = claimed_by_task_id.map(ToString::to_string);
                     it.claimed_at = Some(now.clone());
                     it.updated_at = now.clone();
@@ -354,19 +357,23 @@ impl KernelRuntime {
             return Err(KernelError::Invalid("inbox ids must not be empty".into()));
         }
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let next_status = if dismiss {
-            InboxItemStatus::Dismissed
+        let op = if dismiss {
+            ha_operators::fsm::InboxOp::Dismiss
         } else {
-            InboxItemStatus::Done
+            ha_operators::fsm::InboxOp::Complete
         };
         let (updated, snapshot) = {
             let mut st = self.write_state();
             let mut updated = Vec::new();
             for it in &mut st.agent_inbox {
                 if wanted.contains(it.id.as_str()) {
-                    it.status = next_status;
-                    it.updated_at = now.clone();
-                    updated.push(it.clone());
+                    if let Ok(next_st) =
+                        ha_operators::fsm::evaluate_inbox_transition(it.status, op)
+                    {
+                        it.status = next_st;
+                        it.updated_at = now.clone();
+                        updated.push(it.clone());
+                    }
                 }
             }
             (updated, st.agent_inbox.clone())

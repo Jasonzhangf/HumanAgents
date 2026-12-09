@@ -13,6 +13,10 @@ use serde::{Deserialize, Serialize};
 pub mod board_fsm_op;
 pub mod boot_fsm_op;
 pub mod bug_fsm_op;
+pub mod cluster_lease_fsm_op;
+pub mod design_fsm_op;
+pub mod inbox_fsm_op;
+pub mod memory_approval_fsm_op;
 pub mod task_fsm_op;
 pub mod ticket_fsm_op;
 pub mod turn_fsm_op;
@@ -25,6 +29,16 @@ pub use boot_fsm_op::{
 pub use bug_fsm_op::{
     enabled_bug_operations, evaluate_bug_transition, validate_bug_close_no_active_tickets, BugOp,
     BugTransitionPlan,
+};
+pub use cluster_lease_fsm_op::{
+    evaluate_cluster_lease_transition, ClusterLeaseDecision, ClusterLeaseEvent, ClusterRoleState,
+};
+pub use design_fsm_op::{enabled_design_operations, evaluate_design_transition, DesignOp};
+pub use inbox_fsm_op::{
+    enabled_inbox_operations, evaluate_inbox_transition, should_reclaim_stale_claimed, InboxOp,
+};
+pub use memory_approval_fsm_op::{
+    enabled_memory_approval_operations, evaluate_memory_approval_transition, MemoryApprovalOp,
 };
 pub use task_fsm_op::{
     effective_execution_holder, enabled_task_operations, evaluate_task_stage_update,
