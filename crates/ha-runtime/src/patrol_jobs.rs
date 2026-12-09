@@ -67,12 +67,6 @@ pub struct PatrolTriggerPayload {
     pub cooldown_secs: Option<u64>,
 }
 
-fn patrol_cooldown_map() -> &'static std::sync::Mutex<std::collections::HashMap<String, i64>> {
-    static MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, i64>>> =
-        std::sync::OnceLock::new();
-    MAP.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
-}
-
 impl KernelRuntime {
     fn patrol_jobs_file(&self) -> std::path::PathBuf {
         self.config.data_root.join("patrol-jobs.json")
@@ -297,29 +291,26 @@ impl KernelRuntime {
         payload: Option<PatrolTriggerPayload>,
     ) -> Result<Value, KernelError> {
         let now = Utc::now();
-        // Cooldown suppression for external cron/sentinel script triggers carrying `dedupKey`.
-        if let Some(ref p) = payload {
-            if let Some(dk) = p.dedup_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                let cooldown = p.cooldown_secs.unwrap_or(300) as i64;
-                if cooldown > 0 {
-                    let key = format!("{id}:{dk}");
-                    let now_secs = now.timestamp();
-                    let mut map = patrol_cooldown_map().lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(&last_ts) = map.get(&key) {
-                        if now_secs - last_ts < cooldown {
-                            return Ok(json!({
-                                "ok": true,
-                                "suppressed": true,
-                                "reason": "dedup_cooldown_active",
-                                "dedupKey": dk,
-                                "retryAfterSecs": cooldown - (now_secs - last_ts),
-                                "job": self.get_patrol_job(id),
-                            }));
-                        }
-                    }
-                    map.insert(key, now_secs);
-                }
+        // Mandatory persisted post-wakeup silence window for external triggers (ignores caller-supplied
+        // `cooldownSecs` so no external script can bypass rate limiting or reset silence across restarts).
+        if !manual {
+            let silence_key = format!("patrol-job:{id}");
+            if let Some(retry_after) = self.check_patrol_silence(&silence_key) {
+                return Ok(json!({
+                    "ok": true,
+                    "suppressed": true,
+                    "reason": "patrol_silence_window_active",
+                    "retryAfterSecs": retry_after,
+                    "job": self.get_patrol_job(id),
+                }));
             }
+            let _ = self.silence_patrol_source(
+                &silence_key,
+                crate::patrol_pool::DEFAULT_PATROL_SILENCE_SECS,
+                "auto_post_wakeup_silence_job_trigger",
+                "patrol-trigger-guard",
+                false,
+            );
         }
         // Prevent overlapping patrol runs from fighting with an in-flight patrol task.
         let prev_in_flight = {

@@ -33,7 +33,7 @@ impl KernelRuntime {
             }
             "timer.schedule" | "patrol.status" | "patrol.subscribe" | "patrol.unsubscribe"
             | "patrol.create" | "patrol.list" | "patrol.update" | "patrol.delete"
-            | "patrol.trigger" => {
+            | "patrol.trigger" | "patrol.silence" => {
                 self.handle_patrol_timer_tool(task_id, snap, holder, call).await
             }
             "permission.request" | "approval.approve" | "approval.reject" | "approval.escalate"

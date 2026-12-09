@@ -20,6 +20,7 @@ pub mod topology;
 mod dispatch;
 mod memory;
 pub mod patrol_jobs;
+pub mod patrol_pool;
 pub mod provider_health;
 pub mod stats;
 mod storage;
@@ -331,6 +332,7 @@ impl KernelRuntime {
             runtime.ensure_today_daily_backup();
             runtime.restore_patrol_subscriptions();
             runtime.restore_and_spawn_patrol_jobs();
+            runtime.spawn_patrol_comparator_loop();
             runtime.restore_pending_timers();
             runtime.spawn_midnight_memory_consolidator();
             runtime.spawn_zterm_bridge_loop();

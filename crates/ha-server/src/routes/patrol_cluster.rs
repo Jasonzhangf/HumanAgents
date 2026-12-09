@@ -505,3 +505,141 @@ pub async fn post_patrol_job_trigger(
     }
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatrolPoolQuery {
+    pub source_id: Option<String>,
+}
+
+/// Decoupled external event ingest endpoint (`POST /api/patrol/events`).
+/// Authenticates `X-Patrol-Token` and merges into the Event Pool (0 Token, zero direct wakeup).
+pub async fn post_patrol_event(
+    State(st): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Json(payload): Json<ha_runtime::patrol_pool::PatrolEventIngestPayload>,
+) -> Response {
+    let token = headers
+        .get("x-patrol-token")
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| {
+            headers
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.strip_prefix("Bearer "))
+        });
+    match st.runtime.ingest_patrol_event(token, payload) {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => {
+            let msg = e.to_string();
+            let code = if msg.contains("鉴权失败") || msg.contains("未注册") {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (code, Json(json!({ "ok": false, "error": msg }))).into_response()
+        }
+    }
+}
+
+pub async fn get_patrol_events(
+    State(st): State<AppState>,
+    Query(q): Query<PatrolPoolQuery>,
+) -> Response {
+    let events = st.runtime.list_patrol_event_pool(q.source_id.as_deref());
+    Json(json!({ "ok": true, "events": events })).into_response()
+}
+
+pub async fn post_patrol_comparator_run(State(st): State<AppState>) -> Response {
+    Json(st.runtime.evaluate_patrol_event_pool()).into_response()
+}
+
+pub async fn get_patrol_sources(State(st): State<AppState>) -> Response {
+    // Redact tokens when listing configured external sources.
+    let sources: Vec<Value> = st
+        .runtime
+        .list_patrol_sources()
+        .into_iter()
+        .map(|s| {
+            json!({
+                "sourceId": s.source_id,
+                "projectId": s.project_id,
+                "targetAgentKey": s.target_agent_key,
+                "silenceSecs": s.silence_secs,
+                "minPriorityWhenBusy": s.min_priority_when_busy,
+                "minPriorityWhenIdle": s.min_priority_when_idle,
+                "enabled": s.enabled,
+                "description": s.description,
+                "updatedAt": s.updated_at,
+                "hasToken": !s.token.is_empty(),
+            })
+        })
+        .collect();
+    Json(json!({ "ok": true, "sources": sources })).into_response()
+}
+
+pub async fn post_patrol_source(
+    State(st): State<AppState>,
+    Json(cfg): Json<ha_runtime::patrol_pool::PatrolSourceConfig>,
+) -> Response {
+    match st.runtime.upsert_patrol_source(cfg) {
+        Ok(saved) => (
+            StatusCode::CREATED,
+            Json(json!({
+                "ok": true,
+                "sourceId": saved.source_id,
+                "projectId": saved.project_id,
+                "targetAgentKey": saved.target_agent_key,
+                "silenceSecs": saved.silence_secs,
+                "minPriorityWhenBusy": saved.min_priority_when_busy,
+                "minPriorityWhenIdle": saved.min_priority_when_idle,
+                "enabled": saved.enabled,
+            })),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
+pub async fn delete_patrol_source(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if st.runtime.delete_patrol_source(&id) {
+        Json(json!({ "ok": true, "deletedSourceId": id })).into_response()
+    } else {
+        (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": format!("source not found: {id}") }))).into_response()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatrolSilenceBody {
+    pub source_id: String,
+    pub duration_secs: Option<u64>,
+    pub reason: Option<String>,
+}
+
+pub async fn get_patrol_silences(State(st): State<AppState>) -> Response {
+    let silences = st.runtime.list_patrol_silences();
+    Json(json!({ "ok": true, "silences": silences })).into_response()
+}
+
+pub async fn post_patrol_silence(
+    State(st): State<AppState>,
+    Json(body): Json<PatrolSilenceBody>,
+) -> Response {
+    let dur = body
+        .duration_secs
+        .unwrap_or(ha_runtime::patrol_pool::DEFAULT_PATROL_SILENCE_SECS);
+    match st.runtime.silence_patrol_source(
+        &body.source_id,
+        dur,
+        body.reason.as_deref().unwrap_or("human_silence"),
+        "human",
+        true,
+    ) {
+        Ok(entry) => Json(json!({ "ok": true, "silence": entry })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+    }
+}
+
