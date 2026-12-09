@@ -64,8 +64,9 @@ impl KernelRuntime {
             .map(|t| t.ticket_id.clone())
             .collect();
 
-        let (snapshot, inbox_dirty, inbox_to_save) = {
+        let snapshot = {
             let mut st = self.write_state();
+            let mut inbox_candidate = st.agent_inbox.clone();
 
             // 1. Strip dead process leases from EVERY task snapshot (old PID/run_id is gone).
             let active_ids = st.active.clone();
@@ -178,7 +179,7 @@ impl KernelRuntime {
             let mut inbox_requeued_orphan_claims = 0usize;
             let mut dirty = false;
 
-            for it in &mut st.agent_inbox {
+            for it in &mut inbox_candidate {
                 if !matches!(it.status, InboxItemStatus::Queued | InboxItemStatus::Claimed) {
                     continue;
                 }
@@ -229,7 +230,7 @@ impl KernelRuntime {
                 }
             }
 
-            let topo = RuntimeTopologySnapshot {
+            let mut topo = RuntimeTopologySnapshot {
                 boot_pid: std::process::id(),
                 hydrated_at: now,
                 registered_projects,
@@ -242,20 +243,22 @@ impl KernelRuntime {
                 inbox_requeued_orphan_claims,
                 agents_by_project,
             };
-            st.runtime_topology = topo.clone();
-            let inbox_snap = if dirty {
-                Some(st.agent_inbox.clone())
-            } else {
-                None
-            };
-            (topo, dirty, inbox_snap)
-        };
-
-        if inbox_dirty {
-            if let Some(items) = inbox_to_save {
-                crate::inbox::save_agent_inbox(&self.config.data_root, &items);
+            if dirty {
+                match crate::inbox::save_agent_inbox(&self.config.data_root, &inbox_candidate) {
+                    Ok(()) => st.agent_inbox = inbox_candidate,
+                    Err(e) => {
+                        eprintln!(
+                            "[ha-runtime] rehydrate inbox failed for {}: {e}",
+                            st.cluster.local_node_id
+                        );
+                        topo.inbox_auto_completed = 0;
+                        topo.inbox_requeued_orphan_claims = 0;
+                    }
+                }
             }
-        }
+            st.runtime_topology = topo.clone();
+            topo
+        };
         snapshot
     }
 }
@@ -301,7 +304,8 @@ mod tests {
                 dedupe_key: Some("apr:orphan".into()),
                 ref_task_id: None,
                 ref_ticket_id: None,
-            });
+            })
+                .expect("persist inbox item");
             rt.claim_inbox_items(
                 Some(&explicit_key),
                 &[ibx_orphan.id.clone()],
@@ -335,7 +339,8 @@ mod tests {
                 dedupe_key: None,
                 ref_task_id: None,
                 ref_ticket_id: Some(tkt_done.ticket_id.clone()),
-            });
+            })
+                .expect("persist inbox item");
             // Mark ticket resolved directly before restart
             let _ = rt
                 .resolve_or_reject_ticket(&tkt_done.ticket_id, &explicit_key, false, "completed")
@@ -352,7 +357,8 @@ mod tests {
                 dedupe_key: Some("stale:resolved".into()),
                 ref_task_id: None,
                 ref_ticket_id: Some(tkt_done.ticket_id),
-            });
+            })
+                .expect("persist inbox item");
             let _ = ibx_done;
             (proj_id, ibx_orphan.id, ibx_stale.id)
         };
