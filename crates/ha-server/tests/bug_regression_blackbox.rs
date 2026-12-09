@@ -1235,3 +1235,171 @@ async fn blackbox_approval_independent_audit_dispatches_reviewer_and_exposes_adv
     handle.abort();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn blackbox_stage2a_approval_inbox_narrow_port_ticket_issuer_and_auth() {
+    struct DenyAllPolicy;
+    impl ha_server::auth::AuthPolicy for DenyAllPolicy {
+        fn auth_methods(&self) -> Vec<Value> {
+            vec![json!({ "id": "bearer", "type": "bearer" })]
+        }
+        fn authenticate(
+            &self,
+            _headers: &axum::http::HeaderMap,
+        ) -> Result<ha_server::auth::RequestIdentity, ha_server::auth::AuthError> {
+            Err(ha_server::auth::AuthError {
+                status: axum::http::StatusCode::UNAUTHORIZED,
+                code: "UNAUTHORIZED",
+                message: "denied by test policy".into(),
+            })
+        }
+        fn authorize(
+            &self,
+            _identity: &ha_server::auth::RequestIdentity,
+            _method: &str,
+            _path: &str,
+        ) -> Result<(), ha_server::auth::AuthError> {
+            Ok(())
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!(
+        "ha-stage2a-inbox-bb-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let ui_dir = dir.join("ui");
+    fs::create_dir_all(&ui_dir).unwrap();
+    fs::write(ui_dir.join("index.html"), "<!doctype html>").unwrap();
+
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, false);
+    let ws = rt.create_workspace("ws-stage2a", dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let proj_explicit = ha_types::default_explicit_agent_for_project(&proj_id);
+
+    // Create a root Ticket whose ledger issuer (`from_agent_key`) is non-empty AND distinct
+    // from the pending approval's `origin_initiator` so fallback cannot accidentally match.
+    let ledger_issuer = ha_types::default_explicit_agent_for_project("proj-issuer");
+    let approval_origin_initiator = ha_types::DEFAULT_CEO_AGENT_KEY;
+    let ticket = rt
+        .create_structured_ticket(
+            &proj_id,
+            "feature",
+            "Stage 2A Inbox Slice Verification",
+            "verify ticket ledger issuer projection through narrow inbox handle",
+            None,
+            &ledger_issuer,
+            None,
+        )
+        .unwrap();
+
+    let created = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: format!("Ticket [{}] verify inbox issuer", ticket.ticket_id),
+                directive: "Need human approval on stage 2A fixture".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(proj_explicit.clone()),
+                creator_id: Some(approval_origin_initiator.into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let task_id = created.snapshot.task_id.clone();
+
+    let escalated = rt
+        .escalate_task_blocked(
+            &task_id,
+            ha_types::ApprovalKind::Feedback,
+            "请确认 Stage 2A 审批收件箱窄入口夹具",
+            approval_origin_initiator,
+        )
+        .unwrap();
+    let expected_approval_id = escalated
+        .snapshot
+        .pending_approval
+        .as_ref()
+        .expect("pending approval must exist")
+        .approval_id
+        .clone();
+    assert_eq!(
+        escalated
+            .snapshot
+            .pending_approval
+            .as_ref()
+            .unwrap()
+            .origin_initiator,
+        approval_origin_initiator
+    );
+    assert_ne!(ledger_issuer.as_str(), approval_origin_initiator);
+
+    // 1. Allowed server: GET /api/approvals/inbox returns HTTP 200 with exact ticket issuer & item match
+    let app_allowed = build_router(rt.clone(), ui_dir.clone());
+    let listener_ok = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr_ok = listener_ok.local_addr().unwrap();
+    let h_ok = tokio::spawn(async move {
+        let _ = axum::serve(listener_ok, app_allowed).await;
+    });
+
+    let client = reqwest::Client::new();
+    let tickets_path = dir.join("tickets.jsonl");
+    let size_before = fs::metadata(&tickets_path).unwrap().len();
+
+    let resp_ok = client
+        .get(format!("http://{addr_ok}/api/approvals/inbox"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_ok.status(), reqwest::StatusCode::OK);
+    let body: Value = resp_ok.json().await.unwrap();
+    let group = body["tickets"]
+        .as_array()
+        .expect("tickets array")
+        .iter()
+        .find(|t| t["ticketKey"].as_str() == Some(ticket.ticket_id.as_str()))
+        .expect("root ticketKey group must be present in GET /api/approvals/inbox");
+    assert_eq!(
+        group["issuedBy"].as_str(),
+        Some(ledger_issuer.as_str()),
+        "issuedBy must come from ticket ledger, not fallback to origin_initiator"
+    );
+    let items = group["items"].as_array().expect("items array");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["taskId"].as_str(), Some(task_id.as_str()));
+    assert_eq!(items[0]["approvalId"].as_str(), Some(expected_approval_id.as_str()));
+
+    let size_after = fs::metadata(&tickets_path).unwrap().len();
+    assert_eq!(size_before, size_after, "GET /api/approvals/inbox must not mutate tickets.jsonl");
+
+    // 2. Denied server: existing cors_and_auth_middleware still guards the narrow-state sub-router
+    let app_denied = ha_server::build_router_with_options(
+        rt.clone(),
+        Some(ui_dir),
+        std::sync::Arc::new(DenyAllPolicy),
+    );
+    let listener_deny = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr_deny = listener_deny.local_addr().unwrap();
+    let h_deny = tokio::spawn(async move {
+        let _ = axum::serve(listener_deny, app_denied).await;
+    });
+    let resp_deny = client
+        .get(format!("http://{addr_deny}/api/approvals/inbox"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        resp_deny.status(),
+        reqwest::StatusCode::UNAUTHORIZED,
+        "narrow-state approval inbox route must still enforce existing auth middleware"
+    );
+
+    h_ok.abort();
+    h_deny.abort();
+    let _ = fs::remove_dir_all(&dir);
+}

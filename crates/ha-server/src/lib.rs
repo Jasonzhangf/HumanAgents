@@ -38,12 +38,16 @@ pub fn build_router_with_options(
     ui_root: Option<PathBuf>,
     auth_policy: Arc<dyn auth::AuthPolicy>,
 ) -> Router {
+    let approval_inbox_query = runtime.approval_inbox_query_handle();
     let state = AppState {
         runtime,
         ui_root,
         auth: auth_policy,
     };
-    Router::new()
+    let approval_inbox_router = Router::new()
+        .route("/api/approvals/inbox", get(routes::api::get_approvals_inbox))
+        .with_state(approval_inbox_query);
+    let main_router = Router::new()
         .route("/api/meta", get(acp::get_meta))
         .route("/api/nodes", get(node_proxy::get_nodes))
         .route("/api/nodes/metrics", get(node_proxy::get_nodes_metrics))
@@ -234,7 +238,6 @@ pub fn build_router_with_options(
             post(routes::api::post_daily_backup_restore),
         )
         .route("/api/approvals", get(routes::api::get_approvals))
-        .route("/api/approvals/inbox", get(routes::api::get_approvals_inbox))
         .route(
             "/api/tasks/{id}/approval/audit",
             post(routes::api::post_approval_audit),
@@ -308,6 +311,9 @@ pub fn build_router_with_options(
         .route("/styles.css", get(routes::ui::serve_styles_css))
         .route("/updates/{file}", get(routes::ui::serve_update_artifact))
         .fallback(routes::ui::serve_ui_fallback)
+        .with_state(state.clone());
+    main_router
+        .merge(approval_inbox_router)
         .layer(
             tower_http::compression::CompressionLayer::new()
                 .gzip(true)
@@ -323,10 +329,9 @@ pub fn build_router_with_options(
                 ),
         )
         .layer(middleware::from_fn_with_state(
-            state.clone(),
+            state,
             auth::cors_and_auth_middleware,
         ))
-        .with_state(state)
 }
 
 #[cfg(test)]

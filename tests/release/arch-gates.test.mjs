@@ -301,3 +301,110 @@ test('gate_runtime_boundaries_and_lock_safety: ha-server never penetrates ha-sto
     `ha-runtime must use read_state()/write_state() instead of raw RwLock::unwrap(): ${rawLockUnwraps.join(', ')}`,
   );
 });
+
+function checkApprovalInboxNarrowHandler(memoryRsSrc) {
+  const m = memoryRsSrc.match(/pub\s+async\s+fn\s+get_approvals_inbox\s*\(([\s\S]*?)\)\s*->/);
+  if (!m) return ['missing get_approvals_inbox handler'];
+  const params = m[1];
+  const errs = [];
+  if (/\bAppState\b/.test(params)) errs.push('get_approvals_inbox must not accept AppState');
+  if (/\bKernelRuntime\b/.test(params)) errs.push('get_approvals_inbox must not accept KernelRuntime');
+  if (/\bha_store\b/.test(params)) errs.push('get_approvals_inbox must not accept ha_store');
+  if (!/ApprovalInboxQueryHandle/.test(params)) {
+    errs.push('get_approvals_inbox must accept ApprovalInboxQueryHandle');
+  }
+  return errs;
+}
+
+function checkPureFoldNoIo(foldSrc) {
+  const forbidden = [/\bstd::fs\b/, /\bstd::process\b/, /\bstd::net\b/, /\bSystemTime::now\b/, /\bInstant::now\b/];
+  return forbidden.filter((re) => re.test(foldSrc)).map((re) => re.source);
+}
+
+function checkTicketLedgerUniqueOwner(fileMap) {
+  const leaks = [];
+  for (const [rel, src] of Object.entries(fileMap)) {
+    if (rel === 'crates/ha-runtime/src/tickets.rs') continue;
+    if (/tickets\.jsonl/.test(src)) leaks.push(rel);
+  }
+  return leaks;
+}
+
+test('gate_stage1_and_stage2a_approval_inbox_narrow_port_and_negative_proofs', () => {
+  // 1. Real codebase positive checks
+  const memoryRs = stripRustTests(fs.readFileSync(path.join(ROOT, 'crates/ha-server/src/routes/memory.rs'), 'utf8'));
+  assert.deepEqual(checkApprovalInboxNarrowHandler(memoryRs), []);
+
+  const serverLib = stripRustTests(fs.readFileSync(path.join(ROOT, 'crates/ha-server/src/lib.rs'), 'utf8'));
+  assert.ok(
+    serverLib.includes('approval_inbox_query_handle()'),
+    'ha-server/src/lib.rs must wire GET /api/approvals/inbox through approval_inbox_query_handle()',
+  );
+
+  const escalationMod = stripRustTests(
+    fs.readFileSync(path.join(ROOT, 'crates/ha-runtime/src/escalation/mod.rs'), 'utf8'),
+  );
+  const kernelImplIdx = escalationMod.indexOf('impl KernelRuntime');
+  assert.ok(kernelImplIdx >= 0, 'escalation/mod.rs must contain impl KernelRuntime');
+  const kernelImplSrc = escalationMod.slice(kernelImplIdx);
+  assert.equal(
+    /pub\s+fn\s+list_approval_inbox\b/.test(kernelImplSrc),
+    false,
+    'KernelRuntime::list_approval_inbox must be pub(crate), not pub',
+  );
+  assert.ok(
+    /pub\(crate\)\s+fn\s+list_approval_inbox\b/.test(kernelImplSrc),
+    'KernelRuntime::list_approval_inbox must remain pub(crate) inside ha-runtime',
+  );
+  assert.equal(
+    /pub\s+runtime\s*:/.test(escalationMod),
+    false,
+    'ApprovalInboxQueryHandle must not expose a public runtime field',
+  );
+
+  const ticketsRs = stripRustTests(fs.readFileSync(path.join(ROOT, 'crates/ha-runtime/src/tickets.rs'), 'utf8'));
+  const foldBlockMatch = ticketsRs.match(/pub\s+fn\s+apply_ticket_journal_entry[\s\S]*?pub\s+fn\s+fold_ticket_journal[\s\S]*?\n\}/);
+  assert.ok(foldBlockMatch, 'tickets.rs must define pure apply_ticket_journal_entry and fold_ticket_journal');
+  assert.deepEqual(checkPureFoldNoIo(foldBlockMatch[0]), []);
+
+  // 2. Stage 1 CI trigger & fail-closed checks
+  const dryRules = execFileSync(
+    'node',
+    ['scripts/run-ci.mjs', '--dry-run', '--files', 'tests/release/arch-gates.test.mjs'],
+    { cwd: ROOT, encoding: 'utf8' },
+  );
+  assert.ok(dryRules.includes('test:gates'), 'modifying arch-gates.test.mjs must trigger test:gates');
+
+  const dryAppsdk = execFileSync(
+    'node',
+    ['scripts/run-ci.mjs', '--dry-run', '--files', '.appsdk/project.json'],
+    { cwd: ROOT, encoding: 'utf8' },
+  );
+  assert.ok(dryAppsdk.includes('test:gates'), 'modifying .appsdk/project.json must trigger test:gates');
+
+  let failedClosed = false;
+  try {
+    execFileSync(
+      'node',
+      ['scripts/run-ci.mjs', '--dry-run', '--base', '__nonexistent_ref_stage1_test__'],
+      { cwd: ROOT, encoding: 'utf8', stdio: 'pipe' },
+    );
+  } catch (err) {
+    failedClosed = err.status !== 0;
+  }
+  assert.equal(failedClosed, true, 'run-ci.mjs must fail closed when git diff base cannot be resolved');
+
+  // 3. Negative self-proofs: prove validators reject real violations
+  assert.ok(
+    checkApprovalInboxNarrowHandler('pub async fn get_approvals_inbox(State(st): State<AppState>) -> Json<Value>').length > 0,
+    'negative proof: wide AppState handler must be rejected',
+  );
+  assert.ok(
+    checkPureFoldNoIo('pub fn fold_ticket_journal() { let _ = std::fs::read_to_string("x"); }').length > 0,
+    'negative proof: std::fs inside pure fold must be rejected',
+  );
+  assert.ok(
+    checkTicketLedgerUniqueOwner({ 'crates/ha-runtime/src/bypass.rs': 'let p = "tickets.jsonl";' }).length > 0,
+    'negative proof: tickets.jsonl bypass outside tickets.rs must be rejected',
+  );
+});

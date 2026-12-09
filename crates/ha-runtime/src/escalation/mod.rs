@@ -21,7 +21,32 @@ use std::sync::Arc;
 mod approval;
 pub(crate) mod escalate_flow;
 
+/// Narrow read-only query handle for the Approval Inbox (`GET /api/approvals/inbox`).
+/// Does not expose `KernelRuntime` or any write/ledger methods to edge adapters.
+///
+/// Direct cross-crate calls to `KernelRuntime::list_approval_inbox` must fail to compile:
+/// ```compile_fail
+/// fn bypass(rt: &ha_runtime::KernelRuntime) {
+///     let _ = rt.list_approval_inbox();
+/// }
+/// ```
+#[derive(Clone)]
+pub struct ApprovalInboxQueryHandle {
+    runtime: Arc<KernelRuntime>,
+}
+
+impl ApprovalInboxQueryHandle {
+    pub fn list_approval_inbox(&self) -> Value {
+        self.runtime.list_approval_inbox()
+    }
+}
+
 impl KernelRuntime {
+    pub fn approval_inbox_query_handle(self: &Arc<Self>) -> ApprovalInboxQueryHandle {
+        ApprovalInboxQueryHandle {
+            runtime: Arc::clone(self),
+        }
+    }
     /// List all blocked/waiting tasks awaiting approval or feedback visible to `agent_key`
     /// (including tasks initiated by `agent_key` even if delegated to a child agent/project).
     pub fn list_pending_approvals_for_agent(&self, agent_key: Option<&str>) -> Vec<ProjectedTask> {
@@ -97,7 +122,7 @@ impl KernelRuntime {
     /// Groups all pending approvals across all projects by canonical Project/Workspace name ->
     /// canonical root Ticket (deduplicating cross-project CEO + project restart escalations
     /// for the same Ticket) and clearly shows who issued the Ticket (`issuedBy`).
-    pub fn list_approval_inbox(&self) -> Value {
+    pub(crate) fn list_approval_inbox(&self) -> Value {
         let pending_tasks: Vec<ProjectedTask> = self
             .list_tasks(None)
             .into_iter()

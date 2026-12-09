@@ -178,8 +178,10 @@ pub async fn post_daily_backup_restore(
     }
 }
 
-pub async fn get_approvals_inbox(State(st): State<AppState>) -> Json<Value> {
-    Json(st.runtime.list_approval_inbox())
+pub async fn get_approvals_inbox(
+    State(query): State<ha_runtime::ApprovalInboxQueryHandle>,
+) -> Json<Value> {
+    Json(query.list_approval_inbox())
 }
 
 pub async fn post_approval_audit(

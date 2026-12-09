@@ -3386,7 +3386,7 @@ async fn gate_unified_state_single_role_chain_and_approval_inbox_batch() {
     );
 
     // 3. Approval inbox groups both items under ONE ticket with project & ticket metadata
-    let inbox = rt.list_approval_inbox();
+    let inbox = rt.approval_inbox_query_handle().list_approval_inbox();
     assert_eq!(inbox["totalTickets"], 1);
     assert_eq!(inbox["totalItems"], 2);
     assert_eq!(inbox["projects"].as_array().unwrap().len(), 1);
@@ -3412,7 +3412,7 @@ async fn gate_unified_state_single_role_chain_and_approval_inbox_batch() {
         .await;
     assert_eq!(batch_res["ok"], true);
     assert_eq!(batch_res["resolvedCount"], 2);
-    assert_eq!(rt.list_approval_inbox()["totalTickets"], 0);
+    assert_eq!(rt.approval_inbox_query_handle().list_approval_inbox()["totalTickets"], 0);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -3712,7 +3712,7 @@ async fn gate_global_startup_restart_storm_pauses_once_without_per_task_approval
 
     // CRITICAL: Approval Inbox must have ZERO per-task fake restart-storm approvals!
     assert_eq!(
-        rt.list_approval_inbox()["totalTickets"],
+        rt.approval_inbox_query_handle().list_approval_inbox()["totalTickets"],
         0,
         "restart storm must NOT create per-task/per-agent approval items"
     );

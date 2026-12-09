@@ -2,13 +2,105 @@ use crate::CreateTrustLevel;
 use crate::KernelRuntime;
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
-    default_explicit_agent_for_project, project_id_from_agent_key, ConsoleAgentRole, KernelError,
-    TaskStage, TicketRecord, TicketStatus,
+    default_explicit_agent_for_project, project_id_from_agent_key, ConsoleAgentRole, JournalEntry,
+    KernelError, TaskStage, TicketRecord, TicketStatus,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TicketProjection {
+    pub tickets: Vec<TicketRecord>,
+}
+
+impl TicketProjection {
+    pub fn filter_by_project(&self, project_id: Option<&str>) -> Vec<TicketRecord> {
+        self.tickets
+            .iter()
+            .filter(|t| project_id.map(|p| t.project_id == p).unwrap_or(true))
+            .cloned()
+            .collect()
+    }
+}
+
+/// Pure, IO-free single-entry fold step for `tickets.jsonl`.
+pub fn apply_ticket_journal_entry(by_id: &mut HashMap<String, TicketRecord>, entry: &JournalEntry) {
+    let d = &entry.data;
+    let str_f = |k: &str| d.get(k).and_then(|v| v.as_str()).map(ToString::to_string);
+    match entry.kind.as_str() {
+        "ticket.created" => {
+            let obj = Value::Object(d.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+            if let Ok(rec) = serde_json::from_value::<TicketRecord>(obj) {
+                by_id.insert(rec.ticket_id.clone(), rec);
+            }
+        }
+        "ticket.updated" => {
+            if let Some(tid) = str_f("ticketId") {
+                if let Some(rec) = by_id.get_mut(&tid) {
+                    if let Some(st) = d
+                        .get("status")
+                        .and_then(|v| serde_json::from_value::<TicketStatus>(v.clone()).ok())
+                    {
+                        rec.status = st;
+                    }
+                    if let Some(lt) = str_f("linkedTaskId") {
+                        let trimmed = lt.trim();
+                        rec.linked_task_id = if trimmed.is_empty() {
+                            None
+                        } else {
+                            Some(trimmed.to_string())
+                        };
+                    }
+                    if let Some(note) = str_f("note") {
+                        rec.resolution = Some(note);
+                    }
+                    rec.updated_at = entry.ts.clone();
+                }
+            }
+        }
+        "ticket.resolved" => {
+            if let Some(tid) = str_f("ticketId") {
+                if let Some(rec) = by_id.get_mut(&tid) {
+                    rec.status = TicketStatus::Resolved;
+                    if let Some(res) = str_f("summary").or_else(|| str_f("resolution")) {
+                        rec.summary = Some(res.clone());
+                        rec.resolution = Some(res);
+                    }
+                    rec.updated_at = entry.ts.clone();
+                }
+            }
+        }
+        "ticket.rejected" => {
+            if let Some(tid) = str_f("ticketId") {
+                if let Some(rec) = by_id.get_mut(&tid) {
+                    rec.status = TicketStatus::Rejected;
+                    if let Some(res) = str_f("summary")
+                        .or_else(|| str_f("reason"))
+                        .or_else(|| str_f("resolution"))
+                    {
+                        rec.summary = Some(res.clone());
+                        rec.resolution = Some(res);
+                    }
+                    rec.updated_at = entry.ts.clone();
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Pure, deterministic fold over a slice of ticket journal entries.
+pub fn fold_ticket_journal(entries: &[JournalEntry]) -> TicketProjection {
+    let mut by_id: HashMap<String, TicketRecord> = HashMap::new();
+    for entry in entries {
+        apply_ticket_journal_entry(&mut by_id, entry);
+    }
+    let mut tickets: Vec<TicketRecord> = by_id.into_values().collect();
+    tickets.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    TicketProjection { tickets }
+}
 
 impl KernelRuntime {
     fn tickets_journal_path(&self) -> PathBuf {
@@ -38,77 +130,14 @@ impl KernelRuntime {
         }
         let by_id: HashMap<String, TicketRecord> =
             self.store.replay_fold(&path, HashMap::new(), |by_id, e| {
-                let d = &e.data;
-                let str_f = |k: &str| d.get(k).and_then(|v| v.as_str()).map(ToString::to_string);
-                match e.kind.as_str() {
-                    "ticket.created" => {
-                        let obj =
-                            Value::Object(d.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
-                        if let Ok(rec) = serde_json::from_value::<TicketRecord>(obj) {
-                            by_id.insert(rec.ticket_id.clone(), rec);
-                        }
-                    }
-                    "ticket.updated" => {
-                        if let Some(tid) = str_f("ticketId") {
-                            if let Some(rec) = by_id.get_mut(&tid) {
-                                if let Some(st) = d
-                                    .get("status")
-                                    .and_then(|v| serde_json::from_value::<TicketStatus>(v.clone()).ok())
-                                {
-                                    rec.status = st;
-                                }
-                                if let Some(lt) = str_f("linkedTaskId") {
-                                    let trimmed = lt.trim();
-                                    rec.linked_task_id = if trimmed.is_empty() {
-                                        None
-                                    } else {
-                                        Some(trimmed.to_string())
-                                    };
-                                }
-                                if let Some(note) = str_f("note") {
-                                    rec.resolution = Some(note);
-                                }
-                                rec.updated_at = e.ts;
-                            }
-                        }
-                    }
-                    "ticket.resolved" => {
-                        if let Some(tid) = str_f("ticketId") {
-                            if let Some(rec) = by_id.get_mut(&tid) {
-                                rec.status = TicketStatus::Resolved;
-                                if let Some(res) = str_f("summary").or_else(|| str_f("resolution")) {
-                                    rec.summary = Some(res.clone());
-                                    rec.resolution = Some(res);
-                                }
-                                rec.updated_at = e.ts;
-                            }
-                        }
-                    }
-                    "ticket.rejected" => {
-                        if let Some(tid) = str_f("ticketId") {
-                            if let Some(rec) = by_id.get_mut(&tid) {
-                                rec.status = TicketStatus::Rejected;
-                                if let Some(res) = str_f("summary")
-                                    .or_else(|| str_f("reason"))
-                                    .or_else(|| str_f("resolution"))
-                                {
-                                    rec.summary = Some(res.clone());
-                                    rec.resolution = Some(res);
-                                }
-                                rec.updated_at = e.ts;
-                            }
-                        }
-                    }
-                    _ => {}
-                }
+                apply_ticket_journal_entry(by_id, &e);
             });
         let mut all: Vec<TicketRecord> = by_id.into_values().collect();
         all.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-        let out: Vec<TicketRecord> = all
-            .iter()
-            .filter(|t| project_id.map(|p| t.project_id == p).unwrap_or(true))
-            .cloned()
-            .collect();
+        let out = TicketProjection {
+            tickets: all.clone(),
+        }
+        .filter_by_project(project_id);
         *self.tickets_cache.write().unwrap_or_else(|e| e.into_inner()) = Some((stamp, all));
         out
     }
@@ -1456,5 +1485,101 @@ impl KernelRuntime {
             "ticketIds": reconciled_tickets,
             "bugIds": reconciled_bugs,
         })
+    }
+}
+
+#[cfg(test)]
+mod stage2a_ticket_fold_tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    #[tokio::test]
+    async fn fold_ticket_journal_matches_runtime_and_cold_hot_reads_have_zero_side_effects() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-stage2a-ticket-fold-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let ws_a = rt.create_workspace("ws-alpha", dir.to_str().unwrap());
+        let proj_alpha = ws_a.projects[0].id.clone();
+        let proj_alpha_explicit = ha_types::default_explicit_agent_for_project(&proj_alpha);
+        let ws_b = rt.create_workspace("ws-beta", dir.to_str().unwrap());
+        let proj_beta = ws_b.projects[0].id.clone();
+        let proj_beta_explicit = ha_types::default_explicit_agent_for_project(&proj_beta);
+
+        let t1 = rt
+            .create_structured_ticket(
+                &proj_alpha,
+                "feature",
+                "Ticket Alpha",
+                "desc alpha",
+                None,
+                &proj_alpha_explicit,
+                None,
+            )
+            .unwrap();
+        let t2 = rt
+            .create_structured_ticket(
+                &proj_beta,
+                "bug",
+                "Ticket Beta",
+                "desc beta",
+                None,
+                ha_types::DEFAULT_CEO_AGENT_KEY,
+                None,
+            )
+            .unwrap();
+        rt.update_structured_ticket(
+            &t1.ticket_id,
+            &proj_alpha_explicit,
+            Some(TicketStatus::InProgress),
+            Some("task-123"),
+            Some("working"),
+        )
+        .unwrap();
+        rt.resolve_or_reject_ticket(
+            &t2.ticket_id,
+            "done",
+            true,
+            &proj_beta_explicit,
+        )
+        .unwrap();
+
+        let path = rt.tickets_journal_path_for_test();
+        let entries = rt.store.replay(&path);
+        let pure_proj = fold_ticket_journal(&entries);
+
+        // Clear cache to force a cold read, subscribe to SSE broadcast to prove zero notifications.
+        *rt.tickets_cache.write().unwrap_or_else(|e| e.into_inner()) = None;
+        let meta_before = std::fs::metadata(&path).unwrap();
+        let mut rx = rt.subscribe_events();
+
+        let cold = rt.list_structured_tickets(None);
+        let hot = rt.list_structured_tickets(None);
+        let meta_after = std::fs::metadata(&path).unwrap();
+
+        assert_eq!(pure_proj.tickets, cold, "pure fold must match cold runtime read");
+        assert_eq!(cold, hot, "hot cached read must match cold read");
+        assert_eq!(
+            pure_proj.filter_by_project(Some(&proj_alpha)),
+            rt.list_structured_tickets(Some(&proj_alpha))
+        );
+        assert_eq!(
+            meta_before.len(),
+            meta_after.len(),
+            "cold/hot reads must not append to tickets.jsonl"
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "cold/hot reads must not emit SSE business notifications"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

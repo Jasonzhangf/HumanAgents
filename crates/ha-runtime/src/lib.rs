@@ -34,6 +34,8 @@ mod provider_router;
 mod patrol_timer_runtime;
 mod projection;
 
+pub use escalation::ApprovalInboxQueryHandle;
+pub use tickets::{apply_ticket_journal_entry, fold_ticket_journal, TicketProjection};
 pub use turn_loop::AgentDebugContextProjection;
 pub use patrol_timer_runtime::{PatrolSubscription, PatrolTickOutcome, TimerScheduleRecord};
 pub use projection::{

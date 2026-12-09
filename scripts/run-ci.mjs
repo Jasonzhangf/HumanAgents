@@ -46,25 +46,34 @@ function parseArgs(argv) {
   return opts;
 }
 
-function gitLines(projectRoot, args) {
-  try {
-    const out = execFileSync('git', args, { cwd: projectRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-    return out.split('\n').map((s) => s.trim()).filter(Boolean);
-  } catch {
-    return [];
-  }
+function gitLinesStrict(projectRoot, args) {
+  const out = execFileSync('git', args, { cwd: projectRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  return out.split('\n').map((s) => s.trim()).filter(Boolean);
 }
 
 function detectChangedFiles(projectRoot, baseRef) {
+  try {
+    gitLinesStrict(projectRoot, ['rev-parse', '--is-inside-work-tree']);
+  } catch (err) {
+    throw new Error(`unable to verify git worktree at ${projectRoot}: ${err.message}`);
+  }
   const changed = new Set([
-    ...gitLines(projectRoot, ['diff', '--name-only', 'HEAD']),
-    ...gitLines(projectRoot, ['ls-files', '--others', '--exclude-standard']),
+    ...gitLinesStrict(projectRoot, ['diff', '--name-only', 'HEAD']),
+    ...gitLinesStrict(projectRoot, ['ls-files', '--others', '--exclude-standard']),
   ]);
   if (baseRef) {
-    for (const f of gitLines(projectRoot, ['diff', '--name-only', `${baseRef}...HEAD`])) changed.add(f);
+    try {
+      for (const f of gitLinesStrict(projectRoot, ['diff', '--name-only', `${baseRef}...HEAD`])) changed.add(f);
+    } catch (err) {
+      throw new Error(`unable to diff against base ref "${baseRef}": ${err.message}`);
+    }
   }
   if (changed.size === 0) {
-    for (const f of gitLines(projectRoot, ['diff', '--name-only', 'HEAD~1..HEAD'])) changed.add(f);
+    try {
+      for (const f of gitLinesStrict(projectRoot, ['diff', '--name-only', 'HEAD~1..HEAD'])) changed.add(f);
+    } catch (err) {
+      throw new Error(`unable to determine changed files from HEAD~1..HEAD: ${err.message}`);
+    }
   }
   return Array.from(changed).sort();
 }
@@ -177,7 +186,7 @@ function planAffectedCi(changedFiles, opts) {
     } else if (file.startsWith('docs/ui/') || file.startsWith('clients/shared-bridge/')) {
       runUiSyntax = true;
       runGates = true;
-    } else if (file.startsWith('tests/release/')) {
+    } else if (file.startsWith('tests/release/') || file.startsWith('.appsdk/')) {
       runGates = true;
     } else if (file.startsWith('docs/dagpipe/') || file.startsWith('scripts/dagpipe-')) {
       runDagpipe = true;
@@ -213,7 +222,19 @@ function planAffectedCi(changedFiles, opts) {
 }
 
 const opts = parseArgs(process.argv.slice(2));
-const changedFiles = opts.mode === 'full' ? [] : (opts.files ?? detectChangedFiles(opts.projectRoot, opts.base));
+let changedFiles = [];
+if (opts.mode !== 'full') {
+  if (opts.files !== null) {
+    changedFiles = opts.files;
+  } else {
+    try {
+      changedFiles = detectChangedFiles(opts.projectRoot, opts.base);
+    } catch (err) {
+      console.error(`[ci] error: ${err.message}; refusing to treat empty plan as pass.`);
+      process.exit(1);
+    }
+  }
+}
 const steps = opts.mode === 'full' ? planFullCi(opts) : planAffectedCi(changedFiles, opts);
 
 console.log(`[ci] mode=${opts.mode}${opts.dryRun ? ' (dry-run)' : ''}`);
