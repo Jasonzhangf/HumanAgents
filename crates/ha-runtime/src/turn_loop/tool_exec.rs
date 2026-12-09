@@ -39,6 +39,36 @@ pub(crate) enum ToolBatchPlan {
     Sequential(Vec<(usize, ToolCall)>),
 }
 
+/// Detects runaway in-turn tool spin loops (e.g., an agent stuck alternating
+/// `task.create -> task.close` 3+ times in a row without doing any other work).
+pub(crate) fn detect_runaway_tool_spin(trace: &[String]) -> Option<String> {
+    if trace.len() < 6 {
+        return None;
+    }
+    let tail = &trace[trace.len() - 6..];
+    let is_create = |s: &str| s.starts_with("task.create(") || s.starts_with("task.create:");
+    let is_close = |s: &str| s.starts_with("task.close(") || s.starts_with("task.close:");
+    let create_close_pingpong = (is_create(&tail[0])
+        && is_close(&tail[1])
+        && is_create(&tail[2])
+        && is_close(&tail[3])
+        && is_create(&tail[4])
+        && is_close(&tail[5]))
+        || (is_close(&tail[0])
+            && is_create(&tail[1])
+            && is_close(&tail[2])
+            && is_create(&tail[3])
+            && is_close(&tail[4])
+            && is_create(&tail[5]));
+    if create_close_pingpong {
+        return Some(
+            "检测到单轮内连续 3 轮 task.create ↔ task.close 空转死循环，框架已触发熔断并终止本轮执行，防止无限消耗 token。"
+                .to_string(),
+        );
+    }
+    None
+}
+
 /// Pure authorization step executed BEFORE parallel/sequential batch planning so that
 /// unauthorized tools (including readonly ones) can never reach the parallel executor.
 pub(crate) fn authorize_tool_calls(
@@ -675,6 +705,43 @@ impl KernelRuntime {
                 tool_call_id: Some(call.call_id.clone()),
             });
         }
+        if !turn_ended {
+            if let Some(spin_reason) = detect_runaway_tool_spin(&state.turn_tool_trace) {
+                turn_ended = true;
+                let _ = commit_checkpoint(
+                    &self.store,
+                    task_id,
+                    CommitCheckpointInput {
+                        outcome: "failed".into(),
+                        summary: spin_reason.clone(),
+                        turn_count: snap.turn_count + 1,
+                        compressed: Some(CompressedCheckpoint {
+                            summary: spin_reason.clone(),
+                            purpose: Some(snap.title.clone()),
+                            process: Some("触发单轮工具空转熔断器".into()),
+                            result: Some(spin_reason.clone()),
+                            key_facts: Vec::new(),
+                            artifacts: Vec::new(),
+                            file_changes: state.turn_file_changes.clone(),
+                        }),
+                        recovery_state: None,
+                    },
+                );
+                let mut fm = BTreeMap::new();
+                fm.insert("code".into(), Value::String("runaway_tool_spin".into()));
+                fm.insert("message".into(), Value::String(spin_reason.clone()));
+                fm.insert("retryable".into(), Value::Bool(false));
+                let _ = self.store.append(&journal_path, "task.failed", fm);
+                self.broadcast_update(
+                    "task.state_anomaly",
+                    json!({
+                        "taskId": task_id,
+                        "reason": "runaway_tool_spin",
+                        "message": spin_reason,
+                    }),
+                );
+            }
+        }
         if !turn_ended && state.consecutive_tool_failures >= 3 {
             state.consecutive_tool_failures = 0;
             let fail_nudge = format!(
@@ -708,6 +775,46 @@ mod tests {
     use crate::CreateTrustLevel;
     use super::*;
     use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    #[test]
+    fn detect_runaway_tool_spin_trips_on_create_close_pingpong_and_allows_normal_fanout() {
+        let normal_fanout: Vec<String> = vec![
+            "task.create(ok)".into(),
+            "task.create(ok)".into(),
+            "task.create(ok)".into(),
+            "task.close(ok)".into(),
+            "task.close(ok)".into(),
+            "task.close(ok)".into(),
+        ];
+        assert!(
+            detect_runaway_tool_spin(&normal_fanout).is_none(),
+            "legitimate parallel fanout followed by batch close must not trip spin breaker"
+        );
+
+        let interleaved_work: Vec<String> = vec![
+            "task.create(ok)".into(),
+            "read_file(ok)".into(),
+            "task.close(ok)".into(),
+            "task.create(ok)".into(),
+            "task.close(ok)".into(),
+            "task.create(ok)".into(),
+        ];
+        assert!(detect_runaway_tool_spin(&interleaved_work).is_none());
+
+        let pingpong: Vec<String> = vec![
+            "scope.status(ok)".into(),
+            "task.create(ok)".into(),
+            "task.close(ok)".into(),
+            "task.create(ok)".into(),
+            "task.close(ok)".into(),
+            "task.create(ok)".into(),
+            "task.close(ok)".into(),
+        ];
+        assert!(
+            detect_runaway_tool_spin(&pingpong).is_some(),
+            "3 consecutive task.create <-> task.close cycles must trip spin breaker"
+        );
+    }
 
     /// A failed escalation must surface on the tool result, never be dropped into `turn_ended`.
     ///
