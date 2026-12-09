@@ -4095,4 +4095,102 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn fsm_reopen_and_approval_restore_owner_and_never_serialize_ceo_behind_explicit() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-rt-owner-fold-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        // 1) Create a `global:ceo` task, close it by an external project's explicit agent
+        //    (which sets `current_owner = "proj-ext:explicit"`), then reopen it via `task.reopened`.
+        let ceo_task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "CEO 主会话".into(),
+                    directive: "处理跨项目审批".into(),
+                    agent_key: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let ceo_tid = ceo_task.snapshot.task_id.clone();
+
+        let mut close_data = BTreeMap::new();
+        close_data.insert("closedBy".into(), Value::String("proj-ext:explicit".into()));
+        close_data.insert("outcome".into(), Value::String("stopped".into()));
+        rt.store
+            .append(&rt.store.journal_path(&ceo_tid), "task.closed", close_data)
+            .unwrap();
+        let closed_snap = rt.store.rebuild_task_snapshot(&ceo_tid).unwrap();
+        assert_eq!(closed_snap.current_owner.as_deref(), Some("proj-ext:explicit"));
+
+        let mut reopen_data = BTreeMap::new();
+        reopen_data.insert("reason".into(), Value::String("reuse".into()));
+        rt.store
+            .append(&rt.store.journal_path(&ceo_tid), "task.reopened", reopen_data)
+            .unwrap();
+        let reopened_snap = rt.store.rebuild_task_snapshot(&ceo_tid).unwrap();
+        assert_eq!(
+            reopened_snap.current_owner.as_deref(),
+            Some(ha_types::DEFAULT_CEO_AGENT_KEY),
+            "task.reopened must restore current_owner back to agent_key"
+        );
+        assert_eq!(
+            ha_operators::fsm::effective_execution_holder(&reopened_snap),
+            ha_types::DEFAULT_CEO_AGENT_KEY
+        );
+
+        // 2) Approval resolved (`approved`) must also restore `current_owner = agent_key` & clear `proxy_agent`.
+        let mut blk = BTreeMap::new();
+        blk.insert("proxyAgent".into(), Value::String("proj-ext:explicit".into()));
+        rt.store
+            .append(&rt.store.journal_path(&ceo_tid), "task.blocked", blk)
+            .unwrap();
+        let mut res = BTreeMap::new();
+        res.insert("decision".into(), Value::String("approved".into()));
+        rt.store
+            .append(&rt.store.journal_path(&ceo_tid), "task.approval_resolved", res)
+            .unwrap();
+        let after_ap = rt.store.rebuild_task_snapshot(&ceo_tid).unwrap();
+        assert_eq!(after_ap.current_owner.as_deref(), Some(ha_types::DEFAULT_CEO_AGENT_KEY));
+        assert!(after_ap.proxy_agent.is_none());
+
+        // 3) `Waiting` task (`requires_human = true`) must NEVER be admitted by `TaskOp::Enqueue`
+        //    (preventing `ActiveTaskGuard::drop` from re-queueing behind `ask.user`).
+        let mut wait_snap = after_ap.clone();
+        wait_snap.status = TaskStatus::Waiting;
+        wait_snap.pending_approval = Some(ha_types::PendingApproval {
+            approval_id: "apr-wait".into(),
+            kind: ha_types::ApprovalKind::Feedback,
+            reason: "wait human".into(),
+            requested_by: "proj-a:explicit".into(),
+            origin_initiator: "user".into(),
+            current_approver: "human".into(),
+            escalation_chain: vec!["human".into()],
+            requires_human: true,
+            blocked_capability: None,
+            created_at: "2026-12-09T00:00:00Z".into(),
+        });
+        assert!(
+            ha_operators::fsm::evaluate_task_transition(
+                &wait_snap,
+                ha_operators::fsm::TaskOp::Enqueue,
+                &ha_operators::fsm::TaskOpContext::default(),
+            )
+            .is_err(),
+            "Waiting(requires_human=true) task must never be re-enqueued"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

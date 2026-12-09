@@ -178,10 +178,26 @@ impl JsonlStore {
                     status = TaskStatus::Queued;
                     closed_by = None;
                     closed_at = None;
+                    proxy_agent = None;
                     error = None;
                     waiting_question = None;
                     pending_ask = None;
                     pending_approval = None;
+                    if agent_key.is_some() {
+                        current_owner = agent_key.clone();
+                    }
+                }
+                "task.resumed" => {
+                    stage = Some(TaskStage::Executing);
+                    status = TaskStatus::Queued;
+                    proxy_agent = None;
+                    error = None;
+                    waiting_question = None;
+                    pending_ask = None;
+                    pending_approval = None;
+                    if agent_key.is_some() {
+                        current_owner = agent_key.clone();
+                    }
                 }
                 "task.updated" => {
                     if let Some(v) = str_field(d, "progressNote") { progress_note = Some(v); }
@@ -433,7 +449,11 @@ impl JsonlStore {
                     } else if dec == "approved" || dec == "approve" {
                         status = TaskStatus::Queued;
                         stage = Some(TaskStage::Executing);
+                        proxy_agent = None;
                         error = None;
+                        if agent_key.is_some() {
+                            current_owner = agent_key.clone();
+                        }
                         if let Some(arr) = d.get("grantedPaths").and_then(|v| v.as_array()) {
                             for item in arr.iter().filter_map(|v| v.as_str()) {
                                 let p = item.trim();

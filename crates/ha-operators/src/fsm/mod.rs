@@ -26,8 +26,8 @@ pub use bug_fsm_op::{
     enabled_bug_operations, evaluate_bug_transition, BugOp, BugTransitionPlan,
 };
 pub use task_fsm_op::{
-    enabled_task_operations, evaluate_task_stage_update, evaluate_task_transition,
-    is_task_op_enabled, TaskOp, TaskOpContext, TaskTransitionPlan,
+    effective_execution_holder, enabled_task_operations, evaluate_task_stage_update,
+    evaluate_task_transition, is_task_op_enabled, TaskOp, TaskOpContext, TaskTransitionPlan,
 };
 pub use ticket_fsm_op::{
     apply_ticket_journal_entry, classify_ticket_dispatch_kind, enabled_ticket_operations,

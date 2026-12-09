@@ -45,6 +45,23 @@ fn is_closed_or_terminal(snap: &TaskSnapshot) -> bool {
     snap.stage == Some(TaskStage::Closed) || snap.status.is_terminal()
 }
 
+/// Single authoritative execution-holder resolver shared by scheduler (`drain_queue`),
+/// executor (`turn_loop::run_task`), and provider router (`role_routing_key_for_task`).
+/// Prioritizes non-`"user"` `current_owner`, falling back to `agent_key`, then `DEFAULT_CEO_AGENT_KEY`.
+pub fn effective_execution_holder(snap: &TaskSnapshot) -> &str {
+    snap.current_owner
+        .as_deref()
+        .map(str::trim)
+        .filter(|o| !o.is_empty() && *o != "user")
+        .or_else(|| {
+            snap.agent_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY)
+}
+
 /// Pure isolated operation-enablement table for `Task`.
 /// Single source of truth for backend `task.inspect.availableActions`, API `availableOperations`,
 /// and frontend UI action buttons (`task-card.js`, `board-view.js`, `inspector-panels.js`).

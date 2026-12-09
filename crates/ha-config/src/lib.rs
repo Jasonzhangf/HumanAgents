@@ -98,16 +98,22 @@ mod tests {
                 );
             }
         }
-        // Explicit and CEO: no shell command, no file write, keep ask.user
-        for role in [ConsoleAgentRole::Explicit, ConsoleAgentRole::Ceo] {
-            let tools = default_allowed_tools(role);
-            assert!(tools.contains(&"ask.user"));
-            for forbidden in ["write_file", "edit_file", "exec_command", "shell", "permission.request"] {
-                assert!(
-                    !tools.contains(&forbidden),
-                    "{role:?} must NOT expose `{forbidden}`"
-                );
-            }
+        // Explicit: full project tools (including exec_command/write_file/edit_file) + ask.user
+        let exp_tools = default_allowed_tools(ConsoleAgentRole::Explicit);
+        for required in ["ask.user", "read_file", "write_file", "edit_file", "exec_command"] {
+            assert!(
+                exp_tools.contains(&required),
+                "Explicit must expose `{required}`"
+            );
+        }
+        // CEO: global orchestrator only (no shell command, no file write, keep ask.user)
+        let ceo_tools = default_allowed_tools(ConsoleAgentRole::Ceo);
+        assert!(ceo_tools.contains(&"ask.user"));
+        for forbidden in ["write_file", "edit_file", "exec_command", "shell", "permission.request"] {
+            assert!(
+                !ceo_tools.contains(&forbidden),
+                "Ceo must NOT expose `{forbidden}`"
+            );
         }
         // Reviewer keeps ask.agent and is strictly read-only
         let rev = read_only_subagent_tools(SubagentRole::Reviewer).unwrap();

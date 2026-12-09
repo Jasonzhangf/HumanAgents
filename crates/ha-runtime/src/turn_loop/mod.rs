@@ -73,12 +73,7 @@ impl KernelRuntime {
             (s, tripped)
         };
 
-        let holder = snap
-            .current_owner
-            .clone()
-            .filter(|o| o != "user")
-            .or_else(|| snap.agent_key.clone())
-            .unwrap_or_else(|| DEFAULT_CEO_AGENT_KEY.into());
+        let holder = ha_operators::fsm::effective_execution_holder(&snap).to_string();
 
         if let Some(restart_count) = spin_tripped {
             let reason = format!(
