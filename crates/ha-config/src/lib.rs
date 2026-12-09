@@ -21,7 +21,11 @@ mod tests {
     #[test]
     fn builtin_skills_have_valid_frontmatter_and_no_legacy_gp_mvp() {
         let entries = builtin_skill_entries();
-        assert_eq!(entries.len(), 10);
+        assert_eq!(entries.len(), 11);
+        assert!(
+            entries.iter().any(|(name, _)| *name == "fsm-operator-architecture"),
+            "builtin skills must bundle `fsm-operator-architecture`"
+        );
         for (name, content) in entries {
             assert!(
                 content.starts_with("---\n"),
@@ -121,10 +125,46 @@ mod tests {
     fn subagent_prompts_are_dedicated_and_enforce_plan_execute_review_loop() {
         let planner = planner_system_prompt();
         assert!(planner.contains("mechanical") && planner.contains("writeScope"));
+        assert!(
+            planner.contains("FSM Operator")
+                && planner.contains("enabled_operations")
+                && planner.contains("Behavior Operators")
+                && planner.contains("4-Layer Binary Localization")
+                && planner.contains("blackbox"),
+            "planner prompt must enforce FSM/Behavior Operator decomposition for feature and debug plans"
+        );
         let worker = worker_system_prompt();
         assert!(worker.contains("Strict Mechanical Execution") && !worker.contains("Swarm Scheduler"));
+        assert!(
+            worker.contains("enabled_operations")
+                && worker.contains("finalize")
+                && worker.contains("blackbox"),
+            "worker prompt must enforce bottom-up FSM/Behavior Operator execution and blackbox verification"
+        );
         let reviewer = reviewer_system_prompt();
         assert!(reviewer.contains("Result Correctness") && reviewer.contains("Plan Conformance") && reviewer.contains("verdict=\"rejected\""));
+        assert!(
+            reviewer.contains("enabled_operations")
+                && reviewer.contains("finalize")
+                && reviewer.contains("blackbox")
+                && reviewer.contains("是否双重实现")
+                && reviewer.contains("是否写了 fallback")
+                && reviewer.contains("是否硬编码")
+                && reviewer.contains("建议实现"),
+            "reviewer prompt must enforce FSM/Operator, dual-impl, fallback, hardcoding checks and require recommended replacement implementations"
+        );
+        let implicit = role_system_prompt(ha_types::ConsoleAgentRole::Implicit);
+        assert!(implicit.contains("fsm-operator-architecture") && implicit.contains("enabled_operations"));
+        let auditor = auditor_system_prompt();
+        assert!(
+            auditor.contains("fsm-operator-architecture")
+                && auditor.contains("enabled_operations")
+                && auditor.contains("是否双重实现")
+                && auditor.contains("是否写了 Fallback")
+                && auditor.contains("是否硬编码")
+                && auditor.contains("建议实现"),
+            "auditor prompt must enforce dual-impl, fallback, hardcoding checks and require concrete recommended implementations"
+        );
         let explicit = role_system_prompt(ha_types::ConsoleAgentRole::Explicit);
         assert!(explicit.contains("subagentRole=\"reviewer\"") && explicit.contains("Verify Truth First"));
         let ceo = role_system_prompt(ha_types::ConsoleAgentRole::Ceo);

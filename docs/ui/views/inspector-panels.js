@@ -17,6 +17,7 @@ import {
 } from '../operators/task-tree.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
 import { deferIfEditing } from '../operators/render-guard.js';
+import { renderOpButtons } from '../operators/op-table.js';
 import {
   isShellWrapperTool,
   resolveToolDisplay,
@@ -1267,15 +1268,35 @@ export async function openPanel(kind, taskId, els) {
                   <strong class="bug-card-title">${esc(b.title)}</strong>
                 </div>
                 <div class="bug-card-actions" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                  ${isClosed
-                    ? `
-                      <button type="button" class="subtle-btn" data-bug-audit="${esc(b.bugId)}"${auditRunning ? ' disabled' : ''} title="使用深度审计模型（Auditor）核查该已解决 Bug 的真实修复效果">${auditRunning ? '深度审计中...' : (auditDone ? '重新深度审计' : '深度审计')}</button>
-                      <button type="button" class="subtle-btn" data-bug-reopen="${esc(b.bugId)}">重新打开</button>
-                    `
-                    : `
-                      <button type="button" class="${isInProgress ? 'subtle-btn' : 'send-btn'}" data-bug-dispatch="${esc(b.bugId)}" title="派发给本项目显式 Agent，并分配独立隐式 Agent 执行修复">${isInProgress ? '再次派发' : '派发处理'}</button>
-                      <button type="button" class="subtle-btn" data-bug-close="${esc(b.bugId)}">关闭</button>
-                    `}
+                  ${renderOpButtons(b, [
+                    {
+                      op: 'dispatch_ticket',
+                      label: isInProgress ? '再次派发' : '派发处理',
+                      cls: isInProgress ? 'subtle-btn' : 'send-btn',
+                      attrs: `data-bug-dispatch="${esc(b.bugId)}"`,
+                      title: '派发给本项目显式 Agent，并分配独立隐式 Agent 执行修复',
+                    },
+                    {
+                      op: 'close',
+                      label: '关闭',
+                      cls: 'subtle-btn',
+                      attrs: `data-bug-close="${esc(b.bugId)}"`,
+                    },
+                    {
+                      op: 'audit',
+                      label: auditRunning ? '深度审计中...' : (auditDone ? '重新深度审计' : '深度审计'),
+                      cls: 'subtle-btn',
+                      attrs: `data-bug-audit="${esc(b.bugId)}"`,
+                      disabled: auditRunning,
+                      title: '使用深度审计模型（Auditor）核查该已解决 Bug 的真实修复效果',
+                    },
+                    {
+                      op: 'reopen',
+                      label: '重新打开',
+                      cls: 'subtle-btn',
+                      attrs: `data-bug-reopen="${esc(b.bugId)}"`,
+                    },
+                  ])}
                 </div>
               </div>
               ${b.description && b.description !== b.title ? `<div class="bug-card-desc card-clamp-2" title="点击展开或收起全文">${esc(b.description)}</div>` : ''}

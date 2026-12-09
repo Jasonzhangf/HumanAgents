@@ -13,12 +13,15 @@ use serde::{Deserialize, Serialize};
 pub mod board_fsm_op;
 pub mod boot_fsm_op;
 pub mod bug_fsm_op;
+pub mod circuit_fsm_op;
 pub mod cluster_lease_fsm_op;
 pub mod design_fsm_op;
+pub mod error_fsm_op;
 pub mod inbox_fsm_op;
 pub mod memory_approval_fsm_op;
 pub mod patrol_fsm_op;
 pub mod pause_fsm_op;
+pub mod plan_step_fsm_op;
 pub mod task_fsm_op;
 pub mod ticket_fsm_op;
 pub mod turn_fsm_op;
@@ -32,10 +35,23 @@ pub use bug_fsm_op::{
     enabled_bug_operations, evaluate_bug_transition, validate_bug_close_no_active_tickets, BugOp,
     BugTransitionPlan,
 };
+pub use circuit_fsm_op::{enabled_circuit_operations, evaluate_circuit_transition, CircuitOp};
 pub use cluster_lease_fsm_op::{
-    evaluate_cluster_lease_transition, ClusterLeaseDecision, ClusterLeaseEvent, ClusterRoleState,
+    enabled_cross_machine_ticket_operations, evaluate_cluster_lease_transition,
+    evaluate_cross_machine_ticket_transition, ClusterLeaseDecision, ClusterLeaseEvent,
+    ClusterRoleState, CrossMachineTicketOp,
 };
-pub use design_fsm_op::{enabled_design_operations, evaluate_design_transition, DesignOp};
+pub use design_fsm_op::{
+    enabled_design_operations, enabled_design_round_operations, evaluate_design_round_transition,
+    evaluate_design_transition, DesignOp, DesignRoundOp,
+};
+pub use error_fsm_op::{
+    classify_error_kind, enabled_error_operations, evaluate_retry_policy,
+    evaluate_terminal_escalation, evaluate_tool_failure_breaker, ErrorHandlingState, ErrorKind,
+    ErrorOp, ErrorRetryDecision, TerminalEscalationInput, TerminalEscalationMode,
+    TerminalEscalationPlan, ToolFailureDecision, DESIGN_MAX_4XX_RETRY_ATTEMPTS,
+    DESIGN_MAX_RETRY_ATTEMPTS, MAX_CONSECUTIVE_TOOL_FAILURES,
+};
 pub use inbox_fsm_op::{
     enabled_inbox_operations, evaluate_inbox_transition, should_reclaim_stale_claimed, InboxOp,
 };
@@ -48,6 +64,10 @@ pub use patrol_fsm_op::{
 };
 pub use pause_fsm_op::{
     enabled_pause_operations, evaluate_pause_transition, PauseOp, PauseStatus,
+};
+pub use plan_step_fsm_op::{
+    enabled_plan_step_operations, evaluate_plan_step_transition,
+    reconcile_plan_step_on_task_terminal, PlanStepOp,
 };
 pub use task_fsm_op::{
     effective_execution_holder, enabled_task_operations, evaluate_task_stage_update,

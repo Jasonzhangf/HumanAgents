@@ -528,9 +528,9 @@ pub fn apply_ticket_report(
             report.lease_epoch, state.lease_epoch
         ));
     }
-    let next_status = match report.status.trim().to_ascii_lowercase().as_str() {
-        "completed" => CrossMachineTicketStatus::Completed,
-        "blocked" | "pending" => CrossMachineTicketStatus::Blocked,
+    let ticket_op = match report.status.trim().to_ascii_lowercase().as_str() {
+        "completed" => crate::fsm::CrossMachineTicketOp::Complete,
+        "blocked" | "pending" => crate::fsm::CrossMachineTicketOp::Block,
         other => {
             return Err(format!(
                 "invalid_report_status: expected 'completed' or 'blocked', got '{other}'"
@@ -552,13 +552,15 @@ pub fn apply_ticket_report(
             project_name: None,
             title: report.ticket_id.clone(),
             directive: String::new(),
-            status: next_status,
+            status: CrossMachineTicketStatus::Dispatched,
             lease_epoch: report.lease_epoch,
             local_task_id: None,
             summary: None,
             block_reason: None,
             updated_at_ms: now_ms,
         });
+    let next_status =
+        crate::fsm::evaluate_cross_machine_ticket_transition(rec.status, ticket_op)?;
     rec.status = next_status;
     rec.summary = Some(report.summary.clone());
     rec.block_reason = report.block_reason.clone();

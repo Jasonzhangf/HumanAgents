@@ -649,15 +649,17 @@ impl KernelRuntime {
                 );
             }
         }
-        if !turn_ended && state.consecutive_tool_failures >= 3 {
+        if let ha_operators::fsm::ToolFailureDecision::TripAndNudge { nudge_text } =
+            ha_operators::fsm::evaluate_tool_failure_breaker(
+                turn_ended,
+                state.consecutive_tool_failures,
+                state.last_failed_tool.as_deref(),
+            )
+        {
             state.consecutive_tool_failures = 0;
-            let fail_nudge = format!(
-                "工具 {} 已连续失败 3 次。请停止重复相同调用，立即更换排查思路，或调用 turn.end(outcome=\"failed\", ...) 报告阻塞原因交回责任人。",
-                state.last_failed_tool.as_deref().unwrap_or("tool")
-            );
             state.messages.push(ModelMessage {
                 role: MessageRole::User,
-                content: fail_nudge,
+                content: nudge_text,
                 images: Vec::new(),
                 tool_calls: Vec::new(),
                 tool_call_id: None,

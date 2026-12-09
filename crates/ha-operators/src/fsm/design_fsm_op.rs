@@ -1,7 +1,7 @@
 //! Pure FSM Operator for Multi-Model `DesignSession` lifecycle and UI/runtime operation enablement.
 
 use super::EnabledOp;
-use ha_types::DesignSessionStatus;
+use ha_types::{DesignRoundStatus, DesignSessionStatus};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -12,8 +12,17 @@ pub enum DesignOp {
     Resume,
     Revise,
     Approve,
+    Fail,
     Stop,
     Delete,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesignRoundOp {
+    BeginReview,
+    Complete,
+    Fail,
 }
 
 /// Pure isolated operation-enablement table for `DesignSession`.
@@ -56,12 +65,16 @@ pub fn enabled_design_operations(
 
     let approve = if status == DesignSessionStatus::Approved {
         EnabledOp::deny(DesignOp::Approve, "该设计方案已批准")
-    } else if status == DesignSessionStatus::Running {
-        EnabledOp::deny(DesignOp::Approve, "会审仍在运行中，请等待本轮暂停或先停止后再批准")
     } else if !has_draft {
         EnabledOp::deny(DesignOp::Approve, "尚未产出可批准的设计草稿")
     } else {
         EnabledOp::allow(DesignOp::Approve)
+    };
+
+    let fail = if status == DesignSessionStatus::Running {
+        EnabledOp::allow(DesignOp::Fail)
+    } else {
+        EnabledOp::deny(DesignOp::Fail, "仅运行中会话可转入失败态")
     };
 
     let stop = if matches!(
@@ -79,7 +92,48 @@ pub fn enabled_design_operations(
         EnabledOp::allow(DesignOp::Delete)
     };
 
-    vec![start, pause, resume, revise, approve, stop, delete]
+    vec![start, pause, resume, revise, approve, fail, stop, delete]
+}
+
+/// Pure isolated operation-enablement table for `DesignRoundStatus`.
+pub fn enabled_design_round_operations(status: DesignRoundStatus) -> Vec<EnabledOp<DesignRoundOp>> {
+    vec![
+        if status == DesignRoundStatus::Authoring {
+            EnabledOp::allow(DesignRoundOp::BeginReview)
+        } else {
+            EnabledOp::deny(DesignRoundOp::BeginReview, "仅主笔撰写态可进入评审阶段")
+        },
+        if status == DesignRoundStatus::Reviewing {
+            EnabledOp::allow(DesignRoundOp::Complete)
+        } else {
+            EnabledOp::deny(DesignRoundOp::Complete, "仅评审态可完成本轮")
+        },
+        if matches!(status, DesignRoundStatus::Authoring | DesignRoundStatus::Reviewing) {
+            EnabledOp::allow(DesignRoundOp::Fail)
+        } else {
+            EnabledOp::deny(DesignRoundOp::Fail, "本轮已处于终态")
+        },
+    ]
+}
+
+/// Pure state-transition validator for `DesignRoundStatus`.
+pub fn evaluate_design_round_transition(
+    status: DesignRoundStatus,
+    op: DesignRoundOp,
+) -> Result<DesignRoundStatus, String> {
+    let ops = enabled_design_round_operations(status);
+    if let Some(entry) = ops.into_iter().find(|o| o.op == op) {
+        if !entry.enabled {
+            return Err(entry
+                .reason
+                .unwrap_or_else(|| format!("[DesignRoundFSM 拒绝] 状态 {:?} 不允许执行 {:?}", status, op)));
+        }
+    }
+    Ok(match op {
+        DesignRoundOp::BeginReview => DesignRoundStatus::Reviewing,
+        DesignRoundOp::Complete => DesignRoundStatus::Completed,
+        DesignRoundOp::Fail => DesignRoundStatus::Failed,
+    })
 }
 
 /// Pure state-transition validator for `DesignSessionStatus`.
@@ -100,6 +154,7 @@ pub fn evaluate_design_transition(
         DesignOp::Start | DesignOp::Resume | DesignOp::Revise => DesignSessionStatus::Running,
         DesignOp::Pause => DesignSessionStatus::PausedForHuman,
         DesignOp::Approve => DesignSessionStatus::Approved,
+        DesignOp::Fail => DesignSessionStatus::Failed,
         DesignOp::Stop => DesignSessionStatus::Stopped,
         DesignOp::Delete => status,
     };
@@ -116,8 +171,23 @@ mod tests {
             evaluate_design_transition(DesignSessionStatus::Ready, DesignOp::Start, false).unwrap(),
             DesignSessionStatus::Running
         );
-        assert!(evaluate_design_transition(DesignSessionStatus::Running, DesignOp::Approve, true).is_err());
+        assert_eq!(
+            evaluate_design_transition(DesignSessionStatus::Running, DesignOp::Approve, true).unwrap(),
+            DesignSessionStatus::Approved
+        );
+        assert_eq!(
+            evaluate_design_transition(DesignSessionStatus::Running, DesignOp::Fail, false).unwrap(),
+            DesignSessionStatus::Failed
+        );
         assert!(evaluate_design_transition(DesignSessionStatus::Running, DesignOp::Delete, true).is_err());
+        assert_eq!(
+            evaluate_design_round_transition(DesignRoundStatus::Authoring, DesignRoundOp::BeginReview).unwrap(),
+            DesignRoundStatus::Reviewing
+        );
+        assert_eq!(
+            evaluate_design_round_transition(DesignRoundStatus::Reviewing, DesignRoundOp::Complete).unwrap(),
+            DesignRoundStatus::Completed
+        );
         assert!(evaluate_design_transition(DesignSessionStatus::PausedForHuman, DesignOp::Approve, false).is_err());
         assert_eq!(
             evaluate_design_transition(DesignSessionStatus::PausedForHuman, DesignOp::Approve, true).unwrap(),

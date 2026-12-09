@@ -122,8 +122,11 @@ impl KernelRuntime {
             if let Some(old) = prev_steps.iter().find(|p| p.id == step.id) {
                 if old.title != step.title && step.previous_title.is_none() {
                     step.previous_title = Some(old.title.clone());
-                    if step.status == ha_types::PlanStepStatus::Pending {
-                        step.status = ha_types::PlanStepStatus::Edited;
+                    if let Ok(next_st) = ha_operators::fsm::evaluate_plan_step_transition(
+                        &step.status,
+                        ha_operators::fsm::PlanStepOp::Edit,
+                    ) {
+                        step.status = next_st;
                     }
                 } else if step.previous_title.is_none() {
                     step.previous_title = old.previous_title.clone();
@@ -138,10 +141,15 @@ impl KernelRuntime {
             Vec::with_capacity(incoming_merged.len() + prev_steps.len());
         for old in prev_steps {
             if !seen_ids.contains(&old.id) {
+                let removed_status = ha_operators::fsm::evaluate_plan_step_transition(
+                    &old.status,
+                    ha_operators::fsm::PlanStepOp::Remove,
+                )
+                .unwrap_or(ha_types::PlanStepStatus::Removed);
                 merged.push(ha_types::PlanStep {
                     id: old.id,
                     title: old.title,
-                    status: ha_types::PlanStepStatus::Removed,
+                    status: removed_status,
                     previous_title: old.previous_title,
                 });
             }
@@ -179,19 +187,13 @@ impl KernelRuntime {
             return;
         };
         let mut changed = false;
-        let terminal_status = if outcome == "succeeded" {
-            ha_types::PlanStepStatus::Done
-        } else {
-            ha_types::PlanStepStatus::Skipped
-        };
+        let task_succeeded = outcome == "succeeded";
         for step in &mut steps {
-            if matches!(
-                step.status,
-                ha_types::PlanStepStatus::Pending
-                    | ha_types::PlanStepStatus::InProgress
-                    | ha_types::PlanStepStatus::Edited
+            if let Some(next_st) = ha_operators::fsm::reconcile_plan_step_on_task_terminal(
+                &step.status,
+                task_succeeded,
             ) {
-                step.status = terminal_status.clone();
+                step.status = next_st;
                 changed = true;
             }
         }

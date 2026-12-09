@@ -8,6 +8,7 @@
 //!
 //! Zero IO, zero async, zero KV-cache mutations. Preserves append-only messages and fixed per-turn tool prefix.
 
+use super::error_fsm_op::{classify_error_kind, ErrorKind};
 use super::EnabledOp;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -38,44 +39,12 @@ pub enum TurnLoopState {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TurnErrorKind {
-    Aborted,
-    StreamDecode,
-    StreamIdleTimeout,
-    HeaderTimeout,
-    RateLimited,
-    Network,
-    Upstream5xx,
-    Client4xx,
-    Unknown,
-}
+/// Canonical alias to unified `ErrorFSM`'s `ErrorKind` (single source of truth).
+pub type TurnErrorKind = ErrorKind;
 
-/// Pure deterministic classifier mapping any provider/runtime error into a canonical `TurnErrorKind`.
-/// Any unrecognized code/message explicitly lands in `TurnErrorKind::Unknown` instead of being dropped.
+/// Delegates directly to unified `ErrorFSM::classify_error_kind` (zero duplicate logic).
 pub fn classify_turn_error_kind(code: &str, message: &str) -> TurnErrorKind {
-    let c = code.trim().to_ascii_lowercase();
-    let m = message.to_ascii_lowercase();
-    if c == "task.aborted" || m.contains("cancelled") || m.contains("aborted") {
-        TurnErrorKind::Aborted
-    } else if c == "provider.stream_error" || m.contains("error decoding response body") || m.contains("sse stream read error") {
-        TurnErrorKind::StreamDecode
-    } else if c == "provider.stream_idle_timeout" || m.contains("stream idle timeout") {
-        TurnErrorKind::StreamIdleTimeout
-    } else if c == "provider.header_timeout" || m.contains("header timeout") {
-        TurnErrorKind::HeaderTimeout
-    } else if c.contains("429") || m.contains("rate limit") || m.contains("too many requests") {
-        TurnErrorKind::RateLimited
-    } else if c == "provider.network" || m.contains("connection refused") || m.contains("dns") {
-        TurnErrorKind::Network
-    } else if c.starts_with("provider.5") || m.contains("http 50") || m.contains("bad gateway") {
-        TurnErrorKind::Upstream5xx
-    } else if c.starts_with("provider.4") {
-        TurnErrorKind::Client4xx
-    } else {
-        TurnErrorKind::Unknown
-    }
+    classify_error_kind(code, message)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -318,6 +287,8 @@ pub fn evaluate_turn_error_transition(
         | TurnErrorKind::Network
         | TurnErrorKind::Upstream5xx
         | TurnErrorKind::Client4xx
+        | TurnErrorKind::NonRetryableConfig
+        | TurnErrorKind::ToolFailure
         | TurnErrorKind::Unknown => {
             if has_fallback {
                 TurnErrorDecision::Failover { delay_secs: 2 }

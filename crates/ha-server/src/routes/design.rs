@@ -47,13 +47,25 @@ pub struct DesignDocQuery {
     pub download: Option<String>,
 }
 
+fn enrich_design_json(session: &ha_types::DesignSession) -> Value {
+    let mut val = json!(session);
+    if let Some(obj) = val.as_object_mut() {
+        let ops = ha_runtime::KernelRuntime::design_available_operations(session);
+        obj.insert("availableOperations".into(), json!(ops));
+    }
+    val
+}
+
 pub async fn list_designs(
     State(state): State<AppState>,
     Query(q): Query<ListDesignsQuery>,
 ) -> Json<Value> {
-    let sessions = state
+    let sessions: Vec<Value> = state
         .runtime
-        .list_design_sessions(q.project_id.as_deref());
+        .list_design_sessions(q.project_id.as_deref())
+        .iter()
+        .map(enrich_design_json)
+        .collect();
     Json(json!({
         "ok": true,
         "designs": sessions,
@@ -67,7 +79,7 @@ pub async fn post_design(
     match state.runtime.create_design_session(body) {
         Ok(session) => (
             StatusCode::CREATED,
-            Json(json!({ "ok": true, "design": session })),
+            Json(json!({ "ok": true, "design": enrich_design_json(&session) })),
         ),
         Err(err) => (
             StatusCode::BAD_REQUEST,
@@ -81,7 +93,10 @@ pub async fn get_design(
     Path(design_id): Path<String>,
 ) -> (StatusCode, Json<Value>) {
     match state.runtime.get_design_session(&design_id) {
-        Ok(session) => (StatusCode::OK, Json(json!({ "ok": true, "design": session }))),
+        Ok(session) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "design": enrich_design_json(&session) })),
+        ),
         Err(err) => (
             StatusCode::NOT_FOUND,
             Json(json!({ "ok": false, "error": err.to_string() })),

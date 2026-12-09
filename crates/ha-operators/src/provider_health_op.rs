@@ -92,34 +92,53 @@ pub fn effective_circuit_state(st: &ProviderHealthState, now_ms: u64) -> Circuit
         }
     }
     if has_recent {
-        if tail_failures == 0 {
-            return CircuitState::Healthy;
-        }
-        if tail_failures >= FAILURE_THRESHOLD_OPEN {
-            if let Some(until) = st.cooldown_until_ms {
-                if now_ms >= until {
-                    return CircuitState::HalfOpen;
-                }
-            }
-            return CircuitState::Open;
-        }
-        return CircuitState::Degraded;
+        let op = if tail_failures == 0 {
+            crate::fsm::CircuitOp::RecordSuccess
+        } else {
+            crate::fsm::CircuitOp::RecordFailure
+        };
+        let cooldown_expired = st
+            .cooldown_until_ms
+            .map(|until| now_ms >= until)
+            .unwrap_or(false);
+        return crate::fsm::evaluate_circuit_transition(
+            st.circuit,
+            op,
+            tail_failures,
+            FAILURE_THRESHOLD_OPEN,
+            cooldown_expired,
+        )
+        .unwrap_or(CircuitState::Unknown);
     }
     // Backward-compat fallback when deserializing older snapshots without `recent_outcomes`:
     // still enforce strict 10-minute expiry on `last_probe_at_ms`.
     if let Some(last_ts) = st.last_probe_at_ms {
         if last_ts < cutoff {
-            return CircuitState::Unknown;
+            return crate::fsm::evaluate_circuit_transition(
+                st.circuit,
+                crate::fsm::CircuitOp::ResetToUnknown,
+                0,
+                FAILURE_THRESHOLD_OPEN,
+                false,
+            )
+            .unwrap_or(CircuitState::Unknown);
         }
     } else {
         return CircuitState::Unknown;
     }
     if st.circuit == CircuitState::Open {
-        if let Some(until) = st.cooldown_until_ms {
-            if now_ms >= until {
-                return CircuitState::HalfOpen;
-            }
-        }
+        let cooldown_expired = st
+            .cooldown_until_ms
+            .map(|until| now_ms >= until)
+            .unwrap_or(false);
+        return crate::fsm::evaluate_circuit_transition(
+            st.circuit,
+            crate::fsm::CircuitOp::ProbeCooldown,
+            st.consecutive_failures,
+            FAILURE_THRESHOLD_OPEN,
+            cooldown_expired,
+        )
+        .unwrap_or(st.circuit);
     }
     st.circuit
 }
@@ -140,7 +159,10 @@ pub fn rolling_10m_outcome_count(st: &ProviderHealthState, now_ms: u64) -> usize
 }
 
 pub fn is_provider_routable(st: &ProviderHealthState, now_ms: u64) -> bool {
-    effective_circuit_state(st, now_ms) != CircuitState::Open
+    let eff = effective_circuit_state(st, now_ms);
+    crate::fsm::enabled_circuit_operations(eff)
+        .into_iter()
+        .any(|o| o.op == crate::fsm::CircuitOp::RouteRequest && o.enabled)
 }
 
 /// Computes `(avg_latency_ms, sample_count)` over the past 10 minutes (`LATENCY_WINDOW_MS`).

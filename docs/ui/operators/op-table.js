@@ -1,0 +1,60 @@
+/**
+ * Pure Table-Driven UI Operation Operator (`OP_UI_META[op]` x backend `availableOperations`).
+ *
+ * Single frontend source of truth:
+ * - Backend FSM operators (`enabled_*_operations`) emit `entity.availableOperations = [{ op, enabled, reason? }]`.
+ * - Frontend views declare a tiny static display table (`{ op, label, cls, id, attrs, title }`) and call
+ *   `isOpEnabled` / `getOpReason` / `renderOpButtons` — zero hand-written `status === '...'` UI branching.
+ */
+
+export function findOpEntry(entity, opName) {
+  const ops = entity?.availableOperations;
+  if (!Array.isArray(ops)) return null;
+  return ops.find((o) => o && o.op === opName) || null;
+}
+
+export function isOpEnabled(entity, opName, fallback = false) {
+  const entry = findOpEntry(entity, opName);
+  if (!entry) return Boolean(fallback);
+  return entry.enabled === true;
+}
+
+export function getOpDisabledReason(entity, opName) {
+  const entry = findOpEntry(entity, opName);
+  if (!entry || entry.enabled === true) return '';
+  return String(entry.reason || '');
+}
+
+function escapeAttr(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+/**
+ * Renders action buttons strictly by looking up `entity.availableOperations` against a static UI table.
+ * Each entry in `uiTable` supports:
+ *   { op, label, cls?, id?, title?, attrs?, showDisabled?, disabled? }
+ */
+export function renderOpButtons(entity, uiTable = []) {
+  const html = [];
+  for (const spec of uiTable) {
+    if (!spec || !spec.op) continue;
+    const entry = findOpEntry(entity, spec.op);
+    const enabled = entry ? entry.enabled === true : false;
+    if (!enabled && !spec.showDisabled) continue;
+    const reason = !enabled ? String(entry?.reason || '') : '';
+    const isDisabled = !enabled || Boolean(spec.disabled);
+    const cls = spec.cls || 'subtle-btn';
+    const idAttr = spec.id ? ` id="${escapeAttr(spec.id)}"` : '';
+    const titleVal = reason || spec.title || '';
+    const titleAttr = titleVal ? ` title="${escapeAttr(titleVal)}"` : '';
+    const extraAttrs = spec.attrs ? ` ${spec.attrs}` : '';
+    html.push(
+      `<button type="button" class="${escapeAttr(cls)}"${idAttr}${extraAttrs}${isDisabled ? ' disabled' : ''}${titleAttr}>${escapeAttr(spec.label)}</button>`
+    );
+  }
+  return html.join('');
+}

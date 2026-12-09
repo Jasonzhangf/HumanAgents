@@ -46,6 +46,15 @@ pub struct BugsQuery {
     include_closed: Option<bool>,
 }
 
+fn enrich_bug_json(bug: &ha_types::BugRecord) -> Value {
+    let mut val = json!(bug);
+    if let Some(obj) = val.as_object_mut() {
+        let ops = ha_operators::fsm::enabled_bug_operations(bug);
+        obj.insert("availableOperations".into(), json!(ops));
+    }
+    val
+}
+
 pub async fn get_bugs(
     State(st): State<AppState>,
     Query(q): Query<BugsQuery>,
@@ -64,7 +73,11 @@ pub async fn get_bugs(
     let include_closed = q.include_closed.unwrap_or(true);
     let query = q.q.unwrap_or_default();
     let (bugs, auto_dispatch_status) = tokio::task::spawn_blocking(move || {
-        let bugs = rt.search_bugs(pid.as_deref(), &query, kind, include_closed);
+        let bugs: Vec<Value> = rt
+            .search_bugs(pid.as_deref(), &query, kind, include_closed)
+            .iter()
+            .map(enrich_bug_json)
+            .collect();
         let status = rt.get_auto_dispatch_status_map();
         (bugs, status)
     })
@@ -106,7 +119,7 @@ pub async fn post_bug(
         .runtime
         .create_bug(pid, kind, title, description, severity, source, tags, evidence, "user")
     {
-        Ok(bug) => (StatusCode::OK, Json(json!({ "ok": true, "bug": bug }))).into_response(),
+        Ok(bug) => (StatusCode::OK, Json(json!({ "ok": true, "bug": enrich_bug_json(&bug) }))).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "ok": false, "error": e.to_string() })),
@@ -127,7 +140,7 @@ pub async fn post_bug_reopen(
     let evidence = body.get("evidence").and_then(|v| v.as_str());
     let source = body.get("source").and_then(|v| v.as_str()).or(Some("user"));
     match st.runtime.reopen_bug(&id, reason, evidence, source, "user") {
-        Ok(bug) => (StatusCode::OK, Json(json!({ "ok": true, "bug": bug }))).into_response(),
+        Ok(bug) => (StatusCode::OK, Json(json!({ "ok": true, "bug": enrich_bug_json(&bug) }))).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "ok": false, "error": e.to_string() })),
@@ -189,7 +202,7 @@ pub async fn post_bug_update(
         .runtime
         .update_bug(&id, status, note, evidence, resolution, linked, "user")
     {
-        Ok(bug) => (StatusCode::OK, Json(json!({ "ok": true, "bug": bug }))).into_response(),
+        Ok(bug) => (StatusCode::OK, Json(json!({ "ok": true, "bug": enrich_bug_json(&bug) }))).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "ok": false, "error": e.to_string() })),
