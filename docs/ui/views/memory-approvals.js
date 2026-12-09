@@ -21,6 +21,7 @@ function isMemoryAutoRejectEnabled() {
 }
 
 function scopeLabel(scope) {
+  if (scope === 'erp_skill') return 'ERP 流程与 Skill 优化';
   if (scope === 'project_memory') return '项目语义记忆';
   if (scope === 'global_memory') return '全局架构记忆';
   if (scope === 'user_preference') return '用户偏好';
@@ -44,13 +45,17 @@ export function normalizePendingMemoryGroups(data, projectId = null) {
   for (const item of sorted) {
     const scope = item.scope === 'project_memory'
       ? 'project_memory'
-      : (item.scope === 'user_preference' ? 'user_preference' : 'global_memory');
+      : (item.scope === 'user_preference'
+        ? 'user_preference'
+        : (item.scope === 'erp_skill' ? 'erp_skill' : 'global_memory'));
     const projId = scope === 'project_memory' ? (item.projectId || 'global') : '';
     const projName = scope === 'project_memory' ? resolveProjectName(projId) : '';
     const groupKey = scope === 'project_memory' ? `project:${projId}` : scope;
     const groupName = scope === 'project_memory'
       ? projName
-      : (scope === 'user_preference' ? '用户喜好与偏好' : '全局记忆');
+      : (scope === 'user_preference'
+        ? '用户喜好与偏好'
+        : (scope === 'erp_skill' ? 'ERP 流程与 Skill 优化' : '全局记忆'));
     if (!byGroup.has(groupKey)) {
       byGroup.set(groupKey, { key: groupKey, scope, projectId: projId, projectName: projName, group: groupName, items: [] });
     }
@@ -76,13 +81,17 @@ function normalizeStoredMemoryGroups(data, query = '') {
   for (const item of filtered) {
     const scope = item.scope === 'project_memory'
       ? 'project_memory'
-      : (item.scope === 'user_preference' ? 'user_preference' : 'global_memory');
+      : (item.scope === 'user_preference'
+        ? 'user_preference'
+        : (item.scope === 'erp_skill' ? 'erp_skill' : 'global_memory'));
     const projId = scope === 'project_memory' ? (item.projectId || 'global') : '';
     const projName = scope === 'project_memory' ? resolveProjectName(projId) : '';
     const groupKey = scope === 'project_memory' ? `project:${projId}` : scope;
     const groupName = scope === 'project_memory'
       ? projName
-      : (scope === 'user_preference' ? '用户喜好与偏好' : '全局记忆');
+      : (scope === 'user_preference'
+        ? '用户喜好与偏好'
+        : (scope === 'erp_skill' ? 'ERP 流程与 Skill 优化' : '全局记忆'));
     if (!byGroup.has(groupKey)) {
       byGroup.set(groupKey, { key: groupKey, scope, projectId: projId, projectName: projName, group: groupName, items: [] });
     }
@@ -344,8 +353,9 @@ function renderMemoryListPaneHtml(groups, selectedId, activeTab, searchQuery, ch
     `;
   }
 
-  // Global Control Center Memory Center: 3 progressive hierarchical sections
-  // 1) 全局记忆（跨项目） 2) 用户喜好与偏好 3) 项目记忆（按项目递进分组）
+  // Global Control Center Memory Center: 4 progressive hierarchical sections
+  // 1) ERP 流程与 Skill 优化 2) 全局记忆（跨项目） 3) 用户喜好与偏好 4) 项目记忆（按项目递进分组）
+  const erpItems = groups.filter((g) => g.scope === 'erp_skill').flatMap((g) => g.items || []);
   const globalItems = groups.filter((g) => g.scope === 'global_memory').flatMap((g) => g.items || []);
   const prefItems = groups.filter((g) => g.scope === 'user_preference').flatMap((g) => g.items || []);
   const projectGroups = groups
@@ -365,6 +375,12 @@ function renderMemoryListPaneHtml(groups, selectedId, activeTab, searchQuery, ch
     </details>
   `;
 
+  const erpHtml = renderTopSection(
+    'ERP 流程与 Skill 优化',
+    erpItems.length,
+    erpItems.map((item) => renderMemoryItemRowHtml(item, selectedId, activeTab, checkedSet)).join(''),
+    erpItems.length > 0,
+  );
   const globalHtml = renderTopSection(
     '全局记忆（全项目）',
     globalItems.length,
@@ -401,6 +417,7 @@ function renderMemoryListPaneHtml(groups, selectedId, activeTab, searchQuery, ch
   return `
     ${searchBar}
     <div class="mem-tree-root">
+      ${erpHtml}
       ${globalHtml}
       ${prefHtml}
       ${projectsHtml}
@@ -431,6 +448,8 @@ function renderMemoryPreviewPaneHtml(flatItems, selectedIdx, activeTab) {
 
   const metaPills = [
     `<span class="mem-meta-chip is-scope">${esc(scopeLabel(item.scope))}</span>`,
+    item.targetSkill ? `<span class="mem-meta-chip is-mono">目标 Skill：${esc(item.targetSkill)}</span>` : '',
+    item.scope === 'erp_skill' && item.targetFile ? `<span class="mem-meta-chip is-mono">审批后更新：${esc(item.targetFile)}</span>` : '',
     projLabel ? `<span class="mem-meta-chip">项目：${esc(projLabel)}</span>` : '',
     isPending
       ? '<span class="mem-meta-chip is-pending">等待入库</span>'
@@ -489,7 +508,7 @@ function renderMemoryPreviewPaneHtml(flatItems, selectedIdx, activeTab) {
           <button type="button" class="subtle-btn mem-btn" data-revise-mem="${esc(cid)}">打回重整</button>
         </div>
         <div class="mem-decision-row">
-          <button type="button" class="send-btn mem-btn" data-approve-mem="${esc(cid)}">批准入库</button>
+          <button type="button" class="send-btn mem-btn" data-approve-mem="${esc(cid)}">${item.scope === 'erp_skill' ? '批准并更新 Skill 文档' : '批准入库'}</button>
           <button type="button" class="subtle-btn danger-btn mem-btn" data-remove-mem="${esc(cid)}">拒绝</button>
           <button type="button" class="subtle-btn mem-btn" data-review-mem="${esc(cid)}" ${isReviewRunning ? 'disabled' : ''} title="在目标项目内启动独立只读 Reviewer 核查事实与价值">${isReviewRunning ? '审计中...' : '独立审计'}</button>
           <button type="button" class="subtle-btn mem-btn" data-copy-mem="${esc(cid)}" title="复制完整记忆文本">复制</button>

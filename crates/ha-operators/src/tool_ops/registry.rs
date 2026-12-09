@@ -258,12 +258,13 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
         },
         ToolDefinition {
             name: "memory.propose_approval".into(),
-            description: "Propose a curated memory or Ontology/code/user-intent conflict resolution for user approval (user_preference, global_memory, or project_memory).".into(),
+            description: "Propose a curated memory, Ontology conflict resolution, or ERP workflow Skill improvement for user approval (`user_preference`, `global_memory`, `project_memory`, or `erp_skill`). When `scope=\"erp_skill\"`, pass `targetSkill` (e.g. `internal-collaboration-ticket`, `ceo-explicit-routing`, `concurrent-dag-scheduling`, `internal-tools`) — once the user approves, the kernel automatically updates that Skill document and archives the change in `memory/erp-improvements.md`.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "scope": { "type": "string", "enum": ["user_preference", "global_memory", "project_memory"] },
+                    "scope": { "type": "string", "enum": ["user_preference", "global_memory", "project_memory", "erp_skill"] },
                     "projectId": { "type": "string" },
+                    "targetSkill": { "type": "string", "description": "Required when scope=\"erp_skill\": target Skill slug to update on approval (e.g. internal-collaboration-ticket, ceo-explicit-routing, concurrent-dag-scheduling, internal-tools)." },
                     "title": { "type": "string" },
                     "content": { "type": "string" },
                     "conflict": { "type": "string" }

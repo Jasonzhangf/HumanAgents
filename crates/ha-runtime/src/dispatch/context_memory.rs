@@ -353,7 +353,22 @@ impl KernelRuntime {
                 let scope = match scope_str {
                     "user_preference" => ha_types::MemoryTargetScope::UserPreference,
                     "global_memory" => ha_types::MemoryTargetScope::GlobalMemory,
+                    "erp_skill" => ha_types::MemoryTargetScope::ErpSkill,
                     _ => ha_types::MemoryTargetScope::ProjectMemory,
+                };
+                let target_skill = if scope == ha_types::MemoryTargetScope::ErpSkill {
+                    let raw_skill = call
+                        .arguments
+                        .get("targetSkill")
+                        .or_else(|| call.arguments.get("target_skill"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    match crate::KernelRuntime::sanitize_erp_skill_slug(raw_skill) {
+                        Ok(slug) => Some(slug),
+                        Err(msg) => return Some(err(msg)),
+                    }
+                } else {
+                    None
                 };
                 let pid = call
                     .arguments
@@ -376,7 +391,14 @@ impl KernelRuntime {
                 } else {
                     content.to_string()
                 };
-                let entry = self.propose_memory_for_approval(scope, pid, Some(task_id), title, &full_content);
+                let entry = self.propose_memory_for_approval_with_skill(
+                    scope,
+                    pid,
+                    Some(task_id),
+                    title,
+                    &full_content,
+                    target_skill.as_deref(),
+                );
                 Some(ok(json!({ "proposed": true, "entry": entry }).to_string()))
             }
             _ => None,
