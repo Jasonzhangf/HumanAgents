@@ -84,6 +84,9 @@ impl Drop for ActiveTaskGuard {
 impl KernelRuntime {
     /// DAG `depends_on` + `writeScope` mutex + bottleneck-first two-level concurrency scheduler.
     pub(crate) fn drain_queue(self: &Arc<Self>) {
+        if self.is_restarting_freeze() {
+            return;
+        }
         if self
             .state
             .read()

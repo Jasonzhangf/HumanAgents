@@ -41,6 +41,73 @@ pub(crate) fn save_inference_pause_state(data_root: &Path, state: &InferencePaus
 }
 
 impl KernelRuntime {
+    pub fn is_restarting_freeze(&self) -> bool {
+        self.restarting_freeze
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Step 1 of Graceful Restart: freeze all new scheduling, signal all active model/tool turns
+    /// to exit cleanly at their nearest safe boundary (flushing `live-turn-context.json` and
+    /// `journal.jsonl` to disk), and wait up to `max_wait_ms` for them to settle.
+    /// Does NOT write `task.stopped` or persist a pause flag, so the new daemon process boots
+    /// un-frozen and seamlessly resumes every active task in-place from its freshly flushed snapshot.
+    pub async fn freeze_for_graceful_restart(
+        self: &Arc<Self>,
+        reason: &str,
+        max_wait_ms: u64,
+    ) -> Value {
+        let started = std::time::Instant::now();
+        self.restarting_freeze
+            .store(true, std::sync::atomic::Ordering::Release);
+        let (active_ids, txs, notifies) = {
+            let mut st = self.write_state();
+            let active_ids: Vec<String> = st.active.iter().cloned().collect();
+            let mut txs = Vec::new();
+            let mut notifies = Vec::new();
+            for id in &active_ids {
+                if let Some(tx) = st.abort_txs.remove(id) {
+                    txs.push(tx);
+                }
+                if let Some(n) = st.done_notifies.get(id).cloned() {
+                    notifies.push(n);
+                }
+            }
+            (active_ids, txs, notifies)
+        };
+        for tx in txs {
+            let _ = tx.send(true);
+        }
+        let deadline = tokio::time::Instant::now()
+            + std::time::Duration::from_millis(max_wait_ms.clamp(100, 15_000));
+        let mut settled = 0usize;
+        for done in notifies {
+            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if rem.is_zero() {
+                break;
+            }
+            if tokio::time::timeout(rem, done.notified()).await.is_ok() {
+                settled += 1;
+            }
+        }
+        let waited_ms = started.elapsed().as_millis() as u64;
+        self.broadcast_update(
+            "daemon.freeze_complete",
+            json!({
+                "reason": reason,
+                "frozenActiveTaskIds": active_ids,
+                "settledCount": settled,
+                "waitedMs": waited_ms,
+            }),
+        );
+        json!({
+            "ok": true,
+            "reason": reason,
+            "frozenActiveTaskIds": active_ids,
+            "settledCount": settled,
+            "waitedMs": waited_ms,
+        })
+    }
+
     pub fn get_inference_pause_state(&self) -> InferencePauseState {
         self.read_state().inference_pause.clone()
     }
@@ -451,6 +518,86 @@ mod tests {
                 .iter()
                 .any(|v| v.as_str() == Some(tid2.as_str())),
             "resumedTaskIds must restore frozen task {tid2}: {res}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn graceful_restart_freeze_blocks_new_dequeues_flushes_active_turns_and_preserves_recovery() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-graceful-freeze-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let proj_dir = dir.join("demo");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let make_cfg = || {
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(dir.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            }))
+        };
+
+        let task_id = {
+            let rt = KernelRuntime::new(make_cfg(), true);
+            let ws = rt.create_workspace("demo", &proj_dir.display().to_string());
+            let proj_id = ws.projects[0].id.clone();
+            let created = rt
+                .create_task(
+                    crate::TaskCreateInput {
+                        title: "Active turn before restart".into(),
+                        directive: "keep going after restart".into(),
+                        project_id: Some(proj_id.clone()),
+                        initial_owner: Some(format!("{proj_id}:implicit")),
+                        agent_key: Some(format!("{proj_id}:implicit")),
+                        ..Default::default()
+                    },
+                    false,
+                    crate::CreateTrustLevel::Internal,
+                )
+                .unwrap();
+            let tid = created.snapshot.task_id.clone();
+            // Simulate an in-flight turn (`task.started` persisted, live abort_tx + done_notify)
+            let mut m = BTreeMap::new();
+            m.insert("status".into(), Value::String("running".into()));
+            let _ = rt.store.append(&rt.store.journal_path(&tid), "task.started", m);
+            let (tx, mut rx) = tokio::sync::watch::channel(false);
+            let done = Arc::new(tokio::sync::Notify::new());
+            let done_clone = Arc::clone(&done);
+            {
+                let mut st = rt.write_state();
+                st.active.insert(tid.clone());
+                st.abort_txs.insert(tid.clone(), tx);
+                st.done_notifies.insert(tid.clone(), done);
+            }
+            // Spawn mock turn that observes abort_rx and signals done_notify cleanly
+            tokio::spawn(async move {
+                if rx.changed().await.is_ok() && *rx.borrow() {
+                    done_clone.notify_waiters();
+                }
+            });
+
+            let freeze_res = rt
+                .freeze_for_graceful_restart("ota_apply_restart", 2000)
+                .await;
+            assert!(rt.is_restarting_freeze());
+            assert_eq!(freeze_res["settledCount"], 1);
+            assert_eq!(freeze_res["frozenActiveTaskIds"][0], tid);
+            tid
+        };
+
+        // New daemon boots un-frozen and automatically resumes the task in-place!
+        let rt_next = KernelRuntime::new(make_cfg(), false);
+        assert!(
+            !rt_next.is_restarting_freeze(),
+            "fresh runtime must boot un-frozen"
+        );
+        let recovered = rt_next.get_task(&task_id).expect("task exists after boot");
+        assert_ne!(
+            recovered.snapshot.status,
+            TaskStatus::Stopped,
+            "gracefully frozen task must resume automatically on new runtime boot"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

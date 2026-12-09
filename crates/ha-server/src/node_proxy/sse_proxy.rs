@@ -1059,11 +1059,16 @@ pub async fn post_daemon_update_apply_restart(State(st): State<AppState>) -> Res
                 .into_response();
         }
     };
+    let freeze = st
+        .runtime
+        .freeze_for_graceful_restart("ota_apply_restart", 3000)
+        .await;
     st.runtime.broadcast_update(
         "daemon.restarting",
         json!({
             "reason": "ota_apply_restart",
             "applied": applied.get("applied").cloned().unwrap_or(Value::Null),
+            "freeze": freeze,
         }),
     );
     let restart = crate::daemon::trigger_daemon_self_restart();
@@ -1071,6 +1076,7 @@ pub async fn post_daemon_update_apply_restart(State(st): State<AppState>) -> Res
         "ok": true,
         "restarting": true,
         "applied": applied,
+        "freeze": freeze,
         "restart": restart,
     }))
     .into_response()

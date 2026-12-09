@@ -52,8 +52,16 @@ pub async fn post_daemon_permissions_complete(State(st): State<AppState>) -> Res
     }
 }
 
-pub async fn post_daemon_restart() -> Json<Value> {
-    Json(crate::daemon::trigger_daemon_self_restart())
+pub async fn post_daemon_restart(State(st): State<AppState>) -> Json<Value> {
+    let freeze = st
+        .runtime
+        .freeze_for_graceful_restart("manual_daemon_restart", 3000)
+        .await;
+    let mut restart = crate::daemon::trigger_daemon_self_restart();
+    if let Some(obj) = restart.as_object_mut() {
+        obj.insert("freeze".into(), freeze);
+    }
+    Json(restart)
 }
 
 pub async fn get_usage_stats(

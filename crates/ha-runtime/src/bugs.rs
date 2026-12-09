@@ -1339,6 +1339,9 @@ impl KernelRuntime {
     /// Evaluates per-project automation switches (`autoAuditEnabled` and `autoDispatchBugsEnabled`).
     /// Both switches default to `false` (OFF), so projects without explicit opt-in are skipped.
     pub fn evaluate_project_automations(self: &std::sync::Arc<Self>) -> Value {
+        if self.is_restarting_freeze() {
+            return json!({ "ok": true, "evaluated": 0, "skipped": "restarting_freeze", "auditsTriggered": [], "bugsDispatched": [] });
+        }
         use std::sync::{Mutex, OnceLock};
         use std::time::{Duration, Instant};
 

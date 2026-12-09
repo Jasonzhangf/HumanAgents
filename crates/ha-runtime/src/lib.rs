@@ -225,6 +225,7 @@ pub struct KernelRuntime {
     pub(crate) successful_requests: std::sync::atomic::AtomicU64,
     pub(crate) rejection_reflection_gen: std::sync::atomic::AtomicU64,
     pub(crate) tasks_version: std::sync::atomic::AtomicU64,
+    pub(crate) restarting_freeze: std::sync::atomic::AtomicBool,
 }
 
 impl KernelRuntime {
@@ -323,6 +324,7 @@ impl KernelRuntime {
             successful_requests: std::sync::atomic::AtomicU64::new(0),
             rejection_reflection_gen: std::sync::atomic::AtomicU64::new(0),
             tasks_version: std::sync::atomic::AtomicU64::new(1),
+            restarting_freeze: std::sync::atomic::AtomicBool::new(false),
         });
         runtime.load_and_recover(skip_recovery);
         if !skip_recovery {
