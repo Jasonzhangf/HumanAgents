@@ -778,10 +778,15 @@ impl KernelRuntime {
     }
 
     pub(crate) fn recover_running_design_sessions(self: &Arc<Self>) {
+        if self.is_restarting_freeze() {
+            return;
+        }
         let running_ids: Vec<String> = self
             .list_design_sessions(None)
             .into_iter()
-            .filter(|s| s.status == DesignSessionStatus::Running)
+            .filter(|s| {
+                s.status == DesignSessionStatus::Running && !self.is_project_paused(&s.project_id)
+            })
             .map(|s| s.design_id)
             .collect();
         for design_id in running_ids {
@@ -789,7 +794,39 @@ impl KernelRuntime {
         }
     }
 
+    pub(crate) fn resume_running_design_sessions_for_project(
+        self: &Arc<Self>,
+        project_id: &str,
+    ) -> Vec<String> {
+        if self.is_restarting_freeze() || self.is_project_paused(project_id) {
+            return Vec::new();
+        }
+        let running_ids: Vec<String> = self
+            .list_design_sessions(Some(project_id))
+            .into_iter()
+            .filter(|s| s.status == DesignSessionStatus::Running)
+            .map(|s| s.design_id)
+            .collect();
+        let mut resumed = Vec::new();
+        for design_id in running_ids {
+            let already_running = self
+                .state
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .design_abort_txs
+                .contains_key(&design_id);
+            if !already_running {
+                self.spawn_design_loop(design_id.clone());
+                resumed.push(design_id);
+            }
+        }
+        resumed
+    }
+
     fn spawn_design_loop(self: &Arc<Self>, design_id: String) {
+        if self.is_restarting_freeze() {
+            return;
+        }
         let (abort_tx, abort_rx) = watch::channel(false);
         {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
@@ -1111,14 +1148,16 @@ impl KernelRuntime {
         mut abort_rx: watch::Receiver<bool>,
     ) {
         loop {
-            if *abort_rx.borrow() {
+            if *abort_rx.borrow() || self.is_restarting_freeze() {
                 return;
             }
             let mut session = match self.get_design_session(design_id) {
                 Ok(s) => s,
                 Err(_) => return,
             };
-            if session.status != DesignSessionStatus::Running {
+            if session.status != DesignSessionStatus::Running
+                || self.is_project_paused(&session.project_id)
+            {
                 return;
             }
             let round_num = session.current_round.max(1);

@@ -59,7 +59,7 @@ impl KernelRuntime {
         let started = std::time::Instant::now();
         self.restarting_freeze
             .store(true, std::sync::atomic::Ordering::Release);
-        let (active_ids, txs, notifies) = {
+        let (active_ids, txs, notifies, design_ids, design_txs) = {
             let mut st = self.write_state();
             let active_ids: Vec<String> = st.active.iter().cloned().collect();
             let mut txs = Vec::new();
@@ -72,8 +72,20 @@ impl KernelRuntime {
                     notifies.push(n);
                 }
             }
-            (active_ids, txs, notifies)
+            let design_ids: Vec<String> = st.design_abort_txs.keys().cloned().collect();
+            let mut design_txs = Vec::new();
+            for did in &design_ids {
+                if let Some(tx) = st.design_abort_txs.remove(did) {
+                    design_txs.push(tx);
+                }
+            }
+            (active_ids, txs, notifies, design_ids, design_txs)
         };
+        // Signal design session orchestrators FIRST so they exit cleanly via `abort_rx`
+        // without treating the inner task freeze as a member failure or overwriting `Running`.
+        for dtx in design_txs {
+            let _ = dtx.send(true);
+        }
         for tx in txs {
             let _ = tx.send(true);
         }
@@ -95,6 +107,7 @@ impl KernelRuntime {
             json!({
                 "reason": reason,
                 "frozenActiveTaskIds": active_ids,
+                "frozenDesignIds": design_ids,
                 "settledCount": settled,
                 "waitedMs": waited_ms,
             }),
@@ -103,6 +116,7 @@ impl KernelRuntime {
             "ok": true,
             "reason": reason,
             "frozenActiveTaskIds": active_ids,
+            "frozenDesignIds": design_ids,
             "settledCount": settled,
             "waitedMs": waited_ms,
         })
@@ -213,6 +227,24 @@ impl KernelRuntime {
             save_inference_pause_state(&self.config.data_root, &snap);
             ids
         };
+        let running_design_ids: Vec<String> = self
+            .list_design_sessions(Some(&pid))
+            .into_iter()
+            .filter(|s| s.status == ha_types::DesignSessionStatus::Running)
+            .map(|s| s.design_id)
+            .collect();
+        if !running_design_ids.is_empty() {
+            let design_txs: Vec<_> = {
+                let mut st = self.write_state();
+                running_design_ids
+                    .iter()
+                    .filter_map(|did| st.design_abort_txs.remove(did))
+                    .collect()
+            };
+            for dtx in design_txs {
+                let _ = dtx.send(true);
+            }
+        }
         if !live_ids.is_empty() {
             let _ = self
                 .stop_task_set_internal(&live_ids, "user_paused_project", false)
@@ -228,6 +260,7 @@ impl KernelRuntime {
             "projectId": pid,
             "paused": true,
             "frozenTaskIds": live_ids,
+            "frozenDesignIds": running_design_ids,
             "pauseState": updated,
         })
     }
@@ -262,6 +295,7 @@ impl KernelRuntime {
             }
         }
         self.drain_queue();
+        let resumed_design_ids = self.resume_running_design_sessions_for_project(&pid);
         let updated = self.get_inference_pause_state();
         self.broadcast_update(
             "runtime.pause_updated",
@@ -272,6 +306,7 @@ impl KernelRuntime {
             "projectId": pid,
             "paused": false,
             "resumedTaskIds": resumed_ids,
+            "resumedDesignIds": resumed_design_ids,
             "pauseState": updated,
         })
     }
@@ -565,11 +600,14 @@ mod tests {
             let (tx, mut rx) = tokio::sync::watch::channel(false);
             let done = Arc::new(tokio::sync::Notify::new());
             let done_clone = Arc::clone(&done);
+            let (design_tx, design_rx) = tokio::sync::watch::channel(false);
+            let design_id = "design-freeze-test".to_string();
             {
                 let mut st = rt.write_state();
                 st.active.insert(tid.clone());
                 st.abort_txs.insert(tid.clone(), tx);
                 st.done_notifies.insert(tid.clone(), done);
+                st.design_abort_txs.insert(design_id.clone(), design_tx);
             }
             // Spawn mock turn that observes abort_rx and signals done_notify cleanly
             tokio::spawn(async move {
@@ -584,6 +622,11 @@ mod tests {
             assert!(rt.is_restarting_freeze());
             assert_eq!(freeze_res["settledCount"], 1);
             assert_eq!(freeze_res["frozenActiveTaskIds"][0], tid);
+            assert_eq!(freeze_res["frozenDesignIds"][0], design_id);
+            assert!(
+                *design_rx.borrow(),
+                "graceful restart freeze must also signal active design session loops"
+            );
             tid
         };
 
