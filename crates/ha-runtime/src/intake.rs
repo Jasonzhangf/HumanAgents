@@ -187,16 +187,17 @@ impl KernelRuntime {
                 "角色入口红线：非显式 Agent（{eff_agent}）不接受用户直接对话或命令入口，所有入口与出口均归属派发方（{explicit_key}）。请向 {explicit_key} 发送指令。"
             )));
         }
-        // Scope implicit Waiting/Blocked-task matching strictly to tasks genuinely waiting on
-        // human input (`requires_human == true` or `current_approver == "human"`). NEVER hijack
-        // a user's normal chat message onto an internal agent-to-agent approval (`requires_human == false`).
+        // Single authoritative FSM gate (`TaskOp::AcceptHumanReply`):
+        // only match tasks genuinely waiting on human input (`requires_human == true` or
+        // `current_approver == "human"`). NEVER hijack a user's chat onto an internal approval.
         let is_waiting_on_human = |snap: &ha_types::TaskSnapshot| {
-            matches!(snap.status, TaskStatus::Waiting | TaskStatus::Blocked)
-                && snap
-                    .pending_approval
-                    .as_ref()
-                    .map(|ap| ap.requires_human || ap.current_approver == "human")
-                    .unwrap_or(snap.status == TaskStatus::Waiting)
+            ha_operators::fsm::is_task_op_enabled(
+                &ha_operators::fsm::enabled_task_operations(
+                    snap,
+                    &ha_operators::fsm::TaskOpContext::default(),
+                ),
+                ha_operators::fsm::TaskOp::AcceptHumanReply,
+            )
         };
         let waiting_tid = task_id.map(ToString::to_string).or_else(|| {
             self.list_tasks_for_agent(Some(eff_agent))

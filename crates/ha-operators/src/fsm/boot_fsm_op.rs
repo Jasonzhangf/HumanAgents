@@ -1,56 +1,14 @@
-//! Pure Single-Entry Single-Exit (SESE) Task/Ticket State-Machine & Boot Authority Operator.
-//! Zero filesystem or runtime side effects:
-//! 1. `check_queue_admission`: single admission guard preventing dead/archived/closed/paused tasks
-//!    from ever entering the execution queue.
-//! 2. `resolve_boot_recovery_plan`: single deterministic Execution-Authority Conservation Law
-//!    computing (a) which interrupted/active tasks resume in-place and (b) which Ticket/Review/
-//!    Internal-Approval holders receive at most ONE merged wakeup per agent on boot.
+//! Pure FSM Boot-Recovery Operator (`ha_operators::fsm::boot_fsm_op`).
+//! Uses `task_fsm_op::evaluate_task_transition(..., TaskOp::Enqueue, ...)` as the single
+//! admission source of truth so boot recovery and live queueing can never drift apart.
 
+use super::task_fsm_op::{evaluate_task_transition, TaskOp, TaskOpContext};
 use ha_types::{
     canonical_project_id, default_explicit_agent_for_project, default_implicit_agent_for_project,
     is_design_agent_key, ConsoleAgentRole, InboxCategory, TaskCategory, TaskSnapshot, TaskStage,
     TaskStatus, TicketRecord, TicketStatus, DEFAULT_CEO_AGENT_KEY,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum QueueAdmissionError {
-    Archived,
-    Closed,
-    Terminal,
-    Paused,
-    WaitingHuman,
-}
-
-/// Single authoritative queue admission gate for `enqueue_without_drain`.
-/// Prevents any caller from resurrecting an archived, closed, terminal, or paused task,
-/// or waking a task that is explicitly waiting on human input.
-pub fn check_queue_admission(
-    snap: &TaskSnapshot,
-    is_paused: bool,
-) -> Result<(), QueueAdmissionError> {
-    if snap.archived {
-        return Err(QueueAdmissionError::Archived);
-    }
-    if snap.stage == Some(TaskStage::Closed) {
-        return Err(QueueAdmissionError::Closed);
-    }
-    if snap.status.is_terminal() && snap.status != TaskStatus::Stopped {
-        return Err(QueueAdmissionError::Terminal);
-    }
-    if is_paused {
-        return Err(QueueAdmissionError::Paused);
-    }
-    if matches!(snap.status, TaskStatus::Waiting | TaskStatus::Blocked)
-        && snap
-            .pending_approval
-            .as_ref()
-            .is_some_and(|ap| ap.requires_human)
-    {
-        return Err(QueueAdmissionError::WaitingHuman);
-    }
-    Ok(())
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BootResumeTask {
@@ -140,16 +98,16 @@ fn is_holder_paused(
     false
 }
 
-/// Computes the deterministic, idempotent SESE Boot Recovery Plan:
-/// - Every active non-paused business task (`Created` | `Queued` | `Running`, or `active_lease`,
+/// Computes the deterministic, idempotent SESE Boot Recovery Plan backed by `TaskOp::Enqueue`:
+/// - Every active non-paused business task (`Queued` | `Running`, or `active_lease`,
 ///   or `Stopped` linked to an unclosed Ticket) resumes in-place.
 /// - Every unclosed Ticket (`Open` | `Triaged` | `InProgress`) without an already-resumed active
 ///   linked task wakes its holder (`assignee_agent_key`, fallback `<proj>:explicit` / CEO).
 /// - Every `ReadyForReview` child task wakes its agent `creator_id`.
 /// - Every `Blocked` internal-approval task (`!requires_human`) wakes `pending_approval.current_approver`.
 /// - Guarantees at most ONE merged wakeup per `holder` agent, NEVER wakes paused projects/agents,
-///   NEVER wakes `Waiting`/`Blocked(requires_human=true)`, NEVER wakes `DesignMember`, and NEVER
-///   auto-wakes background `Memory` tasks on boot.
+///   NEVER auto-starts unclaimed `Created` tasks, NEVER wakes `Waiting`/`Blocked(requires_human=true)`,
+///   NEVER wakes `DesignMember`, and NEVER auto-wakes background `Memory` tasks on boot.
 pub fn resolve_boot_recovery_plan(
     tasks: &[TaskSnapshot],
     tickets: &[TicketRecord],
@@ -181,17 +139,30 @@ pub fn resolve_boot_recovery_plan(
         }
     };
 
-    // 1) Interrupted or newly-dispatched (`Created` | `Queued` | `Running` | `active_lease`) tasks.
+    // 1) Interrupted (`Queued` | `Running` | `active_lease`) tasks admitted via `TaskOp::Enqueue`.
     for snap in tasks {
-        if snap.archived || snap.stage == Some(TaskStage::Closed) || snap.status.is_terminal() {
-            continue;
-        }
-        if matches!(snap.status, TaskStatus::Waiting | TaskStatus::ReadyForReview | TaskStatus::Blocked) {
+        if matches!(
+            snap.status,
+            TaskStatus::Waiting | TaskStatus::ReadyForReview | TaskStatus::Blocked
+        ) {
             continue;
         }
         let was_active = snap.active_lease.is_some()
             || matches!(snap.status, TaskStatus::Queued | TaskStatus::Running);
         if !was_active {
+            continue;
+        }
+        let paused = is_task_paused(snap, paused_projects, paused_agents);
+        if evaluate_task_transition(
+            snap,
+            TaskOp::Enqueue,
+            &TaskOpContext {
+                is_paused: paused,
+                ..Default::default()
+            },
+        )
+        .is_err()
+        {
             continue;
         }
         let holder = snap
@@ -200,10 +171,7 @@ pub fn resolve_boot_recovery_plan(
             .filter(|o| o != "user")
             .or_else(|| snap.agent_key.clone())
             .unwrap_or_else(|| DEFAULT_CEO_AGENT_KEY.to_string());
-        if is_task_paused(snap, paused_projects, paused_agents)
-            || snap.is_design_member()
-            || is_memory_background(snap, &holder)
-        {
+        if snap.is_design_member() || is_memory_background(snap, &holder) {
             continue;
         }
         let is_shared = is_shared_main_session_task(snap);
@@ -248,6 +216,16 @@ pub fn resolve_boot_recovery_plan(
             if resumed_ids.contains(ltid) {
                 handled_by_linked = true;
             } else if let Some(snap) = task_by_id.get(ltid).copied() {
+                let paused = is_task_paused(snap, paused_projects, paused_agents);
+                let enqueue_allowed = evaluate_task_transition(
+                    snap,
+                    TaskOp::Enqueue,
+                    &TaskOpContext {
+                        is_paused: paused,
+                        ..Default::default()
+                    },
+                )
+                .is_ok();
                 if !snap.archived && snap.stage != Some(TaskStage::Closed) && !snap.status.is_terminal() {
                     let holder = snap
                         .current_owner
@@ -255,14 +233,13 @@ pub fn resolve_boot_recovery_plan(
                         .filter(|o| o != "user")
                         .or_else(|| snap.agent_key.clone())
                         .unwrap_or_else(|| default_implicit_agent_for_project(&tkt.project_id));
-                    if !is_task_paused(snap, paused_projects, paused_agents)
-                        && !snap.is_design_member()
-                        && !is_memory_background(snap, &holder)
-                    {
-                        if matches!(
-                            snap.status,
-                            TaskStatus::Stopped | TaskStatus::Queued | TaskStatus::Running
-                        ) {
+                    if !paused && !snap.is_design_member() && !is_memory_background(snap, &holder) {
+                        if enqueue_allowed
+                            && matches!(
+                                snap.status,
+                                TaskStatus::Stopped | TaskStatus::Queued | TaskStatus::Running
+                            )
+                        {
                             resumed_ids.insert(ltid.to_string());
                             resume_tasks.push(BootResumeTask {
                                 task_id: ltid.to_string(),
@@ -390,58 +367,28 @@ pub fn resolve_boot_recovery_plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fsm::{enabled_task_operations, is_task_op_enabled};
     use ha_types::PendingApproval;
 
     fn mk_task(id: &str, agent_key: &str, status: TaskStatus) -> TaskSnapshot {
-        TaskSnapshot {
-            task_id: id.into(),
-            title: id.into(),
-            directive: "do work".into(),
-            project_id: Some("proj-a".into()),
-            parent_task_id: None,
-            ticket_id: None,
-            creator_id: Some("user".into()),
-            manager_id: None,
-            current_owner: Some(agent_key.into()),
-            proxy_agent: None,
-            owner_epoch: 1,
-            stage: Some(TaskStage::Executing),
-            resume_checkpoint_id: None,
-            active_lease: None,
-            participants: vec![],
-            progress_note: None,
-            closed_by: None,
-            closed_at: None,
-            requires_creator_close: false,
-            subagent_role: None,
-            task_kind: None,
-            task_category: TaskCategory::Standard,
-            provider_id: None,
-            model_override: None,
-            depends_on: vec![],
-            write_scope: vec![],
-            images: vec![],
-            agent_key: Some(agent_key.into()),
-            workspace_cwd: None,
-            status,
-            output: String::new(),
-            turn_count: 0,
-            retry_count: 0,
-            created_at: "2026-12-09T00:00:00Z".into(),
-            updated_at: "2026-12-09T00:00:00Z".into(),
-            checkpoint: None,
-            checkpoints: vec![],
-            failed_attempts: vec![],
-            error: None,
-            waiting_question: None,
-            executor_notice: None,
-            pending_ask: None,
-            pending_approval: None,
-            archived: false,
-            plan_steps: vec![],
-            review_receipts: vec![],
-            approved_extra_paths: vec![],
-        }
+        let mut s: TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": id,
+            "title": id,
+            "directive": "do work",
+            "projectId": "proj-a",
+            "creatorId": "user",
+            "currentOwner": agent_key,
+            "agentKey": agent_key,
+            "ownerEpoch": 1,
+            "stage": "executing",
+            "status": status,
+            "createdAt": "2026-12-09T00:00:00Z",
+            "updatedAt": "2026-12-09T00:00:00Z"
+        }))
+        .unwrap();
+        s.status = status;
+        s.stage = Some(TaskStage::Executing);
+        s
     }
 
     fn mk_ticket(id: &str, status: TicketStatus, assignee: &str, linked: Option<&str>) -> TicketRecord {
@@ -469,40 +416,73 @@ mod tests {
     }
 
     #[test]
-    fn queue_admission_blocks_archived_closed_terminal_paused_and_human_wait() {
+    fn fsm_enqueue_ask_user_and_accept_human_reply_enforce_single_source_guards() {
         let mut t = mk_task("t1", "proj-a:implicit", TaskStatus::Queued);
-        assert_eq!(check_queue_admission(&t, false), Ok(()));
-        assert_eq!(check_queue_admission(&t, true), Err(QueueAdmissionError::Paused));
-        t.archived = true;
-        assert_eq!(check_queue_admission(&t, false), Err(QueueAdmissionError::Archived));
-        t.archived = false;
-        t.stage = Some(TaskStage::Closed);
-        assert_eq!(check_queue_admission(&t, false), Err(QueueAdmissionError::Closed));
-        t.stage = Some(TaskStage::Executing);
-        t.status = TaskStatus::Succeeded;
-        assert_eq!(check_queue_admission(&t, false), Err(QueueAdmissionError::Terminal));
+        assert!(evaluate_task_transition(&t, TaskOp::Enqueue, &TaskOpContext::default()).is_ok());
+        assert!(evaluate_task_transition(
+            &t,
+            TaskOp::Enqueue,
+            &TaskOpContext {
+                is_paused: true,
+                ..Default::default()
+            }
+        )
+        .is_err());
+
+        // Implicit cannot call AskUser; Explicit CAN call AskUser on business tasks
+        assert!(evaluate_task_transition(
+            &t,
+            TaskOp::AskUser,
+            &TaskOpContext {
+                caller_role: Some(ConsoleAgentRole::Implicit),
+                ..Default::default()
+            }
+        )
+        .is_err());
+        assert!(evaluate_task_transition(
+            &t,
+            TaskOp::AskUser,
+            &TaskOpContext {
+                caller_role: Some(ConsoleAgentRole::Explicit),
+                ..Default::default()
+            }
+        )
+        .is_ok());
+
+        // Internal Blocked (`requires_human == false`) does NOT enable AcceptHumanReply
         t.status = TaskStatus::Blocked;
         t.pending_approval = Some(PendingApproval {
-            approval_id: "ap-1".into(),
+            approval_id: "ap-int".into(),
             kind: ha_types::ApprovalKind::Feedback,
-            reason: "need human".into(),
-            requested_by: "proj-a:explicit".into(),
+            reason: "internal".into(),
+            requested_by: "proj-a:implicit".into(),
             created_at: "2026-12-09T00:00:00Z".into(),
             blocked_capability: None,
-            requires_human: true,
-            current_approver: "human".into(),
-            origin_initiator: "user".into(),
+            requires_human: false,
+            current_approver: DEFAULT_CEO_AGENT_KEY.into(),
+            origin_initiator: "proj-a:explicit".into(),
             escalation_chain: vec![],
         });
-        assert_eq!(check_queue_admission(&t, false), Err(QueueAdmissionError::WaitingHuman));
+        assert!(!is_task_op_enabled(
+            &enabled_task_operations(&t, &TaskOpContext::default()),
+            TaskOp::AcceptHumanReply
+        ));
+
+        // Human Blocked (`requires_human == true`) enables AcceptHumanReply and blocks Enqueue
+        t.pending_approval.as_mut().unwrap().requires_human = true;
+        t.pending_approval.as_mut().unwrap().current_approver = "human".into();
+        assert!(is_task_op_enabled(
+            &enabled_task_operations(&t, &TaskOpContext::default()),
+            TaskOp::AcceptHumanReply
+        ));
+        assert!(evaluate_task_transition(&t, TaskOp::Enqueue, &TaskOpContext::default()).is_err());
     }
 
     #[test]
-    fn boot_recovery_enforces_ticket_holder_conservation_and_merges_holder_wakeups() {
+    fn fsm_boot_recovery_enforces_ticket_holder_conservation_and_merges_holder_wakeups() {
         let mut queued_impl = mk_task("t-queued", "proj-a:implicit", TaskStatus::Queued);
         queued_impl.creator_id = Some("proj-a:explicit".into());
 
-        // Unclaimed deferred `Created` task stays untouched until explicitly claimed from Inbox.
         let unclaimed_created = mk_task("t-created-unclaimed", "proj-a:implicit", TaskStatus::Created);
 
         let mut mem_task = mk_task("t-mem", "proj-a:memory", TaskStatus::Running);
@@ -546,15 +526,12 @@ mod tests {
             &HashSet::new(),
         );
 
-        // Only `t-queued` resumes directly (`t-created-unclaimed`, `mem_task`, `design_task` excluded!).
         assert_eq!(plan.resume_tasks.len(), 1);
         assert_eq!(plan.resume_tasks[0].task_id, "t-queued");
 
-        // `proj-a:explicit` gets ONE merged wakeup containing tkt-1 + tkt-2 + ready_child!
         let exp_wake = plan.wake_holders.iter().find(|w| w.holder == "proj-a:explicit").unwrap();
         assert_eq!(exp_wake.items.len(), 3);
 
-        // CEO gets ONE wakeup for the internal approval!
         let ceo_wake = plan.wake_holders.iter().find(|w| w.holder == DEFAULT_CEO_AGENT_KEY).unwrap();
         assert_eq!(ceo_wake.items.len(), 1);
         assert_eq!(ceo_wake.items[0].dedupe_key, "approval:t-blocked-internal");

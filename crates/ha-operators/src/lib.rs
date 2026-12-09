@@ -33,7 +33,6 @@ pub mod stats_op;
 pub mod status_projection_op;
 pub mod system_metrics_op;
 pub mod task_ops;
-pub mod task_state_op;
 pub mod tool_ops;
 pub mod tool_wire_op;
 pub mod vault_op;
@@ -59,7 +58,6 @@ pub mod pure {
     pub use crate::retry_op;
     pub use crate::review_op;
     pub use crate::system_metrics_op;
-    pub use crate::task_state_op;
 }
 
 /// Effectful execution operators (storage journal, shell/fs tools, and HTTP model codecs).

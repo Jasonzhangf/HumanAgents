@@ -707,7 +707,7 @@ impl KernelRuntime {
             )
         };
         let persisted_tickets = self.list_structured_tickets(None);
-        let plan = ha_operators::task_state_op::resolve_boot_recovery_plan(
+        let plan = ha_operators::fsm::resolve_boot_recovery_plan(
             &pre_stop_snapshots,
             &persisted_tickets,
             &shared_main_with_unfinished_turn,

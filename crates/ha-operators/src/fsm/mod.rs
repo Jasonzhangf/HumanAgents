@@ -11,11 +11,15 @@
 use serde::{Deserialize, Serialize};
 
 pub mod board_fsm_op;
+pub mod boot_fsm_op;
 pub mod bug_fsm_op;
 pub mod task_fsm_op;
 pub mod ticket_fsm_op;
 
 pub use board_fsm_op::{classify_board_lane, BoardLane};
+pub use boot_fsm_op::{
+    resolve_boot_recovery_plan, BootRecoveryPlan, BootResumeTask, BootWakeHolder, HolderWakeupItem,
+};
 pub use bug_fsm_op::{
     enabled_bug_operations, evaluate_bug_transition, BugOp, BugTransitionPlan,
 };

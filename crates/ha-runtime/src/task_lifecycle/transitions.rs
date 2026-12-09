@@ -15,10 +15,19 @@ impl KernelRuntime {
         if st.queue.iter().any(|id| id == task_id) {
             return Ok(true);
         }
-        // Single authoritative queue admission gate: never resurrect archived, closed,
-        // non-stopped terminal, paused, or human-waiting tasks.
+        // Single authoritative FSM queue admission gate (`TaskOp::Enqueue`):
+        // never resurrect archived, closed, non-stopped terminal, paused, or human-waiting tasks.
         let is_paused = Self::is_task_inference_paused_in_state(&st, snap);
-        if ha_operators::task_state_op::check_queue_admission(snap, is_paused).is_err() {
+        if ha_operators::fsm::evaluate_task_transition(
+            snap,
+            ha_operators::fsm::TaskOp::Enqueue,
+            &ha_operators::fsm::TaskOpContext {
+                is_paused,
+                ..Default::default()
+            },
+        )
+        .is_err()
+        {
             return Ok(false);
         }
         let _ = self.store.append(

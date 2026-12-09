@@ -318,6 +318,7 @@ impl KernelRuntime {
                 has_live_subtasks,
                 waiting_on_timer,
                 is_paused,
+                caller_role: None,
             },
         );
         ProjectedTask {

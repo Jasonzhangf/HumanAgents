@@ -4,7 +4,7 @@
 //! - `evaluate_task_transition(snap, op, ctx)`: legal state-transition check & target state
 
 use super::EnabledOp;
-use ha_types::{SubagentRole, TaskSnapshot, TaskStage, TaskStatus};
+use ha_types::{ConsoleAgentRole, SubagentRole, TaskSnapshot, TaskStage, TaskStatus};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -19,6 +19,9 @@ pub enum TaskOp {
     Unarchive,
     InspectStall,
     Audit,
+    Enqueue,
+    AskUser,
+    AcceptHumanReply,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -27,6 +30,7 @@ pub struct TaskOpContext {
     pub has_live_subtasks: bool,
     pub waiting_on_timer: bool,
     pub is_paused: bool,
+    pub caller_role: Option<ConsoleAgentRole>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,6 +158,68 @@ pub fn enabled_task_operations(
         EnabledOp::allow(TaskOp::Audit)
     };
 
+    let enqueue = if snap.archived {
+        EnabledOp::deny(TaskOp::Enqueue, "任务已归档，禁止入队")
+    } else if snap.stage == Some(TaskStage::Closed) {
+        EnabledOp::deny(TaskOp::Enqueue, "任务已关闭，禁止入队")
+    } else if snap.status.is_terminal() && snap.status != TaskStatus::Stopped {
+        EnabledOp::deny(TaskOp::Enqueue, "终态任务禁止入队")
+    } else if ctx.is_paused {
+        EnabledOp::deny(TaskOp::Enqueue, "所属项目或 Agent 已暂停推理，禁止入队")
+    } else if matches!(snap.status, TaskStatus::Waiting | TaskStatus::Blocked)
+        && snap
+            .pending_approval
+            .as_ref()
+            .is_some_and(|ap| ap.requires_human)
+    {
+        EnabledOp::deny(TaskOp::Enqueue, "任务正在等待人类确认，禁止自动入队")
+    } else {
+        EnabledOp::allow(TaskOp::Enqueue)
+    };
+
+    let ask_user = if snap.archived || closed_or_term {
+        EnabledOp::deny(TaskOp::AskUser, "已关闭或已归档任务不可向人类提问")
+    } else if let Some(role) = ctx.caller_role {
+        if !matches!(
+            role,
+            ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo | ConsoleAgentRole::Auditor
+        ) {
+            EnabledOp::deny(
+                TaskOp::AskUser,
+                "角色边界红线：非显式 Agent（隐式/记忆 Agent）禁止调用 ask.user 直接向用户提问；请调用 ask.agent(question, options) 向派发 Ticket 的上游 Agent 提问或申请审批。",
+            )
+        } else if role == ConsoleAgentRole::Explicit
+            && (snap.is_system_diagnostic()
+                || snap.creator_id.as_deref() == Some("framework-monitor"))
+        {
+            EnabledOp::deny(
+                TaskOp::AskUser,
+                format!(
+                    "内部系统诊断红线：系统巡检/守护任务禁止通过 ask.user 打扰人类，请直接自主收口或调用 ask.agent 上报 CEO（{}）。",
+                    ha_types::DEFAULT_CEO_AGENT_KEY
+                ),
+            )
+        } else {
+            EnabledOp::allow(TaskOp::AskUser)
+        }
+    } else {
+        EnabledOp::allow(TaskOp::AskUser)
+    };
+
+    let waiting_on_human = !snap.archived
+        && !closed_or_term
+        && matches!(snap.status, TaskStatus::Waiting | TaskStatus::Blocked)
+        && snap
+            .pending_approval
+            .as_ref()
+            .map(|ap| ap.requires_human || ap.current_approver == "human")
+            .unwrap_or(snap.status == TaskStatus::Waiting);
+    let accept_human_reply = if waiting_on_human {
+        EnabledOp::allow(TaskOp::AcceptHumanReply)
+    } else {
+        EnabledOp::deny(TaskOp::AcceptHumanReply, "当前任务未在等待人类回复")
+    };
+
     vec![
         stop,
         resume,
@@ -164,6 +230,9 @@ pub fn enabled_task_operations(
         unarchive,
         inspect_stall,
         audit,
+        enqueue,
+        ask_user,
+        accept_human_reply,
     ]
 }
 
@@ -239,6 +308,24 @@ pub fn evaluate_task_transition(
             next_status: snap.status,
             next_stage: snap.stage,
             event_kind: "task.audit_requested",
+        },
+        TaskOp::Enqueue => TaskTransitionPlan {
+            op,
+            next_status: TaskStatus::Queued,
+            next_stage: Some(TaskStage::Executing),
+            event_kind: "task.queued",
+        },
+        TaskOp::AskUser => TaskTransitionPlan {
+            op,
+            next_status: TaskStatus::Waiting,
+            next_stage: Some(TaskStage::WaitingUser),
+            event_kind: "task.waiting_user",
+        },
+        TaskOp::AcceptHumanReply => TaskTransitionPlan {
+            op,
+            next_status: TaskStatus::Queued,
+            next_stage: Some(TaskStage::Executing),
+            event_kind: "approval.resolved",
         },
     };
     Ok(plan)

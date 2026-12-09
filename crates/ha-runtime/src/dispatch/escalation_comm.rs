@@ -410,32 +410,19 @@ impl KernelRuntime {
                         Err(e) => Some(err(e.to_string())),
                     };
                 }
-                if !matches!(
-                    caller_role,
-                    ha_types::ConsoleAgentRole::Explicit
-                        | ha_types::ConsoleAgentRole::Ceo
-                        | ha_types::ConsoleAgentRole::Auditor
+                // Single authoritative FSM gate (`TaskOp::AskUser`):
+                // enforces role boundary (only Explicit/CEO/Auditor may ask human) and
+                // blocks system-diagnostic noise, while letting Explicit/CEO freely escalate
+                // genuine business showstoppers / missing external resources to human.
+                if let Err(reason) = ha_operators::fsm::evaluate_task_transition(
+                    snap,
+                    ha_operators::fsm::TaskOp::AskUser,
+                    &ha_operators::fsm::TaskOpContext {
+                        caller_role: Some(caller_role),
+                        ..Default::default()
+                    },
                 ) {
-                    return Some(err(
-                        "角色边界红线：非显式 Agent（隐式/记忆 Agent）禁止调用 ask.user 直接向用户提问；请调用 ask.agent(question, options) 向派发 Ticket 的上游 Agent 提问或申请审批。"
-                            .to_string(),
-                    ));
-                }
-                // System diagnostic / framework watchdog tasks never interrupt the human user.
-                // For all real business tasks (including Ticket-routed tasks or tasks with
-                // in-flight `:implicit` delegations), the Project Explicit Agent is the
-                // authoritative diagnostician: it self-adjudicates internal engineering issues
-                // and escalates genuine showstoppers / missing external resources / blockers
-                // that require human action via `ask.user(question, options)`.
-                if caller_role == ha_types::ConsoleAgentRole::Explicit {
-                    let is_system_diag = snap.is_system_diagnostic()
-                        || snap.creator_id.as_deref() == Some("framework-monitor");
-                    if is_system_diag {
-                        return Some(err(format!(
-                            "内部系统诊断红线：系统巡检/守护任务禁止通过 ask.user 打扰人类，请直接自主收口或调用 ask.agent 上报 CEO（{}）。",
-                            ha_types::DEFAULT_CEO_AGENT_KEY
-                        )));
-                    }
+                    return Some(err(reason));
                 }
                 let Some(q) = call
                     .arguments
