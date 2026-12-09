@@ -281,6 +281,21 @@ function renderCacheAnomalyPanel(anomalies, cardStyle) {
               <div class="muted" style="font-size:11px;">
                 当前命中 ${esc(fmtPct(a.currentHitRate))}${a.baselineHitRate != null ? ` · 历史基线 ${esc(fmtPct(a.baselineHitRate))}` : ''}${a.dropPoints != null ? ` · 下降 ${Number(a.dropPoints).toFixed(1)}pp` : ''} · 调用 ${fmtExact(a.calls)} 次 · 额外未命中约 ${esc(fmtNum(a.extraUncachedTokens))} Token
               </div>
+              ${Array.isArray(a.attributions) && a.attributions.length > 0 ? `
+                <div style="margin-top:4px;padding:6px 8px;border-radius:6px;background:rgba(30,41,59,0.55);border:1px solid rgba(148,163,184,0.18);display:flex;flex-direction:column;gap:4px;">
+                  <div class="muted" style="font-size:10.5px;font-weight:600;color:#cbd5e1;">自动归因（按未命中 Token 占比）</div>
+                  ${a.attributions.map((attr) => `
+                    <div style="font-size:11px;color:#e2e8f0;line-height:1.4;display:flex;flex-direction:column;gap:1px;">
+                      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                        <span class="subtle-btn" style="font-size:10px;padding:0px 5px;color:#fcd34d;border-color:rgba(251,191,36,0.35);">${esc(attr.label)}</span>
+                        <span style="color:#93c5fd;font-weight:600;">${Number(attr.sharePercent || 0).toFixed(1)}%</span>
+                        <span class="muted">· 未命中 ${esc(fmtNum(attr.uncachedTokens || 0))} Token · ${fmtExact(attr.occurrences || 0)} 次${Array.isArray(attr.sampleTaskIds) && attr.sampleTaskIds.length > 0 ? ` · 样本 ${esc(attr.sampleTaskIds.join(', '))}` : ''}</span>
+                      </div>
+                      <div class="muted" style="font-size:10.5px;">${esc(attr.detail || '')}</div>
+                    </div>
+                  `).join('')}
+                </div>
+              ` : ''}
             </div>
             <button type="button" class="subtle-btn" data-mark-known-cache-scope="${esc(a.scope)}" data-mark-known-cache-key="${esc(a.targetKey)}" data-mark-known-cache-label="${esc(a.targetLabel)}" style="padding:4px 9px;font-size:11px;flex-shrink:0;" title="将其标记为已知规律，后续不再触发异常告警">
               标为已知规律

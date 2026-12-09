@@ -151,6 +151,21 @@ pub struct KnownCachePattern {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CacheDropAttribution {
+    /// `"upstream_route_bounce"` | `"prefix_floor_stuck"` | `"provider_switch"` |
+    /// `"context_compaction"` | `"idle_ttl_expiry"` | `"cold_start_short_task"` | `"other_prefix_miss"`
+    pub code: String,
+    pub label: String,
+    pub uncached_tokens: u64,
+    pub share_percent: f64,
+    pub occurrences: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sample_task_ids: Vec<String>,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CacheAnomalyItem {
     pub id: String,
     /// `"historical_drop"` | `"sustained_low"` | `"bucket_drop"`
@@ -170,6 +185,8 @@ pub struct CacheAnomalyItem {
     pub input_tokens: u64,
     pub extra_uncached_tokens: u64,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attributions: Vec<CacheDropAttribution>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known_pattern_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -705,6 +722,172 @@ fn matches_dimensional_filters(r: &UsageLedgerRecord, filter: &StatsFilter) -> b
     true
 }
 
+fn hit_rate_pct(r: &UsageLedgerRecord) -> f64 {
+    if r.input_tokens == 0 {
+        0.0
+    } else {
+        ((r.cached_input_tokens as f64 / r.input_tokens as f64) * 100.0).min(100.0)
+    }
+}
+
+/// Pure deterministic root-cause classifier for prompt-cache hit-rate drops.
+/// Groups filtered usage records by `task_id` in chronological order and attributes
+/// uncached tokens across concrete failure patterns (upstream route bounce, fixed system
+/// prefix floor stuck, provider/model switch, context compaction reset, idle TTL expiry,
+/// cold-start/short tasks, and other prefix misses).
+pub fn attribute_cache_drop_causes(records: &[&UsageLedgerRecord]) -> Vec<CacheDropAttribution> {
+    if records.is_empty() {
+        return Vec::new();
+    }
+    let mut by_task: BTreeMap<String, Vec<&UsageLedgerRecord>> = BTreeMap::new();
+    for (idx, r) in records.iter().enumerate() {
+        let key = r
+            .task_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("__unscoped_{idx}"));
+        by_task.entry(key).or_default().push(*r);
+    }
+
+    #[derive(Default)]
+    struct CauseAcc {
+        uncached_tokens: u64,
+        occurrences: u64,
+        task_uncached: BTreeMap<String, u64>,
+    }
+
+    let mut buckets: BTreeMap<&'static str, CauseAcc> = BTreeMap::new();
+    let mut total_attributed_uncached: u64 = 0;
+
+    for (task_key, mut seq) in by_task {
+        seq.sort_by_key(|r| r.ts_ms);
+        let is_real_task = !task_key.starts_with("__unscoped_");
+
+        for i in 0..seq.len() {
+            let cur = seq[i];
+            let uncached = cur.input_tokens.saturating_sub(cur.cached_input_tokens);
+            if uncached < 2_000 {
+                continue;
+            }
+            let cur_rate = hit_rate_pct(cur);
+            if cur_rate >= 80.0 {
+                continue;
+            }
+
+            let code: &'static str = if i == 0 {
+                "cold_start_short_task"
+            } else {
+                let prev = seq[i - 1];
+                let prev_rate = hit_rate_pct(prev);
+                let dt_ms = cur.ts_ms.saturating_sub(prev.ts_ms);
+                let next_rate = seq.get(i + 1).map(|n| hit_rate_pct(n));
+
+                if cur.provider_id != prev.provider_id || cur.model != prev.model {
+                    "provider_switch"
+                } else if prev.input_tokens >= 20_000
+                    && cur.input_tokens.saturating_mul(100) < prev.input_tokens.saturating_mul(70)
+                {
+                    "context_compaction"
+                } else if dt_ms >= 300_000 && prev_rate >= 55.0 && cur_rate + 25.0 <= prev_rate {
+                    "idle_ttl_expiry"
+                } else if cur.input_tokens >= prev.input_tokens
+                    && prev_rate >= 55.0
+                    && cur_rate + 35.0 <= prev_rate
+                    && (next_rate.map(|nr| nr >= 55.0).unwrap_or(false)
+                        || (dt_ms <= 120_000 && cur_rate <= 15.0 && prev_rate >= 70.0))
+                {
+                    "upstream_route_bounce"
+                } else if cur.input_tokens > prev.input_tokens
+                    && cur.cached_input_tokens > 0
+                    && cur_rate < 55.0
+                    && cur.cached_input_tokens.abs_diff(prev.cached_input_tokens) <= 256
+                {
+                    "prefix_floor_stuck"
+                } else {
+                    "other_prefix_miss"
+                }
+            };
+
+            let acc = buckets.entry(code).or_default();
+            acc.uncached_tokens = acc.uncached_tokens.saturating_add(uncached);
+            acc.occurrences = acc.occurrences.saturating_add(1);
+            if is_real_task {
+                *acc.task_uncached.entry(task_key.clone()).or_insert(0) += uncached;
+            }
+            total_attributed_uncached = total_attributed_uncached.saturating_add(uncached);
+        }
+    }
+
+    if total_attributed_uncached == 0 {
+        return Vec::new();
+    }
+
+    let meta_for = |code: &str| -> (&'static str, &'static str) {
+        match code {
+            "upstream_route_bounce" => (
+                "上游路由横跳 / 分片未命中",
+                "同任务递增调用短时间内命中率骤降后立刻反弹，请求被打到不同上游账号/节点或分片未命中",
+            ),
+            "prefix_floor_stuck" => (
+                "固定前缀卡死（历史未命中）",
+                "输入持续增长但命中 Token 停留在固定系统前缀上限，常见于并发缓存键碰撞、上游截断或前缀插值变动",
+            ),
+            "provider_switch" => (
+                "同任务 Provider / 模型切换",
+                "同一任务中途切换了 Provider 或模型，导致原有 KV 缓存前缀整体失效",
+            ),
+            "context_compaction" => (
+                "上下文压缩 / 重置前缀",
+                "单任务输入 Token 骤降（压缩或会话重建），历史前缀重置后需重新预热",
+            ),
+            "idle_ttl_expiry" => (
+                "长间隔空闲缓存过期",
+                "相邻调用间隔超过 5 分钟，上游 KV 缓存因 TTL 过期重建",
+            ),
+            "cold_start_short_task" => (
+                "冷启动 / 短任务首步预热",
+                "新任务首步冷启动或短任务占比偏高，尚未进入多步缓存复用阶段",
+            ),
+            _ => (
+                "新增上下文 / 其他前缀未命中",
+                "单步新增大块文件读取或未归类的上游缓存淘汰",
+            ),
+        }
+    };
+
+    let mut out: Vec<CacheDropAttribution> = buckets
+        .into_iter()
+        .filter_map(|(code, acc)| {
+            let share = (((acc.uncached_tokens as f64 / total_attributed_uncached as f64) * 100.0)
+                * 10.0)
+                .round()
+                / 10.0;
+            if share < 5.0 || acc.occurrences == 0 {
+                return None;
+            }
+            let mut tasks: Vec<(String, u64)> = acc.task_uncached.into_iter().collect();
+            tasks.sort_by(|a, b| b.1.cmp(&a.1));
+            let sample_task_ids: Vec<String> = tasks.into_iter().take(3).map(|(t, _)| t).collect();
+            let (label, detail) = meta_for(code);
+            Some(CacheDropAttribution {
+                code: code.to_string(),
+                label: label.to_string(),
+                uncached_tokens: acc.uncached_tokens,
+                share_percent: share,
+                occurrences: acc.occurrences,
+                sample_task_ids,
+                detail: detail.to_string(),
+            })
+        })
+        .collect();
+
+    out.sort_by(|a, b| b.uncached_tokens.cmp(&a.uncached_tokens));
+    out.truncate(3);
+    out
+}
+
 /// Pure operator detecting unexpected prompt-cache hit-rate drops and sustained low hit rates
 /// relative to the preceding 14-day historical baseline, while separating known patterns.
 pub fn detect_cache_anomalies(
@@ -724,6 +907,7 @@ pub fn detect_cache_anomalies(
     let mut base_proj = BTreeMap::<String, CacheAcc>::new();
     let mut cur_role = BTreeMap::<(String, String), CacheAcc>::new();
     let mut base_role = BTreeMap::<(String, String), CacheAcc>::new();
+    let mut cur_records = Vec::<&UsageLedgerRecord>::new();
 
     for r in records {
         if !r.ok || r.input_tokens == 0 {
@@ -735,6 +919,7 @@ pub fn detect_cache_anomalies(
         let pm_key = (r.provider_id.clone(), r.model.clone());
         let role_key = (r.agent_category.clone(), r.work_role.clone());
         if r.ts_ms >= filter.start_ms && r.ts_ms <= filter.end_ms {
+            cur_records.push(r);
             cur_global.add(r);
             cur_pm.entry(pm_key).or_default().add(r);
             cur_proj.entry(r.project_id.clone()).or_default().add(r);
@@ -820,6 +1005,7 @@ pub fn detect_cache_anomalies(
                         input_tokens: cur.input_tokens,
                         extra_uncached_tokens: extra_uncached,
                         summary,
+                        attributions: Vec::new(),
                         known_pattern_id: None,
                         known_pattern_reason: None,
                     },
@@ -871,6 +1057,7 @@ pub fn detect_cache_anomalies(
                     input_tokens: cur.input_tokens,
                     extra_uncached_tokens: extra_uncached,
                     summary,
+                    attributions: Vec::new(),
                     known_pattern_id: None,
                     known_pattern_reason: None,
                 },
@@ -987,6 +1174,7 @@ pub fn detect_cache_anomalies(
                         input_tokens: b.input_tokens,
                         extra_uncached_tokens: extra_uncached,
                         summary,
+                        attributions: Vec::new(),
                         known_pattern_id: None,
                         known_pattern_reason: None,
                     },
@@ -994,6 +1182,58 @@ pub fn detect_cache_anomalies(
                 );
             }
         }
+    }
+
+    // Populate deterministic automatic root-cause attributions for each active alert.
+    let bucket_ranges: BTreeMap<&str, (i64, i64)> = time_series
+        .iter()
+        .enumerate()
+        .map(|(idx, b)| {
+            let end_ms = time_series
+                .get(idx + 1)
+                .map(|n| n.bucket_start_ms)
+                .unwrap_or(filter.end_ms.saturating_add(1));
+            (b.label.as_str(), (b.bucket_start_ms, end_ms))
+        })
+        .collect();
+    for item in &mut active_alerts {
+        let matched: Vec<&UsageLedgerRecord> = match item.scope.as_str() {
+            "global" => cur_records.clone(),
+            "provider_model" => {
+                let (pid, model) = item.target_key.split_once("::").unwrap_or(("", ""));
+                cur_records
+                    .iter()
+                    .copied()
+                    .filter(|r| r.provider_id == pid && r.model == model)
+                    .collect()
+            }
+            "project" => cur_records
+                .iter()
+                .copied()
+                .filter(|r| r.project_id == item.target_key)
+                .collect(),
+            "agent_role" => {
+                let (cat, role) = item.target_key.split_once("::").unwrap_or(("", ""));
+                cur_records
+                    .iter()
+                    .copied()
+                    .filter(|r| r.agent_category == cat && r.work_role == role)
+                    .collect()
+            }
+            "time_bucket" => {
+                if let Some(&(bs, be)) = bucket_ranges.get(item.target_key.as_str()) {
+                    cur_records
+                        .iter()
+                        .copied()
+                        .filter(|r| r.ts_ms >= bs && r.ts_ms < be)
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => Vec::new(),
+        };
+        item.attributions = attribute_cache_drop_causes(&matched);
     }
 
     let sort_items = |items: &mut Vec<CacheAnomalyItem>| {
@@ -1315,6 +1555,43 @@ mod tests {
         assert!(rep.cache_anomalies.suppressed_items.iter().any(|a| {
             a.scope == "provider_model" && a.target_key == "legacy-no-cache::plain-model"
         }));
+    }
+
+    #[test]
+    fn attributes_cache_drop_causes_deterministically() {
+        let mk = |ts_ms: i64, task: &str, prov: &str, model: &str, inp: u64, cached: u64| {
+            let mut r = make_usage_rec(ts_ms, prov, model, "proj-1", inp, cached);
+            r.task_id = Some(task.to_string());
+            r
+        };
+        let t0 = 1_796_700_000_000i64;
+        let recs = vec![
+            // Task A: upstream route bounce (96% -> 0% -> 95% within 15s)
+            mk(t0, "task-bounce", "rcc-responses", "deepseek-v4.1-flash", 140_000, 134_000),
+            mk(t0 + 14_000, "task-bounce", "rcc-responses", "deepseek-v4.1-flash", 145_000, 0),
+            mk(t0 + 28_000, "task-bounce", "rcc-responses", "deepseek-v4.1-flash", 150_000, 143_000),
+            // Task B: fixed system prefix floor stuck at 12032 while input grows
+            mk(t0, "task-floor", "rcc-responses", "deepseek-v4.1-flash", 40_000, 12_032),
+            mk(t0 + 10_000, "task-floor", "rcc-responses", "deepseek-v4.1-flash", 60_000, 12_032),
+            mk(t0 + 20_000, "task-floor", "rcc-responses", "deepseek-v4.1-flash", 85_000, 12_032),
+            // Task C: provider switch mid-task
+            mk(t0, "task-switch", "codex-oauth", "gpt-6.2-sol", 50_000, 45_000),
+            mk(t0 + 15_000, "task-switch", "rcc-responses", "deepseek-v4.1-flash", 55_000, 0),
+            // Task D: context compaction reset (input drops >30%)
+            mk(t0, "task-compact", "rcc-responses", "deepseek-v4.1-flash", 120_000, 110_000),
+            mk(t0 + 10_000, "task-compact", "rcc-responses", "deepseek-v4.1-flash", 35_000, 5_000),
+        ];
+        let refs: Vec<&UsageLedgerRecord> = recs.iter().collect();
+        let attrs = attribute_cache_drop_causes(&refs);
+        assert!(!attrs.is_empty());
+        assert!(
+            attrs.iter().any(|a| a.code == "upstream_route_bounce" && a.sample_task_ids.contains(&"task-bounce".to_string())),
+            "expected upstream_route_bounce attribution, got: {attrs:?}"
+        );
+        assert!(
+            attrs.iter().any(|a| a.code == "prefix_floor_stuck" && a.sample_task_ids.contains(&"task-floor".to_string())),
+            "expected prefix_floor_stuck attribution, got: {attrs:?}"
+        );
     }
 }
 
