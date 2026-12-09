@@ -1,0 +1,266 @@
+use ha_config::{resolve_kernel_config, ConfigOverrides};
+use ha_operators::task_ops::TaskCreateInput;
+use ha_runtime::{CreateTrustLevel, KernelRuntime};
+use ha_types::{TaskStage, TaskStatus};
+use serde_json::json;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Mutex,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+async fn spawn_scripted_responses_sse_server(
+    file_a: String,
+    file_b: String,
+) -> (String, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let round = Arc::new(AtomicUsize::new(0));
+    let seen_bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_clone = Arc::clone(&seen_bodies);
+
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let r = round.fetch_add(1, Ordering::SeqCst);
+            let seen = Arc::clone(&seen_clone);
+            let fa = file_a.clone();
+            let fb = file_b.clone();
+
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 8192];
+                let mut content_len: usize = 0;
+                let mut header_end: Option<usize> = None;
+                loop {
+                    let Ok(n) = socket.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            let hdr = String::from_utf8_lossy(&buf[..pos]);
+                            for line in hdr.lines() {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(hend) = header_end {
+                        if buf.len() >= hend + content_len {
+                            break;
+                        }
+                    }
+                }
+                if let Some(hend) = header_end {
+                    let body = String::from_utf8_lossy(&buf[hend..]).to_string();
+                    seen.lock().unwrap().push(body);
+                }
+
+                let sse_payload = if r == 0 {
+                    let args_a = serde_json::to_string(&json!({ "path": fa })).unwrap();
+                    let args_b = serde_json::to_string(&json!({ "path": fb })).unwrap();
+                    format!(
+                        "event: response.output_item.done\ndata: {}\n\nevent: response.output_item.done\ndata: {}\n\nevent: response.completed\ndata: {}\n\n",
+                        json!({
+                            "type": "response.output_item.done",
+                            "item": {
+                                "type": "function_call",
+                                "call_id": "script-call-1",
+                                "name": "read_file",
+                                "arguments": args_a
+                            }
+                        }),
+                        json!({
+                            "type": "response.output_item.done",
+                            "item": {
+                                "type": "function_call",
+                                "call_id": "script-call-2",
+                                "name": "read_file",
+                                "arguments": args_b
+                            }
+                        }),
+                        json!({
+                            "type": "response.completed",
+                            "response": {
+                                "id": "resp-round-1",
+                                "status": "completed",
+                                "usage": { "input_tokens": 20, "output_tokens": 10, "total_tokens": 30 }
+                            }
+                        })
+                    )
+                } else {
+                    let end_args = serde_json::to_string(&json!({
+                        "outcome": "succeeded",
+                        "summary": "scripted turn completed after parallel readonly batch"
+                    }))
+                    .unwrap();
+                    format!(
+                        "event: response.output_item.done\ndata: {}\n\nevent: response.completed\ndata: {}\n\n",
+                        json!({
+                            "type": "response.output_item.done",
+                            "item": {
+                                "type": "function_call",
+                                "call_id": "script-call-end",
+                                "name": "turn.end",
+                                "arguments": end_args
+                            }
+                        }),
+                        json!({
+                            "type": "response.completed",
+                            "response": {
+                                "id": "resp-round-2",
+                                "status": "completed",
+                                "usage": { "input_tokens": 30, "output_tokens": 10, "total_tokens": 40 }
+                            }
+                        })
+                    )
+                };
+
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse_payload.len(),
+                    sse_payload
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+
+    (format!("http://{addr}"), seen_bodies, handle)
+}
+
+#[tokio::test]
+async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_state() {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-stage2b-scripted-turn-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file_a = dir.join("alpha.txt");
+    let file_b = dir.join("beta.txt");
+    std::fs::write(&file_a, "ALPHA_CONTENT_2B").unwrap();
+    std::fs::write(&file_b, "BETA_CONTENT_2B").unwrap();
+
+    let (base_url, seen_bodies, srv_handle) = spawn_scripted_responses_sse_server(
+        file_a.display().to_string(),
+        file_b.display().to_string(),
+    )
+    .await;
+
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("rcc".into()),
+        rcc_base_url: Some(base_url),
+        model: Some("gpt-test-scripted".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg.clone(), false);
+    let ws = rt.create_workspace("ws-scripted", dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
+    let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+
+    let parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Stage 2B Parent".into(),
+                directive: "Coordinate scripted child".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                creator_id: Some(explicit_key.clone()),
+                workspace_cwd: Some(dir.display().to_string()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+
+    let created = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Stage 2B Scripted Turn".into(),
+                directive: "Read alpha.txt and beta.txt in parallel then finish".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(implicit_key),
+                creator_id: Some(explicit_key),
+                parent_task_id: Some(parent.snapshot.task_id.clone()),
+                workspace_cwd: Some(dir.display().to_string()),
+                ..Default::default()
+            },
+            true,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let task_id = created.snapshot.task_id.clone();
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let result = loop {
+        let cur = rt.get_task(&task_id).expect("task must exist");
+        if matches!(
+            cur.snapshot.status,
+            TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Stopped | TaskStatus::Waiting
+        ) || cur.snapshot.stage == Some(TaskStage::ReadyForReview)
+        {
+            break cur;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "scripted turn did not finish in time; status={:?} stage={:?} seen_rounds={} journal={}",
+            cur.snapshot.status,
+            cur.snapshot.stage,
+            seen_bodies.lock().unwrap().len(),
+            std::fs::read_to_string(dir.join("tasks").join(&task_id).join("journal.jsonl"))
+                .unwrap_or_default()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
+    assert!(
+        matches!(result.snapshot.status, TaskStatus::Succeeded | TaskStatus::Waiting)
+            || result.snapshot.stage == Some(TaskStage::ReadyForReview),
+        "unexpected final status={:?} stage={:?}",
+        result.snapshot.status,
+        result.snapshot.stage
+    );
+
+    // Verify round 2 model request actually received BOTH parallel tool outputs in original order!
+    let bodies = seen_bodies.lock().unwrap().clone();
+    assert!(
+        bodies.len() >= 2,
+        "expected at least 2 scripted model rounds, got {}",
+        bodies.len()
+    );
+    let round2_body = &bodies[1];
+    let pos_a = round2_body
+        .find("ALPHA_CONTENT_2B")
+        .expect("round 2 request must contain alpha.txt tool output");
+    let pos_b = round2_body
+        .find("BETA_CONTENT_2B")
+        .expect("round 2 request must contain beta.txt tool output");
+    assert!(
+        pos_a < pos_b,
+        "parallel tool results must be delivered to the model in original call_id order"
+    );
+
+    // Verify restart recovery: a fresh KernelRuntime on the same data_root recovers the task & journal cleanly
+    let rt_restarted = KernelRuntime::new(cfg, false);
+    let recovered = rt_restarted
+        .get_task(&task_id)
+        .expect("restarted runtime must recover persisted task");
+    assert_eq!(recovered.snapshot.task_id, task_id);
+
+    srv_handle.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}

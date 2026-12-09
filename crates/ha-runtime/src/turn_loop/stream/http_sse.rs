@@ -687,15 +687,7 @@ impl KernelRuntime {
                         }
                         break;
                     }
-                    let turn_ended;
-                    (
-                        turn_ended,
-                        messages,
-                        turn_file_changes,
-                        turn_tool_trace,
-                        last_failed_tool,
-                        consecutive_tool_failures,
-                    ) = self
+                    let batch_outcome = self
                         .execute_turn_tools(
                             task_id,
                             snap,
@@ -707,13 +699,21 @@ impl KernelRuntime {
                             tool_calls,
                             &round_model_timing,
                             abort_rx,
-                            messages,
-                            turn_file_changes,
-                            turn_tool_trace,
-                            last_failed_tool,
-                            consecutive_tool_failures,
+                            super::super::tool_exec::TurnToolState {
+                                messages,
+                                turn_file_changes,
+                                turn_tool_trace,
+                                last_failed_tool,
+                                consecutive_tool_failures,
+                            },
                         )
                         .await;
+                    let turn_ended = batch_outcome.turn_ended;
+                    messages = batch_outcome.state.messages;
+                    turn_file_changes = batch_outcome.state.turn_file_changes;
+                    turn_tool_trace = batch_outcome.state.turn_tool_trace;
+                    last_failed_tool = batch_outcome.state.last_failed_tool;
+                    consecutive_tool_failures = batch_outcome.state.consecutive_tool_failures;
                     if turn_ended {
                         break;
                     }
