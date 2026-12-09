@@ -9,6 +9,7 @@
 //! Zero IO, zero async, zero KV-cache mutations. Preserves append-only messages and fixed per-turn tool prefix.
 
 use super::error_fsm_op::{classify_error_kind, ErrorKind};
+use super::table_engine::{table_enabled_operations, TransitionRule};
 use super::EnabledOp;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -114,67 +115,49 @@ pub enum TurnErrorDecision {
     FailTerminal,
 }
 
-/// Pure per-state operation enablement table for the Turn Loop FSM.
+const ALL_TURN_OPS: &[TurnOp] = &[
+    TurnOp::CompactContext,
+    TurnOp::CallModel,
+    TurnOp::ExecuteTools,
+    TurnOp::Nudge,
+    TurnOp::Failover,
+    TurnOp::Finalize,
+];
+
+const TURN_TRANSITIONS: &[TransitionRule<TurnLoopState, TurnOp>] = &[
+    TransitionRule::new(TurnLoopState::Preparing, TurnOp::CompactContext, TurnLoopState::Preparing),
+    TransitionRule::new(TurnLoopState::CallingModel, TurnOp::CompactContext, TurnLoopState::CallingModel),
+    TransitionRule::new(TurnLoopState::Preparing, TurnOp::CallModel, TurnLoopState::CallingModel),
+    TransitionRule::new(TurnLoopState::CallingModel, TurnOp::CallModel, TurnLoopState::CallingModel),
+    TransitionRule::new(TurnLoopState::RecoveringEmptyResponse, TurnOp::CallModel, TurnLoopState::CallingModel),
+    TransitionRule::new(TurnLoopState::NudgingExitContract, TurnOp::CallModel, TurnLoopState::CallingModel),
+    TransitionRule::new(TurnLoopState::FailingOver, TurnOp::CallModel, TurnLoopState::CallingModel),
+    TransitionRule::new(TurnLoopState::ExecutingTools, TurnOp::ExecuteTools, TurnLoopState::Preparing),
+    TransitionRule::new(TurnLoopState::RecoveringEmptyResponse, TurnOp::Nudge, TurnLoopState::CallingModel),
+    TransitionRule::new(TurnLoopState::NudgingExitContract, TurnOp::Nudge, TurnLoopState::CallingModel),
+    TransitionRule::new(TurnLoopState::RecoveringEmptyResponse, TurnOp::Failover, TurnLoopState::FailingOver),
+    TransitionRule::new(TurnLoopState::FailingOver, TurnOp::Failover, TurnLoopState::FailingOver),
+    TransitionRule::new(TurnLoopState::Finalizing, TurnOp::Finalize, TurnLoopState::Done),
+    TransitionRule::new(TurnLoopState::Done, TurnOp::Finalize, TurnLoopState::Done),
+    TransitionRule::new(TurnLoopState::Failed, TurnOp::Finalize, TurnLoopState::Failed),
+    TransitionRule::new(TurnLoopState::Aborted, TurnOp::Finalize, TurnLoopState::Aborted),
+    TransitionRule::new(TurnLoopState::Unknown, TurnOp::Finalize, TurnLoopState::Failed),
+];
+
+fn turn_deny_reason(_state: TurnLoopState, op: TurnOp) -> &'static str {
+    match op {
+        TurnOp::CompactContext => "仅在准备或调用模型前允许压缩上下文",
+        TurnOp::CallModel => "当前轮次阶段不允许发起模型请求",
+        TurnOp::ExecuteTools => "仅在模型返回工具调用后进入工具执行阶段",
+        TurnOp::Nudge => "仅在空响应或缺失收口合同时允许追加提醒",
+        TurnOp::Failover => "仅在失败或连续空响应阶段允许主备切换",
+        TurnOp::Finalize => "仅在轮次终止收口或 Unknown 保护态允许执行 Finalize",
+    }
+}
+
+/// Pure table-driven per-state operation enablement query for the Turn Loop FSM.
 pub fn enabled_turn_operations(state: TurnLoopState) -> Vec<EnabledOp<TurnOp>> {
-    let allow_if = |op: TurnOp, cond: bool, reason: &str| {
-        if cond {
-            EnabledOp::allow(op)
-        } else {
-            EnabledOp::deny(op, reason)
-        }
-    };
-    vec![
-        allow_if(
-            TurnOp::CompactContext,
-            matches!(state, TurnLoopState::Preparing | TurnLoopState::CallingModel),
-            "仅在准备或调用模型前允许压缩上下文",
-        ),
-        allow_if(
-            TurnOp::CallModel,
-            matches!(
-                state,
-                TurnLoopState::Preparing
-                    | TurnLoopState::CallingModel
-                    | TurnLoopState::RecoveringEmptyResponse
-                    | TurnLoopState::NudgingExitContract
-                    | TurnLoopState::FailingOver
-            ),
-            "当前轮次阶段不允许发起模型请求",
-        ),
-        allow_if(
-            TurnOp::ExecuteTools,
-            state == TurnLoopState::ExecutingTools,
-            "仅在模型返回工具调用后进入工具执行阶段",
-        ),
-        allow_if(
-            TurnOp::Nudge,
-            matches!(
-                state,
-                TurnLoopState::RecoveringEmptyResponse | TurnLoopState::NudgingExitContract
-            ),
-            "仅在空响应或缺失收口合同时允许追加提醒",
-        ),
-        allow_if(
-            TurnOp::Failover,
-            matches!(
-                state,
-                TurnLoopState::RecoveringEmptyResponse | TurnLoopState::FailingOver
-            ),
-            "仅在失败或连续空响应阶段允许主备切换",
-        ),
-        allow_if(
-            TurnOp::Finalize,
-            matches!(
-                state,
-                TurnLoopState::Finalizing
-                    | TurnLoopState::Done
-                    | TurnLoopState::Failed
-                    | TurnLoopState::Aborted
-                    | TurnLoopState::Unknown
-            ),
-            "仅在轮次终止收口或 Unknown 保护态允许执行 Finalize",
-        ),
-    ]
+    table_enabled_operations(state, ALL_TURN_OPS, TURN_TRANSITIONS, turn_deny_reason)
 }
 
 /// Pure retry-limit selector: primary retries 3 times on transient errors before backup failover;

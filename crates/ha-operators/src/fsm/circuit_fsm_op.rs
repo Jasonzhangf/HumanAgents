@@ -1,5 +1,6 @@
 //! Pure FSM Operator for Provider Circuit Breaker (`CircuitState`: `Unknown | Healthy | Degraded | Open | HalfOpen`).
 
+use super::table_engine::{table_enabled_operations, table_is_op_enabled, TransitionRule};
 use super::EnabledOp;
 use crate::provider_health_op::CircuitState;
 use serde::{Deserialize, Serialize};
@@ -14,25 +15,51 @@ pub enum CircuitOp {
     ResetToUnknown,
 }
 
-/// Pure isolated operation-enablement table for a Provider's `CircuitState`.
-pub fn enabled_circuit_operations(state: CircuitState) -> Vec<EnabledOp<CircuitOp>> {
-    let route = if state != CircuitState::Open {
-        EnabledOp::allow(CircuitOp::RouteRequest)
-    } else {
-        EnabledOp::deny(CircuitOp::RouteRequest, "熔断器处于打开（open）冷却期，禁止路由请求")
-    };
-    let record_success = EnabledOp::allow(CircuitOp::RecordSuccess);
-    let record_failure = EnabledOp::allow(CircuitOp::RecordFailure);
-    let probe_cooldown = if state == CircuitState::Open {
-        EnabledOp::allow(CircuitOp::ProbeCooldown)
-    } else {
-        EnabledOp::deny(CircuitOp::ProbeCooldown, "仅熔断打开态需要冷却探测转入半开态")
-    };
-    let reset = EnabledOp::allow(CircuitOp::ResetToUnknown);
-    vec![route, record_success, record_failure, probe_cooldown, reset]
+const ALL_CIRCUIT_OPS: &[CircuitOp] = &[
+    CircuitOp::RouteRequest,
+    CircuitOp::RecordSuccess,
+    CircuitOp::RecordFailure,
+    CircuitOp::ProbeCooldown,
+    CircuitOp::ResetToUnknown,
+];
+
+const CIRCUIT_TRANSITIONS: &[TransitionRule<CircuitState, CircuitOp>] = &[
+    TransitionRule::new(CircuitState::Unknown, CircuitOp::RouteRequest, CircuitState::Unknown),
+    TransitionRule::new(CircuitState::Healthy, CircuitOp::RouteRequest, CircuitState::Healthy),
+    TransitionRule::new(CircuitState::Degraded, CircuitOp::RouteRequest, CircuitState::Degraded),
+    TransitionRule::new(CircuitState::HalfOpen, CircuitOp::RouteRequest, CircuitState::HalfOpen),
+    TransitionRule::new(CircuitState::Unknown, CircuitOp::RecordSuccess, CircuitState::Healthy),
+    TransitionRule::new(CircuitState::Healthy, CircuitOp::RecordSuccess, CircuitState::Healthy),
+    TransitionRule::new(CircuitState::Degraded, CircuitOp::RecordSuccess, CircuitState::Healthy),
+    TransitionRule::new(CircuitState::Open, CircuitOp::RecordSuccess, CircuitState::Healthy),
+    TransitionRule::new(CircuitState::HalfOpen, CircuitOp::RecordSuccess, CircuitState::Healthy),
+    TransitionRule::new(CircuitState::Unknown, CircuitOp::RecordFailure, CircuitState::Degraded),
+    TransitionRule::new(CircuitState::Healthy, CircuitOp::RecordFailure, CircuitState::Degraded),
+    TransitionRule::new(CircuitState::Degraded, CircuitOp::RecordFailure, CircuitState::Degraded),
+    TransitionRule::new(CircuitState::Open, CircuitOp::RecordFailure, CircuitState::Open),
+    TransitionRule::new(CircuitState::HalfOpen, CircuitOp::RecordFailure, CircuitState::Open),
+    TransitionRule::new(CircuitState::Open, CircuitOp::ProbeCooldown, CircuitState::HalfOpen),
+    TransitionRule::new(CircuitState::Unknown, CircuitOp::ResetToUnknown, CircuitState::Unknown),
+    TransitionRule::new(CircuitState::Healthy, CircuitOp::ResetToUnknown, CircuitState::Unknown),
+    TransitionRule::new(CircuitState::Degraded, CircuitOp::ResetToUnknown, CircuitState::Unknown),
+    TransitionRule::new(CircuitState::Open, CircuitOp::ResetToUnknown, CircuitState::Unknown),
+    TransitionRule::new(CircuitState::HalfOpen, CircuitOp::ResetToUnknown, CircuitState::Unknown),
+];
+
+fn circuit_deny_reason(_state: CircuitState, op: CircuitOp) -> &'static str {
+    match op {
+        CircuitOp::RouteRequest => "熔断器处于打开（open）冷却期，禁止路由请求",
+        CircuitOp::ProbeCooldown => "仅熔断打开态需要冷却探测转入半开态",
+        _ => "当前熔断状态不允许该操作",
+    }
 }
 
-/// Pure deterministic transition evaluator for `CircuitState`.
+/// Pure table-driven operation-enablement query for a Provider's `CircuitState`.
+pub fn enabled_circuit_operations(state: CircuitState) -> Vec<EnabledOp<CircuitOp>> {
+    table_enabled_operations(state, ALL_CIRCUIT_OPS, CIRCUIT_TRANSITIONS, circuit_deny_reason)
+}
+
+/// Pure table-driven deterministic transition evaluator for `CircuitState`.
 pub fn evaluate_circuit_transition(
     state: CircuitState,
     op: CircuitOp,
@@ -40,13 +67,8 @@ pub fn evaluate_circuit_transition(
     failure_threshold_open: u32,
     cooldown_expired: bool,
 ) -> Result<CircuitState, String> {
-    let ops = enabled_circuit_operations(state);
-    if let Some(entry) = ops.into_iter().find(|o| o.op == op) {
-        if !entry.enabled {
-            return Err(entry
-                .reason
-                .unwrap_or_else(|| format!("[CircuitFSM 拒绝] 状态 {:?} 不允许执行 {:?}", state, op)));
-        }
+    if !table_is_op_enabled(state, op, CIRCUIT_TRANSITIONS) {
+        return Err(circuit_deny_reason(state, op).to_string());
     }
     let next = match op {
         CircuitOp::RouteRequest => state,

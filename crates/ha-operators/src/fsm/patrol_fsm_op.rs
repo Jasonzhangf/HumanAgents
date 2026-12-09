@@ -1,5 +1,6 @@
 //! Pure FSM Operator for Background Patrol (`PatrolJob` enablement, silence-window gating, and trigger decisions).
 
+use super::table_engine::{table_enabled_operations, TransitionRule};
 use super::EnabledOp;
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +12,39 @@ pub enum PatrolOp {
     Trigger,
     Silence,
     Delete,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatrolStatus {
+    Disabled,
+    Enabled,
+}
+
+const ALL_PATROL_OPS: &[PatrolOp] = &[
+    PatrolOp::Enable,
+    PatrolOp::Disable,
+    PatrolOp::Trigger,
+    PatrolOp::Silence,
+    PatrolOp::Delete,
+];
+
+const PATROL_TRANSITIONS: &[TransitionRule<PatrolStatus, PatrolOp>] = &[
+    TransitionRule::new(PatrolStatus::Disabled, PatrolOp::Enable, PatrolStatus::Enabled),
+    TransitionRule::new(PatrolStatus::Enabled, PatrolOp::Disable, PatrolStatus::Disabled),
+    TransitionRule::new(PatrolStatus::Enabled, PatrolOp::Trigger, PatrolStatus::Enabled),
+    TransitionRule::new(PatrolStatus::Enabled, PatrolOp::Silence, PatrolStatus::Enabled),
+    TransitionRule::new(PatrolStatus::Disabled, PatrolOp::Delete, PatrolStatus::Disabled),
+    TransitionRule::new(PatrolStatus::Enabled, PatrolOp::Delete, PatrolStatus::Enabled),
+];
+
+fn patrol_deny_reason(_state: PatrolStatus, op: PatrolOp) -> &'static str {
+    match op {
+        PatrolOp::Enable => "巡检任务已处于启用态",
+        PatrolOp::Disable => "巡检任务已处于停用态",
+        PatrolOp::Trigger => "已停用的巡检任务不可触发",
+        PatrolOp::Silence => "已停用的巡检任务无需静默",
+        PatrolOp::Delete => "不可删除",
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,39 +61,17 @@ pub enum PatrolTriggerDecision {
     Wake { next_silenced_until_epoch: i64 },
 }
 
-/// Pure isolated operation-enablement table for a `PatrolJob`.
+/// Pure table-driven operation-enablement query for a `PatrolJob`.
 pub fn enabled_patrol_operations(
     state: &PatrolStateView,
-    now_epoch: i64,
+    _now_epoch: i64,
 ) -> Vec<EnabledOp<PatrolOp>> {
-    let is_silenced = state
-        .silenced_until_epoch
-        .map(|u| u > now_epoch)
-        .unwrap_or(false);
-    let enable = if !state.enabled {
-        EnabledOp::allow(PatrolOp::Enable)
+    let status = if state.enabled {
+        PatrolStatus::Enabled
     } else {
-        EnabledOp::deny(PatrolOp::Enable, "巡检任务已处于启用态")
+        PatrolStatus::Disabled
     };
-    let disable = if state.enabled {
-        EnabledOp::allow(PatrolOp::Disable)
-    } else {
-        EnabledOp::deny(PatrolOp::Disable, "巡检任务已处于停用态")
-    };
-    let trigger = if !state.enabled {
-        EnabledOp::deny(PatrolOp::Trigger, "已停用的巡检任务不可触发")
-    } else {
-        EnabledOp::allow(PatrolOp::Trigger)
-    };
-    let silence = if !state.enabled {
-        EnabledOp::deny(PatrolOp::Silence, "已停用的巡检任务无需静默")
-    } else if is_silenced {
-        EnabledOp::allow(PatrolOp::Silence)
-    } else {
-        EnabledOp::allow(PatrolOp::Silence)
-    };
-    let delete = EnabledOp::allow(PatrolOp::Delete);
-    vec![enable, disable, trigger, silence, delete]
+    table_enabled_operations(status, ALL_PATROL_OPS, PATROL_TRANSITIONS, patrol_deny_reason)
 }
 
 /// Pure scheduled-comparator trigger decision enforcing the persistent silence window

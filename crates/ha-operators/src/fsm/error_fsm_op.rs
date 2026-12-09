@@ -8,6 +8,7 @@
 //! 4. `evaluate_tool_failure_breaker(...)` — pure consecutive tool failure breaker
 //! 5. `evaluate_terminal_escalation(...)` — pure terminal failure routing (Memory defer vs CEO/Parent escalation)
 
+use super::table_engine::{table_enabled_operations, TransitionRule};
 use super::EnabledOp;
 use ha_types::{ConsoleAgentRole, SubagentRole};
 use serde::{Deserialize, Serialize};
@@ -104,73 +105,55 @@ pub struct TerminalEscalationPlan {
     pub parent_escalation_message: Option<String>,
 }
 
-/// Pure isolated operation-enablement table for `ErrorHandlingState`.
+const ALL_ERROR_OPS: &[ErrorOp] = &[
+    ErrorOp::Retry,
+    ErrorOp::Failover,
+    ErrorOp::InjectToolBreakerNudge,
+    ErrorOp::EscalateToCeoAndParent,
+    ErrorOp::DeferMemoryFailure,
+    ErrorOp::Abort,
+    ErrorOp::FailTerminal,
+];
+
+const ERROR_TRANSITIONS: &[TransitionRule<ErrorHandlingState, ErrorOp>] = &[
+    TransitionRule::new(ErrorHandlingState::Idle, ErrorOp::Retry, ErrorHandlingState::Retrying),
+    TransitionRule::new(ErrorHandlingState::Retrying, ErrorOp::Retry, ErrorHandlingState::Retrying),
+    TransitionRule::new(ErrorHandlingState::Idle, ErrorOp::Failover, ErrorHandlingState::FailingOver),
+    TransitionRule::new(ErrorHandlingState::Retrying, ErrorOp::Failover, ErrorHandlingState::FailingOver),
+    TransitionRule::new(ErrorHandlingState::FailingOver, ErrorOp::Failover, ErrorHandlingState::FailingOver),
+    TransitionRule::new(ErrorHandlingState::ToolBreakerTripped, ErrorOp::InjectToolBreakerNudge, ErrorHandlingState::Idle),
+    TransitionRule::new(ErrorHandlingState::Escalating, ErrorOp::EscalateToCeoAndParent, ErrorHandlingState::TerminalFailed),
+    TransitionRule::new(ErrorHandlingState::Retrying, ErrorOp::EscalateToCeoAndParent, ErrorHandlingState::TerminalFailed),
+    TransitionRule::new(ErrorHandlingState::FailingOver, ErrorOp::EscalateToCeoAndParent, ErrorHandlingState::TerminalFailed),
+    TransitionRule::new(ErrorHandlingState::Escalating, ErrorOp::DeferMemoryFailure, ErrorHandlingState::DeferredClosed),
+    TransitionRule::new(ErrorHandlingState::Retrying, ErrorOp::DeferMemoryFailure, ErrorHandlingState::DeferredClosed),
+    TransitionRule::new(ErrorHandlingState::FailingOver, ErrorOp::DeferMemoryFailure, ErrorHandlingState::DeferredClosed),
+    TransitionRule::new(ErrorHandlingState::Idle, ErrorOp::Abort, ErrorHandlingState::Aborted),
+    TransitionRule::new(ErrorHandlingState::Retrying, ErrorOp::Abort, ErrorHandlingState::Aborted),
+    TransitionRule::new(ErrorHandlingState::FailingOver, ErrorOp::Abort, ErrorHandlingState::Aborted),
+    TransitionRule::new(ErrorHandlingState::ToolBreakerTripped, ErrorOp::Abort, ErrorHandlingState::Aborted),
+    TransitionRule::new(ErrorHandlingState::Escalating, ErrorOp::Abort, ErrorHandlingState::Aborted),
+    TransitionRule::new(ErrorHandlingState::Escalating, ErrorOp::FailTerminal, ErrorHandlingState::TerminalFailed),
+    TransitionRule::new(ErrorHandlingState::TerminalFailed, ErrorOp::FailTerminal, ErrorHandlingState::TerminalFailed),
+    TransitionRule::new(ErrorHandlingState::Unknown, ErrorOp::FailTerminal, ErrorHandlingState::TerminalFailed),
+];
+
+fn error_deny_reason(_state: ErrorHandlingState, op: ErrorOp) -> &'static str {
+    match op {
+        ErrorOp::Retry => "仅在初始或重试态允许继续退避重试",
+        ErrorOp::Failover => "当前错误处理阶段不允许主备切换",
+        ErrorOp::InjectToolBreakerNudge => "仅在工具连续失败熔断态允许注入纠偏提醒",
+        ErrorOp::EscalateToCeoAndParent => "当前错误处理阶段不允许终态升级上报",
+        ErrorOp::DeferMemoryFailure => "仅在记忆 Agent 失败收口阶段允许延后关闭",
+        ErrorOp::Abort => "已终结或 Unknown 态不可执行取消",
+        ErrorOp::FailTerminal => "仅在终态升级或 Unknown 保护态允许执行终态收口",
+    }
+}
+
+/// Pure table-driven isolated operation-enablement query for `ErrorHandlingState`.
 /// `Unknown` is strictly fail-closed: only `FailTerminal` is enabled.
 pub fn enabled_error_operations(state: ErrorHandlingState) -> Vec<EnabledOp<ErrorOp>> {
-    let allow_if = |op: ErrorOp, cond: bool, reason: &str| {
-        if cond {
-            EnabledOp::allow(op)
-        } else {
-            EnabledOp::deny(op, reason)
-        }
-    };
-    vec![
-        allow_if(
-            ErrorOp::Retry,
-            matches!(state, ErrorHandlingState::Idle | ErrorHandlingState::Retrying),
-            "仅在初始或重试态允许继续退避重试",
-        ),
-        allow_if(
-            ErrorOp::Failover,
-            matches!(
-                state,
-                ErrorHandlingState::Idle | ErrorHandlingState::Retrying | ErrorHandlingState::FailingOver
-            ),
-            "当前错误处理阶段不允许主备切换",
-        ),
-        allow_if(
-            ErrorOp::InjectToolBreakerNudge,
-            state == ErrorHandlingState::ToolBreakerTripped,
-            "仅在工具连续失败熔断态允许注入纠偏提醒",
-        ),
-        allow_if(
-            ErrorOp::EscalateToCeoAndParent,
-            matches!(
-                state,
-                ErrorHandlingState::Escalating | ErrorHandlingState::Retrying | ErrorHandlingState::FailingOver
-            ),
-            "当前错误处理阶段不允许终态升级上报",
-        ),
-        allow_if(
-            ErrorOp::DeferMemoryFailure,
-            matches!(
-                state,
-                ErrorHandlingState::Escalating | ErrorHandlingState::Retrying | ErrorHandlingState::FailingOver
-            ),
-            "仅在记忆 Agent 失败收口阶段允许延后关闭",
-        ),
-        allow_if(
-            ErrorOp::Abort,
-            !matches!(
-                state,
-                ErrorHandlingState::DeferredClosed
-                    | ErrorHandlingState::TerminalFailed
-                    | ErrorHandlingState::Aborted
-                    | ErrorHandlingState::Unknown
-            ),
-            "已终结或 Unknown 态不可执行取消",
-        ),
-        allow_if(
-            ErrorOp::FailTerminal,
-            matches!(
-                state,
-                ErrorHandlingState::Escalating
-                    | ErrorHandlingState::TerminalFailed
-                    | ErrorHandlingState::Unknown
-            ),
-            "仅在终态升级或 Unknown 保护态允许执行终态收口",
-        ),
-    ]
+    table_enabled_operations(state, ALL_ERROR_OPS, ERROR_TRANSITIONS, error_deny_reason)
 }
 
 /// Pure deterministic error classifier mapping any provider/runtime/design/tool error

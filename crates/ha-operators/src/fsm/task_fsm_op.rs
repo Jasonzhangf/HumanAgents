@@ -342,7 +342,29 @@ pub fn is_task_op_enabled(ops: &[EnabledOp<TaskOp>], target: TaskOp) -> bool {
     ops.iter().any(|o| o.op == target && o.enabled)
 }
 
-/// Pure state-transition evaluator strictly backed by `enabled_task_operations`.
+/// Declarative effect table mapping each `TaskOp` to `(next_status_override, next_stage_override, event_kind)`.
+/// `None` preserves the snapshot's current status/stage.
+const TASK_OP_EFFECTS: &[(TaskOp, Option<TaskStatus>, Option<TaskStage>, &'static str)] = &[
+    (TaskOp::Resume, Some(TaskStatus::Queued), Some(TaskStage::Executing), "task.resumed"),
+    (TaskOp::Reopen, Some(TaskStatus::Queued), Some(TaskStage::Executing), "task.reopened"),
+    (TaskOp::Stop, Some(TaskStatus::Stopped), Some(TaskStage::Closed), "task.stopped"),
+    (TaskOp::Steer, Some(TaskStatus::Queued), Some(TaskStage::Executing), "task.steered"),
+    (TaskOp::Close, Some(TaskStatus::Succeeded), Some(TaskStage::Closed), "task.closed"),
+    (TaskOp::Archive, None, None, "task.archived"),
+    (TaskOp::Unarchive, None, None, "task.unarchived"),
+    (TaskOp::InspectStall, None, None, "task.stall_inspection_dispatched"),
+    (TaskOp::Audit, None, None, "task.audit_requested"),
+    (TaskOp::Enqueue, Some(TaskStatus::Queued), Some(TaskStage::Executing), "task.queued"),
+    (TaskOp::StartExecution, Some(TaskStatus::Running), Some(TaskStage::Executing), "task.started"),
+    (TaskOp::AskUser, Some(TaskStatus::Waiting), Some(TaskStage::WaitingUser), "task.waiting"),
+    (TaskOp::AskAgent, Some(TaskStatus::Blocked), Some(TaskStage::BlockedEscalated), "task.blocked"),
+    (TaskOp::ApproveApproval, Some(TaskStatus::Queued), Some(TaskStage::Executing), "task.approval_resolved"),
+    (TaskOp::RejectApproval, Some(TaskStatus::Failed), Some(TaskStage::Closed), "task.approval_resolved"),
+    (TaskOp::EscalateApproval, Some(TaskStatus::Blocked), Some(TaskStage::BlockedEscalated), "task.blocked"),
+    (TaskOp::AcceptHumanReply, Some(TaskStatus::Queued), Some(TaskStage::Executing), "task.approval_resolved"),
+];
+
+/// Pure table-driven state-transition evaluator strictly backed by `enabled_task_operations`.
 pub fn evaluate_task_transition(
     snap: &TaskSnapshot,
     op: TaskOp,
@@ -356,111 +378,16 @@ pub fn evaluate_task_transition(
                 .unwrap_or_else(|| format!("任务 {} 当前状态不允许执行 {:?}", snap.task_id, op)));
         }
     }
-    let plan = match op {
-        TaskOp::Resume => TaskTransitionPlan {
-            op,
-            next_status: TaskStatus::Queued,
-            next_stage: Some(TaskStage::Executing),
-            event_kind: "task.resumed",
-        },
-        TaskOp::Reopen => TaskTransitionPlan {
-            op,
-            next_status: TaskStatus::Queued,
-            next_stage: Some(TaskStage::Executing),
-            event_kind: "task.reopened",
-        },
-        TaskOp::Stop => TaskTransitionPlan {
-            op,
-            next_status: TaskStatus::Stopped,
-            next_stage: Some(TaskStage::Closed),
-            event_kind: "task.stopped",
-        },
-        TaskOp::Steer => TaskTransitionPlan {
-            op,
-            next_status: TaskStatus::Queued,
-            next_stage: Some(TaskStage::Executing),
-            event_kind: "task.steered",
-        },
-        TaskOp::Close => TaskTransitionPlan {
-            op,
-            next_status: TaskStatus::Succeeded,
-            next_stage: Some(TaskStage::Closed),
-            event_kind: "task.closed",
-        },
-        TaskOp::Archive => TaskTransitionPlan {
-            op,
-            next_status: snap.status,
-            next_stage: snap.stage,
-            event_kind: "task.archived",
-        },
-        TaskOp::Unarchive => TaskTransitionPlan {
-            op,
-            next_status: snap.status,
-            next_stage: snap.stage,
-            event_kind: "task.unarchived",
-        },
-        TaskOp::InspectStall => TaskTransitionPlan {
-            op,
-            next_status: snap.status,
-            next_stage: snap.stage,
-            event_kind: "task.stall_inspection_dispatched",
-        },
-        TaskOp::Audit => TaskTransitionPlan {
-            op,
-            next_status: snap.status,
-            next_stage: snap.stage,
-            event_kind: "task.audit_requested",
-        },
-        TaskOp::Enqueue => TaskTransitionPlan {
-            op,
-            next_status: TaskStatus::Queued,
-            next_stage: Some(TaskStage::Executing),
-            event_kind: "task.queued",
-        },
-        TaskOp::StartExecution => TaskTransitionPlan {
-            op,
-            next_status: TaskStatus::Running,
-            next_stage: Some(TaskStage::Executing),
-            event_kind: "task.started",
-        },
-        TaskOp::AskUser => TaskTransitionPlan {
-            op,
-            next_status: TaskStatus::Waiting,
-            next_stage: Some(TaskStage::WaitingUser),
-            event_kind: "task.waiting",
-        },
-        TaskOp::AskAgent => TaskTransitionPlan {
-            op,
-            next_status: TaskStatus::Blocked,
-            next_stage: Some(TaskStage::BlockedEscalated),
-            event_kind: "task.blocked",
-        },
-        TaskOp::ApproveApproval => TaskTransitionPlan {
-            op,
-            next_status: TaskStatus::Queued,
-            next_stage: Some(TaskStage::Executing),
-            event_kind: "task.approval_resolved",
-        },
-        TaskOp::RejectApproval => TaskTransitionPlan {
-            op,
-            next_status: TaskStatus::Failed,
-            next_stage: Some(TaskStage::Closed),
-            event_kind: "task.approval_resolved",
-        },
-        TaskOp::EscalateApproval => TaskTransitionPlan {
-            op,
-            next_status: TaskStatus::Blocked,
-            next_stage: Some(TaskStage::BlockedEscalated),
-            event_kind: "task.blocked",
-        },
-        TaskOp::AcceptHumanReply => TaskTransitionPlan {
-            op,
-            next_status: TaskStatus::Queued,
-            next_stage: Some(TaskStage::Executing),
-            event_kind: "task.approval_resolved",
-        },
-    };
-    Ok(plan)
+    let &(_, next_status, next_stage, event_kind) = TASK_OP_EFFECTS
+        .iter()
+        .find(|(row_op, _, _, _)| *row_op == op)
+        .ok_or_else(|| format!("任务 {} 未配置操作 {:?} 的迁移表项", snap.task_id, op))?;
+    Ok(TaskTransitionPlan {
+        op,
+        next_status: next_status.unwrap_or(snap.status),
+        next_stage: next_stage.or(snap.stage),
+        event_kind,
+    })
 }
 
 /// Single authoritative rule for which Task journal events restore `current_owner = agent_key`
