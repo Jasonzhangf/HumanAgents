@@ -471,14 +471,24 @@ registerDomEvents({
 });
 
 const manualRefreshBtn = document.getElementById('manual-refresh-btn');
-const setPendingUpdateHint = (hasUpdate) => {
+const setPendingUpdateHint = (hasNewData) => {
   if (!manualRefreshBtn) return;
-  manualRefreshBtn.classList.toggle('has-pending-updates', Boolean(hasUpdate));
-  manualRefreshBtn.textContent = hasUpdate ? '↻ 有更新' : '↻ 刷新';
+  manualRefreshBtn.classList.toggle('has-pending-updates', Boolean(hasNewData));
 };
-manualRefreshBtn?.addEventListener('click', () => {
+manualRefreshBtn?.addEventListener('click', async () => {
   setPendingUpdateHint(false);
-  void refreshAll();
+  if (manualRefreshBtn) {
+    manualRefreshBtn.disabled = true;
+    manualRefreshBtn.textContent = '刷新中…';
+  }
+  try {
+    await refreshAll();
+  } finally {
+    if (manualRefreshBtn) {
+      manualRefreshBtn.disabled = false;
+      manualRefreshBtn.textContent = '↻ 刷新';
+    }
+  }
 });
 
 const sse = apiClient.openEventStream('/api/events');
