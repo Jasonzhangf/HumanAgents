@@ -477,6 +477,44 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
     void refreshAll();
   }
 
+  async function runAuditAction(btn, id, apiFn, pendingLabel, errPrefix) {
+    if (!id) return;
+    btn.disabled = true;
+    const origLabel = btn.textContent;
+    btn.textContent = pendingLabel;
+    try {
+      const res = await apiFn(id);
+      const created = res?.task || null;
+      if (created?.taskId) {
+        pushNavSnapshot();
+        if (created.projectId) state.expandedProjIds?.add?.(created.projectId);
+        state.viewMode = 'agent';
+        state.activePanel = null;
+        state.historyScope = null;
+        state.selectedTaskId = created.taskId;
+        if (created.agentKey) state.agentKey = created.agentKey;
+        if (created.projectId) state.projId = created.projectId;
+        state.scopeType = (!created.projectId || created.projectId === 'global') ? 'global' : 'workspace';
+      }
+      await refreshAll();
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = origLabel;
+      alert(`${errPrefix}：${err?.message || err}`);
+    }
+  }
+
+  const SIMPLE_TASK_ACTIONS = [
+    ['data-close-task', (id) => apiClient.closeTask(id, state.agentKey || undefined), true],
+    ['data-stop-task', (id) => apiClient.stopTask(id), false],
+    ['data-resume-task', (id) => apiClient.resumeTask(id), false],
+    ['data-reopen-task', (id) => apiClient.reopenTask(id), true],
+    ['data-start-task', (id) => apiClient.startTask(id), false],
+    ['data-archive-task', (id) => apiClient.archiveTask(id), true],
+    ['data-unarchive-task', (id) => apiClient.unarchiveTask(id), true],
+    ['data-remove-task', (id) => apiClient.removeTask(id), false],
+  ];
+
   async function sessionStart(e, next) {
     const openDesignBtn = e.target.closest('button[data-open-design-from-session]');
     if (openDesignBtn) {
@@ -611,43 +649,14 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
     }
     const auditTicketBtn = e.target.closest('button[data-audit-ticket]');
     if (auditTicketBtn) {
-      const tkId = auditTicketBtn.getAttribute('data-audit-ticket');
-      if (!tkId) return;
-      auditTicketBtn.disabled = true;
-      const origLabel = auditTicketBtn.textContent;
-      auditTicketBtn.textContent = '启动 Review 中...';
-      try {
-        const res = await apiClient.auditTicket(tkId);
-        const created = res?.task || null;
-        if (created?.taskId) {
-          pushNavSnapshot();
-          if (created.projectId) state.expandedProjIds?.add?.(created.projectId);
-          state.viewMode = 'agent';
-          state.activePanel = null;
-          state.historyScope = null;
-          state.selectedTaskId = created.taskId;
-          if (created.agentKey) state.agentKey = created.agentKey;
-          if (created.projectId) state.projId = created.projectId;
-          state.scopeType = (!created.projectId || created.projectId === 'global') ? 'global' : 'workspace';
-        }
-        await refreshAll();
-      } catch (err) {
-        auditTicketBtn.disabled = false;
-        auditTicketBtn.textContent = origLabel;
-        alert(`启动独立 Review 失败：${err?.message || err}`);
-      }
+      await runAuditAction(auditTicketBtn, auditTicketBtn.getAttribute('data-audit-ticket'), (id) => apiClient.auditTicket(id), '启动 Review 中...', '启动独立 Review 失败');
       return;
     }
-    const batchSelAllBtn = e.target.closest('button[data-board-batch-select-all]');
-    if (batchSelAllBtn) {
-      const host = batchSelAllBtn.closest('[data-board-completed-block], [data-board-completed-fold]') || document;
-      host.querySelectorAll('input[type="checkbox"][data-board-batch-check]').forEach((cb) => { cb.checked = true; });
-      return;
-    }
-    const batchClearBtn = e.target.closest('button[data-board-batch-clear]');
-    if (batchClearBtn) {
-      const host = batchClearBtn.closest('[data-board-completed-block], [data-board-completed-fold]') || document;
-      host.querySelectorAll('input[type="checkbox"][data-board-batch-check]').forEach((cb) => { cb.checked = false; });
+    const batchToggleBtn = e.target.closest('button[data-board-batch-select-all], button[data-board-batch-clear]');
+    if (batchToggleBtn) {
+      const checked = batchToggleBtn.hasAttribute('data-board-batch-select-all');
+      const host = batchToggleBtn.closest('[data-board-completed-block], [data-board-completed-fold]') || document;
+      host.querySelectorAll('input[type="checkbox"][data-board-batch-check]').forEach((cb) => { cb.checked = checked; });
       return;
     }
     const batchAuditBtn = e.target.closest('button[data-board-batch-audit], button[data-board-review-block]');
@@ -717,45 +726,7 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
     }
     const auditTaskBtn = e.target.closest('button[data-audit-task]');
     if (auditTaskBtn) {
-      const tid = auditTaskBtn.getAttribute('data-audit-task');
-      if (!tid) return;
-      auditTaskBtn.disabled = true;
-      const origLabel = auditTaskBtn.textContent;
-      auditTaskBtn.textContent = '启动审计中...';
-      try {
-        const res = await apiClient.auditTask(tid);
-        const created = res?.task || null;
-        if (created?.taskId) {
-          pushNavSnapshot();
-          if (created.projectId) state.expandedProjIds?.add?.(created.projectId);
-          state.viewMode = 'agent';
-          state.activePanel = null;
-          state.historyScope = null;
-          state.selectedTaskId = created.taskId;
-          if (created.agentKey) state.agentKey = created.agentKey;
-          if (created.projectId) state.projId = created.projectId;
-          state.scopeType = (!created.projectId || created.projectId === 'global') ? 'global' : 'workspace';
-        }
-        await refreshAll();
-      } catch (err) {
-        auditTaskBtn.disabled = false;
-        auditTaskBtn.textContent = origLabel;
-        alert(`启动深度审计失败：${err?.message || err}`);
-      }
-      return;
-    }
-    const archiveTaskBtn = e.target.closest('button[data-archive-task]');
-    if (archiveTaskBtn) {
-      archiveTaskBtn.disabled = true;
-      await apiClient.archiveTask(archiveTaskBtn.getAttribute('data-archive-task'));
-      await refreshAll();
-      return;
-    }
-    const unarchiveTaskBtn = e.target.closest('button[data-unarchive-task]');
-    if (unarchiveTaskBtn) {
-      unarchiveTaskBtn.disabled = true;
-      await apiClient.unarchiveTask(unarchiveTaskBtn.getAttribute('data-unarchive-task'));
-      await refreshAll();
+      await runAuditAction(auditTaskBtn, auditTaskBtn.getAttribute('data-audit-task'), (id) => apiClient.auditTask(id), '启动审计中...', '启动深度审计失败');
       return;
     }
     return next?.(e);
@@ -827,37 +798,17 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
   }
 
   async function sessionEnd(e, next) {
-    const closeTaskBtn = e.target.closest('button[data-close-task]');
-    if (closeTaskBtn) {
-      closeTaskBtn.disabled = true;
-      await apiClient.closeTask(closeTaskBtn.getAttribute('data-close-task'), state.agentKey || undefined);
-      await refreshAll();
-      return;
-    }
-    const stopBtn = e.target.closest('button[data-stop-task]');
-    if (stopBtn) {
-      await apiClient.stopTask(stopBtn.getAttribute('data-stop-task'));
-      await refreshAll();
-      return;
-    }
-    const resumeBtn = e.target.closest('button[data-resume-task]');
-    if (resumeBtn) {
-      await apiClient.resumeTask(resumeBtn.getAttribute('data-resume-task'));
-      await refreshAll();
-      return;
-    }
-    const reopenBtn = e.target.closest('button[data-reopen-task]');
-    if (reopenBtn) {
-      reopenBtn.disabled = true;
-      await apiClient.reopenTask(reopenBtn.getAttribute('data-reopen-task'));
-      await refreshAll();
-      return;
-    }
-    const startBtn = e.target.closest('button[data-start-task]');
-    if (startBtn) {
-      await apiClient.startTask(startBtn.getAttribute('data-start-task'));
-      await refreshAll();
-      return;
+    for (const [attr, fn, disableBtn] of SIMPLE_TASK_ACTIONS) {
+      const btn = e.target.closest(`button[${attr}]`);
+      if (btn) {
+        const tid = btn.getAttribute(attr);
+        if (tid) {
+          if (disableBtn) btn.disabled = true;
+          await fn(tid);
+          await refreshAll();
+        }
+        return;
+      }
     }
     const inspectStallBtn = e.target.closest('button[data-inspect-stall-task]');
     if (inspectStallBtn) {
@@ -911,19 +862,7 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
     if (jumpCallchainTaskBtn) {
       const tid = jumpCallchainTaskBtn.getAttribute('data-jump-callchain-task');
       const tk = state.allTasks.find((x) => x.taskId === tid) || state.tasks.find((x) => x.taskId === tid);
-      pushNavSnapshot();
-      state.viewMode = 'agent';
-      state.historyScope = null;
-      if (tk?.agentKey) state.agentKey = tk.agentKey;
-      if (tk?.projectId) {
-        state.projId = tk.projectId;
-        state.expandedProjIds.add(tk.projectId);
-      }
-      state.selectedTaskId = tid;
-      state.openPillTaskId = null;
-      state.debugLocked = false;
-      closePanel();
-      await refreshAll();
+      navigateToTaskInAgentView(tid, tk);
       return;
     }
     const jumpCallchainAgentBtn = e.target.closest('button[data-jump-callchain-agent]');
@@ -1046,15 +985,6 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       const ckptId = removeCkptBtn.getAttribute('data-remove-ckpt-id');
       if (taskId && ckptId) {
         await apiClient.removeCheckpoint(taskId, ckptId);
-        await refreshAll();
-      }
-      return;
-    }
-    const removeTaskBtn = e.target.closest('button[data-remove-task]');
-    if (removeTaskBtn) {
-      const taskId = removeTaskBtn.getAttribute('data-remove-task');
-      if (taskId) {
-        await apiClient.removeTask(taskId);
         await refreshAll();
       }
       return;
