@@ -301,6 +301,10 @@ impl KernelRuntime {
         let Some(existing) = self.get_bug(bug_id) else {
             return Err(KernelError::Invalid(format!("bug not found: {bug_id}")));
         };
+        if let Some(ref st) = status {
+            ha_operators::fsm::evaluate_bug_transition(&existing, st.clone(), false)
+                .map_err(KernelError::Invalid)?;
+        }
         let mut data = BTreeMap::new();
         data.insert("bugId".into(), Value::String(existing.bug_id.clone()));
         if let Some(st) = status {

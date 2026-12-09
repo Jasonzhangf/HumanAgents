@@ -210,6 +210,13 @@ pub async fn resume_task(State(st): State<AppState>, AxumPath(id): AxumPath<Stri
     }
 }
 
+pub async fn reopen_task(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
+    match st.runtime.reopen_task_by_actor(&id, "user") {
+        Ok(t) => Json(json!(t)).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
+    }
+}
+
 pub async fn get_trace(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
     let entries = st.runtime.read_task_trace_tail(&id, 120);
     Json(json!({ "taskId": id, "trace": entries, "entries": entries }))

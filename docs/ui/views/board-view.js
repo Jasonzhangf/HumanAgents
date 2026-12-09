@@ -20,6 +20,8 @@ import { withPreservedScroll } from '../operators/scroll-preserve.js';
 import { captureFoldState, restoreFoldState } from '../operators/fold-state.js';
 import { deferIfEditing } from '../operators/render-guard.js';
 import {
+  isTaskOpEnabled,
+  resolveBoardLane,
   renderLastActivitySpanHtml,
   renderStallBadgeHtml,
   renderStallDiagnosisBannerHtml,
@@ -87,20 +89,29 @@ export function renderBoardView(renderArgs) {
     ? mergedTasks.filter((t) => t.taskId === state.selectedTaskId || t.parentTaskId === state.selectedTaskId)
     : mergedTasks;
   const { childrenByParent } = buildTaskHierarchy(scopedTasks);
-  const liveStatusSet = new Set(['running', 'waiting', 'blocked']);
-  const pendingStatusSet = new Set(['queued', 'created', 'ready_for_review']);
-  const activeScoped = scopedTasks.filter((t) => !t.archived);
-  const liveIds = new Set(activeScoped.filter((t) => liveStatusSet.has(t.status)).map((t) => t.taskId));
-  const pendingIds = new Set(activeScoped.filter((t) => pendingStatusSet.has(t.status)).map((t) => t.taskId));
-  // Strict single-bucket partition by each task's OWN status:
-  // A succeeded parent NEVER enters `inProgressTasks` just because it has a running child —
-  // the running child itself is promoted to `inProgressTasks`, while the succeeded parent
+  const isInProgressBucket = (t) => {
+    const lane = resolveBoardLane(t);
+    return lane === 'running' || (lane === 'waiting' && (t.status === 'waiting' || t.status === 'blocked'));
+  };
+  const isPendingBucket = (t) => {
+    const lane = resolveBoardLane(t);
+    return lane === 'ready_for_review' || (lane === 'waiting' && (t.status === 'queued' || t.status === 'created'));
+  };
+  const activeScoped = scopedTasks.filter((t) => {
+    const lane = resolveBoardLane(t);
+    return lane !== 'archived' && lane !== 'completed';
+  });
+  const liveIds = new Set(activeScoped.filter(isInProgressBucket).map((t) => t.taskId));
+  const pendingIds = new Set(activeScoped.filter(isPendingBucket).map((t) => t.taskId));
+  // Strict single-bucket partition backed by backend `boardLane` FSM classification:
+  // A completed/closed parent NEVER enters `inProgressTasks` just because it has a running child —
+  // the running child itself is promoted to `inProgressTasks`, while the completed parent
   // stays cleanly in `completedTasks` (zero duplicate cards, zero "已完成" under "在线运行中").
   const inProgressTasks = sortNewestFirst(
-    activeScoped.filter((t) => liveStatusSet.has(t.status) && (!t.parentTaskId || !liveIds.has(t.parentTaskId))),
+    activeScoped.filter((t) => isInProgressBucket(t) && (!t.parentTaskId || !liveIds.has(t.parentTaskId))),
   );
   const pendingTasks = sortNewestFirst(
-    activeScoped.filter((t) => pendingStatusSet.has(t.status) && (!t.parentTaskId || (!liveIds.has(t.parentTaskId) && !pendingIds.has(t.parentTaskId)))),
+    activeScoped.filter((t) => isPendingBucket(t) && (!t.parentTaskId || (!liveIds.has(t.parentTaskId) && !pendingIds.has(t.parentTaskId)))),
   );
   const nowDate = new Date();
   const todayStartMs = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
@@ -110,7 +121,7 @@ export function renderBoardView(renderArgs) {
     return Number.isFinite(ms) ? ms : 0;
   };
   const allCompletedPool = sortNewestFirst(
-    scopedTasks.filter((t) => !t.archived && ['succeeded', 'failed', 'stopped'].includes(t.status)),
+    scopedTasks.filter((t) => resolveBoardLane(t) === 'completed'),
   );
   const completedTs = (t) => Math.max(parseTsMs(t.updatedAt), parseTsMs(t.createdAt));
   // Mutually exclusive completed time blocks: Today / Past 7 Days (excl. today) / Older (> 7d)
@@ -203,9 +214,9 @@ export function renderBoardView(renderArgs) {
         <span>派发：${esc(formatOwnerLabel(t.creatorId))} → 责任人：${esc(ownerRole)}</span>
         <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
         <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">${isLiveNode ? '进入会话 →' : '查看会话 →'}</button>
-        ${(!isLiveNode && t.subagentRole !== 'auditor') ? `<button type="button" class="subtle-btn" data-audit-task="${esc(t.taskId)}" title="按该任务关联的 Bug/Feature 锚点发起独立 Review；无关联则单独按任务 Review">独立 Review</button>` : ''}
+        ${isTaskOpEnabled(t, 'audit', !isLiveNode && t.subagentRole !== 'auditor') ? `<button type="button" class="subtle-btn" data-audit-task="${esc(t.taskId)}" title="按该任务关联的 Bug/Feature 锚点发起独立 Review；无关联则单独按任务 Review">独立 Review</button>` : ''}
         ${(!isLiveNode && t.status === 'succeeded' && t.subagentRole === 'auditor') ? `<button type="button" class="subtle-btn danger-btn" data-audit-rework-task="${esc(t.taskId)}" title="按本次审计意见打回项目负责人继续整改">按审计意见打回整改</button>` : ''}
-        ${!isLiveNode ? `<button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>` : ''}
+        ${isTaskOpEnabled(t, 'archive', !isLiveNode) ? `<button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>` : ''}
       </div>
       ${renderPlanChecklistHtml(t.planSteps, isLiveNode, t.status)}
     `;

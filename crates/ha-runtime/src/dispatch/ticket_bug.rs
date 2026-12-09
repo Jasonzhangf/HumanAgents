@@ -118,34 +118,19 @@ impl KernelRuntime {
                         )));
                     }
                 }
-                let Some(kind_raw) = call
+                let kind_raw = call
                     .arguments
                     .get("kind")
                     .and_then(|v| v.as_str())
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                else {
-                    return Some(err(
-                        "派发契约拒绝：ticket.create 必须显式填写 kind 分类（简单/快速/只读用 simple / fast / search / discussion；需挂单的开发或修复用 bug / debug / feature / dev / work）。".to_string(),
-                    ));
+                    .unwrap_or("");
+                let policy = match ha_operators::fsm::classify_ticket_dispatch_kind(kind_raw) {
+                    Ok(p) => p,
+                    Err(msg) => return Some(err(msg)),
                 };
                 let kind_norm = kind_raw.to_ascii_lowercase();
-                let (require_bug, expected_bug_kind) = match kind_norm.as_str() {
-                    "simple" | "fast" | "search" | "discussion" => (false, None),
-                    "bug" | "debug" => (true, Some(ha_types::BugKind::Bug)),
-                    "feature" => (true, Some(ha_types::BugKind::Feature)),
-                    "dev" | "coding" | "work" => (true, None),
-                    "task" => {
-                        return Some(err(
-                            "派发契约拒绝：禁止使用模糊类型 kind=\"task\" 绕过单号校验。请先分类：简单问题填 simple / fast / search / discussion（可不挂单）；开发/修复/工程任务填 bug / debug / feature / dev / work 并附 bugIds=[...]。".to_string(),
-                        ));
-                    }
-                    other => {
-                        return Some(err(format!(
-                            "派发契约拒绝：未知 Ticket 类型 `{other}`。合法值：simple / fast / search / discussion（免挂单），或 bug / debug / feature / dev / work（必须挂 bugIds）。"
-                        )));
-                    }
-                };
+                let require_bug = policy.require_bug_ids;
+                let expected_bug_kind = policy.expected_bug_kind;
                 let kind = kind_norm.as_str();
                 let Some(title) = call
                     .arguments

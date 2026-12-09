@@ -1,0 +1,328 @@
+//! Pure FSM Operator for `Ticket` (ERP collaboration ledger).
+//! Owns:
+//! 1. `classify_ticket_dispatch_kind`: strict upfront classification (`simple`/`fast`/`search` vs `bug`/`debug`/`feature`/`dev`/`work`)
+//! 2. `enabled_ticket_operations`: isolated per-state operation enablement table
+//! 3. `evaluate_ticket_transition`: strict legal state-edge validator
+//! 4. `apply_ticket_journal_entry` & `fold_ticket_journal`: single deterministic journal fold
+
+use super::EnabledOp;
+use ha_types::{BugKind, JournalEntry, TicketRecord, TicketStatus};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TicketOp {
+    Triage,
+    StartProgress,
+    DispatchTask,
+    Resolve,
+    Reject,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TicketKindPolicy {
+    pub require_bug_ids: bool,
+    pub expected_bug_kind: Option<BugKind>,
+    pub requires_review: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TicketProjection {
+    pub tickets: Vec<TicketRecord>,
+}
+
+impl TicketProjection {
+    pub fn filter_by_project(&self, project_id: Option<&str>) -> Vec<TicketRecord> {
+        self.tickets
+            .iter()
+            .filter(|t| project_id.map(|p| t.project_id == p).unwrap_or(true))
+            .cloned()
+            .collect()
+    }
+}
+
+pub fn ticket_kind_requires_review(raw_kind: &str) -> bool {
+    matches!(
+        raw_kind.trim().to_ascii_lowercase().as_str(),
+        "bug" | "debug" | "feature" | "dev" | "coding" | "work"
+    )
+}
+
+/// Pure ERP dispatch classification policy for `ticket.create`.
+/// Rejects omitted kind and legacy ambiguous `kind="task"`.
+pub fn classify_ticket_dispatch_kind(raw_kind: &str) -> Result<TicketKindPolicy, String> {
+    let norm = raw_kind.trim().to_ascii_lowercase();
+    if norm.is_empty() {
+        return Err(
+            "派发契约拒绝：ticket.create 必须显式填写 kind 分类（简单/快速/只读用 simple / fast / search / discussion；需挂单的开发或修复用 bug / debug / feature / dev / work）。".to_string(),
+        );
+    }
+    match norm.as_str() {
+        "simple" | "fast" | "search" | "discussion" => Ok(TicketKindPolicy {
+            require_bug_ids: false,
+            expected_bug_kind: None,
+            requires_review: false,
+        }),
+        "bug" | "debug" => Ok(TicketKindPolicy {
+            require_bug_ids: true,
+            expected_bug_kind: Some(BugKind::Bug),
+            requires_review: true,
+        }),
+        "feature" => Ok(TicketKindPolicy {
+            require_bug_ids: true,
+            expected_bug_kind: Some(BugKind::Feature),
+            requires_review: true,
+        }),
+        "dev" | "coding" | "work" => Ok(TicketKindPolicy {
+            require_bug_ids: true,
+            expected_bug_kind: None,
+            requires_review: true,
+        }),
+        "task" => Err(
+            "派发契约拒绝：禁止使用模糊类型 kind=\"task\" 绕过单号校验。请先分类：简单问题填 simple / fast / search / discussion（可不挂单）；开发/修复/工程任务填 bug / debug / feature / dev / work 并附 bugIds=[...]。".to_string(),
+        ),
+        other => Err(format!(
+            "派发契约拒绝：未知 Ticket 类型 `{other}`。合法值：simple / fast / search / discussion（免挂单），或 bug / debug / feature / dev / work（必须挂 bugIds）。"
+        )),
+    }
+}
+
+fn is_ticket_terminal(status: TicketStatus) -> bool {
+    matches!(status, TicketStatus::Resolved | TicketStatus::Rejected)
+}
+
+/// Pure isolated operation-enablement table for `Ticket`.
+pub fn enabled_ticket_operations(
+    rec: &TicketRecord,
+    has_live_linked_task: bool,
+    has_valid_ok_review: bool,
+) -> Vec<EnabledOp<TicketOp>> {
+    let terminal = is_ticket_terminal(rec.status);
+    let needs_review = ticket_kind_requires_review(&rec.kind);
+
+    let triage = if rec.status == TicketStatus::Open {
+        EnabledOp::allow(TicketOp::Triage)
+    } else {
+        EnabledOp::deny(TicketOp::Triage, "仅待处理（open）工单可执行分诊")
+    };
+
+    let start_progress = if matches!(rec.status, TicketStatus::Open | TicketStatus::Triaged) {
+        EnabledOp::allow(TicketOp::StartProgress)
+    } else {
+        EnabledOp::deny(TicketOp::StartProgress, "仅 open/triaged 工单可进入执行中")
+    };
+
+    let dispatch_task = if terminal {
+        EnabledOp::deny(TicketOp::DispatchTask, "已结案工单不可再派发执行任务")
+    } else if has_live_linked_task {
+        EnabledOp::deny(TicketOp::DispatchTask, "工单已绑定运行中的执行任务，禁止重复派单")
+    } else {
+        EnabledOp::allow(TicketOp::DispatchTask)
+    };
+
+    let resolve = if terminal {
+        EnabledOp::deny(TicketOp::Resolve, "工单已结案")
+    } else if needs_review && !has_valid_ok_review {
+        EnabledOp::deny(
+            TicketOp::Resolve,
+            "工程类工单必须先由独立 Reviewer 生成 .md 审查报告并签发 verdict=\"ok\" 的 ReviewReceipt 后才可 resolve",
+        )
+    } else {
+        EnabledOp::allow(TicketOp::Resolve)
+    };
+
+    let reject = if terminal {
+        EnabledOp::deny(TicketOp::Reject, "工单已结案")
+    } else {
+        EnabledOp::allow(TicketOp::Reject)
+    };
+
+    vec![triage, start_progress, dispatch_task, resolve, reject]
+}
+
+/// Pure state-transition validator for `TicketStatus` edges (`ticket.update` / `resolve` / `reject`).
+pub fn evaluate_ticket_transition(
+    rec: &TicketRecord,
+    target: TicketStatus,
+    has_valid_ok_review: bool,
+) -> Result<TicketStatus, String> {
+    if rec.status == target {
+        return Ok(target);
+    }
+    if is_ticket_terminal(rec.status) {
+        return Err(format!(
+            "[ERP 工单状态机拒绝] Ticket `{}` 已处于终态（{:?}），禁止通过状态更新回退为 {:?}。",
+            rec.ticket_id, rec.status, target
+        ));
+    }
+    match (rec.status, target) {
+        (TicketStatus::Open, TicketStatus::Triaged | TicketStatus::InProgress | TicketStatus::Rejected)
+        | (TicketStatus::Triaged, TicketStatus::Open | TicketStatus::InProgress | TicketStatus::Rejected)
+        | (TicketStatus::InProgress, TicketStatus::Open | TicketStatus::Triaged | TicketStatus::Rejected) => Ok(target),
+        (TicketStatus::Open | TicketStatus::Triaged | TicketStatus::InProgress, TicketStatus::Resolved) => {
+            if ticket_kind_requires_review(&rec.kind) && !has_valid_ok_review {
+                Err(format!(
+                    "[ERP 工单状态机拒绝] Ticket `{}`（类型 `{}`）进入 Resolved 前必须具备独立 Reviewer 签发的有效 .md ReviewReceipt（verdict=\"ok\"）。",
+                    rec.ticket_id, rec.kind
+                ))
+            } else {
+                Ok(TicketStatus::Resolved)
+            }
+        }
+        (from, to) => Err(format!(
+            "[ERP 工单状态机拒绝] Ticket `{}` 不允许非法状态转移：{:?} -> {:?}。",
+            rec.ticket_id, from, to
+        )),
+    }
+}
+
+/// Pure, IO-free single-entry fold step for `tickets.jsonl`.
+pub fn apply_ticket_journal_entry(by_id: &mut HashMap<String, TicketRecord>, entry: &JournalEntry) {
+    let d = &entry.data;
+    let str_f = |k: &str| d.get(k).and_then(|v| v.as_str()).map(ToString::to_string);
+    match entry.kind.as_str() {
+        "ticket.created" => {
+            let obj = Value::Object(d.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+            if let Ok(rec) = serde_json::from_value::<TicketRecord>(obj) {
+                by_id.insert(rec.ticket_id.clone(), rec);
+            }
+        }
+        "ticket.updated" => {
+            if let Some(tid) = str_f("ticketId") {
+                if let Some(rec) = by_id.get_mut(&tid) {
+                    if let Some(st) = d
+                        .get("status")
+                        .and_then(|v| serde_json::from_value::<TicketStatus>(v.clone()).ok())
+                    {
+                        rec.status = st;
+                    }
+                    if let Some(lt) = str_f("linkedTaskId") {
+                        let trimmed = lt.trim();
+                        rec.linked_task_id = if trimmed.is_empty() {
+                            None
+                        } else {
+                            Some(trimmed.to_string())
+                        };
+                    }
+                    if let Some(note) = str_f("note") {
+                        rec.resolution = Some(note);
+                    }
+                    rec.updated_at = entry.ts.clone();
+                }
+            }
+        }
+        "ticket.resolved" => {
+            if let Some(tid) = str_f("ticketId") {
+                if let Some(rec) = by_id.get_mut(&tid) {
+                    rec.status = TicketStatus::Resolved;
+                    if let Some(res) = str_f("summary").or_else(|| str_f("resolution")) {
+                        rec.summary = Some(res.clone());
+                        rec.resolution = Some(res);
+                    }
+                    rec.updated_at = entry.ts.clone();
+                }
+            }
+        }
+        "ticket.rejected" => {
+            if let Some(tid) = str_f("ticketId") {
+                if let Some(rec) = by_id.get_mut(&tid) {
+                    rec.status = TicketStatus::Rejected;
+                    if let Some(res) = str_f("summary")
+                        .or_else(|| str_f("reason"))
+                        .or_else(|| str_f("resolution"))
+                    {
+                        rec.summary = Some(res.clone());
+                        rec.resolution = Some(res);
+                    }
+                    rec.updated_at = entry.ts.clone();
+                }
+            }
+        }
+        "ticket.review_receipt" => {
+            if let Some(tid) = str_f("ticketId") {
+                if let Some(rec) = by_id.get_mut(&tid) {
+                    if let Some(rv) = d.get("receipt") {
+                        if let Ok(receipt) =
+                            serde_json::from_value::<ha_types::ReviewReceipt>(rv.clone())
+                        {
+                            if !rec
+                                .review_receipts
+                                .iter()
+                                .any(|existing| existing.receipt_id == receipt.receipt_id)
+                            {
+                                rec.review_receipts.push(receipt);
+                            }
+                            rec.updated_at = entry.ts.clone();
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Pure, deterministic fold over a slice of ticket journal entries.
+pub fn fold_ticket_journal(entries: &[JournalEntry]) -> TicketProjection {
+    let mut by_id: HashMap<String, TicketRecord> = HashMap::new();
+    for entry in entries {
+        apply_ticket_journal_entry(&mut by_id, entry);
+    }
+    let mut tickets: Vec<TicketRecord> = by_id.into_values().collect();
+    tickets.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then_with(|| a.ticket_id.cmp(&b.ticket_id))
+    });
+    TicketProjection { tickets }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_ticket(kind: &str, status: TicketStatus) -> TicketRecord {
+        TicketRecord {
+            ticket_id: "tkt-p1-0001".into(),
+            parent_ticket_id: None,
+            project_id: "p1".into(),
+            kind: kind.into(),
+            title: "demo".into(),
+            description: "desc".into(),
+            status,
+            assignee_agent_key: "p1:explicit".into(),
+            from_agent_key: "user".into(),
+            from_project_id: None,
+            from_task_id: None,
+            linked_task_id: None,
+            remote_origin: None,
+            bug_ids: vec![],
+            review_receipts: vec![],
+            summary: None,
+            resolution: None,
+            created_at: "2026-12-09T00:00:00Z".into(),
+            updated_at: "2026-12-09T00:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn ticket_fsm_separates_enabled_ops_and_enforces_legal_edges() {
+        assert!(classify_ticket_dispatch_kind("task").is_err());
+        assert!(!classify_ticket_dispatch_kind("simple").unwrap().require_bug_ids);
+        assert!(classify_ticket_dispatch_kind("debug").unwrap().require_bug_ids);
+
+        let dbg = mk_ticket("debug", TicketStatus::InProgress);
+        let ops_no_rev = enabled_ticket_operations(&dbg, true, false);
+        assert!(!ops_no_rev.iter().find(|o| o.op == TicketOp::Resolve).unwrap().enabled);
+        assert!(!ops_no_rev.iter().find(|o| o.op == TicketOp::DispatchTask).unwrap().enabled);
+        assert!(ops_no_rev.iter().find(|o| o.op == TicketOp::Reject).unwrap().enabled);
+        assert!(evaluate_ticket_transition(&dbg, TicketStatus::Resolved, false).is_err());
+        assert!(evaluate_ticket_transition(&dbg, TicketStatus::Resolved, true).is_ok());
+
+        // Terminal ticket cannot transition back to InProgress
+        let done = mk_ticket("debug", TicketStatus::Resolved);
+        assert!(evaluate_ticket_transition(&done, TicketStatus::InProgress, true).is_err());
+    }
+}

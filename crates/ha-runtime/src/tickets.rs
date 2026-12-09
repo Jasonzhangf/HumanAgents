@@ -2,7 +2,7 @@ use crate::CreateTrustLevel;
 use crate::KernelRuntime;
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
-    default_explicit_agent_for_project, project_id_from_agent_key, ConsoleAgentRole, JournalEntry,
+    default_explicit_agent_for_project, project_id_from_agent_key, ConsoleAgentRole,
     KernelError, TaskStage, TicketRecord, TicketStatus,
 };
 use serde_json::{json, Value};
@@ -10,121 +10,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct TicketProjection {
-    pub tickets: Vec<TicketRecord>,
-}
-
-impl TicketProjection {
-    pub fn filter_by_project(&self, project_id: Option<&str>) -> Vec<TicketRecord> {
-        self.tickets
-            .iter()
-            .filter(|t| project_id.map(|p| t.project_id == p).unwrap_or(true))
-            .cloned()
-            .collect()
-    }
-}
-
-/// Pure, IO-free single-entry fold step for `tickets.jsonl`.
-pub fn apply_ticket_journal_entry(by_id: &mut HashMap<String, TicketRecord>, entry: &JournalEntry) {
-    let d = &entry.data;
-    let str_f = |k: &str| d.get(k).and_then(|v| v.as_str()).map(ToString::to_string);
-    match entry.kind.as_str() {
-        "ticket.created" => {
-            let obj = Value::Object(d.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
-            if let Ok(rec) = serde_json::from_value::<TicketRecord>(obj) {
-                by_id.insert(rec.ticket_id.clone(), rec);
-            }
-        }
-        "ticket.updated" => {
-            if let Some(tid) = str_f("ticketId") {
-                if let Some(rec) = by_id.get_mut(&tid) {
-                    if let Some(st) = d
-                        .get("status")
-                        .and_then(|v| serde_json::from_value::<TicketStatus>(v.clone()).ok())
-                    {
-                        rec.status = st;
-                    }
-                    if let Some(lt) = str_f("linkedTaskId") {
-                        let trimmed = lt.trim();
-                        rec.linked_task_id = if trimmed.is_empty() {
-                            None
-                        } else {
-                            Some(trimmed.to_string())
-                        };
-                    }
-                    if let Some(note) = str_f("note") {
-                        rec.resolution = Some(note);
-                    }
-                    rec.updated_at = entry.ts.clone();
-                }
-            }
-        }
-        "ticket.resolved" => {
-            if let Some(tid) = str_f("ticketId") {
-                if let Some(rec) = by_id.get_mut(&tid) {
-                    rec.status = TicketStatus::Resolved;
-                    if let Some(res) = str_f("summary").or_else(|| str_f("resolution")) {
-                        rec.summary = Some(res.clone());
-                        rec.resolution = Some(res);
-                    }
-                    rec.updated_at = entry.ts.clone();
-                }
-            }
-        }
-        "ticket.rejected" => {
-            if let Some(tid) = str_f("ticketId") {
-                if let Some(rec) = by_id.get_mut(&tid) {
-                    rec.status = TicketStatus::Rejected;
-                    if let Some(res) = str_f("summary")
-                        .or_else(|| str_f("reason"))
-                        .or_else(|| str_f("resolution"))
-                    {
-                        rec.summary = Some(res.clone());
-                        rec.resolution = Some(res);
-                    }
-                    rec.updated_at = entry.ts.clone();
-                }
-            }
-        }
-        "ticket.review_receipt" => {
-            if let Some(tid) = str_f("ticketId") {
-                if let Some(rec) = by_id.get_mut(&tid) {
-                    if let Some(rv) = d.get("receipt") {
-                        if let Ok(receipt) =
-                            serde_json::from_value::<ha_types::ReviewReceipt>(rv.clone())
-                        {
-                            if !rec
-                                .review_receipts
-                                .iter()
-                                .any(|existing| existing.receipt_id == receipt.receipt_id)
-                            {
-                                rec.review_receipts.push(receipt);
-                            }
-                            rec.updated_at = entry.ts.clone();
-                        }
-                    }
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Pure, deterministic fold over a slice of ticket journal entries.
-pub fn fold_ticket_journal(entries: &[JournalEntry]) -> TicketProjection {
-    let mut by_id: HashMap<String, TicketRecord> = HashMap::new();
-    for entry in entries {
-        apply_ticket_journal_entry(&mut by_id, entry);
-    }
-    let mut tickets: Vec<TicketRecord> = by_id.into_values().collect();
-    tickets.sort_by(|a, b| {
-        b.updated_at
-            .cmp(&a.updated_at)
-            .then_with(|| a.ticket_id.cmp(&b.ticket_id))
-    });
-    TicketProjection { tickets }
-}
+pub use ha_operators::fsm::{
+    apply_ticket_journal_entry, fold_ticket_journal, TicketProjection,
+};
 
 impl KernelRuntime {
     fn tickets_journal_path(&self) -> PathBuf {
@@ -904,6 +792,28 @@ impl KernelRuntime {
             .into_iter()
             .find(|t| t.ticket_id == ticket_id)
             .ok_or_else(|| KernelError::Invalid(format!("unknown ticket: {ticket_id}")))?;
+        if let Some(st) = status {
+            let has_valid_ok_review = if st == TicketStatus::Resolved {
+                existing
+                    .review_receipts
+                    .last()
+                    .map(|latest| {
+                        latest.verdict == "ok"
+                            && latest
+                                .report_path
+                                .as_deref()
+                                .map(|rp| {
+                                    ha_operators::review_op::validate_review_report_file(rp).is_ok()
+                                })
+                                .unwrap_or(false)
+                    })
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+            ha_operators::fsm::evaluate_ticket_transition(&existing, st, has_valid_ok_review)
+                .map_err(KernelError::Invalid)?;
+        }
         let mut data = BTreeMap::new();
         data.insert("ticketId".into(), Value::String(ticket_id.to_string()));
         data.insert("actor".into(), Value::String(actor.to_string()));
@@ -1125,13 +1035,19 @@ impl KernelRuntime {
                     );
                 } else if !has_other_active {
                     if let Some(existing_bug) = self.get_bug(bid) {
-                        // Never revert an already Resolved/Closed bug when an obsolete zombie ticket is rejected.
-                        if !existing_bug.status.is_closed_like() {
-                            let revert_status = if existing_bug.reopen_count > 0 {
-                                ha_types::BugStatus::Reopened
-                            } else {
-                                ha_types::BugStatus::Open
-                            };
+                        // Single-owner FSM check: never revert an already Resolved/Closed bug when an obsolete zombie ticket is rejected.
+                        let revert_status = if existing_bug.reopen_count > 0 {
+                            ha_types::BugStatus::Reopened
+                        } else {
+                            ha_types::BugStatus::Open
+                        };
+                        if ha_operators::fsm::evaluate_bug_transition(
+                            &existing_bug,
+                            revert_status.clone(),
+                            true,
+                        )
+                        .is_ok()
+                        {
                             let _ = self.update_bug(
                                 bid,
                                 Some(revert_status),
@@ -1707,6 +1623,77 @@ mod stage2a_ticket_fold_tests {
             rx.try_recv().is_err(),
             "cold/hot reads must not emit SSE business notifications"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn update_structured_ticket_enforces_ticket_fsm_terminal_and_review_guards() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-ticket-fsm-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let proj_dir = dir.join("proj-fsm");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.join("data")),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let ws = rt.create_workspace("fsm-proj", &proj_dir.to_string_lossy());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit = ha_types::default_explicit_agent_for_project(&proj_id);
+        let bug = rt
+            .create_bug(
+                Some(&proj_id),
+                ha_types::BugKind::Bug,
+                "fsm-guard-bug",
+                "desc",
+                Some("P1"),
+                None,
+                vec![],
+                vec![],
+                "user",
+            )
+            .unwrap();
+        let tkt = rt
+            .create_structured_ticket_with_bugs(
+                &proj_id,
+                "bug",
+                "Fix FSM bug",
+                "desc",
+                Some(&explicit),
+                "user",
+                None,
+                &[bug.bug_id.clone()],
+            )
+            .unwrap();
+        // Engineering ticket cannot transition to Resolved via ticket.update without a valid .md ReviewReceipt
+        let err_no_rev = rt
+            .update_structured_ticket(
+                &tkt.ticket_id,
+                &explicit,
+                Some(TicketStatus::Resolved),
+                None,
+                Some("attempting bypass"),
+            )
+            .expect_err("engineering ticket must not jump to Resolved without ReviewReceipt");
+        assert!(err_no_rev.to_string().contains("ReviewReceipt"));
+
+        // Rejecting moves it to terminal Rejected; subsequent transition back to InProgress must be rejected by FSM
+        rt.resolve_or_reject_ticket(&tkt.ticket_id, &explicit, true, "duplicate")
+            .unwrap();
+        let err_terminal = rt
+            .update_structured_ticket(
+                &tkt.ticket_id,
+                &explicit,
+                Some(TicketStatus::InProgress),
+                None,
+                Some("illegal revert"),
+            )
+            .expect_err("terminal ticket must not revert to InProgress");
+        assert!(err_terminal.to_string().contains("终态"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

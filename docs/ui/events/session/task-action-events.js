@@ -842,6 +842,13 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       await refreshAll();
       return;
     }
+    const reopenBtn = e.target.closest('button[data-reopen-task]');
+    if (reopenBtn) {
+      reopenBtn.disabled = true;
+      await apiClient.reopenTask(reopenBtn.getAttribute('data-reopen-task'));
+      await refreshAll();
+      return;
+    }
     const startBtn = e.target.closest('button[data-start-task]');
     if (startBtn) {
       await apiClient.startTask(startBtn.getAttribute('data-start-task'));

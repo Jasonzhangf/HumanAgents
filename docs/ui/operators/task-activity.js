@@ -217,3 +217,33 @@ export function tickLiveActivityTimers(root = document) {
     }
   }
 }
+
+/**
+ * Single frontend consumer for backend FSM `availableOperations` & `boardLane`.
+ * Keeps UI button visibility and Board lane grouping strictly aligned with `ha-operators::fsm`.
+ */
+export function isTaskOpEnabled(task, opName, legacyFallback = false) {
+  const ops = task?.availableOperations;
+  if (Array.isArray(ops) && ops.length > 0) {
+    const found = ops.find((entry) => entry && entry.op === opName);
+    return Boolean(found && found.enabled);
+  }
+  return Boolean(legacyFallback);
+}
+
+export function getTaskOpDisabledReason(task, opName) {
+  const ops = task?.availableOperations;
+  if (!Array.isArray(ops)) return '';
+  const found = ops.find((entry) => entry && entry.op === opName);
+  return found && !found.enabled && found.reason ? String(found.reason) : '';
+}
+
+export function resolveBoardLane(task) {
+  if (task?.boardLane) return String(task.boardLane);
+  if (task?.archived) return 'archived';
+  if (task?.stage === 'closed') return 'completed';
+  if (task?.status === 'running') return 'running';
+  if (['created', 'queued', 'waiting', 'blocked'].includes(task?.status)) return 'waiting';
+  if (task?.status === 'ready_for_review') return 'ready_for_review';
+  return 'completed';
+}

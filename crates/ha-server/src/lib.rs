@@ -301,6 +301,7 @@ pub fn build_router_with_options(
         .route("/api/browser/input", post(routes::api::post_browser_input))
         .route("/api/browser/takeover-intent", post(routes::api::post_browser_takeover_intent))
         .route("/api/tasks/{id}/resume", post(routes::api::resume_task))
+        .route("/api/tasks/{id}/reopen", post(routes::api::reopen_task))
         .route("/api/tasks/{id}/start", post(routes::api::resume_task))
         .route("/api/tasks/{id}/steer", post(routes::api::steer_task))
         .route("/api/tasks/{id}/checkpoints", get(routes::api::get_checkpoints))

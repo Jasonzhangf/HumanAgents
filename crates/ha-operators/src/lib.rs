@@ -17,6 +17,7 @@ pub mod design_op;
 pub mod dispatch_log_op;
 pub mod error_sample_op;
 pub mod escalation_op;
+pub mod fsm;
 pub mod inbox_op;
 pub mod intake_op;
 pub mod model_sample_op;
@@ -46,6 +47,7 @@ pub mod pure {
     pub use crate::context_op;
     pub use crate::design_op;
     pub use crate::escalation_op;
+    pub use crate::fsm;
     pub use crate::inbox_op;
     pub use crate::intake_op;
     pub use crate::ota_op;

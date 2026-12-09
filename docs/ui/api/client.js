@@ -637,6 +637,11 @@ export const apiClient = {
     headers: { 'content-type': 'application/json' },
     body: '{}',
   }),
+  reopenTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/reopen`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  }),
   startTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/start`, { method: 'POST' }),
   getTaskDetail: (taskId, detailId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/detail/${encodeURIComponent(detailId)}`).catch(() => null),
   searchArchivedTasks: (q, agentKey) => {

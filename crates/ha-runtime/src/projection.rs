@@ -66,6 +66,9 @@ pub struct ProjectedTask {
     pub last_activity_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stall_diagnosis: Option<CallChainStallDiagnosis>,
+    pub board_lane: ha_operators::fsm::BoardLane,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub available_operations: Vec<ha_operators::fsm::EnabledOp<ha_operators::fsm::TaskOp>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audit_advice: Option<crate::ApprovalAuditAdvice>,
 }
@@ -285,6 +288,38 @@ impl KernelRuntime {
             DEFAULT_STALL_SUSPECT_SECS,
             chrono::Utc::now(),
         );
+        let (has_live_subtasks, is_paused) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let live_kids = st.tasks.values().any(|c| {
+                !c.archived
+                    && c.parent_task_id.as_deref() == Some(effective.task_id.as_str())
+                    && matches!(
+                        Self::effective_task_status_in_state(&st, c),
+                        TaskStatus::Created
+                            | TaskStatus::Queued
+                            | TaskStatus::Running
+                            | TaskStatus::Waiting
+                            | TaskStatus::Blocked
+                    )
+            });
+            let paused = Self::is_task_inference_paused_in_state(&st, &effective);
+            (live_kids, paused)
+        };
+        let is_agent_issued = effective
+            .creator_id
+            .as_deref()
+            .map(|c| !c.trim().is_empty() && c != "user")
+            .unwrap_or(false);
+        let board_lane = ha_operators::fsm::classify_board_lane(&effective);
+        let available_operations = ha_operators::fsm::enabled_task_operations(
+            &effective,
+            &ha_operators::fsm::TaskOpContext {
+                is_agent_issued,
+                has_live_subtasks,
+                waiting_on_timer,
+                is_paused,
+            },
+        );
         ProjectedTask {
             snapshot: effective,
             runtime_status,
@@ -293,6 +328,8 @@ impl KernelRuntime {
             live_stats,
             last_activity_at,
             stall_diagnosis,
+            board_lane,
+            available_operations,
             audit_advice,
         }
     }
@@ -927,28 +964,31 @@ impl KernelRuntime {
         let tickets = self.list_structured_tickets(project_id);
         let approvals = self.list_pending_approvals_for_agent(Some(caller_agent_key));
         let mut lanes = serde_json::Map::new();
-        let lane = |pred: fn(TaskStatus) -> bool| -> Vec<Value> {
+        let lane = |target_lane: ha_operators::fsm::BoardLane| -> Vec<Value> {
             tasks
                 .iter()
-                .filter(|t| pred(t.snapshot.status))
+                .filter(|t| t.board_lane == target_lane)
                 .map(|t| {
                     json!({
                         "taskId": t.snapshot.task_id,
                         "ticketId": t.snapshot.ticket_id,
                         "title": t.snapshot.title,
                         "status": t.snapshot.status,
+                        "boardLane": t.board_lane,
                         "semanticStage": t.semantic_stage,
                         "agentKey": t.snapshot.agent_key,
                         "currentOwner": t.snapshot.current_owner,
                         "updatedAt": t.snapshot.updated_at,
+                        "lastActivityAt": t.last_activity_at,
+                        "availableOperations": t.available_operations,
                     })
                 })
                 .collect()
         };
-        lanes.insert("running".into(), json!(lane(|s| matches!(s, TaskStatus::Running | TaskStatus::Queued))));
-        lanes.insert("waiting".into(), json!(lane(|s| matches!(s, TaskStatus::Waiting | TaskStatus::Blocked))));
-        lanes.insert("readyForReview".into(), json!(lane(|s| s == TaskStatus::ReadyForReview)));
-        lanes.insert("completedRecent".into(), json!(lane(|s| matches!(s, TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Stopped)).into_iter().take(12).collect::<Vec<_>>()));
+        lanes.insert("running".into(), json!(lane(ha_operators::fsm::BoardLane::Running)));
+        lanes.insert("waiting".into(), json!(lane(ha_operators::fsm::BoardLane::Waiting)));
+        lanes.insert("readyForReview".into(), json!(lane(ha_operators::fsm::BoardLane::ReadyForReview)));
+        lanes.insert("completedRecent".into(), json!(lane(ha_operators::fsm::BoardLane::Completed).into_iter().take(12).collect::<Vec<_>>()));
 
         json!({
             "projectId": project_id,
