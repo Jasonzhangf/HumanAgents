@@ -1142,6 +1142,189 @@ fn inbox_complete_zero_transitions_do_not_write_or_publish() {
     );
 }
 
+#[test]
+fn inbox_claim_replay_does_not_write_or_publish() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let fixture = runtime.block_on(Fixture::new());
+    let target = format!("{}:implicit", fixture.pid);
+    let path = fixture.inbox_path();
+    let enqueue = |title: &str, dedupe: &str| InboxEnqueueInput {
+        target_agent_key: target.clone(),
+        project_id: Some(fixture.pid.clone()),
+        category: InboxCategory::Task,
+        priority: InboxPriority::P3,
+        title: title.into(),
+        summary: "BUG0103 claim replay fixture".into(),
+        source: "user".into(),
+        dedupe_key: Some(dedupe.into()),
+        ref_task_id: None,
+        ref_ticket_id: None,
+    };
+    let (first, _) = fixture
+        .rt
+        .enqueue_inbox_item(enqueue("First claim report", "bug0103-0155-first"))
+        .expect("persist first taskless item");
+    let (second, _) = fixture
+        .rt
+        .enqueue_inbox_item(enqueue("Second queued report", "bug0103-0155-second"))
+        .expect("persist second taskless item");
+    let initial_claim = fixture
+        .rt
+        .claim_inbox_items(Some(&target), &[first.id.clone()], Some("first-claimer"))
+        .expect("claim first fixture item");
+    assert_eq!(initial_claim.len(), 1);
+    assert_eq!(initial_claim[0].status, InboxItemStatus::Claimed);
+    assert_eq!(
+        initial_claim[0].claimed_by_task_id.as_deref(),
+        Some("first-claimer")
+    );
+    assert!(initial_claim[0].claimed_at.is_some());
+    let first_before = serde_json::to_value(&initial_claim[0]).unwrap();
+    let live_snapshot =
+        || serde_json::to_value(fixture.rt.list_inbox_items(None, None, true)).unwrap();
+    let live_before = live_snapshot();
+    let healthy_bytes = std::fs::read(&path).expect("read healthy inbox");
+    let saved = fixture.rt.config.data_root.join("agent-inbox.json.saved");
+    std::fs::rename(&path, &saved).expect("move healthy inbox aside");
+    let probe_error = fixture.inject_directory();
+    let assert_fault_unchanged = || {
+        assert_eq!(
+            live_snapshot(),
+            live_before,
+            "failed Claim must not mutate live state"
+        );
+        assert_eq!(std::fs::read(&saved).unwrap(), healthy_bytes);
+        assert!(
+            path.is_dir(),
+            "failed Claim must preserve the faulted destination"
+        );
+        assert_eq!(std::fs::read_dir(&path).unwrap().count(), 0);
+    };
+    let mut events = fixture.rt.subscribe_events();
+
+    for caller in ["first-claimer", "different-claimer"] {
+        match fixture
+            .rt
+            .claim_inbox_items(Some(&target), &[first.id.clone()], Some(caller))
+        {
+            Err(KernelError::Invalid(message)) => {
+                assert_eq!(message, "未找到可认领（queued）的待办项");
+            }
+            other => {
+                panic!("repeated Claim by {caller} must return exact Invalid before IO: {other:?}")
+            }
+        }
+        assert_fault_unchanged();
+        assert!(
+            inbox_events(&mut events).is_empty(),
+            "denied Claim must not publish"
+        );
+        println!("BUG0103 replay caller={caller} exact Invalid; no state/disk/publication change");
+    }
+
+    match fixture.rt.claim_inbox_items(
+        Some(&target),
+        &[first.id.clone(), second.id.clone()],
+        Some("different-claimer"),
+    ) {
+        Err(KernelError::Io(error)) => {
+            assert_eq!(error.kind(), probe_error.kind());
+            assert_eq!(error.raw_os_error(), probe_error.raw_os_error());
+            println!("BUG0103 mixed Claim original rename error={error}");
+        }
+        other => panic!("eligible mixed Claim must expose the real rename IO: {other:?}"),
+    }
+    assert_fault_unchanged();
+    assert!(
+        inbox_events(&mut events).is_empty(),
+        "failed mixed Claim must not publish"
+    );
+    assert!(
+        std::fs::read_dir(&fixture.rt.config.data_root)
+            .unwrap()
+            .map(|entry| entry.expect("read owned data directory"))
+            .all(|entry| !entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("agent-inbox.tmp-")),
+        "failed atomic writer must clean its temporary file"
+    );
+
+    fixture.restore_directory();
+    std::fs::rename(&saved, &path).expect("restore healthy inbox");
+    #[cfg(unix)]
+    let metadata_before = std::fs::metadata(&path).expect("stat restored inbox");
+    for caller in ["first-claimer", "different-claimer"] {
+        match fixture
+            .rt
+            .claim_inbox_items(Some(&target), &[first.id.clone()], Some(caller))
+        {
+            Err(KernelError::Invalid(message)) => {
+                assert_eq!(message, "未找到可认领（queued）的待办项");
+            }
+            other => panic!("healthy repeated Claim must return exact Invalid: {other:?}"),
+        }
+        assert_eq!(live_snapshot(), live_before);
+        assert_eq!(std::fs::read(&path).unwrap(), healthy_bytes);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let after = std::fs::metadata(&path).expect("stat after healthy replay");
+            assert_eq!(
+                (after.dev(), after.ino()),
+                (metadata_before.dev(), metadata_before.ino()),
+                "denied Claim must not rewrite the healthy file"
+            );
+        }
+        assert!(
+            inbox_events(&mut events).is_empty(),
+            "healthy replay must not publish"
+        );
+    }
+
+    let mixed = fixture
+        .rt
+        .claim_inbox_items(
+            Some(&target),
+            &[first.id.clone(), second.id.clone()],
+            Some("different-claimer"),
+        )
+        .expect("healthy mixed Claim persists only the queued item");
+    assert_eq!(mixed.len(), 1);
+    assert_eq!(mixed[0].id, second.id);
+    assert_eq!(mixed[0].status, InboxItemStatus::Claimed);
+    assert_eq!(
+        mixed[0].claimed_by_task_id.as_deref(),
+        Some("different-claimer")
+    );
+    assert!(mixed[0].claimed_at.is_some());
+    let live = fixture.rt.list_inbox_items(None, None, true);
+    let disk: Vec<AgentInboxItem> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for items in [&live, &disk] {
+        assert_eq!(items.len(), 2);
+        assert_eq!(
+            serde_json::to_value(items.iter().find(|it| it.id == first.id).unwrap()).unwrap(),
+            first_before,
+            "mixed Claim must preserve the entire already-claimed item"
+        );
+        assert_eq!(
+            serde_json::to_value(items.iter().find(|it| it.id == second.id).unwrap()).unwrap(),
+            serde_json::to_value(&mixed[0]).unwrap()
+        );
+    }
+    let published = inbox_events(&mut events);
+    assert_eq!(published.len(), 1);
+    assert_eq!(published[0]["data"]["action"], "claimed");
+    assert_eq!(published[0]["data"]["ids"], json!([second.id]));
+    println!(
+        "BUG0103 healthy mixed Claim only item={} action={} ids={}",
+        mixed[0].id, published[0]["data"]["action"], published[0]["data"]["ids"]
+    );
+}
+
 fn assert_original_item(fixture: &Fixture, target: &str, original: &AgentInboxItem) {
     let items = fixture
         .rt

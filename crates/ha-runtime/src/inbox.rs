@@ -214,8 +214,6 @@ impl KernelRuntime {
                     it.claimed_at = Some(now.clone());
                     it.updated_at = now.clone();
                     claimed.push(it.clone());
-                } else if it.status == InboxItemStatus::Claimed {
-                    claimed.push(it.clone());
                 }
             }
             if claimed.is_empty() {
