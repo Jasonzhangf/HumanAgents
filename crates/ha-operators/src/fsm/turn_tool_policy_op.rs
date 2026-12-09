@@ -61,17 +61,24 @@ pub enum TurnToolAuthDecision {
 
 /// Pure single source of truth for resolving role/subagent tool definitions (used by both live turns
 /// and `debug_context_projection` so debug context never drifts from runtime execution).
+/// When ownership has been handed back to `Explicit` or `Ceo` (e.g. orphan subagent review/closure),
+/// `subagent_role` read-only restrictions MUST NOT strip `Explicit`/`Ceo` management tools.
 pub fn resolve_role_tool_definitions(
     role: ConsoleAgentRole,
     subagent_role: Option<SubagentRole>,
 ) -> Vec<ToolDefinition> {
-    let allowed = subagent_role
+    let effective_subagent = if matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit) {
+        None
+    } else {
+        subagent_role
+    };
+    let allowed = effective_subagent
         .and_then(read_only_subagent_tools)
         .unwrap_or_else(|| default_allowed_tools(role));
-    let is_reviewer = subagent_role == Some(SubagentRole::Reviewer);
-    let is_auditor = subagent_role == Some(SubagentRole::Auditor);
+    let is_reviewer = effective_subagent == Some(SubagentRole::Reviewer);
+    let is_auditor = effective_subagent == Some(SubagentRole::Auditor);
     let tool_source_role = if matches!(
-        subagent_role,
+        effective_subagent,
         Some(SubagentRole::Auditor | SubagentRole::Reviewer | SubagentRole::Planner)
     ) {
         ConsoleAgentRole::Implicit
@@ -97,16 +104,20 @@ pub fn resolve_role_tool_definitions(
 pub fn resolve_turn_tool_policy(input: &TurnToolPolicyInput<'_>) -> TurnToolPolicy {
     let is_design_agent = input.is_design_agent;
     let is_design_author = is_design_agent && !input.write_scope.is_empty();
-    let is_reviewer_subagent = input.subagent_role == Some(SubagentRole::Reviewer);
-    let is_auditor_subagent = input.subagent_role == Some(SubagentRole::Auditor);
+    let effective_subagent = if matches!(input.role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit) {
+        None
+    } else {
+        input.subagent_role
+    };
+    let is_reviewer_subagent = effective_subagent == Some(SubagentRole::Reviewer);
+    let is_auditor_subagent = effective_subagent == Some(SubagentRole::Auditor);
 
     let allowed_names: &'static [&'static str] = if is_design_author {
         DESIGN_AUTHOR_ALLOWED_TOOLS
     } else if is_design_agent {
         DESIGN_READONLY_ALLOWED_TOOLS
     } else {
-        input
-            .subagent_role
+        effective_subagent
             .and_then(read_only_subagent_tools)
             .unwrap_or_else(|| default_allowed_tools(input.role))
     };
@@ -117,7 +128,7 @@ pub fn resolve_turn_tool_policy(input: &TurnToolPolicyInput<'_>) -> TurnToolPoli
             .filter(|t| allowed_names.contains(&t.name.as_str()))
             .collect()
     } else {
-        resolve_role_tool_definitions(input.role, input.subagent_role)
+        resolve_role_tool_definitions(input.role, effective_subagent)
     };
 
     let allow_ask_user = input.is_active_ceo_node && !is_reviewer_subagent && !is_auditor_subagent;

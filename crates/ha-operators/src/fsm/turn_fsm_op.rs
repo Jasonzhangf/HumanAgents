@@ -300,16 +300,6 @@ pub fn evaluate_turn_model_output(
     TurnStepDecision::CompletePlainText
 }
 
-/// Pure error/failover transition decision when a provider call fails after retry budget is exhausted.
-pub fn evaluate_turn_provider_error(aborted: bool, has_fallback: bool) -> TurnErrorDecision {
-    let kind = if aborted {
-        TurnErrorKind::Aborted
-    } else {
-        TurnErrorKind::Unknown
-    };
-    evaluate_turn_error_transition(kind, has_fallback)
-}
-
 /// Pure typed error/failover transition evaluator with explicit `TurnErrorKind::Unknown` handling:
 /// - `Aborted` -> `Abort`
 /// - `Client4xx` -> `Failover` if backup exists, otherwise `FailTerminal`
@@ -526,13 +516,16 @@ mod tests {
         assert!(!exec_ops.iter().find(|o| o.op == TurnOp::CallModel).unwrap().enabled);
         assert!(!exec_ops.iter().find(|o| o.op == TurnOp::Finalize).unwrap().enabled);
 
-        assert_eq!(evaluate_turn_provider_error(true, true), TurnErrorDecision::Abort);
         assert_eq!(
-            evaluate_turn_provider_error(false, true),
+            evaluate_turn_error_transition(TurnErrorKind::Aborted, true),
+            TurnErrorDecision::Abort
+        );
+        assert_eq!(
+            evaluate_turn_error_transition(TurnErrorKind::StreamDecode, true),
             TurnErrorDecision::Failover { delay_secs: 2 }
         );
         assert_eq!(
-            evaluate_turn_provider_error(false, false),
+            evaluate_turn_error_transition(TurnErrorKind::StreamDecode, false),
             TurnErrorDecision::FailTerminal
         );
         assert_eq!(compute_transient_retry_limit(false), 3);

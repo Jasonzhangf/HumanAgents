@@ -330,9 +330,14 @@ impl KernelRuntime {
                     .map(|tkt| it.ref_ticket_id.as_deref() == Some(tkt))
                     .unwrap_or(false);
                 if task_match || ticket_match {
-                    it.status = InboxItemStatus::Done;
-                    it.updated_at = now.clone();
-                    closed_ids.push(it.id.clone());
+                    if let Ok(next_st) = ha_operators::fsm::evaluate_inbox_transition(
+                        it.status,
+                        ha_operators::fsm::InboxOp::Complete,
+                    ) {
+                        it.status = next_st;
+                        it.updated_at = now.clone();
+                        closed_ids.push(it.id.clone());
+                    }
                 }
             }
             if closed_ids.is_empty() {

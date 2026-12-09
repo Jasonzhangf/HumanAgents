@@ -64,10 +64,13 @@ pub fn enabled_design_operations(
         EnabledOp::allow(DesignOp::Approve)
     };
 
-    let stop = if status == DesignSessionStatus::Running {
+    let stop = if matches!(
+        status,
+        DesignSessionStatus::Running | DesignSessionStatus::PausedForHuman
+    ) {
         EnabledOp::allow(DesignOp::Stop)
     } else {
-        EnabledOp::deny(DesignOp::Stop, "仅运行中会话可停止")
+        EnabledOp::deny(DesignOp::Stop, "仅运行中或待人工暂停会话可停止")
     };
 
     let delete = if status == DesignSessionStatus::Running {

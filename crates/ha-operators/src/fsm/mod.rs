@@ -64,10 +64,9 @@ pub use ticket_fsm_op::{
 pub use turn_fsm_op::{
     check_anti_spin_breaker, classify_turn_error_kind, compute_transient_retry_limit,
     detect_runaway_tool_spin, enabled_turn_operations, evaluate_empty_response_retry,
-    evaluate_turn_error_transition, evaluate_turn_model_output, evaluate_turn_provider_error,
-    TurnErrorDecision, TurnErrorKind, TurnLoopState, TurnModelOutputContext, TurnOp,
-    TurnStepCounters, TurnStepDecision, ANTI_SPIN_MAX_STARTS, ANTI_SPIN_WINDOW_MS,
-    MAX_AUTHORITY_NUDGES, MAX_EMPTY_RESPONSE_RETRIES,
+    evaluate_turn_error_transition, evaluate_turn_model_output, TurnErrorDecision, TurnErrorKind,
+    TurnLoopState, TurnModelOutputContext, TurnOp, TurnStepCounters, TurnStepDecision,
+    ANTI_SPIN_MAX_STARTS, ANTI_SPIN_WINDOW_MS, MAX_AUTHORITY_NUDGES, MAX_EMPTY_RESPONSE_RETRIES,
 };
 pub use turn_tool_policy_op::{
     authorize_turn_tool_calls, enabled_turn_tools, resolve_role_tool_definitions,

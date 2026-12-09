@@ -672,7 +672,7 @@ impl KernelRuntime {
 
         // Single-Entry Single-Exit (SESE) Boot Recovery Plan:
         // Compute the deterministic Execution-Authority Conservation plan via pure operator
-        // `ha_operators::task_state_op::resolve_boot_recovery_plan`:
+        // `ha_operators::fsm::resolve_boot_recovery_plan`:
         // 1. Every active/interrupted business task resumes in-place.
         // 2. Every unclosed Ticket (`Open` | `Triaged` | `InProgress`) without an already-resumed
         //    active linked task wakes its holder (at most ONE merged wakeup per holder agent).

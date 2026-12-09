@@ -529,12 +529,6 @@ impl KernelRuntime {
             session.status_message = Some("已由用户手动停止，当前无任何 Agent 在推理。".to_string());
             session.updated_at = chrono::Utc::now().to_rfc3339();
             self.persist_and_broadcast_design(&session, "design.updated");
-        } else if session.status == DesignSessionStatus::PausedForHuman {
-            session.status = DesignSessionStatus::Stopped;
-            session.active_ticket_holder_id = None;
-            session.status_message = Some("已由用户手动停止，当前无任何 Agent 在推理。".to_string());
-            session.updated_at = chrono::Utc::now().to_rfc3339();
-            self.persist_and_broadcast_design(&session, "design.updated");
         }
         Ok(session)
     }
