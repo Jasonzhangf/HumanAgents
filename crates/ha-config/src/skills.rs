@@ -18,6 +18,10 @@ pub fn builtin_skill_entries() -> &'static [(&'static str, &'static str)] {
             "concurrent-dag-scheduling",
             BUILTIN_SKILL_CONCURRENT_DAG_SCHEDULING,
         ),
+        (
+            "fsm-operator-architecture",
+            BUILTIN_SKILL_FSM_OPERATOR_ARCHITECTURE,
+        ),
         ("humanagent-cli", BUILTIN_SKILL_HUMANAGENT_CLI),
         (
             "internal-collaboration-ticket",
@@ -92,6 +96,8 @@ const BUILTIN_SKILL_CEO_EXPLICIT_ROUTING: &str =
     include_str!("../skills/ceo-explicit-routing/SKILL.md");
 const BUILTIN_SKILL_CONCURRENT_DAG_SCHEDULING: &str =
     include_str!("../skills/concurrent-dag-scheduling/SKILL.md");
+const BUILTIN_SKILL_FSM_OPERATOR_ARCHITECTURE: &str =
+    include_str!("../skills/fsm-operator-architecture/SKILL.md");
 const BUILTIN_SKILL_HUMANAGENT_CLI: &str = include_str!("../skills/humanagent-cli/SKILL.md");
 const BUILTIN_SKILL_INTERNAL_COLLABORATION_TICKET: &str =
     include_str!("../skills/internal-collaboration-ticket/SKILL.md");
