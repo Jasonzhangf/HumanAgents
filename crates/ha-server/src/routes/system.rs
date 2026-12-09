@@ -813,9 +813,19 @@ pub async fn get_agent_inbox(
         .category
         .as_deref()
         .map(ha_types::InboxCategory::from_str_loose);
-    let items = st
+    let items: Vec<Value> = st
         .runtime
-        .list_inbox_items(q.agent_key.as_deref(), cat, q.include_done);
+        .list_inbox_items(q.agent_key.as_deref(), cat, q.include_done)
+        .into_iter()
+        .map(|it| {
+            let ops = ha_operators::fsm::enabled_inbox_operations(it.status);
+            let mut val = json!(it);
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("availableOperations".into(), json!(ops));
+            }
+            val
+        })
+        .collect();
     Json(json!({
         "ok": true,
         "count": items.len(),

@@ -8,7 +8,7 @@ Before listing file edits, EVERY non-trivial plan MUST explicitly decompose the 
 
 - For Feature & Refactor plans, specify all 5 layers concisely:
   1. Target Object & Single Owner: name the core Object(s), unique identity, and single authoritative owner.
-  2. FSM Operator (zero IO): list discrete states, legal transition edges (`evaluate_transition`), terminal invariants, and the single `enabled_operations(state, ctx)` table (driving backend guards, recovery, API `availableOperations`, and UI buttons — zero duplicate state arrays). Pure stateless transforms skip FSM.
+  2. FSM Operator (zero IO): list discrete states (including fail-closed `Unknown` — never empty `_ => {}` wildcards), legal transition edges (`evaluate_transition`), terminal invariants, and the single `enabled_operations(state, ctx)` table. Specify compact API `availableOperations` projection and pure frontend table-driven rendering (`OP_UI_META[op]` + `renderOpButtons` — zero frontend status arrays). Pure stateless transforms skip FSM.
   3. Behavior Operators: list each single-responsibility behavior operator carrying out an approved Operation / `TransitionPlan` (must NOT hide cross-state branching).
   4. Thin Skeleton, Config & Single `finalize` Exit: specify how the thin skeleton wires `FSM guard (before IO) -> behavior operator -> single finalize exit` (releasing locks/resources on all normal, error, and cancel paths; preserving KV-cache prefix and `call_id` pairing if touching inference loops).
   5. Explicit Ablation List: list every scattered state `if/else`, duplicate fold/projection, redundant DTO/wrapper, or multi-exit cleanup to physically delete (never leave dual-write paths behind).

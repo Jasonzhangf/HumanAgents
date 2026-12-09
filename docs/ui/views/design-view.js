@@ -10,6 +10,7 @@ import { state } from '../state/store.js';
 import { esc, formatTimelineTime } from '../operators/task-tree.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
 import { createStickyScrollController } from '../operators/chat-scroll.js';
+import { renderOpButtons } from '../operators/op-table.js';
 
 function isLongMarkdown(text, maxChars = 360, maxLines = 7) {
   const s = String(text || '').trim();
@@ -677,15 +678,15 @@ function renderSessionDetail(session, providers, editingModels, expandedKeys) {
           ${session.docPath
             ? `<button type="button" class="subtle-btn" data-open-doc="${esc(session.docPath)}">预览 design.md</button>`
             : ''}
-          ${session.status === 'running'
-            ? '<button type="button" class="design-danger-btn" id="design-stop-btn">⏹ 停止会话</button>'
-            : ''}
+          ${renderOpButtons(session, [
+            { op: 'stop', label: '⏹ 停止会话', cls: 'design-danger-btn', id: 'design-stop-btn' },
+          ])}
           ${canEditModels
             ? `<button type="button" class="subtle-btn" id="design-toggle-edit-models-btn">${editingModels ? '收起换模型' : '⚙ 换模型'}</button>`
             : ''}
-          ${session.status !== 'approved' && hasAnyDraft
-            ? '<button type="button" class="subtle-btn" id="design-finalize-top-btn">提前定稿</button>'
-            : ''}
+          ${renderOpButtons(session, [
+            { op: 'approve', label: '提前定稿', cls: 'subtle-btn', id: 'design-finalize-top-btn' },
+          ])}
           <button type="button" class="subtle-btn" id="design-delete-btn" title="停止并删除此设计群聊">删除</button>
         </div>
       </div>
