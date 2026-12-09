@@ -223,6 +223,7 @@ impl KernelRuntime {
                     creator_id: Some("framework-memory-auditor".into()),
                     initial_owner: Some(memory_agent_key.clone()),
                     agent_key: Some(memory_agent_key),
+                    task_category: Some(ha_types::TaskCategory::MemoryAudit),
                     workspace_cwd: self.find_project_cwd(DEFAULT_GLOBAL_PROJECT_ID),
                     ..Default::default()
                 },

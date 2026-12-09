@@ -762,6 +762,7 @@ impl KernelRuntime {
                 workspace_cwd: cwd,
                 subagent_role: Some(ha_types::SubagentRole::Auditor),
                 task_kind: Some(ha_types::TaskKind::Search),
+                task_category: Some(ha_types::TaskCategory::DeepAudit),
                 ..Default::default()
             },
             true,
@@ -992,6 +993,7 @@ impl KernelRuntime {
                 creator_id: Some("user".to_string()),
                 subagent_role: Some(ha_types::SubagentRole::Auditor),
                 task_kind: Some(ha_types::TaskKind::Search),
+                task_category: Some(ha_types::TaskCategory::DeepAudit),
                 ..Default::default()
             },
             true,
@@ -1132,6 +1134,7 @@ impl KernelRuntime {
                     creator_id: Some("user".to_string()),
                     subagent_role: Some(ha_types::SubagentRole::Auditor),
                     task_kind: Some(ha_types::TaskKind::Search),
+                    task_category: Some(ha_types::TaskCategory::DeepAudit),
                     ..Default::default()
                 },
                 true,
@@ -1225,6 +1228,7 @@ impl KernelRuntime {
                 creator_id: Some("user".to_string()),
                 subagent_role: Some(ha_types::SubagentRole::Auditor),
                 task_kind: Some(ha_types::TaskKind::Search),
+                task_category: Some(ha_types::TaskCategory::DeepAudit),
                 ..Default::default()
             },
             true,
@@ -1576,8 +1580,7 @@ impl KernelRuntime {
                             && t.stage != Some(ha_types::TaskStage::Closed)
                             && !t.status.is_terminal()
                             && t.project_id.as_deref() == Some(proj.id.as_str())
-                            && (t.subagent_role == Some(ha_types::SubagentRole::Auditor)
-                                || t.title.starts_with("[深度审计]"))
+                            && t.is_deep_audit()
                     })
                 };
                 let within_cooldown = {

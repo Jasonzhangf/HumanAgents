@@ -438,8 +438,7 @@ impl KernelRuntime {
                             .unwrap_or(false);
                     let originated_from_ceo = snap.creator_id.as_deref() == Some(ha_types::DEFAULT_CEO_AGENT_KEY)
                         || snap.ticket_id.as_deref().map(|t| t.starts_with("tkt-ceo-")).unwrap_or(false);
-                    let is_system_diag = snap.title.contains("[启动诊断]")
-                        || snap.title.contains("[生命周期守护")
+                    let is_system_diag = snap.is_system_diagnostic()
                         || snap.creator_id.as_deref() == Some("framework-monitor");
                     let has_dispatched_execution = self.has_inflight_delegations(task_id);
                     if is_internal_or_non_user_task || originated_from_ceo || is_system_diag || has_dispatched_execution {

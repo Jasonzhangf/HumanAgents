@@ -82,7 +82,7 @@ pub(crate) fn authorize_tool_calls(
         .iter()
         .enumerate()
         .map(|(idx, call)| {
-            let design_write_blocked = holder.starts_with("design:")
+            let design_write_blocked = ha_types::is_design_agent_key(holder)
                 && matches!(
                     call.name.as_str(),
                     "write_file" | "edit_file" | "file.write" | "file.edit"

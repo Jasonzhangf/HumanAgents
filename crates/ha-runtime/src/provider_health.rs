@@ -456,12 +456,7 @@ impl KernelRuntime {
         snap: &TaskSnapshot,
         exclude_providers: &[String],
     ) -> Result<Option<(ModelEndpointConfig, String, String)>, String> {
-        if snap
-            .agent_key
-            .as_deref()
-            .map(|k| k.starts_with("design:"))
-            .unwrap_or(false)
-        {
+        if snap.is_design_member() {
             return Ok(None);
         }
         let role_key = ha_operators::provider_routing_op::role_routing_key_for_task(snap);

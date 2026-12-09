@@ -51,6 +51,7 @@ impl JsonlStore {
         let mut requires_creator_close = false;
         let mut subagent_role: Option<SubagentRole> = None;
         let mut task_kind: Option<ha_types::TaskKind> = None;
+        let mut task_category: ha_types::TaskCategory = ha_types::TaskCategory::Standard;
         let mut provider_id: Option<String> = None;
         let mut model_override: Option<String> = None;
         let mut depends_on: Vec<String> = Vec::new();
@@ -130,6 +131,17 @@ impl JsonlStore {
                         .and_then(ha_types::TaskKind::parse_loose)
                     {
                         task_kind = Some(tk);
+                    }
+                    if let Some(tc) = d
+                        .get("taskCategory")
+                        .and_then(|v| v.as_str())
+                        .and_then(ha_types::TaskCategory::parse_loose)
+                    {
+                        task_category = tc;
+                    } else if agent_key.as_deref().is_some_and(ha_types::is_design_agent_key)
+                        || manager_id.as_deref().is_some_and(ha_types::is_design_agent_key)
+                    {
+                        task_category = ha_types::TaskCategory::DesignMember;
                     }
                     if let Some(v) = str_field(d, "providerId").filter(|s| !s.trim().is_empty()) {
                         provider_id = Some(v);
@@ -638,6 +650,7 @@ impl JsonlStore {
             requires_creator_close,
             subagent_role,
             task_kind,
+            task_category,
             provider_id,
             model_override,
             depends_on,

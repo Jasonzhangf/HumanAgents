@@ -831,8 +831,7 @@ impl KernelRuntime {
             if st
                 .tasks
                 .get(trigger_task_id)
-                .and_then(|s| s.agent_key.as_deref())
-                .map(|k| k.starts_with("design:"))
+                .map(|s| s.is_design_member())
                 .unwrap_or(false)
             {
                 return;

@@ -533,11 +533,7 @@ impl KernelRuntime {
                 // Design member turns (`design:<design_id>:<participant_id>`) are exclusively
                 // owned and recovered by `recover_running_design_sessions()`; never double-enqueue
                 // their inner task_id in generic boot recovery.
-                let is_design_inner = snap
-                    .agent_key
-                    .as_deref()
-                    .map(|k| k.starts_with("design:"))
-                    .unwrap_or(false);
+                let is_design_inner = snap.is_design_member();
                 if !Self::is_shared_main_session_task(&snap) && !is_paused && !is_design_inner {
                     interrupted_notices.push((
                         tid.clone(),

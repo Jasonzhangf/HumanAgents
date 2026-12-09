@@ -100,20 +100,7 @@ impl KernelRuntime {
         if closed.parent_task_id.is_some() || closed.subagent_role.is_some() {
             return None;
         }
-        if let Some(akey) = closed.agent_key.as_deref() {
-            if ha_types::ConsoleAgentRole::from_agent_key(akey) == ha_types::ConsoleAgentRole::Memory {
-                return None;
-            }
-        }
-        if closed.title.starts_with("[记忆审计")
-            || closed.title.starts_with("[启动诊断")
-            || closed.title.starts_with("[记忆偏好复盘")
-            || closed.title.starts_with("Ticket [")
-            || closed.title.starts_with("[实例取证")
-            || closed.title.starts_with("[只读")
-            || closed.title.starts_with("[生命周期守护")
-            || closed.title.starts_with("[收到消息唤醒")
-        {
+        if closed.skips_memory_curation() {
             return None;
         }
         let marker = format!("[记忆审计:{}]", closed.task_id);
@@ -214,6 +201,7 @@ impl KernelRuntime {
                     creator_id: Some("framework-memory-auditor".into()),
                     initial_owner: Some(memory_agent_key.clone()),
                     agent_key: Some(memory_agent_key.clone()),
+                    task_category: Some(ha_types::TaskCategory::MemoryAudit),
                     workspace_cwd: cwd,
                     ..Default::default()
                 },
@@ -558,6 +546,7 @@ impl KernelRuntime {
                 creator_id: Some(creator_tag),
                 subagent_role: Some(ha_types::SubagentRole::Reviewer),
                 task_kind: Some(ha_types::TaskKind::Search),
+                task_category: Some(ha_types::TaskCategory::MemoryAudit),
                 write_scope: Vec::new(),
                 ..Default::default()
             },

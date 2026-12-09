@@ -202,11 +202,7 @@ impl KernelRuntime {
                 .filter(|t| {
                     !t.archived
                         && t.stage != Some(TaskStage::Closed)
-                        && !t
-                            .agent_key
-                            .as_deref()
-                            .map(|k| k.starts_with("design:"))
-                            .unwrap_or(false)
+                        && !t.is_design_member()
                         && t.project_id
                             .as_deref()
                             .map(|p| ha_types::canonical_project_id(p) == pid)

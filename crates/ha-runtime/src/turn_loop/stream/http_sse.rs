@@ -442,12 +442,7 @@ impl KernelRuntime {
                         tool_call_id: None,
                     });
                     if tool_calls.is_empty() {
-                        let is_design_agent = holder.starts_with("design:")
-                            || snap
-                                .manager_id
-                                .as_deref()
-                                .map(|m| m.starts_with("design:"))
-                                .unwrap_or(false);
+                        let is_design_agent = snap.is_design_member();
                         let has_agent_creator = snap
                             .creator_id
                             .as_deref()

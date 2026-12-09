@@ -97,7 +97,7 @@ impl KernelRuntime {
         abort_rx: &mut watch::Receiver<bool>,
     ) -> Result<crate::LiveTurnContext, ()> {
         let role = ConsoleAgentRole::from_agent_key(&holder);
-        let is_design_agent = holder.starts_with("design:");
+        let is_design_agent = snap.is_design_member();
         let is_design_author = is_design_agent && !snap.write_scope.is_empty();
         let allowed: &[&str] = if is_design_author {
             &[
@@ -182,7 +182,7 @@ impl KernelRuntime {
 
         let is_ceo_emergency_pool =
             ha_types::ConsoleAgentRole::from_agent_key(&holder) == ha_types::ConsoleAgentRole::Ceo;
-        let is_design_pinned_model = holder.starts_with("design:");
+        let is_design_pinned_model = snap.is_design_member();
         let mut used_failover = false;
         let mut tried_providers: std::collections::HashSet<String> =
             std::collections::HashSet::new();

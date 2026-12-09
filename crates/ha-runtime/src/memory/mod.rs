@@ -380,6 +380,7 @@ mod tests {
                     title: "[启动诊断] 状态自检与异常修复".into(),
                     directive: "启动自检".into(),
                     project_id: Some("p1".into()),
+                    task_category: Some(ha_types::TaskCategory::SystemDiagnostic),
                     ..Default::default()
                 },
                 false,
