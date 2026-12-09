@@ -580,6 +580,14 @@ export const apiClient = {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(focus ? { focus } : {}),
   }),
+  batchReviewTasks: (taskIds, focus = '') => requestJson('/api/tasks/batch-review', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      taskIds: Array.isArray(taskIds) ? taskIds : [taskIds],
+      ...(focus ? { focus } : {}),
+    }),
+  }),
   auditTicket: (ticketId, focus = '') => requestJson(`/api/tickets/${encodeURIComponent(ticketId)}/audit`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

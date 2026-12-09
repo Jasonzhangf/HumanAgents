@@ -810,12 +810,102 @@ impl KernelRuntime {
         )
     }
 
+    /// Resolves all canonical Bug / Feature IDs associated with `task_id` by traversing
+    /// `task -> ticket -> bug_ids`, `ticket.linked_task_id`, `bug.linked_ticket_ids`, and
+    /// parent task ancestry (up to 8 hops).
+    pub fn resolve_bug_ids_for_task(&self, task_id: &str) -> Vec<String> {
+        let mut collected_tasks: Vec<String> = Vec::new();
+        let mut collected_tickets: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        {
+            let st = self.read_state();
+            let mut cur_id = Some(task_id.trim().to_string());
+            for _ in 0..8 {
+                let Some(tid) = cur_id.take().filter(|s| !s.is_empty()) else {
+                    break;
+                };
+                if collected_tasks.contains(&tid) {
+                    break;
+                }
+                collected_tasks.push(tid.clone());
+                if let Some(snap) = st.tasks.get(&tid) {
+                    if let Some(ref tkid) = snap.ticket_id {
+                        let clean = tkid.trim();
+                        if !clean.is_empty() {
+                            collected_tickets.insert(clean.to_string());
+                        }
+                    }
+                    cur_id = snap.parent_task_id.clone();
+                } else {
+                    break;
+                }
+            }
+        }
+        let mut bug_ids: Vec<String> = Vec::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let tickets = self.list_structured_tickets(None);
+        for tk in &tickets {
+            let task_matched = tk
+                .linked_task_id
+                .as_deref()
+                .map(|lt| collected_tasks.iter().any(|t| t == lt))
+                .unwrap_or(false)
+                || tk
+                    .from_task_id
+                    .as_deref()
+                    .map(|ft| collected_tasks.iter().any(|t| t == ft))
+                    .unwrap_or(false);
+            if task_matched {
+                collected_tickets.insert(tk.ticket_id.clone());
+            }
+            if task_matched || collected_tickets.contains(&tk.ticket_id) {
+                for bid in &tk.bug_ids {
+                    let clean = bid.trim();
+                    if !clean.is_empty() && seen.insert(clean.to_ascii_lowercase()) {
+                        bug_ids.push(clean.to_string());
+                    }
+                }
+            }
+        }
+        if !collected_tickets.is_empty() {
+            for b in self.list_bugs_raw(None, None, true) {
+                if b.linked_ticket_ids
+                    .iter()
+                    .any(|tid| collected_tickets.contains(tid))
+                    && seen.insert(b.bug_id.to_ascii_lowercase())
+                {
+                    bug_ids.push(b.bug_id);
+                }
+            }
+        }
+        bug_ids
+    }
+
     /// Spawn an independent read-only Deep Audit (`SubagentRole::Auditor`) for a completed Task.
+    /// When the task is linked to a Bug / Feature, anchors the review directly on that Bug / Feature;
+    /// otherwise runs a standalone task review explicitly marking the missing Bug / Feature anchor.
     pub fn create_task_audit(
         self: &std::sync::Arc<Self>,
         task_id: &str,
         focus: Option<&str>,
     ) -> Result<crate::ProjectedTask, KernelError> {
+        let linked_bugs = self.resolve_bug_ids_for_task(task_id);
+        if let Some(primary_bug_id) = linked_bugs.first() {
+            let mut merged_focus = format!("来源已完成任务：{task_id}");
+            if linked_bugs.len() > 1 {
+                merged_focus.push_str(&format!(
+                    "；同任务还关联：{}",
+                    linked_bugs[1..].join(", ")
+                ));
+            }
+            if let Some(extra) = focus.map(str::trim).filter(|s| !s.is_empty()) {
+                merged_focus.push_str(&format!("\n{extra}"));
+            }
+            if let Ok(task) = self.create_bug_review_task(primary_bug_id, Some(&merged_focus)) {
+                return Ok(task);
+            }
+        }
+
         let Some(target) = self.get_task(task_id) else {
             return Err(KernelError::Invalid(format!("未找到目标任务 {task_id}")));
         };
@@ -859,9 +949,12 @@ impl KernelRuntime {
             .map(|s| format!("\n\n## 用户补充审计关注点\n{s}"))
             .unwrap_or_default();
         let clean_title: String = snap.title.chars().take(72).collect();
-        let audit_title = format!("[深度审计] {clean_title}");
+        let audit_title = format!("[独立 Review · 无关联 Bug/Feature] {clean_title}");
         let directive = format!(
             "你是独立的只读深度审计 Agent（Auditor），请使用独立视角对已完成任务进行严格、基于真实代码与运行证据的深度审查（严禁修改生产代码）。\n\n\
+## 锚点说明（无关联 Bug / Feature）\n\
+- 该任务未关联任何 Bug 或 Feature 记录，本次独立按该任务自身的交付目标、摘要与代码变更进行 Review。\n\
+- 若该任务属于开发/修复/调试类工作（coding / develop / debug / feature）却未挂接 Bug 或 Feature，请在报告中明确指出以便验收把关。\n\n\
 ## 被审计任务信息\n\
 - 任务 ID：{task_id}\n\
 - 标题：{title}\n\
@@ -904,6 +997,98 @@ impl KernelRuntime {
             true,
             crate::CreateTrustLevel::Internal,
         )
+    }
+
+    /// Batch independent Review for completed Board tasks:
+    /// - Tasks linked to a Bug/Feature are grouped & deduplicated by `bug_id` and reviewed via
+    ///   `create_bug_review_task` (anchored on the Bug/Feature ledger record).
+    /// - Tasks with NO linked Bug/Feature are listed separately in `unlinkedTasks` and reviewed
+    ///   individually via `create_task_audit` with an explicit unlinked banner.
+    pub fn batch_review_completed_tasks(
+        self: &std::sync::Arc<Self>,
+        task_ids: &[String],
+        focus: Option<&str>,
+    ) -> Result<Value, KernelError> {
+        let mut clean_ids: Vec<String> = Vec::new();
+        let mut seen_tids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for raw in task_ids {
+            let tid = raw.trim();
+            if !tid.is_empty() && seen_tids.insert(tid.to_string()) {
+                clean_ids.push(tid.to_string());
+            }
+        }
+        if clean_ids.is_empty() {
+            return Err(KernelError::Invalid("请至少选择一项已完成任务".into()));
+        }
+
+        let mut bug_groups: std::collections::BTreeMap<String, Vec<String>> =
+            std::collections::BTreeMap::new();
+        let mut unlinked_ids: Vec<String> = Vec::new();
+        for tid in &clean_ids {
+            let linked = self.resolve_bug_ids_for_task(tid);
+            if linked.is_empty() {
+                unlinked_ids.push(tid.clone());
+            } else {
+                for bid in linked {
+                    bug_groups.entry(bid).or_default().push(tid.clone());
+                }
+            }
+        }
+
+        let mut bug_anchored: Vec<Value> = Vec::new();
+        let mut unlinked_tasks: Vec<Value> = Vec::new();
+        let mut errors: Vec<Value> = Vec::new();
+
+        for (bid, source_tids) in bug_groups {
+            let bug_meta = self.get_bug(&bid);
+            let mut merged_focus = format!("来源已完成任务：{}", source_tids.join(", "));
+            if let Some(extra) = focus.map(str::trim).filter(|s| !s.is_empty()) {
+                merged_focus.push_str(&format!("\n{extra}"));
+            }
+            match self.create_bug_review_task(&bid, Some(&merged_focus)) {
+                Ok(review_task) => {
+                    bug_anchored.push(json!({
+                        "bugId": bid,
+                        "kind": bug_meta.as_ref().map(|b| b.kind.clone()),
+                        "title": bug_meta.as_ref().map(|b| b.title.clone()).unwrap_or_else(|| bid.clone()),
+                        "taskIds": source_tids,
+                        "reviewTaskId": review_task.snapshot.task_id,
+                    }));
+                }
+                Err(e) => {
+                    errors.push(json!({ "target": bid, "error": e.to_string() }));
+                }
+            }
+        }
+
+        for tid in unlinked_ids {
+            let title = self
+                .get_task(&tid)
+                .map(|t| t.snapshot.title)
+                .unwrap_or_else(|| tid.clone());
+            match self.create_task_audit(&tid, focus) {
+                Ok(review_task) => {
+                    unlinked_tasks.push(json!({
+                        "taskId": tid,
+                        "title": title,
+                        "reviewTaskId": review_task.snapshot.task_id,
+                    }));
+                }
+                Err(e) => {
+                    errors.push(json!({ "target": tid, "error": e.to_string() }));
+                }
+            }
+        }
+
+        let dispatched_count = bug_anchored.len() + unlinked_tasks.len();
+        Ok(json!({
+            "ok": true,
+            "dispatchedCount": dispatched_count,
+            "failedCount": errors.len(),
+            "bugAnchored": bug_anchored,
+            "unlinkedTasks": unlinked_tasks,
+            "errors": errors,
+        }))
     }
 
     /// Spawn N independent concurrent read-only Deep Audit (`SubagentRole::Auditor`) tasks in parallel
@@ -2275,6 +2460,98 @@ mod tests {
         let resolved = rt_storm.resolve_startup_inference_gate(true);
         assert!(!resolved.paused);
         assert!(resolved.pending_task_ids.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn batch_review_completed_tasks_anchors_by_bug_and_lists_unlinked_separately() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-batch-review-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let proj_dir = dir.join("demo");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("demo", &proj_dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+
+        let bug = rt
+            .create_bug(
+                Some(&proj_id),
+                BugKind::Feature,
+                "Board completed zones",
+                "desc",
+                Some("p1"),
+                Some("test"),
+                vec![],
+                vec![],
+                "tester",
+            )
+            .unwrap();
+        let disp = rt
+            .dispatch_bugs_to_implicit(&[bug.bug_id.clone()], "auto-dispatch")
+            .unwrap();
+        let linked_tid = disp["dispatched"][0]["taskId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Child task under linked_tid must also resolve to the same Bug/Feature anchor!
+        let child_tid = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Child subtask under feature".into(),
+                    directive: "subtask".into(),
+                    project_id: Some(proj_id.clone()),
+                    parent_task_id: Some(linked_tid.clone()),
+                    agent_key: Some(format!("{proj_id}:implicit")),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot
+            .task_id;
+
+        // Unlinked standalone task (no Bug/Feature)
+        let unlinked_tid = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Standalone ad-hoc task".into(),
+                    directive: "quick check".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(format!("{proj_id}:implicit")),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot
+            .task_id;
+
+        assert_eq!(rt.resolve_bug_ids_for_task(&linked_tid), vec![bug.bug_id.clone()]);
+        assert_eq!(rt.resolve_bug_ids_for_task(&child_tid), vec![bug.bug_id.clone()]);
+        assert!(rt.resolve_bug_ids_for_task(&unlinked_tid).is_empty());
+
+        let res = rt
+            .batch_review_completed_tasks(&[linked_tid.clone(), child_tid.clone(), unlinked_tid.clone()], None)
+            .unwrap();
+        assert_eq!(res["ok"], true);
+        // linked_tid + child_tid deduplicate into 1 bug-anchored review; unlinked_tid is listed separately!
+        assert_eq!(res["bugAnchored"].as_array().unwrap().len(), 1);
+        assert_eq!(res["bugAnchored"][0]["bugId"], bug.bug_id);
+        assert_eq!(res["bugAnchored"][0]["taskIds"].as_array().unwrap().len(), 2);
+        assert_eq!(res["unlinkedTasks"].as_array().unwrap().len(), 1);
+        assert_eq!(res["unlinkedTasks"][0]["taskId"], unlinked_tid);
+        assert_eq!(res["dispatchedCount"], 2);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

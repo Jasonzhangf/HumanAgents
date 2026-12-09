@@ -937,14 +937,48 @@ pub async fn post_auditor_dispatch(
     }
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchReviewTasksBody {
+    #[serde(default)]
+    pub task_ids: Vec<String>,
+    pub focus: Option<String>,
+}
+
+pub async fn post_batch_review_tasks(
+    State(st): State<AppState>,
+    Json(body): Json<BatchReviewTasksBody>,
+) -> Response {
+    match st
+        .runtime
+        .batch_review_completed_tasks(&body.task_ids, body.focus.as_deref())
+    {
+        Ok(result) => (StatusCode::CREATED, Json(result)).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 pub async fn post_task_audit(
     State(st): State<AppState>,
     AxumPath(id): AxumPath<String>,
     body: Option<Json<AuditTaskBody>>,
 ) -> Response {
     let focus = body.and_then(|b| b.0.focus);
+    let anchored_bug_ids = st.runtime.resolve_bug_ids_for_task(&id);
     match st.runtime.create_task_audit(&id, focus.as_deref()) {
-        Ok(task) => (StatusCode::CREATED, Json(json!({ "ok": true, "task": task }))).into_response(),
+        Ok(task) => (
+            StatusCode::CREATED,
+            Json(json!({
+                "ok": true,
+                "task": task,
+                "anchoredBugIds": anchored_bug_ids,
+            })),
+        )
+            .into_response(),
         Err(err) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "ok": false, "error": err.to_string() })),
