@@ -25,7 +25,7 @@ pub use ha_operators::patrol_pool_op::{
     DEFAULT_PATROL_SILENCE_SECS, MAX_EXTERNAL_WAKEUPS_PER_CYCLE, MAX_PATROL_SILENCE_SECS,
     MIN_PATROL_SILENCE_SECS,
 };
-use ha_types::{InboxCategory, InboxPriority, KernelError, TaskStage, TaskStatus};
+use ha_types::{InboxCategory, KernelError, TaskStage, TaskStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -549,6 +549,7 @@ impl KernelRuntime {
 mod tests {
     use super::*;
     use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use ha_types::InboxPriority;
 
     fn make_source(project_id: &str) -> PatrolSourceConfig {
         PatrolSourceConfig {

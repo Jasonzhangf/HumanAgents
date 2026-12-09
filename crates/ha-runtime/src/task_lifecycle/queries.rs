@@ -308,54 +308,6 @@ impl KernelRuntime {
         depth
     }
 
-    pub(crate) fn find_live_task_by_title(
-        &self,
-        target_proj_id: &Option<String>,
-        norm_title: &str,
-    ) -> Option<(String, String)> {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        st.tasks
-            .values()
-            .find(|t| {
-                !t.archived
-                    && t.stage != Some(TaskStage::Closed)
-                    && matches!(
-                        t.status,
-                        ha_types::TaskStatus::Created
-                            | ha_types::TaskStatus::Queued
-                            | ha_types::TaskStatus::Running
-                            | ha_types::TaskStatus::Waiting
-                            | ha_types::TaskStatus::Blocked
-                    )
-                    && &t.project_id == target_proj_id
-                    && t.title.trim().to_lowercase() == norm_title
-            })
-            .map(|t| (t.task_id.clone(), t.title.clone()))
-    }
-
-    pub(crate) fn subagent_child_counts(
-        &self,
-        task_id: &str,
-        sub_role: ha_types::SubagentRole,
-    ) -> (bool, usize, usize) {
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        let lp = st.power_mode.enabled;
-        let mut total = 0usize;
-        let mut same = 0usize;
-        for t in st.tasks.values() {
-            if !t.archived
-                && t.parent_task_id.as_deref() == Some(task_id)
-                && t.subagent_role.is_some()
-            {
-                total += 1;
-                if t.subagent_role == Some(sub_role) {
-                    same += 1;
-                }
-            }
-        }
-        (lp, total, same)
-    }
-
     pub(crate) fn planner_dispatch_evidence(
         &self,
         task_id: &str,

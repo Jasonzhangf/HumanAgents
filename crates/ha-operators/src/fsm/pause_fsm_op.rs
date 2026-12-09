@@ -1,5 +1,6 @@
-//! Pure FSM Operator for Project & Agent Inference Pause/Resume (`Active <-> Paused`).
+//! Pure Table-Driven FSM Operator for Project & Agent Inference Pause/Resume (`Active <-> Paused`).
 
+use super::table_engine::{table_enabled_operations, table_evaluate_transition, TransitionRule};
 use super::EnabledOp;
 use serde::{Deserialize, Serialize};
 
@@ -17,32 +18,25 @@ pub enum PauseOp {
     Resume,
 }
 
-pub fn enabled_pause_operations(status: PauseStatus) -> Vec<EnabledOp<PauseOp>> {
-    match status {
-        PauseStatus::Active => vec![
-            EnabledOp::allow(PauseOp::Pause),
-            EnabledOp::deny(PauseOp::Resume, "当前未处于暂停态"),
-        ],
-        PauseStatus::Paused => vec![
-            EnabledOp::deny(PauseOp::Pause, "当前已处于暂停态"),
-            EnabledOp::allow(PauseOp::Resume),
-        ],
+const ALL_PAUSE_OPS: &[PauseOp] = &[PauseOp::Pause, PauseOp::Resume];
+const PAUSE_TRANSITIONS: &[TransitionRule<PauseStatus, PauseOp>] = &[
+    TransitionRule::new(PauseStatus::Active, PauseOp::Pause, PauseStatus::Paused),
+    TransitionRule::new(PauseStatus::Paused, PauseOp::Resume, PauseStatus::Active),
+];
+
+fn pause_deny_reason(_status: PauseStatus, op: PauseOp) -> &'static str {
+    match op {
+        PauseOp::Pause => "当前已处于暂停态",
+        PauseOp::Resume => "当前未处于暂停态",
     }
 }
 
+pub fn enabled_pause_operations(status: PauseStatus) -> Vec<EnabledOp<PauseOp>> {
+    table_enabled_operations(status, ALL_PAUSE_OPS, PAUSE_TRANSITIONS, pause_deny_reason)
+}
+
 pub fn evaluate_pause_transition(status: PauseStatus, op: PauseOp) -> Result<PauseStatus, String> {
-    let ops = enabled_pause_operations(status);
-    if let Some(found) = ops.into_iter().find(|o| o.op == op) {
-        if !found.enabled {
-            return Err(found
-                .reason
-                .unwrap_or_else(|| format!("[PauseFSM 拒绝] 状态 {:?} 不允许执行 {:?}", status, op)));
-        }
-    }
-    Ok(match op {
-        PauseOp::Pause => PauseStatus::Paused,
-        PauseOp::Resume => PauseStatus::Active,
-    })
+    table_evaluate_transition(status, op, PAUSE_TRANSITIONS, pause_deny_reason)
 }
 
 #[cfg(test)]

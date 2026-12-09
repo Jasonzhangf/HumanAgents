@@ -1,5 +1,6 @@
 //! Pure FSM Operator for Multi-Model `DesignSession` lifecycle and UI/runtime operation enablement.
 
+use super::table_engine::{table_enabled_operations, table_evaluate_transition, TransitionRule};
 use super::EnabledOp;
 use ha_types::{DesignRoundStatus, DesignSessionStatus};
 use serde::{Deserialize, Serialize};
@@ -95,45 +96,37 @@ pub fn enabled_design_operations(
     vec![start, pause, resume, revise, approve, fail, stop, delete]
 }
 
-/// Pure isolated operation-enablement table for `DesignRoundStatus`.
-pub fn enabled_design_round_operations(status: DesignRoundStatus) -> Vec<EnabledOp<DesignRoundOp>> {
-    vec![
-        if status == DesignRoundStatus::Authoring {
-            EnabledOp::allow(DesignRoundOp::BeginReview)
-        } else {
-            EnabledOp::deny(DesignRoundOp::BeginReview, "仅主笔撰写态可进入评审阶段")
-        },
-        if status == DesignRoundStatus::Reviewing {
-            EnabledOp::allow(DesignRoundOp::Complete)
-        } else {
-            EnabledOp::deny(DesignRoundOp::Complete, "仅评审态可完成本轮")
-        },
-        if matches!(status, DesignRoundStatus::Authoring | DesignRoundStatus::Reviewing) {
-            EnabledOp::allow(DesignRoundOp::Fail)
-        } else {
-            EnabledOp::deny(DesignRoundOp::Fail, "本轮已处于终态")
-        },
-    ]
+const ALL_DESIGN_ROUND_OPS: &[DesignRoundOp] = &[
+    DesignRoundOp::BeginReview,
+    DesignRoundOp::Complete,
+    DesignRoundOp::Fail,
+];
+const DESIGN_ROUND_TRANSITIONS: &[TransitionRule<DesignRoundStatus, DesignRoundOp>] = &[
+    TransitionRule::new(DesignRoundStatus::Authoring, DesignRoundOp::BeginReview, DesignRoundStatus::Reviewing),
+    TransitionRule::new(DesignRoundStatus::Authoring, DesignRoundOp::Fail, DesignRoundStatus::Failed),
+    TransitionRule::new(DesignRoundStatus::Reviewing, DesignRoundOp::Complete, DesignRoundStatus::Completed),
+    TransitionRule::new(DesignRoundStatus::Reviewing, DesignRoundOp::Fail, DesignRoundStatus::Failed),
+];
+
+fn design_round_deny_reason(_status: DesignRoundStatus, op: DesignRoundOp) -> &'static str {
+    match op {
+        DesignRoundOp::BeginReview => "仅主笔撰写态可进入评审阶段",
+        DesignRoundOp::Complete => "仅评审态可完成本轮",
+        DesignRoundOp::Fail => "本轮已处于终态",
+    }
 }
 
-/// Pure state-transition validator for `DesignRoundStatus`.
+/// Pure table-driven operation-enablement query for `DesignRoundStatus`.
+pub fn enabled_design_round_operations(status: DesignRoundStatus) -> Vec<EnabledOp<DesignRoundOp>> {
+    table_enabled_operations(status, ALL_DESIGN_ROUND_OPS, DESIGN_ROUND_TRANSITIONS, design_round_deny_reason)
+}
+
+/// Pure table-driven state-transition evaluator for `DesignRoundStatus`.
 pub fn evaluate_design_round_transition(
     status: DesignRoundStatus,
     op: DesignRoundOp,
 ) -> Result<DesignRoundStatus, String> {
-    let ops = enabled_design_round_operations(status);
-    if let Some(entry) = ops.into_iter().find(|o| o.op == op) {
-        if !entry.enabled {
-            return Err(entry
-                .reason
-                .unwrap_or_else(|| format!("[DesignRoundFSM 拒绝] 状态 {:?} 不允许执行 {:?}", status, op)));
-        }
-    }
-    Ok(match op {
-        DesignRoundOp::BeginReview => DesignRoundStatus::Reviewing,
-        DesignRoundOp::Complete => DesignRoundStatus::Completed,
-        DesignRoundOp::Fail => DesignRoundStatus::Failed,
-    })
+    table_evaluate_transition(status, op, DESIGN_ROUND_TRANSITIONS, design_round_deny_reason)
 }
 
 /// Pure state-transition validator for `DesignSessionStatus`.

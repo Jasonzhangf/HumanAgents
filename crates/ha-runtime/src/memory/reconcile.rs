@@ -308,8 +308,6 @@ impl KernelRuntime {
             .clone()
             .unwrap_or_else(|| DEFAULT_GLOBAL_PROJECT_ID.to_string());
         let cwd = self.find_project_cwd(&effective_pid);
-        let implicit_key =
-            ha_types::agent_key_for_project(&effective_pid, ha_types::ConsoleAgentRole::Implicit);
 
         let (rule_count, rules_blob) =
             self.collect_ontology_and_ingested_rules(clean_pid.as_deref());

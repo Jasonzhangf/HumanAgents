@@ -1,5 +1,6 @@
-//! Pure FSM Operator for Agent Priority Inbox items (`InboxItemStatus`).
+//! Pure Table-Driven FSM Operator for Agent Priority Inbox items (`InboxItemStatus`).
 
+use super::table_engine::{table_enabled_operations, table_evaluate_transition, TransitionRule};
 use super::EnabledOp;
 use ha_types::InboxItemStatus;
 use serde::{Deserialize, Serialize};
@@ -13,63 +14,38 @@ pub enum InboxOp {
     Dismiss,
 }
 
-fn is_inbox_terminal(status: InboxItemStatus) -> bool {
-    matches!(status, InboxItemStatus::Done | InboxItemStatus::Dismissed)
+const ALL_INBOX_OPS: &[InboxOp] = &[InboxOp::Claim, InboxOp::Release, InboxOp::Complete, InboxOp::Dismiss];
+const INBOX_TRANSITIONS: &[TransitionRule<InboxItemStatus, InboxOp>] = &[
+    TransitionRule::new(InboxItemStatus::Queued, InboxOp::Claim, InboxItemStatus::Claimed),
+    TransitionRule::new(InboxItemStatus::Queued, InboxOp::Complete, InboxItemStatus::Done),
+    TransitionRule::new(InboxItemStatus::Queued, InboxOp::Dismiss, InboxItemStatus::Dismissed),
+    TransitionRule::new(InboxItemStatus::Claimed, InboxOp::Release, InboxItemStatus::Queued),
+    TransitionRule::new(InboxItemStatus::Claimed, InboxOp::Complete, InboxItemStatus::Done),
+    TransitionRule::new(InboxItemStatus::Claimed, InboxOp::Dismiss, InboxItemStatus::Dismissed),
+];
+
+fn inbox_deny_reason(_status: InboxItemStatus, op: InboxOp) -> &'static str {
+    match op {
+        InboxOp::Claim => "仅排队中（queued）条目可认领",
+        InboxOp::Release => "仅已认领（claimed）条目可释放回队列",
+        InboxOp::Complete | InboxOp::Dismiss => "条目已结束",
+    }
 }
 
-/// Pure isolated operation-enablement table for `AgentInboxItem`.
 pub fn enabled_inbox_operations(status: InboxItemStatus) -> Vec<EnabledOp<InboxOp>> {
-    let claim = if status == InboxItemStatus::Queued {
-        EnabledOp::allow(InboxOp::Claim)
-    } else {
-        EnabledOp::deny(InboxOp::Claim, "仅排队中（queued）条目可认领")
-    };
-    let release = if status == InboxItemStatus::Claimed {
-        EnabledOp::allow(InboxOp::Release)
-    } else {
-        EnabledOp::deny(InboxOp::Release, "仅已认领（claimed）条目可释放回队列")
-    };
-    let complete = if !is_inbox_terminal(status) {
-        EnabledOp::allow(InboxOp::Complete)
-    } else {
-        EnabledOp::deny(InboxOp::Complete, "条目已结束")
-    };
-    let dismiss = if !is_inbox_terminal(status) {
-        EnabledOp::allow(InboxOp::Dismiss)
-    } else {
-        EnabledOp::deny(InboxOp::Dismiss, "条目已结束")
-    };
-    vec![claim, release, complete, dismiss]
+    table_enabled_operations(status, ALL_INBOX_OPS, INBOX_TRANSITIONS, inbox_deny_reason)
 }
 
-/// Pure state-transition evaluator for `InboxItemStatus`.
 pub fn evaluate_inbox_transition(
     status: InboxItemStatus,
     op: InboxOp,
 ) -> Result<InboxItemStatus, String> {
-    let ops = enabled_inbox_operations(status);
-    if let Some(entry) = ops.into_iter().find(|o| o.op == op) {
-        if !entry.enabled {
-            return Err(entry
-                .reason
-                .unwrap_or_else(|| format!("[InboxFSM 拒绝] 状态 {:?} 不允许执行 {:?}", status, op)));
-        }
-    }
-    let next = match op {
-        InboxOp::Claim => InboxItemStatus::Claimed,
-        InboxOp::Release => InboxItemStatus::Queued,
-        InboxOp::Complete => InboxItemStatus::Done,
-        InboxOp::Dismiss => InboxItemStatus::Dismissed,
-    };
-    Ok(next)
+    table_evaluate_transition(status, op, INBOX_TRANSITIONS, inbox_deny_reason)
 }
 
 /// Pure boot/reconcile predicate: a `Claimed` inbox item whose claiming task is no longer live
 /// must be released back to `Queued` so it never becomes a permanent zombie.
-pub fn should_reclaim_stale_claimed(
-    status: InboxItemStatus,
-    claiming_task_is_live: bool,
-) -> bool {
+pub fn should_reclaim_stale_claimed(status: InboxItemStatus, claiming_task_is_live: bool) -> bool {
     status == InboxItemStatus::Claimed && !claiming_task_is_live
 }
 

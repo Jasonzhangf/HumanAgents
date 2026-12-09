@@ -1,10 +1,9 @@
 use crate::CreateTrustLevel;
 use crate::KernelRuntime;
 use ha_operators::intake_op::ExplicitIntakeDecision;
-use ha_operators::invoke_model_codec;
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
-    ImageAttachment, KernelError, MessageRole, ModelEvent, ModelMessage, ModelRequest, ModelUsage,
+    ImageAttachment, KernelError, MessageRole, ModelMessage, ModelRequest,
     TaskStatus, DEFAULT_CEO_AGENT_KEY,
 };
 use serde_json::{json, Value};
@@ -261,7 +260,6 @@ impl KernelRuntime {
             .map(|m| m.trim().eq_ignore_ascii_case("flush"))
             .unwrap_or(false);
         let agent_busy = self.is_agent_busy_for_user_input(eff_agent);
-        let default_mode = self.busy_input_mode();
 
         // Human-Only Composer Queue Law:
         // `queued_prompts` (Q) is STRICTLY for interactive human UI composer submissions that

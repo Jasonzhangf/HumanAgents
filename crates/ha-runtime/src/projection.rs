@@ -770,7 +770,6 @@ impl KernelRuntime {
     }
     pub fn scope_status(&self, caller_agent_key: &str, project_id: Option<&str>) -> Value {
         let tasks = self.list_tasks(project_id);
-        let proj_cfg = self.get_project_concurrency(project_id);
         let (global_busy, active_snapshot, proj_meta, workspaces_snapshot) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             let meta = project_id.and_then(|pid| {

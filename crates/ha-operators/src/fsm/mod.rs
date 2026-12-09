@@ -22,6 +22,7 @@ pub mod memory_approval_fsm_op;
 pub mod patrol_fsm_op;
 pub mod pause_fsm_op;
 pub mod plan_step_fsm_op;
+pub mod table_engine;
 pub mod task_fsm_op;
 pub mod ticket_fsm_op;
 pub mod turn_fsm_op;
@@ -69,6 +70,7 @@ pub use plan_step_fsm_op::{
     enabled_plan_step_operations, evaluate_plan_step_transition,
     reconcile_plan_step_on_task_terminal, PlanStepOp,
 };
+pub use table_engine::{table_enabled_operations, table_evaluate_transition, TransitionRule};
 pub use task_fsm_op::{
     effective_execution_holder, enabled_task_operations, evaluate_task_stage_update,
     evaluate_task_transition, is_task_op_enabled, validate_preserve_ticket_close,
