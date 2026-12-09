@@ -51,6 +51,110 @@ pub struct QueuedPromptItem {
     pub updated_at: String,
 }
 
+/// Priority tier for an item waiting in an Agent's claimable task bar (`agent-inbox.json`).
+/// Lower rank value = higher priority (`P0` first).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InboxPriority {
+    P0,
+    P1,
+    P2,
+    P3,
+}
+
+impl InboxPriority {
+    pub fn rank(self) -> u8 {
+        match self {
+            Self::P0 => 0,
+            Self::P1 => 1,
+            Self::P2 => 2,
+            Self::P3 => 3,
+        }
+    }
+
+    pub fn from_str_loose(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "p0" | "critical" | "urgent" => Self::P0,
+            "p1" | "high" => Self::P1,
+            "p3" | "low" => Self::P3,
+            _ => Self::P2,
+        }
+    }
+}
+
+/// Semantic category for an Agent's claimable inbox item.
+/// `Resource` and `Approval` are dedicated high-priority categories.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InboxCategory {
+    Resource,
+    Approval,
+    Task,
+    Memory,
+    Watchdog,
+}
+
+impl InboxCategory {
+    pub fn from_str_loose(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "resource" | "infra" => Self::Resource,
+            "approval" | "escalation" => Self::Approval,
+            "memory" => Self::Memory,
+            "watchdog" | "monitor" => Self::Watchdog,
+            _ => Self::Task,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Resource => "资源异常",
+            Self::Approval => "审批/请示",
+            Self::Task => "业务任务",
+            Self::Memory => "记忆整理",
+            Self::Watchdog => "看门狗提醒",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InboxItemStatus {
+    Queued,
+    Claimed,
+    Done,
+    Dismissed,
+}
+
+/// Persisted claimable item in an Agent's priority task bar (`agent-inbox.json`).
+/// Framework enqueues items here WITHOUT mechanically spawning concurrent `create_task` turns;
+/// the Agent inspects all pending items sorted by priority and autonomously decides which to claim.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentInboxItem {
+    pub id: String,
+    pub target_agent_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    pub category: InboxCategory,
+    pub priority: InboxPriority,
+    pub title: String,
+    pub summary: String,
+    pub source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dedupe_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ref_task_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ref_ticket_id: Option<String>,
+    pub status: InboxItemStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claimed_by_task_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claimed_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
 pub const DEFAULT_GLOBAL_PROJECT_ID: &str = "global";
 pub const DEFAULT_GLOBAL_PROJECT_NAME: &str = "全局总控处理中心";
 pub const DEFAULT_CEO_AGENT_KEY: &str = "global:ceo";

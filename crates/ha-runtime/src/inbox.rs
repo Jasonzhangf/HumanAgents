@@ -1,0 +1,558 @@
+//! Single owner for the persisted Agent Priority Inbox (`<data_root>/agent-inbox.json`).
+//! Decouples event notification/queueing from model execution: background monitors, escalations,
+//! and post-task memory hooks enqueue prioritized items here instead of mechanically firing
+//! concurrent `create_task` calls. Agents see all queued items sorted by priority (`P0`..`P3`)
+//! and autonomously decide which items to `claim` (individually or in a batch).
+
+use crate::KernelRuntime;
+use ha_types::{AgentInboxItem, InboxCategory, InboxItemStatus, InboxPriority, KernelError};
+use serde_json::json;
+use std::path::Path;
+
+const AGENT_INBOX_FILE: &str = "agent-inbox.json";
+const MAX_STORED_INBOX_ITEMS: usize = 500;
+
+#[derive(Debug, Clone)]
+pub struct InboxEnqueueInput {
+    pub target_agent_key: String,
+    pub project_id: Option<String>,
+    pub category: InboxCategory,
+    pub priority: InboxPriority,
+    pub title: String,
+    pub summary: String,
+    pub source: String,
+    pub dedupe_key: Option<String>,
+    pub ref_task_id: Option<String>,
+    pub ref_ticket_id: Option<String>,
+}
+
+pub(crate) fn load_agent_inbox(data_root: &Path) -> Vec<AgentInboxItem> {
+    let path = data_root.join(AGENT_INBOX_FILE);
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<AgentInboxItem>>(&raw).unwrap_or_default()
+}
+
+pub(crate) fn save_agent_inbox(data_root: &Path, items: &[AgentInboxItem]) {
+    let path = data_root.join(AGENT_INBOX_FILE);
+    if let Ok(text) = serde_json::to_string_pretty(items) {
+        let _ = crate::workspace::write_file_atomic(&path, &text);
+    }
+}
+
+fn sort_inbox_items(items: &mut [AgentInboxItem]) {
+    items.sort_by(|a, b| {
+        let status_rank = |s: InboxItemStatus| match s {
+            InboxItemStatus::Queued => 0u8,
+            InboxItemStatus::Claimed => 1,
+            InboxItemStatus::Done => 2,
+            InboxItemStatus::Dismissed => 3,
+        };
+        let cat_rank = |c: InboxCategory| match c {
+            InboxCategory::Resource => 0u8,
+            InboxCategory::Approval => 1,
+            InboxCategory::Task => 2,
+            InboxCategory::Memory => 3,
+            InboxCategory::Watchdog => 4,
+        };
+        status_rank(a.status)
+            .cmp(&status_rank(b.status))
+            .then_with(|| a.priority.rank().cmp(&b.priority.rank()))
+            .then_with(|| cat_rank(a.category).cmp(&cat_rank(b.category)))
+            .then_with(|| a.created_at.cmp(&b.created_at))
+    });
+}
+
+impl KernelRuntime {
+    /// Enqueues a prioritized item into `target_agent_key`'s persistent task bar.
+    /// Deduplicates by `dedupe_key` against any active (`Queued` | `Claimed`) item so repeated
+    /// watchdog/approval/memory signals update in place rather than flooding the inbox.
+    pub fn enqueue_inbox_item(&self, input: InboxEnqueueInput) -> (AgentInboxItem, bool) {
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let target = input.target_agent_key.trim().to_string();
+        let dedupe = input
+            .dedupe_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        let (item, created_new, snapshot) = {
+            let mut st = self.write_state();
+            if let Some(ref dk) = dedupe {
+                if let Some(existing) = st.agent_inbox.iter_mut().find(|it| {
+                    it.target_agent_key == target
+                        && it.dedupe_key.as_deref() == Some(dk.as_str())
+                        && matches!(it.status, InboxItemStatus::Queued | InboxItemStatus::Claimed)
+                }) {
+                    existing.title = input.title;
+                    existing.summary = input.summary;
+                    if input.priority.rank() < existing.priority.rank() {
+                        existing.priority = input.priority;
+                    }
+                    existing.updated_at = now;
+                    let cloned = existing.clone();
+                    let snap = st.agent_inbox.clone();
+                    (cloned, false, snap)
+                } else {
+                    let id = format!("ibx-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+                    let item = AgentInboxItem {
+                        id,
+                        target_agent_key: target.clone(),
+                        project_id: input.project_id,
+                        category: input.category,
+                        priority: input.priority,
+                        title: input.title,
+                        summary: input.summary,
+                        source: input.source,
+                        dedupe_key: dedupe,
+                        ref_task_id: input.ref_task_id,
+                        ref_ticket_id: input.ref_ticket_id,
+                        status: InboxItemStatus::Queued,
+                        claimed_by_task_id: None,
+                        claimed_at: None,
+                        created_at: now.clone(),
+                        updated_at: now,
+                    };
+                    st.agent_inbox.push(item.clone());
+                    Self::trim_terminal_inbox_items(&mut st.agent_inbox);
+                    let snap = st.agent_inbox.clone();
+                    (item, true, snap)
+                }
+            } else {
+                let id = format!("ibx-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+                let item = AgentInboxItem {
+                    id,
+                    target_agent_key: target.clone(),
+                    project_id: input.project_id,
+                    category: input.category,
+                    priority: input.priority,
+                    title: input.title,
+                    summary: input.summary,
+                    source: input.source,
+                    dedupe_key: None,
+                    ref_task_id: input.ref_task_id,
+                    ref_ticket_id: input.ref_ticket_id,
+                    status: InboxItemStatus::Queued,
+                    claimed_by_task_id: None,
+                    claimed_at: None,
+                    created_at: now.clone(),
+                    updated_at: now,
+                };
+                st.agent_inbox.push(item.clone());
+                Self::trim_terminal_inbox_items(&mut st.agent_inbox);
+                let snap = st.agent_inbox.clone();
+                (item, true, snap)
+            }
+        };
+
+        save_agent_inbox(&self.config.data_root, &snapshot);
+        self.broadcast_update(
+            "inbox.updated",
+            json!({
+                "agentKey": item.target_agent_key,
+                "itemId": item.id,
+                "category": item.category,
+                "priority": item.priority,
+                "status": item.status,
+                "created": created_new,
+            }),
+        );
+        (item, created_new)
+    }
+
+    fn trim_terminal_inbox_items(items: &mut Vec<AgentInboxItem>) {
+        if items.len() <= MAX_STORED_INBOX_ITEMS {
+            return;
+        }
+        let excess = items.len() - MAX_STORED_INBOX_ITEMS;
+        let mut removed = 0usize;
+        items.retain(|it| {
+            if removed < excess
+                && matches!(it.status, InboxItemStatus::Done | InboxItemStatus::Dismissed)
+            {
+                removed += 1;
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    /// Lists inbox items sorted by `(status, priority P0..P3, category, created_at)`.
+    pub fn list_inbox_items(
+        &self,
+        agent_key: Option<&str>,
+        category: Option<InboxCategory>,
+        include_done: bool,
+    ) -> Vec<AgentInboxItem> {
+        let mut out: Vec<AgentInboxItem> = {
+            let st = self.read_state();
+            st.agent_inbox
+                .iter()
+                .filter(|it| {
+                    agent_key
+                        .map(|ak| it.target_agent_key == ak)
+                        .unwrap_or(true)
+                        && category.map(|c| it.category == c).unwrap_or(true)
+                        && (include_done
+                            || matches!(
+                                it.status,
+                                InboxItemStatus::Queued | InboxItemStatus::Claimed
+                            ))
+                })
+                .cloned()
+                .collect()
+        };
+        sort_inbox_items(&mut out);
+        out
+    }
+
+    /// Claims one or more `Queued` inbox items on behalf of `agent_key` / `claimed_by_task_id`.
+    /// Unclaimed items remain untouched in `Queued` status in the agent's task bar.
+    pub fn claim_inbox_items(
+        &self,
+        agent_key: Option<&str>,
+        ids: &[String],
+        claimed_by_task_id: Option<&str>,
+    ) -> Result<Vec<AgentInboxItem>, KernelError> {
+        let wanted: std::collections::HashSet<&str> = ids
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if wanted.is_empty() {
+            return Err(KernelError::Invalid("inbox ids must not be empty".into()));
+        }
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let (claimed, snapshot) = {
+            let mut st = self.write_state();
+            let mut claimed = Vec::new();
+            for it in &mut st.agent_inbox {
+                if !wanted.contains(it.id.as_str()) {
+                    continue;
+                }
+                if let Some(ak) = agent_key {
+                    if it.target_agent_key != ak {
+                        continue;
+                    }
+                }
+                if it.status == InboxItemStatus::Queued {
+                    it.status = InboxItemStatus::Claimed;
+                    it.claimed_by_task_id = claimed_by_task_id.map(ToString::to_string);
+                    it.claimed_at = Some(now.clone());
+                    it.updated_at = now.clone();
+                    claimed.push(it.clone());
+                } else if it.status == InboxItemStatus::Claimed {
+                    claimed.push(it.clone());
+                }
+            }
+            (claimed, st.agent_inbox.clone())
+        };
+        if claimed.is_empty() {
+            return Err(KernelError::Invalid(
+                "未找到可认领（queued）的待办项".into(),
+            ));
+        }
+        save_agent_inbox(&self.config.data_root, &snapshot);
+        self.broadcast_update(
+            "inbox.updated",
+            json!({
+                "action": "claimed",
+                "ids": claimed.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            }),
+        );
+        Ok(claimed)
+    }
+
+    /// Marks one or more inbox items as `Done` (or `Dismissed` when `dismiss == true`).
+    pub fn complete_inbox_items(
+        &self,
+        ids: &[String],
+        dismiss: bool,
+    ) -> Result<Vec<AgentInboxItem>, KernelError> {
+        let wanted: std::collections::HashSet<&str> = ids
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if wanted.is_empty() {
+            return Err(KernelError::Invalid("inbox ids must not be empty".into()));
+        }
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let next_status = if dismiss {
+            InboxItemStatus::Dismissed
+        } else {
+            InboxItemStatus::Done
+        };
+        let (updated, snapshot) = {
+            let mut st = self.write_state();
+            let mut updated = Vec::new();
+            for it in &mut st.agent_inbox {
+                if wanted.contains(it.id.as_str()) {
+                    it.status = next_status;
+                    it.updated_at = now.clone();
+                    updated.push(it.clone());
+                }
+            }
+            (updated, st.agent_inbox.clone())
+        };
+        save_agent_inbox(&self.config.data_root, &snapshot);
+        self.broadcast_update(
+            "inbox.updated",
+            json!({
+                "action": if dismiss { "dismissed" } else { "done" },
+                "ids": updated.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            }),
+        );
+        Ok(updated)
+    }
+
+    /// Formats an agent's current priority-sorted pending task bar (`Queued` items) for injection
+    /// into its turn context so the agent sees all queued items and decides which to claim.
+    pub fn format_agent_inbox_prompt_section(&self, agent_key: &str) -> Option<String> {
+        let items: Vec<AgentInboxItem> = self
+            .list_inbox_items(Some(agent_key), None, false)
+            .into_iter()
+            .filter(|it| it.status == InboxItemStatus::Queued)
+            .collect();
+        if items.is_empty() {
+            return None;
+        }
+        let mut lines = Vec::with_capacity(items.len() + 3);
+        lines.push(format!(
+            "## 当前任务栏待认领队列（共 {} 项 · 按优先级 P0 > P1 > P2 > P3 排序）",
+            items.len()
+        ));
+        lines.push(
+            "你可以同时查看全部待办，并自主决定先调用 `inbox.claim(ids=[...])` 认领哪一项或合并/并发认领哪几项；未认领项会继续留在任务栏等待，处理完后调用 `inbox.complete(ids=[...])` 结清。优先处理 `resource`（资源异常）和 `approval`（审批/请示）类 P0 事项。"
+                .to_string(),
+        );
+        for it in items.iter().take(20) {
+            let prio = format!("{:?}", it.priority);
+            let snippet: String = it.summary.chars().take(120).collect();
+            lines.push(format!(
+                "- [{}] [{} · {}] {} — {}",
+                it.id,
+                prio,
+                it.category.label(),
+                it.title,
+                snippet.replace('\n', " ")
+            ));
+        }
+        Some(lines.join("\n"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    #[test]
+    fn inbox_priority_ordering_dedupe_partial_claim_and_restart_persistence() {
+        let dir = std::env::temp_dir().join(format!("ha-inbox-{}", uuid::Uuid::new_v4().simple()));
+        let make_cfg = || {
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(dir.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            }))
+        };
+        let rt = KernelRuntime::new(make_cfg(), true);
+
+        let (w1, new1) = rt.enqueue_inbox_item(InboxEnqueueInput {
+            target_agent_key: "proj-a:explicit".into(),
+            project_id: Some("proj-a".into()),
+            category: InboxCategory::Watchdog,
+            priority: InboxPriority::P3,
+            title: "看门狗提醒".into(),
+            summary: "旧提醒".into(),
+            source: "watchdog".into(),
+            dedupe_key: Some("wd:1".into()),
+            ref_task_id: None,
+            ref_ticket_id: None,
+        });
+        assert!(new1);
+        // Same dedupe_key updates in place without duplicating
+        let (w1_dup, new1_dup) = rt.enqueue_inbox_item(InboxEnqueueInput {
+            target_agent_key: "proj-a:explicit".into(),
+            project_id: Some("proj-a".into()),
+            category: InboxCategory::Watchdog,
+            priority: InboxPriority::P3,
+            title: "看门狗提醒".into(),
+            summary: "更新后的提醒".into(),
+            source: "watchdog".into(),
+            dedupe_key: Some("wd:1".into()),
+            ref_task_id: None,
+            ref_ticket_id: None,
+        });
+        assert!(!new1_dup);
+        assert_eq!(w1.id, w1_dup.id);
+
+        let (m1, _) = rt.enqueue_inbox_item(InboxEnqueueInput {
+            target_agent_key: "proj-a:explicit".into(),
+            project_id: Some("proj-a".into()),
+            category: InboxCategory::Memory,
+            priority: InboxPriority::P2,
+            title: "记忆整理".into(),
+            summary: "大任务结束".into(),
+            source: "memory".into(),
+            dedupe_key: None,
+            ref_task_id: None,
+            ref_ticket_id: None,
+        });
+        let (a1, _) = rt.enqueue_inbox_item(InboxEnqueueInput {
+            target_agent_key: "proj-a:explicit".into(),
+            project_id: Some("proj-a".into()),
+            category: InboxCategory::Approval,
+            priority: InboxPriority::P0,
+            title: "审批请示".into(),
+            summary: "需要裁决".into(),
+            source: "escalation".into(),
+            dedupe_key: Some("apr:1".into()),
+            ref_task_id: None,
+            ref_ticket_id: None,
+        });
+        let (r1, _) = rt.enqueue_inbox_item(InboxEnqueueInput {
+            target_agent_key: "proj-a:explicit".into(),
+            project_id: Some("proj-a".into()),
+            category: InboxCategory::Resource,
+            priority: InboxPriority::P0,
+            title: "Provider 资源告警".into(),
+            summary: "主节点断流".into(),
+            source: "monitor".into(),
+            dedupe_key: Some("res:1".into()),
+            ref_task_id: None,
+            ref_ticket_id: None,
+        });
+
+        let ordered = rt.list_inbox_items(Some("proj-a:explicit"), None, false);
+        assert_eq!(ordered.len(), 4);
+        // Resource P0 > Approval P0 > Memory P2 > Watchdog P3
+        assert_eq!(ordered[0].id, r1.id);
+        assert_eq!(ordered[1].id, a1.id);
+        assert_eq!(ordered[2].id, m1.id);
+        assert_eq!(ordered[3].id, w1.id);
+
+        // Agent claims ONLY the two P0 items; P2 and P3 stay Queued in the task bar
+        let claimed = rt
+            .claim_inbox_items(Some("proj-a:explicit"), &[r1.id.clone(), a1.id.clone()], Some("task-1"))
+            .unwrap();
+        assert_eq!(claimed.len(), 2);
+        assert!(claimed.iter().all(|c| c.status == InboxItemStatus::Claimed));
+
+        // Persists across daemon restart
+        let rt2 = KernelRuntime::new(make_cfg(), true);
+        let after_restart = rt2.list_inbox_items(Some("proj-a:explicit"), None, false);
+        assert_eq!(after_restart.len(), 4);
+        assert_eq!(
+            after_restart
+                .iter()
+                .filter(|it| it.status == InboxItemStatus::Queued)
+                .count(),
+            2
+        );
+        assert_eq!(
+            after_restart
+                .iter()
+                .filter(|it| it.status == InboxItemStatus::Claimed)
+                .count(),
+            2
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn memory_agent_enforces_single_concurrency_and_skips_small_subagent_tasks() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-mem-single-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        // 1) Small subagent child task MUST be skipped (no inbox item, no memory task)
+        let small = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "Small worker subtask".into(),
+                    directive: "quick edit".into(),
+                    project_id: Some("proj-x".into()),
+                    parent_task_id: Some("parent-root-1".into()),
+                    creator_id: Some("user".into()),
+                    subagent_role: Some(ha_types::SubagentRole::Worker),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        assert!(
+            rt.activate_memory_agent_for_closed_task(&small.snapshot, "succeeded")
+                .is_none(),
+            "small subagent child task must not trigger Memory Agent"
+        );
+        assert!(rt
+            .list_inbox_items(Some("proj-x:memory"), Some(InboxCategory::Memory), false)
+            .is_empty());
+
+        // 2) First major root task enqueues into Memory inbox and wakes idle Memory Agent (1 task)
+        let root1 = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "Major feature A".into(),
+                    directive: "build feature A".into(),
+                    project_id: Some("proj-x".into()),
+                    creator_id: Some("user".into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let mem_tid1 = rt
+            .activate_memory_agent_for_closed_task(&root1.snapshot, "succeeded")
+            .expect("idle memory agent should wake for first major task");
+        // Keep mem_tid1 actively running in memory
+        {
+            let mut st = rt.write_state();
+            st.active.insert(mem_tid1.clone());
+        }
+
+        // 3) Second major root task enqueues into Memory inbox WITHOUT spawning a 2nd concurrent Memory task!
+        let root2 = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "Major feature B".into(),
+                    directive: "build feature B".into(),
+                    project_id: Some("proj-x".into()),
+                    creator_id: Some("user".into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        assert!(
+            rt.activate_memory_agent_for_closed_task(&root2.snapshot, "succeeded")
+                .is_none(),
+            "busy memory agent must enforce single concurrency and queue item instead of spawning 2nd task"
+        );
+        let mem_inbox =
+            rt.list_inbox_items(Some("proj-x:memory"), Some(InboxCategory::Memory), false);
+        assert_eq!(
+            mem_inbox.len(),
+            2,
+            "memory agent inbox must hold both queued major tasks for batch/sequential claim"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

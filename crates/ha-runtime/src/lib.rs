@@ -14,6 +14,7 @@ pub mod codex_oauth;
 mod escalation;
 mod design;
 mod intake;
+pub mod inbox;
 mod dispatch;
 mod memory;
 pub mod patrol_jobs;
@@ -178,6 +179,7 @@ pub(crate) struct RuntimeState {
     pub(crate) busy_input_mode: ha_types::BusyInputMode,
     pub(crate) stats_timezone: String,
     pub(crate) queued_prompts: Vec<ha_types::QueuedPromptItem>,
+    pub(crate) agent_inbox: Vec<ha_types::AgentInboxItem>,
     pub(crate) patrol_woken_parents: HashMap<String, String>,
     pub(crate) patrol_subscriptions: HashMap<String, PatrolSubscription>,
     pub(crate) patrol_jobs: HashMap<String, ha_types::PatrolJob>,
@@ -230,6 +232,7 @@ impl KernelRuntime {
         let (saved_sandbox, saved_overrides, saved_save_success_logs, saved_busy_input_mode, saved_stats_timezone) =
             load_runtime_settings(&config.data_root);
         let initial_queued_prompts = workspace::load_queued_prompts(&config.data_root);
+        let initial_agent_inbox = inbox::load_agent_inbox(&config.data_root);
         let save_success_logs = std::env::var("HA_SAVE_SUCCESS_LOGS")
             .ok()
             .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
@@ -279,6 +282,7 @@ impl KernelRuntime {
                 busy_input_mode: saved_busy_input_mode,
                 stats_timezone: saved_stats_timezone,
                 queued_prompts: initial_queued_prompts,
+                agent_inbox: initial_agent_inbox,
                 patrol_woken_parents: HashMap::new(),
                 patrol_subscriptions: HashMap::new(),
                 patrol_jobs: HashMap::new(),
@@ -611,70 +615,10 @@ impl KernelRuntime {
                         continue;
                     }
                 }
-
-                // Unbound active Ticket (e.g. Phase-A Bug dispatch interrupted before Explicit
-                // bound a dedicated task, or misbound to a shared main session) with no live child:
-                // bind directly to a 1:1 `<project>:implicit` execution task in-place so restart
-                // NEVER loses "处理中" and NEVER forces Explicit Agent to re-dispatch.
-                let has_child_tickets = persisted_tickets
-                    .iter()
-                    .any(|c| c.parent_ticket_id.as_deref() == Some(tkt.ticket_id.as_str()));
-                if has_child_tickets {
-                    continue;
-                }
-                let explicit_key = ha_types::default_explicit_agent_for_project(&tkt.project_id);
-                let implicit_key = ha_types::default_implicit_agent_for_project(&tkt.project_id);
-                let target_cwd = self.find_project_cwd(&tkt.project_id);
-                let bug_ctx = self.format_bugs_context_for_ticket(&tkt.bug_ids);
-                let task_kind = if tkt.kind.eq_ignore_ascii_case("feature") {
-                    Some(ha_types::TaskKind::Coding)
-                } else {
-                    Some(ha_types::TaskKind::Debug)
-                };
-                let exec_directive = format!(
-                    "[重启就地恢复持久化 Ticket {} · 来自 {}]\n类型：{}\n标题：{}\n详情：{}{}\n\n该工单在服务重启前已派发且尚未关闭，框架已直接就地恢复执行。完成后请调用 ticket.resolve(ticketId=\"{}\", resolution=\"...\") 与 bug.update 更新状态并 turn.end 回传结果。",
-                    tkt.ticket_id,
-                    explicit_key,
-                    tkt.kind,
-                    tkt.title,
-                    tkt.description,
-                    bug_ctx,
-                    tkt.ticket_id
-                );
-                if let Ok(exec_task) = self.create_task(
-                    ha_operators::task_ops::TaskCreateInput {
-                        title: format!("Ticket [{}] {}", tkt.ticket_id, tkt.title),
-                        directive: exec_directive,
-                        project_id: Some(tkt.project_id.clone()),
-                        parent_task_id: None,
-                        ticket_id: Some(tkt.ticket_id.clone()),
-                        creator_id: Some(explicit_key.clone()),
-                        initial_owner: Some(implicit_key.clone()),
-                        agent_key: Some(implicit_key.clone()),
-                        workspace_cwd: target_cwd,
-                        task_kind,
-                        ..Default::default()
-                    },
-                    false,
-                    crate::CreateTrustLevel::Internal,
-                ) {
-                    let new_tid = exec_task.snapshot.task_id.clone();
-                    let _ = self.update_structured_ticket(
-                        &tkt.ticket_id,
-                        "system:restart-recovery",
-                        Some(ha_types::TicketStatus::InProgress),
-                        Some(&new_tid),
-                        None,
-                    );
-                    queued_task_ids.insert(new_tid.clone());
-                    interrupted_notices.push((
-                        new_tid,
-                        implicit_key,
-                        Some(explicit_key),
-                        TaskStatus::Created,
-                        exec_task.snapshot.title,
-                    ));
-                }
+                // Passive Framework Invariant: NEVER mechanically call `create_task` during boot
+                // recovery. Only tasks that already exist in the persisted snapshot are resumed
+                // in-place above; unbound Tickets remain persisted untouched until an agent/user
+                // explicitly creates their execution task.
             }
         }
 

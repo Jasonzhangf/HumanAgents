@@ -59,6 +59,40 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
             parameters: json!({ "type": "object", "properties": { "projectId": { "type": "string" } } }),
         },
         ToolDefinition {
+            name: "inbox.list".into(),
+            description: "List all queued/claimed items in your persistent priority task bar (sorted P0 > P1 > P2 > P3; resource & approval categories at top). Inspect all pending items and decide autonomously which to claim.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "category": { "type": "string", "enum": ["resource", "approval", "task", "memory", "watchdog"] },
+                    "includeDone": { "type": "boolean" }
+                }
+            }),
+        },
+        ToolDefinition {
+            name: "inbox.claim".into(),
+            description: "Claim one or more queued items from your priority task bar to start working on them (either individually or batched together). Unclaimed items remain queued in your task bar.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "ids": { "type": "array", "items": { "type": "string" }, "description": "One or more inbox item IDs (ibx-...) to claim." }
+                },
+                "required": ["ids"]
+            }),
+        },
+        ToolDefinition {
+            name: "inbox.complete".into(),
+            description: "Mark one or more claimed/queued inbox items as done (or dismissed when dismiss=true) after finishing or deciding they are no longer needed.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "ids": { "type": "array", "items": { "type": "string" } },
+                    "dismiss": { "type": "boolean" }
+                },
+                "required": ["ids"]
+            }),
+        },
+        ToolDefinition {
             name: "board.read".into(),
             description: "Read tasks and todos for a project.".into(),
             parameters: json!({ "type": "object", "properties": { "projectId": { "type": "string" } } }),

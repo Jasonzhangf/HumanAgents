@@ -401,6 +401,18 @@ impl KernelRuntime {
             }
         }
 
+        if let Some(inbox_block) = self.format_agent_inbox_prompt_section(holder) {
+            messages.push(ModelMessage {
+                role: MessageRole::User,
+                content: format!(
+                    "<agent-priority-inbox>\n{inbox_block}\n</agent-priority-inbox>"
+                ),
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            });
+        }
+
         (messages, journal_len_at_start)
     }
 

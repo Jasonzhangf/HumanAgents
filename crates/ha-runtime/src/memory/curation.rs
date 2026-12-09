@@ -182,10 +182,41 @@ impl KernelRuntime {
             memory_agent_key
         );
 
+        let title = format!("[记忆偏好复盘] 复盘 {} 条被拒提案并抽象用户习惯", batch.len());
+        let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+            target_agent_key: memory_agent_key.clone(),
+            project_id: Some(DEFAULT_GLOBAL_PROJECT_ID.to_string()),
+            category: ha_types::InboxCategory::Memory,
+            priority: ha_types::InboxPriority::P2,
+            title: title.clone(),
+            summary: format!("共 {} 条被拒提案待复盘并抽象筛选习惯", batch.len()),
+            source: "framework-memory-auditor".into(),
+            dedupe_key: Some("memory_rejection_reflection".into()),
+            ref_task_id: None,
+            ref_ticket_id: None,
+        });
+        // Memory Agent is strictly single-concurrency: if already busy, leave queued in inbox.
+        let memory_busy = {
+            let st = self.read_state();
+            st.tasks.values().any(|t| {
+                !t.archived
+                    && t.stage != Some(ha_types::TaskStage::Closed)
+                    && t.agent_key.as_deref() == Some(memory_agent_key.as_str())
+                    && matches!(
+                        Self::effective_task_status_in_state(&st, t),
+                        ha_types::TaskStatus::Running
+                            | ha_types::TaskStatus::Queued
+                            | ha_types::TaskStatus::Created
+                    )
+            })
+        };
+        if memory_busy {
+            return None;
+        }
         let created = self
             .create_task(
                 crate::TaskCreateInput {
-                    title: format!("[记忆偏好复盘] 复盘 {} 条被拒提案并抽象用户习惯", batch.len()),
+                    title,
                     directive,
                     project_id: Some(DEFAULT_GLOBAL_PROJECT_ID.to_string()),
                     parent_task_id: None,

@@ -617,6 +617,38 @@ impl KernelRuntime {
                 Some(p.to_string())
             }
         };
+        // Always enqueue into the manager's dedicated high-priority `Approval` (`P0`) inbox category.
+        let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+            target_agent_key: effective_manager_key.clone(),
+            project_id: target_proj.clone(),
+            category: ha_types::InboxCategory::Approval,
+            priority: ha_types::InboxPriority::P0,
+            title: format!("自主裁决请示 [{}]：{}", snap.task_id, snap.title),
+            summary: reason.chars().take(240).collect(),
+            source: requested_by.to_string(),
+            dedupe_key: Some(format!("approval:{}", snap.task_id)),
+            ref_task_id: Some(snap.task_id.clone()),
+            ref_ticket_id: snap.ticket_id.clone(),
+        });
+        // Avoid unbounded concurrent adjudication task creation: if the manager already has a live
+        // running/queued task in memory, let it pick up this P0 approval from its Priority Inbox
+        // without spawning another concurrent `create_task`.
+        let manager_busy = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.tasks.values().any(|t| {
+                !t.archived
+                    && t.task_id != snap.task_id
+                    && t.stage != Some(ha_types::TaskStage::Closed)
+                    && t.agent_key.as_deref() == Some(effective_manager_key.as_str())
+                    && matches!(
+                        Self::effective_task_status_in_state(&st, t),
+                        TaskStatus::Running | TaskStatus::Queued
+                    )
+            })
+        };
+        if manager_busy {
+            return;
+        }
         let target_cwd = target_proj
             .as_deref()
             .and_then(|pid| self.find_project_cwd(pid))

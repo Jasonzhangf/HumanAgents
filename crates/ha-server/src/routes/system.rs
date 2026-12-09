@@ -801,3 +801,78 @@ pub async fn put_system_power_mode(
     }
 }
 
+#[derive(Deserialize, Default)]
+pub struct InboxListQuery {
+    #[serde(rename = "agentKey")]
+    agent_key: Option<String>,
+    category: Option<String>,
+    #[serde(default, rename = "includeDone")]
+    include_done: bool,
+}
+
+pub async fn get_agent_inbox(
+    State(st): State<AppState>,
+    Query(q): Query<InboxListQuery>,
+) -> Json<Value> {
+    let cat = q
+        .category
+        .as_deref()
+        .map(ha_types::InboxCategory::from_str_loose);
+    let items = st
+        .runtime
+        .list_inbox_items(q.agent_key.as_deref(), cat, q.include_done);
+    Json(json!({
+        "ok": true,
+        "count": items.len(),
+        "items": items,
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct InboxClaimBody {
+    #[serde(rename = "agentKey")]
+    agent_key: Option<String>,
+    ids: Vec<String>,
+    #[serde(rename = "taskId")]
+    task_id: Option<String>,
+}
+
+pub async fn post_agent_inbox_claim(
+    State(st): State<AppState>,
+    Json(body): Json<InboxClaimBody>,
+) -> Response {
+    match st.runtime.claim_inbox_items(
+        body.agent_key.as_deref(),
+        &body.ids,
+        body.task_id.as_deref(),
+    ) {
+        Ok(claimed) => Json(json!({ "ok": true, "claimed": claimed })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct InboxCompleteBody {
+    ids: Vec<String>,
+    #[serde(default)]
+    dismiss: bool,
+}
+
+pub async fn post_agent_inbox_complete(
+    State(st): State<AppState>,
+    Json(body): Json<InboxCompleteBody>,
+) -> Response {
+    match st.runtime.complete_inbox_items(&body.ids, body.dismiss) {
+        Ok(items) => Json(json!({ "ok": true, "items": items })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+

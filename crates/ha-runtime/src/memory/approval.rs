@@ -96,6 +96,10 @@ impl KernelRuntime {
         if closed.creator_id.as_deref() != Some("user") {
             return None;
         }
+        // Only major/root tasks enqueue into Memory Agent's inbox; skip small subagent child tasks.
+        if closed.parent_task_id.is_some() || closed.subagent_role.is_some() {
+            return None;
+        }
         if let Some(akey) = closed.agent_key.as_deref() {
             if ha_types::ConsoleAgentRole::from_agent_key(akey) == ha_types::ConsoleAgentRole::Memory {
                 return None;
@@ -167,6 +171,39 @@ impl KernelRuntime {
             "[任务结案触发 · 独立记忆与架构审计]\n已关闭任务：「{}」（{}，结果：{}）\n结案摘要：{}{}{}\n\n请作为独立只读的记忆审计 Agent（{}），严格遵循 `memory-curation` Skill 与已审批用户偏好执行以下 6 项扫描：\n1. 语义与架构审计：调用 task.inspect / checkpoint.read / session.list / code.query / code.search / file.read，核对本次任务及全部子任务的改动是否符合项目架构、唯一 owner 与语义不变量；如发现代码与语义漂移，立即通过 comm.send 通知本项目显式与隐式 Agent 自动修复；\n{freshness_check_clause}\n3. 第一宝贵资产优先筛选与项目 Skill 补充检查（Ontology + 用户记忆习惯画像 + Skill 补充）：对照现有记忆、工作区 `.agents/skills/` 与上方用户会话信号，仅当发现**现有记忆中缺失且高价值**的内容时，才将其**抽象为“在什么情况下做什么/禁做什么”的共有行为规则**并调用 `memory.propose_approval` 提交用户审批：\n   (a) 项目 Ontology、架构边界与流程真实规律（第一优先，经代码核实）；\n   (b) 用户在该项目中的关注点/不关注点、高频纠偏规律与筛选习惯（第一优先，结合会话对话）；\n   (c) Skills 补充建议与重点错误/痛苦记忆的抽象防复发规则。\n   (d) 项目记忆与全局记忆归属红线：即使任务由 CEO 发起，只要该记忆对应某个具体项目（或由 CEO 派发给具体项目执行的工单/子任务），必须使用 `scope=\"project_memory\"` 并填具体项目的 `projectId`，严禁归入 `global_memory`；只有跨所有项目通用的原则、全局总控协作规范与多机/工作区拓扑才归入 `global_memory`。\n4. 本机资源占用变化巡检：结合上方「本机资源状态与任务期 Agent 占用变化估算」，简明总结任务运行期间本机 CPU、GPU 与内存（Agent RSS / 整机内存）的占用变化与是否存在异常峰值/限流；常规数值仅写入巡检结论与 `host-resource-summary.md`，不要作为日常流水提交到 `memory.propose_approval`，仅当发现持续性资源瓶颈或需要调整低功耗/并发策略的长期规律时再提议；\n5. 零过程流水账禁令：严禁提交单次任务、票号、PR、分支或 commit 的具体执行过程描述，严禁提交启动诊断/自检、状态核对、常规交付摘要或已有重复事实。若无法抽象为长期可复用的共有行为规则或真实记忆更新，不要调用 `memory.propose_approval`；\n6. 审计收口：完成后调用 turn.end 输出简洁审计结论（说明是否发现架构漂移、本机 CPU/GPU/内存占用变化估算、是否检查了记忆更新以及是否提交了高价值审批项）。记忆 Agent 独立运行，不阻塞交付，也不替主任务宣称完成。",
             closed.title, closed.task_id, outcome, summary, user_signal_block, host_resource_block, memory_agent_key
         );
+        // Always enqueue into Memory Agent's Priority Inbox (`Memory` / `P2`) first.
+        let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+            target_agent_key: memory_agent_key.clone(),
+            project_id: Some(proj_id.clone()),
+            category: ha_types::InboxCategory::Memory,
+            priority: ha_types::InboxPriority::P2,
+            title: format!("{marker} {clipped_title}"),
+            summary: summary.chars().take(240).collect(),
+            source: "framework-memory-auditor".into(),
+            dedupe_key: Some(format!("memory_task:{}", closed.task_id)),
+            ref_task_id: Some(closed.task_id.clone()),
+            ref_ticket_id: closed.ticket_id.clone(),
+        });
+        // Memory Agent is strictly SINGLE-CONCURRENCY: if it is already running/queued,
+        // keep the new item queued in its inbox so Memory Agent sees multiple items together
+        // and decides whether to batch or process sequentially without spawning concurrent tasks.
+        let memory_busy = {
+            let st = self.read_state();
+            st.tasks.values().any(|t| {
+                !t.archived
+                    && t.stage != Some(ha_types::TaskStage::Closed)
+                    && t.agent_key.as_deref() == Some(memory_agent_key.as_str())
+                    && matches!(
+                        Self::effective_task_status_in_state(&st, t),
+                        ha_types::TaskStatus::Running
+                            | ha_types::TaskStatus::Queued
+                            | ha_types::TaskStatus::Created
+                    )
+            })
+        };
+        if memory_busy {
+            return None;
+        }
         let created = self
             .create_task(
                 crate::TaskCreateInput {

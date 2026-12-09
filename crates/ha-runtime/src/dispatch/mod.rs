@@ -41,6 +41,7 @@ impl KernelRuntime {
                 self.handle_escalation_comm_tool(task_id, snap, holder, call).await
             }
             "scope.status" | "board.read" | "session.list" | "checkpoint.search"
+            | "inbox.list" | "inbox.claim" | "inbox.complete"
             | "checkpoint.edit" | "checkpoint.prune" | "checkpoint.read"
             | "memory.commit_default" | "memory.propose_approval" | "workspace.create" => {
                 self.handle_context_memory_tool(task_id, snap, holder, call).await

@@ -2116,8 +2116,8 @@ mod tests {
             );
         }
 
-        // All 2 Phase-A tickets (whose bugs were persisted InProgress before crash) must recover
-        // in-place onto dedicated implicit tasks and stay InProgress
+        // Phase-A tickets had NO persisted dedicated task before restart: passive framework MUST NOT
+        // mechanically call `create_task` on boot; they remain persistent Open tickets untouched.
         for bid in &phase_a_bugs {
             let tkt = tickets
                 .iter()
@@ -2125,23 +2125,17 @@ mod tests {
                 .expect("phase-a ticket");
             assert_eq!(
                 tkt.status,
-                ha_types::TicketStatus::InProgress,
-                "phase-a ticket {} must recover to InProgress in-place on restart",
+                ha_types::TicketStatus::Open,
+                "unbound phase-a ticket {} must stay Open without mechanical create_task on boot",
                 tkt.ticket_id
             );
             assert!(
                 tkt.linked_task_id
                     .as_deref()
-                    .map(|s| !s.trim().is_empty())
-                    .unwrap_or(false),
-                "phase-a ticket {} must bind a dedicated implicit task on restart",
+                    .map(|s| s.trim().is_empty())
+                    .unwrap_or(true),
+                "passive framework must NOT mechanically spawn a new task for unbound ticket {}",
                 tkt.ticket_id
-            );
-            let bug = rt_restarted.get_bug(bid).expect("phase-a bug");
-            assert_eq!(
-                bug.status,
-                BugStatus::InProgress,
-                "phase-a bug {bid} must remain InProgress after restart"
             );
         }
 

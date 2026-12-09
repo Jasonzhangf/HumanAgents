@@ -1,4 +1,3 @@
-use crate::CreateTrustLevel;
 use super::*;
 
 impl KernelRuntime {
@@ -424,19 +423,20 @@ impl KernelRuntime {
             }
             let _ = self.enqueue(&tid);
         } else {
-            let _ = self.create_task(
-                TaskCreateInput {
-                    title: "[生命周期守护唤醒]".into(),
-                    directive: notice.to_string(),
-                    project_id: project_id.map(ToString::to_string),
-                    agent_key: Some(canonical_hub.clone()),
-                    initial_owner: Some(canonical_hub),
-                    creator_id: Some("framework-monitor".into()),
-                    ..TaskCreateInput::default()
-                },
-                true,
-            CreateTrustLevel::Internal,
-            );
+            // Passive Framework Invariant: never mechanically `create_task` from watchdog;
+            // enqueue a deduplicated item into the target agent's Priority Inbox instead.
+            let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+                target_agent_key: canonical_hub.clone(),
+                project_id: project_id.map(ToString::to_string),
+                category: ha_types::InboxCategory::Watchdog,
+                priority: ha_types::InboxPriority::P2,
+                title: "[生命周期守护提醒]".into(),
+                summary: notice.to_string(),
+                source: "framework-monitor".into(),
+                dedupe_key: Some(format!("lifecycle:{canonical_hub}")),
+                ref_task_id: None,
+                ref_ticket_id: None,
+            });
         }
     }
 

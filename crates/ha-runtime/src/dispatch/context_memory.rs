@@ -34,6 +34,73 @@ impl KernelRuntime {
                     .or(snap.project_id.as_deref());
                 Some(ok(self.scope_status(holder, pid).to_string()))
             }
+            "inbox.list" => {
+                let category = call
+                    .arguments
+                    .get("category")
+                    .and_then(|v| v.as_str())
+                    .map(ha_types::InboxCategory::from_str_loose);
+                let include_done = call
+                    .arguments
+                    .get("includeDone")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let items = self.list_inbox_items(Some(holder), category, include_done);
+                Some(ok(json!({
+                    "ok": true,
+                    "agentKey": holder,
+                    "count": items.len(),
+                    "items": items,
+                })
+                .to_string()))
+            }
+            "inbox.claim" => {
+                let ids: Vec<String> = call
+                    .arguments
+                    .get("ids")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(ToString::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                match self.claim_inbox_items(Some(holder), &ids, Some(task_id)) {
+                    Ok(claimed) => Some(ok(json!({
+                        "ok": true,
+                        "claimedCount": claimed.len(),
+                        "claimed": claimed,
+                    })
+                    .to_string())),
+                    Err(e) => Some(err(e.to_string())),
+                }
+            }
+            "inbox.complete" => {
+                let ids: Vec<String> = call
+                    .arguments
+                    .get("ids")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(ToString::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let dismiss = call
+                    .arguments
+                    .get("dismiss")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                match self.complete_inbox_items(&ids, dismiss) {
+                    Ok(updated) => Some(ok(json!({
+                        "ok": true,
+                        "updatedCount": updated.len(),
+                        "items": updated,
+                    })
+                    .to_string())),
+                    Err(e) => Some(err(e.to_string())),
+                }
+            }
             "board.read" => {
                 let pid = call
                     .arguments

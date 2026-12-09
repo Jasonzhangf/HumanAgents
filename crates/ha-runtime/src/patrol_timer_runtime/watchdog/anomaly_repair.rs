@@ -589,7 +589,6 @@ impl KernelRuntime {
             } else {
                 ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
             };
-            let target_cwd = self.find_project_cwd(&proj_id);
             let list_block = tkts
                 .iter()
                 .map(|t| format!("- {}：{}（指派：{}）", t.ticket_id, t.title, t.assignee_agent_key))
@@ -600,28 +599,22 @@ impl KernelRuntime {
                 tkts.len(),
                 list_block
             );
-            if self
-                .create_task(
-                    TaskCreateInput {
-                        title: format!("待分诊工单提醒（{} 单）", tkts.len()),
-                        directive: recovery_directive,
-                        project_id: Some(proj_id),
-                        parent_task_id: None,
-                        ticket_id: None,
-                        creator_id: Some("framework-monitor".into()),
-                        initial_owner: Some(fallback_owner.clone()),
-                        agent_key: Some(fallback_owner),
-                        workspace_cwd: target_cwd,
-                        ..Default::default()
-                    },
-                    true,
-                    CreateTrustLevel::Internal,
-                )
-                .is_ok()
-            {
-                for t in tkts {
-                    woken_orphan_tickets.push(t.ticket_id);
-                }
+            // Enqueue into the agent's Priority Inbox (Watchdog / P3) instead of mechanically
+            // calling `create_task` from the background watchdog.
+            let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+                target_agent_key: fallback_owner,
+                project_id: Some(proj_id.clone()),
+                category: ha_types::InboxCategory::Watchdog,
+                priority: ha_types::InboxPriority::P3,
+                title: format!("待分诊工单提醒（{} 单）", tkts.len()),
+                summary: recovery_directive,
+                source: "framework-monitor".into(),
+                dedupe_key: Some(format!("orphan_tickets:{proj_id}")),
+                ref_task_id: None,
+                ref_ticket_id: tkts.first().map(|t| t.ticket_id.clone()),
+            });
+            for t in tkts {
+                woken_orphan_tickets.push(t.ticket_id);
             }
         }
 
