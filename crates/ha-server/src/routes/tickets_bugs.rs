@@ -47,12 +47,7 @@ pub struct BugsQuery {
 }
 
 fn enrich_bug_json(bug: &ha_types::BugRecord) -> Value {
-    let mut val = json!(bug);
-    if let Some(obj) = val.as_object_mut() {
-        let ops = ha_operators::fsm::enabled_bug_operations(bug);
-        obj.insert("availableOperations".into(), json!(ops));
-    }
-    val
+    super::attach_available_ops(json!(bug), ha_operators::fsm::enabled_bug_operations(bug))
 }
 
 pub async fn get_bugs(

@@ -519,7 +519,13 @@ impl KernelRuntime {
                 MemoryTargetScope::ProjectMemory => "项目记忆",
                 MemoryTargetScope::ErpSkill => "ERP 流程与 Skill 优化",
             };
-            if let Ok(v) = serde_json::to_value(item) {
+            if let Ok(mut v) = serde_json::to_value(item) {
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert(
+                        "availableOperations".into(),
+                        json!(ha_operators::fsm::enabled_memory_approval_operations(item)),
+                    );
+                }
                 by_scope.entry(key).or_default().push(v);
             }
         }

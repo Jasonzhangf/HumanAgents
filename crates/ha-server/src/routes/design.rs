@@ -48,12 +48,22 @@ pub struct DesignDocQuery {
 }
 
 fn enrich_design_json(session: &ha_types::DesignSession) -> Value {
-    let mut val = json!(session);
-    if let Some(obj) = val.as_object_mut() {
-        let ops = ha_runtime::KernelRuntime::design_available_operations(session);
-        obj.insert("availableOperations".into(), json!(ops));
-    }
-    val
+    super::attach_available_ops(
+        json!(session),
+        ha_runtime::KernelRuntime::design_available_operations(session),
+    )
+}
+
+fn design_result<E: std::fmt::Display>(
+    res: Result<ha_types::DesignSession, E>,
+    ok_status: StatusCode,
+    err_status: StatusCode,
+) -> (StatusCode, Json<Value>) {
+    super::json_tuple_or_err(
+        res.map(|s| json!({ "ok": true, "design": enrich_design_json(&s) })),
+        ok_status,
+        err_status,
+    )
 }
 
 pub async fn list_designs(
@@ -76,45 +86,25 @@ pub async fn post_design(
     State(state): State<AppState>,
     Json(body): Json<DesignCreateInput>,
 ) -> (StatusCode, Json<Value>) {
-    match state.runtime.create_design_session(body) {
-        Ok(session) => (
-            StatusCode::CREATED,
-            Json(json!({ "ok": true, "design": enrich_design_json(&session) })),
-        ),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": err.to_string() })),
-        ),
-    }
+    design_result(state.runtime.create_design_session(body), StatusCode::CREATED, StatusCode::BAD_REQUEST)
 }
 
 pub async fn get_design(
     State(state): State<AppState>,
     Path(design_id): Path<String>,
 ) -> (StatusCode, Json<Value>) {
-    match state.runtime.get_design_session(&design_id) {
-        Ok(session) => (
-            StatusCode::OK,
-            Json(json!({ "ok": true, "design": enrich_design_json(&session) })),
-        ),
-        Err(err) => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "ok": false, "error": err.to_string() })),
-        ),
-    }
+    design_result(state.runtime.get_design_session(&design_id), StatusCode::OK, StatusCode::NOT_FOUND)
 }
 
 pub async fn delete_design(
     State(state): State<AppState>,
     Path(design_id): Path<String>,
 ) -> (StatusCode, Json<Value>) {
-    match state.runtime.delete_design_session(&design_id) {
-        Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": err.to_string() })),
-        ),
-    }
+    super::json_tuple_or_err(
+        state.runtime.delete_design_session(&design_id).map(|()| json!({ "ok": true })),
+        StatusCode::OK,
+        StatusCode::BAD_REQUEST,
+    )
 }
 
 pub async fn post_design_interject(
@@ -122,16 +112,11 @@ pub async fn post_design_interject(
     Path(design_id): Path<String>,
     Json(body): Json<DesignInterjectBody>,
 ) -> (StatusCode, Json<Value>) {
-    match state
-        .runtime
-        .interject_design_session(&design_id, &body.content)
-    {
-        Ok(session) => (StatusCode::OK, Json(json!({ "ok": true, "design": session }))),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": err.to_string() })),
-        ),
-    }
+    design_result(
+        state.runtime.interject_design_session(&design_id, &body.content),
+        StatusCode::OK,
+        StatusCode::BAD_REQUEST,
+    )
 }
 
 pub async fn post_design_continue(
@@ -139,56 +124,36 @@ pub async fn post_design_continue(
     Path(design_id): Path<String>,
     Json(body): Json<DesignContinueBody>,
 ) -> (StatusCode, Json<Value>) {
-    match state.runtime.continue_design_session(
-        &design_id,
-        body.extra_rounds,
-        body.guidance.as_deref(),
-    ) {
-        Ok(session) => (StatusCode::OK, Json(json!({ "ok": true, "design": session }))),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": err.to_string() })),
-        ),
-    }
+    design_result(
+        state.runtime.continue_design_session(&design_id, body.extra_rounds, body.guidance.as_deref()),
+        StatusCode::OK,
+        StatusCode::BAD_REQUEST,
+    )
 }
 
 pub async fn post_design_stop(
     State(state): State<AppState>,
     Path(design_id): Path<String>,
 ) -> (StatusCode, Json<Value>) {
-    match state.runtime.stop_design_session(&design_id) {
-        Ok(session) => (StatusCode::OK, Json(json!({ "ok": true, "design": session }))),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": err.to_string() })),
-        ),
-    }
+    design_result(state.runtime.stop_design_session(&design_id), StatusCode::OK, StatusCode::BAD_REQUEST)
 }
 
 pub async fn post_design_finalize(
     State(state): State<AppState>,
     Path(design_id): Path<String>,
 ) -> (StatusCode, Json<Value>) {
-    match state.runtime.finalize_design_session(&design_id) {
-        Ok(session) => (StatusCode::OK, Json(json!({ "ok": true, "design": session }))),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": err.to_string() })),
-        ),
-    }
+    design_result(state.runtime.finalize_design_session(&design_id), StatusCode::OK, StatusCode::BAD_REQUEST)
 }
 
 pub async fn post_design_deliver_ticket(
     State(state): State<AppState>,
     Path(design_id): Path<String>,
 ) -> (StatusCode, Json<Value>) {
-    match state.runtime.deliver_design_to_ticket(&design_id) {
-        Ok(payload) => (StatusCode::OK, Json(payload)),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": err.to_string() })),
-        ),
-    }
+    super::json_tuple_or_err(
+        state.runtime.deliver_design_to_ticket(&design_id),
+        StatusCode::OK,
+        StatusCode::BAD_REQUEST,
+    )
 }
 
 pub async fn post_design_deliver_bug(

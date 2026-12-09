@@ -114,10 +114,7 @@ pub async fn get_qqbot_targets(State(st): State<AppState>) -> Json<Value> {
 }
 
 pub async fn post_qqbot_qr_start(State(st): State<AppState>) -> Response {
-    match st.runtime.qqbot_start_qr_pair().await {
-        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
-    }
+    super::json_ok_or_bad_request(st.runtime.qqbot_start_qr_pair().await)
 }
 
 pub async fn post_qqbot_qr_cancel(State(st): State<AppState>) -> Json<Value> {
@@ -135,10 +132,7 @@ pub async fn post_qqbot_pair_code(State(st): State<AppState>) -> Response {
 
 pub async fn post_qqbot_gateway_start(State(st): State<AppState>) -> Response {
     let port = st.runtime.gateway_port();
-    match st.runtime.qqbot_start_gateway(port).await {
-        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
-    }
+    super::json_ok_or_bad_request(st.runtime.qqbot_start_gateway(port).await)
 }
 
 pub async fn post_qqbot_gateway_stop(State(st): State<AppState>) -> Json<Value> {
@@ -148,19 +142,13 @@ pub async fn post_qqbot_gateway_stop(State(st): State<AppState>) -> Json<Value> 
 pub async fn post_qqbot_select_bot(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
     let app_id = body.get("appId").and_then(|v| v.as_str()).unwrap_or("");
     let port = st.runtime.gateway_port();
-    match st.runtime.qqbot_select_bot(app_id, port).await {
-        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
-    }
+    super::json_ok_or_bad_request(st.runtime.qqbot_select_bot(app_id, port).await)
 }
 
 pub async fn post_qqbot_remove_bot(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
     let app_id = body.get("appId").and_then(|v| v.as_str()).unwrap_or("");
     let port = st.runtime.gateway_port();
-    match st.runtime.qqbot_remove_bot(app_id, port).await {
-        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
-    }
+    super::json_ok_or_bad_request(st.runtime.qqbot_remove_bot(app_id, port).await)
 }
 
 pub async fn post_qqbot_send(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
@@ -168,10 +156,7 @@ pub async fn post_qqbot_send(State(st): State<AppState>, Json(body): Json<Value>
     let image_path = body.get("imagePath").and_then(|v| v.as_str());
     let file_path = body.get("filePath").and_then(|v| v.as_str());
     let file_name = body.get("fileName").and_then(|v| v.as_str());
-    match st.runtime.qqbot_send(text, image_path, file_path, file_name).await {
-        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
-    }
+    super::json_ok_or_bad_request(st.runtime.qqbot_send(text, image_path, file_path, file_name).await)
 }
 
 pub async fn post_qqbot_inbound(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
@@ -383,7 +368,25 @@ pub async fn get_patrol_jobs(
     State(st): State<AppState>,
     Query(q): Query<PatrolJobsQuery>,
 ) -> Json<Value> {
-    let jobs = st.runtime.list_patrol_jobs(q.project_id.as_deref());
+    let now_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let jobs: Vec<Value> = st
+        .runtime
+        .list_patrol_jobs(q.project_id.as_deref())
+        .into_iter()
+        .map(|job| {
+            let ops = ha_operators::fsm::enabled_patrol_operations(
+                &ha_operators::fsm::PatrolStateView {
+                    enabled: job.enabled,
+                    silenced_until_epoch: None,
+                },
+                now_epoch,
+            );
+            super::attach_available_ops(json!(job), ops)
+        })
+        .collect();
     Json(json!({ "ok": true, "jobs": jobs }))
 }
 
