@@ -25,6 +25,7 @@ import {
 import { renderDiffLines } from './changes-modal.js';
 import { formatDurationMs } from '../operators/shell-tool.js';
 import { isHumanApprovalRequired, resolveExecutionPhase } from '../operators/status-selector.js';
+import { TASK_STATUS_META, resolveStatusMeta } from '../operators/op-table.js';
 import {
   isTaskOpEnabled,
   renderLastActivitySpanHtml,
@@ -388,9 +389,8 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const canReopen = isTaskOpEnabled(t, 'reopen', ['stopped', 'failed'].includes(t.status)) && t.status !== 'succeeded';
   const canUserClose = isTaskOpEnabled(t, 'close', t.status === 'ready_for_review' && !isAgentIssued && !hasLiveSubtasks);
   const canArchive = isTaskOpEnabled(t, 'archive', !isLiveTask);
-  const stageDot = isRunning
-    ? '<span class="pulse-dot"></span>'
-    : (t.status === 'succeeded' ? '<span class="step-dot ok"></span>' : ((t.status === 'failed' || t.status === 'blocked') ? '<span class="step-dot fail"></span>' : ''));
+  const statusMeta = resolveStatusMeta(t.status, TASK_STATUS_META, { dot: '', borderClass: '', terminalLabel: '■ 已停止' });
+  const stageDot = isRunning ? '<span class="pulse-dot"></span>' : (statusMeta.dot === '<span class="step-dot"></span>' ? '' : statusMeta.dot);
   const stageTimer = isRunning ? `<span class="live-timer" data-started-at="${esc(t.createdAt)}">${formatElapsed(t.createdAt)}</span>` : '';
   const subtasksHtml = renderSubtasksHtml(subtasks);
   const planChecklistHtml = renderPlanChecklistHtml(t.planSteps, isLiveTask, t.status);
@@ -401,11 +401,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
     if (subtasks.length === 0) return '';
     const chips = subtasks.slice(0, 6).map((sub) => {
       const role = sub.subagentRole || formatOwnerLabel(sub.currentOwner || sub.agentKey || '');
-      const stDot = sub.status === 'running'
-        ? '<span class="pulse-dot"></span>'
-        : (sub.status === 'succeeded'
-          ? '<span class="step-dot ok"></span>'
-          : ((sub.status === 'failed' || sub.status === 'blocked') ? '<span class="step-dot fail"></span>' : '<span class="step-dot"></span>'));
+      const stDot = resolveStatusMeta(sub.status, TASK_STATUS_META, { dot: '<span class="step-dot"></span>' }).dot;
       const shortT = (sub.title || sub.taskId || '').slice(0, 20);
       return `<button type="button" class="codex-branch-chip" data-open-callchain-task="${esc(sub.taskId)}" title="点击展开 ${esc(sub.title || sub.taskId)} 的调用链">${stDot}<span class="codex-branch-role">${esc(role)}</span><span class="codex-branch-title">${esc(shortT)}${(sub.title || '').length > 20 ? '…' : ''}</span><span class="codex-branch-arrow">›</span></button>`;
     }).join('');
@@ -422,7 +418,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
     const ckptCount = checkpoints.length;
     const subCount = subtasks.length;
     const footerSummaryParts = [
-      t.status === 'succeeded' ? '✓ 已完成' : (t.status === 'ready_for_review' ? '✓ 已交回待验收' : (t.status === 'failed' ? '✕ 已失败' : '■ 已停止')),
+      statusMeta.terminalLabel,
       ckptCount > 0 ? `${ckptCount} 个检查点` : null,
       subCount > 0 ? `${subCount} 个子任务` : null,
     ].filter(Boolean).join(' · ');

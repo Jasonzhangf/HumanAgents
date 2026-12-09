@@ -9,6 +9,14 @@ import { esc } from '../operators/task-tree.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
 import { withPreservedScroll } from '../operators/scroll-preserve.js';
 import { deferIfEditing } from '../operators/render-guard.js';
+import { isOpEnabled, resolveStatusMeta } from '../operators/op-table.js';
+
+const REVIEW_ADVICE_META = Object.freeze({
+  running: { cls: 'is-running', badge: '<span class="mem-review-dot"></span>独立 Reviewer 并发审计中...' },
+  reject: { cls: 'is-reject', badge: '独立审计建议：直接拒绝（无价值 / 流水账）' },
+  revise: { cls: 'is-running', badge: '独立审计建议：打回记忆 Agent 重整' },
+  approve: { cls: 'is-approve', badge: '独立审计建议：通过（待人工确认入库）' },
+});
 
 let memoryRenderSeq = 0;
 
@@ -461,31 +469,25 @@ function renderMemoryPreviewPaneHtml(flatItems, selectedIdx, activeTab) {
 
   const ra = isPending ? (item.reviewAdvice || null) : null;
   const isReviewRunning = ra?.status === 'running';
+  const canApproveMem = isOpEnabled(item, 'human_approve', isPending);
+  const canRejectMem = isOpEnabled(item, 'human_reject', isPending);
   const reviewAdviceHtml = ra ? (() => {
-    const cls = ra.status === 'running'
-      ? 'is-running'
-      : (ra.verdict === 'reject' ? 'is-reject' : (ra.verdict === 'revise' ? 'is-running' : 'is-approve'));
-    const badge = ra.status === 'running'
-      ? '<span class="mem-review-dot"></span>独立 Reviewer 并发审计中...'
-      : (ra.verdict === 'reject'
-          ? '独立审计建议：直接拒绝（无价值 / 流水账）'
-          : (ra.verdict === 'revise'
-              ? '独立审计建议：打回记忆 Agent 重整'
-              : '独立审计建议：通过（待人工确认入库）'));
+    const metaKey = ra.status === 'running' ? 'running' : (ra.verdict || 'approve');
+    const { cls, badge } = resolveStatusMeta(metaKey, REVIEW_ADVICE_META, REVIEW_ADVICE_META.approve);
     const quickActionsHtml = ra.status === 'running'
       ? ''
       : (ra.verdict === 'revise'
           ? `<div class="mem-decision-row" style="margin-top:8px;">
               <button type="button" class="send-btn mem-btn" data-apply-audit-revise="${esc(cid)}">按审计建议打回重整</button>
-              <button type="button" class="subtle-btn danger-btn mem-btn" data-remove-mem="${esc(cid)}">直接拒绝</button>
+              ${canRejectMem ? `<button type="button" class="subtle-btn danger-btn mem-btn" data-remove-mem="${esc(cid)}">直接拒绝</button>` : ''}
             </div>`
           : (ra.verdict === 'reject'
               ? `<div class="mem-decision-row" style="margin-top:8px;">
-                  <button type="button" class="subtle-btn danger-btn mem-btn" data-remove-mem="${esc(cid)}">按审计建议直接拒绝</button>
+                  ${canRejectMem ? `<button type="button" class="subtle-btn danger-btn mem-btn" data-remove-mem="${esc(cid)}">按审计建议直接拒绝</button>` : ''}
                   <button type="button" class="subtle-btn mem-btn" data-apply-audit-revise="${esc(cid)}">按审计建议打回重整</button>
                 </div>`
               : `<div class="mem-decision-row" style="margin-top:8px;">
-                  <button type="button" class="send-btn mem-btn" data-approve-mem="${esc(cid)}">按审计建议批准入库</button>
+                  ${canApproveMem ? `<button type="button" class="send-btn mem-btn" data-approve-mem="${esc(cid)}">按审计建议批准入库</button>` : ''}
                   <button type="button" class="subtle-btn mem-btn" data-apply-audit-revise="${esc(cid)}">按审计建议打回重整</button>
                 </div>`));
     return `
@@ -508,8 +510,8 @@ function renderMemoryPreviewPaneHtml(flatItems, selectedIdx, activeTab) {
           <button type="button" class="subtle-btn mem-btn" data-revise-mem="${esc(cid)}">打回重整</button>
         </div>
         <div class="mem-decision-row">
-          <button type="button" class="send-btn mem-btn" data-approve-mem="${esc(cid)}">${item.scope === 'erp_skill' ? '批准并更新 Skill 文档' : '批准入库'}</button>
-          <button type="button" class="subtle-btn danger-btn mem-btn" data-remove-mem="${esc(cid)}">拒绝</button>
+          ${canApproveMem ? `<button type="button" class="send-btn mem-btn" data-approve-mem="${esc(cid)}">${item.scope === 'erp_skill' ? '批准并更新 Skill 文档' : '批准入库'}</button>` : ''}
+          ${canRejectMem ? `<button type="button" class="subtle-btn danger-btn mem-btn" data-remove-mem="${esc(cid)}">拒绝</button>` : ''}
           <button type="button" class="subtle-btn mem-btn" data-review-mem="${esc(cid)}" ${isReviewRunning ? 'disabled' : ''} title="在目标项目内启动独立只读 Reviewer 核查事实与价值">${isReviewRunning ? '审计中...' : '独立审计'}</button>
           <button type="button" class="subtle-btn mem-btn" data-copy-mem="${esc(cid)}" title="复制完整记忆文本">复制</button>
         </div>

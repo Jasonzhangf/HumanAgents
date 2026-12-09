@@ -58,3 +58,60 @@ export function renderOpButtons(entity, uiTable = []) {
   }
   return html.join('');
 }
+
+/**
+ * Pure declarative status-to-display table lookup (replaces nested status ternary chains).
+ */
+export function resolveStatusMeta(status, table, fallback = {}) {
+  return (status && table && Object.prototype.hasOwnProperty.call(table, status))
+    ? table[status]
+    : fallback;
+}
+
+export const TASK_STATUS_META = Object.freeze({
+  running: {
+    dot: '<span class="pulse-dot"></span>',
+    borderClass: 'active-run',
+    terminalLabel: '运行中',
+  },
+  queued: {
+    dot: '<span class="step-dot"></span>',
+    borderClass: '',
+    terminalLabel: '排队中',
+  },
+  created: {
+    dot: '<span class="step-dot"></span>',
+    borderClass: '',
+    terminalLabel: '已创建',
+  },
+  waiting: {
+    dot: '<span class="step-dot"></span>',
+    borderClass: '',
+    terminalLabel: '等待确认',
+  },
+  blocked: {
+    dot: '<span class="step-dot fail"></span>',
+    borderClass: 'failed',
+    terminalLabel: '已阻塞',
+  },
+  ready_for_review: {
+    dot: '<span class="step-dot ok"></span>',
+    borderClass: '',
+    terminalLabel: '✓ 已交回待验收',
+  },
+  succeeded: {
+    dot: '<span class="step-dot ok"></span>',
+    borderClass: 'succeeded',
+    terminalLabel: '✓ 已完成',
+  },
+  failed: {
+    dot: '<span class="step-dot fail"></span>',
+    borderClass: 'failed',
+    terminalLabel: '✕ 已失败',
+  },
+  stopped: {
+    dot: '<span class="step-dot"></span>',
+    borderClass: '',
+    terminalLabel: '■ 已停止',
+  },
+});
