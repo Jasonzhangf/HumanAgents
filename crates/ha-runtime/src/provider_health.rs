@@ -428,7 +428,14 @@ impl KernelRuntime {
             );
         }
 
-        let pool_tier = self.provider_pool_health_tier();
+        let enabled_ids: Vec<String> = st
+            .provider_pool
+            .values()
+            .filter(|e| e.enabled)
+            .map(|e| e.id.clone())
+            .collect();
+        let pool_tier = evaluate_pool_health_tier(&enabled_ids, &st.provider_health, now);
+        drop(st);
         json!({
             "ok": true,
             "poolHealthTier": pool_tier,
@@ -486,5 +493,54 @@ impl KernelRuntime {
             }
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod rwlock_deadlock_regression_tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn get_provider_health_report_never_deadlocks_under_concurrent_state_writer() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-provider-health-rwlock-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let rt_w = Arc::clone(&rt);
+        let stop_w = Arc::clone(&stop);
+        let writer = std::thread::spawn(move || {
+            while !stop_w.load(Ordering::Relaxed) {
+                let _guard = rt_w.write_state();
+                std::thread::yield_now();
+            }
+        });
+
+        let rt_r = Arc::clone(&rt);
+        let reader = tokio::task::spawn_blocking(move || {
+            for _ in 0..200 {
+                let report = rt_r.get_provider_health_report();
+                assert_eq!(report["ok"], true);
+            }
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), reader)
+            .await
+            .expect("get_provider_health_report deadlocked under concurrent state writer")
+            .unwrap();
+        stop.store(true, Ordering::Relaxed);
+        let _ = writer.join();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
