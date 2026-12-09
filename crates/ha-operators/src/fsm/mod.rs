@@ -23,16 +23,19 @@ pub use boot_fsm_op::{
     resolve_boot_recovery_plan, BootRecoveryPlan, BootResumeTask, BootWakeHolder, HolderWakeupItem,
 };
 pub use bug_fsm_op::{
-    enabled_bug_operations, evaluate_bug_transition, BugOp, BugTransitionPlan,
+    enabled_bug_operations, evaluate_bug_transition, validate_bug_close_no_active_tickets, BugOp,
+    BugTransitionPlan,
 };
 pub use task_fsm_op::{
     effective_execution_holder, enabled_task_operations, evaluate_task_stage_update,
-    evaluate_task_transition, is_task_op_enabled, TaskOp, TaskOpContext, TaskTransitionPlan,
+    evaluate_task_transition, is_task_op_enabled, validate_preserve_ticket_close, TaskOp,
+    TaskOpContext, TaskTransitionPlan,
 };
 pub use ticket_fsm_op::{
-    apply_ticket_journal_entry, classify_ticket_dispatch_kind, enabled_ticket_operations,
-    evaluate_ticket_transition, fold_ticket_journal, ticket_kind_requires_review, TicketKindPolicy,
-    TicketOp, TicketProjection,
+    apply_ticket_journal_entry, classify_ticket_dispatch_kind, default_task_kind_for_ticket,
+    enabled_ticket_operations, evaluate_ticket_resolve_guard, evaluate_ticket_transition,
+    fold_ticket_journal, ticket_kind_requires_review, validate_task_ticket_kind_coupling,
+    TicketKindPolicy, TicketOp, TicketProjection, TicketResolveGuardContext,
 };
 pub use turn_fsm_op::{
     check_anti_spin_breaker, compute_transient_retry_limit, detect_runaway_tool_spin,

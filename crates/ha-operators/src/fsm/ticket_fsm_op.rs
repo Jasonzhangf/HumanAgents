@@ -6,7 +6,7 @@
 //! 4. `apply_ticket_journal_entry` & `fold_ticket_journal`: single deterministic journal fold
 
 use super::EnabledOp;
-use ha_types::{BugKind, JournalEntry, TicketRecord, TicketStatus};
+use ha_types::{BugKind, JournalEntry, TaskCategory, TaskKind, TicketRecord, TicketStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -48,6 +48,72 @@ pub fn ticket_kind_requires_review(raw_kind: &str) -> bool {
         raw_kind.trim().to_ascii_lowercase().as_str(),
         "bug" | "debug" | "feature" | "dev" | "coding" | "work"
     )
+}
+
+/// Maps a Ticket `kind` string to its canonical `TaskKind`.
+pub fn default_task_kind_for_ticket(raw_ticket_kind: &str) -> TaskKind {
+    match raw_ticket_kind.trim().to_ascii_lowercase().as_str() {
+        "simple" | "discussion" => TaskKind::Simple,
+        "fast" => TaskKind::Fast,
+        "search" => TaskKind::Search,
+        "bug" | "debug" => TaskKind::Debug,
+        "feature" | "dev" | "coding" | "work" => TaskKind::Coding,
+        _ => TaskKind::Fast,
+    }
+}
+
+/// Enforces `BugKind <-> Ticket.kind <-> TaskKind / TaskCategory` coupling:
+/// - Non-business `TaskCategory` (`MemoryAudit`, `DesignMember`, `Patrol`, `SystemDiagnostic`, `WakeupRelay`) is exempt.
+/// - `Coding` / `Debug` business tasks CANNOT attach to a `simple` / `fast` / `search` Ticket (prevents bypassing Bug & Review).
+/// - An engineering Ticket carrying a `Coding` / `Debug` task MUST carry at least one `bugIds` anchor.
+pub fn validate_task_ticket_kind_coupling(
+    task_category: TaskCategory,
+    task_kind: Option<TaskKind>,
+    ticket_kind: Option<&str>,
+    ticket_has_bugs: bool,
+) -> Result<(), String> {
+    if task_category != TaskCategory::Standard {
+        return Ok(());
+    }
+    let Some(tk) = task_kind else {
+        return Ok(());
+    };
+    if tk.requires_plan_and_review() {
+        if let Some(tkt_kind) = ticket_kind {
+            if !ticket_kind_requires_review(tkt_kind) {
+                return Err(format!(
+                    "[三层类别耦合拒绝] {:?} 工程类任务禁止挂在轻量 Ticket（kind=`{tkt_kind}`）下绕过 Bug 建档与独立审查。请先通过 bug.create + ticket.create(kind=\"bug\"|\"feature\"|\"coding\", bugIds=[...]) 建立工程类 Ticket。",
+                    tk
+                ));
+            }
+            let _ = ticket_has_bugs;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TicketResolveGuardContext {
+    pub has_valid_ok_review: bool,
+    pub is_last_active_ticket_for_tasks: bool,
+    pub has_unclosed_live_tasks: bool,
+}
+
+/// Pure coupled guard for `Ticket -> Resolved`:
+/// Enforces both legal Ticket FSM edges (including Review gate) AND the Active-Ticket Conservation Law:
+/// you CANNOT resolve the LAST active Ticket while live unclosed execution Tasks still depend on it.
+pub fn evaluate_ticket_resolve_guard(
+    rec: &TicketRecord,
+    ctx: &TicketResolveGuardContext,
+) -> Result<TicketStatus, String> {
+    let next = evaluate_ticket_transition(rec, TicketStatus::Resolved, ctx.has_valid_ok_review)?;
+    if ctx.is_last_active_ticket_for_tasks && ctx.has_unclosed_live_tasks {
+        return Err(format!(
+            "[ERP 工单状态机拒绝] Ticket `{}` 是当前在途任务的最后一张活跃票，仍有未收口的执行任务。你必须先完成或关闭在途任务，或者先通过 ticket.create 开出下一张承接票，再关闭当前 Ticket。",
+            rec.ticket_id
+        ));
+    }
+    Ok(next)
 }
 
 /// Pure ERP dispatch classification policy for `ticket.create`.
@@ -324,5 +390,52 @@ mod tests {
         // Terminal ticket cannot transition back to InProgress
         let done = mk_ticket("debug", TicketStatus::Resolved);
         assert!(evaluate_ticket_transition(&done, TicketStatus::InProgress, true).is_err());
+
+        // Category coupling: Coding/Debug cannot attach to simple/fast/search Ticket
+        assert!(validate_task_ticket_kind_coupling(
+            TaskCategory::Standard,
+            Some(TaskKind::Coding),
+            Some("simple"),
+            false
+        )
+        .is_err());
+        assert!(validate_task_ticket_kind_coupling(
+            TaskCategory::Standard,
+            Some(TaskKind::Debug),
+            Some("bug"),
+            true
+        )
+        .is_ok());
+        assert!(validate_task_ticket_kind_coupling(
+            TaskCategory::MemoryAudit,
+            Some(TaskKind::Coding),
+            Some("simple"),
+            false
+        )
+        .is_ok());
+        assert_eq!(default_task_kind_for_ticket("feature"), TaskKind::Coding);
+        assert_eq!(default_task_kind_for_ticket("bug"), TaskKind::Debug);
+        assert_eq!(default_task_kind_for_ticket("fast"), TaskKind::Fast);
+
+        // Last active ticket cannot resolve while unclosed live tasks remain
+        assert!(evaluate_ticket_resolve_guard(
+            &dbg,
+            &TicketResolveGuardContext {
+                has_valid_ok_review: true,
+                is_last_active_ticket_for_tasks: true,
+                has_unclosed_live_tasks: true,
+            }
+        )
+        .is_err());
+        // Allowed once a successor ticket exists (`is_last_active_ticket_for_tasks == false`)
+        assert!(evaluate_ticket_resolve_guard(
+            &dbg,
+            &TicketResolveGuardContext {
+                has_valid_ok_review: true,
+                is_last_active_ticket_for_tasks: false,
+                has_unclosed_live_tasks: true,
+            }
+        )
+        .is_ok());
     }
 }

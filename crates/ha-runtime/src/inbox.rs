@@ -735,6 +735,16 @@ mod tests {
             "claiming inbox item must enqueue deferred Created task"
         );
 
+        // Wait briefly for the fake-provider task to finish before resolving its last active Ticket
+        // (Active-Ticket Conservation Law forbids resolving the last active Ticket while its Task is live).
+        for _ in 0..40 {
+            let st = rt2.get_task(&task_id).unwrap().snapshot.status;
+            if st.is_terminal() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+
         // 6) Resolving the Ticket automatically marks the linked inbox item Done (zero orphan!)
         let _ = rt2
             .resolve_or_reject_ticket(&tkt_id, &implicit_key, false, "done")

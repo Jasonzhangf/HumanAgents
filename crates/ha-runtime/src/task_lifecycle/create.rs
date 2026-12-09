@@ -192,7 +192,7 @@ impl KernelRuntime {
 
     pub fn create_task(
         self: &Arc<Self>,
-        input: TaskCreateInput,
+        mut input: TaskCreateInput,
         auto_dispatch: bool,
         trust: CreateTrustLevel,
     ) -> Result<ProjectedTask, KernelError> {
@@ -201,6 +201,36 @@ impl KernelRuntime {
         //    session reuse, journal append or enqueue side effect.
         if trust == CreateTrustLevel::External {
             assert_external_target_allowed(&input)?;
+        }
+        // 0b) 3-Layer Category Coupling Gate (`BugKind <-> Ticket.kind <-> TaskKind / TaskCategory`):
+        //     When bound to a Ticket, infer missing `task_kind` from `ticket.kind` and forbid
+        //     attaching `Coding`/`Debug` business tasks onto lightweight `simple`/`fast`/`search` tickets.
+        let effective_category = input
+            .task_category
+            .unwrap_or(ha_types::TaskCategory::Standard);
+        if let Some(ref bound_tid) = input
+            .ticket_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+        {
+            if let Some(tkt) = self
+                .list_structured_tickets(None)
+                .into_iter()
+                .find(|t| t.ticket_id == *bound_tid)
+            {
+                if input.task_kind.is_none() {
+                    input.task_kind = Some(ha_operators::fsm::default_task_kind_for_ticket(&tkt.kind));
+                }
+                ha_operators::fsm::validate_task_ticket_kind_coupling(
+                    effective_category,
+                    input.task_kind,
+                    Some(&tkt.kind),
+                    !tkt.bug_ids.is_empty(),
+                )
+                .map_err(KernelError::Invalid)?;
+            }
         }
         // 1) Explicit / CEO Single Persistent Main Session Law:
         //    Every Explicit Agent and CEO has ONE canonical Main Session. Unless explicitly

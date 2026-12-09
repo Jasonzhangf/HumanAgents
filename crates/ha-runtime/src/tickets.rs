@@ -957,6 +957,46 @@ impl KernelRuntime {
             .into_iter()
             .find(|t| t.ticket_id == ticket_id)
             .ok_or_else(|| KernelError::Invalid(format!("unknown ticket: {ticket_id}")))?;
+        if !rejected {
+            let all_tasks = self.list_tasks(None);
+            let linked_tid_ref = existing.linked_task_id.as_deref();
+            let has_unclosed_live_tasks = all_tasks.iter().any(|t| {
+                !t.snapshot.archived
+                    && t.snapshot.stage != Some(ha_types::TaskStage::Closed)
+                    && t.snapshot.ticket_id.as_deref() == Some(ticket_id)
+                    && linked_tid_ref != Some(t.snapshot.task_id.as_str())
+                    && matches!(
+                        t.snapshot.status,
+                        ha_types::TaskStatus::Queued
+                            | ha_types::TaskStatus::Running
+                            | ha_types::TaskStatus::Waiting
+                            | ha_types::TaskStatus::Blocked
+                    )
+            });
+            let all_tickets = self.list_structured_tickets(Some(&existing.project_id));
+            let has_other_active_ticket = all_tickets.iter().any(|t| {
+                t.ticket_id != ticket_id
+                    && matches!(
+                        t.status,
+                        TicketStatus::Open | TicketStatus::Triaged | TicketStatus::InProgress
+                    )
+                    && ((!existing.bug_ids.is_empty()
+                        && t.bug_ids
+                            .iter()
+                            .any(|b| existing.bug_ids.iter().any(|eb| eb.eq_ignore_ascii_case(b))))
+                        || (existing.parent_ticket_id.is_some()
+                            && t.parent_ticket_id == existing.parent_ticket_id))
+            });
+            ha_operators::fsm::evaluate_ticket_resolve_guard(
+                &existing,
+                &ha_operators::fsm::TicketResolveGuardContext {
+                    has_valid_ok_review: true,
+                    is_last_active_ticket_for_tasks: !has_other_active_ticket,
+                    has_unclosed_live_tasks,
+                },
+            )
+            .map_err(KernelError::Invalid)?;
+        }
         let kind = if rejected {
             "ticket.rejected"
         } else {

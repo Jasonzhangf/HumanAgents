@@ -400,11 +400,33 @@ impl KernelRuntime {
                     let proj_id = eff_target.split(':').next().map(ToString::to_string);
                     let proj_cwd = proj_id.as_deref().and_then(|pid| self.find_project_cwd(pid));
                     let title: String = text.chars().take(60).collect();
+                    // Active-Ticket Conservation Law: every dispatched project task starts with an
+                    // active Ticket (`kind="fast"` by default; Explicit upgrades to Bug/Feature +
+                    // engineering Ticket when complex).
+                    let auto_ticket_id = match (proj_id.as_deref(), proj_cwd.as_ref()) {
+                        (Some(pid), Some(_)) if !ha_types::is_global_project(pid) => self
+                            .create_structured_ticket_with_wakeup_opt(
+                                pid,
+                                "fast",
+                                &title,
+                                text,
+                                Some(&eff_target),
+                                "user",
+                                None,
+                                &[],
+                                None,
+                                false,
+                            )
+                            .ok()
+                            .map(|t| t.ticket_id),
+                        _ => None,
+                    };
                     let created = self.create_task(
                         TaskCreateInput {
                             title,
                             directive: text.to_string(),
                             project_id: proj_id,
+                            ticket_id: auto_ticket_id,
                             creator_id: Some("user".to_string()),
                             initial_owner: Some(eff_target.clone()),
                             agent_key: Some(eff_target),

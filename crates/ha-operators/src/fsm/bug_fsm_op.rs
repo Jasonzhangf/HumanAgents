@@ -54,6 +54,26 @@ pub fn enabled_bug_operations(rec: &BugRecord) -> Vec<EnabledOp<BugOp>> {
     vec![dispatch_ticket, start_progress, resolve, close, reopen, audit]
 }
 
+/// Pure coupled guard for closing/resolving a `Bug / Feature`:
+/// Unless explicitly marked `obsolete` (discard/supersede path), a Bug/Feature cannot be closed
+/// while active (`Open | Triaged | InProgress`) Tickets are still open beneath it.
+pub fn validate_bug_close_no_active_tickets(
+    rec: &BugRecord,
+    target: BugStatus,
+    active_ticket_ids: &[String],
+    is_obsolete: bool,
+) -> Result<(), String> {
+    if target.is_closed_like() && !is_obsolete && !active_ticket_ids.is_empty() {
+        return Err(format!(
+            "[ERP Bug 状态机拒绝] Bug/Feature `{}` 下仍有 {} 张未结案活跃 Ticket（{}），请先完成并结案所有活跃 Ticket 后再关闭 Bug/Feature。",
+            rec.bug_id,
+            active_ticket_ids.len(),
+            active_ticket_ids.join(", ")
+        ));
+    }
+    Ok(())
+}
+
 /// Pure state-transition evaluator for `BugStatus` edges.
 pub fn evaluate_bug_transition(
     rec: &BugRecord,

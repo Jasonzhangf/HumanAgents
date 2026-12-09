@@ -40,6 +40,25 @@ impl KernelRuntime {
                     .get("preserveTicket")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
+                if preserve_ticket {
+                    let target_snap = self.get_task(tid).map(|t| t.snapshot);
+                    let target_proj = target_snap.as_ref().and_then(|s| s.project_id.as_deref());
+                    let bound_tid = target_snap.as_ref().and_then(|s| s.ticket_id.as_deref());
+                    let active_tickets = self.list_structured_tickets(target_proj);
+                    let has_active_ticket = active_tickets.iter().any(|t| {
+                        matches!(
+                            t.status,
+                            ha_types::TicketStatus::Open
+                                | ha_types::TicketStatus::Triaged
+                                | ha_types::TicketStatus::InProgress
+                        ) && (bound_tid.map(|b| b == t.ticket_id).unwrap_or(true))
+                    });
+                    if let Err(msg) =
+                        ha_operators::fsm::validate_preserve_ticket_close(true, has_active_ticket)
+                    {
+                        return Some(err(msg));
+                    }
+                }
                 let raw_summary = call
                     .arguments
                     .get("summary")

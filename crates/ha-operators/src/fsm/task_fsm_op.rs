@@ -463,6 +463,23 @@ pub fn evaluate_task_transition(
     Ok(plan)
 }
 
+/// Pure guard for `task.close(preserveTicket=true)`:
+/// `preserveTicket=true` semantically means "close this intermediate phase task while keeping an
+/// active business Ticket alive for continuation". If NO active Ticket exists, closing would drop
+/// the entire delivery chain into a black hole and is strictly rejected by TaskFSM.
+pub fn validate_preserve_ticket_close(
+    preserve_ticket: bool,
+    has_active_ticket: bool,
+) -> Result<(), String> {
+    if preserve_ticket && !has_active_ticket {
+        return Err(
+            "[TaskFSM 拒绝] task.close(preserveTicket=true) 要求当前存在未结案的活跃 Ticket；当前没有任何活跃 Ticket 承接，禁止把工作静默关进黑洞。请先通过 ticket.create 建立承接票并派发后续执行，或确认全部交付后去掉 preserveTicket 正式结案。"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
 /// Pure guard for `task.update(stage=...)`: prevents reviving a closed/terminal task via stage edit.
 /// Returns `Ok(None)` when `raw_stage == "closed"` (must use `task.close` instead), `Ok(Some(stage))`
 /// when allowed, or `Err(msg)` when a closed/terminal task tries to enter `executing`/`dispatching`.
