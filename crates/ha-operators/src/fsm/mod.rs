@@ -58,12 +58,14 @@ pub use ticket_fsm_op::{
     apply_ticket_journal_entry, classify_ticket_dispatch_kind, default_task_kind_for_ticket,
     enabled_ticket_operations, evaluate_ticket_resolve_guard, evaluate_ticket_transition,
     fold_ticket_journal, ticket_kind_requires_review, validate_task_ticket_kind_coupling,
-    TicketKindPolicy, TicketOp, TicketProjection, TicketResolveGuardContext,
+    TicketJournalFoldOutcome, TicketKindPolicy, TicketOp, TicketProjection,
+    TicketResolveGuardContext,
 };
 pub use turn_fsm_op::{
-    check_anti_spin_breaker, compute_transient_retry_limit, detect_runaway_tool_spin,
-    enabled_turn_operations, evaluate_empty_response_retry, evaluate_turn_model_output,
-    evaluate_turn_provider_error, TurnErrorDecision, TurnLoopState, TurnModelOutputContext, TurnOp,
+    check_anti_spin_breaker, classify_turn_error_kind, compute_transient_retry_limit,
+    detect_runaway_tool_spin, enabled_turn_operations, evaluate_empty_response_retry,
+    evaluate_turn_error_transition, evaluate_turn_model_output, evaluate_turn_provider_error,
+    TurnErrorDecision, TurnErrorKind, TurnLoopState, TurnModelOutputContext, TurnOp,
     TurnStepCounters, TurnStepDecision, ANTI_SPIN_MAX_STARTS, ANTI_SPIN_WINDOW_MS,
     MAX_AUTHORITY_NUDGES, MAX_EMPTY_RESPONSE_RETRIES,
 };

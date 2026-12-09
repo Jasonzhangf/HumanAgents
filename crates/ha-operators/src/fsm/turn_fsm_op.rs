@@ -34,6 +34,48 @@ pub enum TurnLoopState {
     Done,
     Failed,
     Aborted,
+    /// Fail-closed fallback state for any unrecognized or corrupted runtime phase.
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnErrorKind {
+    Aborted,
+    StreamDecode,
+    StreamIdleTimeout,
+    HeaderTimeout,
+    RateLimited,
+    Network,
+    Upstream5xx,
+    Client4xx,
+    Unknown,
+}
+
+/// Pure deterministic classifier mapping any provider/runtime error into a canonical `TurnErrorKind`.
+/// Any unrecognized code/message explicitly lands in `TurnErrorKind::Unknown` instead of being dropped.
+pub fn classify_turn_error_kind(code: &str, message: &str) -> TurnErrorKind {
+    let c = code.trim().to_ascii_lowercase();
+    let m = message.to_ascii_lowercase();
+    if c == "task.aborted" || m.contains("cancelled") || m.contains("aborted") {
+        TurnErrorKind::Aborted
+    } else if c == "provider.stream_error" || m.contains("error decoding response body") || m.contains("sse stream read error") {
+        TurnErrorKind::StreamDecode
+    } else if c == "provider.stream_idle_timeout" || m.contains("stream idle timeout") {
+        TurnErrorKind::StreamIdleTimeout
+    } else if c == "provider.header_timeout" || m.contains("header timeout") {
+        TurnErrorKind::HeaderTimeout
+    } else if c.contains("429") || m.contains("rate limit") || m.contains("too many requests") {
+        TurnErrorKind::RateLimited
+    } else if c == "provider.network" || m.contains("connection refused") || m.contains("dns") {
+        TurnErrorKind::Network
+    } else if c.starts_with("provider.5") || m.contains("http 50") || m.contains("bad gateway") {
+        TurnErrorKind::Upstream5xx
+    } else if c.starts_with("provider.4") {
+        TurnErrorKind::Client4xx
+    } else {
+        TurnErrorKind::Unknown
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -159,8 +201,9 @@ pub fn enabled_turn_operations(state: TurnLoopState) -> Vec<EnabledOp<TurnOp>> {
                     | TurnLoopState::Done
                     | TurnLoopState::Failed
                     | TurnLoopState::Aborted
+                    | TurnLoopState::Unknown
             ),
-            "仅在轮次终止收口阶段执行 Finalize",
+            "仅在轮次终止收口或 Unknown 保护态允许执行 Finalize",
         ),
     ]
 }
@@ -259,12 +302,39 @@ pub fn evaluate_turn_model_output(
 
 /// Pure error/failover transition decision when a provider call fails after retry budget is exhausted.
 pub fn evaluate_turn_provider_error(aborted: bool, has_fallback: bool) -> TurnErrorDecision {
-    if aborted {
-        TurnErrorDecision::Abort
-    } else if has_fallback {
-        TurnErrorDecision::Failover { delay_secs: 2 }
+    let kind = if aborted {
+        TurnErrorKind::Aborted
     } else {
-        TurnErrorDecision::FailTerminal
+        TurnErrorKind::Unknown
+    };
+    evaluate_turn_error_transition(kind, has_fallback)
+}
+
+/// Pure typed error/failover transition evaluator with explicit `TurnErrorKind::Unknown` handling:
+/// - `Aborted` -> `Abort`
+/// - `Client4xx` -> `Failover` if backup exists, otherwise `FailTerminal`
+/// - `StreamDecode | StreamIdleTimeout | HeaderTimeout | RateLimited | Network | Upstream5xx | Unknown`
+///   -> `Failover` if backup exists, otherwise `FailTerminal` (never silently swallowed or stuck).
+pub fn evaluate_turn_error_transition(
+    kind: TurnErrorKind,
+    has_fallback: bool,
+) -> TurnErrorDecision {
+    match kind {
+        TurnErrorKind::Aborted => TurnErrorDecision::Abort,
+        TurnErrorKind::StreamDecode
+        | TurnErrorKind::StreamIdleTimeout
+        | TurnErrorKind::HeaderTimeout
+        | TurnErrorKind::RateLimited
+        | TurnErrorKind::Network
+        | TurnErrorKind::Upstream5xx
+        | TurnErrorKind::Client4xx
+        | TurnErrorKind::Unknown => {
+            if has_fallback {
+                TurnErrorDecision::Failover { delay_secs: 2 }
+            } else {
+                TurnErrorDecision::FailTerminal
+            }
+        }
     }
 }
 
@@ -333,6 +403,35 @@ mod tests {
             has_pending_timer: false,
             is_ceo_emergency_pool: false,
         }
+    }
+
+    #[test]
+    fn turn_fsm_handles_unknown_state_and_error_classification_fail_closed() {
+        let unknown_ops = enabled_turn_operations(TurnLoopState::Unknown);
+        assert!(unknown_ops.iter().any(|o| o.op == TurnOp::Finalize && o.enabled));
+        assert!(unknown_ops.iter().any(|o| o.op == TurnOp::CallModel && !o.enabled));
+        assert!(unknown_ops.iter().any(|o| o.op == TurnOp::ExecuteTools && !o.enabled));
+
+        assert_eq!(
+            classify_turn_error_kind("provider.stream_error", "Responses SSE stream read error: error decoding response body"),
+            TurnErrorKind::StreamDecode
+        );
+        assert_eq!(
+            classify_turn_error_kind("provider.header_timeout", "Responses HTTP header timeout after 120000ms"),
+            TurnErrorKind::HeaderTimeout
+        );
+        assert_eq!(
+            classify_turn_error_kind("totally.new.code", "some unexpected error"),
+            TurnErrorKind::Unknown
+        );
+        assert_eq!(
+            evaluate_turn_error_transition(TurnErrorKind::Unknown, true),
+            TurnErrorDecision::Failover { delay_secs: 2 }
+        );
+        assert_eq!(
+            evaluate_turn_error_transition(TurnErrorKind::Unknown, false),
+            TurnErrorDecision::FailTerminal
+        );
     }
 
     #[test]
