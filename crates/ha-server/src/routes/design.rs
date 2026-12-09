@@ -1,6 +1,7 @@
 use crate::AppState;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ha_types::DesignCreateInput;
 use serde::Deserialize;
@@ -29,6 +30,21 @@ pub struct DesignContinueBody {
 #[serde(rename_all = "camelCase")]
 pub struct DesignParticipantsBody {
     pub participants: Vec<ha_types::DesignParticipant>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesignDeliverBugBody {
+    pub kind: String,
+    #[serde(default)]
+    pub severity: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesignDocQuery {
+    #[serde(default)]
+    pub download: Option<String>,
 }
 
 pub async fn list_designs(
@@ -157,6 +173,57 @@ pub async fn post_design_deliver_ticket(
             StatusCode::BAD_REQUEST,
             Json(json!({ "ok": false, "error": err.to_string() })),
         ),
+    }
+}
+
+pub async fn post_design_deliver_bug(
+    State(state): State<AppState>,
+    Path(design_id): Path<String>,
+    Json(body): Json<DesignDeliverBugBody>,
+) -> (StatusCode, Json<Value>) {
+    match state
+        .runtime
+        .deliver_design_to_bug(&design_id, &body.kind, body.severity.as_deref())
+    {
+        Ok(payload) => (StatusCode::OK, Json(payload)),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        ),
+    }
+}
+
+pub async fn get_design_document(
+    State(state): State<AppState>,
+    Path(design_id): Path<String>,
+    Query(q): Query<DesignDocQuery>,
+) -> Response {
+    match state.runtime.read_design_document(&design_id) {
+        Ok((filename, _abs_path, content)) => {
+            let as_download = matches!(
+                q.download.as_deref(),
+                Some("1" | "true" | "yes")
+            );
+            let disp = if as_download {
+                format!("attachment; filename=\"{filename}\"")
+            } else {
+                format!("inline; filename=\"{filename}\"")
+            };
+            (
+                [
+                    (header::CONTENT_TYPE, "text/markdown; charset=utf-8".to_string()),
+                    (header::CONTENT_DISPOSITION, disp),
+                    (header::CACHE_CONTROL, "no-store".to_string()),
+                ],
+                content,
+            )
+                .into_response()
+        }
+        Err(err) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        )
+            .into_response(),
     }
 }
 

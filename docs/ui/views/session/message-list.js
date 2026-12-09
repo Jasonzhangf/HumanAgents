@@ -10,7 +10,20 @@ import { esc, formatOwnerLabel } from '../../operators/task-tree.js';
 import { formatElapsed, renderMarkdown } from '../../operators/checkpoint-view.js';
 import { captureFoldState, restoreFoldState } from '../../operators/fold-state.js';
 import { captureScrollState, restoreScrollState } from '../../operators/scroll-preserve.js';
+import { createStickyScrollController } from '../../operators/chat-scroll.js';
 import { deferIfEditing } from '../../operators/render-guard.js';
+
+let _sessionScrollCtrl = null;
+function getSessionScrollController() {
+  if (!_sessionScrollCtrl) {
+    _sessionScrollCtrl = createStickyScrollController({
+      getTarget: () => document.getElementById('session-scroll'),
+      getStick: () => state.sessionStickToBottom,
+      setStick: (v) => { state.sessionStickToBottom = v; },
+    });
+  }
+  return _sessionScrollCtrl;
+}
 import {
   resolveToolDisplay,
   formatParsedShellPayload,
@@ -291,13 +304,8 @@ export function buildTaskJournalStreamView(focusedTask, entries = []) {
 }
 
 export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
-  const scrollEl = document.getElementById('session-scroll');
-  if (scrollEl && !scrollEl.dataset.scrollBound) {
-    scrollEl.dataset.scrollBound = '1';
-    scrollEl.addEventListener('scroll', () => {
-      state.sessionStickToBottom = (scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight) < 80;
-    });
-  }
+  const scrollCtrl = getSessionScrollController();
+  const scrollEl = scrollCtrl.bind();
   const nearBottom = state.sessionStickToBottom;
   const { proj } = findCurrentSelection();
   const isUserFacingAgent = Boolean(agent && (agent.role === 'explicit' || agent.role === 'ceo'));
@@ -685,6 +693,6 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   if (activeTasksEl) activeTasksEl.innerHTML = '';
   renderComposerQueueBar(agent);
   if (scrollEl && !chatFocus && (nearBottom || state.pendingIntakeStartedAt)) {
-    scrollEl.scrollTop = scrollEl.scrollHeight;
+    scrollCtrl.scrollToBottom();
   }
 }

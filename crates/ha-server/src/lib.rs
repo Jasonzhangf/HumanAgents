@@ -206,6 +206,14 @@ pub fn build_router_with_options(
             post(routes::api::post_design_deliver_ticket),
         )
         .route(
+            "/api/designs/{design_id}/deliver-bug",
+            post(routes::api::post_design_deliver_bug),
+        )
+        .route(
+            "/api/designs/{design_id}/document",
+            get(routes::api::get_design_document),
+        )
+        .route(
             "/api/designs/{design_id}/participants",
             patch(routes::api::patch_design_participants),
         )

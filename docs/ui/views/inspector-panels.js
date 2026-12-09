@@ -223,6 +223,7 @@ export async function openPanel(kind, taskId, els) {
       await renderDesignView(targetContentEl, proj, {
         openTrace: (tid) => openPanel('trace', tid, els),
         openDoc: (docPath) => openPanel('doc', { path: docPath, cwd: proj?.cwd || '' }, els),
+        openTab: (panelKind) => openPanel(panelKind, null, els),
       });
     }
     return;

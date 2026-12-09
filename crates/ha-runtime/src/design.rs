@@ -296,6 +296,8 @@ impl KernelRuntime {
             final_design_markdown: None,
             final_design_path: None,
             delivered_ticket_id: None,
+            delivered_bug_id: None,
+            delivered_bug_kind: None,
             participant_conversations: BTreeMap::new(),
             created_at: now.clone(),
             updated_at: now,
@@ -579,6 +581,143 @@ impl KernelRuntime {
             "design": session,
             "ticket": ticket,
         }))
+    }
+
+    /// Converts a finalized (or draft-ready) Design session into a canonical Bug or Feature
+    /// Requirement inside `bugs.jsonl`, citing the standalone design `.md` file so the Bug
+    /// ledger's auto-dispatch pipeline can immediately schedule execution with the document.
+    pub fn deliver_design_to_bug(
+        &self,
+        design_id: &str,
+        kind_raw: &str,
+        severity: Option<&str>,
+    ) -> Result<Value, KernelError> {
+        let kind_norm = kind_raw.trim().to_ascii_lowercase();
+        let (kind, kind_label) = match kind_norm.as_str() {
+            "bug" => (ha_types::BugKind::Bug, "bug"),
+            "feature" => (ha_types::BugKind::Feature, "feature"),
+            other => {
+                return Err(KernelError::Invalid(format!(
+                    "不支持的转化类型 `{other}`：仅允许 `bug` 或 `feature`"
+                )));
+            }
+        };
+
+        let mut session = self.get_design_session(design_id)?;
+        let final_md = session
+            .final_design_markdown
+            .clone()
+            .or_else(|| {
+                session
+                    .doc_path
+                    .as_deref()
+                    .and_then(|p| std::fs::read_to_string(p).ok())
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .or_else(|| {
+                session
+                    .rounds
+                    .iter()
+                    .rev()
+                    .find(|r| !r.draft_markdown.trim().is_empty())
+                    .map(|r| r.draft_markdown.clone())
+            })
+            .ok_or_else(|| KernelError::Invalid("尚无设计方案内容可转化为 Bug / Feature 需求。".to_string()))?;
+
+        if session.final_design_path.is_none() {
+            let saved = save_final_design_deliverable(&self.config.data_root, &session, &final_md)?;
+            session.final_design_path = Some(saved);
+        }
+        let doc_path = session.final_design_path.clone().unwrap_or_default();
+        let title_prefix = if kind_label == "bug" {
+            "[Design Bug]"
+        } else {
+            "[Design Feature]"
+        };
+        let bug_title = if session.title.starts_with("[Design") {
+            session.title.clone()
+        } else {
+            format!("{title_prefix} {}", session.title)
+        };
+        let excerpt: String = final_md.chars().take(1600).collect();
+        let suffix = if final_md.chars().count() > 1600 {
+            "\n\n（摘要已截断，完整设计方案请直接查阅上方独立文档文件。）"
+        } else {
+            ""
+        };
+        let bug_desc = format!(
+            "来自多模型群聊会审 `{}`（共 {} 轮，{} 位模型成员）。\n\
+             引用设计文档：{}\n\n\
+             ## 原始目标\n{}\n\n\
+             ## 最终方案摘要\n{}{}",
+            session.design_id,
+            session.rounds.len(),
+            session.participants.len(),
+            doc_path,
+            session.goal,
+            excerpt,
+            suffix
+        );
+        let tags = vec![
+            "design-deliverable".to_string(),
+            kind_label.to_string(),
+            session.design_id.clone(),
+        ];
+        let evidence = if doc_path.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![doc_path.clone()]
+        };
+        let bug = self.create_bug(
+            Some(&session.project_id),
+            kind,
+            &bug_title,
+            &bug_desc,
+            severity,
+            Some("design-council"),
+            tags,
+            evidence,
+            "design-council",
+        )?;
+        session.delivered_bug_id = Some(bug.bug_id.clone());
+        session.delivered_bug_kind = Some(kind_label.to_string());
+        session.updated_at = chrono::Utc::now().to_rfc3339();
+        self.persist_and_broadcast_design(&session, "design.updated");
+        Ok(json!({
+            "ok": true,
+            "design": session,
+            "bug": bug,
+            "docPath": doc_path,
+        }))
+    }
+
+    /// Reads the standalone design deliverable markdown file (`final_design_path` or `doc_path`)
+    /// for direct file download or viewer inspection.
+    pub fn read_design_document(
+        &self,
+        design_id: &str,
+    ) -> Result<(String, String, String), KernelError> {
+        let session = self.get_design_session(design_id)?;
+        let candidate = session
+            .final_design_path
+            .as_deref()
+            .or(session.doc_path.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(p) = candidate {
+            if let Ok(content) = std::fs::read_to_string(p) {
+                let fname = Path::new(p)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| format!("{}-{n}", session.design_id))
+                    .unwrap_or_else(|| format!("{}.md", session.design_id));
+                return Ok((fname, p.to_string(), content));
+            }
+        }
+        if let Some(md) = session.final_design_markdown.as_deref().filter(|s| !s.trim().is_empty()) {
+            return Ok((format!("{}.md", session.design_id), String::new(), md.to_string()));
+        }
+        Err(KernelError::Invalid("当前设计会话尚无可读的独立方案文档。".to_string()))
     }
 
     pub(crate) fn recover_running_design_sessions(self: &Arc<Self>) {
@@ -1427,10 +1566,12 @@ mod tests {
 
     #[tokio::test]
     async fn design_session_rotates_author_patches_shared_doc_and_generates_changelog() {
-        let (rt, _dir) = make_fake_runtime();
+        let (rt, dir) = make_fake_runtime();
+        let ws = rt.create_workspace("Demo", &dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
         let created = rt
             .create_design_session(DesignCreateInput {
-                project_id: "demo".into(),
+                project_id: proj_id,
                 title: Some("协同设计测试".into()),
                 goal: "设计一个多模型群聊系统".into(),
                 participants: three_participants(),
@@ -1458,8 +1599,30 @@ mod tests {
         assert!(Path::new(final_sess.doc_path.as_deref().unwrap()).is_file());
         assert!(final_sess.rounds[1].diff_path.is_some());
         assert!(final_sess.final_design_path.is_some());
-        let final_doc = std::fs::read_to_string(final_sess.final_design_path.unwrap()).unwrap();
+        let final_doc = std::fs::read_to_string(final_sess.final_design_path.as_ref().unwrap()).unwrap();
         assert!(final_doc.contains("会签定稿变更单"));
+
+        // Verify one-click conversion into Bug/Feature cites standalone doc and rejects invalid kind
+        let bad = rt.deliver_design_to_bug(&created.design_id, "invalid_kind", None);
+        assert!(bad.is_err(), "invalid conversion kind must fail explicitly");
+        let delivered = rt
+            .deliver_design_to_bug(&created.design_id, "feature", Some("P1"))
+            .expect("deliver design to feature requirement");
+        assert_eq!(delivered["ok"], true);
+        let bug_id = delivered["bug"]["bugId"].as_str().unwrap().to_string();
+        assert_eq!(delivered["bug"]["kind"], "feature");
+        assert!(delivered["bug"]["description"]
+            .as_str()
+            .unwrap()
+            .contains(final_sess.final_design_path.as_deref().unwrap()));
+        let refreshed = rt.get_design_session(&created.design_id).unwrap();
+        assert_eq!(refreshed.delivered_bug_id.as_deref(), Some(bug_id.as_str()));
+        assert_eq!(refreshed.delivered_bug_kind.as_deref(), Some("feature"));
+
+        let (fname, abs_path, content) = rt.read_design_document(&created.design_id).unwrap();
+        assert!(fname.ends_with(".md"));
+        assert!(!abs_path.is_empty());
+        assert!(content.contains("会签定稿变更单"));
     }
 
     #[tokio::test]
@@ -1471,10 +1634,12 @@ mod tests {
             10
         );
 
-        let (rt, _dir) = make_fake_runtime();
+        let (rt, dir) = make_fake_runtime();
+        let ws = rt.create_workspace("Demo", &dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
         let created = rt
             .create_design_session(DesignCreateInput {
-                project_id: "demo".into(),
+                project_id: proj_id,
                 title: Some("预算暂停测试".into()),
                 goal: "测试到达轮次上限暂停".into(),
                 participants: three_participants(),

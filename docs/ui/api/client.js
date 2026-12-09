@@ -798,6 +798,14 @@ export const apiClient = {
   deliverDesignToTicket: (designId) => requestJson(`/api/designs/${encodeURIComponent(designId)}/deliver-ticket`, {
     method: 'POST',
   }),
+  deliverDesignToBug: (designId, kind = 'feature', severity = null) => requestJson(`/api/designs/${encodeURIComponent(designId)}/deliver-bug`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ kind, ...(severity ? { severity } : {}) }),
+  }),
+  getDesignDocumentUrl: (designId, download = false) => buildDaemonUrl(
+    `/api/designs/${encodeURIComponent(designId)}/document${download ? '?download=1' : ''}`,
+  ),
   updateDesignParticipants: (designId, participants) => requestJson(`/api/designs/${encodeURIComponent(designId)}/participants`, {
     method: 'PATCH',
     headers: { 'content-type': 'application/json' },

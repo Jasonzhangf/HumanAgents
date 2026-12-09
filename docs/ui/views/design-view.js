@@ -9,6 +9,50 @@ import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 import { esc, formatTimelineTime } from '../operators/task-tree.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
+import { createStickyScrollController } from '../operators/chat-scroll.js';
+
+function isLongMarkdown(text, maxChars = 360, maxLines = 7) {
+  const s = String(text || '').trim();
+  if (!s) return false;
+  if (s.length > maxChars) return true;
+  return s.split('\n').length > maxLines;
+}
+
+function renderClampedMarkdown(clampKey, mdText, expandedKeys, opts = {}) {
+  const maxChars = opts.maxChars ?? 360;
+  const maxLines = opts.maxLines ?? 7;
+  const sizeCls = opts.sizeCls ? ` ${opts.sizeCls}` : '';
+  const bodyHtml = renderMarkdown(mdText || '');
+  if (!isLongMarkdown(mdText, maxChars, maxLines)) {
+    return `<div class="md-body">${bodyHtml}</div>`;
+  }
+  const isExpanded = expandedKeys?.has?.(clampKey);
+  return `
+    <div class="design-clamp-wrap${isExpanded ? ' is-expanded' : ''}" data-clamp-key="${esc(clampKey)}">
+      <div class="design-clamp-box${sizeCls} md-body">${bodyHtml}</div>
+      <div class="design-clamp-bar">
+        <button type="button" class="design-clamp-toggle" data-toggle-clamp="${esc(clampKey)}">${isExpanded ? '收起 ▴' : '展开全文 ▾'}</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderClampedHtmlBlock(clampKey, innerHtml, approxLength, expandedKeys, opts = {}) {
+  const maxChars = opts.maxChars ?? 420;
+  const sizeCls = opts.sizeCls ? ` ${opts.sizeCls}` : '';
+  if (approxLength <= maxChars) {
+    return innerHtml;
+  }
+  const isExpanded = expandedKeys?.has?.(clampKey);
+  return `
+    <div class="design-clamp-wrap${isExpanded ? ' is-expanded' : ''}" data-clamp-key="${esc(clampKey)}">
+      <div class="design-clamp-box${sizeCls}">${innerHtml}</div>
+      <div class="design-clamp-bar">
+        <button type="button" class="design-clamp-toggle" data-toggle-clamp="${esc(clampKey)}">${isExpanded ? '收起 ▴' : '展开全文 ▾'}</button>
+      </div>
+    </div>
+  `;
+}
 
 const EFFORT_OPTIONS = [
   { value: '', label: '默认思考' },
@@ -144,7 +188,7 @@ function renderParticipantRowsHtml(providers, list, allowRemove = true) {
   }).join('');
 }
 
-function renderGroupChatFeed(session) {
+function renderGroupChatFeed(session, expandedKeys) {
   const participants = Array.isArray(session.participants) ? session.participants : [];
   const rounds = Array.isArray(session.rounds) ? session.rounds : [];
   const humanMessages = Array.isArray(session.humanMessages) ? session.humanMessages : [];
@@ -198,7 +242,7 @@ function renderGroupChatFeed(session) {
             </div>
             <div class="design-chat-bubble is-author">
               <div class="design-draft-label">${ICON_AUTHOR}<span>v${round.round} 修订摘要</span></div>
-              <div class="md-body">${renderMarkdown(authorSummary)}</div>
+              ${renderClampedMarkdown(`author-${session.designId}-r${round.round}`, authorSummary, expandedKeys, { maxChars: 380, maxLines: 8 })}
               ${diffBlock}
             </div>
           </div>
@@ -281,6 +325,14 @@ function renderGroupChatFeed(session) {
         innerHtml = `<div class="md-body">${renderMarkdown(rev.rawMarkdown || '（空评审）')}</div>`;
       }
 
+      const revLen = String(rev.pros || '').length
+        + String(rev.cons || '').length
+        + String(rev.alternativeProposal || '').length
+        + String(rev.rawMarkdown || '').length;
+      const revWrappedHtml = rev.error
+        ? innerHtml
+        : renderClampedHtmlBlock(`rev-${session.designId}-r${round.round}-${rev.reviewerId}`, innerHtml, revLen, expandedKeys, { maxChars: 420 });
+
       items.push(`
         <div class="design-chat-msg is-reviewer">
           <button type="button" class="design-chat-avatar is-reviewer" ${rev.taskId ? `data-open-trace="${esc(rev.taskId)}"` : ''} data-trace-round="${round.round}" data-trace-pid="${esc(rev.reviewerId)}" title="点击查看 ${esc(rev.reviewerName)} 第 ${round.round} 轮标准推理轨迹">
@@ -296,7 +348,7 @@ function renderGroupChatFeed(session) {
               <button type="button" class="design-trace-link" ${rev.taskId ? `data-open-trace="${esc(rev.taskId)}"` : ''} data-trace-round="${round.round}" data-trace-pid="${esc(rev.reviewerId)}">查看推理过程 ›</button>
             </div>
             <div class="design-chat-bubble is-reviewer ${verdictCls}">
-              ${innerHtml}
+              ${revWrappedHtml}
             </div>
           </div>
         </div>
@@ -379,7 +431,105 @@ function renderGroupChatFeed(session) {
   return items.join('');
 }
 
-function renderSessionDetail(session, providers, editingModels) {
+function renderApprovedResultView(session, expandedKeys) {
+  const docPath = session.finalDesignPath || session.docPath || '';
+  const docFileName = docPath ? (docPath.split('/').filter(Boolean).pop() || `${session.designId}.md`) : `${session.designId}.md`;
+  const finalMd = String(session.finalDesignMarkdown || '').trim();
+  const charCount = finalMd.length;
+  const roundCount = (session.rounds || []).length;
+  const memberCount = (session.participants || []).length;
+  const bugKindLabel = session.deliveredBugKind === 'bug' ? 'Bug' : 'Feature 需求';
+  const downloadUrl = apiClient.getDesignDocumentUrl(session.designId, true);
+
+  return `
+    <section class="design-result-view">
+      <div class="design-result-banner">
+        <div>
+          <div class="design-final-title">会审已定稿 · 交付结果</div>
+          <div class="muted" style="font-size:12px;margin-top:3px;">已完成 ${roundCount} 轮会审（${memberCount} 位成员），下方仅聚焦呈现独立方案文档、摘要与建单流转结果。</div>
+        </div>
+        <span class="design-status-pill is-approved">已定稿</span>
+      </div>
+
+      <div class="design-deliver-grid">
+        <div class="design-deliver-card">
+          <div class="design-deliver-card-head">
+            <span class="design-deliver-card-title">Bug / Feature 需求建单（支持自动派单）</span>
+            ${session.deliveredBugId
+              ? `<span class="design-status-pill is-approved">${esc(bugKindLabel)}：${esc(session.deliveredBugId)}</span>`
+              : '<span class="design-model-tag">待转化</span>'}
+          </div>
+          <div class="muted" style="font-size:12px;line-height:1.5;">
+            ${session.deliveredBugId
+              ? '已创建并关联上方独立设计文档，可在 Bug / 需求台账中自动派单执行。'
+              : '一键写入 Bug / 需求系统并自动引用独立设计文档，建单后自动派单队列将直接拉起执行。'}
+          </div>
+          <div class="design-deliver-actions">
+            ${session.deliveredBugId
+              ? `<button type="button" class="send-btn" data-open-tab="bugs">前往 Bug / 需求面板 →</button>`
+              : `<button type="button" class="send-btn" data-deliver-bug-kind="feature">一键转为 Feature 需求</button>
+                 <button type="button" class="subtle-btn" data-deliver-bug-kind="bug">一键转为 Bug</button>`}
+          </div>
+        </div>
+
+        <div class="design-deliver-card">
+          <div class="design-deliver-card-head">
+            <span class="design-deliver-card-title">开发 Ticket 交付</span>
+            ${session.deliveredTicketId
+              ? `<span class="design-status-pill is-approved">${esc(session.deliveredTicketId)}</span>`
+              : '<span class="design-model-tag">可选直发</span>'}
+          </div>
+          <div class="muted" style="font-size:12px;line-height:1.5;">
+            ${session.deliveredTicketId
+              ? '已生成结构化开发 Ticket 并附带设计文档路径。'
+              : '也可直接派发结构化开发 Ticket 给本项目显式 Agent 执行。'}
+          </div>
+          <div class="design-deliver-actions">
+            ${session.deliveredTicketId
+              ? `<button type="button" class="subtle-btn" data-open-tab="tickets">前往 Ticket 面板 →</button>`
+              : `<button type="button" class="subtle-btn" id="design-deliver-ticket-btn">一键转为开发 Ticket</button>`}
+          </div>
+        </div>
+      </div>
+
+      <div class="design-file-card">
+        <div class="design-file-card-main">
+          <div class="design-file-icon" aria-hidden="true">MD</div>
+          <div class="design-file-meta">
+            <div class="design-file-name">${esc(docFileName)}</div>
+            <div class="design-file-sub">
+              <span>独立方案文档 · ${charCount > 0 ? `${charCount} 字符` : 'Markdown'}</span>
+              ${docPath ? `<span class="design-file-path" title="${esc(docPath)}">${esc(docPath)}</span>` : ''}
+            </div>
+          </div>
+        </div>
+        <div class="design-file-actions">
+          ${docPath ? `<button type="button" class="send-btn" data-open-doc="${esc(docPath)}">打开独立文档</button>` : ''}
+          <a class="subtle-btn" href="${esc(downloadUrl)}" download="${esc(docFileName)}" style="text-decoration:none;">下载 .md</a>
+        </div>
+      </div>
+
+      ${finalMd ? `
+        <div class="design-final-summary-card">
+          <div class="design-final-summary-head">
+            <strong>最终方案总结</strong>
+            <span class="muted" style="font-size:11.5px;">默认截断预览，点击下方按钮可按需展开</span>
+          </div>
+          ${renderClampedMarkdown(`final-summary-${session.designId}`, finalMd, expandedKeys, { maxChars: 480, maxLines: 10, sizeCls: 'is-summary' })}
+        </div>
+      ` : ''}
+
+      <details class="design-history-collapse">
+        <summary>查看完整群聊会审过程（共 ${roundCount} 轮讨论记录）</summary>
+        <div class="design-chat-feed" style="margin-top:12px;">
+          ${renderGroupChatFeed(session, expandedKeys)}
+        </div>
+      </details>
+    </section>
+  `;
+}
+
+function renderSessionDetail(session, providers, editingModels, expandedKeys) {
   const activeHolder = session.activeTicketHolderId || null;
   const hasAnyDraft = (session.rounds || []).some((r) => r.draftMarkdown && r.draftMarkdown.trim());
   const completedRounds = (session.rounds || []).filter((r) => r.status === 'completed').length;
@@ -456,23 +606,9 @@ function renderSessionDetail(session, providers, editingModels) {
     `
     : '';
 
-  const finalCardHtml = session.status === 'approved' && session.finalDesignMarkdown
-    ? `
-      <section class="design-final-card">
-        <div class="design-final-head">
-          <div>
-            <div class="design-final-title">最终设计交付案</div>
-            ${session.finalDesignPath ? `<div class="design-final-path">已保存：${esc(session.finalDesignPath)}</div>` : ''}
-          </div>
-          <div class="design-final-actions">
-            ${session.deliveredTicketId
-              ? `<span class="design-status-pill is-approved">已转 Ticket：${esc(session.deliveredTicketId)}</span>`
-              : `<button type="button" class="send-btn" id="design-deliver-ticket-btn">一键转为开发 Ticket</button>`}
-          </div>
-        </div>
-        <div class="md-body design-final-body">${renderMarkdown(session.finalDesignMarkdown)}</div>
-      </section>
-    `
+  const isApproved = session.status === 'approved';
+  const finalCardHtml = isApproved
+    ? renderApprovedResultView(session, expandedKeys)
     : '';
 
   let controlBarHtml = '';
@@ -557,19 +693,21 @@ function renderSessionDetail(session, providers, editingModels) {
       ${session.statusMessage
         ? `<div class="design-status-banner${session.status === 'failed' ? ' is-error' : ''}">${esc(session.statusMessage)}</div>`
         : ''}
-      <details class="design-goal-box" open>
+      <details class="design-goal-box"${(session.rounds || []).length === 0 ? ' open' : ''}>
         <summary>原始设计目标</summary>
-        <div class="md-body">${renderMarkdown(session.goal)}</div>
+        ${renderClampedMarkdown(`goal-${session.designId}`, session.goal, expandedKeys, { maxChars: 360, maxLines: 6 })}
       </details>
 
-      <div class="design-chat-feed">
-        ${renderGroupChatFeed(session)}
-      </div>
+      ${isApproved
+        ? finalCardHtml
+        : `
+          <div class="design-chat-feed">
+            ${renderGroupChatFeed(session, expandedKeys)}
+          </div>
+          ${controlBarHtml}
+        `}
 
-      ${finalCardHtml}
-      ${controlBarHtml}
-
-      ${session.status !== 'approved' ? `
+      ${!isApproved ? `
         <form class="design-interject-form" id="design-interject-form">
           <textarea id="design-interject-input" rows="2" placeholder="随时在群聊中插话指导：补充约束、否定方向或拍板细节（将在下一轮立即生效）…"></textarea>
           <button type="submit" class="send-btn">发送指导</button>
@@ -711,6 +849,12 @@ export async function renderDesignView(container, proj, navHooks = {}) {
   let draftParticipants = [];
   let lastRenderedSig = '';
   let inFlightRefresh = false;
+  let lastRenderedDesignId = null;
+  let lastRenderedStatus = null;
+  const expandedClampKeys = new Set();
+  const designScrollCtrl = createStickyScrollController({
+    getTarget: () => container.querySelector('.design-main'),
+  });
 
   async function browseRefDir(targetDir) {
     refBrowser.open = true;
@@ -765,6 +909,7 @@ export async function renderDesignView(container, proj, navHooks = {}) {
       showCreator,
       editingModels,
       activeDesignId: state.activeDesignId,
+      expandedClamps: Array.from(expandedClampKeys).sort(),
       designs,
       draftParticipants: showCreator ? draftParticipants : null,
     });
@@ -786,15 +931,25 @@ export async function renderDesignView(container, proj, navHooks = {}) {
     if (!force && sig === lastRenderedSig && container.querySelector('.design-shell')) {
       return;
     }
-    const prevMainScroll = container.querySelector('.design-main')?.scrollTop || 0;
+    const activeSession = designs.find((d) => d.designId === state.activeDesignId) || null;
+    const prevScrollTarget = designScrollCtrl.bind();
+    const prevMainScroll = prevScrollTarget?.scrollTop || 0;
     const prevSideScroll = container.querySelector('.design-sidebar')?.scrollTop || 0;
     const prevDraftInput = container.querySelector('#design-interject-input')?.value || '';
     const prevCreatorTitle = container.querySelector('#design-create-title')?.value || '';
     const prevCreatorGoal = container.querySelector('#design-create-goal')?.value || '';
     const prevCreatorBudget = container.querySelector('#design-create-budget')?.value || '';
+    const enteringNewSession = Boolean(activeSession && activeSession.designId !== lastRenderedDesignId);
+    const transitionedToApproved = Boolean(
+      activeSession
+      && activeSession.designId === lastRenderedDesignId
+      && lastRenderedStatus !== 'approved'
+      && activeSession.status === 'approved',
+    );
+    lastRenderedDesignId = activeSession?.designId || null;
+    lastRenderedStatus = activeSession?.status || null;
     lastRenderedSig = sig;
 
-    const activeSession = designs.find((d) => d.designId === state.activeDesignId) || null;
     const listHtml = designs.map((d) => {
       const isActive = !showCreator && d.designId === state.activeDesignId;
       return `
@@ -822,14 +977,12 @@ export async function renderDesignView(container, proj, navHooks = {}) {
         <section class="design-main">
           ${showCreator || !activeSession
             ? renderCreatorForm(providers, draftParticipants, selectedSeedDocs, refBrowser, projectCwd)
-            : renderSessionDetail(activeSession, providers, editingModels)}
+            : renderSessionDetail(activeSession, providers, editingModels, expandedClampKeys)}
         </section>
       </div>
     `;
 
-    const mainEl = container.querySelector('.design-main');
     const sideEl = container.querySelector('.design-sidebar');
-    if (mainEl && prevMainScroll > 0) mainEl.scrollTop = prevMainScroll;
     if (sideEl && prevSideScroll > 0) sideEl.scrollTop = prevSideScroll;
     const restoredInput = container.querySelector('#design-interject-input');
     if (restoredInput && prevDraftInput) restoredInput.value = prevDraftInput;
@@ -841,6 +994,23 @@ export async function renderDesignView(container, proj, navHooks = {}) {
     if (restoredBudget && prevCreatorBudget) restoredBudget.value = prevCreatorBudget;
 
     wireEvents(activeSession);
+
+    const boundScrollEl = designScrollCtrl.bind();
+    if (!showCreator && activeSession) {
+      if (activeSession.status === 'approved') {
+        if ((enteringNewSession || transitionedToApproved) && boundScrollEl) {
+          boundScrollEl.scrollTop = 0;
+        } else if (boundScrollEl && prevMainScroll > 0) {
+          boundScrollEl.scrollTop = prevMainScroll;
+        }
+      } else if (enteringNewSession) {
+        designScrollCtrl.scrollToBottom({ forceStick: true });
+      } else if (designScrollCtrl.isSticking()) {
+        designScrollCtrl.scrollToBottom();
+      } else if (boundScrollEl && prevMainScroll > 0) {
+        boundScrollEl.scrollTop = prevMainScroll;
+      }
+    }
   }
 
   async function submitCreate(autoStart) {
@@ -1042,6 +1212,28 @@ export async function renderDesignView(container, proj, navHooks = {}) {
     if (activeSession) {
       // Unified delegated handler: reuse standard Agent Trace panel (`openTrace`) & Doc Preview panel (`openDoc`)!
       container.querySelector('.design-detail-wrap')?.addEventListener('click', (ev) => {
+        const clampBtn = ev.target?.closest?.('[data-toggle-clamp]');
+        if (clampBtn) {
+          ev.stopPropagation();
+          const key = clampBtn.dataset.toggleClamp;
+          if (key) {
+            if (expandedClampKeys.has(key)) expandedClampKeys.delete(key);
+            else expandedClampKeys.add(key);
+            const wrap = clampBtn.closest('.design-clamp-wrap');
+            if (wrap) {
+              const isExp = expandedClampKeys.has(key);
+              wrap.classList.toggle('is-expanded', isExp);
+              clampBtn.textContent = isExp ? '收起 ▴' : '展开全文 ▾';
+            }
+          }
+          return;
+        }
+        const tabTrigger = ev.target?.closest?.('[data-open-tab]');
+        if (tabTrigger && typeof navHooks.openTab === 'function') {
+          ev.stopPropagation();
+          void navHooks.openTab(tabTrigger.dataset.openTab);
+          return;
+        }
         const docTrigger = ev.target?.closest?.('[data-open-doc]');
         if (docTrigger && typeof navHooks.openDoc === 'function') {
           ev.stopPropagation();
@@ -1168,6 +1360,25 @@ export async function renderDesignView(container, proj, navHooks = {}) {
         paint(true);
       });
 
+      for (const bugBtn of container.querySelectorAll('[data-deliver-bug-kind]')) {
+        bugBtn.addEventListener('click', async (ev) => {
+          const btn = ev.currentTarget;
+          const kind = btn.dataset.deliverBugKind || 'feature';
+          const origText = btn.textContent;
+          for (const b of container.querySelectorAll('[data-deliver-bug-kind]')) b.disabled = true;
+          btn.textContent = kind === 'bug' ? '正在创建 Bug…' : '正在创建 Feature 需求…';
+          try {
+            await apiClient.deliverDesignToBug(activeSession.designId, kind);
+            await loadData(false);
+            paint(true);
+          } catch (err) {
+            for (const b of container.querySelectorAll('[data-deliver-bug-kind]')) b.disabled = false;
+            btn.textContent = origText;
+            window.alert(`建单失败：${err?.message || err}`);
+          }
+        });
+      }
+
       container.querySelector('#design-deliver-ticket-btn')?.addEventListener('click', async (ev) => {
         const btn = ev.currentTarget;
         btn.disabled = true;
@@ -1189,6 +1400,7 @@ export async function renderDesignView(container, proj, navHooks = {}) {
         if (!text) return;
         await apiClient.interjectDesign(activeSession.designId, text);
         inputEl.value = '';
+        designScrollCtrl.setStick(true);
         await loadData(false);
         paint(true);
       });

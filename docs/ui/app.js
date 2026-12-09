@@ -151,8 +151,12 @@ function renderView() {
     els.agentSessionEl.classList.add('hidden');
     els.agentTabPanelEl?.classList.remove('hidden');
   } else {
+    const returningToSession = els.agentSessionEl.classList.contains('hidden');
     els.agentTabPanelEl?.classList.add('hidden');
     els.agentSessionEl.classList.remove('hidden');
+    if (returningToSession) {
+      state.sessionStickToBottom = true;
+    }
   }
   const isUserInputAllowed = Boolean(agent && (agent.role === 'ceo' || agent.role === 'explicit' || agent.role === 'auditor'));
   const hasRunning = isUserInputAllowed && state.tasks.some((t) => ['created', 'queued', 'running', 'waiting'].includes(t.status));
