@@ -206,10 +206,45 @@ pub async fn run_tool_operator_with_cancel(
                     Err(e) => Err(e),
                 }
             } else {
-            let mut cmd_builder = Command::new("/bin/bash");
+            let needs_os_write_sandbox = !ctx.sandbox.restricted_write_dirs.is_empty()
+                || !ctx.sandbox.readonly_protected_dirs.is_empty();
+            let mut cmd_builder = if needs_os_write_sandbox {
+                #[cfg(target_os = "macos")]
+                {
+                    if Path::new("/usr/bin/sandbox-exec").exists() {
+                        let profile = fs_sandbox::build_macos_write_scope_seatbelt_profile(
+                            ctx.workspace_root,
+                            ctx.sandbox,
+                        );
+                        let mut sb_cmd = Command::new("/usr/bin/sandbox-exec");
+                        sb_cmd.arg("-p").arg(profile).arg("/bin/bash").arg("-lc").arg(cmd);
+                        sb_cmd
+                    } else {
+                        return ToolResult {
+                            call_id: call.call_id.clone(),
+                            name: call.name.clone(),
+                            ok: false,
+                            output: "sandbox: OS-level write-scope isolation (/usr/bin/sandbox-exec) is unavailable; refusing unsandboxed subprocess execution".into(),
+                            semantic: None,
+                        };
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    return ToolResult {
+                        call_id: call.call_id.clone(),
+                        name: call.name.clone(),
+                        ok: false,
+                        output: "sandbox: OS-level write-scope isolation is unavailable on this host; refusing unsandboxed subprocess execution".into(),
+                        semantic: None,
+                    };
+                }
+            } else {
+                let mut bash_cmd = Command::new("/bin/bash");
+                bash_cmd.arg("-lc").arg(cmd);
+                bash_cmd
+            };
             cmd_builder
-                .arg("-lc")
-                .arg(cmd)
                 .current_dir(ctx.workspace_root)
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())

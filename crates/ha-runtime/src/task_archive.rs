@@ -258,16 +258,38 @@ impl KernelRuntime {
             "完成验收并关闭任务",
             &[],
         );
-        let closed = ha_operators::task_ops::task_close_op(
-            &self.store,
-            task_id,
-            actor,
-            &[],
-            "succeeded",
-            note,
-        )?;
+        // Atomic parent-close vs child-create invariant: check live children, commit `task.closed`,
+        // and update in-memory task state under one write lock so a concurrent `create_task`
+        // cannot slip a live child under a closing parent.
         let abort_tx = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let live_children: Vec<String> = st
+                .tasks
+                .values()
+                .filter(|t| {
+                    !t.archived
+                        && t.parent_task_id.as_deref() == Some(task_id)
+                        && t.stage != Some(ha_types::TaskStage::Closed)
+                        && t.stage != Some(ha_types::TaskStage::ReadyForReview)
+                        && !t.status.is_terminal()
+                })
+                .map(|t| t.task_id.clone())
+                .collect();
+            if !live_children.is_empty() {
+                return Err(KernelError::Invalid(format!(
+                    "无法关闭父任务 {task_id}：仍有 {} 个在途子任务未完成（{}）",
+                    live_children.len(),
+                    live_children.join(", ")
+                )));
+            }
+            let closed = ha_operators::task_ops::task_close_op(
+                &self.store,
+                task_id,
+                actor,
+                &[],
+                "succeeded",
+                note,
+            )?;
             st.tasks.insert(task_id.to_string(), closed);
             st.queue.retain(|id| id != task_id);
             st.active.remove(task_id);

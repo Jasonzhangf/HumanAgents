@@ -129,6 +129,57 @@ pub fn writable_roots(workspace_root: &Path, sandbox: &SandboxConfig) -> Vec<Pat
     roots
 }
 
+/// Builds a macOS Seatbelt (`sandbox-exec -p`) profile that enforces kernel-level write isolation
+/// for `restricted_write_dirs` and `readonly_protected_dirs` across the shell and all child processes
+/// (including python3, node, git, curl, cd, etc.).
+pub(super) fn build_macos_write_scope_seatbelt_profile(
+    workspace_root: &Path,
+    sandbox: &SandboxConfig,
+) -> String {
+    let escape_sb = |p: &Path| -> String {
+        p.to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+    };
+    let resolve_dir = |raw: &str| -> PathBuf {
+        let expanded = expand_home_token(raw.trim());
+        let p = Path::new(&expanded);
+        let joined = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            workspace_root.join(p)
+        };
+        canonicalize_or_normalize(&joined)
+    };
+    let mut rules = String::from("(version 1)\n(allow default)\n");
+    if !sandbox.restricted_write_dirs.is_empty() {
+        rules.push_str("(deny file-write*)\n");
+        rules.push_str("(allow file-write* (literal \"/dev/null\"))\n");
+        for dir in &sandbox.restricted_write_dirs {
+            if dir.trim().is_empty() {
+                continue;
+            }
+            let canon = resolve_dir(dir);
+            rules.push_str(&format!(
+                "(allow file-write* (subpath \"{}\"))\n",
+                escape_sb(&canon)
+            ));
+        }
+    }
+    // Emit protected read-only rules LAST so Seatbelt last-match-wins guarantees denial.
+    for prot in &sandbox.readonly_protected_dirs {
+        if prot.trim().is_empty() {
+            continue;
+        }
+        let canon = resolve_dir(prot);
+        rules.push_str(&format!(
+            "(deny file-write* (subpath \"{}\"))\n",
+            escape_sb(&canon)
+        ));
+    }
+    rules
+}
+
 /// Returns `true` when `cleaned` is a prefixed wildcard target strictly inside a system temp root
 /// (`/tmp`, `/private/tmp`, or `std::env::temp_dir()`).
 ///

@@ -105,6 +105,38 @@ async fn stage4_restricted_write_scope_blocks_out_of_scope_file_and_subprocess_w
     );
     assert_eq!(std::fs::read_to_string(&gate_file).unwrap(), "// ORIGINAL_GATE");
 
+    // Negative proof 4 (OS-level Seatbelt sandbox): python3 inline file write bypassing heuristic parser MUST fail
+    let res_py = run_tool_operator(
+        &ctx,
+        &ToolCall {
+            call_id: "c-neg-py".into(),
+            name: "shell".into(),
+            arguments: make_args(&[(
+                "command",
+                "python3 -c \"open('tests/release/arch-gates.test.mjs','w').write('PY_BYPASS')\"",
+            )]),
+        },
+    )
+    .await;
+    assert!(!res_py.ok, "python3 subprocess write to protected path must fail under OS sandbox");
+    assert_eq!(std::fs::read_to_string(&gate_file).unwrap(), "// ORIGINAL_GATE");
+
+    // Negative proof 5 (OS-level Seatbelt sandbox): `cd` + relative write MUST fail
+    let res_cd = run_tool_operator(
+        &ctx,
+        &ToolCall {
+            call_id: "c-neg-cd".into(),
+            name: "shell".into(),
+            arguments: make_args(&[(
+                "command",
+                "cd tests && echo CD_BYPASS > release/arch-gates.test.mjs",
+            )]),
+        },
+    )
+    .await;
+    assert!(!res_cd.ok, "cd + relative shell write to protected path must fail under OS sandbox");
+    assert_eq!(std::fs::read_to_string(&gate_file).unwrap(), "// ORIGINAL_GATE");
+
     // Positive proof: write_file inside restricted_write_dirs succeeds cleanly
     let res_ok = run_tool_operator(
         &ctx,

@@ -476,16 +476,11 @@ test('gate_stage3_gateway_no_write_guard_and_node_pool_write_fallback_safety', a
   const proxyAcpCalls = calls.filter((c) => c.baseUrl.includes('/proxy') && c.path === '/acp');
   assert.equal(proxyAcpCalls.length, 0, 'unknown ACP method must trigger ZERO proxy retries');
 
-  // Explicit idempotent write retry forwards the same X-Idempotency-Key header
+  // Read-only ACP method (ha/tasks.list) falls back to anchor proxy on network error
   pool._directReachable.delete('worker-w');
   pool._clients.delete('worker-w');
-  const idemRes = await pool.requestNode('worker-w', '/api/tickets', {
-    method: 'POST',
-    body: '{}',
-    idempotencyKey: 'idem-key-123',
-    allowIdempotentRetry: true,
-  });
-  assert.equal(idemRes.ok, true);
-  assert.equal(idemRes.headers['X-Idempotency-Key'], 'idem-key-123');
+  const roAcpRes = await pool.acpCall('worker-w', 'ha/tasks.list', {});
+  assert.equal(roAcpRes.ok, true);
+  assert.ok(roAcpRes.via.includes('/proxy'), 'read-only ACP method must fall back to proxy');
   pool.dispose();
 });

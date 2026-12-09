@@ -418,9 +418,28 @@ impl KernelRuntime {
                 }
             }
         }
-        let snap = task_create_op(&self.store, input)?;
+        // Hold the write lock across parent-terminal validation, journal commit, and insertion
+        // so concurrent `close_task_by_actor` and child `create_task` serialize atomically.
+        let snap = {
+            let mut st = self.write_state();
+            if let Some(ref pid) = input.parent_task_id {
+                if let Some(parent) = st.tasks.get(pid) {
+                    if parent.archived
+                        || parent.stage == Some(ha_types::TaskStage::Closed)
+                        || parent.status.is_terminal()
+                    {
+                        return Err(KernelError::Invalid(format!(
+                            "父任务 {pid} 已终态/关闭（status={:?}），拒绝派生新子任务",
+                            parent.status
+                        )));
+                    }
+                }
+            }
+            let snap = task_create_op(&self.store, input)?;
+            st.tasks.insert(snap.task_id.clone(), snap.clone());
+            snap
+        };
         let tid = snap.task_id.clone();
-        self.write_state().tasks.insert(tid.clone(), snap.clone());
         if let Some(target_key) = snap.agent_key.as_deref() {
             if ConsoleAgentRole::from_agent_key(target_key) == ConsoleAgentRole::Implicit {
                 let caller_label = snap

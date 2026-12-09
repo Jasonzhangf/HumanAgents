@@ -1,5 +1,18 @@
 use super::*;
-use ha_operators::tool_ops::is_pure_readonly_tool;
+use ha_operators::tool_ops::{is_pure_readonly_tool, run_tool_operator_with_cancel};
+
+/// Waits until `abort_rx` observes `true`. If the sender is dropped before signalling `true`,
+/// parks cleanly (`pending()`) instead of busy-spinning or falsely cancelling an active tool.
+async fn wait_for_abort(abort_rx: &mut watch::Receiver<bool>) {
+    loop {
+        if *abort_rx.borrow() {
+            return;
+        }
+        if abort_rx.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
 
 pub(crate) struct TurnToolState {
     pub messages: Vec<ModelMessage>,
@@ -418,13 +431,12 @@ impl KernelRuntime {
                     let mut aborted_mid_batch = false;
                     loop {
                         tokio::select! {
-                            changed = abort_rx.changed() => {
-                                if changed.is_ok() && *abort_rx.borrow() {
-                                    aborted_mid_batch = true;
-                                    turn_ended = true;
-                                    set.abort_all();
-                                    break;
-                                }
+                            biased;
+                            _ = wait_for_abort(abort_rx) => {
+                                aborted_mid_batch = true;
+                                turn_ended = true;
+                                set.abort_all();
+                                break;
                             }
                             joined = set.join_next() => {
                                 match joined {
@@ -507,15 +519,14 @@ impl KernelRuntime {
                         }
                         kernel_tr
                     } else {
+                        let tool_abort_rx = abort_rx.clone();
                         let mut res = tokio::select! {
-                            changed = abort_rx.changed() => {
-                                if changed.is_ok() && *abort_rx.borrow() {
-                                    turn_ended = true;
-                                    break;
-                                }
-                                run_tool_operator(&tctx, call).await
+                            biased;
+                            _ = wait_for_abort(abort_rx) => {
+                                turn_ended = true;
+                                break;
                             }
-                            r = run_tool_operator(&tctx, call) => r,
+                            r = run_tool_operator_with_cancel(&tctx, call, Some(tool_abort_rx), None) => r,
                         };
                         if let Some(fc) = res.semantic.as_ref().and_then(|s| s.file_change.clone())
                         {
@@ -597,12 +608,24 @@ impl KernelRuntime {
             {
                 eprintln!("[ha-runtime] diagnostic trace write failed for {task_id}: {err}");
             }
-            // Critical journal write: log explicit error if append fails.
+            // Critical journal write: failure must interrupt the turn and surface the error explicitly.
             if let Err(err) = self
                 .store
                 .append(&journal_path, "tool.result", reduced.journal_entry)
             {
                 eprintln!("[ha-runtime] critical tool.result journal write failed for {task_id}: {err}");
+                turn_ended = true;
+                state.messages.push(ModelMessage {
+                    role: MessageRole::Tool,
+                    content: format!(
+                        "[critical journal write failed for tool {} (call_id={}): {err}; turn interrupted]",
+                        tr.name, call.call_id
+                    ),
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: Some(call.call_id.clone()),
+                });
+                break;
             }
             self.broadcast_update(
                 "tool.completed",

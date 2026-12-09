@@ -15,6 +15,11 @@ function normalizeUrl(raw) {
 }
 
 const READONLY_ACP_METHODS = new Set([
+  'initialize',
+  'session/load',
+  'ha/meta',
+  'ha/cluster.status',
+  'ha/tasks.list',
   'meta/get',
   'nodes/list',
   'tasks/list',
@@ -202,14 +207,12 @@ export class NodeConnectionPool {
     } catch (err) {
       // Network/CORS failure on direct IP (no HTTP status):
       // - Read-only queries automatically fall back to anchor proxy.
-      // - Write commands (including unknown ACP methods) NEVER auto-retry unless explicitly
-      //   opted in with an idempotencyKey backed by server-side persistent deduplication.
+      // - Write commands (including unknown ACP methods) NEVER auto-retry until backed by
+      //   server-side persistent idempotency deduplication (design v8 §7.3).
       if (transport.mode === 'direct' && (err?.status === undefined || err?.status === null)) {
         this._directReachable.set(nodeId, false);
         this._clients.delete(nodeId);
-        const allowFallback = isReadOnlyNodeRequest(path, options)
-          || Boolean(options.idempotencyKey && options.allowIdempotentRetry === true);
-        if (allowFallback) {
+        if (isReadOnlyNodeRequest(path, options)) {
           const proxyClient = this.getNodeClient(nodeId);
           return await proxyClient.requestJson(path, reqOptions);
         }

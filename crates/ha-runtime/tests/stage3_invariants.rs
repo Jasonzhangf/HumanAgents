@@ -22,70 +22,70 @@ async fn stage3_concurrent_parent_close_vs_child_create_preserves_invariant() {
     let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
     let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
 
-    let parent = rt
-        .create_task(
-            TaskCreateInput {
-                title: "Parent Task".into(),
-                directive: "Coordinate children".into(),
-                project_id: Some(proj_id.clone()),
-                agent_key: Some(explicit_key.clone()),
-                creator_id: Some(explicit_key.clone()),
-                ..Default::default()
-            },
-            false,
-            CreateTrustLevel::Internal,
-        )
-        .unwrap();
-    let parent_id = parent.snapshot.task_id.clone();
+    for round in 0..8 {
+        let parent = rt
+            .create_task(
+                TaskCreateInput {
+                    title: format!("Parent Task {round}"),
+                    directive: "Coordinate children".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    creator_id: Some(explicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let parent_id = parent.snapshot.task_id.clone();
 
-    // Concurrently attempt to close the parent while spawning a child under it.
-    let rt_close = Arc::clone(&rt);
-    let pid_close = parent_id.clone();
-    let actor_close = explicit_key.clone();
-    let h_close = tokio::spawn(async move {
-        rt_close.close_task_by_actor(&pid_close, &actor_close, Some("closing parent"))
-    });
+        // Concurrently attempt to close the parent while spawning a child under it.
+        let rt_close = Arc::clone(&rt);
+        let pid_close = parent_id.clone();
+        let actor_close = explicit_key.clone();
+        let h_close = tokio::spawn(async move {
+            rt_close.close_task_by_actor(&pid_close, &actor_close, Some("closing parent"))
+        });
 
-    let rt_child = Arc::clone(&rt);
-    let pid_child = parent_id.clone();
-    let proj_child = proj_id.clone();
-    let exp_child = explicit_key.clone();
-    let imp_child = implicit_key.clone();
-    let h_child = tokio::spawn(async move {
-        rt_child.create_task(
-            TaskCreateInput {
-                title: "Concurrent Child".into(),
-                directive: "Run under parent".into(),
-                project_id: Some(proj_child),
-                agent_key: Some(imp_child),
-                creator_id: Some(exp_child),
-                parent_task_id: Some(pid_child),
-                ..Default::default()
-            },
-            false,
-            CreateTrustLevel::Internal,
-        )
-    });
+        let rt_child = Arc::clone(&rt);
+        let pid_child = parent_id.clone();
+        let proj_child = proj_id.clone();
+        let exp_child = explicit_key.clone();
+        let imp_child = implicit_key.clone();
+        let h_child = tokio::spawn(async move {
+            rt_child.create_task(
+                TaskCreateInput {
+                    title: format!("Concurrent Child {round}"),
+                    directive: "Run under parent".into(),
+                    project_id: Some(proj_child),
+                    agent_key: Some(imp_child),
+                    creator_id: Some(exp_child),
+                    parent_task_id: Some(pid_child),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+        });
 
-    let close_res = h_close.await.unwrap();
-    let child_res = h_child.await.unwrap();
+        let close_res = h_close.await.unwrap();
+        let child_res = h_child.await.unwrap();
 
-    // Invariant: if child was created while parent was still open, parent close MUST either
-    // reject because live child exists OR child must not be left running under a silently corrupted state.
-    let parent_after = rt.get_task(&parent_id).unwrap();
-    if close_res.is_ok() && child_res.is_ok() {
-        let child_id = child_res.unwrap().snapshot.task_id;
-        let child_after = rt.get_task(&child_id).unwrap();
-        // If parent closed before child was created, parent is terminal and child is tracked cleanly.
+        // Strict atomic invariant: parent close and child create MUST be mutually exclusive.
+        // Either child won first (so parent close rejects due to live child), or parent close
+        // won first (so child create rejects due to closed parent).
         assert!(
-            matches!(parent_after.snapshot.status, TaskStatus::Succeeded)
-                || !matches!(child_after.snapshot.status, TaskStatus::Succeeded)
+            !(close_res.is_ok() && child_res.is_ok()),
+            "round {round}: concurrent parent close and child create MUST NOT both succeed"
         );
-    } else {
         assert!(
             close_res.is_ok() || child_res.is_ok(),
-            "at least one of the concurrent operations must succeed"
+            "round {round}: at least one of the concurrent operations must succeed"
         );
+        if close_res.is_ok() {
+            let parent_after = rt.get_task(&parent_id).unwrap();
+            assert_eq!(parent_after.snapshot.status, TaskStatus::Succeeded);
+        }
     }
 
     let _ = std::fs::remove_dir_all(&dir);
