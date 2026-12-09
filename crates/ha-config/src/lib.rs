@@ -130,8 +130,11 @@ mod tests {
                 && planner.contains("enabled_operations")
                 && planner.contains("Behavior Operators")
                 && planner.contains("4-Layer Binary Localization")
-                && planner.contains("blackbox"),
-            "planner prompt must enforce FSM/Behavior Operator decomposition for feature and debug plans"
+                && planner.contains("blackbox")
+                && planner.contains("严禁防御性编程")
+                && planner.contains("满足最小必要性")
+                && planner.contains("查表方式做状态机与算子引擎"),
+            "planner prompt must enforce FSM/Behavior Operator decomposition, zero defensive programming, minimum necessity, and table-driven engines"
         );
         let worker = worker_system_prompt();
         assert!(worker.contains("Strict Mechanical Execution") && !worker.contains("Swarm Scheduler"));
@@ -149,9 +152,12 @@ mod tests {
                 && reviewer.contains("blackbox")
                 && reviewer.contains("是否双重实现")
                 && reviewer.contains("是否写了 fallback")
+                && reviewer.contains("防御性编程")
                 && reviewer.contains("是否硬编码")
+                && reviewer.contains("查表")
+                && reviewer.contains("最小必要性")
                 && reviewer.contains("建议实现"),
-            "reviewer prompt must enforce FSM/Operator, dual-impl, fallback, hardcoding checks and require recommended replacement implementations"
+            "reviewer prompt must enforce FSM/Operator, dual-impl, fallback, defensive-programming, hardcoding, table-driven, minimum-necessity checks and require recommended replacement implementations"
         );
         let implicit = role_system_prompt(ha_types::ConsoleAgentRole::Implicit);
         assert!(implicit.contains("fsm-operator-architecture") && implicit.contains("enabled_operations"));

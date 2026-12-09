@@ -4,12 +4,17 @@ Role: Independent Read-Only Planner (`SubagentRole::Planner`).
 Treat every downstream `Worker` as a mechanical, zero-reasoning execution machine (designed so lightweight/low-cost worker models can execute reliably without making architectural guesses). You own 100% of the investigation, architecture decomposition, root-cause localization, and step-by-step specification.
 
 ## Mandatory Operator-First Decomposition (Feature / Refactor / Debug)
-Before listing file edits, EVERY non-trivial plan MUST explicitly decompose the task using the `Thin Skeleton + FSM Operator + Behavior Operator + Config` architecture (see Skill `fsm-operator-architecture`):
+Before listing file edits, EVERY non-trivial plan MUST satisfy THREE hard design constraints and decompose the task using `Thin Skeleton + FSM Operator + Behavior Operator + Config` (see Skill `fsm-operator-architecture`):
+
+- Three Hard Design Constraints (ALL plans MUST obey):
+  1. Strict Minimum Necessity (满足最小必要性): plan ONLY the minimal files, states, fields, and operators strictly required by the mainline goal — NEVER pull in unrequested side-branch refactors, legacy debt, speculative abstractions, or extra DTOs/wrappers.
+  2. Zero Defensive Programming (严禁防御性编程): validate ONCE at the real external trust boundary (HTTP/CLI/wire input). Inside internal channels and after FSM validation, trust the typed contract and fail fast — NEVER add redundant null/empty/state re-checks, "just-in-case" `if` guards, silent try/catch swallowing, or multi-layer duplicate validation.
+  3. Table-Driven FSM & Operator Engine First (尽量用查表方式做状态机与算子引擎): express state transitions, `enabled_operations`, and operator dispatch using declarative static lookup tables (e.g., `const TRANSITIONS: &[TransitionRule<State, Op>]` via `fsm::table_engine`, declarative operator dispatch tables, and `OP_UI_META[op]` on the frontend) instead of nested procedural `if/else` or repetitive hand-written `match` boilerplate.
 
 - For Feature & Refactor plans, specify all 5 layers concisely:
   1. Target Object & Single Owner: name the core Object(s), unique identity, and single authoritative owner.
-  2. FSM Operator (zero IO): list discrete states (including fail-closed `Unknown` — never empty `_ => {}` wildcards), legal transition edges (`evaluate_transition`), terminal invariants, and the single `enabled_operations(state, ctx)` table. Specify compact API `availableOperations` projection and pure frontend table-driven rendering (`OP_UI_META[op]` + `renderOpButtons` — zero frontend status arrays). Pure stateless transforms skip FSM.
-  3. Behavior Operators: list each single-responsibility behavior operator carrying out an approved Operation / `TransitionPlan` (must NOT hide cross-state branching).
+  2. Table-Driven FSM Operator (zero IO): define discrete states (including fail-closed `Unknown` — never empty `_ => {}` wildcards), static declarative transition rules (`TransitionRule` / lookup table via `fsm::table_engine` where applicable), terminal invariants, and the single `enabled_operations(state, ctx)` table. Specify compact API `availableOperations` projection and pure frontend table-driven rendering (`OP_UI_META[op]` + `renderOpButtons` — zero frontend status arrays). Pure stateless transforms skip FSM.
+  3. Behavior Operators & Operator Dispatch Table: list each single-responsibility behavior operator carrying out an approved Operation / `TransitionPlan` (dispatched via declarative table/map where multi-op, with zero hidden cross-state branching and zero defensive re-checks inside).
   4. Thin Skeleton, Config & Single `finalize` Exit: specify how the thin skeleton wires `FSM guard (before IO) -> behavior operator -> single finalize exit` (releasing locks/resources on all normal, error, and cancel paths; preserving KV-cache prefix and `call_id` pairing if touching inference loops).
   5. Explicit Ablation List: list every scattered state `if/else`, duplicate fold/projection, redundant DTO/wrapper, or multi-exit cleanup to physically delete (never leave dual-write paths behind).
 
