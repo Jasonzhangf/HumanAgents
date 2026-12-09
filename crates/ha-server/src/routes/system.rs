@@ -39,17 +39,11 @@ pub async fn post_daemon_permission_activate(
     State(st): State<AppState>,
     Json(req): Json<ActivatePermissionReq>,
 ) -> Response {
-    match crate::daemon::activate_daemon_permission(st.runtime.data_root(), &req.id) {
-        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
-    }
+    super::json_ok_or_bad_request(crate::daemon::activate_daemon_permission(st.runtime.data_root(), &req.id))
 }
 
 pub async fn post_daemon_permissions_complete(State(st): State<AppState>) -> Response {
-    match crate::daemon::complete_daemon_permissions_setup(st.runtime.data_root()) {
-        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
-    }
+    super::json_ok_or_bad_request(crate::daemon::complete_daemon_permissions_setup(st.runtime.data_root()))
 }
 
 pub async fn post_daemon_restart(State(st): State<AppState>) -> Json<Value> {

@@ -457,6 +457,26 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
   });
 
 
+  function navigateToTaskInAgentView(tid, target) {
+    pushNavSnapshot();
+    state.openPillTaskId = null;
+    state.viewMode = 'agent';
+    state.historyScope = null;
+    state.sessionStickToBottom = true;
+    state.selectedTaskId = tid;
+    if (target?.agentKey) state.agentKey = target.agentKey;
+    if (target?.projectId) {
+      state.projId = target.projectId;
+      state.scopeType = (state.globalProjects || []).some((gp) => gp.id === target.projectId) ? 'global' : 'workspace';
+      state.expandedProjIds.add(target.projectId);
+    }
+    state.debugLocked = false;
+    const feed = document.getElementById('chat-feed');
+    if (feed) feed.dataset.lastHtml = '';
+    closePanel();
+    void refreshAll();
+  }
+
   async function sessionStart(e, next) {
     const openDesignBtn = e.target.closest('button[data-open-design-from-session]');
     if (openDesignBtn) {
@@ -535,23 +555,7 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       e.stopPropagation();
       const tid = openDrawerBtn.getAttribute('data-open-drawer-task');
       const target = state.tasks.find((t) => t.taskId === tid) || state.allTasks.find((t) => t.taskId === tid);
-      pushNavSnapshot();
-      state.openPillTaskId = null;
-      state.viewMode = 'agent';
-      state.historyScope = null;
-      state.sessionStickToBottom = true;
-      state.selectedTaskId = tid;
-      if (target?.agentKey) state.agentKey = target.agentKey;
-      if (target?.projectId) {
-        state.projId = target.projectId;
-        state.scopeType = (state.globalProjects || []).some((gp) => gp.id === target.projectId) ? 'global' : 'workspace';
-        state.expandedProjIds.add(target.projectId);
-      }
-      state.debugLocked = false;
-      const feed = document.getElementById('chat-feed');
-      if (feed) feed.dataset.lastHtml = '';
-      closePanel();
-      void refreshAll();
+      navigateToTaskInAgentView(tid, target);
       return;
     }
     if (state.openPillTaskId && !e.target.closest('#task-pill-bar')) {
@@ -1135,23 +1139,7 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
           ? (state.tasks.find((t) => t.taskId === subTid) || state.allTasks.find((t) => t.taskId === subTid))
           : null;
         if (subTid) {
-          pushNavSnapshot();
-          state.openPillTaskId = null;
-          state.viewMode = 'agent';
-          state.historyScope = null;
-          state.sessionStickToBottom = true;
-          state.selectedTaskId = subTid;
-          if (subTask?.agentKey) state.agentKey = subTask.agentKey;
-          if (subTask?.projectId) {
-            state.projId = subTask.projectId;
-            state.scopeType = (state.globalProjects || []).some((gp) => gp.id === subTask.projectId) ? 'global' : 'workspace';
-            state.expandedProjIds.add(subTask.projectId);
-          }
-          state.debugLocked = false;
-          const feed = document.getElementById('chat-feed');
-          if (feed) feed.dataset.lastHtml = '';
-          closePanel();
-          void refreshAll();
+          navigateToTaskInAgentView(subTid, subTask);
           return;
         }
       }

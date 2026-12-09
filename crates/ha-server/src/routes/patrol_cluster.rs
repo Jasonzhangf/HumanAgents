@@ -46,17 +46,14 @@ pub async fn post_cluster_ticket_dispatch(
     State(st): State<AppState>,
     Json(req): Json<ClusterTicketDispatchReq>,
 ) -> Response {
-    match st.runtime.dispatch_cross_machine_ticket(
+    super::json_ok_or_bad_request(st.runtime.dispatch_cross_machine_ticket(
         &req.target_node_id,
         &req.project_id,
         &req.title,
         &req.directive,
         req.parent_ticket_id,
         req.ticket_id,
-    ) {
-        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
-    }
+    ))
 }
 
 pub async fn post_cluster_ticket_receive(
@@ -78,10 +75,7 @@ pub async fn post_cluster_ticket_report(
         let status = body.get("status").and_then(|v| v.as_str()).unwrap_or("completed");
         let summary = body.get("summary").and_then(|v| v.as_str()).unwrap_or("");
         let block_reason = body.get("blockReason").and_then(|v| v.as_str()).map(ToString::to_string);
-        return match st.runtime.send_cross_machine_ticket_report(ticket_id, status, summary, block_reason) {
-            Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-            Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
-        };
+        return super::json_ok_or_bad_request(st.runtime.send_cross_machine_ticket_report(ticket_id, status, summary, block_reason));
     }
     match serde_json::from_value::<ha_operators::cluster_op::ClusterTicketReport>(body) {
         Ok(report) => match st.runtime.receive_cross_machine_ticket_report(report) {

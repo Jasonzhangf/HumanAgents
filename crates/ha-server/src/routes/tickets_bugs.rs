@@ -110,17 +110,11 @@ pub async fn post_bug(
         .and_then(|v| v.as_array())
         .map(|arr| arr.iter().filter_map(|x| x.as_str().map(ToString::to_string)).collect())
         .unwrap_or_default();
-    match st
-        .runtime
-        .create_bug(pid, kind, title, description, severity, source, tags, evidence, "user")
-    {
-        Ok(bug) => (StatusCode::OK, Json(json!({ "ok": true, "bug": enrich_bug_json(&bug) }))).into_response(),
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": e.to_string() })),
-        )
-            .into_response(),
-    }
+    super::json_ok_or_bad_request(
+        st.runtime
+            .create_bug(pid, kind, title, description, severity, source, tags, evidence, "user")
+            .map(|bug| json!({ "ok": true, "bug": enrich_bug_json(&bug) })),
+    )
 }
 
 pub async fn post_bug_reopen(
@@ -128,20 +122,14 @@ pub async fn post_bug_reopen(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<Value>,
 ) -> Response {
-    let reason = body
-        .get("reason")
-        .and_then(|v| v.as_str())
-        .unwrap_or("问题复现，重新打开");
+    let reason = body.get("reason").and_then(|v| v.as_str()).unwrap_or("问题复现，重新打开");
     let evidence = body.get("evidence").and_then(|v| v.as_str());
     let source = body.get("source").and_then(|v| v.as_str()).or(Some("user"));
-    match st.runtime.reopen_bug(&id, reason, evidence, source, "user") {
-        Ok(bug) => (StatusCode::OK, Json(json!({ "ok": true, "bug": enrich_bug_json(&bug) }))).into_response(),
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": e.to_string() })),
-        )
-            .into_response(),
-    }
+    super::json_ok_or_bad_request(
+        st.runtime
+            .reopen_bug(&id, reason, evidence, source, "user")
+            .map(|bug| json!({ "ok": true, "bug": enrich_bug_json(&bug) })),
+    )
 }
 
 pub async fn post_bug_review(
@@ -149,17 +137,12 @@ pub async fn post_bug_review(
     AxumPath(id): AxumPath<String>,
     body: Option<Json<Value>>,
 ) -> Response {
-    let focus = body
-        .as_ref()
-        .and_then(|Json(v)| v.get("focus").and_then(|x| x.as_str()));
-    match st.runtime.create_bug_review_task(&id, focus) {
-        Ok(task) => (StatusCode::OK, Json(json!({ "ok": true, "task": task }))).into_response(),
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": e.to_string() })),
-        )
-            .into_response(),
-    }
+    let focus = body.as_ref().and_then(|Json(v)| v.get("focus").and_then(|x| x.as_str()));
+    super::json_ok_or_bad_request(
+        st.runtime
+            .create_bug_review_task(&id, focus)
+            .map(|task| json!({ "ok": true, "task": task })),
+    )
 }
 
 pub async fn post_project_review(
@@ -167,17 +150,12 @@ pub async fn post_project_review(
     AxumPath(id): AxumPath<String>,
     body: Option<Json<Value>>,
 ) -> Response {
-    let focus = body
-        .as_ref()
-        .and_then(|Json(v)| v.get("focus").and_then(|x| x.as_str()));
-    match st.runtime.create_project_code_review_task(&id, focus) {
-        Ok(task) => (StatusCode::OK, Json(json!({ "ok": true, "task": task }))).into_response(),
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": e.to_string() })),
-        )
-            .into_response(),
-    }
+    let focus = body.as_ref().and_then(|Json(v)| v.get("focus").and_then(|x| x.as_str()));
+    super::json_ok_or_bad_request(
+        st.runtime
+            .create_project_code_review_task(&id, focus)
+            .map(|task| json!({ "ok": true, "task": task })),
+    )
 }
 
 pub async fn post_bug_update(
@@ -185,25 +163,16 @@ pub async fn post_bug_update(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<Value>,
 ) -> Response {
-    let status = body
-        .get("status")
-        .and_then(|v| v.as_str())
-        .and_then(ha_types::BugStatus::parse_loose);
+    let status = body.get("status").and_then(|v| v.as_str()).and_then(ha_types::BugStatus::parse_loose);
     let note = body.get("note").and_then(|v| v.as_str());
     let evidence = body.get("evidence").and_then(|v| v.as_str());
     let resolution = body.get("resolution").and_then(|v| v.as_str());
     let linked = body.get("linkedTicketId").and_then(|v| v.as_str());
-    match st
-        .runtime
-        .update_bug(&id, status, note, evidence, resolution, linked, "user")
-    {
-        Ok(bug) => (StatusCode::OK, Json(json!({ "ok": true, "bug": enrich_bug_json(&bug) }))).into_response(),
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": e.to_string() })),
-        )
-            .into_response(),
-    }
+    super::json_ok_or_bad_request(
+        st.runtime
+            .update_bug(&id, status, note, evidence, resolution, linked, "user")
+            .map(|bug| json!({ "ok": true, "bug": enrich_bug_json(&bug) })),
+    )
 }
 
 pub async fn post_bugs_dispatch(
@@ -232,14 +201,7 @@ pub async fn post_bugs_dispatch(
         .and_then(|v| v.as_str())
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("user");
-    match st.runtime.dispatch_bugs_to_explicit(&bug_ids, actor) {
-        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": e.to_string() })),
-        )
-            .into_response(),
-    }
+    super::json_ok_or_bad_request(st.runtime.dispatch_bugs_to_explicit(&bug_ids, actor))
 }
 
 pub async fn post_system_reconcile_states(State(st): State<AppState>) -> impl IntoResponse {

@@ -215,8 +215,7 @@ impl KernelRuntime {
         }
     }
 
-    /// True iff the task is genuinely executing or queued in THIS process's memory right now.
-    /// Matches frontend `status-selector.js::isLiveTaskStatus` 1:1.
+    #[cfg(test)]
     pub(crate) fn is_task_running_or_queued_in_state(
         st: &crate::RuntimeState,
         t: &TaskSnapshot,

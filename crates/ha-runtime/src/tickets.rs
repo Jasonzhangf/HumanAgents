@@ -330,8 +330,7 @@ impl KernelRuntime {
         }
     }
 
-    /// Returns `true` iff the target project's Explicit Main Session is genuinely Running or Queued
-    /// in THIS process's memory right now (`st.active` / `st.queue`).
+    #[cfg(test)]
     pub(crate) fn is_project_explicit_session_live(&self, project_id: &str) -> bool {
         let explicit_key = default_explicit_agent_for_project(project_id);
         let st = self.read_state();
