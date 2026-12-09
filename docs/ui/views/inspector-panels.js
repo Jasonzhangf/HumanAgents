@@ -89,6 +89,19 @@ export function parseTraceSemantic(entry) {
   return { title: '运行记录', action: JSON.stringify(d) };
 }
 
+function syncHeaderTitleForActivePanel() {
+  const headerTitleEl = document.getElementById('header-title');
+  if (!headerTitleEl || state.viewMode !== 'agent') return;
+  const { ws, proj, agent } = findCurrentSelection();
+  if (!agent) return;
+  const scopeLabel = state.scopeType === 'global'
+    ? (proj?.name || '全局总控处理中心')
+    : (ws?.name || String(proj?.name || 'Workspace').replace(/\s*项目$/, ''));
+  headerTitleEl.textContent = state.activePanel === 'board'
+    ? `${scopeLabel} · Board`
+    : `${scopeLabel} / ${agent.name}`;
+}
+
 export function closePanel({ sidePanelEl, agentTabPanelEl, agentSessionEl, debugPaneEl, projectOverviewEl }) {
   stopTracePollLoop();
   if (MAIN_TAB_PANELS.has(state.activePanel) && sidePanelEl && !sidePanelEl.classList.contains('hidden')) {
@@ -106,6 +119,7 @@ export function closePanel({ sidePanelEl, agentTabPanelEl, agentSessionEl, debug
     projectOverviewEl.classList.remove('hidden');
   }
   for (const b of document.querySelectorAll('.tool-tab')) b.classList.toggle('active', b.dataset.panel === 'session');
+  syncHeaderTitleForActivePanel();
 }
 
 export async function openPanel(kind, taskId, els) {
@@ -195,6 +209,7 @@ export async function openPanel(kind, taskId, els) {
       debugPaneEl?.classList.remove('hidden');
     }
     for (const b of document.querySelectorAll('.tool-tab')) b.classList.toggle('active', b.dataset.panel === kind);
+    syncHeaderTitleForActivePanel();
   } else {
     sidePanelEl.classList.remove('hidden');
     debugPaneEl?.classList.add('hidden');
@@ -1449,11 +1464,33 @@ export async function openPanel(kind, taskId, els) {
     return;
   }
 
-  const agentState = await apiClient.getAgentState(agent.key);
+  const { proj } = findCurrentSelection();
+  const isBoardKind = kind === 'board';
+  const designQueryProjId = agent.role === 'ceo' ? '' : (proj?.id || state.projId || '');
+  const [agentState, designsRes] = await Promise.all([
+    apiClient.getAgentState(agent.key),
+    isBoardKind
+      ? apiClient.listDesigns(designQueryProjId).catch(() => ({ designs: [] }))
+      : Promise.resolve(null),
+  ]);
   const currentAddr = resolveAgentAddress(agent.key, state);
   const sessionHeader = `<div class="sub-card"><strong>当前寻址</strong><span class="agent-addr-pill">${esc(currentAddr)}</span></div>`;
-  if (kind === 'board') {
-    renderBoardView({ targetTitleEl, targetContentEl, agent, agentState, sessionHeader, openPanel: (k, t) => openPanel(k, t, els) });
+  if (isBoardKind) {
+    const designs = Array.isArray(designsRes?.designs) ? designsRes.designs : [];
+    if (!state.designsByProject) state.designsByProject = new Map();
+    state.designsByProject.set(designQueryProjId || 'global', designs);
+    renderBoardView({
+      targetTitleEl,
+      targetContentEl,
+      agent,
+      agentState,
+      sessionHeader,
+      currentAddr,
+      designs,
+      proj,
+      openPanel: (k, t) => openPanel(k, t, els),
+      closePanel: () => closePanel(els),
+    });
   } else if (kind === 'inbox') {
     targetTitleEl.textContent = `收件箱与通讯投递 · ${agent.name}`;
     const machine = resolveMachineName(state);

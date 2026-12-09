@@ -385,6 +385,49 @@ export function registerSidebarEvents(ctx) {
       return;
     }
 
+    const toggleExpandBtn = ev.target.closest('button[data-toggle-proj-expand]');
+    if (toggleExpandBtn) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const pid = toggleExpandBtn.getAttribute('data-toggle-proj-expand');
+      if (pid) {
+        if (!state.collapsedProjIds) state.collapsedProjIds = new Set();
+        const currentlyExpanded = toggleExpandBtn.getAttribute('data-is-expanded') === '1';
+        if (currentlyExpanded) {
+          state.expandedProjIds.delete(pid);
+          state.collapsedProjIds.add(pid);
+        } else {
+          state.collapsedProjIds.delete(pid);
+          state.expandedProjIds.add(pid);
+        }
+        renderSidebar();
+      }
+      return;
+    }
+
+    const remoteProjBtn = ev.target.closest('button[data-select-remote-proj]');
+    if (remoteProjBtn && nodePool) {
+      const nodeId = remoteProjBtn.getAttribute('data-remote-node-id');
+      const projId = remoteProjBtn.getAttribute('data-select-remote-proj');
+      const explicitKey = remoteProjBtn.getAttribute('data-remote-explicit-key') || null;
+      if (!nodeId || !projId) return;
+      const transport = nodePool.resolveNodeTransport(nodeId);
+      state.activeNodeId = nodeId;
+      state.expandedRemoteNodes.add(nodeId);
+      setActiveRouteBaseUrl(transport.baseUrl);
+      state.navStack = [];
+      state.viewMode = 'agent';
+      state.scopeType = 'workspace';
+      state.projId = projId;
+      state.agentKey = explicitKey;
+      state.selectedTaskId = null;
+      state.activePanel = 'board';
+      els.sidePanelEl?.classList.add('hidden');
+      setSidebarOpen(false);
+      await refreshAll();
+      return;
+    }
+
     const remoteAgentBtn = ev.target.closest('button[data-select-remote-agent]');
     if (remoteAgentBtn && nodePool) {
       const nodeId = remoteAgentBtn.getAttribute('data-remote-node-id');
@@ -555,18 +598,11 @@ export function registerSidebarEvents(ctx) {
 
   async function project(e, next) {
     const projBtn = e.target.closest('[data-select-proj]');
-    if (projBtn && !e.target.closest('[data-edit-proj], [data-delete-proj]')) {
+    if (projBtn && !e.target.closest('[data-edit-proj], [data-delete-proj], [data-toggle-proj-expand], [data-pin-workspace], [data-toggle-project-pause], [data-edit-ws], [data-delete-ws]')) {
       const pid = projBtn.getAttribute('data-select-proj');
       const scope = projBtn.getAttribute('data-scope-type') || 'workspace';
       if (scope !== 'global') {
         if (!state.collapsedProjIds) state.collapsedProjIds = new Set();
-        const currentlyExpanded = projBtn.getAttribute('data-is-expanded') === '1';
-        if (currentlyExpanded && state.projId === pid && state.viewMode === 'agent' && state.activePanel === 'board') {
-          state.expandedProjIds.delete(pid);
-          state.collapsedProjIds.add(pid);
-          renderSidebar();
-          return;
-        }
         state.collapsedProjIds.delete(pid);
         state.expandedProjIds.add(pid);
       }
@@ -574,12 +610,19 @@ export function registerSidebarEvents(ctx) {
       const defaultAgent = proj?.agents?.find((a) => a.role === 'explicit' || a.role === 'ceo')
         || proj?.agents?.[0]
         || null;
+      const switchedProject = state.projId !== pid;
+      state.navStack = [];
       state.viewMode = 'agent';
+      state.historyScope = null;
       state.projId = pid;
       state.scopeType = scope;
       if (defaultAgent?.key) state.agentKey = defaultAgent.key;
       state.selectedTaskId = null;
       state.activePanel = 'board';
+      els.sidePanelEl?.classList.add('hidden');
+      if (switchedProject && els.tabPanelContentEl) {
+        delete els.tabPanelContentEl.dataset.lastBoardHtml;
+      }
       setSidebarOpen(false);
       renderSidebar();
       await refreshAll();
@@ -604,6 +647,7 @@ export function registerSidebarEvents(ctx) {
   async function agents(e, next) {
     const enterTaskBtn = e.target.closest('[data-enter-task]');
     if (enterTaskBtn && !e.target.closest('button:not([data-enter-task])')) {
+      e.preventDefault();
       const targetTaskId = enterTaskBtn.getAttribute('data-enter-task');
       const targetAgentKey = enterTaskBtn.getAttribute('data-agent-key') || state.agentKey;
       const targetProjId = enterTaskBtn.getAttribute('data-proj-id') || state.projId;

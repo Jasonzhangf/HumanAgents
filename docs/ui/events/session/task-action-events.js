@@ -458,6 +458,15 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
 
 
   async function sessionStart(e, next) {
+    const openDesignBtn = e.target.closest('button[data-open-design-from-session]');
+    if (openDesignBtn) {
+      const designId = openDesignBtn.getAttribute('data-open-design-from-session');
+      if (designId) {
+        state.activeDesignId = designId;
+        void openPanel('design');
+        return;
+      }
+    }
     const multiSubmitBtn = e.target.closest('button[data-ask-multi-submit]');
     if (multiSubmitBtn) {
       const tid = multiSubmitBtn.getAttribute('data-ask-multi-submit');

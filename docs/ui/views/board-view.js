@@ -19,10 +19,24 @@ import { isHumanApprovalRequired } from '../operators/status-selector.js';
 import { withPreservedScroll } from '../operators/scroll-preserve.js';
 import { deferIfEditing } from '../operators/render-guard.js';
 
-export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentState, sessionHeader, openPanel }) {
-  targetTitleEl.textContent = `Board · ${agent.name}`;
-  const projId = state.projId;
+export function renderBoardView(renderArgs) {
+  const {
+    targetTitleEl,
+    targetContentEl,
+    agent,
+    agentState,
+    currentAddr = '',
+    designs = [],
+    proj = null,
+    openPanel,
+    closePanel,
+  } = renderArgs;
+  const projId = proj?.id || state.projId;
   const isGlobalCeoBoard = agent.role === 'ceo';
+  const projDisplayName = isGlobalCeoBoard
+    ? '全局总控 (CEO)'
+    : String(resolveProjectName(projId, proj?.name) || agent.name).replace(/\s*项目$/, '');
+  targetTitleEl.textContent = `Board · ${projDisplayName}`;
   const isImplicitFocused = Boolean(
     agent.role === 'implicit' && state.selectedTaskId,
   );
@@ -33,13 +47,21 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
   for (const t of rawScoped) {
     if (!String(t?.agentKey || '').startsWith('design:')) poolMap.set(t.taskId, t);
   }
+  const belongsToCurrentProject = (t) => {
+    if (!t || !projId) return false;
+    if (t.projectId === projId || t.agentKey === agent.key) return true;
+    if (String(t.agentKey || '').startsWith(`${projId}:`)) return true;
+    if (String(t.currentOwner || '').startsWith(`${projId}:`)) return true;
+    if (proj?.cwd && t.workspaceCwd && t.workspaceCwd === proj.cwd) return true;
+    return false;
+  };
   if (isGlobalCeoBoard) {
     for (const t of allKnown) {
       if (!poolMap.has(t.taskId)) poolMap.set(t.taskId, t);
     }
   } else if (!isImplicitFocused && projId) {
     for (const t of allKnown) {
-      if (t.projectId === projId || t.agentKey === agent.key) {
+      if (belongsToCurrentProject(t)) {
         if (!poolMap.has(t.taskId)) poolMap.set(t.taskId, t);
       }
     }
@@ -120,7 +142,7 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
           ${timeLabel ? `<span class="timeline-time-pill">${esc(timeLabel)}</span>` : ''}
           ${formatTaskTrackingBadge(t)}
           <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
-          <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">${isLiveNode ? '进入 Runtime →' : '查看'}</button>
+          <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">${isLiveNode ? '进入会话 →' : '查看会话 →'}</button>
           ${(!isLiveNode && t.status === 'succeeded' && t.subagentRole === 'auditor') ? `<button type="button" class="subtle-btn danger-btn" data-audit-rework-task="${esc(t.taskId)}">打回整改</button>` : ''}
         </span>
       `;
@@ -166,7 +188,7 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
       <div class="board-chain-flow" style="padding-left:22px;">
         <span>派发：${esc(formatOwnerLabel(t.creatorId))} → 责任人：${esc(ownerRole)}</span>
         <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
-        <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">${isLiveNode ? '进入 Runtime →' : '查看会话 →'}</button>
+        <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">${isLiveNode ? '进入会话 →' : '查看会话 →'}</button>
         ${(!isLiveNode && t.subagentRole !== 'auditor') ? `<button type="button" class="subtle-btn" data-audit-task="${esc(t.taskId)}" title="按该任务关联的 Bug/Feature 锚点发起独立 Review；无关联则单独按任务 Review">独立 Review</button>` : ''}
         ${(!isLiveNode && t.status === 'succeeded' && t.subagentRole === 'auditor') ? `<button type="button" class="subtle-btn danger-btn" data-audit-rework-task="${esc(t.taskId)}" title="按本次审计意见打回项目负责人继续整改">按审计意见打回整改</button>` : ''}
         ${!isLiveNode ? `<button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>` : ''}
@@ -181,7 +203,9 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     const isOpen = targetContentEl.dataset[stateKey]
       ? targetContentEl.dataset[stateKey] === '1'
       : defaultOpen;
-    const sliced = tasks.slice(0, 40);
+    const blockIds = new Set(tasks.map((t) => t.taskId));
+    const rootTasks = tasks.filter((t) => !t.parentTaskId || !blockIds.has(t.parentTaskId));
+    const sliced = rootTasks.slice(0, 40);
     let bodyListHtml = '';
     if (sliced.length === 0) {
       bodyListHtml = `<div class="muted" style="font-size:12px;">${esc(emptyText)}</div>`;
@@ -237,30 +261,139 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     `;
   };
 
+  const designList = Array.isArray(designs) ? designs : [];
+  const activeDesignStatuses = new Set(['running', 'paused_for_human', 'ready']);
+  const activeDesigns = designList.filter((d) => activeDesignStatuses.has(d?.status));
+  const completedDesigns = designList.filter((d) => !activeDesignStatuses.has(d?.status));
+  const hasDesigns = designList.length > 0;
+  const designStatusMeta = (d) => {
+    const st = String(d?.status || '');
+    const curRound = Number(d?.currentRound || (Array.isArray(d?.rounds) ? d.rounds.length : 0) || 0);
+    const maxRounds = Number(d?.maxRounds || 0);
+    const roundLabel = curRound > 0 ? `第 ${curRound}${maxRounds > 0 ? `/${maxRounds}` : ''} 轮` : '';
+    if (st === 'running') {
+      return {
+        cls: 'is-running',
+        dot: '<span class="pulse-dot"></span>',
+        label: roundLabel ? `正在运行 · ${roundLabel}` : '正在运行',
+        btnText: '进入 Design →',
+      };
+    }
+    if (st === 'paused_for_human') {
+      return {
+        cls: 'is-waiting',
+        dot: '<span class="step-dot"></span>',
+        label: roundLabel ? `等待人类介入 · ${roundLabel}` : '等待人类介入',
+        btnText: '介入讨论 →',
+      };
+    }
+    if (st === 'ready') {
+      return {
+        cls: 'is-ready',
+        dot: '<span class="step-dot"></span>',
+        label: '已建群 · 待启动',
+        btnText: '进入 Design →',
+      };
+    }
+    if (st === 'approved') {
+      return {
+        cls: 'is-done',
+        dot: '<span class="step-dot ok"></span>',
+        label: '已完成 · 已定稿',
+        btnText: '查看方案 →',
+      };
+    }
+    if (st === 'failed') {
+      return {
+        cls: 'is-failed',
+        dot: '<span class="step-dot fail"></span>',
+        label: '已失败停机',
+        btnText: '查看详情 →',
+      };
+    }
+    return {
+      cls: 'is-done',
+      dot: '<span class="step-dot"></span>',
+      label: '已结束',
+      btnText: '查看方案 →',
+    };
+  };
+  const renderDesignRowHtml = (d) => {
+    const meta = designStatusMeta(d);
+    const title = String(d?.title || d?.goal || d?.designId || '未命名设计').replace(/\s+/g, ' ').trim();
+    const shortTitle = title.length > 72 ? `${title.slice(0, 72)}…` : title;
+    const timeLabel = formatTimelineTime(d?.updatedAt || d?.createdAt);
+    const projPill = (isGlobalCeoBoard && d?.projectId)
+      ? `<span class="board-count-pill">${esc(resolveProjectName(d.projectId))}</span>`
+      : '';
+    return `
+      <div class="board-design-row ${meta.cls}" data-jump-design="${esc(d.designId)}">
+        <div class="board-design-main">
+          <div class="board-design-title-line">
+            ${meta.dot}
+            ${projPill}
+            <strong class="board-design-title" title="${esc(title)}">${esc(shortTitle)}</strong>
+          </div>
+          <div class="board-design-sub">
+            <span class="board-design-status ${meta.cls}">${esc(meta.label)}</span>
+            ${timeLabel ? `<span class="timeline-time-pill">${esc(timeLabel)}</span>` : ''}
+          </div>
+        </div>
+        <button type="button" class="subtle-btn" data-jump-design="${esc(d.designId)}">${esc(meta.btnText)}</button>
+      </div>
+    `;
+  };
+  const designZoneHtml = hasDesigns
+    ? `
+      <section class="board-zone board-zone-design" aria-label="Design 协同设计">
+        <div class="debug-section-title" style="margin-top:14px;">二、Design 协同设计（进行中 ${activeDesigns.length} · 已完成 ${completedDesigns.length}）</div>
+        <div class="sub-card board-design-card" style="margin-top:8px;">
+          ${activeDesigns.length > 0
+            ? `<div class="board-design-group">
+                <div class="board-design-group-label">进行中（${activeDesigns.length}）</div>
+                ${activeDesigns.map(renderDesignRowHtml).join('')}
+              </div>`
+            : ''}
+          ${completedDesigns.length > 0
+            ? `<details class="board-design-completed-fold"${activeDesigns.length === 0 ? ' open' : ''}>
+                <summary class="board-design-group-label" style="cursor:pointer;">已完成（${completedDesigns.length}）</summary>
+                <div class="board-design-group" style="margin-top:6px;">
+                  ${completedDesigns.slice(0, 12).map(renderDesignRowHtml).join('')}
+                </div>
+              </details>`
+            : ''}
+        </div>
+      </section>
+    `
+    : '';
+
+  const completedSectionNum = hasDesigns ? '三' : '二';
   const completedZoneHtml = `
-    <div class="debug-section-title" style="margin-top:8px;">一、已完成区（按时间分块 · 独立 Review 入口 · 共 ${allCompletedPool.length}）</div>
-    ${renderCompletedBlockHtml({
-      blockKey: 'today',
-      title: '今日已完成',
-      tasks: todayCompletedTasks,
-      defaultOpen: true,
-      emptyText: '今日暂无已完成任务',
-    })}
-    ${renderCompletedBlockHtml({
-      blockKey: '7d',
-      title: '7日内已完成',
-      tasks: weekCompletedTasks,
-      defaultOpen: todayCompletedTasks.length === 0 && weekCompletedTasks.length > 0,
-      emptyText: '近 7 日内暂无已完成任务',
-    })}
-    ${renderCompletedBlockHtml({
-      blockKey: 'older',
-      title: '过去已完成',
-      tasks: olderCompletedTasks,
-      defaultOpen: false,
-      emptyText: '7 日前暂无已完成任务',
-      includeArchiveSearch: true,
-    })}
+    <section class="board-zone board-zone-completed" aria-label="已完成区">
+      <div class="debug-section-title" style="margin-top:14px;">${completedSectionNum}、已完成区（按时间分块 · 独立 Review 入口 · 共 ${allCompletedPool.length}）</div>
+      ${renderCompletedBlockHtml({
+        blockKey: 'today',
+        title: '今日已完成',
+        tasks: todayCompletedTasks,
+        defaultOpen: inProgressTasks.length === 0 && pendingTasks.length === 0 && todayCompletedTasks.length > 0,
+        emptyText: '今日暂无已完成任务',
+      })}
+      ${renderCompletedBlockHtml({
+        blockKey: '7d',
+        title: '7日内已完成',
+        tasks: weekCompletedTasks,
+        defaultOpen: false,
+        emptyText: '近 7 日内暂无已完成任务',
+      })}
+      ${renderCompletedBlockHtml({
+        blockKey: 'older',
+        title: '过去已完成',
+        tasks: olderCompletedTasks,
+        defaultOpen: false,
+        emptyText: '7 日前暂无已完成任务',
+        includeArchiveSearch: true,
+      })}
+    </section>
   `;
 
   const pendingApprovals = Array.isArray(agentState.approvals) ? agentState.approvals : [];
@@ -390,32 +523,51 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     : [];
 
   const onlineZoneHtml = `
-    <div class="debug-section-title" style="margin-top:14px;">二、正在运行区（Online · 运行中 ${inProgressTasks.length} / 待进行 ${pendingTasks.length}）</div>
-    <details class="sub-card" data-board-online-block="running" open style="margin-top:8px;">
-      <summary style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600;font-size:13px;">
-        <span>在线运行中（${inProgressTasks.length}）</span>
-        <span class="board-count-pill">${inProgressTasks.length} 项</span>
-      </summary>
-      <div style="margin-top:8px;">
-        ${inProgressTasks.length > 0 ? `<ul class="win-tree">${inProgressTasks.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: true })).join('')}</ul>` : '<div class="muted" style="font-size:12px;">暂无进行中的任务</div>'}
+    <section class="board-zone board-zone-online" aria-label="正在运行区">
+      <div class="debug-section-title" style="margin-top:12px;">一、正在运行与待进行（运行中 ${inProgressTasks.length} · 待进行 ${pendingTasks.length}）</div>
+      <details class="sub-card" data-board-online-block="running" open style="margin-top:8px;">
+        <summary style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600;font-size:13px;">
+          <span>在线运行中（${inProgressTasks.length}）</span>
+          <span class="board-count-pill">${inProgressTasks.length} 项</span>
+        </summary>
+        <div style="margin-top:8px;">
+          ${inProgressTasks.length > 0 ? `<ul class="win-tree">${inProgressTasks.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: true })).join('')}</ul>` : '<div class="muted" style="font-size:12px;">暂无进行中的任务</div>'}
+        </div>
+      </details>
+      <details class="sub-card" data-board-online-block="pending"${pendingTasks.length > 0 ? ' open' : ''} style="margin-top:8px;">
+        <summary style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600;font-size:13px;">
+          <span>待进行 / 待 Agent 验收（${pendingTasks.length}）</span>
+          <span class="board-count-pill">${pendingTasks.length} 项</span>
+        </summary>
+        <div style="margin-top:8px;">
+          ${pendingTasks.length > 0 ? `<ul class="win-tree">${pendingTasks.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: true })).join('')}</ul>` : '<div class="muted" style="font-size:12px;">暂无待进行任务</div>'}
+        </div>
+      </details>
+    </section>
+  `;
+
+  const boardHeroBarHtml = `
+    <div class="board-hero-bar sub-card">
+      <div class="board-hero-kpis">
+        ${humanApprovals.length > 0 ? `<span class="board-kpi-pill is-attention">待审批 <strong>${humanApprovals.length}</strong></span>` : ''}
+        <span class="board-kpi-pill${inProgressTasks.length > 0 ? ' is-live' : ''}">${inProgressTasks.length > 0 ? '<span class="pulse-dot"></span>' : ''}运行中 <strong>${inProgressTasks.length}</strong></span>
+        ${pendingTasks.length > 0 ? `<span class="board-kpi-pill">待进行 <strong>${pendingTasks.length}</strong></span>` : ''}
+        ${hasDesigns ? `<span class="board-kpi-pill${activeDesigns.length > 0 ? ' is-design-live' : ''}">${activeDesigns.length > 0 ? '<span class="pulse-dot"></span>' : ''}Design <strong>${activeDesigns.length > 0 ? `运行 ${activeDesigns.length}` : completedDesigns.length}</strong></span>` : ''}
+        <span class="board-kpi-pill">今日完成 <strong>${todayCompletedTasks.length}</strong></span>
       </div>
-    </details>
-    <details class="sub-card" data-board-online-block="pending"${pendingTasks.length > 0 ? ' open' : ''} style="margin-top:8px;">
-      <summary style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600;font-size:13px;">
-        <span>待进行 / 待 Agent 验收（${pendingTasks.length}）</span>
-        <span class="board-count-pill">${pendingTasks.length} 项</span>
-      </summary>
-      <div style="margin-top:8px;">
-        ${pendingTasks.length > 0 ? `<ul class="win-tree">${pendingTasks.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: true })).join('')}</ul>` : '<div class="muted" style="font-size:12px;">暂无待进行任务</div>'}
+      <div class="board-hero-actions">
+        ${currentAddr ? `<span class="agent-addr-pill" title="当前项目入口寻址">${esc(currentAddr)}</span>` : ''}
+        <button type="button" class="send-btn" data-enter-explicit-session="1" style="font-size:11.5px;padding:4px 10px;">进入 ${esc(agent.name)} 会话 →</button>
       </div>
-    </details>
+    </div>
   `;
 
   const nextBoardHtml = [
-    sessionHeader,
+    boardHeroBarHtml,
     ...approvalsSectionHtml,
-    completedZoneHtml,
     onlineZoneHtml,
+    designZoneHtml,
+    completedZoneHtml,
     `<div class="debug-section-title" style="margin-top:14px;">Board 待办清单</div>`,
     `<form class="waiting-form" id="panel-board-form"><input type="text" placeholder="新增待办事项..." required /><button type="submit" class="send-btn">添加</button></form>`,
     ...((agentState.board?.todos || []).map((t) => `<div class="sub-card">${esc(t)}</div>`)),
@@ -424,7 +576,7 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
   if (targetContentEl.dataset.renderedPanelKind === 'board' && targetContentEl.dataset.lastBoardHtml === nextBoardHtml) {
     return;
   }
-  if (deferIfEditing(targetContentEl, () => renderBoardView({ targetTitleEl, targetContentEl, agent, agentState, projId, isGlobalCeoBoard }))) {
+  if (deferIfEditing(targetContentEl, () => renderBoardView(renderArgs))) {
     return;
   }
   withPreservedScroll(targetContentEl, () => {
@@ -432,6 +584,33 @@ export function renderBoardView({ targetTitleEl, targetContentEl, agent, agentSt
     targetContentEl.dataset.renderedPanelKind = 'board';
     targetContentEl.dataset.lastBoardHtml = nextBoardHtml;
   });
+
+  if (targetContentEl.dataset.boardEntryBound !== '1') {
+    targetContentEl.dataset.boardEntryBound = '1';
+    targetContentEl.addEventListener('click', (ev) => {
+      const enterSessBtn = ev.target?.closest?.('[data-enter-explicit-session]');
+      if (enterSessBtn) {
+        ev.preventDefault();
+        if (typeof targetContentEl._boardClosePanel === 'function') {
+          targetContentEl._boardClosePanel();
+        }
+        return;
+      }
+      const jumpDesignEl = ev.target?.closest?.('[data-jump-design]');
+      if (jumpDesignEl) {
+        const designId = jumpDesignEl.getAttribute('data-jump-design');
+        if (designId) {
+          ev.preventDefault();
+          state.activeDesignId = designId;
+          if (typeof targetContentEl._boardOpenPanel === 'function') {
+            void targetContentEl._boardOpenPanel('design');
+          }
+        }
+      }
+    });
+  }
+  targetContentEl._boardOpenPanel = openPanel;
+  targetContentEl._boardClosePanel = closePanel;
 
   targetContentEl.querySelectorAll('[data-board-completed-block]').forEach((blockEl) => {
     blockEl.addEventListener('toggle', () => {

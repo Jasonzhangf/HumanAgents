@@ -521,6 +521,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
             ${liveSubBadge}
             <span class="codex-live-stage">${esc(liveStageText)}</span>
             ${stageTimer}
+            ${canEnterDirect ? `<button type="button" class="codex-live-enter-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">进入会话 →</button>` : ''}
           </span>
         </summary>
         <div class="codex-live-body">

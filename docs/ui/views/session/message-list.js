@@ -39,6 +39,7 @@ import {
   restoreWaitingInputFocus,
 } from './composer-bar.js';
 import {
+  classifyTaskDispatchSource,
   parseIncomingAgentMessage,
   renderEventCardHtml,
   resolveMessageChannelMeta,
@@ -106,7 +107,12 @@ export function renderMessageHtml(m) {
       ? `<button type="button" class="subtle-btn msg-source-copy" data-copy-seq="${seq}">复制</button>`
       : '';
     const progressRail = isRunning ? '<div class="msg-source-progress-rail" aria-hidden="true"><div class="msg-source-progress-bar"></div></div>' : '';
-    return `<div class="msg ${esc(role)} formal-report from-agent-msg msg-side-right${isRunning ? ' is-source-running' : ''}${focusClass}"${taskAttr}${seqAttr}${userSeqAttr}${reqIdAttr}><div class="msg-source-bar"><div class="msg-source-left"><span class="msg-channel-pill">Agent 通讯</span><button type="button" class="msg-source-origin"${jumpAttrs} title="点击跳转到 ${esc(cleanWs)} 显式 Agent"><span class="msg-source-ws">${esc(cleanWs)}</span><span class="msg-source-sep">/</span><span class="msg-source-agent">${esc(meta.agentName)}</span></button>${subject ? `<span class="msg-source-subject" title="${esc(subject)}">${esc(subject)}</span>` : ''}</div><div class="msg-source-right">${liveBadgeHtml}${copyBtnHtml}</div></div>${progressRail}<div class="msg-source-body md-body">${renderMarkdown(body || content)}</div></div>`;
+    const rawIncomingTs = m.ts || m.data?.createdAt || '';
+    const incDate = rawIncomingTs ? new Date(rawIncomingTs) : null;
+    const incTimeHtml = (incDate && !Number.isNaN(incDate.getTime()))
+      ? `<span class="msg-channel-time" title="${esc(rawIncomingTs)}">${String(incDate.getMonth() + 1).padStart(2, '0')}-${String(incDate.getDate()).padStart(2, '0')} ${String(incDate.getHours()).padStart(2, '0')}:${String(incDate.getMinutes()).padStart(2, '0')}</span>`
+      : '';
+    return `<div class="msg ${esc(role)} formal-report from-agent-msg msg-side-right${isRunning ? ' is-source-running' : ''}${focusClass}"${taskAttr}${seqAttr}${userSeqAttr}${reqIdAttr}><div class="msg-source-bar"><div class="msg-source-left"><span class="msg-channel-pill">Agent 通讯</span><button type="button" class="msg-source-origin"${jumpAttrs} title="点击跳转到 ${esc(cleanWs)} 显式 Agent"><span class="msg-source-ws">${esc(cleanWs)}</span><span class="msg-source-sep">/</span><span class="msg-source-agent">${esc(meta.agentName)}</span></button>${subject ? `<span class="msg-source-subject" title="${esc(subject)}">${esc(subject)}</span>` : ''}${incTimeHtml}</div><div class="msg-source-right">${liveBadgeHtml}${copyBtnHtml}</div></div>${progressRail}<div class="msg-source-body md-body">${renderMarkdown(body || content)}</div></div>`;
   }
   const canAct = (role === 'user' || role === 'assistant') && typeof seq === 'number';
   const actionsHtml = canAct
@@ -145,7 +151,7 @@ export function renderMessageHtml(m) {
     : '';
   const channelHeaderHtml = (role === 'user' || role === 'assistant' || isFormalReport)
     ? `<div class="msg-channel-bar ${chMeta.side === 'right' ? 'is-right' : 'is-left'}">
-        <span class="msg-channel-pill${chMeta.side === 'left' ? ' is-self' : ''}">${esc(chMeta.side === 'left' ? chMeta.actor : chMeta.channel)}</span>
+        <span class="msg-channel-pill${chMeta.side === 'left' ? ' is-self' : ''}${chMeta.isBugCenter ? ' is-bug-center' : ''}">${esc(chMeta.side === 'left' ? chMeta.actor : chMeta.channel)}</span>
         ${chMeta.side === 'left' ? `<span class="msg-channel-sub">${esc(chMeta.channel)}</span>` : ''}
         ${tsHtml}
       </div>`
@@ -339,7 +345,13 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const nonDesignTasks = (state.tasks || []).filter(
     (t) => !String(t?.agentKey || '').startsWith('design:'),
   );
-  const visibleTasks = focusedTask ? [focusedTask] : nonDesignTasks.slice(0, 12);
+  const isLiveStatus = (s) => ['created', 'queued', 'running', 'waiting', 'blocked'].includes(s);
+  const visibleTasks = focusedTask
+    ? [focusedTask]
+    : [
+        ...nonDesignTasks.filter((t) => isLiveStatus(t.status)),
+        ...nonDesignTasks.filter((t) => !isLiveStatus(t.status)).slice(0, 40),
+      ];
   const baseMessages = state.messages.filter((m) => !isInternalAgentSystemMessage(m));
   const visibleMessages = focusedTask
     ? baseMessages.filter((m) => !m.data?.taskId || m.data.taskId === focusedTask.taskId)
@@ -362,7 +374,6 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       .filter((m) => m.data?.role === 'assistant' && m.data?.isTaskConclusion && m.data?.taskId)
       .map((m) => m.data.taskId),
   );
-  const isLiveStatus = (s) => ['created', 'queued', 'running', 'waiting', 'blocked'].includes(s);
   const visibleIds = new Set(visibleTasks.map((t) => t.taskId));
   const topLevelTasks = focusedTask
     ? visibleTasks
@@ -390,12 +401,14 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       return Math.abs(createdMs - mTs) <= 90_000 && (mText.includes(directive.slice(0, 32)) || directive.includes(mText.slice(0, 32)));
     });
     if (hasMatchingUserMsg) return '';
-    const callerLabel = t.parentTaskId
-      ? `上级任务 ${t.parentTaskId}`
-      : (t.creatorId ? formatOwnerLabel(t.creatorId) : (isImplicitView ? '显式 Agent' : '用户输入'));
+    const dispatchSource = classifyTaskDispatchSource(t, isImplicitView);
     const upstreamJump = t.parentTaskId
       ? `<button type="button" class="subtle-btn" data-jump-callchain-task="${esc(t.parentTaskId)}">查看上游任务</button>`
       : `<button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>`;
+    const callerDate = t.createdAt ? new Date(t.createdAt) : null;
+    const callerTsHtml = (callerDate && !Number.isNaN(callerDate.getTime()))
+      ? `<span class="msg-channel-time" title="${esc(t.createdAt)}">派发 ${String(callerDate.getMonth() + 1).padStart(2, '0')}-${String(callerDate.getDate()).padStart(2, '0')} ${String(callerDate.getHours()).padStart(2, '0')}:${String(callerDate.getMinutes()).padStart(2, '0')}</span>`
+      : '';
     const isTruncated = /(?:\u2026|\.\.\.)\(truncated\)\s*$/.test(directive);
     const cachedFull = fullDirectiveCache.get(t.taskId);
     const isExpanded = expandedDirectiveTasks.has(t.taskId) && Boolean(cachedFull);
@@ -409,7 +422,8 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
         : '');
     return `<div class="msg user caller-input msg-side-right" data-task-id="${esc(t.taskId)}">
       <div class="msg-channel-bar is-right">
-        <span class="msg-channel-pill">${isImplicitView ? `派发输入 · ${esc(callerLabel)}` : `外部输入 · ${esc(callerLabel)}`}</span>
+        <span class="msg-channel-pill${dispatchSource.isBugCenter ? ' is-bug-center' : ''}">${esc(dispatchSource.label)}</span>
+        ${callerTsHtml}
         ${upstreamJump}
       </div>
       <div class="md-body"${isTruncated && !isExpanded ? ` data-expand-directive-body="${esc(t.taskId)}" style="cursor:pointer;" title="点击加载并展开完整全文"` : ''}>${renderMarkdown(displayDirective)}</div>
@@ -433,6 +447,8 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     const ts = Date.parse(m.ts || '') || 0;
     return ts > acc ? ts : acc;
   }, 0);
+  const useUnifiedLiveZone = Boolean(isUserFacingAgent && !focusedTask);
+  const timelineLiveTasks = useUnifiedLiveZone ? [] : liveTasks;
   const timeline = [
     ...visibleMessages.map((m, idx) => {
       const sortMs = Date.parse(m.ts || '') || 0;
@@ -451,11 +467,9 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
         expandLatestSummary: Boolean(focusedTask || t.taskId === latestStableTaskId),
       }),
     })),
-    ...liveTasks.map((t, idx) => ({
+    ...timelineLiveTasks.map((t, idx) => ({
       kind: 'task',
       role: 'task',
-      // Always anchor live running/waiting/blocked task cards at the bottom of the active session
-      // (after the latest message), so long-running tasks are NEVER buried hours up in scrollback.
       sortMs: Math.max(latestTimelineMsgMs + 1, Date.parse(t.updatedAt || t.createdAt || '') || Date.now()),
       order: stableTasks.length + idx,
       html: `<div class="live-timeline-card"><div class="live-zone-head"><span class="pulse-dot"></span><span>${esc(isHumanApprovalRequired(t) ? '待审批' : '进行中')}</span></div>${renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: true, allowUserAction: isUserFacingAgent })}</div>`,
@@ -505,23 +519,40 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const { relayedApprovals, delegatedLiveTasks } = !focusedTask
     ? collectUserFacingScopedTasks(agent, proj, liveTaskIds)
     : { relayedApprovals: [], delegatedLiveTasks: [] };
-  const hasLiveWork = relayedApprovals.length > 0 || delegatedLiveTasks.length > 0 || Boolean(pendingHtml);
-  const relayedBodyHtml = relayedApprovals
+  const ownWaitingTasks = useUnifiedLiveZone ? liveTasks.filter((t) => isHumanApprovalRequired(t)) : [];
+  const ownRunningTasks = useUnifiedLiveZone ? liveTasks.filter((t) => !isHumanApprovalRequired(t)) : [];
+  const unifiedApprovals = [...ownWaitingTasks, ...relayedApprovals];
+  const unifiedRunning = [...ownRunningTasks, ...delegatedLiveTasks];
+  const cachedDesigns = state.designsByProject?.get?.(agent?.role === 'ceo' ? 'global' : (proj?.id || state.projId || '')) || [];
+  const runningDesigns = !focusedTask
+    ? cachedDesigns.filter((d) => d && (d.status === 'running' || d.status === 'paused_for_human'))
+    : [];
+  const hasLiveWork = unifiedApprovals.length > 0 || unifiedRunning.length > 0 || runningDesigns.length > 0 || Boolean(pendingHtml);
+  const relayedBodyHtml = unifiedApprovals
     .map((t) => renderTaskCardHtml(t, false, { expandLatestSummary: true, allowUserAction: true }))
     .join('');
-  const delegatedBodyHtml = delegatedLiveTasks
+  const delegatedBodyHtml = unifiedRunning
     .map((t) => renderTaskCardHtml(t, false, { expandLatestSummary: true, allowUserAction: true }))
     .join('');
-  const liveBodyHtml = relayedBodyHtml + delegatedBodyHtml + pendingHtml;
-  const waitingCount = relayedApprovals.length;
-  const runningCount = delegatedLiveTasks.length;
+  const liveDesignsHtml = runningDesigns.map((d) => {
+    const title = String(d.title || d.goal || d.designId || '未命名设计').replace(/\s+/g, ' ').trim();
+    const shortTitle = title.length > 52 ? `${title.slice(0, 52)}…` : title;
+    const stLabel = d.status === 'paused_for_human' ? '等待介入' : 'Design 运行中';
+    return `<div class="session-live-design-row">
+      <span class="session-live-design-main"><span class="pulse-dot"></span><span class="board-role-pill">Design</span><strong title="${esc(title)}">${esc(shortTitle)}</strong><span class="muted">${esc(stLabel)}</span></span>
+      <button type="button" class="subtle-btn" data-open-design-from-session="${esc(d.designId)}">进入 Design →</button>
+    </div>`;
+  }).join('');
+  const liveBodyHtml = relayedBodyHtml + delegatedBodyHtml + liveDesignsHtml + pendingHtml;
+  const waitingCount = unifiedApprovals.length;
+  const runningCount = unifiedRunning.length + runningDesigns.length;
   const liveZoneTitle = waitingCount > 0 && runningCount > 0
-    ? `待审批 ${waitingCount} · 进行中 ${runningCount}`
+    ? `正在运行 ${runningCount} · 待审批 ${waitingCount}（点击进入对应会话）`
     : (waitingCount > 0
       ? `待审批 ${waitingCount}`
-      : (runningCount > 0 ? `进行中 ${runningCount}` : '执行中'));
+      : (runningCount > 0 ? `正在运行 ${runningCount}（点击进入对应会话）` : '执行中'));
   const liveZoneHtml = hasLiveWork
-    ? `<section class="live-zone" aria-label="进行中">
+    ? `<section class="live-zone" aria-label="正在运行的任务入口">
         <div class="live-zone-head"><span class="pulse-dot"></span><span>${esc(liveZoneTitle)}</span></div>
         ${liveBodyHtml}
       </section>`
