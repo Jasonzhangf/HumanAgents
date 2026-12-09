@@ -253,6 +253,11 @@ impl KernelRuntime {
                         )));
                     }
                 }
+                let deferred = call
+                    .arguments
+                    .get("deferred")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 // Idempotent duplicate-child guard: if an active (Created/Queued/Running) child
                 // with the exact same normalized title and subagent role already exists under this
                 // parent, return it instead of spawning a duplicate clone.
@@ -280,6 +285,23 @@ impl KernelRuntime {
                         })
                     };
                     if let Some((dup_id, dup_status)) = dup_child {
+                        if deferred {
+                            let target = to_agent.as_deref().unwrap_or("");
+                            let persisted = self.list_inbox_items(
+                                Some(target),
+                                Some(ha_types::InboxCategory::Task),
+                                true,
+                            );
+                            let dedupe = format!("task:{dup_id}");
+                            if !persisted.iter().any(|it| {
+                                it.ref_task_id.as_deref() == Some(dup_id.as_str())
+                                    && it.dedupe_key.as_deref() == Some(dedupe.as_str())
+                            }) {
+                                return Some(err(format!(
+                                    "既有任务 {dup_id} 未进入 Inbox（目标 {target} 缺少 ref_task_id={dup_id} 且 dedupe_key={dedupe} 的持久项）：未复用成功，也未创建副本。请先检查现有任务 {dup_id} 的实际状态，再决定显式恢复或关闭它。"
+                                )));
+                            }
+                        }
                         return Some(ok(json!({
                             "taskId": dup_id,
                             "status": dup_status,
@@ -606,11 +628,6 @@ impl KernelRuntime {
                         .ok()
                         .map(|t| t.ticket_id),
                 };
-                let deferred = call
-                    .arguments
-                    .get("deferred")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
                 match self.create_task(
                     TaskCreateInput {
                         title: title.clone(),
@@ -633,9 +650,10 @@ impl KernelRuntime {
                     CreateTrustLevel::Internal,
                 ) {
                     Ok(c) => {
+                        let mut inbox_error = None;
                         if deferred {
                             if let Some(ref target_ak) = c.snapshot.agent_key {
-                                let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+                                if let Err(e) = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
                                     target_agent_key: target_ak.clone(),
                                     project_id: c.snapshot.project_id.clone(),
                                     category: ha_types::InboxCategory::Task,
@@ -646,9 +664,16 @@ impl KernelRuntime {
                                     dedupe_key: Some(format!("task:{}", c.snapshot.task_id)),
                                     ref_task_id: Some(c.snapshot.task_id.clone()),
                                     ref_ticket_id: minted_ticket_id.clone(),
-                                });
+                                }) {
+                                    eprintln!(
+                                        "[ha-runtime] deferred task inbox enqueue failed for {} ticket={:?}, not dispatched: {e}",
+                                        c.snapshot.task_id, minted_ticket_id
+                                    );
+                                    inbox_error = Some(e.to_string());
+                                }
                             }
                         }
+                        if inbox_error.is_none() {
                         self.record_dispatch_event(
                             &c.snapshot.task_id,
                             Some(task_id),
@@ -662,6 +687,7 @@ impl KernelRuntime {
                             None,
                             Some(&c.snapshot.title),
                         );
+                        }
                         if let Some(ref tid_str) = minted_ticket_id {
                             let _ = self.update_structured_ticket(
                                 tid_str,
@@ -670,6 +696,16 @@ impl KernelRuntime {
                                 Some(&c.snapshot.task_id),
                                 None,
                             );
+                        }
+                        if let Some(e) = inbox_error {
+                            let ticket_note = minted_ticket_id
+                                .as_deref()
+                                .map(|t| format!("，ticket {t} 已链接"))
+                                .unwrap_or_default();
+                            return Some(err(format!(
+                                "deferred task inbox enqueue failed for {}: {e}。已创建子任务 {}{}，尚未 dispatch。不要再创建副本；请先检查现有任务，再决定显式恢复或关闭。",
+                                c.snapshot.task_id, c.snapshot.task_id, ticket_note
+                            )));
                         }
                         let mut out_val = json!(c);
                         if matches!(

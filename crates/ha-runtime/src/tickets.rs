@@ -1204,7 +1204,11 @@ impl KernelRuntime {
                         st.queue.retain(|id| id != linked_tid);
                     }
                     if !rejected {
-                        let _ = self.activate_memory_agent_for_closed_task(&closed_snap, outcome);
+                        if let Err(e) = self.activate_memory_agent_for_closed_task(&closed_snap, outcome) {
+                            eprintln!(
+                                "[ha-runtime] ticket.resolve post-close memory activation failed for linked_tid={linked_tid} ticket_id={ticket_id}: {e}"
+                            );
+                        }
                     }
                     self.broadcast_update(
                         "task.updated",

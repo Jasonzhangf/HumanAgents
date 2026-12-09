@@ -805,13 +805,9 @@ impl KernelRuntime {
             // Phase 2: Ticket / Review / Internal-Approval Holder Conservation Wakeups.
             // Strictly at most ONE merged wakeup per holder agent (Zero-Storm Guarantee).
             for wh in &plan.wake_holders {
-                let mut lines = Vec::with_capacity(wh.items.len() + 2);
-                lines.push(format!(
-                    "[重启恢复·持票责任人继续推进] 服务已完成重启，你名下仍有 {} 项未结案事项等待继续处理：",
-                    wh.items.len()
-                ));
-                for (idx, item) in wh.items.iter().enumerate() {
-                    let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+                let mut persisted_items = Vec::with_capacity(wh.items.len());
+                for item in &wh.items {
+                    match self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
                         target_agent_key: wh.holder.clone(),
                         project_id: item.project_id.clone().or_else(|| wh.project_id.clone()),
                         category: item.category,
@@ -822,7 +818,26 @@ impl KernelRuntime {
                         dedupe_key: Some(item.dedupe_key.clone()),
                         ref_task_id: None,
                         ref_ticket_id: None,
-                    });
+                    }) {
+                        Ok(_) => persisted_items.push(item),
+                        Err(e) => {
+                            eprintln!(
+                                "[ha-runtime] boot holder inbox enqueue failed for holder={} dedupe_key={}: {e}",
+                                wh.holder, item.dedupe_key
+                            );
+                            continue;
+                        }
+                    }
+                }
+                if persisted_items.is_empty() {
+                    continue;
+                }
+                let mut lines = Vec::with_capacity(persisted_items.len() + 2);
+                lines.push(format!(
+                    "[重启恢复·持票责任人继续推进] 服务已完成重启，你名下仍有 {} 项未结案事项等待继续处理：",
+                    persisted_items.len()
+                ));
+                for (idx, item) in persisted_items.iter().enumerate() {
                     lines.push(format!("{}. {} — {}", idx + 1, item.inbox_title, item.summary));
                 }
                 lines.push("请基于当前持久化状态直接继续推进，不要重复派发已存在的活跃子任务。".to_string());

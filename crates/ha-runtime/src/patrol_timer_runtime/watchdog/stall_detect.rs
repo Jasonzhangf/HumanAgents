@@ -585,7 +585,7 @@ impl KernelRuntime {
         } else {
             // Passive Framework Invariant: never mechanically `create_task` from watchdog;
             // enqueue a deduplicated item into the target agent's Priority Inbox instead.
-            let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+            if let Err(e) = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
                 target_agent_key: canonical_hub.clone(),
                 project_id: project_id.map(ToString::to_string),
                 category: ha_types::InboxCategory::Watchdog,
@@ -596,7 +596,11 @@ impl KernelRuntime {
                 dedupe_key: Some(format!("lifecycle:{canonical_hub}")),
                 ref_task_id: None,
                 ref_ticket_id: None,
-            });
+            }) {
+                eprintln!(
+                    "[ha-runtime] wake_explicit_hub_for_lifecycle inbox enqueue failed for {canonical_hub}: {e}"
+                );
+            }
         }
     }
 
