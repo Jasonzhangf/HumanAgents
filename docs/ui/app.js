@@ -152,12 +152,8 @@ function renderView() {
     els.agentSessionEl.classList.add('hidden');
     els.agentTabPanelEl?.classList.remove('hidden');
   } else {
-    const returningToSession = els.agentSessionEl.classList.contains('hidden');
     els.agentTabPanelEl?.classList.add('hidden');
     els.agentSessionEl.classList.remove('hidden');
-    if (returningToSession) {
-      state.sessionStickToBottom = true;
-    }
   }
   const isUserInputAllowed = Boolean(agent && (agent.role === 'ceo' || agent.role === 'explicit' || agent.role === 'auditor'));
   const hasRunning = isUserInputAllowed && state.tasks.some((t) => ['created', 'queued', 'running', 'waiting'].includes(t.status));
@@ -474,23 +470,26 @@ registerDomEvents({
   closePanel: () => lazyClosePanel(els),
 });
 
+const manualRefreshBtn = document.getElementById('manual-refresh-btn');
+const setPendingUpdateHint = (hasUpdate) => {
+  if (!manualRefreshBtn) return;
+  manualRefreshBtn.classList.toggle('has-pending-updates', Boolean(hasUpdate));
+  manualRefreshBtn.textContent = hasUpdate ? '↻ 有更新' : '↻ 刷新';
+};
+manualRefreshBtn?.addEventListener('click', () => {
+  setPendingUpdateHint(false);
+  void refreshAll();
+});
+
 const sse = apiClient.openEventStream('/api/events');
-sse.addEventListener('snapshot', () => { if (!document.hidden) scheduleBackgroundRefresh(600); });
+// Never auto-refresh or wipe the user's current DOM/folds/scroll in the background;
+// only surface a non-intrusive indicator on the manual Refresh button.
+sse.addEventListener('snapshot', () => { setPendingUpdateHint(true); });
 sse.addEventListener('update', (ev) => {
-  if (!document.hidden) scheduleBackgroundRefresh(1200);
+  if (!document.hidden) setPendingUpdateHint(true);
   if (!ev?.data) return;
   try {
     const parsed = JSON.parse(ev.data);
-    if (
-      !document.hidden
-      && state.expandedRemoteNodes?.size > 0
-      && ['workspaces.updated', 'ticket.created', 'ticket.resolved', 'cluster.updated'].includes(parsed?.kind)
-    ) {
-      void refreshExpandedRemoteNodes();
-    }
-    if (parsed?.kind === 'design.updated' || parsed?.kind === 'design.approved' || parsed?.kind === 'design.trace.updated') {
-      window.dispatchEvent(new CustomEvent('ha:design-updated', { detail: parsed?.data || {} }));
-    }
     if (parsed?.kind === 'providers.updated') {
       window.dispatchEvent(new CustomEvent('ha:providers-updated', { detail: parsed?.data || {} }));
     }
@@ -524,8 +523,6 @@ const flushPendingRejectionsOnLeave = () => {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
     flushPendingRejectionsOnLeave();
-  } else if (document.visibilityState === 'visible' && state.expandedRemoteNodes?.size > 0) {
-    void refreshExpandedRemoteNodes();
   }
 });
 window.addEventListener('pagehide', flushPendingRejectionsOnLeave);
@@ -533,17 +530,6 @@ window.addEventListener('beforeunload', () => {
   flushPendingRejectionsOnLeave();
   sse.close();
 });
-setInterval(() => {
-  if (document.hidden || isGlobalBackgroundRefreshPaused()) return;
-  const hasActive = state.tasks.some((t) => ['created', 'queued', 'running'].includes(t.status));
-  if (hasActive || sse.readyState !== EventSource.OPEN) scheduleBackgroundRefresh(200);
-}, 3000);
-setInterval(() => {
-  if (document.hidden) return;
-  if (state.expandedRemoteNodes?.size > 0) {
-    void refreshExpandedRemoteNodes();
-  }
-}, 8000);
 
 void refreshAll().then(async () => {
   const params = new URLSearchParams(window.location.search || '');

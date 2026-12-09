@@ -17,6 +17,7 @@ import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderWinTreeNode, renderPlanChecklistHtml } from '../components/win-tree.js';
 import { isDesignMemberTask, isHumanApprovalRequired } from '../operators/status-selector.js';
 import { withPreservedScroll } from '../operators/scroll-preserve.js';
+import { captureFoldState, restoreFoldState } from '../operators/fold-state.js';
 import { deferIfEditing } from '../operators/render-guard.js';
 import {
   renderLastActivitySpanHtml,
@@ -155,7 +156,7 @@ export function renderBoardView(renderArgs) {
         ${brief ? `<div class="muted card-clamp-2" style="font-size:11px;padding-left:22px;" title="点击展开或收起全文">${esc(brief)}</div>` : ''}
         ${renderPlanChecklistHtml(t.planSteps, isLiveTaskStatus(t.status), t.status)}
       `;
-      return renderWinTreeNode({ cardClass: 'board-tree-child', headHtml, bodyHtml, childrenHtml, open: openNode });
+      return renderWinTreeNode({ cardClass: 'board-tree-child', foldKey: `board-node:${t.taskId}`, headHtml, bodyHtml, childrenHtml, open: openNode });
     }
 
     const ownerRole = formatOwnerLabel(t.currentOwner || t.agentKey, t.ownerDisplayName);
@@ -208,7 +209,7 @@ export function renderBoardView(renderArgs) {
       </div>
       ${renderPlanChecklistHtml(t.planSteps, isLiveNode, t.status)}
     `;
-    return renderWinTreeNode({ cardClass: 'sub-card board-chain-card', headHtml: rootHead, bodyHtml: rootBody, childrenHtml, open: openNode });
+    return renderWinTreeNode({ cardClass: 'sub-card board-chain-card', foldKey: `board-node:${t.taskId}`, headHtml: rootHead, bodyHtml: rootBody, childrenHtml, open: openNode });
   };
 
   const renderCompletedBlockHtml = ({ blockKey, title, tasks, defaultOpen, emptyText, includeArchiveSearch = false }) => {
@@ -233,7 +234,7 @@ export function renderBoardView(renderArgs) {
       }
       bodyListHtml = Array.from(groups.entries()).map(([pid, list]) => {
         const pname = resolveProjectName(pid);
-        return `<details open class="sub-card" style="margin-bottom:8px;">
+        return `<details open class="sub-card" data-fold-key="board-done-grp:${esc(blockKey)}:${esc(pid)}" style="margin-bottom:8px;">
           <summary style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600;font-size:12.5px;">
             <span>项目：${esc(pname)}</span>
             <span class="board-count-pill">${list.length} 项已完成</span>
@@ -260,7 +261,7 @@ export function renderBoardView(renderArgs) {
         <div class="archive-search-results" data-archive-results="board"></div>`
       : '';
     return `
-      <details class="sub-card board-completed-fold" data-board-completed-block="${esc(blockKey)}"${isOpen ? ' open' : ''} style="margin-top:8px;">
+      <details class="sub-card board-completed-fold" data-board-completed-block="${esc(blockKey)}" data-fold-key="board-completed:${esc(blockKey)}"${isOpen ? ' open' : ''} style="margin-top:8px;">
         <summary style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-weight:600;font-size:13px;">
           <span>${esc(title)}（${tasks.length}）</span>
           <span class="board-count-pill">${tasks.length} 项</span>
@@ -368,7 +369,7 @@ export function renderBoardView(renderArgs) {
               </div>`
             : ''}
           ${completedDesigns.length > 0
-            ? `<details class="board-design-completed-fold"${activeDesigns.length === 0 ? ' open' : ''}>
+            ? `<details class="board-design-completed-fold" data-fold-key="board-design-completed"${activeDesigns.length === 0 ? ' open' : ''}>
                 <summary class="board-design-group-label" style="cursor:pointer;">已完成（${completedDesigns.length}）</summary>
                 <div class="board-design-group" style="margin-top:6px;">
                   ${completedDesigns.slice(0, 12).map(renderDesignRowHtml).join('')}
@@ -538,7 +539,7 @@ export function renderBoardView(renderArgs) {
   const onlineZoneHtml = `
     <section class="board-zone board-zone-online" aria-label="正在运行区">
       <div class="debug-section-title" style="margin-top:12px;">一、正在运行与待进行（运行中 ${inProgressTasks.length} · 待进行 ${pendingTasks.length}）</div>
-      <details class="sub-card" data-board-online-block="running" open style="margin-top:8px;">
+      <details class="sub-card" data-board-online-block="running" data-fold-key="board-online:running" open style="margin-top:8px;">
         <summary style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600;font-size:13px;">
           <span>在线运行中（${inProgressTasks.length}）</span>
           <span class="board-count-pill">${inProgressTasks.length} 项</span>
@@ -547,7 +548,7 @@ export function renderBoardView(renderArgs) {
           ${inProgressTasks.length > 0 ? `<ul class="win-tree">${inProgressTasks.map((t) => renderBoardTreeNode(t, 0, new Set(), { defaultOpen: true })).join('')}</ul>` : '<div class="muted" style="font-size:12px;">暂无进行中的任务</div>'}
         </div>
       </details>
-      <details class="sub-card" data-board-online-block="pending"${pendingTasks.length > 0 ? ' open' : ''} style="margin-top:8px;">
+      <details class="sub-card" data-board-online-block="pending" data-fold-key="board-online:pending"${pendingTasks.length > 0 ? ' open' : ''} style="margin-top:8px;">
         <summary style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600;font-size:13px;">
           <span>待进行 / 待 Agent 验收（${pendingTasks.length}）</span>
           <span class="board-count-pill">${pendingTasks.length} 项</span>
@@ -593,7 +594,9 @@ export function renderBoardView(renderArgs) {
     return;
   }
   withPreservedScroll(targetContentEl, () => {
+    const prevFolds = captureFoldState(targetContentEl);
     targetContentEl.innerHTML = nextBoardHtml;
+    restoreFoldState(targetContentEl, prevFolds);
     targetContentEl.dataset.renderedPanelKind = 'board';
     targetContentEl.dataset.lastBoardHtml = nextBoardHtml;
   });

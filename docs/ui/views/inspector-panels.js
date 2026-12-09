@@ -193,10 +193,7 @@ export async function openPanel(kind, taskId, els) {
         ${res.truncated ? '<div class="muted" style="font-size:11.5px;margin-bottom:8px;">文件超过 512 KB，仅预览前 512 KB</div>' : ''}
         ${bodyContent}
       `;
-      if (hlStart != null) {
-        const targetRow = panelContentEl.querySelector(`[data-doc-line="${hlStart}"]`);
-        targetRow?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      }
+      // Keep user's scroll position untouched on document preview open.
     } catch (err) {
       panelContentEl.innerHTML = `<div class="task-error">读取文件失败：${esc(err?.message || String(err))}</div>`;
     }
@@ -453,7 +450,7 @@ export async function openPanel(kind, taskId, els) {
             else openFolds.delete(fk);
           });
         });
-        newList.scrollTop = wasNearBot ? newList.scrollHeight : prevTop;
+        newList.scrollTop = prevTop;
       }
 
       if (!isLive) {
@@ -462,16 +459,6 @@ export async function openPanel(kind, taskId, els) {
     };
 
     await renderRichTrace();
-    const initialTask = (state.allTasks || []).find((t) => t.taskId === targetTaskId);
-    if (!initialTask || ['created', 'queued', 'running', 'waiting', 'blocked'].includes(initialTask.status)) {
-      activeTracePollTimer = setInterval(() => {
-        if (sidePanelEl.classList.contains('hidden')) {
-          stopTracePollLoop();
-          return;
-        }
-        void renderRichTrace();
-      }, 2000);
-    }
     return;
   }
 

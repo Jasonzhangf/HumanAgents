@@ -6,13 +6,14 @@
 import { esc } from '../operators/task-tree.js';
 import { projectCheckpoint3Layers, renderMarkdown } from '../operators/checkpoint-view.js';
 
-export function renderWinTreeNode({ cardClass = '', dataAttr = '', headHtml = '', bodyHtml = '', childrenHtml = '', open = true }) {
+export function renderWinTreeNode({ cardClass = '', dataAttr = '', foldKey = '', headHtml = '', bodyHtml = '', childrenHtml = '', open = true }) {
   const hasChildren = Boolean(childrenHtml && childrenHtml.trim());
+  const foldAttr = foldKey ? ` data-fold-key="${esc(foldKey)}"` : '';
   if (hasChildren) {
     return `
       <li class="win-tree-item" ${dataAttr}>
         <div class="${cardClass}">
-          <details class="win-tree-fold"${open ? ' open' : ''}>
+          <details class="win-tree-fold"${foldAttr}${open ? ' open' : ''}>
             <summary class="win-tree-summary">${headHtml}</summary>
             ${bodyHtml}
             <ul class="win-tree-children">${childrenHtml}</ul>

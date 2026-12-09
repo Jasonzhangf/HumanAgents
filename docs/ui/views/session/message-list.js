@@ -612,7 +612,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     const chatScroll = captureScrollState(chatFeedEl);
     chatFeedEl.innerHTML = itemsHtml;
     restoreFoldState(chatFeedEl, chatFolds);
-    restoreScrollState(chatFeedEl, chatScroll, { restoreRootTop: !state.sessionStickToBottom });
+    restoreScrollState(chatFeedEl, chatScroll, { restoreRootTop: true });
     restoreWaitingInputFocus(chatFeedEl, chatFocus);
   }
   chatFeedEl._lastRenderChatArgs = { agent, activeTasksEl };
@@ -671,7 +671,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       if (listEl) {
         bindStreamScroll(listEl, focusedTask.taskId);
         const saved = state.liveStreamScrollByTask.get(focusedTask.taskId);
-        listEl.scrollTop = saved ? (saved.nearBottom ? listEl.scrollHeight : saved.top) : listEl.scrollHeight;
+        if (saved && saved.top > 0) listEl.scrollTop = saved.top;
       }
     }
   }
@@ -722,13 +722,10 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
             else openFolds.delete(fk);
           });
         });
-        newList.scrollTop = wasNearBottom ? newList.scrollHeight : prevScrollTop;
+        newList.scrollTop = prevScrollTop;
       }
     }).catch(() => {});
   }
   if (activeTasksEl) activeTasksEl.innerHTML = '';
   renderComposerQueueBar(agent);
-  if (scrollEl && !chatFocus && (nearBottom || state.pendingIntakeStartedAt)) {
-    scrollCtrl.scrollToBottom();
-  }
 }
