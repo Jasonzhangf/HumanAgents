@@ -187,18 +187,27 @@ impl KernelRuntime {
                 "角色入口红线：非显式 Agent（{eff_agent}）不接受用户直接对话或命令入口，所有入口与出口均归属派发方（{explicit_key}）。请向 {explicit_key} 发送指令。"
             )));
         }
-        // Scope implicit Waiting/Blocked-task matching strictly to the current agent/project so a
-        // new chat in Project B never hijacks an unrelated Waiting task in Project A.
+        // Scope implicit Waiting/Blocked-task matching strictly to tasks genuinely waiting on
+        // human input (`requires_human == true` or `current_approver == "human"`). NEVER hijack
+        // a user's normal chat message onto an internal agent-to-agent approval (`requires_human == false`).
+        let is_waiting_on_human = |snap: &ha_types::TaskSnapshot| {
+            matches!(snap.status, TaskStatus::Waiting | TaskStatus::Blocked)
+                && snap
+                    .pending_approval
+                    .as_ref()
+                    .map(|ap| ap.requires_human || ap.current_approver == "human")
+                    .unwrap_or(snap.status == TaskStatus::Waiting)
+        };
         let waiting_tid = task_id.map(ToString::to_string).or_else(|| {
             self.list_tasks_for_agent(Some(eff_agent))
                 .into_iter()
-                .find(|t| matches!(t.snapshot.status, TaskStatus::Waiting | TaskStatus::Blocked))
+                .find(|t| is_waiting_on_human(&t.snapshot))
                 .map(|t| t.snapshot.task_id)
         });
         if let Some(wtid) = waiting_tid {
             if self
                 .get_task(&wtid)
-                .map(|t| matches!(t.snapshot.status, TaskStatus::Waiting | TaskStatus::Blocked))
+                .map(|t| is_waiting_on_human(&t.snapshot))
                 .unwrap_or(false)
             {
                 self.append_chat("user", text, Some(eff_agent), Some(&wtid), &images);

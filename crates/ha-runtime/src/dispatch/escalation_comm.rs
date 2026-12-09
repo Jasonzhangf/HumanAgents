@@ -421,29 +421,18 @@ impl KernelRuntime {
                             .to_string(),
                     ));
                 }
-                // Unified Human Adjudication Gateway: Project Explicit Agents act as autonomous Managers.
-                // NEVER allow Explicit to call `ask.user` on internal/agent-created/implicit/child tasks
-                // or during execution/startup-diagnosis/CEO-originated work — adjudicate directly!
+                // System diagnostic / framework watchdog tasks never interrupt the human user.
+                // For all real business tasks (including Ticket-routed tasks or tasks with
+                // in-flight `:implicit` delegations), the Project Explicit Agent is the
+                // authoritative diagnostician: it self-adjudicates internal engineering issues
+                // and escalates genuine showstoppers / missing external resources / blockers
+                // that require human action via `ask.user(question, options)`.
                 if caller_role == ha_types::ConsoleAgentRole::Explicit {
-                    let is_internal_or_non_user_task = snap
-                        .creator_id
-                        .as_deref()
-                        .map(|c| !c.is_empty() && c != "user")
-                        .unwrap_or(false)
-                        || snap.parent_task_id.is_some()
-                        || snap
-                            .agent_key
-                            .as_deref()
-                            .map(|k| k.ends_with(":implicit") || k.ends_with(":patrol") || k.ends_with(":memory"))
-                            .unwrap_or(false);
-                    let originated_from_ceo = snap.creator_id.as_deref() == Some(ha_types::DEFAULT_CEO_AGENT_KEY)
-                        || snap.ticket_id.as_deref().map(|t| t.starts_with("tkt-ceo-")).unwrap_or(false);
                     let is_system_diag = snap.is_system_diagnostic()
                         || snap.creator_id.as_deref() == Some("framework-monitor");
-                    let has_dispatched_execution = self.has_inflight_delegations(task_id);
-                    if is_internal_or_non_user_task || originated_from_ceo || is_system_diag || has_dispatched_execution {
+                    if is_system_diag {
                         return Some(err(format!(
-                            "内部工程裁决红线：当前任务属于内部执行/子任务/系统诊断或源自 CEO，严禁通过 ask.user 甩给人类。请先核实代码与任务事实（复杂时可派 task.create(subagentRole=\"reviewer\") 独立审查）后直接自主裁决（approval.approve / approval.reject / task.update / task.close）；仅当确实无法判断且影响全局时，调用 approval.escalate 或 ask.agent 上报 CEO（{}）。",
+                            "内部系统诊断红线：系统巡检/守护任务禁止通过 ask.user 打扰人类，请直接自主收口或调用 ask.agent 上报 CEO（{}）。",
                             ha_types::DEFAULT_CEO_AGENT_KEY
                         )));
                     }

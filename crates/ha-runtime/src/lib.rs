@@ -3946,4 +3946,153 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn explicit_ask_user_routes_showstopper_to_human_and_intake_skips_internal_block() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-rt-esc-triage-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("ws-esc-triage", dir.to_str().unwrap());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = format!("{proj_id}:explicit");
+        let implicit_key = format!("{proj_id}:implicit");
+
+        // 1) CEO-originated Ticket task owned by Explicit Agent, with an in-flight Implicit child.
+        let exp_task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "手机镜像连接任务".into(),
+                    directive: "连接手机并建立镜像".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                    agent_key: Some(explicit_key.clone()),
+                    ticket_id: Some("tkt-ceo-9999".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let imp_child = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "探测手机 USB 连接".into(),
+                    directive: "执行 adb 探测".into(),
+                    project_id: Some(proj_id.clone()),
+                    parent_task_id: Some(exp_task.snapshot.task_id.clone()),
+                    creator_id: Some(explicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+
+        // 2) Implicit Agent STILL cannot call `ask.user` directly (must escalate to Explicit via `ask.agent`).
+        let imp_ask_res = rt
+            .handle_kernel_tool(
+                &imp_child.snapshot.task_id,
+                &imp_child.snapshot,
+                &implicit_key,
+                &ha_types::ToolCall {
+                    call_id: "tc-imp-ask".into(),
+                    name: "ask.user".into(),
+                    arguments: serde_json::from_value(serde_json::json!({
+                        "question": "请插上手机",
+                        "options": ["已插上手机，继续"]
+                    }))
+                    .unwrap(),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!imp_ask_res.ok, "implicit must not call ask.user directly");
+
+        // 3) Implicit escalates internal blocker (`requires_human == false`) via `ask.agent`.
+        let imp_agent_ask = rt
+            .handle_kernel_tool(
+                &imp_child.snapshot.task_id,
+                &imp_child.snapshot,
+                &implicit_key,
+                &ha_types::ToolCall {
+                    call_id: "tc-imp-agent-ask".into(),
+                    name: "ask.agent".into(),
+                    arguments: serde_json::from_value(serde_json::json!({
+                        "question": "Mac 上未检测到 USB 手机设备",
+                        "options": ["上报用户插线"]
+                    }))
+                    .unwrap(),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(imp_agent_ask.ok);
+        let blocked_child = rt.get_task(&imp_child.snapshot.task_id).unwrap().snapshot;
+        assert_eq!(blocked_child.status, TaskStatus::Blocked);
+        assert!(!blocked_child.pending_approval.as_ref().unwrap().requires_human);
+
+        // 4) User sends a normal chat message to `<proj>:explicit` while `imp_child` is `Blocked`
+        //    with `requires_human == false`: intake MUST NOT hijack it onto `imp_child` or error!
+        let chat_res = rt
+            .receive_chat_with_provider(
+                "现在任务什么状态？",
+                Some(&explicit_key),
+                None,
+                vec![],
+                None,
+                None,
+            )
+            .await;
+        assert!(
+            chat_res.is_ok(),
+            "normal user chat must never be hijacked onto internal requires_human=false approval: {:?}",
+            chat_res.err()
+        );
+
+        // 5) Explicit Agent diagnoses external physical showstopper and calls `ask.user`:
+        //    MUST succeed even though task originated from CEO and has an in-flight child,
+        //    and MUST route directly to `current_approver == "human"`, `requires_human == true`!
+        let exp_snap = rt.get_task(&exp_task.snapshot.task_id).unwrap().snapshot;
+        let exp_ask_res = rt
+            .handle_kernel_tool(
+                &exp_snap.task_id,
+                &exp_snap,
+                &explicit_key,
+                &ha_types::ToolCall {
+                    call_id: "tc-exp-ask".into(),
+                    name: "ask.user".into(),
+                    arguments: serde_json::from_value(serde_json::json!({
+                        "question": "未检测到手机 USB 连接，请插上数据线并允许 USB 调试后继续。",
+                        "options": ["已插上手机并允许 USB 调试，请继续"]
+                    }))
+                    .unwrap(),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            exp_ask_res.ok,
+            "Explicit must be able to escalate genuine showstoppers to human via ask.user: {}",
+            exp_ask_res.output
+        );
+        let after_exp = rt.get_task(&exp_snap.task_id).unwrap().snapshot;
+        let ap = after_exp
+            .pending_approval
+            .expect("Explicit ask.user must create PendingApproval");
+        assert_eq!(ap.current_approver, "human");
+        assert!(ap.requires_human);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

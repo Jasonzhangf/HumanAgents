@@ -370,7 +370,7 @@ impl KernelRuntime {
         // task in the same lineage still holds a pending approval. Each task escalates cleanly
         // to its own authoritative approver without deadlocking sibling/new tasks.
 
-        let (chain, origin_initiator, raw_approver, raw_requires_human) =
+        let (chain, origin_initiator, raw_approver, _raw_requires_human) =
             self.build_escalation_chain(&snap, requested_by, &kind);
         // Hard Invariant: ONLY Explicit Agent or CEO (via `ask.user`, never `ask.agent`) may wait on the human user.
         let requester_is_user_facing = !agent_only
@@ -403,9 +403,12 @@ impl KernelRuntime {
                 // agent-layer granter, so the human layer IS the authoritative approver.
                 Some(_) => ("human".to_string(), true),
                 None => {
-                    let req_human = requester_is_user_facing && raw_requires_human;
-                    let approver = if req_human {
-                        raw_approver
+                    // When an Explicit Agent or CEO explicitly calls `ask.user` (`!agent_only`),
+                    // they have already diagnosed that human input / unblocking is required:
+                    // route directly to `"human"` regardless of whether the task originated from
+                    // a CEO Ticket or direct user chat.
+                    if requester_is_user_facing {
+                        ("human".to_string(), true)
                     } else {
                         let mut mgr = normalize_manager_approver(
                             &raw_approver,
@@ -414,9 +417,8 @@ impl KernelRuntime {
                         if mgr == requested_by {
                             mgr = ha_types::DEFAULT_CEO_AGENT_KEY.to_string();
                         }
-                        mgr
-                    };
-                    (approver, req_human)
+                        (mgr, false)
+                    }
                 }
             }
         };
