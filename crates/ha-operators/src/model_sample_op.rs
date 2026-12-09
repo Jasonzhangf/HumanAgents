@@ -462,6 +462,7 @@ pub fn run_synthetic_cache_dryrun(out_dir: &Path) -> SampleCacheAuditReport {
         ConsoleAgentRole::Explicit,
         None,
         "turn",
+        Some("task-dryrun"),
     );
     let static_sys = assemble_static_system_prompt("You are Explicit Agent.", None);
     let mem_msg = build_memory_reference_message("# Project Memory\n- Rule 1: Keep prefix stable.")

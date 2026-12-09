@@ -505,16 +505,18 @@ pub fn clamp_prompt_cache_key(raw: &str) -> String {
     format!("{prefix}-{hash16}")
 }
 
-/// Pure prompt cache key builder scoped by `(project, role/subagent_role, surface)`.
-/// Isolates distinct toolsets and system prompts (e.g. `explicit`, `implicit`, `memory`,
-/// `planner`, `reviewer`, `worker`, `intake`) so incompatible prefixes never collide or
-/// overwrite sticky routing state (`x-codex-turn-state`), while sharing cache across tasks
-/// of the same project and role. Always clamped to `<= 64` characters.
+/// Pure prompt cache key builder scoped by `(task_scope | project, role/subagent_role, surface)`.
+/// When `task_scope` is provided (all live task turns), isolates each concurrent task's KV cache
+/// slot (`ha-task-<task_id>-<role>`) so parallel Implicit / Worker / Subagent tasks in the same
+/// project never overwrite each other's cache prefix or sticky routing state, while keeping every
+/// step and resume of the same task on the exact same key. When `task_scope` is `None` (e.g.
+/// pre-task intake), falls back to `(project, surface, role)`. Always clamped to `<= 64` chars.
 pub fn build_prompt_cache_key(
     project_scope: Option<&str>,
     role: ConsoleAgentRole,
     subagent_role: Option<SubagentRole>,
     surface: &str,
+    task_scope: Option<&str>,
 ) -> String {
     let scope = project_scope
         .map(str::trim)
@@ -535,7 +537,14 @@ pub fn build_prompt_cache_key(
         },
     };
     let surf = surface.trim();
-    let raw = if surf.is_empty() || surf == "turn" {
+    let task_id_opt = task_scope.map(str::trim).filter(|s| !s.is_empty());
+    let raw = if let Some(tid) = task_id_opt {
+        if surf.is_empty() || surf == "turn" {
+            format!("ha-task-{tid}-{role_tag}")
+        } else {
+            format!("ha-task-{tid}-{surf}-{role_tag}")
+        }
+    } else if surf.is_empty() || surf == "turn" {
         format!("ha-proj-{scope}-{role_tag}")
     } else {
         format!("ha-proj-{scope}-{surf}-{role_tag}")
@@ -935,9 +944,9 @@ mod tests {
     fn prompt_cache_key_clamps_to_64_chars_deterministically_without_collisions() {
         let long_a = "proj--Volumes-extension-code-very-long-workspace-directory-name-alpha";
         let long_b = "proj--Volumes-extension-code-very-long-workspace-directory-name-bravo";
-        let ka1 = build_prompt_cache_key(Some(long_a), ConsoleAgentRole::Explicit, None, "intake");
-        let ka2 = build_prompt_cache_key(Some(long_a), ConsoleAgentRole::Explicit, None, "intake");
-        let kb = build_prompt_cache_key(Some(long_b), ConsoleAgentRole::Explicit, None, "intake");
+        let ka1 = build_prompt_cache_key(Some(long_a), ConsoleAgentRole::Explicit, None, "intake", None);
+        let ka2 = build_prompt_cache_key(Some(long_a), ConsoleAgentRole::Explicit, None, "intake", None);
+        let kb = build_prompt_cache_key(Some(long_b), ConsoleAgentRole::Explicit, None, "intake", None);
 
         assert!(ka1.len() <= 64, "prompt_cache_key must be <= 64 chars, got {} ({ka1})", ka1.len());
         assert!(kb.len() <= 64, "prompt_cache_key must be <= 64 chars, got {} ({kb})", kb.len());
@@ -946,24 +955,48 @@ mod tests {
     }
 
     #[test]
-    fn prompt_cache_key_isolates_roles_and_surfaces_while_sharing_same_role() {
-        let k_exp_1 = build_prompt_cache_key(Some("proj-a"), ConsoleAgentRole::Explicit, None, "turn");
-        let k_exp_2 = build_prompt_cache_key(Some("proj-a"), ConsoleAgentRole::Explicit, None, "turn");
-        let k_imp = build_prompt_cache_key(Some("proj-a"), ConsoleAgentRole::Implicit, None, "turn");
+    fn prompt_cache_key_isolates_concurrent_tasks_and_roles_deterministically() {
+        let k_exp_1 = build_prompt_cache_key(Some("proj-a"), ConsoleAgentRole::Explicit, None, "turn", None);
+        let k_exp_2 = build_prompt_cache_key(Some("proj-a"), ConsoleAgentRole::Explicit, None, "turn", None);
+        let k_imp = build_prompt_cache_key(Some("proj-a"), ConsoleAgentRole::Implicit, None, "turn", None);
         let k_plan = build_prompt_cache_key(
             Some("proj-a"),
             ConsoleAgentRole::Implicit,
             Some(SubagentRole::Planner),
             "turn",
+            None,
         );
         let k_rev = build_prompt_cache_key(
             Some("proj-a"),
             ConsoleAgentRole::Implicit,
             Some(SubagentRole::Reviewer),
             "turn",
+            None,
         );
-        let k_intake = build_prompt_cache_key(Some("proj-a"), ConsoleAgentRole::Explicit, None, "intake");
-        let k_global = build_prompt_cache_key(None, ConsoleAgentRole::Ceo, None, "turn");
+        let k_intake = build_prompt_cache_key(Some("proj-a"), ConsoleAgentRole::Explicit, None, "intake", None);
+        let k_global = build_prompt_cache_key(None, ConsoleAgentRole::Ceo, None, "turn", None);
+
+        let k_task_w1_a = build_prompt_cache_key(
+            Some("proj-a"),
+            ConsoleAgentRole::Implicit,
+            Some(SubagentRole::Worker),
+            "turn",
+            Some("task-11111111"),
+        );
+        let k_task_w1_b = build_prompt_cache_key(
+            Some("proj-a"),
+            ConsoleAgentRole::Implicit,
+            Some(SubagentRole::Worker),
+            "turn",
+            Some("task-11111111"),
+        );
+        let k_task_w2 = build_prompt_cache_key(
+            Some("proj-a"),
+            ConsoleAgentRole::Implicit,
+            Some(SubagentRole::Worker),
+            "turn",
+            Some("task-22222222"),
+        );
 
         assert_eq!(k_exp_1, k_exp_2);
         assert_eq!(k_exp_1, "ha-proj-proj-a-explicit");
@@ -972,6 +1005,10 @@ mod tests {
         assert_eq!(k_rev, "ha-proj-proj-a-reviewer");
         assert_eq!(k_intake, "ha-proj-proj-a-intake-explicit");
         assert_eq!(k_global, format!("ha-proj-{}-ceo", ha_types::DEFAULT_GLOBAL_PROJECT_ID));
+        assert_eq!(k_task_w1_a, k_task_w1_b);
+        assert_eq!(k_task_w1_a, "ha-task-task-11111111-worker");
+        assert_eq!(k_task_w2, "ha-task-task-22222222-worker");
+        assert_ne!(k_task_w1_a, k_task_w2, "concurrent tasks in same project must not thrash each other's KV cache");
         assert_ne!(k_exp_1, k_imp);
         assert_ne!(k_imp, k_plan);
         assert_ne!(k_plan, k_rev);

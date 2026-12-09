@@ -312,6 +312,7 @@ impl KernelRuntime {
             role,
             snap.subagent_role,
             "turn",
+            Some(task_id),
         ));
         let session_id = Some(format!("ha-task-{task_id}"));
         let debug_path = self.agent_debug_trace_path(&holder);

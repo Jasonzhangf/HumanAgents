@@ -666,6 +666,7 @@ impl KernelRuntime {
                 ha_types::ConsoleAgentRole::from_agent_key(agent_key),
                 None,
                 "intake",
+                None,
             )),
             session_id: None,
         };
