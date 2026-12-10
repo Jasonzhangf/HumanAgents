@@ -199,8 +199,13 @@ const aPatch = (url, body) => anchorRequestJson(url, { method: 'PATCH', body: JS
 const aPut = (url, body) => anchorRequestJson(url, { method: 'PUT', body: JSON.stringify(body) });
 const aDel = (url) => anchorRequestJson(url, { method: 'DELETE' });
 
+const execOp = (resource, id, op, params = {}) => post(
+  `/api/op/${encodeURIComponent(resource)}/${encodeURIComponent(id)}`,
+  { op, ...params },
+);
+
 export const apiClient = {
-  execOp: (resource, id, op, params = {}) => post(`/api/op/${encodeURIComponent(resource)}/${encodeURIComponent(id)}`, { op, ...params }),
+  execOp,
   getDaemonMeta: () => requestJson('/api/meta').catch(() => null),
   getNodes: () => anchorRequestJson('/api/nodes').catch(() => null),
   updateNodeNickname: (nodeId, nickname) => aPatch(`/api/nodes/${encodeURIComponent(nodeId)}`, { nickname: String(nickname || '') }),
@@ -373,8 +378,8 @@ export const apiClient = {
   getMemoryStored: (projectId) => requestJson(
     projectId ? `/api/memory/stored?projectId=${encodeURIComponent(projectId)}` : '/api/memory/stored',
   ).catch(() => ({ items: [], grouped: [], total: 0 })),
-  approveMemory: (id) => post(`/api/memory/${encodeURIComponent(id)}/approve`),
-  removeMemory: (id) => post(`/api/memory/${encodeURIComponent(id)}/remove`),
+  approveMemory: (id) => execOp('memory', id, 'approve'),
+  removeMemory: (id) => execOp('memory', id, 'remove'),
   reviseMemory: (id, comment) => post(`/api/memory/${encodeURIComponent(id)}/revise`, { comment }),
   reviewMemory: (id, autoReject = false) => post(`/api/memory/${encodeURIComponent(id)}/review`, { autoReject: Boolean(autoReject) }),
   getMemoryReconcile: (projectId) => requestJson(
@@ -391,11 +396,11 @@ export const apiClient = {
     return requestJson(`/api/bugs?${qs.toString()}`).catch((err) => ({ ok: false, error: err?.message || 'failed', count: 0, bugs: [] }));
   },
   createBug: (payload) => post('/api/bugs', payload || {}),
-  reopenBug: (id, reason, evidence = '') => post(`/api/bugs/${encodeURIComponent(id)}/reopen`, { reason, evidence }),
-  auditBug: (id, focus = '') => post(`/api/bugs/${encodeURIComponent(id)}/review`, focus ? { focus } : {}),
-  inspectStalledTask: (id, target = 'superior') => post(`/api/tasks/${encodeURIComponent(id)}/inspect-stall`, { target }),
+  reopenBug: (id, reason, evidence = '') => execOp('bug', id, 'reopen', { reason, evidence }),
+  auditBug: (id, focus = '') => execOp('bug', id, 'review', focus ? { focus } : {}),
+  inspectStalledTask: (id, target = 'superior') => execOp('task', id, 'inspect_stall', { target }),
   reviewProject: (projectId, focus = '') => post(`/api/projects/${encodeURIComponent(projectId)}/review`, focus ? { focus } : {}),
-  updateBug: (id, payload) => post(`/api/bugs/${encodeURIComponent(id)}/update`, payload || {}),
+  updateBug: (id, payload) => execOp('bug', id, 'update', payload || {}),
   dispatchBugs: (bugIds) => post('/api/bugs/dispatch', { bugIds: Array.isArray(bugIds) ? bugIds : [bugIds] }),
   readFile: (path, cwd = '') => {
     const qs = new URLSearchParams({ path });
@@ -408,61 +413,27 @@ export const apiClient = {
     const qs = new URLSearchParams(params);
     return requestJson(`/api/checkpoints/search?${qs.toString()}`).catch(() => ({ checkpoints: [] }));
   },
-  editCheckpoint: (taskId, ckptId, payload) => requestJson(
-    `/api/tasks/${encodeURIComponent(taskId)}/checkpoints/${encodeURIComponent(ckptId)}/edit`,
-    { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) },
-  ),
-  removeCheckpoint: (taskId, ckptId) => requestJson(
-    `/api/tasks/${encodeURIComponent(taskId)}/checkpoints/${encodeURIComponent(ckptId)}/remove`,
-    { method: 'POST' },
-  ),
-  archiveTask: (taskId) => post(`/api/tasks/${encodeURIComponent(taskId)}/archive`),
-  auditTask: (taskId, focus = '') => post(`/api/tasks/${encodeURIComponent(taskId)}/audit`, focus ? { focus } : {}),
-  batchReviewTasks: (taskIds, focus = '') => requestJson('/api/tasks/batch-review', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      taskIds: Array.isArray(taskIds) ? taskIds : [taskIds],
-      ...(focus ? { focus } : {}),
-    }),
+  editCheckpoint: (taskId, ckptId, payload) => post(`/api/tasks/${encodeURIComponent(taskId)}/checkpoints/${encodeURIComponent(ckptId)}/edit`, payload),
+  removeCheckpoint: (taskId, ckptId) => post(`/api/tasks/${encodeURIComponent(taskId)}/checkpoints/${encodeURIComponent(ckptId)}/remove`),
+  archiveTask: (taskId) => execOp('task', taskId, 'archive'),
+  auditTask: (taskId, focus = '') => execOp('task', taskId, 'audit', focus ? { focus } : {}),
+  batchReviewTasks: (taskIds, focus = '') => post('/api/tasks/batch-review', {
+    taskIds: Array.isArray(taskIds) ? taskIds : [taskIds],
+    ...(focus ? { focus } : {}),
   }),
   auditTicket: (ticketId, focus = '') => post(`/api/tickets/${encodeURIComponent(ticketId)}/audit`, focus ? { focus } : {}),
-  reworkFromAudit: (auditTaskId, note = '') => post(`/api/tasks/${encodeURIComponent(auditTaskId)}/audit-rework`, note ? { note } : {}),
-  unarchiveTask: (taskId) => post(`/api/tasks/${encodeURIComponent(taskId)}/unarchive`),
-  removeTask: (taskId) => post(`/api/tasks/${encodeURIComponent(taskId)}/remove`),
-  closeTask: (taskId, actor, note) => post(`/api/tasks/${encodeURIComponent(taskId)}/close`, { actor, note }),
-  stopTask: (taskId) => post(`/api/tasks/${encodeURIComponent(taskId)}/stop`),
-  stopAllReasoning: (reason = 'global-emergency-brake') => requestJson('/api/runtime/stop-all', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ reason }),
-  }),
+  reworkFromAudit: (auditTaskId, note = '') => execOp('task', auditTaskId, 'audit_rework', note ? { note } : {}),
+  unarchiveTask: (taskId) => execOp('task', taskId, 'unarchive'),
+  removeTask: (taskId) => execOp('task', taskId, 'remove'),
+  closeTask: (taskId, actor, note) => execOp('task', taskId, 'close', { actor, note }),
+  stopTask: (taskId) => execOp('task', taskId, 'stop'),
+  stopAllReasoning: (reason = 'global-emergency-brake') => post('/api/runtime/stop-all', { reason }),
   resumeAllReasoning: () => post('/api/runtime/resume-all'),
-  stopAgent: (agentKey, reason = 'agent-cascade-stop') => requestJson('/api/runtime/stop-agent', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ agentKey, reason }),
-  }),
-  setProjectPaused: (projectId, paused) => requestJson(`/api/projects/${encodeURIComponent(projectId)}/pause`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ paused: Boolean(paused) }),
-  }),
-  setAgentPaused: (agentKey, paused) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/pause`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ paused: Boolean(paused) }),
-  }),
-  resumeTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/resume`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: '{}',
-  }),
-  reopenTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/reopen`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: '{}',
-  }),
+  stopAgent: (agentKey, reason = 'agent-cascade-stop') => post('/api/runtime/stop-agent', { agentKey, reason }),
+  setProjectPaused: (projectId, paused) => post(`/api/projects/${encodeURIComponent(projectId)}/pause`, { paused: Boolean(paused) }),
+  setAgentPaused: (agentKey, paused) => post(`/api/agents/${encodeURIComponent(agentKey)}/pause`, { paused: Boolean(paused) }),
+  resumeTask: (taskId) => execOp('task', taskId, 'resume'),
+  reopenTask: (taskId) => execOp('task', taskId, 'reopen'),
   startTask: (taskId) => post(`/api/tasks/${encodeURIComponent(taskId)}/start`),
   getTaskDetail: (taskId, detailId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/detail/${encodeURIComponent(detailId)}`).catch(() => null),
   searchArchivedTasks: (q, agentKey) => {
@@ -490,8 +461,8 @@ export const apiClient = {
   listPatrolJobs: (projectId) => requestJson(`/api/patrol-jobs${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
   createPatrolJob: (payload) => post('/api/patrol-jobs', payload),
   updatePatrolJob: (id, payload) => patch(`/api/patrol-jobs/${encodeURIComponent(id)}`, payload),
-  deletePatrolJob: (id) => del(`/api/patrol-jobs/${encodeURIComponent(id)}`),
-  triggerPatrolJob: (id) => post(`/api/patrol-jobs/${encodeURIComponent(id)}/trigger`),
+  deletePatrolJob: (id) => execOp('patrol', id, 'delete'),
+  triggerPatrolJob: (id) => execOp('patrol', id, 'trigger'),
   getSafetyGuard: () => requestJson('/api/safety-guard'),
   saveSafetyGuard: (cfg) => put('/api/safety-guard', cfg),
   resetSafetyGuard: () => post('/api/safety-guard/reset'),
@@ -523,13 +494,13 @@ export const apiClient = {
   listDesigns: (projectId = '') => requestJson(`/api/designs${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
   createDesign: (payload) => post('/api/designs', payload),
   getDesign: (designId) => requestJson(`/api/designs/${encodeURIComponent(designId)}`),
-  deleteDesign: (designId) => del(`/api/designs/${encodeURIComponent(designId)}`),
-  interjectDesign: (designId, content) => post(`/api/designs/${encodeURIComponent(designId)}/interject`, { content }),
-  continueDesign: (designId, extraRounds = 3, guidance = '') => post(`/api/designs/${encodeURIComponent(designId)}/continue`, { extraRounds, guidance: guidance || null }),
-  stopDesign: (designId) => post(`/api/designs/${encodeURIComponent(designId)}/stop`),
-  finalizeDesign: (designId) => post(`/api/designs/${encodeURIComponent(designId)}/finalize`),
-  deliverDesignToTicket: (designId) => post(`/api/designs/${encodeURIComponent(designId)}/deliver-ticket`),
-  deliverDesignToBug: (designId, kind = 'feature', severity = null) => post(`/api/designs/${encodeURIComponent(designId)}/deliver-bug`, { kind, ...(severity ? { severity } : {}) }),
+  deleteDesign: (designId) => execOp('design', designId, 'delete'),
+  interjectDesign: (designId, content) => execOp('design', designId, 'interject', { content }),
+  continueDesign: (designId, extraRounds = 3, guidance = '') => execOp('design', designId, 'continue', { extraRounds, guidance: guidance || null }),
+  stopDesign: (designId) => execOp('design', designId, 'stop'),
+  finalizeDesign: (designId) => execOp('design', designId, 'finalize'),
+  deliverDesignToTicket: (designId) => execOp('design', designId, 'deliver_ticket'),
+  deliverDesignToBug: (designId, kind = 'feature', severity = null) => execOp('design', designId, 'deliver_bug', { kind, ...(severity ? { severity } : {}) }),
   getDesignDocumentUrl: (designId, download = false) => buildDaemonUrl(
     `/api/designs/${encodeURIComponent(designId)}/document${download ? '?download=1' : ''}`,
   ),

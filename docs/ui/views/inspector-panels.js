@@ -1730,9 +1730,12 @@ export async function openPanel(kind, taskId, els) {
             </div>
             ${j.lastSummary ? `<div style="font-size:11.5px;color:var(--text);">最近状态：${esc(j.lastSummary)}（${esc(fmtTime(j.lastRunAt))}）</div>` : ''}
             <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px;">
-              <button type="button" class="subtle-btn" data-patrol-trigger="${esc(j.id)}">立即巡检</button>
-              <button type="button" class="subtle-btn" data-patrol-toggle="${esc(j.id)}" data-enabled="${j.enabled ? '1' : '0'}">${j.enabled ? '暂停' : '启用'}</button>
-              <button type="button" class="subtle-btn" data-patrol-delete="${esc(j.id)}" style="color:#f87171;">删除</button>
+              ${renderOpButtons(j, [
+                { op: 'trigger', label: '立即巡检', cls: 'subtle-btn', attrs: `data-patrol-trigger="${esc(j.id)}"`, showDisabled: true },
+                { op: 'disable', label: '暂停', cls: 'subtle-btn', attrs: `data-patrol-toggle="${esc(j.id)}" data-enabled="1"` },
+                { op: 'enable', label: '启用', cls: 'subtle-btn', attrs: `data-patrol-toggle="${esc(j.id)}" data-enabled="0"` },
+                { op: 'delete', label: '删除', cls: 'subtle-btn', attrs: `data-patrol-delete="${esc(j.id)}" style="color:#f87171;"` },
+              ])}
             </div>
           </div>
         `).join('');
