@@ -182,11 +182,23 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 6px;
   font-size: 12px;
   padding: 4px 8px;
   border-radius: 5px;
   color: var(--muted);
   text-align: left;
+}
+.agent-row > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-row > .status,
+.agent-row > .proj-busy-badge {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .agent-row.live { color: var(--text); }
 .agent-row.active, .history-row.active { background: var(--text); color: var(--bg); font-weight: 600; }
@@ -213,29 +225,53 @@ button:hover { background: var(--surface-2); }
 button.active { background: var(--text); color: var(--bg); font-weight: 500; }
 .subtle-btn { color: var(--muted); font-size: 12px; }
 
-.task-pill-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; position: relative; }
+.task-pill-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; position: relative; max-width: 100%; }
 .task-pill {
   display: inline-flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: 6px;
+  max-width: 100%;
   padding: 3px 10px;
   border-radius: 999px;
   background: var(--surface-2);
   border: 1px solid var(--divider);
   font-size: 12px;
   color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.task-pill > span:nth-child(2) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task-pill > .muted,
+.task-pill > .live-timer {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .task-pill.running, .task-pill.queued { border-color: var(--muted); }
 .task-pill.is-open { background: var(--surface); border-color: var(--text); }
-.task-pill-badge { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: var(--surface); border: 1px solid var(--divider); color: var(--text); }
-.task-pill-caret { font-size: 10px; color: var(--muted); margin-left: 2px; }
+.task-pill-badge {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--divider);
+  color: var(--text);
+}
+.task-pill-caret { flex-shrink: 0; font-size: 10px; color: var(--muted); margin-left: 2px; }
 .task-pill-popover {
   position: absolute;
   top: calc(100% + 6px);
   left: 0;
-  width: 440px;
-  max-width: 92vw;
-  max-height: 62vh;
+  width: min(440px, 100%);
+  max-width: 100%;
+  max-height: min(52vh, 380px);
   overflow-y: auto;
   background: var(--surface);
   border: 1px solid var(--divider);
@@ -246,6 +282,7 @@ button.active { background: var(--text); color: var(--bg); font-weight: 500; }
   display: flex;
   flex-direction: column;
   gap: 8px;
+  box-sizing: border-box;
 }
 .pill-popover-label, .pill-children-head { font-size: 11px; color: var(--muted); font-weight: 500; }
 .pill-children-section { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px solid var(--divider); }
@@ -686,7 +723,7 @@ button.active { background: var(--text); color: var(--bg); font-weight: 500; }
 .composer-ctx-pill.warn { color: #fcd34d; border-color: rgba(245, 158, 11, 0.35); }
 .composer-ctx-pill.danger .ctx-ring-fg { stroke: #ef4444; }
 .composer-ctx-pill.danger { color: #fca5a5; border-color: rgba(239, 68, 68, 0.4); }
-.send-btn { background: var(--text); color: var(--bg); font-weight: 600; padding: 7px 14px; }
+.send-btn { background: var(--text); color: var(--bg); font-weight: 600; padding: 7px 14px; white-space: nowrap; flex-shrink: 0; }
 .send-btn:hover { background: var(--text); color: var(--bg); opacity: 0.86; }
 .composer-send-btn {
   display: inline-flex;
@@ -2936,6 +2973,38 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
 }
 
 /* Narrow Desktop & Mobile (<=960px): stack master-detail splits vertically to prevent crushed columns */
+/* Compact / split-screen desktop windows (760px - 1080px): keep tabs single-row and prevent sidebar/pill squeeze */
+@media (max-width: 1080px) and (min-width: 760px) {
+  .sidebar {
+    width: 236px;
+    min-width: 220px;
+  }
+  .toolbar-wrap {
+    padding: 6px 12px;
+    gap: 5px;
+  }
+  #toolbar-row-2 .group {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    gap: 4px;
+    width: 100%;
+  }
+  #toolbar-row-2 .group::-webkit-scrollbar { display: none; }
+  .tool-tab {
+    flex-shrink: 0;
+    white-space: nowrap;
+    padding: 4px 8px;
+    font-size: 12px;
+  }
+  .task-pill-bar {
+    gap: 5px;
+  }
+  .task-pill {
+    max-width: 100%;
+  }
+}
+
 @media (max-width: 960px) {
   .inbox-split, .mem-center-split, .changes-modal-body { grid-template-columns: minmax(0, 1fr) !important; }
   .inbox-list-pane, .mem-center-list { max-height: 32vh; min-height: 120px; }
