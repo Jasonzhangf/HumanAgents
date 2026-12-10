@@ -396,7 +396,7 @@ impl KernelRuntime {
             PathBuf::from(trimmed)
         };
         if !expanded.is_absolute() {
-            return Err("playgroundDir 必须是绝对路径（例如 /Volumes/extension/playground）".to_string());
+            return Err("playgroundDir 必须是绝对路径（例如 /path/to/playground）".to_string());
         }
         std::fs::create_dir_all(&expanded)
             .map_err(|e| format!("无法创建 Playground 目录 {}: {e}", expanded.display()))?;

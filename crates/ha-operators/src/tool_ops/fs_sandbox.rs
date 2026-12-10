@@ -126,10 +126,6 @@ pub fn writable_roots(workspace_root: &Path, sandbox: &SandboxConfig) -> Vec<Pat
     #[cfg(unix)]
     {
         push_unique(canonicalize_or_normalize(Path::new("/tmp")));
-        let playground_root = Path::new("/Volumes/extension/playground");
-        if playground_root.exists() {
-            push_unique(canonicalize_or_normalize(playground_root));
-        }
     }
     push_unique(canonicalize_or_normalize(&std::env::temp_dir()));
     roots
@@ -297,8 +293,6 @@ fn is_safe_preset_cleanup_target(
     }
     #[cfg(unix)]
     preset_roots.push(canonicalize_or_normalize(Path::new("/tmp")));
-    #[cfg(unix)]
-    preset_roots.push(canonicalize_or_normalize(Path::new("/Volumes/extension/playground")));
     if let Ok(home) = std::env::var("HOME") {
         let trimmed = home.trim();
         if !trimmed.is_empty() {

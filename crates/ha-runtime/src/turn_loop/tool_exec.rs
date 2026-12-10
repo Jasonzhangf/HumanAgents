@@ -603,7 +603,9 @@ impl KernelRuntime {
             );
 
             const MAX_TOOL_MODEL_CHARS: usize = 24_000;
-            let spill_path = if reduced.needs_spill {
+            // Debug-Only Artifacts Law: only write diagnostic spill files to disk when debug /
+            // `save_success_logs` mode is enabled; normal runs write ZERO spill artifacts.
+            let spill_path = if save_success_logs && reduced.needs_spill {
                 let spill_dir = self.playground_dir().join(".ha-tmp").join("spills");
                 if let Err(err) = std::fs::create_dir_all(&spill_dir) {
                     eprintln!("[ha-runtime] diagnostic spill dir create failed for {task_id}: {err}");

@@ -111,7 +111,7 @@ export function createSafetyTab(shared, { modal, renderModal, onChanged, closeSe
             <span>Playground 临时工作目录（默认免审批可写，建议设到扩展盘）</span>
           </div>
           <div style="display:flex;gap:6px;align-items:center;">
-            <input id="rt-playground-dir-input" type="text" value="${esc(currentPlayground)}" placeholder="/Volumes/extension/playground" style="flex:1;min-width:0;padding:5px 8px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:12px;" />
+            <input id="rt-playground-dir-input" type="text" value="${esc(currentPlayground)}" placeholder="请输入绝对路径（例如 /path/to/playground）" style="flex:1;min-width:0;padding:5px 8px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:12px;" />
             <button type="button" class="send-btn" id="rt-playground-save-btn" style="white-space:nowrap;padding:5px 10px;font-size:12px;">保存并生效</button>
           </div>
           <div class="muted" style="font-size:11px;">所有 Agent 的 worktree、编译缓存、工具溢写与浏览器截图均落在此目录，24 小时自动清理临时溢写。</div>
@@ -188,7 +188,7 @@ export function createSafetyTab(shared, { modal, renderModal, onChanged, closeSe
         const inp = document.getElementById('rt-playground-dir-input');
         const val = String(inp?.value || '').trim();
         if (!val) {
-          shared.feedbackText = '请填写 Playground 绝对路径（例如 /Volumes/extension/playground）。';
+          shared.feedbackText = '请填写 Playground 绝对路径（例如 /path/to/playground）。';
           await renderModal(null);
           return;
         }
