@@ -44,6 +44,10 @@ pub struct BugsQuery {
     kind: Option<String>,
     #[serde(rename = "includeClosed")]
     include_closed: Option<bool>,
+    #[serde(rename = "statusGroup")]
+    status_group: Option<String>,
+    limit: Option<usize>,
+    offset: Option<usize>,
 }
 
 fn enrich_bug_json(bug: &ha_types::BugRecord) -> Value {
@@ -66,21 +70,48 @@ pub async fn get_bugs(
         .filter(|s| !s.is_empty())
         .map(ha_types::BugKind::parse_loose);
     let include_closed = q.include_closed.unwrap_or(true);
+    let status_group = q
+        .status_group
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let limit = q.limit;
+    let offset = q.offset.unwrap_or(0);
     let query = q.q.unwrap_or_default();
-    let (bugs, auto_dispatch_status) = tokio::task::spawn_blocking(move || {
-        let bugs: Vec<Value> = rt
+    let (bugs, total, has_more, auto_dispatch_status) = tokio::task::spawn_blocking(move || {
+        let mut matched: Vec<_> = rt
             .search_bugs(pid.as_deref(), &query, kind, include_closed)
-            .iter()
-            .map(enrich_bug_json)
+            .into_iter()
+            .filter(|b| match status_group.as_deref() {
+                Some("active") | Some("open") => !matches!(
+                    b.status,
+                    ha_types::BugStatus::Resolved | ha_types::BugStatus::Closed
+                ),
+                Some("closed") => matches!(
+                    b.status,
+                    ha_types::BugStatus::Resolved | ha_types::BugStatus::Closed
+                ),
+                _ => true,
+            })
             .collect();
+        let total = matched.len();
+        let iter = matched.drain(..).skip(offset);
+        let bugs: Vec<Value> = match limit {
+            Some(lim) => iter.take(lim).map(|b| enrich_bug_json(&b)).collect(),
+            None => iter.map(|b| enrich_bug_json(&b)).collect(),
+        };
+        let has_more = offset.saturating_add(bugs.len()) < total;
         let status = rt.get_auto_dispatch_status_map();
-        (bugs, status)
+        (bugs, total, has_more, status)
     })
     .await
-    .unwrap_or_else(|_| (Vec::new(), json!({})));
+    .unwrap_or_else(|_| (Vec::new(), 0, false, json!({})));
     Json(json!({
         "ok": true,
         "count": bugs.len(),
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+        "hasMore": has_more,
         "bugs": bugs,
         "autoDispatchStatus": auto_dispatch_status,
     }))

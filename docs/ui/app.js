@@ -29,7 +29,11 @@ import { registerDomEvents } from './dom-events.js';
 import { installMobileSelectSheet } from './components/mobile-select-sheet.js';
 import { isGlobalBackgroundRefreshPaused, onGlobalEditingIdle } from './operators/render-guard.js';
 import { initOtaUpdater } from './operators/ota-updater.js';
-import { isTaskActiveRun, isTaskWaitingOrBlocked } from './operators/op-table.js';
+import {
+  isTaskActiveRun,
+  isTaskWaitingOrBlocked,
+  hydrateUiSchemaFromBackend,
+} from './operators/op-table.js';
 
 // On-demand lazy chunk loader: secondary views, inspector panels, debug pane, and modals
 // are fetched only when opened, keeping initial mobile cold-start minimal.
@@ -52,6 +56,9 @@ const lazyOpenSettingsModal = async (...args) => (await loadChunk('./components/
 const lazyOpenVaultModal = async (...args) => (await loadChunk('./components/vault-modal.js')).openVaultModal(...args);
 
 window.__HA_APP_BOOTED__ = true;
+void apiClient.getUiSchema().then((schema) => {
+  if (schema?.ok) hydrateUiSchemaFromBackend(schema);
+});
 installMobileSelectSheet();
 initOtaUpdater({ buttonEl: document.getElementById('ota-restart-update-btn') });
 const $ = (id) => document.getElementById(id);

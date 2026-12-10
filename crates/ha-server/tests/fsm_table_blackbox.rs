@@ -572,4 +572,74 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
     assert!(agent_state_body["completedTotal"].is_u64());
     assert!(agent_state_body["hasMoreCompleted"].is_boolean());
     assert_eq!(agent_state_body["tasksVersion"], cur_ver);
+
+    // =========================================================================
+    // Table 9: Single-Source UI Schema + Sliced /api/bugs & /api/dashboard
+    // =========================================================================
+    let ui_schema: Value = client
+        .get(format!("{}/api/system/ui-schema", srv.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ui_schema["ok"], true);
+    assert!(ui_schema["taskStatuses"]["running"]["activeRun"] == true);
+    assert!(ui_schema["designStatuses"]["running"]["running"] == true);
+    assert!(ui_schema["bugStatuses"]["open"]["dispatchable"] == true);
+
+    let bugs_slice: Value = client
+        .get(format!("{}/api/bugs?limit=1&offset=0", srv.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(bugs_slice["ok"], true);
+    assert!(bugs_slice["total"].is_u64());
+    assert!(bugs_slice["hasMore"].is_boolean());
+    assert!(bugs_slice["bugs"].as_array().is_some_and(|a| a.len() <= 1));
+
+    let dash_slice: Value = client
+        .get(format!(
+            "{}/api/dashboard?statusGroup=active&limit=10",
+            srv.base
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(dash_slice["tasks"].is_array());
+    assert!(dash_slice["tasksTotal"].is_u64());
+    assert!(dash_slice["tasksHasMore"].is_boolean());
+
+    let rt_no_tasks: Value = client
+        .get(format!("{}/api/runtime/status?includeTasks=false", srv.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(rt_no_tasks.get("tasks").is_none());
+
+    // Approval matrix must also export escalationStepRules (table-driven escalation steps)
+    let mat2: Value = client
+        .get(format!("{}/api/system/approval-matrix", srv.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        mat2["escalationStepRules"]
+            .as_array()
+            .is_some_and(|a| a.len() == 4),
+        "escalationStepRules must be exported in /api/system/approval-matrix: {mat2}"
+    );
 }

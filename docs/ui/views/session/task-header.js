@@ -22,7 +22,15 @@ import {
 import { captureFoldState, restoreFoldState } from '../../operators/fold-state.js';
 import { captureScrollState, restoreScrollState } from '../../operators/scroll-preserve.js';
 import { captureWaitingInputFocus, restoreWaitingInputFocus } from './composer-bar.js';
-import { isTaskActiveRun } from '../../operators/op-table.js';
+import {
+  isTaskActiveRun,
+  isTaskRunning,
+  isTaskWaitingOrBlocked,
+  isTaskQueued,
+  isTaskSucceeded,
+  isTaskBlocked,
+  isTaskFailed,
+} from '../../operators/op-table.js';
 import { resolveSessionSurface } from '../../operators/ui-route-table.js';
 
 export function currentNavLabel() {
@@ -602,8 +610,8 @@ export function renderTaskPills(taskPillBarEl) {
     let queuedCnt = 0;
     let blockedCnt = 0;
     for (const root of visibleRoots) {
-      if (root.status === 'running') runningCnt += 1;
-      else if (root.status === 'blocked' || root.status === 'waiting') blockedCnt += 1;
+      if (isTaskRunning(root)) runningCnt += 1;
+      else if (isTaskWaitingOrBlocked(root)) blockedCnt += 1;
       else queuedCnt += 1;
     }
     const parts = [];
@@ -631,7 +639,7 @@ export function renderTaskPills(taskPillBarEl) {
     const dot = hasRunning
       ? '<span class="pulse-dot"></span>'
       : (hasBlocked ? '<span class="step-dot fail"></span>' : '<span class="step-dot"></span>');
-    const activeTimerAnchor = root.status === 'running'
+    const activeTimerAnchor = isTaskRunning(root)
       ? root.createdAt
       : (liveDescendants[0]?.task?.updatedAt || liveDescendants[0]?.task?.createdAt || root.updatedAt || root.createdAt);
     const timer = hasRunning
@@ -649,9 +657,9 @@ export function renderTaskPills(taskPillBarEl) {
       ? `<span class="task-pill-badge">${liveDescendants.length > 0 && liveDescendants.length < descendants.length ? `${liveDescendants.length}/${descendants.length}` : descendants.length} 子任务</span>`
       : '';
     const caret = `<span class="task-pill-caret">${isOpen ? '▴' : '▾'}</span>`;
-    const hasRunningDescendant = liveDescendants.some((d) => d.task.status === 'running');
+    const hasRunningDescendant = liveDescendants.some((d) => isTaskRunning(d.task));
     const pillStageText = hasRunning
-      ? (root.status === 'queued' && !hasRunningDescendant
+      ? (isTaskQueued(root) && !hasRunningDescendant
         ? '排队待执行'
         : (treeStatus.executionPhase?.label || '执行中'))
       : (treeStatus.effectiveStatus === 'blocked'
@@ -671,11 +679,11 @@ export function renderTaskPills(taskPillBarEl) {
   let popoverHtml = '';
   if (openTask) {
     const descendants = collectDescendants(openTask.taskId);
-    const renderStatusDot = (t) => (t.status === 'running'
+    const renderStatusDot = (t) => (isTaskRunning(t)
       ? '<span class="pulse-dot"></span>'
-      : (t.status === 'completed'
+      : (isTaskSucceeded(t)
         ? '<span class="step-dot done"></span>'
-        : ((t.status === 'blocked' || t.status === 'failed')
+        : ((isTaskBlocked(t) || isTaskFailed(t))
           ? '<span class="step-dot fail"></span>'
           : '<span class="step-dot"></span>')));
     const parentOwner = formatOwnerLabel(openTask.currentOwner || openTask.agentKey);
@@ -699,7 +707,7 @@ export function renderTaskPills(taskPillBarEl) {
             ${descendants.map(({ task: child, depth }) => {
               const cOwner = formatOwnerLabel(child.currentOwner || child.agentKey);
               const cRole = child.subagentRole || cOwner;
-              const cTimer = child.status === 'running'
+              const cTimer = isTaskRunning(child)
                 ? `<span class="live-timer" data-started-at="${esc(child.createdAt)}">${formatElapsed(child.createdAt)}</span>`
                 : '';
               const cLastAct = isTaskActiveRun(child)

@@ -17,7 +17,16 @@ import { captureFoldState, restoreFoldState } from '../../operators/fold-state.j
 import { captureScrollState, restoreScrollState } from '../../operators/scroll-preserve.js';
 import { createStickyScrollController } from '../../operators/chat-scroll.js';
 import { deferIfEditing } from '../../operators/render-guard.js';
-import { isTaskLive } from '../../operators/op-table.js';
+import {
+  isTaskLive,
+  isTaskQueued,
+  isTaskRunning,
+  isTaskCreated,
+  isTaskSucceeded,
+  isDesignRunning,
+  isDesignWaitingHuman,
+  resolveDesignStatusDisplay,
+} from '../../operators/op-table.js';
 import { resolveImplicitSessionFocus, resolveSessionSurface } from '../../operators/ui-route-table.js';
 
 let _sessionScrollCtrl = null;
@@ -295,9 +304,9 @@ export function buildTaskJournalStreamView(focusedTask, entries = []) {
   const modelHint = liveModel
     ? `模型：${liveModel}${liveProv && liveProv !== 'default' ? ` (${liveProv})` : ''}`
     : (liveProv ? `Provider：${liveProv}` : '');
-  const emptyFallback = focusedTask?.status === 'queued'
+  const emptyFallback = isTaskQueued(focusedTask)
     ? `<div class="muted" style="font-size:11.5px;">排队待执行${focusedTask.updatedAt ? `（已等待 ${esc(formatElapsed(focusedTask.updatedAt))}）` : ''}${modelHint ? ` · ${esc(modelHint)}` : ''}</div>`
-    : (focusedTask?.status === 'running'
+    : (isTaskRunning(focusedTask)
       ? `<div class="muted" style="font-size:11.5px;">等待模型与工具响应中…${modelHint ? `（${esc(modelHint)} · 调用 ${liveCalls} 次 · Token ${esc(fmtTok(liveTok))}${liveCacheStr ? ` · 缓存 ${esc(liveCacheStr)}` : ''}）` : ''}</div>`
       : '<div class="muted" style="font-size:11.5px;">暂无执行记录</div>');
   const rowsHtml = rows.slice(-60).join('') || emptyFallback;
@@ -538,7 +547,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const unifiedRunning = [...ownRunningTasks, ...delegatedLiveTasks];
   const cachedDesigns = state.designsByProject?.get?.(agent?.role === 'ceo' ? 'global' : (proj?.id || state.projId || '')) || [];
   const runningDesigns = !focusedTask
-    ? cachedDesigns.filter((d) => d && (d.status === 'running' || d.status === 'paused_for_human'))
+    ? cachedDesigns.filter((d) => d && (isDesignRunning(d) || isDesignWaitingHuman(d)))
     : [];
   const waitingCount = unifiedApprovals.length;
   const runningCount = unifiedRunning.length + runningDesigns.length;
@@ -556,7 +565,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     ? runningDesigns.map((d) => {
         const title = String(d.title || d.goal || d.designId || '未命名设计').replace(/\s+/g, ' ').trim();
         const shortTitle = title.length > 52 ? `${title.slice(0, 52)}…` : title;
-        const stLabel = d.status === 'paused_for_human' ? '等待介入' : 'Design 运行中';
+        const stLabel = resolveDesignStatusDisplay(d).label;
         return `<div class="session-live-design-row">
       <span class="session-live-design-main"><span class="pulse-dot"></span><span class="board-role-pill">Design</span><strong title="${esc(title)}">${esc(shortTitle)}</strong><span class="muted">${esc(stLabel)}</span></span>
       <button type="button" class="subtle-btn" data-open-design-from-session="${esc(d.designId)}">进入 Design →</button>
@@ -597,14 +606,14 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       <div class="archive-search-results" data-archive-results="session"></div>`
     : '';
   if (!state.focusedJournalHtmlByTask) state.focusedJournalHtmlByTask = new Map();
-  const isFocusedRunning = Boolean(focusedTask && isTaskLive(focusedTask) && focusedTask.status !== 'created');
+  const isFocusedRunning = Boolean(focusedTask && isTaskLive(focusedTask) && !isTaskCreated(focusedTask));
   if (!state.liveStreamScrollByTask) state.liveStreamScrollByTask = new Map();
   if (!state.liveStreamOpenFolds) state.liveStreamOpenFolds = new Set();
   // Use a stable shell signature in itemsHtml so live journal updates never trigger full
   // chatFeedEl.innerHTML replacement (which would reset .live-stream-list scrollTop to 0).
   // When a live task finishes, keep its reflowed journal stream open if the user was viewing it.
   const jstreamKey = focusedTask ? `jstream:${focusedTask.taskId}` : '';
-  const shouldOpenStream = Boolean(forceOpenJournal || isFocusedRunning || (jstreamKey && state.liveStreamOpenFolds.has(jstreamKey)) || (focusedTask && focusedTask.status === 'succeeded'));
+  const shouldOpenStream = Boolean(forceOpenJournal || isFocusedRunning || (jstreamKey && state.liveStreamOpenFolds.has(jstreamKey)) || (focusedTask && isTaskSucceeded(focusedTask)));
   const focusedJournalPlaceholder = focusedTask
     ? `<details class="task-live-stream" id="focused-task-journal-stream" data-journal-task="${esc(focusedTask.taskId)}" data-fold-key="${esc(jstreamKey)}"${shouldOpenStream ? ' open' : ''}><summary class="live-stream-head"><span>${isFocusedRunning ? '执行过程（实时）' : '执行过程（已收拢回流）'}</span><span class="muted live-stream-meta">加载中…</span></summary><div class="live-stream-list"></div></details>`
     : '';

@@ -108,45 +108,17 @@ impl KernelRuntime {
                     )
                 })?;
             next_approval.reason = reason.clone();
-            let actor_role = ha_types::ConsoleAgentRole::from_agent_key(actor_label);
-            let is_actor_manager = matches!(
-                actor_role,
-                ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
-            );
-            if ha_types::is_ceo_agent(actor_label)
-                || (is_actor_manager
-                    && next_approval.current_approver == actor_label
-                    && next_approval.origin_initiator == actor_label)
-            {
-                // CEO (or the project Explicit Manager who owns the direct user conversation)
-                // explicitly escalated an out-of-authority decision to the human user.
-                next_approval.current_approver = "human".to_string();
-            } else if let Some(pos) = next_approval
-                .escalation_chain
-                .iter()
-                .position(|x| x == &next_approval.current_approver)
-            {
-                if let Some(next_layer) = next_approval.escalation_chain.get(pos + 1) {
-                    next_approval.current_approver = next_layer.clone();
-                } else {
-                    next_approval.current_approver = "human".to_string();
-                }
-            } else {
-                return Err(KernelError::Invalid(format!(
-                    "当前审批人 `{}` 不在升级链中，框架拒绝自动跳转为人类审批",
-                    next_approval.current_approver
-                )));
-            }
-            // Strictly passive boundary: ONLY `current_approver == "human"` requires human action.
-            // Escalating to CEO (`gp-mvp:ceo`) stays internal (`requires_human = false`) until CEO
-            // explicitly escalates to `"human"`.
-            next_approval.requires_human = next_approval.current_approver == "human";
-            // Re-escalating never drops the capability truth: a bulk-delete request stays human-only
-            // even if an intermediate layer moves it back down the chain.
-            if next_approval.blocked_capability.is_some() {
-                next_approval.current_approver = "human".to_string();
-                next_approval.requires_human = true;
-            }
+            // Pure table-driven escalation step: strictly advances along `escalation_chain`
+            // (Implicit -> ProjectExplicit -> GlobalCeo -> Human), removing the legacy hardcoded
+            // shortcut that skipped `global:ceo` straight to `human`.
+            let step = ha_operators::fsm::resolve_next_approval_escalation(
+                &next_approval.current_approver,
+                &next_approval.escalation_chain,
+                next_approval.blocked_capability.is_some(),
+            )
+            .map_err(KernelError::Invalid)?;
+            next_approval.current_approver = step.next_approver.clone();
+            next_approval.requires_human = step.requires_human;
 
             let mut m = BTreeMap::new();
             m.insert("reason".into(), Value::String(reason.clone()));
@@ -166,7 +138,7 @@ impl KernelRuntime {
                     .tasks
                     .insert(task_id.to_string(), rebuilt);
             }
-            if next_approval.requires_human {
+            if step.requires_human {
                 let notice = format!(
                     "任务「{}」({task_id}) 已由 {actor_label} 上报人类审批：{reason}",
                     snap.title
@@ -177,6 +149,16 @@ impl KernelRuntime {
                     Some(&next_approval.origin_initiator),
                     Some(task_id),
                     &[],
+                );
+            } else if step.wake_internal_approver {
+                // Close the escalation wakeup loop: immediately wake the next internal approver
+                // (e.g. `global:ceo` or `proj:explicit`) so escalated approvals never sit idle.
+                self.wake_manager_for_approval_triage(
+                    &snap,
+                    &next_approval.current_approver,
+                    actor_label,
+                    &reason,
+                    "",
                 );
             }
             self.broadcast_update("task.escalation", json!({ "taskId": task_id }));

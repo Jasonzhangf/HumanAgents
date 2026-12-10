@@ -310,7 +310,16 @@ export const apiClient = {
   rollbackDaemon: (restart = true) => post('/api/daemon/rollback', { restart: Boolean(restart) }),
   rescueNode: (nodeId, action, deviceId = null) => post(`/api/nodes/${encodeURIComponent(nodeId)}/rescue`, { action, ...(deviceId ? { deviceId } : {}) }),
   acpCall: (method, params = {}) => defaultNode.acpCall(method, params),
-  getRuntimeStatus: () => requestJson('/api/runtime/status'),
+  getUiSchema: () => requestJson('/api/system/ui-schema').catch(() => null),
+  getRuntimeStatus: () => requestJson('/api/runtime/status?includeTasks=false'),
+  getDashboard: ({ statusGroup = 'active', limit = 150, offset = 0 } = {}) => {
+    const qs = new URLSearchParams();
+    if (statusGroup) qs.set('statusGroup', statusGroup);
+    if (Number.isFinite(Number(limit)) && Number(limit) > 0) qs.set('limit', String(Number(limit)));
+    if (Number.isFinite(Number(offset)) && Number(offset) > 0) qs.set('offset', String(Number(offset)));
+    const q = qs.toString();
+    return requestJson(q ? `/api/dashboard?${q}` : '/api/dashboard');
+  },
   getStartupGate: () => requestJson('/api/runtime/startup-gate').catch(() => null),
   resolveStartupGate: (allowInference) => {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -517,13 +526,16 @@ export const apiClient = {
   ).catch(() => ({ ok: false, latestRun: null, openCount: 0, conflicts: [] })),
   runMemoryReconcile: (projectId) => post('/api/memory/reconcile/run', projectId ? { projectId } : {}),
   resolveMemoryReconcileConflict: (id, action, note = '') => post(`/api/memory/reconcile/${encodeURIComponent(id)}/resolve`, { action, note }),
-  listBugs: ({ projectId = '', q = '', kind = '', includeClosed = true } = {}) => {
+  listBugs: ({ projectId = '', q = '', kind = '', includeClosed = true, statusGroup = '', limit = 40, offset = 0 } = {}) => {
     const qs = new URLSearchParams();
     if (projectId) qs.set('projectId', projectId);
     if (q) qs.set('q', q);
     if (kind) qs.set('kind', kind);
     qs.set('includeClosed', includeClosed ? 'true' : 'false');
-    return requestJson(`/api/bugs?${qs.toString()}`).catch((err) => ({ ok: false, error: err?.message || 'failed', count: 0, bugs: [] }));
+    if (statusGroup) qs.set('statusGroup', statusGroup);
+    if (Number.isFinite(Number(limit)) && Number(limit) > 0) qs.set('limit', String(Number(limit)));
+    if (Number.isFinite(Number(offset)) && Number(offset) > 0) qs.set('offset', String(Number(offset)));
+    return requestJson(`/api/bugs?${qs.toString()}`).catch((err) => ({ ok: false, error: err?.message || 'failed', count: 0, total: 0, hasMore: false, bugs: [] }));
   },
   createBug: (payload) => post('/api/bugs', payload || {}),
   reopenBug: (id, reason, evidence = '') => execOp('bug', id, 'reopen', { reason, evidence }),

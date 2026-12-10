@@ -23,6 +23,12 @@ import {
   isDesignRunning,
   isDesignWaitingHuman,
   isDesignActive,
+  resolveDesignStatusDisplay,
+  isTaskWaitingOrBlocked,
+  isTaskQueued,
+  isTaskSucceeded,
+  isTaskRunning,
+  isTaskFailed,
 } from '../operators/op-table.js';
 import {
   isTaskOpEnabled,
@@ -97,11 +103,11 @@ export function renderBoardView(renderArgs) {
   const { childrenByParent } = buildTaskHierarchy(scopedTasks);
   const isInProgressBucket = (t) => {
     const lane = resolveBoardLane(t);
-    return lane === 'running' || (lane === 'waiting' && (t.status === 'waiting' || t.status === 'blocked'));
+    return lane === 'running' || (lane === 'waiting' && isTaskWaitingOrBlocked(t));
   };
   const isPendingBucket = (t) => {
     const lane = resolveBoardLane(t);
-    return lane === 'ready_for_review' || (lane === 'waiting' && (t.status === 'queued' || t.status === 'created'));
+    return lane === 'ready_for_review' || (lane === 'waiting' && isTaskQueued(t));
   };
   const activeScoped = scopedTasks.filter((t) => {
     const lane = resolveBoardLane(t);
@@ -166,7 +172,7 @@ export function renderBoardView(renderArgs) {
           ${formatTaskTrackingBadge(t)}
           <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
           <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">${isLiveNode ? '进入会话 →' : '查看会话 →'}</button>
-          ${(!isLiveNode && t.status === 'succeeded' && t.subagentRole === 'auditor') ? `<button type="button" class="subtle-btn danger-btn" data-audit-rework-task="${esc(t.taskId)}">打回整改</button>` : ''}
+          ${(!isLiveNode && isTaskSucceeded(t) && t.subagentRole === 'auditor') ? `<button type="button" class="subtle-btn danger-btn" data-audit-rework-task="${esc(t.taskId)}">打回整改</button>` : ''}
         </span>
       `;
       const bodyHtml = `
@@ -221,7 +227,7 @@ export function renderBoardView(renderArgs) {
         <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
         <button type="button" class="subtle-btn" data-jump-implicit-runtime="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || targetImplicitKey)}" data-proj-id="${esc(t.projectId || projId || '')}">${isLiveNode ? '进入会话 →' : '查看会话 →'}</button>
         ${isTaskOpEnabled(t, 'audit', !isLiveNode && t.subagentRole !== 'auditor') ? `<button type="button" class="subtle-btn" data-audit-task="${esc(t.taskId)}" title="按该任务关联的 Bug/Feature 锚点发起独立 Review；无关联则单独按任务 Review">独立 Review</button>` : ''}
-        ${(!isLiveNode && t.status === 'succeeded' && t.subagentRole === 'auditor') ? `<button type="button" class="subtle-btn danger-btn" data-audit-rework-task="${esc(t.taskId)}" title="按本次审计意见打回项目负责人继续整改">按审计意见打回整改</button>` : ''}
+        ${(!isLiveNode && isTaskSucceeded(t) && t.subagentRole === 'auditor') ? `<button type="button" class="subtle-btn danger-btn" data-audit-rework-task="${esc(t.taskId)}" title="按本次审计意见打回项目负责人继续整改">按审计意见打回整改</button>` : ''}
         ${isTaskOpEnabled(t, 'archive', !isLiveNode) ? `<button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>` : ''}
       </div>
       ${renderPlanChecklistHtml(t.planSteps, isLiveNode, t.status)}
@@ -308,55 +314,16 @@ export function renderBoardView(renderArgs) {
   const completedDesigns = designList.filter((d) => !isDesignActive(d));
   const hasDesigns = designList.length > 0;
   const designStatusMeta = (d) => {
-    const st = String(d?.status || '');
+    const base = resolveDesignStatusDisplay(d);
     const curRound = Number(d?.currentRound || (Array.isArray(d?.rounds) ? d.rounds.length : 0) || 0);
     const maxRounds = Number(d?.maxRounds || 0);
     const roundLabel = curRound > 0 ? `第 ${curRound}${maxRounds > 0 ? `/${maxRounds}` : ''} 轮` : '';
-    if (st === 'running') {
-      return {
-        cls: 'is-running',
-        dot: '<span class="pulse-dot"></span>',
-        label: roundLabel ? `正在运行 · ${roundLabel}` : '正在运行',
-        btnText: '进入 Design →',
-      };
-    }
-    if (st === 'paused_for_human') {
-      return {
-        cls: 'is-waiting',
-        dot: '<span class="step-dot"></span>',
-        label: roundLabel ? `等待人类介入 · ${roundLabel}` : '等待人类介入',
-        btnText: '介入讨论 →',
-      };
-    }
-    if (st === 'ready') {
-      return {
-        cls: 'is-ready',
-        dot: '<span class="step-dot"></span>',
-        label: '已建群 · 待启动',
-        btnText: '进入 Design →',
-      };
-    }
-    if (st === 'approved') {
-      return {
-        cls: 'is-done',
-        dot: '<span class="step-dot ok"></span>',
-        label: '已完成 · 已定稿',
-        btnText: '查看方案 →',
-      };
-    }
-    if (st === 'failed') {
-      return {
-        cls: 'is-failed',
-        dot: '<span class="step-dot fail"></span>',
-        label: '已失败停机',
-        btnText: '查看详情 →',
-      };
-    }
+    const showRound = (isDesignRunning(d) || isDesignWaitingHuman(d)) && roundLabel;
     return {
-      cls: 'is-done',
-      dot: '<span class="step-dot"></span>',
-      label: '已结束',
-      btnText: '查看方案 →',
+      cls: base.cls,
+      dot: base.dot,
+      label: showRound ? `${base.label} · ${roundLabel}` : base.label,
+      btnText: base.btnText,
     };
   };
   const renderDesignRowHtml = (d) => {
@@ -467,8 +434,8 @@ export function renderBoardView(renderArgs) {
     const multiSelSet = state.askMultiSelectedByTask?.get?.(apTask.taskId) || new Set();
     const savedDraft = String(state.waitingDrafts?.get?.(apTask.taskId) || '');
     const audit = apTask.auditAdvice || null;
-    const auditRunning = audit && audit.status === 'running';
-    const auditFailed = audit && audit.status === 'failed';
+    const auditRunning = Boolean(audit && isTaskRunning(audit));
+    const auditFailed = Boolean(audit && isTaskFailed(audit));
     const auditDone = audit && !auditRunning && !auditFailed && Boolean(String(audit.advice || '').trim());
     const auditHtml = auditRunning
       ? `<div class="muted" style="margin-top:8px;padding:8px 10px;border-radius:8px;border:1px solid rgba(56,189,248,0.35);background:rgba(56,189,248,0.08);font-size:12px;">🔍 独立 Reviewer 正在核查代码与事实并生成裁决建议，请稍候...</div>`

@@ -9,7 +9,12 @@ import { esc } from '../operators/task-tree.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
 import { withPreservedScroll } from '../operators/scroll-preserve.js';
 import { deferIfEditing } from '../operators/render-guard.js';
-import { isOpEnabled, resolveStatusMeta } from '../operators/op-table.js';
+import {
+  isOpEnabled,
+  resolveStatusMeta,
+  isTaskRunning,
+  isTaskStatus,
+} from '../operators/op-table.js';
 
 const REVIEW_ADVICE_META = Object.freeze({
   running: { cls: 'is-running', badge: '<span class="mem-review-dot"></span>独立 Reviewer 并发审计中...' },
@@ -172,12 +177,12 @@ function computeMemoryRenderSignature(scopeKey, activeTab, selectedId, searchQue
 function renderMemoryReconcileSectionHtml(reconcileData) {
   const run = reconcileData?.latestRun || null;
   const conflicts = Array.isArray(reconcileData?.conflicts) ? reconcileData.conflicts : [];
-  const openConflicts = conflicts.filter((c) => c.status === 'open');
-  const resolvedConflicts = conflicts.filter((c) => c.status !== 'open');
+  const openConflicts = conflicts.filter((c) => isTaskStatus(c, 'open'));
+  const resolvedConflicts = conflicts.filter((c) => !isTaskStatus(c, 'open'));
   if (!run && conflicts.length === 0) {
     return '';
   }
-  const isRunning = run?.status === 'running';
+  const isRunning = isTaskRunning(run);
   const runStatusBadge = isRunning
     ? '<span class="mem-reconcile-pill is-running"><span class="mem-review-dot"></span>核对中...</span>'
     : (openConflicts.length > 0
@@ -196,10 +201,10 @@ function renderMemoryReconcileSectionHtml(reconcileData) {
     const sugText = c.suggestion === 'fix_code'
       ? '核对建议：修代码 · 报 Bug'
       : (c.suggestion === 'update_memory' ? '核对建议：修记忆规则' : '待人工裁决');
-    const isOpen = c.status === 'open';
-    const resolvedBadge = c.status === 'resolved_bug'
+    const isOpen = isTaskStatus(c, 'open');
+    const resolvedBadge = isTaskStatus(c, 'resolved_bug')
       ? `已裁决：修代码报 Bug${c.linkedBugId ? ` (${c.linkedBugId})` : ''}`
-      : (c.status === 'resolved_memory'
+      : (isTaskStatus(c, 'resolved_memory')
         ? `已裁决：修记忆规则${c.linkedTaskId ? ` (${c.linkedTaskId})` : ''}`
         : '已忽略');
     return `
@@ -275,7 +280,7 @@ function renderMemoryItemRowHtml(item, selectedId, activeTab, checkedSet) {
     : (item.sourceFile || '');
   const ra = item.reviewAdvice || null;
   const adviceTag = activeTab === 'pending' && ra
-    ? `<span class="mem-list-tag ${ra.status === 'running' ? 'is-running' : (ra.verdict === 'reject' ? 'is-reject' : (ra.verdict === 'revise' ? 'is-running' : 'is-approve'))}">${ra.status === 'running' ? '审计中' : (ra.verdict === 'reject' ? '建议拒绝' : (ra.verdict === 'revise' ? '建议重整' : '建议通过'))}</span>`
+    ? `<span class="mem-list-tag ${isTaskRunning(ra) ? 'is-running' : (ra.verdict === 'reject' ? 'is-reject' : (ra.verdict === 'revise' ? 'is-running' : 'is-approve'))}">${isTaskRunning(ra) ? '审计中' : (ra.verdict === 'reject' ? '建议拒绝' : (ra.verdict === 'revise' ? '建议重整' : '建议通过'))}</span>`
     : '';
   const snippet = String(item.content || '').replace(/\s+/g, ' ').trim().slice(0, 72);
   return `
@@ -444,13 +449,13 @@ function renderMemoryPreviewPaneHtml(flatItems, selectedIdx, activeTab) {
   ].filter(Boolean).join('');
 
   const ra = isPending ? (item.reviewAdvice || null) : null;
-  const isReviewRunning = ra?.status === 'running';
+  const isReviewRunning = isTaskRunning(ra);
   const canApproveMem = isOpEnabled(item, 'human_approve');
   const canRejectMem = isOpEnabled(item, 'human_reject');
   const reviewAdviceHtml = ra ? (() => {
-    const metaKey = ra.status === 'running' ? 'running' : (ra.verdict || 'approve');
+    const metaKey = isReviewRunning ? 'running' : (ra.verdict || 'approve');
     const { cls, badge } = resolveStatusMeta(metaKey, REVIEW_ADVICE_META, REVIEW_ADVICE_META.approve);
-    const quickActionsHtml = ra.status === 'running'
+    const quickActionsHtml = isReviewRunning
       ? ''
       : (ra.verdict === 'revise'
           ? `<div class="mem-decision-row" style="margin-top:8px;">
@@ -606,7 +611,7 @@ export async function renderMemoryApprovalsView(containerEl, projectId, forceRed
   const searchFocused = document.activeElement?.matches?.('input[data-mem-search]');
 
   const openConflictCount = Number(reconcileData?.openCount || 0);
-  const isReconciling = reconcileData?.latestRun?.status === 'running';
+  const isReconciling = isTaskRunning(reconcileData?.latestRun);
   const label = projectId ? ` · ${resolveProjectName(projectId)}` : '（全局）';
 
   const headerHtml = `

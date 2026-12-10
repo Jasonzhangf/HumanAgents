@@ -698,6 +698,103 @@ pub fn authorize_approval_resolution(
     Ok(ApprovalResolutionDirective::Proceed)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalEscalationStepRule {
+    pub from_layer: &'static str,
+    pub blocked_capability: bool,
+    pub next_layer: &'static str,
+    pub requires_human: bool,
+    pub wake_internal_approver: bool,
+    pub rationale: &'static str,
+}
+
+/// @table:approval_escalation_steps
+/// Single-source table for `approval.escalate` step transitions along `escalation_chain`.
+/// Removes all hardcoded shortcuts that previously skipped `global:ceo` straight to `human`.
+pub const APPROVAL_ESCALATION_STEP_TABLE: &[ApprovalEscalationStepRule] = &[
+    ApprovalEscalationStepRule {
+        from_layer: "any_with_blocked_capability",
+        blocked_capability: true,
+        next_layer: "human",
+        requires_human: true,
+        wake_internal_approver: false,
+        rationale: "高危破坏性能力（如 BulkDelete）必须直达人类审批，不经过 Agent 代批",
+    },
+    ApprovalEscalationStepRule {
+        from_layer: "implicit_or_subagent",
+        blocked_capability: false,
+        next_layer: "project_explicit",
+        requires_human: false,
+        wake_internal_approver: true,
+        rationale: "隐式编排与子任务升级先交本项目显式 Agent，并立即唤醒其裁决",
+    },
+    ApprovalEscalationStepRule {
+        from_layer: "project_explicit",
+        blocked_capability: false,
+        next_layer: "global_ceo",
+        requires_human: false,
+        wake_internal_approver: true,
+        rationale: "项目显式 Agent 升级必须先交 global:ceo 跨项目协调并立即唤醒，严禁跳过 CEO 直丢人类",
+    },
+    ApprovalEscalationStepRule {
+        from_layer: "global_ceo",
+        blocked_capability: false,
+        next_layer: "human",
+        requires_human: true,
+        wake_internal_approver: false,
+        rationale: "仅 global:ceo 无法自主裁决或确需人类拍板时，上报 human 审批收件箱",
+    },
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedApprovalEscalation {
+    pub next_approver: String,
+    pub requires_human: bool,
+    pub wake_internal_approver: bool,
+}
+
+/// Pure table-driven resolver for `approval.escalate`: advances strictly along `escalation_chain`
+/// (with `blocked_capability` jumping to `human`), Fail-Closed if already at `human` or unmapped.
+pub fn resolve_next_approval_escalation(
+    current_approver: &str,
+    escalation_chain: &[String],
+    has_blocked_capability: bool,
+) -> Result<ResolvedApprovalEscalation, String> {
+    if has_blocked_capability {
+        return Ok(ResolvedApprovalEscalation {
+            next_approver: "human".to_string(),
+            requires_human: true,
+            wake_internal_approver: false,
+        });
+    }
+    if current_approver == "human" {
+        return Err("当前审批已处于人类层级（human），无法继续向上升级".to_string());
+    }
+    let pos = escalation_chain
+        .iter()
+        .position(|x| x == current_approver)
+        .ok_or_else(|| {
+            format!(
+                "当前审批人 `{current_approver}` 不在升级链中，框架拒绝自动跳转为人类审批"
+            )
+        })?;
+    let next_approver = escalation_chain
+        .get(pos + 1)
+        .cloned()
+        .ok_or_else(|| {
+            format!(
+                "升级链中 `{current_approver}` 之后缺少下一级审批人，框架拒绝猜测默认目标"
+            )
+        })?;
+    let requires_human = next_approver == "human";
+    Ok(ResolvedApprovalEscalation {
+        next_approver,
+        requires_human,
+        wake_internal_approver: !requires_human,
+    })
+}
+
 /// Generates a structured JSON representation of the live approval & authority tables
 /// for `GET /api/system/approval-matrix` and audit inspection.
 pub fn export_approval_authority_matrix_json() -> Value {
@@ -707,6 +804,7 @@ pub fn export_approval_authority_matrix_json() -> Value {
         "roleScopeAndTools": ROLE_SCOPE_AND_TOOL_TABLE,
         "authorityRules": APPROVAL_AUTHORITY_TABLE,
         "resolutionRules": APPROVAL_RESOLUTION_TABLE,
+        "escalationStepRules": APPROVAL_ESCALATION_STEP_TABLE,
     })
 }
 
