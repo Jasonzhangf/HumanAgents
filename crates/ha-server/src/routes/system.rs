@@ -249,10 +249,67 @@ pub async fn get_dispatch_logs(
 
 pub async fn liveness(State(st): State<AppState>) -> Json<Value> {
     let mut v = st.runtime.runtime_status();
+    let projection = st.runtime.authoritative_status_projection();
     if let Some(obj) = v.as_object_mut() {
         obj.remove("tasks");
+        obj.insert("tasksVersion".into(), json!(projection.tasks_version));
+        obj.insert("projection".into(), json!(projection));
     }
     Json(v)
+}
+
+#[derive(Deserialize, Default)]
+pub struct StateSnapshotQuery {
+    #[serde(rename = "sinceVersion")]
+    since_version: Option<u64>,
+    #[serde(rename = "activeLimit")]
+    active_limit: Option<usize>,
+}
+
+/// Single-exit authoritative UI state endpoint (`GET /api/state/snapshot`).
+/// Returns the backend-computed status projection (`global`, `projects`, `agents`) plus the
+/// bounded active task slice and `tasksVersion`, short-circuiting with `unchanged: true` when
+/// `sinceVersion` matches.
+pub async fn get_state_snapshot(
+    State(st): State<AppState>,
+    Query(q): Query<StateSnapshotQuery>,
+) -> Json<Value> {
+    let tasks_version = st.runtime.tasks_version();
+    if q.since_version == Some(tasks_version) {
+        return Json(json!({
+            "ok": true,
+            "unchanged": true,
+            "tasksVersion": tasks_version,
+        }));
+    }
+    let rt = std::sync::Arc::clone(&st.runtime);
+    let active_limit = q.active_limit.unwrap_or(150).clamp(1, 500);
+    let body = tokio::task::spawn_blocking(move || {
+        use ha_operators::fsm::board_fsm_op::{classify_board_lane, BoardLane};
+        let projection = rt.authoritative_status_projection();
+        let active_tasks: Vec<Value> = rt
+            .list_tasks(None)
+            .into_iter()
+            .filter(|pt| {
+                !matches!(
+                    classify_board_lane(&pt.snapshot),
+                    BoardLane::Completed | BoardLane::Archived
+                )
+            })
+            .take(active_limit)
+            .map(compact_projected_task)
+            .collect();
+        json!({
+            "ok": true,
+            "unchanged": false,
+            "tasksVersion": projection.tasks_version,
+            "projection": projection,
+            "activeTasks": active_tasks,
+        })
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "ok": false, "error": "state snapshot failed" }));
+    Json(body)
 }
 
 pub async fn auth_session() -> Json<Value> {

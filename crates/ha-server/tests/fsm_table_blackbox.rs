@@ -642,4 +642,51 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
             .is_some_and(|a| a.len() == 4),
         "escalationStepRules must be exported in /api/system/approval-matrix: {mat2}"
     );
+
+    // =========================================================================
+    // Table 10: Single-Exit Authoritative State Snapshot (`GET /api/state/snapshot`)
+    // =========================================================================
+    let snap_body: Value = client
+        .get(format!("{}/api/state/snapshot?activeLimit=20", srv.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(snap_body["ok"], true);
+    assert_eq!(snap_body["unchanged"], false);
+    let snap_ver = snap_body["tasksVersion"].as_u64().unwrap_or(0);
+    assert!(snap_ver > 0);
+    assert!(snap_body["projection"]["global"]["liveCount"].is_u64());
+    assert!(snap_body["projection"]["projects"].is_object());
+    assert!(snap_body["projection"]["agents"].is_object());
+    assert!(snap_body["activeTasks"].is_array());
+
+    // Matching sinceVersion must short-circuit with unchanged: true
+    let snap_unchanged: Value = client
+        .get(format!(
+            "{}/api/state/snapshot?sinceVersion={snap_ver}",
+            srv.base
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(snap_unchanged["ok"], true);
+    assert_eq!(snap_unchanged["unchanged"], true);
+    assert_eq!(snap_unchanged["tasksVersion"], snap_ver);
+
+    // GET /api/liveness must embed the same single-exit projection
+    let live_body: Value = client
+        .get(format!("{}/api/liveness", srv.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(live_body["projection"]["tasksVersion"], snap_ver);
 }

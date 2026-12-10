@@ -1212,4 +1212,42 @@ impl KernelRuntime {
     ) -> ha_operators::context_op::WorkspaceInstructionsBreakdown {
         ha_operators::context_op::inspect_workspace_instructions(cwd)
     }
+
+    /// Single-exit authoritative UI status projection computed under one read lock from
+    /// live `tasks`, `active` runtime status, and registered projects/agents.
+    pub fn authoritative_status_projection(
+        &self,
+    ) -> ha_operators::status_projection_op::AuthoritativeStatusProjection {
+        let tasks_version = self.tasks_version();
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let mut known_projects = std::collections::HashSet::new();
+        let mut known_agents = std::collections::HashSet::new();
+        for p in st
+            .workspaces
+            .global_projects
+            .iter()
+            .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
+        {
+            known_projects.insert(p.id.clone());
+            for a in &p.agents {
+                known_agents.insert(a.key.clone());
+            }
+        }
+        let snaps: Vec<TaskSnapshot> = st
+            .tasks
+            .values()
+            .filter(|t| !t.archived)
+            .map(|t| {
+                let mut cloned = t.clone();
+                cloned.status = Self::effective_task_status_in_state(&st, t);
+                cloned
+            })
+            .collect();
+        ha_operators::status_projection_op::project_authoritative_status_snapshot(
+            &snaps,
+            &known_projects,
+            &known_agents,
+            tasks_version,
+        )
+    }
 }

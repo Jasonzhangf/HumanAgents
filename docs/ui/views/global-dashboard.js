@@ -38,7 +38,12 @@ export async function renderGlobalDashboardView(containerEl) {
   const allTasks = Array.isArray(dashRes.tasks) ? dashRes.tasks : state.allTasks;
 
   // Single authoritative status projection (100% consistent with sidebar and backend)
-  const snap = computeStatusSnapshot(allTasks, state.globalProjects, state.workspaces);
+  const snap = computeStatusSnapshot(
+    allTasks,
+    state.globalProjects,
+    state.workspaces,
+    state.authoritativeProjection,
+  );
   const inboxTickets = Array.isArray(inboxRes?.tickets) ? inboxRes.tickets : [];
   const totalWaitingTickets = Number(inboxRes?.totalTickets || inboxTickets.length || 0);
   const totalWaitingItems = Number(inboxRes?.totalItems || snap.globalWaitingCount || 0);

@@ -461,7 +461,12 @@ export function collectUserFacingScopedTasks(agent, proj, excludeIds = new Set()
   if (!isUserFacing) {
     return { relayedApprovals: [], delegatedLiveTasks: [], allScopedTasks: [] };
   }
-  const snap = computeStatusSnapshot(state.allTasks, state.globalProjects, state.workspaces);
+  const snap = computeStatusSnapshot(
+    state.allTasks,
+    state.globalProjects,
+    state.workspaces,
+    state.authoritativeProjection,
+  );
   const agentActive = snap.agentActiveTasks.get(agent.key) || [];
   const projectScoped = proj?.id ? (snap.projectTasks.get(proj.id) || []) : [];
 

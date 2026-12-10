@@ -426,6 +426,17 @@ export const apiClient = {
     return { messages: ordered, tasks: nextTasks, incremental: Boolean(data?.incremental) };
   },
   getLiveness: () => requestJson('/api/liveness'),
+  getStateSnapshot: ({ sinceVersion = null, activeLimit = 150 } = {}) => {
+    const params = new URLSearchParams();
+    if (Number.isFinite(Number(sinceVersion)) && Number(sinceVersion) > 0) {
+      params.set('sinceVersion', String(Number(sinceVersion)));
+    }
+    if (Number.isFinite(Number(activeLimit)) && Number(activeLimit) > 0) {
+      params.set('activeLimit', String(Number(activeLimit)));
+    }
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    return requestJson(`/api/state/snapshot${qs}`).catch(() => null);
+  },
   getTasks: async (opts = {}) => {
     const statusGroup = opts.statusGroup || 'active';
     const projectId = opts.projectId || '';

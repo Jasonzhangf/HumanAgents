@@ -130,8 +130,65 @@ function isTerminalTaskStatus(task) {
 
 /**
  * Computes the single authoritative status snapshot for the entire UI.
+ * When `authoritativeProjection` (from backend `GET /api/state/snapshot` or `GET /api/liveness`)
+ * is provided, consumes the backend's single-exit projection directly with ZERO client-side
+ * re-aggregation drift; only falls back to local computation if talking to an older daemon.
  */
-export function computeStatusSnapshot(allTasks = [], globalProjects = [], workspaces = []) {
+export function computeStatusSnapshot(
+  allTasks = [],
+  globalProjects = [],
+  workspaces = [],
+  authoritativeProjection = null,
+) {
+  if (
+    authoritativeProjection
+    && typeof authoritativeProjection === 'object'
+    && authoritativeProjection.global
+    && authoritativeProjection.projects
+    && authoritativeProjection.agents
+  ) {
+    const taskById = new Map();
+    const projectTasks = new Map();
+    const { knownProjects, knownAgents } = collectKnownScopes(globalProjects, workspaces);
+    for (const t of allTasks || []) {
+      if (!t?.taskId || t.archived || isDesignMemberTask(t)) continue;
+      taskById.set(t.taskId, t);
+      const { projectId } = attributeTaskScope(t, knownProjects, knownAgents);
+      if (!projectTasks.has(projectId)) projectTasks.set(projectId, []);
+      projectTasks.get(projectId).push(t);
+    }
+    const projectLive = new Map();
+    const projectWaiting = new Map();
+    for (const [pid, pInfo] of Object.entries(authoritativeProjection.projects)) {
+      projectLive.set(pid, Number(pInfo?.liveCount || 0));
+      projectWaiting.set(pid, Number(pInfo?.waitingCount || 0));
+    }
+    const agentLive = new Map();
+    const agentWaiting = new Map();
+    const agentActiveTasks = new Map();
+    for (const [akey, aInfo] of Object.entries(authoritativeProjection.agents)) {
+      agentLive.set(akey, Number(aInfo?.liveCount || 0));
+      agentWaiting.set(akey, Number(aInfo?.waitingCount || 0));
+      const ids = Array.isArray(aInfo?.activeTaskIds) ? aInfo.activeTaskIds : [];
+      agentActiveTasks.set(
+        akey,
+        ids.map((id) => taskById.get(id)).filter(Boolean),
+      );
+    }
+    return {
+      globalLiveCount: Number(authoritativeProjection.global.liveCount || 0),
+      activeProjectCount: Number(authoritativeProjection.global.activeProjectCount || 0),
+      globalWaitingCount: Number(authoritativeProjection.global.waitingCount || 0),
+      projectLive,
+      projectWaiting,
+      projectTasks,
+      agentLive,
+      agentWaiting,
+      agentActiveTasks,
+      fromBackendProjection: true,
+    };
+  }
+
   const { knownProjects, knownAgents } = collectKnownScopes(globalProjects, workspaces);
   const projectLive = new Map();
   const projectWaiting = new Map();

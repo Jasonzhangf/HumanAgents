@@ -18,6 +18,10 @@ import {
   resolveActiveModuleLoadSpec,
   resolveSseDeltaAction,
 } from './operators/ui-route-table.js';
+import {
+  commitUiStateDelta,
+  createSingleExitRenderer,
+} from './operators/ui-state-dag.js';
 import { createNodePool } from './api/node-pool.js';
 import { state, findCurrentSelection } from './state/store.js';
 import { formatElapsed } from './operators/checkpoint-view.js';
@@ -211,7 +215,12 @@ function renderView() {
       ? `${scopeLabel} · Board`
       : `${scopeLabel} / ${agent.name}`;
     els.headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
-    const statusSnap = computeStatusSnapshot(state.allTasks, state.globalProjects, state.workspaces);
+    const statusSnap = computeStatusSnapshot(
+      state.allTasks,
+      state.globalProjects,
+      state.workspaces,
+      state.authoritativeProjection,
+    );
     const agentStatus = selectAgentStatus(statusSnap, agent);
     els.livenessBadgeEl.textContent = `Runtime：${agentStatus.headerLabel} · 巡检：${agent.patrol?.intervalMinutes ?? 20} 分钟`;
     if (roBar && !isUserInputAllowed) {
@@ -314,6 +323,16 @@ function scheduleSseDeltaFlush(delayMs = 350) {
   }, delayMs);
 }
 
+const appRenderer = createSingleExitRenderer({
+  renderSidebar: () => renderSidebar(els.globalProjListEl, els.workspaceTreeEl),
+  renderMain: () => renderView(),
+  renderPanel: async () => {
+    if (state.viewMode === 'agent' && state.activePanel) {
+      await lazyOpenPanel(state.activePanel, state.selectedTaskId, els);
+    }
+  },
+});
+
 async function flushSseDelta() {
   if (sseDeltaInFlight || refreshInFlight) {
     scheduleSseDeltaFlush(350);
@@ -330,37 +349,55 @@ async function flushSseDelta() {
   sseDeltaInFlight = true;
   const deltaEpoch = Number(state.navEpoch || 0);
   const deltaAgentKey = state.agentKey;
+  const dirty = new Set();
   try {
-    let changed = false;
     if (!needsActiveSlice && taskIds.length > 0) {
-      const results = await Promise.all(
-        taskIds.map((tid) => apiClient.getTaskCompact(tid).catch(() => null)),
-      );
+      const [results, snapRes] = await Promise.all([
+        Promise.all(taskIds.map((tid) => apiClient.getTaskCompact(tid).catch(() => null))),
+        apiClient.getStateSnapshot({ sinceVersion: state.tasksVersion || null, activeLimit: 150 }),
+      ]);
       if (Number(state.navEpoch || 0) !== deltaEpoch) return;
       const patched = [];
+      let maxVer = Number(state.tasksVersion || 0);
       for (const r of results) {
         if (r?.task?.taskId) patched.push(r.task);
-        if (Number(r?.tasksVersion || 0) > Number(state.tasksVersion || 0)) {
-          state.tasksVersion = Number(r.tasksVersion);
-        }
+        if (Number(r?.tasksVersion || 0) > maxVer) maxVer = Number(r.tasksVersion);
       }
-      if (patched.length > 0) {
-        upsertCompactTasksInState(patched);
-        changed = true;
+      if (patched.length > 0 || (snapRes?.ok && !snapRes.unchanged)) {
+        const res = commitUiStateDelta(state, 'task_patch', {
+          tasks: patched,
+          projection: snapRes?.projection || null,
+          tasksVersion: Math.max(maxVer, Number(snapRes?.tasksVersion || 0)),
+        });
+        for (const r of res.dirtyRegions) dirty.add(r);
       }
     } else if (needsActiveSlice) {
-      const sliceRes = await apiClient.getTasks({
-        statusGroup: 'active',
-        limit: 150,
+      const snapRes = await apiClient.getStateSnapshot({
         sinceVersion: state.tasksVersion || null,
+        activeLimit: 150,
       });
       if (Number(state.navEpoch || 0) !== deltaEpoch) return;
-      if (Number(sliceRes?.tasksVersion || 0) > 0) {
-        state.tasksVersion = Number(sliceRes.tasksVersion);
-      }
-      if (!sliceRes?.unchanged) {
-        state.allTasks = mergeActiveTaskSlice(state.allTasks, sliceRes.tasks || []);
-        changed = true;
+      if (snapRes?.ok && !snapRes.unchanged) {
+        const res = commitUiStateDelta(state, 'state_snapshot', {
+          activeTasks: snapRes.activeTasks || [],
+          projection: snapRes.projection || null,
+          tasksVersion: Number(snapRes.tasksVersion || 0),
+        });
+        for (const r of res.dirtyRegions) dirty.add(r);
+      } else if (!snapRes) {
+        const sliceRes = await apiClient.getTasks({
+          statusGroup: 'active',
+          limit: 150,
+          sinceVersion: state.tasksVersion || null,
+        });
+        if (Number(state.navEpoch || 0) !== deltaEpoch) return;
+        if (!sliceRes?.unchanged) {
+          const res = commitUiStateDelta(state, 'state_snapshot', {
+            activeTasks: sliceRes.tasks || [],
+            tasksVersion: Number(sliceRes.tasksVersion || 0),
+          });
+          for (const r of res.dirtyRegions) dirty.add(r);
+        }
       }
     }
 
@@ -375,19 +412,18 @@ async function flushSseDelta() {
       }).catch(() => null);
       if (Number(state.navEpoch || 0) !== deltaEpoch || state.agentKey !== deltaAgentKey) return;
       if (chatRes && !chatRes.unchanged) {
-        state.messages = chatRes.messages || [];
-        state.tasks = chatRes.tasks || [];
-        changed = true;
+        const res = commitUiStateDelta(state, 'chat_delta', {
+          messages: chatRes.messages || [],
+          tasks: chatRes.tasks || [],
+        });
+        for (const r of res.dirtyRegions) dirty.add(r);
       }
     }
 
-    if (changed || needsActiveModule) {
+    if (needsActiveModule) dirty.add('panel');
+    if (dirty.size > 0) {
       setPendingUpdateHint(false);
-      renderSidebar(els.globalProjListEl, els.workspaceTreeEl);
-      renderView();
-      if (state.viewMode === 'agent' && state.activePanel && (needsActiveModule || state.activePanel === 'board')) {
-        await lazyOpenPanel(state.activePanel, state.selectedTaskId, els);
-      }
+      await appRenderer.schedule(dirty, { immediate: true });
     }
   } finally {
     sseDeltaInFlight = false;
@@ -463,32 +499,37 @@ async function refreshAll({ includeBackgroundShards = true } = {}) {
       viewMode: state.viewMode,
       activePanel: state.activePanel,
     });
-    const [chatRes, liveRes, activeTasksRes] = await Promise.all([
+    const [chatRes, liveRes, snapRes] = await Promise.all([
       loadSpec.fetchChatHistory
         ? apiClient.getChatHistory(fetchedAgentKey, { activeTasksOnly: true, taskLimit: 60 })
         : Promise.resolve(null),
       apiClient.getLiveness(),
-      apiClient.getTasks({
-        statusGroup: loadSpec.taskStatusGroup,
-        limit: loadSpec.taskLimit,
-      }),
+      apiClient.getStateSnapshot({ activeLimit: loadSpec.taskLimit }),
     ]);
     // Discard stale in-flight response if the user switched project/agent while fetching
     if (Number(state.navEpoch || 0) !== refreshStartEpoch || state.agentKey !== fetchedAgentKey) {
       refreshQueued = true;
       return;
     }
-    const nextTasksVersion = Number(activeTasksRes?.tasksVersion || state.tasksVersion || 0);
-    const nextAllTasks = activeTasksRes?.unchanged && Array.isArray(state.allTasks) && state.allTasks.length > 0
-      ? state.allTasks
-      : mergeActiveTaskSlice(state.allTasks, Array.isArray(activeTasksRes?.tasks) ? activeTasksRes.tasks : []);
-    Object.assign(state, {
-      ...(chatRes ? { messages: chatRes.messages || [], tasks: chatRes.tasks || [] } : {}),
-      allTasks: nextAllTasks,
-      tasksVersion: nextTasksVersion,
+    const activeTasksList = snapRes?.ok && Array.isArray(snapRes.activeTasks)
+      ? snapRes.activeTasks
+      : (await apiClient.getTasks({ statusGroup: loadSpec.taskStatusGroup, limit: loadSpec.taskLimit })).tasks || [];
+    commitUiStateDelta(state, 'liveness_sync', {
       liveness: liveRes,
-      runtimeMode: liveRes.mode || 'turbo',
+      projection: snapRes?.projection || liveRes?.projection || null,
+      tasksVersion: Number(snapRes?.tasksVersion || liveRes?.tasksVersion || 0),
     });
+    commitUiStateDelta(state, 'state_snapshot', {
+      activeTasks: activeTasksList,
+      projection: snapRes?.projection || liveRes?.projection || null,
+      tasksVersion: Number(snapRes?.tasksVersion || liveRes?.tasksVersion || 0),
+    });
+    if (chatRes) {
+      commitUiStateDelta(state, 'chat_delta', {
+        messages: chatRes.messages || [],
+        tasks: chatRes.tasks || [],
+      });
+    }
     if (state.activeNodeId) {
       state.remoteNodeSnapshots[state.activeNodeId] = {
         globalProjects: state.globalProjects,
@@ -515,11 +556,7 @@ async function refreshAll({ includeBackgroundShards = true } = {}) {
         }
       } catch { /* ignore storage errors */ }
     }
-    renderSidebar(els.globalProjListEl, els.workspaceTreeEl);
-    renderView();
-    if (state.viewMode === 'agent' && state.activePanel) {
-      await lazyOpenPanel(state.activePanel, state.selectedTaskId, els);
-    }
+    await appRenderer.schedule(['sidebar', 'main', 'panel'], { immediate: true });
 
     if (!includeBackgroundShards) {
       setPendingUpdateHint(false);

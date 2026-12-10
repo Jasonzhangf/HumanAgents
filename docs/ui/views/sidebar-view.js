@@ -58,7 +58,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
   const isPinned = !isGlobal && pinnedSet.has(pinKey);
   const isHistorySel = state.viewMode === 'history' && ((isGlobal && state.historyScope?.kind === 'ceo') || (!isGlobal && state.historyScope?.kind === 'project' && state.historyScope?.projId === p.id));
   const isMemSel = state.viewMode === 'memory-approvals' && ((isGlobal && state.memoryApprovalProjId === null) || (!isGlobal && state.memoryApprovalProjId === p.id));
-  const snap = statusSnap || computeStatusSnapshot(state.allTasks, state.globalProjects, state.workspaces);
+  const snap = statusSnap || computeStatusSnapshot(state.allTasks, state.globalProjects, state.workspaces, state.authoritativeProjection);
   const projStatus = selectProjectStatus(snap, p.id);
   const projLiveCount = projStatus.liveCount;
   const projWaitingCount = projStatus.waitingCount;
@@ -144,12 +144,10 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
             : (isAuditor ? liveAuditorTasks : agentStatus.activeTasks);
           const liveRtCount = (isImplicit || isAuditor) ? liveAgentTasks.length : agentStatus.liveCount;
           const isAct = state.viewMode === 'agent' && state.activePanel !== 'board' && state.agentKey === a.key && (!(isImplicit || isAuditor) || !state.selectedTaskId);
-          const rtStatus = (isImplicit && liveAgentTasks.length === 0 && agentStatus.runtimeStatus === 'busy')
-            ? 'online'
-            : (isAuditor && liveAuditorTasks.length > 0 ? 'busy' : agentStatus.runtimeStatus);
-          const statusLabel = (isImplicit && liveAgentTasks.length === 0 && agentStatus.runtimeStatus === 'busy')
-            ? '空闲'
-            : ((isImplicit || isAuditor) && liveAgentTasks.length > 0 ? `忙碌 (${liveAgentTasks.length})` : agentStatus.shortLabel);
+          const rtStatus = isAuditor && liveAuditorTasks.length > 0 ? 'busy' : agentStatus.runtimeStatus;
+          const statusLabel = (isAuditor && liveAuditorTasks.length > 0)
+            ? `忙碌 (${liveAuditorTasks.length})`
+            : agentStatus.shortLabel;
           // Implicit Orchestrator and Project Auditor render concurrent runtime / audit branches under their row.
           const nestedRts = (isImplicit && liveAgentTasks.length > 0)
             ? `<div class="implicit-rt-list">${liveAgentTasks.map((rt) => {
@@ -284,7 +282,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
 }
 
 export function renderSidebar(globalProjListEl, workspaceTreeEl) {
-  const statusSnap = computeStatusSnapshot(state.allTasks, state.globalProjects, state.workspaces);
+  const statusSnap = computeStatusSnapshot(state.allTasks, state.globalProjects, state.workspaces, state.authoritativeProjection);
   const globalLiveCount = statusSnap.globalLiveCount;
   const remoteNodes = (Array.isArray(state.clusterNodes) ? state.clusterNodes : [])
     .filter((n) => !n.isSelf && (n.hasHumanAgent === true || Boolean(n.daemonVersion)));
