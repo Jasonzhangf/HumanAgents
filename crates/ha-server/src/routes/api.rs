@@ -5,6 +5,7 @@ pub use super::design::*;
 pub use super::memory::*;
 pub use super::patrol_cluster::*;
 pub use super::providers::*;
+pub use super::resource_op::*;
 pub use super::system::*;
 pub use super::tasks::*;
 pub use super::tickets_bugs::*;

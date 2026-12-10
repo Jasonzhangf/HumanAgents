@@ -7,6 +7,7 @@ mod design;
 mod memory;
 mod patrol_cluster;
 mod providers;
+mod resource_op;
 mod system;
 mod tasks;
 mod tickets_bugs;

@@ -197,9 +197,10 @@ const del = (url, body) => requestJson(url, body === undefined ? { method: 'DELE
 const aPost = (url, body) => anchorRequestJson(url, body === undefined ? { method: 'POST' } : { method: 'POST', body: JSON.stringify(body) });
 const aPatch = (url, body) => anchorRequestJson(url, { method: 'PATCH', body: JSON.stringify(body) });
 const aPut = (url, body) => anchorRequestJson(url, { method: 'PUT', body: JSON.stringify(body) });
-const aDel = (url) => aDel(url);
+const aDel = (url) => anchorRequestJson(url, { method: 'DELETE' });
 
 export const apiClient = {
+  execOp: (resource, id, op, params = {}) => post(`/api/op/${encodeURIComponent(resource)}/${encodeURIComponent(id)}`, { op, ...params }),
   getDaemonMeta: () => requestJson('/api/meta').catch(() => null),
   getNodes: () => anchorRequestJson('/api/nodes').catch(() => null),
   updateNodeNickname: (nodeId, nickname) => aPatch(`/api/nodes/${encodeURIComponent(nodeId)}`, { nickname: String(nickname || '') }),
