@@ -8,6 +8,7 @@ import {
   isTaskQueued,
   isTaskReadyForReview,
   isTaskRunning,
+  isTaskTerminal,
   isTaskWaitingOrBlocked,
 } from './op-table.js';
 
@@ -71,7 +72,12 @@ function ownActivityIso(task) {
 
 function inferStuckStep(task) {
   if (!task) return '处理中';
-  if (isTaskQueued(task)) return '排队等待执行槽位';
+  if (isTaskQueued(task)) {
+    if (Array.isArray(task.dependsOn) && task.dependsOn.length > 0) {
+      return '等待前置 DAG 依赖完成';
+    }
+    return '排队等待执行槽位';
+  }
   const planSteps = Array.isArray(task.planSteps) ? task.planSteps : [];
   const activeStep = planSteps.find((s) => s?.status === 'in_progress');
   if (activeStep?.title) return `计划步骤：${String(activeStep.title).trim()}`;
@@ -109,6 +115,14 @@ export function resolveTaskLastActivityAt(task, allTasks = []) {
 
 export function resolveCallChainStall(task, allTasks = [], thresholdSecs = STALL_SUSPECT_SECS) {
   if (!task || !LIVE_STATUSES.has(task.status) || task.waitingOnTimer) return null;
+  const deps = Array.isArray(task.dependsOn) ? task.dependsOn : [];
+  if (isTaskQueued(task) && deps.length > 0 && Array.isArray(allTasks) && allTasks.length > 0) {
+    const hasLiveDep = deps.some((depId) => {
+      const dep = allTasks.find((x) => x && x.taskId === depId);
+      return dep && !dep.archived && dep.stage !== 'closed' && !isTaskTerminal(dep);
+    });
+    if (hasLiveDep) return null;
+  }
   const lastIso = resolveTaskLastActivityAt(task, allTasks);
   const lastMs = parseTsMs(lastIso);
   const idleSecs = Number.isFinite(lastMs)

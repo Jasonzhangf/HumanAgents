@@ -449,6 +449,27 @@ impl KernelRuntime {
 
         // Walk live call-chain subtree under `snap.task_id` to find true latest activity & any stalled leaf.
         let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let has_active_upstream_dep = |t: &TaskSnapshot| -> bool {
+            matches!(t.status, TaskStatus::Queued | TaskStatus::Created)
+                && t.depends_on.iter().any(|dep_id| {
+                    st.tasks.get(dep_id).is_some_and(|dep| {
+                        !dep.archived
+                            && dep.stage != Some(TaskStage::Closed)
+                            && matches!(
+                                Self::effective_task_status_in_state(&st, dep),
+                                TaskStatus::Created
+                                    | TaskStatus::Queued
+                                    | TaskStatus::Running
+                                    | TaskStatus::Waiting
+                                    | TaskStatus::Blocked
+                                    | TaskStatus::ReadyForReview
+                            )
+                    })
+                })
+        };
+        if has_active_upstream_dep(snap) {
+            return (own_ts, None);
+        }
         let mut queue: std::collections::VecDeque<(String, Vec<String>)> =
             std::collections::VecDeque::new();
         let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -499,6 +520,9 @@ impl KernelRuntime {
             }
             if cur_id != snap.task_id && !has_live_child {
                 if let Some(leaf) = st.tasks.get(&cur_id) {
+                    if has_active_upstream_dep(leaf) {
+                        continue;
+                    }
                     let leaf_eff = Self::effective_task_status_in_state(&st, leaf);
                     let (ldt, lts) = node_last_activity(leaf);
                     let lidle = now.signed_duration_since(ldt).num_seconds().max(0) as u64;
