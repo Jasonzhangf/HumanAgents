@@ -92,18 +92,35 @@ impl KernelRuntime {
                     Ok(o) => o,
                     Err(e) => return Some(err(format!("invalid browser.op `op`: {e}"))),
                 };
+                let non_empty_str = |key: &str| -> Option<String> {
+                    call.arguments
+                        .get(key)
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                };
                 let req = ha_operators::browser_bridge_op::BrowserOpRequest {
                     request_id: format!("bop-{}", uuid::Uuid::new_v4()),
                     session_id: session_id.to_string(),
                     op,
-                    url: call.arguments.get("url").and_then(|v| v.as_str()).map(String::from),
-                    selector: call.arguments.get("selector").and_then(|v| v.as_str()).map(String::from),
-                    text: call.arguments.get("text").and_then(|v| v.as_str()).map(String::from),
-                    script: call.arguments.get("script").and_then(|v| v.as_str()).map(String::from),
-                    timeout_ms: call.arguments.get("timeoutMs").and_then(|v| v.as_u64()),
-                    reason: call.arguments.get("reason").and_then(|v| v.as_str()).map(String::from),
-                    space_name: call.arguments.get("spaceName").and_then(|v| v.as_str()).map(String::from),
-                    cdp_port: call.arguments.get("cdpPort").and_then(|v| v.as_u64()).map(|p| p as u16),
+                    url: non_empty_str("url"),
+                    selector: non_empty_str("selector"),
+                    text: non_empty_str("text"),
+                    script: non_empty_str("script"),
+                    timeout_ms: call
+                        .arguments
+                        .get("timeoutMs")
+                        .and_then(|v| v.as_u64())
+                        .filter(|&ms| ms > 0),
+                    reason: non_empty_str("reason"),
+                    space_name: non_empty_str("spaceName"),
+                    cdp_port: call
+                        .arguments
+                        .get("cdpPort")
+                        .and_then(|v| v.as_u64())
+                        .filter(|&p| p > 0 && p <= u16::MAX as u64)
+                        .map(|p| p as u16),
                     requester_device_id: None,
                 };
                 match self.browser_exec(device, req).await {

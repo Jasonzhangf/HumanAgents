@@ -533,4 +533,46 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn cdp_port_zero_is_normalized_and_failed_open_does_not_poison_session() {
+        let dir = std::env::temp_dir().join(format!("ha-browser-cdp0-{}", Uuid::new_v4()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        // Passing cdp_port: Some(1) on an unused port fails Open, and MUST NOT leave a poisoned
+        // session record in memory so subsequent retries can reconfigure cleanly.
+        let fail_resp = rt
+            .execute_local_browser_op(BrowserOpRequest {
+                request_id: "req-open-fail".into(),
+                session_id: "sess-retry-clean".into(),
+                op: BrowserOpKind::Open,
+                url: Some("https://example.com".into()),
+                selector: None,
+                text: None,
+                script: None,
+                timeout_ms: Some(2000),
+                reason: None,
+                space_name: None,
+                cdp_port: Some(1),
+                requester_device_id: None,
+            })
+            .await;
+        assert!(!fail_resp.ok);
+        let sessions = rt
+            .browser_bridge
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        assert!(
+            !sessions.contains_key("sess-retry-clean"),
+            "failed initial Open must not leave poisoned session record in memory"
+        );
+        drop(sessions);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

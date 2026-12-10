@@ -514,7 +514,8 @@ export const apiClient = {
   getTaskTrace: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/trace`),
   getTaskJournal: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/journal`),
   requestRawJson: async (url, opts) => {
-    const res = await fetch(url, opts);
+    const resolved = /^https?:\/\//i.test(String(url || '')) ? url : buildDaemonUrl(url);
+    const res = await fetch(resolved, opts);
     const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
     return { status: res.status, data };
   },

@@ -81,6 +81,56 @@ impl KernelRuntime {
             );
         }
 
+        // Also include online Cluster peers with direct HTTP endpoints (e.g. coder2) that may not
+        // have a separate ZTerm browser-bridge registration, deduped case-insensitively by deviceId.
+        let cluster_peers = self.read_cluster().peers.clone();
+        for (peer_key, peer) in cluster_peers {
+            if !peer.online {
+                continue;
+            }
+            let has_http = peer
+                .endpoint_url
+                .as_deref()
+                .map(|u| u.starts_with("http://") || u.starts_with("https://"))
+                .unwrap_or(false);
+            if !has_http {
+                continue;
+            }
+            let peer_id = if !peer.node_id.trim().is_empty() {
+                peer.node_id.clone()
+            } else {
+                peer_key
+            };
+            let already = nodes.iter().any(|n| {
+                n.get("deviceId")
+                    .and_then(|v| v.as_str())
+                    .map(|id| id.eq_ignore_ascii_case(&peer_id))
+                    .unwrap_or(false)
+            });
+            if !already {
+                nodes.push(json!({
+                    "deviceId": peer_id,
+                    "deviceName": format!("{} ({} {})", peer.node_id, peer.os, peer.arch),
+                    "isLocal": false,
+                    "online": true,
+                    "capabilities": ["ego-browser", "chrome-cdp"],
+                    "metadata": {
+                        "transport": "cluster-http",
+                        "endpointUrl": peer.endpoint_url,
+                        "sessions": []
+                    }
+                }));
+            }
+        }
+        // Always sort local device first so UI defaults to local Mac instead of an OpenWrt router.
+        nodes.sort_by_key(|n| {
+            if n.get("isLocal").and_then(|v| v.as_bool()) == Some(true) {
+                0u8
+            } else {
+                1u8
+            }
+        });
+
         json!({
             "ok": true,
             "ztermAvailable": true,
@@ -142,11 +192,14 @@ impl KernelRuntime {
             };
         }
 
-        // Ensure session record exists
-        let (backend, space_name, cdp_port, cdp_target_id, lease_id, mut stream_target_id) = {
+        // Ensure session record exists; normalize cdp_port == 0 as unset so ego-browser is preferred
+        // when available and retries with valid cdp_port > 0 update the session cleanly.
+        let valid_cdp_port = req.cdp_port.filter(|&p| p > 0);
+        let (was_new_session, backend, space_name, cdp_port, cdp_target_id, lease_id, mut stream_target_id) = {
             let mut sessions = self.browser_bridge.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            let was_new = !sessions.contains_key(&req.session_id);
             let rec = sessions.entry(req.session_id.clone()).or_insert_with(|| {
-                let backend = if req.cdp_port.is_some() {
+                let backend = if valid_cdp_port.is_some() {
                     "chrome-cdp".to_string()
                 } else if ego_browser_available() {
                     "ego-browser".to_string()
@@ -160,7 +213,7 @@ impl KernelRuntime {
                         .clone()
                         .unwrap_or_else(|| format!("ha-{}", req.session_id)),
                     backend,
-                    cdp_port: req.cdp_port,
+                    cdp_port: valid_cdp_port,
                     cdp_target_id: None,
                     stream_target_id: None,
                     requester_device_id: req.requester_device_id.clone(),
@@ -170,13 +223,23 @@ impl KernelRuntime {
                     arbitrator: BrowserSessionArbitrator::new(format!("lease-{}", Uuid::new_v4())),
                 }
             });
+            if let Some(port) = valid_cdp_port {
+                rec.cdp_port = Some(port);
+                rec.backend = "chrome-cdp".to_string();
+            } else if rec.cdp_port == Some(0) {
+                rec.cdp_port = None;
+                if ego_browser_available() {
+                    rec.backend = "ego-browser".to_string();
+                }
+            }
             if req.requester_device_id.is_some() {
                 rec.requester_device_id = req.requester_device_id.clone();
             }
             (
+                was_new,
                 rec.backend.clone(),
                 rec.space_name.clone(),
-                rec.cdp_port.unwrap_or(9222),
+                rec.cdp_port.filter(|&p| p > 0).unwrap_or(9222),
                 rec.cdp_target_id.clone(),
                 rec.arbitrator.lease_id.clone(),
                 rec.stream_target_id.clone(),
@@ -358,10 +421,10 @@ impl KernelRuntime {
         // Complete atomic op and check whether TakeoverPending now hands off to HumanControl
         let (post_action, final_mode, final_rev, post_snapshot_rec) = {
             let mut sessions = self.browser_bridge.sessions.lock().unwrap_or_else(|e| e.into_inner());
-            if req.op == BrowserOpKind::Close {
+            if req.op == BrowserOpKind::Close || (was_new_session && req.op == BrowserOpKind::Open && exec_res.is_err()) {
                 let removed = sessions.remove(&req.session_id);
                 (
-                    GateAction::UnlockOpen,
+                    if req.op == BrowserOpKind::Close { GateAction::UnlockOpen } else { GateAction::None },
                     BrowserControlMode::AgentActive,
                     removed.as_ref().map(|r| r.arbitrator.lease_revision).unwrap_or(0),
                     removed,
