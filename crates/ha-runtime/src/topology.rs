@@ -193,10 +193,15 @@ impl KernelRuntime {
                     .map(|tkt| terminal_ticket_ids.contains(tkt))
                     .unwrap_or(false);
                 if ref_task_terminal || ref_ticket_terminal {
-                    it.status = InboxItemStatus::Done;
-                    it.updated_at = now.clone();
-                    inbox_auto_completed += 1;
-                    dirty = true;
+                    if let Ok(next_st) = ha_operators::fsm::evaluate_inbox_transition(
+                        it.status,
+                        ha_operators::fsm::InboxOp::Complete,
+                    ) {
+                        it.status = next_st;
+                        it.updated_at = now.clone();
+                        inbox_auto_completed += 1;
+                        dirty = true;
+                    }
                     continue;
                 }
                 if it.status == InboxItemStatus::Claimed {
@@ -219,12 +224,17 @@ impl KernelRuntime {
                         })
                         .unwrap_or(false);
                     if !claimer_alive && !ref_task_alive {
-                        it.status = InboxItemStatus::Queued;
-                        it.claimed_by_task_id = None;
-                        it.claimed_at = None;
-                        it.updated_at = now.clone();
-                        inbox_requeued_orphan_claims += 1;
-                        dirty = true;
+                        if let Ok(next_st) = ha_operators::fsm::evaluate_inbox_transition(
+                            it.status,
+                            ha_operators::fsm::InboxOp::Release,
+                        ) {
+                            it.status = next_st;
+                            it.claimed_by_task_id = None;
+                            it.claimed_at = None;
+                            it.updated_at = now.clone();
+                            inbox_requeued_orphan_claims += 1;
+                            dirty = true;
+                        }
                     }
                 }
             }

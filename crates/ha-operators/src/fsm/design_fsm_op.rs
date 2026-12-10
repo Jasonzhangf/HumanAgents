@@ -97,6 +97,7 @@ const ALL_DESIGN_ROUND_OPS: &[DesignRoundOp] = &[
     DesignRoundOp::Complete,
     DesignRoundOp::Fail,
 ];
+// @table:transitions object=DesignRound module=design initial=Authoring,Failed terminal=Completed,Failed
 const DESIGN_ROUND_TRANSITIONS: &[TransitionRule<DesignRoundStatus, DesignRoundOp>] = &[
     TransitionRule::new(DesignRoundStatus::Authoring, DesignRoundOp::BeginReview, DesignRoundStatus::Reviewing),
     TransitionRule::new(DesignRoundStatus::Reviewing, DesignRoundOp::BeginReview, DesignRoundStatus::Reviewing),

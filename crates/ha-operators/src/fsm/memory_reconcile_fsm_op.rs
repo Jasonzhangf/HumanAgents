@@ -38,6 +38,7 @@ const ALL_RUN_OPS: &[MemoryReconcileRunOp] = &[
     MemoryReconcileRunOp::Fail,
 ];
 
+// @table:transitions object=MemoryReconcile module=memory-reconcile initial=Running terminal=Completed,Failed
 const MEMORY_RECONCILE_RUN_TRANSITIONS: &[TransitionRule<
     MemoryReconcileRunState,
     MemoryReconcileRunOp,

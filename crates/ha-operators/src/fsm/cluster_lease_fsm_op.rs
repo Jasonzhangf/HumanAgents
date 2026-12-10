@@ -18,6 +18,7 @@ const ALL_CROSS_MACHINE_TICKET_OPS: &[CrossMachineTicketOp] = &[
     CrossMachineTicketOp::Complete,
     CrossMachineTicketOp::Block,
 ];
+// @table:transitions object=CrossMachineTicket module=cluster-lease initial=Dispatched terminal=Completed
 const CROSS_MACHINE_TICKET_TRANSITIONS: &[TransitionRule<CrossMachineTicketStatus, CrossMachineTicketOp>] = &[
     TransitionRule::new(CrossMachineTicketStatus::Dispatched, CrossMachineTicketOp::Accept, CrossMachineTicketStatus::Accepted),
     TransitionRule::new(CrossMachineTicketStatus::Dispatched, CrossMachineTicketOp::Complete, CrossMachineTicketStatus::Completed),

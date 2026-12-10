@@ -23,6 +23,7 @@ import {
   renderCheckpoint3LayerItem,
 } from './win-tree.js';
 import { renderDiffLines } from './changes-modal.js';
+import { isTaskActiveRun, isTaskLive, isTaskReopenable } from '../operators/op-table.js';
 import { formatDurationMs } from '../operators/shell-tool.js';
 import { isHumanApprovalRequired, resolveExecutionPhase } from '../operators/status-selector.js';
 import { TASK_STATUS_META, resolveStatusMeta } from '../operators/op-table.js';
@@ -234,7 +235,7 @@ export function renderSubtasksHtml(subtasks) {
 
 export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const expandLatestSummary = Boolean(opts.expandLatestSummary);
-  const isRunning = ['created', 'queued', 'running'].includes(t.status);
+  const isRunning = isTaskActiveRun(t);
   const isActivelyRunning = t.status === 'running';
   const borderClass = t.status === 'succeeded' ? 'succeeded' : (t.status === 'failed' || t.status === 'blocked') ? 'failed' : (isActivelyRunning ? 'active-run' : '');
   const retryHtml = t.retryCount > 0 ? `<div class="task-meta">已自动退避重试 ${t.retryCount} 次</div>` : '';
@@ -379,14 +380,14 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
           <div class="ask-question-label">内部协调中（无需人工审批）· 已回传至 ${esc(relayOwnerLabel)} 自动处理</div>
         </div>`)
     : '';
-  const isLiveTask = ['created', 'queued', 'running', 'waiting', 'blocked'].includes(t.status);
+  const isLiveTask = isTaskLive(t);
   const subtasks = getSubtasksForRoot(t.taskId, opts.taskPool);
-  const hasLiveSubtasks = subtasks.some((s) => ['created', 'queued', 'running', 'waiting', 'blocked'].includes(s.status));
+  const hasLiveSubtasks = subtasks.some((s) => isTaskLive(s));
   const isAgentIssued = Boolean(t.parentTaskId) || Boolean(t.creatorId && t.creatorId !== 'user');
   // Consume backend FSM `availableOperations` as the single source of truth for action buttons.
-  const canStop = isTaskOpEnabled(t, 'stop', ['created', 'queued', 'running', 'waiting', 'blocked'].includes(t.status));
+  const canStop = isTaskOpEnabled(t, 'stop', isTaskLive(t));
   const canResume = !isRunning && isTaskOpEnabled(t, 'resume', t.status === 'blocked');
-  const canReopen = isTaskOpEnabled(t, 'reopen', ['stopped', 'failed'].includes(t.status)) && t.status !== 'succeeded';
+  const canReopen = isTaskOpEnabled(t, 'reopen', isTaskReopenable(t)) && t.status !== 'succeeded';
   const canUserClose = isTaskOpEnabled(t, 'close', t.status === 'ready_for_review' && !isAgentIssued && !hasLiveSubtasks);
   const canArchive = isTaskOpEnabled(t, 'archive', !isLiveTask);
   const statusMeta = resolveStatusMeta(t.status, TASK_STATUS_META, { dot: '', borderClass: '', terminalLabel: '■ 已停止' });
@@ -466,7 +467,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
     const liveIcon = isActivelyRunning
       ? '<span class="codex-live-spinner" aria-hidden="true"></span>'
       : '<span class="codex-queued-dot" aria-hidden="true">◷</span>';
-    const liveSubCount = subtasks.filter((st) => ['created', 'queued', 'running', 'waiting', 'blocked'].includes(st?.status)).length;
+    const liveSubCount = subtasks.filter((st) => isTaskLive(st)).length;
     const subBadgeLabel = liveSubCount > 0
       ? `${liveSubCount}/${subtasks.length} 活跃子任务`
       : `${subtasks.length} 已结子任务`;

@@ -90,6 +90,7 @@ const ALL_TASK_OPS: &[TaskOp] = &[
     TaskOp::AcceptHumanReply,
 ];
 
+// @table:transitions object=Task module=task-lifecycle initial=Created,ReadyForReview terminal=Archived,ClosedSucceeded,ClosedStopped,ClosedOther,Failed,Stopped
 const TASK_TRANSITIONS: &[TransitionRule<TaskLifecycleState, TaskOp>] = &[
     // Archived: only Unarchive is legal
     TransitionRule::new(TaskLifecycleState::Archived, TaskOp::Unarchive, TaskLifecycleState::ClosedOther),

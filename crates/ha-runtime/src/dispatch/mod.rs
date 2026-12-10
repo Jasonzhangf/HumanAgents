@@ -22,6 +22,7 @@ enum KernelToolGroup {
     EdgeTools,
 }
 
+// @table:routes protocol=kernel_tool module=dispatch
 const KERNEL_TOOL_ROUTES: &[(&str, KernelToolGroup)] = &[
     // Task lifecycle & planning
     ("task.create", KernelToolGroup::Task),

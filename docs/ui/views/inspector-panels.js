@@ -17,7 +17,18 @@ import {
 } from '../operators/task-tree.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
 import { deferIfEditing } from '../operators/render-guard.js';
-import { renderOpButtons } from '../operators/op-table.js';
+import {
+  isBugClosed,
+  isBugDispatchable,
+  isBugPending,
+  isTaskActiveRun,
+  isTaskLive,
+  isTicketDone,
+  isTicketFailed,
+  renderOpButtons,
+  resolveTaskCardStatusClass,
+  resolveTicketCardClass,
+} from '../operators/op-table.js';
 import {
   isShellWrapperTool,
   resolveToolDisplay,
@@ -287,10 +298,8 @@ export async function openPanel(kind, taskId, els) {
       const tag = opts.tag || '';
       const childCnt = directChildren(tk.taskId).length;
       const ckptCnt = Array.isArray(tk.checkpoints) ? tk.checkpoints.length : (tk.checkpoint ? 1 : 0);
-      const statusCls = ['running', 'queued'].includes(tk.status)
-        ? 'live'
-        : (['failed', 'blocked'].includes(tk.status) ? 'fail' : (tk.status === 'succeeded' ? 'done' : ''));
-      const isNodeLive = ['running', 'queued', 'created'].includes(tk.status);
+      const statusCls = resolveTaskCardStatusClass(tk);
+      const isNodeLive = isTaskActiveRun(tk);
       const nodeLastAct = isNodeLive ? renderLastActivitySpanHtml(tk, allList, { prefix: '最近执行 ', compact: true }) : '';
       const nodeStallBadge = isNodeLive ? renderStallBadgeHtml(tk, allList) : '';
       const nodeStallBanner = isNodeLive ? renderStallDiagnosisBannerHtml(tk, allList, { compact: true }) : '';
@@ -395,7 +404,7 @@ export async function openPanel(kind, taskId, els) {
         || { taskId: targetTaskId, title: targetTaskId, status: 'running' };
       const entries = Array.isArray(journalRes?.entries) ? journalRes.entries : [];
       const { rowsHtml, metaText, liveModel, liveProv } = buildTaskJournalStreamView(task, entries);
-      const isLive = ['created', 'queued', 'running', 'waiting', 'blocked'].includes(task.status);
+      const isLive = isTaskLive(task);
 
       panelTitleEl.textContent = task.title ? `${task.title}` : `推理过程 · ${targetTaskId}`;
       const actorBadge = task.title || formatOwnerLabel(task.currentOwner || task.agentKey || '');
@@ -591,8 +600,6 @@ export async function openPanel(kind, taskId, els) {
       blocked: ['受阻', 'track-blocked'],
     };
     const ticketStatusFilter = targetContentEl.dataset.ticketStatusFilter || 'all';
-    const isTicketDone = (st) => ['resolved', 'closed', 'succeeded'].includes(st);
-    const isTicketFailed = (st) => ['failed', 'blocked', 'rejected'].includes(st);
     const isTicketActive = (st) => !isTicketDone(st) && !isTicketFailed(st);
     const activeTicketCnt = structuredTickets.filter((tk) => isTicketActive(String(tk.status || '').toLowerCase())).length;
     const doneTicketCnt = structuredTickets.filter((tk) => isTicketDone(String(tk.status || '').toLowerCase())).length;
@@ -615,7 +622,7 @@ export async function openPanel(kind, taskId, els) {
         ? (state.allTasks || []).find((t) => t.taskId === linkedTaskId)
         : liveTaskByTicketId.get(tk.ticketId);
       const resolution = String(tk.resolution || tk.summary || '').trim();
-      const statusCardCls = ['in_progress', 'open'].includes(tk.status) ? 'live' : (['blocked', 'rejected'].includes(tk.status) ? 'fail' : 'done');
+      const statusCardCls = resolveTicketCardClass(tk);
       const kindLabelMap = {
         simple: '简单任务',
         simple_task: '简单任务',
@@ -705,7 +712,7 @@ export async function openPanel(kind, taskId, els) {
         const fromLabel = formatOwnerLabel(tk.creatorId || 'user');
         const toLabel = formatOwnerLabel(tk.currentOwner || tk.agentKey || '');
         const kids = (state.allTasks || []).filter((c) => c.parentTaskId === tk.taskId);
-        const statusCls = ['running', 'queued'].includes(tk.status) ? 'live' : (['failed', 'blocked'].includes(tk.status) ? 'fail' : (tk.status === 'succeeded' ? 'done' : ''));
+        const statusCls = resolveTaskCardStatusClass(tk);
         const timeLabel = formatTimelineTime(tk.updatedAt || tk.createdAt);
         return `
           <div class="flow-ticket-card timeline-item ${statusCls}">
@@ -842,16 +849,16 @@ export async function openPanel(kind, taskId, els) {
         });
       }, 1000);
     };
-    const openCount = allLedgerBugs.filter((b) => !['resolved', 'closed'].includes(b.status)).length;
-    const pendingCount = allLedgerBugs.filter((b) => ['open', 'reopened'].includes(b.status)).length;
-    const closedCount = allLedgerBugs.filter((b) => ['resolved', 'closed'].includes(b.status)).length;
+    const openCount = allLedgerBugs.filter((b) => !isBugClosed(b)).length;
+    const pendingCount = allLedgerBugs.filter((b) => isBugPending(b)).length;
+    const closedCount = allLedgerBugs.filter((b) => isBugClosed(b)).length;
     const bugCount = allLedgerBugs.filter((b) => b.kind === 'bug').length;
     const featCount = allLedgerBugs.filter((b) => b.kind === 'feature').length;
 
     const ledgerBugs = allLedgerBugs.filter((b) => {
-      const isClosed = ['resolved', 'closed'].includes(b.status);
+      const isClosed = isBugClosed(b);
       if (statusFilter === 'open') return !isClosed;
-      if (statusFilter === 'pending') return ['open', 'reopened'].includes(b.status);
+      if (statusFilter === 'pending') return isBugPending(b);
       if (statusFilter === 'closed') return isClosed;
       return true;
     });
@@ -860,7 +867,7 @@ export async function openPanel(kind, taskId, els) {
       state.selectedBugIds = new Set();
     }
     const validDispatchableIds = new Set(
-      allLedgerBugs.filter((b) => !['resolved', 'closed'].includes(b.status)).map((b) => b.bugId),
+      allLedgerBugs.filter((b) => !isBugClosed(b)).map((b) => b.bugId),
     );
     for (const id of Array.from(state.selectedBugIds)) {
       if (!validDispatchableIds.has(id)) state.selectedBugIds.delete(id);
@@ -1186,7 +1193,7 @@ export async function openPanel(kind, taskId, els) {
       resolved: '已解决',
       closed: '已关闭',
     };
-    const dispatchableBugs = sortedLedgerBugs.filter((b) => !['in_progress', 'resolved', 'closed'].includes(b.status));
+    const dispatchableBugs = sortedLedgerBugs.filter((b) => isBugDispatchable(b));
     const top5Count = Math.min(5, dispatchableBugs.length);
     const batchBarHtml = dispatchableBugs.length > 0
       ? `
@@ -1208,7 +1215,7 @@ export async function openPanel(kind, taskId, els) {
     const listHtml = sortedLedgerBugs.length === 0
       ? '<div class="msg system">当前范围暂无匹配的 Bug / Feature 记录。</div>'
       : `${batchBarHtml}<div class="bug-ledger-list">${sortedLedgerBugs.map((b) => {
-          const isClosed = ['resolved', 'closed'].includes(b.status);
+          const isClosed = isBugClosed(b);
           const isInProgress = b.status === 'in_progress';
           const sev = resolveBugSeverity(b);
           const sevBadge = `<span class="bug-sev-pill is-${esc(sev)}">${esc(sev.toUpperCase())}</span>`;
@@ -1235,7 +1242,7 @@ export async function openPanel(kind, taskId, els) {
             }),
           );
           const latestAudit = bugAuditTasks[0] || null;
-          const auditRunning = latestAudit && ['created', 'queued', 'running'].includes(latestAudit.status);
+          const auditRunning = latestAudit && isTaskActiveRun(latestAudit);
           const auditDone = latestAudit && latestAudit.status === 'succeeded';
           const auditSummary = String(latestAudit?.checkpoint?.summary || latestAudit?.resultSummary || '').trim();
           const auditPanelHtml = auditRunning
