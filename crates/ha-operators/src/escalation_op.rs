@@ -52,7 +52,7 @@ pub fn build_escalation_chain_for_origin(
     requested_by: &str,
     project_id: Option<&str>,
     origin: &str,
-    kind: &ApprovalKind,
+    _kind: &ApprovalKind,
 ) -> (Vec<String>, String, bool) {
     let mut chain: Vec<String> = Vec::new();
     let mut push_uniq = |s: String| {
@@ -81,16 +81,10 @@ pub fn build_escalation_chain_for_origin(
         ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
     );
     let (current_approver, requires_human) = if is_explicit_or_ceo {
-        match kind {
-            ApprovalKind::Permission => {
-                if origin == DEFAULT_CEO_AGENT_KEY {
-                    (DEFAULT_CEO_AGENT_KEY.to_string(), true)
-                } else {
-                    (origin.to_string(), true)
-                }
-            }
-            ApprovalKind::Feedback => (origin.to_string(), true),
-        }
+        // Explicit / CEO are human-facing orchestrators: their escalations (`ask.user` or
+        // `permission.request`) route directly to `"human"`, NEVER bounced onto `global:ceo`
+        // or back onto themselves.
+        ("human".to_string(), true)
     } else {
         // Project-local Implicit/Memory requesters MUST route first to their OWN project's
         // Explicit Manager (never to a foreign project's origin initiator that lacks authority
@@ -157,6 +151,21 @@ mod tests {
         assert!(!req_human);
         assert!(chain.contains(&"proj-a:explicit".to_string()));
         assert_eq!(chain.last().map(String::as_str), Some("human"));
+    }
+
+    #[test]
+    fn explicit_and_ceo_requesters_route_directly_to_human_even_when_origin_is_ceo() {
+        for (req_by, origin, kind) in [
+            ("proj-a:explicit", DEFAULT_CEO_AGENT_KEY, ApprovalKind::Permission),
+            ("proj-a:explicit", DEFAULT_CEO_AGENT_KEY, ApprovalKind::Feedback),
+            ("proj-a:explicit", "proj-a:explicit", ApprovalKind::Permission),
+            (DEFAULT_CEO_AGENT_KEY, DEFAULT_CEO_AGENT_KEY, ApprovalKind::Permission),
+        ] {
+            let (_chain, approver, req_human) =
+                build_escalation_chain_for_origin(req_by, Some("proj-a"), origin, &kind);
+            assert_eq!(approver, "human", "req_by={req_by} origin={origin} kind={kind:?}");
+            assert!(req_human, "req_by={req_by} origin={origin} kind={kind:?}");
+        }
     }
 
     #[test]

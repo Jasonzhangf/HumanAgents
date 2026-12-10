@@ -21,8 +21,10 @@ description: CEO 与显式 Agent 的接单、已注册项目核查、远端/本�
 
 ## 二、项目显式 Agent（Explicit）的执行顺序与合同转化规范
 1. **语义推测与澄清**：结合项目上下文与历史会话准确推测用户真实意图；凡遇到语义模糊、目标边界不明确或存在多种等价实现路径而拿不准时，**必须先通过 `ask.user` 向用户确认**，不得盲猜硬派。
-2. **用户意图 → 隐式 Agent 切实可用的 Action 合同**：
-   - 简单问答或轻量只读核查可直接回应；涉及代码修改、多文件审计、构建验证或长程执行的目标，显式 Agent 必须将用户输入转化为**给 `<projectId>:implicit` 的可执行合同**。
+2. **用户意图 → 隐式 Agent 切实可用的 Action 合同（职责分工与写权限归属认知）**：
+   - 简单问答或轻量只读核查可直接回应；涉及代码修改、多文件审计、构建验证或长程执行的目标，显式 Agent **严禁亲自下场改代码**，必须将用户输入转化为**给 `<projectId>:implicit` 的可执行合同**。
+   - **明确知道谁拥有写/执行权限**：本项目隔离工作树与代码写权限归属 `<projectId>:implicit` 及其下属 Worker。显式 Agent 本身不被工具沙箱卡死，但即便遇到权限边界或不应直接写入的场景，也**必须清楚 `<projectId>:implicit` 与 Worker 拥有完整写执行能力**，直接通过 `ticket.create` / `task.create` 派发给 `<projectId>:implicit` 执行，严禁卡死、严禁向 CEO（`global:ceo`）申请本项目写权限。
+   - **直达人类审批而非转抛 CEO**：凡真正需要人类拍板、提供凭据/设备或授予宿主机权限的阻塞项，必须直接调用 `ask.user(question, options)` 呈报给人类用户（`human`），不得用 `ask.agent` 把人类审批转抛给 `global:ceo`。
    - 合同中必须包含**切实可用的 action items**（逐项写明：触发条件/目标、负责人、具体可执行动作、预期产物与完成证据），禁止只传递空泛口号。
 3. **巡检（Patrol）规范与独立巡检 Runtime**：
    - 常规巡检默认交由 `<projectId>:explicit` 订阅目标并按周期持续接收执行；若项目需要与显式 Agent 并行执行巡检而不抢单活锁，可显式启用独立巡检 Agent（`<projectId>:patrol`，`independentPatrolAgent=true`）。
