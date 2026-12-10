@@ -122,30 +122,6 @@ pub fn resolve_next_fallback_provider_spec(
     None
 }
 
-/// Resolves the backup `(provider_id, optional_model)` for a task role when the primary provider fails.
-/// Returns `None` when failover is disabled or no distinct enabled backup provider exists.
-pub fn resolve_fallback_provider_spec(
-    role_key: &str,
-    failed_provider_id: &str,
-    subagent_defaults: &BTreeMap<String, SubagentDefaultConfig>,
-    provider_pool: &BTreeMap<String, ProviderPoolEntry>,
-    default_provider_id: Option<&str>,
-    default_model_id: Option<&str>,
-) -> Option<(String, Option<String>)> {
-    let mut tried = HashSet::new();
-    if !failed_provider_id.trim().is_empty() {
-        tried.insert(canonical_provider_id(failed_provider_id).to_string());
-    }
-    resolve_next_fallback_provider_spec(
-        role_key,
-        &tried,
-        subagent_defaults,
-        provider_pool,
-        default_provider_id,
-        default_model_id,
-    )
-}
-
 /// Resolves the effective model for a target `ProviderPoolEntry` without leaking another
 /// provider's default or role model across provider boundaries (e.g., failing over from
 /// `rcc-responses` / `deepseek-v4.1-flash` to `codex-oauth` / `gpt-6.1-terra`).

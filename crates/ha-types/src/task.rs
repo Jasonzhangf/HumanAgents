@@ -79,13 +79,6 @@ impl TaskStatus {
         matches!(self, Self::Succeeded | Self::Stopped | Self::Failed)
     }
 
-    pub fn is_inflight_child(self) -> bool {
-        matches!(
-            self,
-            Self::Created | Self::Queued | Self::Running | Self::Waiting | Self::Blocked
-        )
-    }
-
     pub fn is_live(self) -> bool {
         matches!(
             self,
@@ -404,10 +397,6 @@ impl TaskKind {
         }
     }
 
-    pub fn requires_bug_id(self) -> bool {
-        matches!(self, Self::Coding | Self::Debug | Self::Work)
-    }
-
     pub fn requires_plan_and_review(self) -> bool {
         matches!(self, Self::Coding | Self::Debug | Self::Work)
     }
@@ -551,11 +540,6 @@ impl TaskSnapshot {
     /// True when this task is a framework startup diagnostic or lifecycle guard task.
     pub fn is_system_diagnostic(&self) -> bool {
         self.task_category == TaskCategory::SystemDiagnostic
-    }
-
-    /// True when this task is a system notice / provider failure closure report.
-    pub fn is_system_notice(&self) -> bool {
-        self.task_category == TaskCategory::SystemNotice
     }
 
     /// True when post-task memory curation must skip this task (non-standard internal tasks
