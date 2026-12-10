@@ -682,7 +682,7 @@ impl KernelRuntime {
                     });
                 let provider_err = failed_task_err.or_else(|| {
                     let pid = default_provider_id.as_deref()?;
-                    if self.is_provider_circuit_open(pid) {
+                    if Self::is_provider_circuit_open_in_state(&st, pid) {
                         Some(ProviderErrHit {
                             task_id: tkt.linked_task_id.clone().unwrap_or_else(|| tkt.ticket_id.clone()),
                             code: "provider.circuit_open".into(),
@@ -1116,6 +1116,63 @@ mod tests {
         let res2 = rt.inspect_task_anomalies();
         assert!(res2["reportedProviderErrorTickets"].as_array().unwrap().is_empty());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Regression test (live deadlock 2026-12-09): Phase 4 ticket holder watchdog MUST NOT
+    /// re-acquire `self.state.read()` via `is_provider_circuit_open` while already holding
+    /// `self.read_state()`, which deadlocks under Rust's writer-fair RwLock whenever any
+    /// concurrent writer contends on `self.state`.
+    #[tokio::test]
+    async fn inspect_task_anomalies_does_not_deadlock_under_concurrent_writer() {
+        let (rt, dir) = isolated_runtime("anomaly-rwlock-no-deadlock");
+        let ws = rt.create_workspace("deadlock-proj", dir.to_str().unwrap());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+        {
+            let mut st = rt.write_state();
+            st.default_provider_id = Some("rcc-responses".into());
+        }
+        let stale_ts = (chrono::Utc::now() - chrono::Duration::seconds(600))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let mut tkt_data = BTreeMap::new();
+        tkt_data.insert("ticketId".into(), Value::String("tkt-deadlock-01".into()));
+        tkt_data.insert("projectId".into(), Value::String(proj_id.clone()));
+        tkt_data.insert("kind".into(), Value::String("simple".into()));
+        tkt_data.insert("title".into(), Value::String("orphan ticket with default provider".into()));
+        tkt_data.insert("description".into(), Value::String("regression test".into()));
+        tkt_data.insert("status".into(), Value::String("open".into()));
+        tkt_data.insert("assigneeAgentKey".into(), Value::String(explicit_key.clone()));
+        tkt_data.insert("fromAgentKey".into(), Value::String("user".into()));
+        tkt_data.insert("createdAt".into(), Value::String(stale_ts.clone()));
+        tkt_data.insert("updatedAt".into(), Value::String(stale_ts));
+        rt.store
+            .append(&rt.tickets_journal_path_for_test(), "ticket.created", tkt_data)
+            .unwrap();
+
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let rt_w = Arc::clone(&rt);
+        let stop_w = Arc::clone(&stop);
+        let writer = std::thread::spawn(move || {
+            while !stop_w.load(std::sync::atomic::Ordering::Relaxed) {
+                let st = rt_w.write_state();
+                drop(st);
+                std::thread::yield_now();
+            }
+        });
+
+        let rt_r = Arc::clone(&rt);
+        let handle = tokio::task::spawn_blocking(move || {
+            for _ in 0..40 {
+                let _ = rt_r.inspect_task_anomalies();
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), handle)
+            .await
+            .expect("inspect_task_anomalies must not deadlock on self.state RwLock")
+            .expect("inspect_task_anomalies task join");
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = writer.join();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

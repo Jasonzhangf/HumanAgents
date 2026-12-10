@@ -100,14 +100,21 @@ impl KernelRuntime {
         entry.failover_count = entry.failover_count.saturating_add(1);
     }
 
-    pub fn is_provider_circuit_open(&self, provider_id: &str) -> bool {
+    pub(crate) fn is_provider_circuit_open_in_state(
+        st: &crate::RuntimeState,
+        provider_id: &str,
+    ) -> bool {
         let canon = canonical_provider_id(provider_id);
         let now = now_epoch_ms();
-        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
         st.provider_health
             .get(canon)
             .map(|h| !is_provider_routable(h, now))
             .unwrap_or(false)
+    }
+
+    pub fn is_provider_circuit_open(&self, provider_id: &str) -> bool {
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+        Self::is_provider_circuit_open_in_state(&st, provider_id)
     }
 
     /// Global provider pool health tier (`Healthy` / `Degraded` / `Outage`).

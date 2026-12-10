@@ -198,12 +198,30 @@ impl KernelRuntime {
                 ha_operators::fsm::TaskOp::AcceptHumanReply,
             )
         };
-        let waiting_tid = task_id.map(ToString::to_string).or_else(|| {
-            self.list_tasks_for_agent(Some(eff_agent))
-                .into_iter()
-                .find(|t| is_waiting_on_human(&t.snapshot))
-                .map(|t| t.snapshot.task_id)
-        });
+        // Only auto-route an untargeted (`task_id == None`) chat message into approval resolution
+        // when there is UNAMBIGUOUSLY a single direct waiting task owned by `eff_agent` itself.
+        // When multiple approvals are pending or belong to background implicit/worker tasks,
+        // NEVER hijack the user's free-text chat: the Explicit/CEO agent must stay able to
+        // receive new instructions while pending approvals remain answerable via their card (`taskId`).
+        let waiting_tid = match task_id {
+            Some(tid) => Some(tid.to_string()),
+            None => {
+                let mut direct_waiting: Vec<String> = self
+                    .list_tasks_for_agent(Some(eff_agent))
+                    .into_iter()
+                    .filter(|t| {
+                        is_waiting_on_human(&t.snapshot)
+                            && t.snapshot.agent_key.as_deref() == Some(eff_agent)
+                    })
+                    .map(|t| t.snapshot.task_id)
+                    .collect();
+                if direct_waiting.len() == 1 {
+                    direct_waiting.pop()
+                } else {
+                    None
+                }
+            }
+        };
         if let Some(wtid) = waiting_tid {
             if self
                 .get_task(&wtid)
@@ -757,5 +775,129 @@ impl KernelRuntime {
                 .append(&self.agent_debug_trace_path(agent_key), "debug.exchange", dbg);
         }
         parsed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    fn make_waiting_approval(requested_by: &str, origin_initiator: &str) -> ha_types::PendingApproval {
+        ha_types::PendingApproval {
+            approval_id: format!("apr-{}", uuid::Uuid::new_v4().simple()),
+            kind: ha_types::ApprovalKind::Feedback,
+            requested_by: requested_by.into(),
+            current_approver: "human".into(),
+            origin_initiator: origin_initiator.into(),
+            escalation_chain: vec![origin_initiator.into(), "human".into()],
+            reason: "需要决定如何继续".into(),
+            requires_human: true,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            blocked_capability: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_agent_accepts_new_chat_when_multiple_or_implicit_waiting_approvals_exist() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-intake-waiting-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let proj = "proj-chat-routing";
+        let explicit = format!("{proj}:explicit");
+        let implicit = format!("{proj}:implicit");
+
+        // Create two implicit tasks waiting on human feedback (escalated via explicit)
+        let t1 = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "waiting implicit 1".into(),
+                    directive: "work 1".into(),
+                    project_id: Some(proj.into()),
+                    agent_key: Some(implicit.clone()),
+                    initial_owner: Some(explicit.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let t2 = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "waiting implicit 2".into(),
+                    directive: "work 2".into(),
+                    project_id: Some(proj.into()),
+                    agent_key: Some(implicit.clone()),
+                    initial_owner: Some(explicit.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        {
+            let mut st = rt.write_state();
+            for tid in [&t1.snapshot.task_id, &t2.snapshot.task_id] {
+                if let Some(s) = st.tasks.get_mut(tid) {
+                    s.status = TaskStatus::Waiting;
+                    s.pending_approval = Some(make_waiting_approval(&explicit, &explicit));
+                }
+            }
+        }
+
+        // Untargeted general chat to Explicit Agent MUST NOT be hijacked into approving t1/t2
+        let res = rt
+            .receive_chat_with_provider(
+                "根据最新代码自决，没法自决再来问我？",
+                Some(&explicit),
+                None,
+                Vec::new(),
+                None,
+                None,
+            )
+            .await
+            .expect("explicit agent must accept new chat even while approvals wait");
+        assert_eq!(
+            res["decision"]["kind"].as_str(),
+            Some("answer"),
+            "general chat must route to explicit agent instead of hijacking background waiting tasks: {res}"
+        );
+        assert_eq!(
+            rt.get_task(&t1.snapshot.task_id).unwrap().snapshot.status,
+            TaskStatus::Waiting
+        );
+        assert_eq!(
+            rt.get_task(&t2.snapshot.task_id).unwrap().snapshot.status,
+            TaskStatus::Waiting
+        );
+
+        // Explicit targeted reply (`task_id = Some(t1)`) MUST still resolve that exact waiting task
+        let res_targeted = rt
+            .receive_chat_with_provider(
+                "自决",
+                Some(&explicit),
+                Some(&t1.snapshot.task_id),
+                Vec::new(),
+                None,
+                None,
+            )
+            .await
+            .expect("targeted approval reply must resolve t1");
+        assert_eq!(res_targeted["decision"]["kind"].as_str(), Some("resumed"));
+        assert_eq!(
+            res_targeted["decision"]["taskId"].as_str(),
+            Some(t1.snapshot.task_id.as_str())
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
