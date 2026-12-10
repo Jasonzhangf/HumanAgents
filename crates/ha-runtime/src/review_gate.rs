@@ -1954,4 +1954,289 @@ mod contract_gate_tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn bug0110_worker_on_engineering_ticket_skips_subticket_and_fail_closes_lightweight() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-bug0110-subticket-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let proj_dir = dir.join("ws-bug0110");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("bug0110-ws", &proj_dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+        let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
+
+        // Create TWO open bugs on one engineering Ticket (`kind="bug"`) so single-bug lookup
+        // (`bug_ids.len() == 1`) does NOT match — reproducing the exact `proj-8fc7dfb8` 0024 path.
+        let b1 = rt
+            .create_bug(
+                Some(&proj_id),
+                ha_types::BugKind::Bug,
+                "根因一",
+                "复现一",
+                Some("P1"),
+                None,
+                vec![],
+                vec![],
+                &explicit_key,
+            )
+            .unwrap();
+        let b2 = rt
+            .create_bug(
+                Some(&proj_id),
+                ha_types::BugKind::Bug,
+                "根因二",
+                "复现二",
+                Some("P1"),
+                None,
+                vec![],
+                vec![],
+                &explicit_key,
+            )
+            .unwrap();
+        let eng_tkt = rt
+            .create_structured_ticket_with_bugs(
+                &proj_id,
+                "bug",
+                "工程缺陷工单 0024",
+                "修复两处缺陷",
+                Some(&implicit_key),
+                &explicit_key,
+                None,
+                &[b1.bug_id.clone(), b2.bug_id.clone()],
+            )
+            .unwrap();
+        let imp_tid = eng_tkt
+            .linked_task_id
+            .clone()
+            .expect("engineering ticket must bind implicit task");
+        let imp_snap = rt.get_task(&imp_tid).unwrap().snapshot;
+        let tickets_before = rt.list_structured_tickets(Some(&proj_id)).len();
+
+        // 1) Implicit spawns a Worker WITHOUT explicit `ticketId`: MUST bind directly to `eng_tkt`
+        //    and MUST NOT mint any `kind="subticket"` ticket.
+        let worker_res = rt
+            .handle_kernel_tool(
+                &imp_tid,
+                &imp_snap,
+                &implicit_key,
+                &ToolCall {
+                    call_id: "bug0110-worker-ok".into(),
+                    name: "task.create".into(),
+                    arguments: mk_args(json!({
+                        "title": "实施根因修复",
+                        "directive": "在隔离 worktree 中实施修复",
+                        "subagentRole": "worker",
+                        "writeScope": ["src/lib.rs"],
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            worker_res.ok,
+            "worker under engineering ticket must succeed without subticket coupling error: {}",
+            worker_res.output
+        );
+        let worker_tid = serde_json::from_str::<Value>(&worker_res.output).unwrap()["taskId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let worker_snap = rt.get_task(&worker_tid).unwrap().snapshot;
+        assert_eq!(
+            worker_snap.ticket_id.as_deref(),
+            Some(eng_tkt.ticket_id.as_str()),
+            "worker must bind directly to parent engineering ticket"
+        );
+        let tickets_after_ok = rt.list_structured_tickets(Some(&proj_id));
+        assert_eq!(
+            tickets_after_ok.len(),
+            tickets_before,
+            "must NOT mint any orphan subticket when binding engineering worker"
+        );
+        let refreshed_eng_tkt = tickets_after_ok
+            .iter()
+            .find(|t| t.ticket_id == eng_tkt.ticket_id)
+            .unwrap();
+        assert_eq!(
+            refreshed_eng_tkt.linked_task_id.as_deref(),
+            Some(imp_tid.as_str()),
+            "leaf worker binding must not clobber parent implicit task's linked_task_id"
+        );
+
+        // 2) Fail-closed on lightweight ticket: engineering `taskKind="debug"` under a `fast` ticket
+        //    MUST be rejected BEFORE minting any subticket.
+        let fast_tkt = rt
+            .create_structured_ticket(
+                &proj_id,
+                "fast",
+                "轻量工单",
+                "轻量核查",
+                Some(&implicit_key),
+                &explicit_key,
+                None,
+            )
+            .unwrap();
+        let fast_tid = fast_tkt.linked_task_id.clone().unwrap();
+        let fast_snap = rt.get_task(&fast_tid).unwrap().snapshot;
+        let tickets_before_reject = rt.list_structured_tickets(Some(&proj_id)).len();
+
+        let rej = rt
+            .handle_kernel_tool(
+                &fast_tid,
+                &fast_snap,
+                &implicit_key,
+                &ToolCall {
+                    call_id: "bug0110-lightweight-reject".into(),
+                    name: "task.create".into(),
+                    arguments: mk_args(json!({
+                        "title": "企图在轻量票下开 debug worker",
+                        "directive": "绕过工程票",
+                        "subagentRole": "worker",
+                        "taskKind": "debug",
+                        "writeScope": ["src/lib.rs"],
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            !rej.ok && rej.output.contains("三层类别耦合拒绝"),
+            "engineering worker under lightweight ticket must fail closed: {}",
+            rej.output
+        );
+        assert_eq!(
+            rt.list_structured_tickets(Some(&proj_id)).len(),
+            tickets_before_reject,
+            "fail-closed rejection must NOT mint any orphan subticket"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn bug0110_lease_holder_stays_implicit_after_handoff_and_blocks_non_writer_write_scope() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-bug0110-lease-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let proj_dir = dir.join("ws-lease");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("lease-ws", &proj_dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+        let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
+
+        // 1) Non-writing roles (`Explicit`, `Planner`, `Reviewer`) with non-empty `writeScope`
+        //    MUST be rejected fail-closed at task creation.
+        for (agent_key, sub_role) in [
+            (explicit_key.clone(), None),
+            (implicit_key.clone(), Some(ha_types::SubagentRole::Planner)),
+            (implicit_key.clone(), Some(ha_types::SubagentRole::Reviewer)),
+        ] {
+            let err = rt
+                .create_task(
+                    ha_operators::task_ops::TaskCreateInput {
+                        title: "非法写域角色".into(),
+                        directive: "尝试持写域".into(),
+                        project_id: Some(proj_id.clone()),
+                        agent_key: Some(agent_key),
+                        subagent_role: sub_role,
+                        write_scope: vec!["src/main.rs".into()],
+                        ..Default::default()
+                    },
+                    false,
+                    crate::CreateTrustLevel::Internal,
+                )
+                .expect_err("non-writer role with write_scope must be rejected");
+            assert!(
+                err.to_string().contains("租约写域一致性拒绝"),
+                "unexpected error: {err}"
+            );
+        }
+
+        // 2) Implicit task handed off to Explicit (`current_owner = explicit`, `agent_key = implicit`):
+        //    when re-executed, the lease MUST be acquired by `implicit`, NEVER `explicit`.
+        let imp_task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "隐式写域任务".into(),
+                    directive: "执行修复".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(explicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    initial_owner: Some(implicit_key.clone()),
+                    write_scope: vec!["src/lib.rs".into()],
+                    workspace_cwd: Some(proj_dir.display().to_string()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let tid = imp_task.snapshot.task_id.clone();
+
+        // Simulate handoff to explicit (`ready_for_review`), leaving `current_owner = explicit`
+        // while `agent_key` remains `implicit`.
+        let _ = ha_operators::task_ops::task_handoff_op(
+            &rt.store,
+            &tid,
+            &implicit_key,
+            &explicit_key,
+            imp_task.snapshot.owner_epoch,
+            ha_types::TaskStage::ReadyForReview,
+            Some("等待复核"),
+            None,
+        )
+        .unwrap();
+        let handed_snap = rt.store.rebuild_task_snapshot(&tid).unwrap();
+        assert_eq!(handed_snap.agent_key.as_deref(), Some(implicit_key.as_str()));
+        assert_eq!(handed_snap.current_owner.as_deref(), Some(explicit_key.as_str()));
+        {
+            rt.write_state().tasks.insert(tid.clone(), handed_snap.clone());
+        }
+
+        let auth = ha_operators::fsm::resolve_and_validate_execution_lease(&handed_snap)
+            .expect("lease resolver must pick implicit agent_key");
+        assert_eq!(auth.holder, implicit_key.as_str());
+
+        // Wake & execute in fake mode -> verify journal `task.lease_acquired` holder is `implicit_key`.
+        rt.wake_task_with_input(&tid, "继续执行修复", "resume_after_handoff", None)
+            .unwrap();
+        for _ in 0..40 {
+            let entries = rt.store.replay(&rt.store.journal_path(&tid));
+            if entries.iter().any(|e| e.kind == "task.lease_acquired") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let entries = rt.store.replay(&rt.store.journal_path(&tid));
+        let lease_entry = entries
+            .iter()
+            .find(|e| e.kind == "task.lease_acquired")
+            .expect("task.lease_acquired must be recorded");
+        assert_eq!(
+            lease_entry.data.get("holder").and_then(|v| v.as_str()),
+            Some(implicit_key.as_str()),
+            "activeLease.holder MUST be implicit, never explicit"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

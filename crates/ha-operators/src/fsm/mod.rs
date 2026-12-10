@@ -161,14 +161,17 @@ pub use table_engine::{
 pub use task_fsm_op::{
     classify_task_lifecycle_state, effective_execution_holder, effective_runtime_slot,
     enabled_task_operations, evaluate_task_stage_update, evaluate_task_transition,
-    is_task_op_enabled, TaskLifecycleState, TaskOp, TaskOpContext, TaskTransitionPlan,
+    is_task_op_enabled, resolve_and_validate_execution_lease, validate_lease_write_authority,
+    LeaseAuthorization, TaskLifecycleState, TaskOp, TaskOpContext, TaskTransitionPlan,
 };
 pub use ticket_fsm_op::{
     apply_ticket_journal_entry, classify_ticket_dispatch_kind, default_task_kind_for_ticket,
     enabled_ticket_operations, evaluate_ticket_resolve_guard, evaluate_ticket_transition,
-    fold_ticket_journal, is_ticket_terminal, should_upgrade_ticket_kind_on_reuse,
-    ticket_kind_requires_review, validate_task_ticket_kind_coupling, TicketJournalFoldOutcome,
-    TicketKindPolicy, TicketOp, TicketProjection, TicketResolveGuardContext,
+    fold_ticket_journal, is_ticket_terminal, resolve_ticket_binding_policy,
+    should_upgrade_ticket_kind_on_reuse, ticket_binding_reject_reason, ticket_kind_requires_review,
+    validate_task_ticket_kind_coupling, TicketBindingAction, TicketBindingDecisionRow,
+    TicketBindingSource, TicketJournalFoldOutcome, TicketKindPolicy, TicketOp, TicketProjection,
+    TicketResolveGuardContext, TICKET_BINDING_POLICY_TABLE,
 };
 pub use ticket_holder_watchdog_op::{
     classify_ticket_holder_watchdog_state, enabled_ticket_holder_watchdog_ops,

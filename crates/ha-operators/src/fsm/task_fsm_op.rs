@@ -292,20 +292,14 @@ fn task_table_deny_reason(state: TaskLifecycleState, op: TaskOp) -> &'static str
 }
 
 /// Single authoritative execution-holder resolver shared by scheduler (`drain_queue`),
-/// executor (`turn_loop::run_task`), and provider router (`role_routing_key_for_task`).
-/// Prioritizes non-`"user"` `current_owner`, falling back to `agent_key`, then `DEFAULT_CEO_AGENT_KEY`.
+/// executor (`turn_loop::run_task`), lease acquisition (`task_acquire_lease_op`), and
+/// provider router (`role_routing_key_for_task`).
+/// Always prioritizes `agent_key` (the actual executing runtime) over `current_owner`
+/// (which may temporarily point to `:explicit` / `global:ceo` during `ready_for_review`
+/// handoff or approval escalation), falling back to non-`"user"` `current_owner`, then
+/// `DEFAULT_CEO_AGENT_KEY`.
 pub fn effective_execution_holder(snap: &TaskSnapshot) -> &str {
-    snap.current_owner
-        .as_deref()
-        .map(str::trim)
-        .filter(|o| !o.is_empty() && *o != "user")
-        .or_else(|| {
-            snap.agent_key
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        })
-        .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY)
+    effective_runtime_slot(snap)
 }
 
 /// Authoritative runtime scheduling slot for `drain_queue` Single-Runtime serialization.
@@ -324,6 +318,60 @@ pub fn effective_runtime_slot(snap: &TaskSnapshot) -> &str {
                 .filter(|o| !o.is_empty() && *o != "user")
         })
         .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeaseAuthorization<'a> {
+    pub holder: &'a str,
+    pub holder_role: ConsoleAgentRole,
+    pub profile: super::approval_policy_op::RoleProfileId,
+    pub requires_write_domain: bool,
+}
+
+/// Single-source table-driven validation ensuring that any role granted an execution lease
+/// on a write-scoped task (`!write_scope.is_empty()`) is explicitly authorized to hold a
+/// write-domain lease in `ROLE_SCOPE_AND_TOOL_TABLE`.
+pub fn validate_lease_write_authority(
+    holder: &str,
+    subagent_role: Option<SubagentRole>,
+    is_design_agent: bool,
+    write_scope: &[String],
+) -> Result<(ConsoleAgentRole, super::approval_policy_op::RoleProfileId), String> {
+    let holder_role = ConsoleAgentRole::from_agent_key(holder);
+    let has_write_scope = !write_scope.is_empty();
+    let profile = super::approval_policy_op::resolve_role_profile_id(
+        holder_role,
+        subagent_role,
+        is_design_agent,
+        has_write_scope,
+    );
+    let rule = super::approval_policy_op::lookup_role_scope_and_tool(profile);
+    if has_write_scope && !rule.can_hold_write_scope_lease {
+        return Err(format!(
+            "[租约写域一致性拒绝] 角色 {holder_role:?} (holder=`{holder}`, profile={profile:?}, subagent={subagent_role:?}) 不具备写域（writeScope={write_scope:?}）的写权限，拒绝授予执行租约。"
+        ));
+    }
+    Ok((holder_role, profile))
+}
+
+/// Resolves the single authoritative execution lease holder for `snap` and validates
+/// lease-holder vs write-domain authority against `ROLE_SCOPE_AND_TOOL_TABLE`.
+pub fn resolve_and_validate_execution_lease<'a>(
+    snap: &'a TaskSnapshot,
+) -> Result<LeaseAuthorization<'a>, String> {
+    let holder = effective_execution_holder(snap);
+    let (holder_role, profile) = validate_lease_write_authority(
+        holder,
+        snap.subagent_role,
+        snap.is_design_member(),
+        &snap.write_scope,
+    )?;
+    Ok(LeaseAuthorization {
+        holder,
+        holder_role,
+        profile,
+        requires_write_domain: !snap.write_scope.is_empty(),
+    })
 }
 
 /// Pure isolated operation-enablement table for `Task`, driven by `table_engine` + context guards.
@@ -680,5 +728,56 @@ mod tests {
         )
         .is_ok());
         assert!(evaluate_task_transition(&s, TaskOp::EscalateApproval, &TaskOpContext::default()).is_ok());
+    }
+
+    #[test]
+    fn execution_lease_uses_agent_key_and_enforces_write_domain_authority_table() {
+        // 1) Implicit task handed off to Explicit (`current_owner = proj:explicit`, `agent_key = proj:implicit`)
+        //    MUST still resolve execution lease holder to `proj:implicit`, NEVER `proj:explicit`.
+        let mut s = mk_snap(TaskStatus::Queued, Some(TaskStage::Executing));
+        s.agent_key = Some("proj-a:implicit".into());
+        s.current_owner = Some("proj-a:explicit".into());
+        s.write_scope = vec!["src/lib.rs".into()];
+        let auth = resolve_and_validate_execution_lease(&s)
+            .expect("implicit agent_key with write_scope must be authorized even if current_owner drifted to explicit");
+        assert_eq!(auth.holder, "proj-a:implicit");
+        assert_eq!(auth.holder_role, ConsoleAgentRole::Implicit);
+        assert!(auth.requires_write_domain);
+
+        // 2) Worker subagent under implicit with write_scope is authorized.
+        let mut worker = mk_snap(TaskStatus::Queued, Some(TaskStage::Executing));
+        worker.agent_key = Some("proj-a:implicit".into());
+        worker.subagent_role = Some(SubagentRole::Worker);
+        worker.write_scope = vec!["crates/ha-runtime/src/lib.rs".into()];
+        assert!(resolve_and_validate_execution_lease(&worker).is_ok());
+
+        // 3) Non-writing / orchestrator / read-only roles MUST be rejected fail-closed when write_scope is non-empty.
+        for (agent_key, sub_role) in [
+            ("proj-a:explicit", None),
+            ("global:ceo", None),
+            ("proj-a:memory", None),
+            ("proj-a:auditor", None),
+            ("proj-a:implicit", Some(SubagentRole::Planner)),
+            ("proj-a:implicit", Some(SubagentRole::Reviewer)),
+            ("proj-a:implicit", Some(SubagentRole::Auditor)),
+        ] {
+            let mut denied = mk_snap(TaskStatus::Queued, Some(TaskStage::Executing));
+            denied.agent_key = Some(agent_key.into());
+            denied.current_owner = Some(agent_key.into());
+            denied.subagent_role = sub_role;
+            denied.write_scope = vec!["src/main.rs".into()];
+            let err = resolve_and_validate_execution_lease(&denied)
+                .expect_err("non-writer role with write_scope must be rejected fail-closed");
+            assert!(err.contains("租约写域一致性拒绝"), "unexpected error: {err}");
+        }
+
+        // 4) Explicit / CEO without write_scope are still allowed to hold normal orchestration leases.
+        for agent_key in ["proj-a:explicit", "global:ceo", "proj-a:memory"] {
+            let mut ok_task = mk_snap(TaskStatus::Queued, Some(TaskStage::Executing));
+            ok_task.agent_key = Some(agent_key.into());
+            ok_task.current_owner = Some(agent_key.into());
+            ok_task.write_scope.clear();
+            assert!(resolve_and_validate_execution_lease(&ok_task).is_ok());
+        }
     }
 }

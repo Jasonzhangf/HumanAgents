@@ -95,7 +95,39 @@ impl KernelRuntime {
             return;
         }
 
-        let holder = ha_operators::fsm::effective_execution_holder(&snap).to_string();
+        let holder = match ha_operators::fsm::resolve_and_validate_execution_lease(&snap) {
+            Ok(auth) => auth.holder.to_string(),
+            Err(reason) => {
+                let mut em = BTreeMap::new();
+                em.insert("code".into(), Value::String("runtime.lease_write_authority_denied".into()));
+                em.insert("message".into(), Value::String(reason.clone()));
+                let _ = self
+                    .store
+                    .append(&self.store.journal_path(task_id), "task.error", em);
+                let mut fm = BTreeMap::new();
+                fm.insert("code".into(), Value::String("runtime.lease_write_authority_denied".into()));
+                fm.insert("message".into(), Value::String(reason.clone()));
+                fm.insert("reason".into(), Value::String(reason));
+                let _ = self
+                    .store
+                    .append(&self.store.journal_path(task_id), "task.failed", fm);
+                let mut st = self.write_state();
+                if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+                    st.tasks.insert(task_id.to_string(), rebuilt);
+                } else if let Some(cur) = st.tasks.get_mut(task_id) {
+                    cur.status = ha_types::TaskStatus::Failed;
+                    cur.updated_at = chrono::Utc::now().to_rfc3339();
+                }
+                st.active.remove(task_id);
+                st.abort_txs.remove(task_id);
+                drop(st);
+                self.broadcast_update(
+                    "task.updated",
+                    json!({ "taskId": task_id, "status": "failed", "reason": "runtime.lease_write_authority_denied" }),
+                );
+                return;
+            }
+        };
 
         if let Some(restart_count) = spin_tripped {
             let reason = format!(

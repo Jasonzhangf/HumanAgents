@@ -541,40 +541,99 @@ impl KernelRuntime {
                     .and_then(|v| v.as_str())
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
-                // Single-Active-Ticket-Per-Bug Binding:
-                // 1) If caller passed an active existing `ticketId`, bind directly to it (ZERO duplicate tickets).
-                // 2) Else if dispatching for a single Bug that already has an unclosed persistent Ticket,
-                //    bind directly to that existing persistent Ticket.
-                // 3) Only mint a new dispatch ticket when no existing active ticket covers this workstream.
-                let reused_existing_ticket = explicit_ticket_arg
-                    .and_then(|req_tid| {
-                        self.list_structured_tickets(Some(dispatch_proj))
-                            .into_iter()
-                            .find(|t| {
-                                t.ticket_id == req_tid
-                                    && matches!(
-                                        t.status,
-                                        ha_types::TicketStatus::Open
-                                            | ha_types::TicketStatus::Triaged
-                                            | ha_types::TicketStatus::InProgress
-                                    )
-                            })
-                            .map(|t| t.ticket_id)
-                    })
-                    .or_else(|| {
-                        if bug_ids.len() == 1 {
-                            self.find_active_ticket_for_bug(dispatch_proj, &bug_ids[0])
-                                .map(|t| t.ticket_id)
-                        } else {
-                            None
-                        }
-                    });
-                let minted_ticket_id = match reused_existing_ticket {
-                    Some(existing_tid) => Some(existing_tid),
-                    None => self
+                // Single-Source Table-Driven Ticket Binding (`TICKET_BINDING_POLICY_TABLE`):
+                // Classify the highest-priority active candidate ticket (explicit arg -> single-bug
+                // active ticket -> parent task's ticket), then let the pure decision table choose
+                // `BindExisting`, `MintSubticket`, `MintRootTicket`, or `RejectFailClosed` BEFORE
+                // any ticket minting or task creation IO occurs.
+                let is_ticket_active = |t: &ha_types::TicketRecord| {
+                    matches!(
+                        t.status,
+                        ha_types::TicketStatus::Open
+                            | ha_types::TicketStatus::Triaged
+                            | ha_types::TicketStatus::InProgress
+                    )
+                };
+                let all_tickets = self.list_structured_tickets(None);
+                let explicit_candidate = explicit_ticket_arg.and_then(|req_tid| {
+                    all_tickets
+                        .iter()
+                        .find(|t| t.ticket_id == req_tid && is_ticket_active(t))
+                        .cloned()
+                });
+                let bug_candidate = if explicit_candidate.is_none() && bug_ids.len() == 1 {
+                    self.find_active_ticket_for_bug(dispatch_proj, &bug_ids[0])
+                } else {
+                    None
+                };
+                let parent_candidate =
+                    if !is_cross_project && explicit_candidate.is_none() && bug_candidate.is_none()
+                    {
+                        snap.ticket_id.as_deref().and_then(|ptid| {
+                            all_tickets
+                                .iter()
+                                .find(|t| t.ticket_id == ptid && is_ticket_active(t))
+                                .cloned()
+                        })
+                    } else {
+                        None
+                    };
+                let (binding_source, candidate_ticket) = if let Some(t) = explicit_candidate {
+                    let src = if ha_operators::fsm::ticket_kind_requires_review(&t.kind) {
+                        ha_operators::fsm::TicketBindingSource::ExplicitEngineering
+                    } else {
+                        ha_operators::fsm::TicketBindingSource::ExplicitLightweight
+                    };
+                    (src, Some(t))
+                } else if let Some(t) = bug_candidate {
+                    let src = if ha_operators::fsm::ticket_kind_requires_review(&t.kind) {
+                        ha_operators::fsm::TicketBindingSource::BugActiveEngineering
+                    } else {
+                        ha_operators::fsm::TicketBindingSource::BugActiveLightweight
+                    };
+                    (src, Some(t))
+                } else if let Some(t) = parent_candidate {
+                    let src = if ha_operators::fsm::ticket_kind_requires_review(&t.kind) {
+                        ha_operators::fsm::TicketBindingSource::ParentEngineering
+                    } else {
+                        ha_operators::fsm::TicketBindingSource::ParentLightweight
+                    };
+                    (src, Some(t))
+                } else {
+                    (ha_operators::fsm::TicketBindingSource::None, None)
+                };
+                let minted_ticket_id = match ha_operators::fsm::resolve_ticket_binding_policy(
+                    ha_types::TaskCategory::Standard,
+                    parsed_task_kind,
+                    binding_source,
+                ) {
+                    ha_operators::fsm::TicketBindingAction::BindExisting => {
+                        candidate_ticket.map(|t| t.ticket_id)
+                    }
+                    ha_operators::fsm::TicketBindingAction::RejectFailClosed => {
+                        return Some(err(ha_operators::fsm::ticket_binding_reject_reason(
+                            parsed_task_kind,
+                            candidate_ticket.as_ref().map(|t| t.kind.as_str()),
+                        )));
+                    }
+                    ha_operators::fsm::TicketBindingAction::MintSubticket => self
                         .mint_dispatch_ticket_with_bugs(
                             dispatch_proj,
                             snap.ticket_id.as_deref(),
+                            &title,
+                            &effective_directive,
+                            &creator_key,
+                            Some(task_id),
+                            assignee_str,
+                            None,
+                            &bug_ids,
+                        )
+                        .ok()
+                        .map(|t| t.ticket_id),
+                    ha_operators::fsm::TicketBindingAction::MintRootTicket => self
+                        .mint_dispatch_ticket_with_bugs(
+                            dispatch_proj,
+                            None,
                             &title,
                             &effective_directive,
                             &creator_key,
@@ -643,11 +702,18 @@ impl KernelRuntime {
                             Some(&c.snapshot.title),
                         );
                         if let Some(ref tid_str) = minted_ticket_id {
+                            let linked_tid_update = if c.snapshot.subagent_role.is_some()
+                                && snap.ticket_id.as_deref() == Some(tid_str.as_str())
+                            {
+                                None
+                            } else {
+                                Some(c.snapshot.task_id.as_str())
+                            };
                             let _ = self.update_structured_ticket(
                                 tid_str,
                                 holder,
                                 Some(ha_types::TicketStatus::InProgress),
-                                Some(&c.snapshot.task_id),
+                                linked_tid_update,
                                 None,
                             );
                         }

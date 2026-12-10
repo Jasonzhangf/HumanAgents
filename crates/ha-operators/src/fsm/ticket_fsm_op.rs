@@ -73,6 +73,141 @@ pub fn should_upgrade_ticket_kind_on_reuse(existing_kind: &str, requested_kind: 
     !ticket_kind_requires_review(existing_kind) && ticket_kind_requires_review(requested_kind)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TicketBindingSource {
+    ExplicitEngineering,
+    ExplicitLightweight,
+    BugActiveEngineering,
+    BugActiveLightweight,
+    ParentEngineering,
+    ParentLightweight,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TicketBindingAction {
+    BindExisting,
+    MintSubticket,
+    MintRootTicket,
+    RejectFailClosed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TicketBindingDecisionRow {
+    pub engineering_task: bool,
+    pub source: TicketBindingSource,
+    pub action: TicketBindingAction,
+}
+
+// @table:decisions object=TicketBinding module=ticket-lifecycle
+pub const TICKET_BINDING_POLICY_TABLE: &[TicketBindingDecisionRow] = &[
+    TicketBindingDecisionRow {
+        engineering_task: true,
+        source: TicketBindingSource::ExplicitEngineering,
+        action: TicketBindingAction::BindExisting,
+    },
+    TicketBindingDecisionRow {
+        engineering_task: true,
+        source: TicketBindingSource::ExplicitLightweight,
+        action: TicketBindingAction::RejectFailClosed,
+    },
+    TicketBindingDecisionRow {
+        engineering_task: true,
+        source: TicketBindingSource::BugActiveEngineering,
+        action: TicketBindingAction::BindExisting,
+    },
+    TicketBindingDecisionRow {
+        engineering_task: true,
+        source: TicketBindingSource::BugActiveLightweight,
+        action: TicketBindingAction::RejectFailClosed,
+    },
+    TicketBindingDecisionRow {
+        engineering_task: true,
+        source: TicketBindingSource::ParentEngineering,
+        action: TicketBindingAction::BindExisting,
+    },
+    TicketBindingDecisionRow {
+        engineering_task: true,
+        source: TicketBindingSource::ParentLightweight,
+        action: TicketBindingAction::RejectFailClosed,
+    },
+    TicketBindingDecisionRow {
+        engineering_task: true,
+        source: TicketBindingSource::None,
+        action: TicketBindingAction::RejectFailClosed,
+    },
+    TicketBindingDecisionRow {
+        engineering_task: false,
+        source: TicketBindingSource::ExplicitEngineering,
+        action: TicketBindingAction::BindExisting,
+    },
+    TicketBindingDecisionRow {
+        engineering_task: false,
+        source: TicketBindingSource::ExplicitLightweight,
+        action: TicketBindingAction::BindExisting,
+    },
+    TicketBindingDecisionRow {
+        engineering_task: false,
+        source: TicketBindingSource::BugActiveEngineering,
+        action: TicketBindingAction::BindExisting,
+    },
+    TicketBindingDecisionRow {
+        engineering_task: false,
+        source: TicketBindingSource::BugActiveLightweight,
+        action: TicketBindingAction::BindExisting,
+    },
+    TicketBindingDecisionRow {
+        engineering_task: false,
+        source: TicketBindingSource::ParentEngineering,
+        action: TicketBindingAction::MintSubticket,
+    },
+    TicketBindingDecisionRow {
+        engineering_task: false,
+        source: TicketBindingSource::ParentLightweight,
+        action: TicketBindingAction::MintSubticket,
+    },
+    TicketBindingDecisionRow {
+        engineering_task: false,
+        source: TicketBindingSource::None,
+        action: TicketBindingAction::MintRootTicket,
+    },
+];
+
+/// Single-source table-driven decision for binding or minting a Ticket during `task.create`.
+/// Guarantees engineering tasks (`Debug` / `Coding` / `Work`) NEVER mint or attach to a
+/// `kind="subticket"` / `kind="task"` lightweight ticket: they either bind directly to an
+/// existing active engineering ticket (`BindExisting`) or fail closed BEFORE any IO.
+pub fn resolve_ticket_binding_policy(
+    task_category: TaskCategory,
+    task_kind: Option<TaskKind>,
+    source: TicketBindingSource,
+) -> TicketBindingAction {
+    let engineering_task = task_category == TaskCategory::Standard
+        && task_kind
+            .map(|k| k.requires_plan_and_review())
+            .unwrap_or(false);
+    TICKET_BINDING_POLICY_TABLE
+        .iter()
+        .find(|r| r.engineering_task == engineering_task && r.source == source)
+        .map(|r| r.action)
+        .unwrap_or(TicketBindingAction::RejectFailClosed)
+}
+
+pub fn ticket_binding_reject_reason(
+    task_kind: Option<TaskKind>,
+    rejected_ticket_kind: Option<&str>,
+) -> String {
+    let tk_label = task_kind
+        .map(|k| format!("{k:?}"))
+        .unwrap_or_else(|| "Engineering".to_string());
+    let tkt_label = rejected_ticket_kind.unwrap_or("none");
+    format!(
+        "[三层类别耦合拒绝] {tk_label} 工程类任务禁止挂在轻量 Ticket（kind=`{tkt_label}`）或自动铸造 subticket 绕过 Bug 建档与独立审查。请先通过 bug.create + ticket.create(kind=\"bug\"|\"feature\"|\"coding\", bugIds=[...]) 建立工程类 Ticket。"
+    )
+}
+
 /// Enforces `BugKind <-> Ticket.kind <-> TaskKind / TaskCategory` coupling:
 /// - Non-business `TaskCategory` (`MemoryAudit`, `DesignMember`, `Patrol`, `SystemDiagnostic`, `WakeupRelay`) is exempt.
 /// - `Coding` / `Debug` business tasks CANNOT attach to a `simple` / `fast` / `search` Ticket (prevents bypassing Bug & Review).
@@ -511,5 +646,80 @@ mod tests {
             }
         )
         .is_ok());
+    }
+
+    #[test]
+    fn ticket_binding_policy_table_covers_cartesian_product_and_forbids_engineering_subticket() {
+        let all_sources = [
+            TicketBindingSource::ExplicitEngineering,
+            TicketBindingSource::ExplicitLightweight,
+            TicketBindingSource::BugActiveEngineering,
+            TicketBindingSource::BugActiveLightweight,
+            TicketBindingSource::ParentEngineering,
+            TicketBindingSource::ParentLightweight,
+            TicketBindingSource::None,
+        ];
+        assert_eq!(TICKET_BINDING_POLICY_TABLE.len(), 2 * all_sources.len());
+
+        // Engineering tasks MUST bind existing engineering tickets directly (never mint subticket)
+        // and MUST fail-closed on lightweight or missing tickets.
+        for tk in [TaskKind::Debug, TaskKind::Coding, TaskKind::Work] {
+            assert_eq!(
+                resolve_ticket_binding_policy(
+                    TaskCategory::Standard,
+                    Some(tk),
+                    TicketBindingSource::ExplicitEngineering
+                ),
+                TicketBindingAction::BindExisting
+            );
+            assert_eq!(
+                resolve_ticket_binding_policy(
+                    TaskCategory::Standard,
+                    Some(tk),
+                    TicketBindingSource::BugActiveEngineering
+                ),
+                TicketBindingAction::BindExisting
+            );
+            assert_eq!(
+                resolve_ticket_binding_policy(
+                    TaskCategory::Standard,
+                    Some(tk),
+                    TicketBindingSource::ParentEngineering
+                ),
+                TicketBindingAction::BindExisting
+            );
+            for bad_src in [
+                TicketBindingSource::ExplicitLightweight,
+                TicketBindingSource::BugActiveLightweight,
+                TicketBindingSource::ParentLightweight,
+                TicketBindingSource::None,
+            ] {
+                assert_eq!(
+                    resolve_ticket_binding_policy(TaskCategory::Standard, Some(tk), bad_src),
+                    TicketBindingAction::RejectFailClosed,
+                    "engineering task {tk:?} with source {bad_src:?} must fail closed"
+                );
+            }
+        }
+
+        // Non-engineering tasks may mint subtickets under parent tickets or root tickets when none exist.
+        for tk in [TaskKind::Simple, TaskKind::Fast, TaskKind::Search] {
+            assert_eq!(
+                resolve_ticket_binding_policy(
+                    TaskCategory::Standard,
+                    Some(tk),
+                    TicketBindingSource::ParentEngineering
+                ),
+                TicketBindingAction::MintSubticket
+            );
+            assert_eq!(
+                resolve_ticket_binding_policy(
+                    TaskCategory::Standard,
+                    Some(tk),
+                    TicketBindingSource::None
+                ),
+                TicketBindingAction::MintRootTicket
+            );
+        }
     }
 }

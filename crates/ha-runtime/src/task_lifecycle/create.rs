@@ -261,6 +261,29 @@ impl KernelRuntime {
                                 .map_err(KernelError::Invalid)?;
                             }
                         }
+                        if !inp.write_scope.is_empty() {
+                            let eff_holder = inp
+                                .agent_key
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty() && *s != "user")
+                                .or_else(|| {
+                                    inp.initial_owner
+                                        .as_deref()
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty() && *s != "user")
+                                })
+                                .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
+                            let is_design = effective_category == ha_types::TaskCategory::DesignMember
+                                || eff_holder.starts_with("design:");
+                            ha_operators::fsm::validate_lease_write_authority(
+                                eff_holder,
+                                inp.subagent_role,
+                                is_design,
+                                &inp.write_scope,
+                            )
+                            .map_err(KernelError::Invalid)?;
+                        }
                         Ok(Some(ha_operators::fsm::TaskCreateBranch::Next))
                     }
                     ha_operators::fsm::TaskCreateNode::RouteSession => {
