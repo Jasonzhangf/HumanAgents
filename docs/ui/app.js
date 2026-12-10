@@ -3,7 +3,16 @@
  * No exports; boots the shared state, views, event coordinators, and node connection pool.
  */
 
-import { apiClient, buildDaemonUrl, getDaemonBaseUrl, setDaemonBaseUrl, setActiveRouteBaseUrl } from './api/client.js';
+import {
+  apiClient,
+  buildDaemonUrl,
+  getDaemonBaseUrl,
+  getDaemonToken,
+  setDaemonBaseUrl,
+  setDaemonToken,
+  setActiveRouteBaseUrl,
+} from './api/client.js';
+import { configureRemoteAuthModal } from './operators/remote-auth-guard.js';
 import { createNodePool } from './api/node-pool.js';
 import { state, findCurrentSelection } from './state/store.js';
 import { formatElapsed } from './operators/checkpoint-view.js';
@@ -536,7 +545,23 @@ sse.addEventListener('update', (ev) => {
     }
   } catch { /* ignore non-JSON SSE update */ }
 });
-sse.onerror = () => { els.livenessBadgeEl.textContent = '重连中'; };
+let lastSseAuthProbeAt = 0;
+configureRemoteAuthModal({
+  getToken: () => getDaemonToken(),
+  onRetry: () => { void refreshAll(); },
+  onSaveToken: (tok) => {
+    setDaemonToken(tok);
+    void refreshAll();
+  },
+});
+sse.onerror = () => {
+  els.livenessBadgeEl.textContent = '重连中';
+  const now = Date.now();
+  if (now - lastSseAuthProbeAt >= 10_000) {
+    lastSseAuthProbeAt = now;
+    void apiClient.getRuntimeStatus().catch(() => {});
+  }
+};
 const flushPendingRejectionsOnLeave = () => {
   if (!state.hasUnflushedMemoryRejections) return;
   state.hasUnflushedMemoryRejections = false;

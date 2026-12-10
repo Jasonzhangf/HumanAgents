@@ -3,6 +3,11 @@
  * Exports apiClient plus base URL and node client helpers for all UI request paths.
  */
 
+import {
+  clearRemoteAuthNotice,
+  reportRemoteAuthFailure,
+} from '../operators/remote-auth-guard.js';
+
 const DAEMON_URL_STORAGE_KEY = 'ha.daemonBaseUrl';
 const DAEMON_TOKEN_STORAGE_KEY = 'ha.daemonToken';
 const CHAT_CACHE_STORAGE_PREFIX = 'ha.chatCache.v1.';
@@ -63,17 +68,51 @@ async function fetchWithEtag(path, etag = '') {
   const headers = {};
   if (tok) headers.Authorization = `Bearer ${tok}`;
   if (etag) headers['If-None-Match'] = etag;
-  const res = await fetch(resolvedUrl, { headers });
+  let res;
+  try {
+    res = await fetch(resolvedUrl, { headers });
+  } catch (err) {
+    reportRemoteAuthFailure({ error: err, url: resolvedUrl });
+    throw err;
+  }
   if (res.status === 304) {
+    clearRemoteAuthNotice();
     return { notModified: true, etag: res.headers.get('etag') || etag, data: null };
+  }
+  const contentType = res.headers?.get('content-type') || '';
+  if (
+    res.type === 'opaqueredirect'
+    || (contentType.toLowerCase().includes('text/html') && resolvedUrl.includes('/api/'))
+  ) {
+    const err = new Error(`远端返回了登录/HTML 页面而非 JSON（HTTP ${res.status}）`);
+    err.status = res.status;
+    err.code = 'REMOTE_AUTH_REDIRECT';
+    reportRemoteAuthFailure({
+      status: res.status,
+      contentType,
+      redirected: res.redirected,
+      responseType: res.type,
+      error: err,
+      url: resolvedUrl,
+    });
+    throw err;
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const err = new Error(data.error || `HTTP ${res.status}`);
     err.status = res.status;
     err.data = data;
+    reportRemoteAuthFailure({
+      status: res.status,
+      contentType,
+      redirected: res.redirected,
+      responseType: res.type,
+      error: err,
+      url: resolvedUrl,
+    });
     throw err;
   }
+  clearRemoteAuthNotice();
   return { notModified: false, etag: res.headers.get('etag') || '', data };
 }
 
@@ -138,6 +177,19 @@ export function getDaemonToken() {
   return '';
 }
 
+export function setDaemonToken(token) {
+  const clean = String(token || '').trim();
+  if (typeof window !== 'undefined') {
+    try {
+      if (!clean) window.localStorage?.removeItem(DAEMON_TOKEN_STORAGE_KEY);
+      else window.localStorage?.setItem(DAEMON_TOKEN_STORAGE_KEY, clean);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  return clean;
+}
+
 export function buildDaemonUrl(path, explicitBaseUrl = null) {
   const base = explicitBaseUrl !== null
     ? normalizeBaseUrl(explicitBaseUrl)
@@ -158,14 +210,47 @@ export function createNodeClient(baseUrl = null, token = null) {
     if (tok && !headers.Authorization && !headers.authorization) {
       headers.Authorization = `Bearer ${tok}`;
     }
-    const res = await fetch(resolvedUrl, { ...options, headers });
+    let res;
+    try {
+      res = await fetch(resolvedUrl, { ...options, headers });
+    } catch (err) {
+      reportRemoteAuthFailure({ error: err, url: resolvedUrl });
+      throw err;
+    }
+    const contentType = res.headers?.get('content-type') || '';
+    if (
+      res.type === 'opaqueredirect'
+      || (contentType.toLowerCase().includes('text/html') && resolvedUrl.includes('/api/'))
+    ) {
+      const err = new Error(`远端返回了登录/HTML 页面而非 JSON（HTTP ${res.status}）`);
+      err.status = res.status;
+      err.code = 'REMOTE_AUTH_REDIRECT';
+      reportRemoteAuthFailure({
+        status: res.status,
+        contentType,
+        redirected: res.redirected,
+        responseType: res.type,
+        error: err,
+        url: resolvedUrl,
+      });
+      throw err;
+    }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       const err = new Error(data.error || `HTTP ${res.status}`);
       err.status = res.status;
       err.data = data;
+      reportRemoteAuthFailure({
+        status: res.status,
+        contentType,
+        redirected: res.redirected,
+        responseType: res.type,
+        error: err,
+        url: resolvedUrl,
+      });
       throw err;
     }
+    if (baseUrl === null) clearRemoteAuthNotice();
     return data;
   };
   return {
