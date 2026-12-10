@@ -16,12 +16,15 @@ pub mod bug_fsm_op;
 pub mod circuit_fsm_op;
 pub mod cluster_lease_fsm_op;
 pub mod design_fsm_op;
+pub mod edge_state_fsm_op;
 pub mod error_fsm_op;
 pub mod inbox_fsm_op;
 pub mod memory_approval_fsm_op;
+pub mod memory_reconcile_fsm_op;
 pub mod patrol_fsm_op;
 pub mod pause_fsm_op;
 pub mod plan_step_fsm_op;
+pub mod stall_watchdog_op;
 pub mod table_engine;
 pub mod task_fsm_op;
 pub mod ticket_fsm_op;
@@ -35,7 +38,7 @@ pub use boot_fsm_op::{
 };
 pub use bug_fsm_op::{
     enabled_bug_operations, evaluate_bug_transition, is_bug_op_enabled,
-    validate_bug_close_no_active_tickets, BugOp, BugTransitionPlan,
+    reconcile_projected_bug_status, validate_bug_close_no_active_tickets, BugOp, BugTransitionPlan,
 };
 pub use circuit_fsm_op::{enabled_circuit_operations, evaluate_circuit_transition, CircuitOp};
 pub use cluster_lease_fsm_op::{
@@ -46,6 +49,12 @@ pub use cluster_lease_fsm_op::{
 pub use design_fsm_op::{
     enabled_design_operations, enabled_design_round_operations, evaluate_design_round_transition,
     evaluate_design_transition, DesignOp, DesignRoundOp,
+};
+pub use edge_state_fsm_op::{
+    enabled_browser_arbitrator_ops, enabled_gateway_lifecycle_ops, enabled_patrol_event_ops,
+    evaluate_browser_arbitrator_transition, evaluate_gateway_lifecycle_transition,
+    evaluate_patrol_event_transition, BrowserArbitratorOp, BrowserArbitratorState,
+    GatewayLifecycleOp, GatewayLifecycleState, PatrolEventOp, PatrolEventState,
 };
 pub use error_fsm_op::{
     classify_error_kind, enabled_error_operations, evaluate_retry_policy,
@@ -62,6 +71,12 @@ pub use memory_approval_fsm_op::{
     enabled_memory_approval_operations, evaluate_memory_approval_transition,
     is_memory_approval_op_enabled, MemoryApprovalOp,
 };
+pub use memory_reconcile_fsm_op::{
+    enabled_memory_conflict_ops, enabled_memory_reconcile_run_ops,
+    evaluate_memory_conflict_transition, evaluate_memory_reconcile_run_transition,
+    parse_memory_conflict_op, MemoryConflictOp, MemoryConflictState, MemoryReconcileRunOp,
+    MemoryReconcileRunState,
+};
 pub use patrol_fsm_op::{
     enabled_patrol_operations, evaluate_patrol_trigger, PatrolOp, PatrolStateView,
     PatrolTriggerDecision,
@@ -73,13 +88,20 @@ pub use plan_step_fsm_op::{
     enabled_plan_step_operations, evaluate_plan_step_transition,
     reconcile_plan_step_on_task_terminal, PlanStepOp,
 };
+pub use stall_watchdog_op::{
+    classify_stall_watchdog_state, classify_zombie_coord_state, enabled_stall_watchdog_ops,
+    enabled_zombie_coord_ops, evaluate_stall_watchdog_step, evaluate_zombie_coord_step,
+    StallWatchdogOp, StallWatchdogState, ZombieCoordFacts, ZombieCoordOp, ZombieCoordState,
+    STALL_MAX_SELF_WAKES, ZOMBIE_COORD_MAX_WAKES,
+};
 pub use table_engine::{
     table_enabled_operations, table_evaluate_transition, table_is_op_enabled, TransitionRule,
 };
 pub use task_fsm_op::{
-    effective_execution_holder, enabled_task_operations, evaluate_task_stage_update,
-    evaluate_task_transition, is_task_op_enabled, validate_preserve_ticket_close,
-    validate_turn_end_bound_ticket_conservation, TaskOp, TaskOpContext, TaskTransitionPlan,
+    classify_task_lifecycle_state, effective_execution_holder, enabled_task_operations,
+    evaluate_task_stage_update, evaluate_task_transition, is_task_op_enabled,
+    validate_preserve_ticket_close, validate_turn_end_bound_ticket_conservation, TaskLifecycleState,
+    TaskOp, TaskOpContext, TaskTransitionPlan,
 };
 pub use ticket_fsm_op::{
     apply_ticket_journal_entry, classify_ticket_dispatch_kind, default_task_kind_for_ticket,
@@ -104,7 +126,8 @@ pub use turn_fsm_op::{
 };
 pub use turn_tool_policy_op::{
     authorize_turn_tool_calls, enabled_turn_tools, resolve_role_tool_definitions,
-    resolve_turn_tool_policy, TurnToolAuthDecision, TurnToolPolicy, TurnToolPolicyInput,
+    resolve_turn_tool_policy, ToolPolicyProfile, TurnToolAuthDecision, TurnToolPolicy,
+    TurnToolPolicyInput,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

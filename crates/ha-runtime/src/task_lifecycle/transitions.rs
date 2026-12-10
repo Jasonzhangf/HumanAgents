@@ -192,9 +192,16 @@ impl KernelRuntime {
     ) -> Result<ProjectedTask, KernelError> {
         {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            if !st.tasks.contains_key(task_id) {
-                return Err(KernelError::UnknownTask(task_id.to_string()));
-            }
+            let snap = st
+                .tasks
+                .get(task_id)
+                .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
+            ha_operators::fsm::evaluate_task_transition(
+                snap,
+                ha_operators::fsm::TaskOp::Stop,
+                &ha_operators::fsm::TaskOpContext::default(),
+            )
+            .map_err(KernelError::Invalid)?;
         }
         let mut to_stop = vec![task_id.to_string()];
         if reason != "steered" {
@@ -479,7 +486,25 @@ impl KernelRuntime {
         corrected_directive: &str,
         images: Vec<ImageAttachment>,
     ) -> Result<ProjectedTask, KernelError> {
-        let _ = self.stop_task(task_id, "steered").await?;
+        let needs_stop = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let snap = st
+                .tasks
+                .get(task_id)
+                .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
+            ha_operators::fsm::evaluate_task_transition(
+                snap,
+                ha_operators::fsm::TaskOp::Steer,
+                &ha_operators::fsm::TaskOpContext::default(),
+            )
+            .map_err(KernelError::Invalid)?;
+            snap.status != TaskStatus::Stopped
+        };
+        if needs_stop {
+            let _ = self
+                .stop_task_set_internal(&[task_id.to_string()], "steered", false)
+                .await;
+        }
         let mut upd = BTreeMap::new();
         upd.insert(
             "directive".into(),

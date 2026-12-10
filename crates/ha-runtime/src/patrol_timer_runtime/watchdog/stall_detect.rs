@@ -322,56 +322,65 @@ impl KernelRuntime {
                 next
             };
 
-            if attempt < 3 {
-                // Tier 1 (attempts 1..2): wake the stalled task ITSELF first without disturbing parent.
-                // Logged as `task.stall_self_wake` so it does NOT falsely count as real progress.
-                let self_nudge = format!(
-                    "[框架自愈唤醒 第 {attempt}/2 次] 当前任务「{title}」（{tid}）已停滞 {idle_secs} 秒无真实进展（最长容许 5 分钟）。请立即检查当前执行状态并继续推进，若遇到外部阻塞请按合同回报派发方。"
-                );
-                let mut upd = BTreeMap::new();
-                upd.insert("directive".into(), Value::String(self_nudge.clone()));
-                upd.insert("attempt".into(), Value::from(attempt as u64));
-                upd.insert(
-                    "progressNote".into(),
-                    Value::String(format!(
-                        "停滞 {idle_secs} 秒无真实进展，框架已发起第 {attempt} 次自愈唤醒"
-                    )),
-                );
-                let _ =
-                    self.store
+            let (_, stall_op, _) = ha_operators::fsm::evaluate_stall_watchdog_step(
+                idle_secs,
+                stall_threshold_secs,
+                attempt,
+            );
+            match stall_op {
+                ha_operators::fsm::StallWatchdogOp::Noop => continue,
+                ha_operators::fsm::StallWatchdogOp::SelfWake => {
+                    // Tier 1 (attempts 1..2): wake the stalled task ITSELF first without disturbing parent.
+                    // Logged as `task.stall_self_wake` so it does NOT falsely count as real progress.
+                    let self_nudge = format!(
+                        "[框架自愈唤醒 第 {attempt}/2 次] 当前任务「{title}」（{tid}）已停滞 {idle_secs} 秒无真实进展（最长容许 5 分钟）。请立即检查当前执行状态并继续推进，若遇到外部阻塞请按合同回报派发方。"
+                    );
+                    let mut upd = BTreeMap::new();
+                    upd.insert("directive".into(), Value::String(self_nudge.clone()));
+                    upd.insert("attempt".into(), Value::from(attempt as u64));
+                    upd.insert(
+                        "progressNote".into(),
+                        Value::String(format!(
+                            "停滞 {idle_secs} 秒无真实进展，框架已发起第 {attempt} 次自愈唤醒"
+                        )),
+                    );
+                    let _ = self
+                        .store
                         .append(&self.store.journal_path(&tid), "task.stall_self_wake", upd);
-                // Actually cancel the hung HTTP/tool future so the task exits `active` and can re-enter the queue!
-                let hung_abort_tx = {
-                    let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-                    st.abort_txs.remove(&tid)
-                };
-                if let Some(tx) = hung_abort_tx {
-                    let _ = tx.send(true);
-                    let rt_clone = Arc::clone(self);
-                    let tid_clone = tid.clone();
-                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                        handle.spawn(async move {
-                            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                            let _ = rt_clone.enqueue(&tid_clone);
-                            rt_clone.drain_queue();
-                        });
+                    // Actually cancel the hung HTTP/tool future so the task exits `active` and can re-enter the queue!
+                    let hung_abort_tx = {
+                        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                        st.abort_txs.remove(&tid)
+                    };
+                    if let Some(tx) = hung_abort_tx {
+                        let _ = tx.send(true);
+                        let rt_clone = Arc::clone(self);
+                        let tid_clone = tid.clone();
+                        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                            handle.spawn(async move {
+                                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                                let _ = rt_clone.enqueue(&tid_clone);
+                                rt_clone.drain_queue();
+                            });
+                        }
+                    } else {
+                        let _ = self.enqueue(&tid);
                     }
-                } else {
-                    let _ = self.enqueue(&tid);
+                    self.broadcast_update(
+                        "task.stall_self_wake",
+                        json!({
+                            "taskId": tid,
+                            "attempt": attempt,
+                            "idleSecs": idle_secs,
+                        }),
+                    );
+                    alerted.push(tid);
+                    continue;
                 }
-                self.broadcast_update(
-                    "task.stall_self_wake",
-                    json!({
-                        "taskId": tid,
-                        "attempt": attempt,
-                        "idleSecs": idle_secs,
-                    }),
-                );
-                alerted.push(tid);
-                continue;
+                ha_operators::fsm::StallWatchdogOp::AbortAndEscalate => {}
             }
 
-            // Tier 2 (attempt >= 3): consecutive self-wakes failed -> abort stuck run, log explicit error, and escalate.
+            // Tier 2 (table-driven `AbortAndEscalate`): consecutive self-wakes failed -> abort stuck run, log explicit error, and escalate.
             let abort_tx = {
                 let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
                 st.abort_txs.remove(&tid)
@@ -397,15 +406,13 @@ impl KernelRuntime {
             let _ = self
                 .store
                 .append(&self.store.journal_path(&tid), "task.failed", fail_data);
-            let rebuilt_failed = self.store.rebuild_task_snapshot(&tid);
-            {
+            if let Some(rebuilt) = self.store.rebuild_task_snapshot(&tid) {
                 let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-                if let Some(rebuilt) = rebuilt_failed {
-                    st.tasks.insert(tid.clone(), rebuilt);
-                } else if let Some(cur) = st.tasks.get_mut(&tid) {
-                    cur.status = TaskStatus::Failed;
-                    cur.updated_at = chrono::Utc::now().to_rfc3339();
-                }
+                st.tasks.insert(tid.clone(), rebuilt);
+                st.patrol_woken_parents.remove(&count_key);
+                st.patrol_woken_parents.remove(&format!("stall-last-progress:{tid}"));
+            } else {
+                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
                 st.patrol_woken_parents.remove(&count_key);
                 st.patrol_woken_parents.remove(&format!("stall-last-progress:{tid}"));
             }
@@ -651,15 +658,11 @@ impl KernelRuntime {
             let tid = snap.task_id.clone();
             match snap.status {
                 TaskStatus::Blocked => {
-                    // Only auto-recover internal Blocked tasks (not human-only WaitingUser).
-                    if snap
+                    let requires_human = snap
                         .pending_approval
                         .as_ref()
                         .map(|a| a.requires_human)
-                        .unwrap_or(false)
-                    {
-                        continue;
-                    }
+                        .unwrap_or(false);
                     let target_tag = format!("[{tid}]");
                     let has_live_adjudication = {
                         let st = self.state.read().unwrap_or_else(|e| e.into_inner());
@@ -674,9 +677,6 @@ impl KernelRuntime {
                                 && t.title.contains(&target_tag)
                         })
                     };
-                    if has_live_adjudication {
-                        continue;
-                    }
                     let retry_key = format!("zombie-blocked-v2:{tid}:{}", snap.updated_at);
                     let now_unix = now.timestamp();
                     let retry_cooldown_secs = (threshold_secs.max(600)) as i64;
@@ -690,9 +690,14 @@ impl KernelRuntime {
                             })
                             .unwrap_or((0, 0))
                     };
-                    if prev_attempts > 0 && (now_unix - last_wake_unix) < retry_cooldown_secs {
-                        continue;
-                    }
+                    let (_, coord_op, _) = ha_operators::fsm::evaluate_zombie_coord_step(
+                        &ha_operators::fsm::ZombieCoordFacts {
+                            requires_human,
+                            has_live_adjudication,
+                            prev_attempts,
+                            cooldown_elapsed: (now_unix - last_wake_unix) >= retry_cooldown_secs,
+                        },
+                    );
                     let base_owner = crate::escalation::escalate_flow::normalize_manager_approver(
                         snap.pending_approval
                             .as_ref()
@@ -701,50 +706,46 @@ impl KernelRuntime {
                             .unwrap_or(""),
                         snap.project_id.as_deref(),
                     );
-                    if prev_attempts >= 2 {
-                        // Circuit-breaker: after 2 failed adjudication wakeups (Explicit + CEO),
-                        // converge the stuck internal Blocked task to terminal Failed so it never
-                        // hangs indefinitely in the Board/Session.
-                        let reason = format!(
-                            "[协调超时熔断] 内部协调任务「{}」（{tid}）已滞留 {idle_secs} 秒且 2 轮裁决唤醒后仍未收口，框架已自动将其收敛为终态 Failed，请按需在原业务 Ticket/Bug 入口重派。",
-                            snap.title
-                        );
-                        let mut fail_data = BTreeMap::new();
-                        fail_data.insert("code".into(), Value::String("coordination_timeout".into()));
-                        fail_data.insert("message".into(), Value::String(reason.clone()));
-                        fail_data.insert("reason".into(), Value::String(reason.clone()));
-                        let _ = self
-                            .store
-                            .append(&self.store.journal_path(&tid), "task.failed", fail_data);
-                        let rebuilt_failed = self.store.rebuild_task_snapshot(&tid);
-                        {
-                            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-                            if let Some(rebuilt) = rebuilt_failed {
+                    let wake_target = match coord_op {
+                        ha_operators::fsm::ZombieCoordOp::Noop => continue,
+                        ha_operators::fsm::ZombieCoordOp::ConvergeFailed => {
+                            let reason = format!(
+                                "[协调超时熔断] 内部协调任务「{}」（{tid}）已滞留 {idle_secs} 秒且 2 轮裁决唤醒后仍未收口，框架已自动将其收敛为终态 Failed，请按需在原业务 Ticket/Bug 入口重派。",
+                                snap.title
+                            );
+                            let mut fail_data = BTreeMap::new();
+                            fail_data
+                                .insert("code".into(), Value::String("coordination_timeout".into()));
+                            fail_data.insert("message".into(), Value::String(reason.clone()));
+                            fail_data.insert("reason".into(), Value::String(reason.clone()));
+                            let _ = self
+                                .store
+                                .append(&self.store.journal_path(&tid), "task.failed", fail_data);
+                            if let Some(rebuilt) = self.store.rebuild_task_snapshot(&tid) {
+                                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
                                 st.tasks.insert(tid.clone(), rebuilt);
-                            } else if let Some(cur) = st.tasks.get_mut(&tid) {
-                                cur.status = TaskStatus::Failed;
-                                cur.pending_approval = None;
-                                cur.updated_at = chrono::Utc::now().to_rfc3339();
+                                st.patrol_woken_parents.remove(&retry_key);
+                            } else {
+                                let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                                st.patrol_woken_parents.remove(&retry_key);
                             }
-                            st.patrol_woken_parents.remove(&retry_key);
+                            let _ = self.send_agent_comm(
+                                "framework-monitor",
+                                &base_owner,
+                                "内部协调超时已自动收敛",
+                                &reason,
+                            );
+                            self.broadcast_update(
+                                "task.updated",
+                                json!({ "taskId": tid, "status": "failed", "reason": "coordination_timeout" }),
+                            );
+                            recovered.push(tid);
+                            continue;
                         }
-                        let _ = self.send_agent_comm(
-                            "framework-monitor",
-                            &base_owner,
-                            "内部协调超时已自动收敛",
-                            &reason,
-                        );
-                        self.broadcast_update(
-                            "task.updated",
-                            json!({ "taskId": tid, "status": "failed", "reason": "coordination_timeout" }),
-                        );
-                        recovered.push(tid);
-                        continue;
-                    }
-                    let wake_target = if prev_attempts == 0 {
-                        base_owner
-                    } else {
-                        ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
+                        ha_operators::fsm::ZombieCoordOp::WakeOwner => base_owner,
+                        ha_operators::fsm::ZombieCoordOp::EscalateCeo => {
+                            ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
+                        }
                     };
                     {
                         let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());

@@ -101,6 +101,29 @@ pub fn validate_bug_close_no_active_tickets(
     Ok(())
 }
 
+const BUG_ORPHAN_RECONCILE_TABLE: &[(BugStatus, bool, BugStatus)] = &[
+    (BugStatus::InProgress, true, BugStatus::Reopened),
+    (BugStatus::InProgress, false, BugStatus::Open),
+];
+
+/// Pure table-driven projection reconciler: when an `InProgress` Bug has neither active Tickets
+/// nor live Tasks, returns its canonical idle status (`Reopened` if `reopen_count > 0`, else `Open`).
+pub fn reconcile_projected_bug_status(
+    status: BugStatus,
+    reopen_count: u32,
+    has_active_work: bool,
+) -> BugStatus {
+    if has_active_work {
+        return status;
+    }
+    let was_reopened = reopen_count > 0;
+    BUG_ORPHAN_RECONCILE_TABLE
+        .iter()
+        .find(|(st, re, _)| *st == status && *re == was_reopened)
+        .map(|(_, _, next)| *next)
+        .unwrap_or(status)
+}
+
 /// Pure state-transition evaluator for `BugStatus` edges.
 pub fn evaluate_bug_transition(
     rec: &BugRecord,

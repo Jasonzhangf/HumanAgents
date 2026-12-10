@@ -2487,7 +2487,7 @@ async fn gate_waiting_options_close_and_waive_failed_deps_without_loop() {
     );
 
     // 2) Passive-framework law: downstream tasks with stopped dep MUST NOT fabricate fake
-    //    `Waiting` + `PendingApproval` on create; they stay `Queued` with zero fake approval.
+    //    `Waiting` + `PendingApproval`; `drain_queue` fails them explicitly and removes them from `queue`.
     let down_close = rt
         .create_task(
             TaskCreateInput {
@@ -2502,15 +2502,21 @@ async fn gate_waiting_options_close_and_waive_failed_deps_without_loop() {
         )
         .unwrap();
     let down_snap = rt.get_task(&down_close.snapshot.task_id).unwrap().snapshot;
-    assert_eq!(down_snap.status, ha_types::TaskStatus::Queued);
+    assert_eq!(down_snap.status, ha_types::TaskStatus::Failed);
     assert!(
         down_snap.pending_approval.is_none(),
         "passive framework must not fabricate PendingApproval for stopped dep"
     );
 
-    // 3) Explicitly stopping the downstream task transitions cleanly to Stopped without looping.
-    let stopped = rt.stop_task(&down_close.snapshot.task_id, "user_stop").await.unwrap();
-    assert_eq!(stopped.snapshot.status, ha_types::TaskStatus::Stopped);
+    // 3) Table-driven TaskFSM rejects `stop_task` on an already-Failed task with zero side effects.
+    let stop_err = rt
+        .stop_task(&down_close.snapshot.task_id, "user_stop")
+        .await
+        .expect_err("terminal Failed task must reject TaskOp::Stop via table_engine");
+    assert!(
+        stop_err.to_string().contains("终态"),
+        "expected terminal refusal, got: {stop_err}"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1,8 +1,9 @@
-//! Pure Board Lane Classification Operator.
+//! Pure Table-Driven Board Lane Classification Operator.
 //! Single authoritative lane mapping shared between backend `unified_state_snapshot` /
 //! `ProjectedTask.board_lane` and frontend `board-view.js` so "在线运行中" vs "已完成" never drift.
 
-use ha_types::{TaskSnapshot, TaskStage, TaskStatus};
+use super::task_fsm_op::{classify_task_lifecycle_state, TaskLifecycleState};
+use ha_types::TaskSnapshot;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -15,25 +16,35 @@ pub enum BoardLane {
     Archived,
 }
 
-/// Single authoritative Board lane classifier.
+const BOARD_LANE_TABLE: &[(TaskLifecycleState, BoardLane)] = &[
+    (TaskLifecycleState::Archived, BoardLane::Archived),
+    (TaskLifecycleState::ClosedSucceeded, BoardLane::Completed),
+    (TaskLifecycleState::ClosedStopped, BoardLane::Completed),
+    (TaskLifecycleState::ClosedOther, BoardLane::Completed),
+    (TaskLifecycleState::Failed, BoardLane::Completed),
+    (TaskLifecycleState::Stopped, BoardLane::Completed),
+    (TaskLifecycleState::Created, BoardLane::Running),
+    (TaskLifecycleState::Queued, BoardLane::Running),
+    (TaskLifecycleState::Running, BoardLane::Running),
+    (TaskLifecycleState::Waiting, BoardLane::Waiting),
+    (TaskLifecycleState::Blocked, BoardLane::Waiting),
+    (TaskLifecycleState::ReadyForReview, BoardLane::ReadyForReview),
+];
+
+/// Single authoritative table-driven Board lane classifier.
 pub fn classify_board_lane(snap: &TaskSnapshot) -> BoardLane {
-    if snap.archived {
-        return BoardLane::Archived;
-    }
-    if snap.stage == Some(TaskStage::Closed) || snap.status.is_terminal() {
-        return BoardLane::Completed;
-    }
-    match snap.status {
-        TaskStatus::Created | TaskStatus::Queued | TaskStatus::Running => BoardLane::Running,
-        TaskStatus::Waiting | TaskStatus::Blocked => BoardLane::Waiting,
-        TaskStatus::ReadyForReview => BoardLane::ReadyForReview,
-        TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Stopped => BoardLane::Completed,
-    }
+    let state = classify_task_lifecycle_state(snap);
+    BOARD_LANE_TABLE
+        .iter()
+        .find(|(st, _)| *st == state)
+        .map(|(_, lane)| *lane)
+        .unwrap_or(BoardLane::Completed)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ha_types::{TaskStage, TaskStatus};
 
     #[test]
     fn board_lane_maps_every_task_status_and_closed_stage_deterministically() {

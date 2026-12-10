@@ -325,8 +325,14 @@ impl KernelRuntime {
             })
             .map(|mut m| {
                 if approved_ids.contains(&m.id) {
-                    m.approved = true;
-                    m.status = MemoryApprovalStatus::Approved;
+                    if let Ok(next_status) = ha_operators::fsm::evaluate_memory_approval_transition(
+                        &m,
+                        ha_operators::fsm::MemoryApprovalOp::HumanApprove,
+                        true,
+                    ) {
+                        m.approved = true;
+                        m.status = next_status;
+                    }
                 }
                 if let Some(advice) = review_by_id.get(&m.id) {
                     m.review_advice = Some(advice.clone());

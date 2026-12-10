@@ -809,7 +809,9 @@ mod tests {
 
     fn test_tool_policy(allowed_names: &'static [&'static str]) -> TurnToolPolicy {
         TurnToolPolicy {
+            profile: ha_operators::fsm::ToolPolicyProfile::StandardRole,
             allowed_names,
+            denied_names: &[],
             is_design_agent: false,
             is_reviewer_subagent: false,
             is_auditor_subagent: false,

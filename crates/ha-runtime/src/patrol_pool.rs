@@ -231,15 +231,9 @@ impl KernelRuntime {
             .filter(|s| !s.is_empty())
             .unwrap_or("default")
             .to_string();
-        let status = match payload
-            .status
-            .as_deref()
-            .map(|s| s.trim().to_ascii_lowercase())
-            .as_deref()
-        {
-            Some("ok") | Some("resolved") | Some("normal") => "ok".to_string(),
-            _ => "alert".to_string(),
-        };
+        let incoming_state =
+            ha_operators::fsm::PatrolEventState::from_incoming(payload.status.as_deref());
+        let status = incoming_state.as_str().to_string();
         let severity = parse_severity(payload.severity.as_deref());
         let summary = payload
             .summary
@@ -262,8 +256,16 @@ impl KernelRuntime {
         let mut pool = load_json_map::<PatrolPoolEvent>(&pool_path);
         let (changed, occurrence_count) = match pool.get_mut(&key) {
             Some(existing) => {
-                let fp_changed = existing.fingerprint != fingerprint || existing.status != status;
-                existing.status = status.clone();
+                let prev_state = ha_operators::fsm::PatrolEventState::parse_persisted(&existing.status);
+                let next_state = ha_operators::fsm::evaluate_patrol_event_transition(
+                    prev_state,
+                    incoming_state.to_op(),
+                )
+                .unwrap_or(incoming_state);
+                let next_status_str = next_state.as_str().to_string();
+                let fp_changed =
+                    existing.fingerprint != fingerprint || existing.status != next_status_str;
+                existing.status = next_status_str;
                 existing.severity = severity;
                 existing.summary = summary;
                 existing.fingerprint = fingerprint.clone();

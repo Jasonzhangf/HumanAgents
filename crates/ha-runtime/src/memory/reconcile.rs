@@ -166,13 +166,21 @@ impl KernelRuntime {
             .collect();
         // Open conflicts first, newest first within each group
         scoped_conflicts.sort_by(|a, b| {
-            let a_open = a.status == "open";
-            let b_open = b.status == "open";
+            let a_open = ha_operators::fsm::MemoryConflictState::parse_str(&a.status)
+                == ha_operators::fsm::MemoryConflictState::Open;
+            let b_open = ha_operators::fsm::MemoryConflictState::parse_str(&b.status)
+                == ha_operators::fsm::MemoryConflictState::Open;
             b_open
                 .cmp(&a_open)
                 .then_with(|| b.created_at.cmp(&a.created_at))
         });
-        let open_count = scoped_conflicts.iter().filter(|c| c.status == "open").count();
+        let open_count = scoped_conflicts
+            .iter()
+            .filter(|c| {
+                ha_operators::fsm::MemoryConflictState::parse_str(&c.status)
+                    == ha_operators::fsm::MemoryConflictState::Open
+            })
+            .count();
         json!({
             "ok": true,
             "projectId": project_id,
@@ -375,7 +383,9 @@ impl KernelRuntime {
         let run = MemoryReconcileRun {
             run_id: run_id.clone(),
             project_id: clean_pid.clone(),
-            status: "running".to_string(),
+            status: ha_operators::fsm::MemoryReconcileRunState::Running
+                .as_str()
+                .to_string(),
             reviewer_task_id: Some(created.snapshot.task_id.clone()),
             summary: format!("已派发独立核对任务，正在比对 {rule_count} 项已入库规则与现状..."),
             checked_count: rule_count,
@@ -504,7 +514,9 @@ impl KernelRuntime {
                         reality_summary,
                         severity,
                         suggestion,
-                        status: "open".to_string(),
+                        status: ha_operators::fsm::MemoryConflictState::Open
+                            .as_str()
+                            .to_string(),
                         resolution_note: None,
                         linked_bug_id: None,
                         linked_task_id: None,
@@ -515,11 +527,17 @@ impl KernelRuntime {
             }
         }
 
-        let status = if outcome.eq_ignore_ascii_case("failed") {
-            "failed"
+        let run_op = if outcome.eq_ignore_ascii_case("failed") {
+            ha_operators::fsm::MemoryReconcileRunOp::Fail
         } else {
-            "completed"
+            ha_operators::fsm::MemoryReconcileRunOp::Complete
         };
+        let status = ha_operators::fsm::evaluate_memory_reconcile_run_transition(
+            ha_operators::fsm::MemoryReconcileRunState::Running,
+            run_op,
+        )
+        .map(|st| st.as_str())
+        .unwrap_or("failed");
         if final_summary.is_empty() {
             final_summary = if conflicts.is_empty() {
                 "核对完成：已入库 Ontology 与当前代码现状一致，未发现冲突。".to_string()
@@ -587,8 +605,15 @@ impl KernelRuntime {
             .to_string();
         let now = chrono::Utc::now().to_rfc3339();
 
-        let (new_status, linked_bug_id, linked_task_id) = match action.trim() {
-            "fix_code" => {
+        let conflict_op = ha_operators::fsm::parse_memory_conflict_op(action)
+            .map_err(crate::KernelError::Invalid)?;
+        let cur_state = ha_operators::fsm::MemoryConflictState::parse_str(&conflict.status);
+        let next_state =
+            ha_operators::fsm::evaluate_memory_conflict_transition(cur_state, conflict_op)
+                .map_err(crate::KernelError::Invalid)?;
+
+        let (new_status, linked_bug_id, linked_task_id) = match conflict_op {
+            ha_operators::fsm::MemoryConflictOp::FixCode => {
                 let sev = match conflict.severity.as_str() {
                     "high" => "P1",
                     "low" => "P3",
@@ -624,9 +649,9 @@ impl KernelRuntime {
                     vec![conflict.reality_summary.clone()],
                     "user",
                 )?;
-                ("resolved_bug".to_string(), Some(bug.bug_id), None)
+                (next_state.as_str().to_string(), Some(bug.bug_id), None)
             }
-            "update_memory" => {
+            ha_operators::fsm::MemoryConflictOp::UpdateMemory => {
                 let memory_agent = ha_types::agent_key_for_project(
                     &pid,
                     ha_types::ConsoleAgentRole::Memory,
@@ -671,19 +696,16 @@ impl KernelRuntime {
                         ..Default::default()
                     },
                     true,
-            CreateTrustLevel::Internal,
+                    CreateTrustLevel::Internal,
                 )?;
                 (
-                    "resolved_memory".to_string(),
+                    next_state.as_str().to_string(),
                     None,
                     Some(created.snapshot.task_id),
                 )
             }
-            "dismiss" => ("dismissed".to_string(), None, None),
-            other => {
-                return Err(crate::KernelError::Invalid(format!(
-                    "unsupported reconcile action: {other} (expected fix_code | update_memory | dismiss)"
-                )));
+            ha_operators::fsm::MemoryConflictOp::Dismiss => {
+                (next_state.as_str().to_string(), None, None)
             }
         };
 

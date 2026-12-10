@@ -117,13 +117,11 @@ impl KernelRuntime {
                         .any(|tid| active_ticket_ids.contains(tid));
                     let needle = b.bug_id.to_lowercase();
                     let has_live_task = live_task_texts.iter().any(|txt| txt.contains(&needle));
-                    if !has_active_ticket && !has_live_task {
-                        b.status = if b.reopen_count > 0 {
-                            BugStatus::Reopened
-                        } else {
-                            BugStatus::Open
-                        };
-                    }
+                    b.status = ha_operators::fsm::reconcile_projected_bug_status(
+                        b.status,
+                        b.reopen_count,
+                        has_active_ticket || has_live_task,
+                    );
                 }
             }
         }

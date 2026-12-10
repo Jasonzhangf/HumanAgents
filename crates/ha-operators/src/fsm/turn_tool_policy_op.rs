@@ -1,9 +1,10 @@
-//! Pure Turn Tool Policy Operator (Single Source of Truth for Role/Turn Tool Visibility & Authorization).
+//! Pure Table-Driven Turn Tool Policy Operator (Single Source of Truth for Role/Turn Tool
+//! Visibility & Authorization).
 //!
-//! Converges three previously diverged sites into ONE pure operator:
-//! 1. Static/debug tool schema resolution (`resolve_tools_for_role` / `debug_context_projection`)
-//! 2. Turn-entry tool list assembly (`run_live_turn` Design/remote-node filtering — fixed ONCE per turn to preserve KV Cache!)
-//! 3. Runtime tool-call authorization (`authorize_turn_tool_call` in `tool_exec.rs`)
+//! Converges three sites onto ONE static `TOOL_POLICY_TABLE`:
+//! 1. Static/debug tool schema resolution (`resolve_role_tool_definitions` / `debug_context_projection`)
+//! 2. Turn-entry tool list assembly (`resolve_turn_tool_policy` — fixed ONCE per turn to preserve KV Cache!)
+//! 3. Runtime tool-call authorization (`authorize_turn_tool_calls` in `tool_exec.rs`)
 
 use super::EnabledOp;
 use crate::tool_ops::core_tool_definitions_for_role;
@@ -34,6 +35,109 @@ pub const DESIGN_READONLY_ALLOWED_TOOLS: &[&str] = &[
     "turn.end",
 ];
 
+const DESIGN_WRITE_TOOLS: &[&str] = &["write_file", "edit_file", "file.write", "file.edit"];
+const AUDITOR_DENIED_TOOLS: &[&str] = &["ask.agent", "ask.user", "permission.request"];
+const REVIEWER_DENIED_TOOLS: &[&str] = &["ask.user", "permission.request"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ToolPolicyProfile {
+    DesignAuthor,
+    DesignReadOnly,
+    AuditorSubagent,
+    ReviewerSubagent,
+    PlannerSubagent,
+    StandardRole,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ToolPolicyRule {
+    profile: ToolPolicyProfile,
+    source_role_override: Option<ConsoleAgentRole>,
+    explicit_allowed: Option<&'static [&'static str]>,
+    denied_tools: &'static [&'static str],
+    allow_ask_user_base: bool,
+}
+
+const TOOL_POLICY_TABLE: &[ToolPolicyRule] = &[
+    ToolPolicyRule {
+        profile: ToolPolicyProfile::DesignAuthor,
+        source_role_override: Some(ConsoleAgentRole::Implicit),
+        explicit_allowed: Some(DESIGN_AUTHOR_ALLOWED_TOOLS),
+        denied_tools: &[],
+        allow_ask_user_base: true,
+    },
+    ToolPolicyRule {
+        profile: ToolPolicyProfile::DesignReadOnly,
+        source_role_override: Some(ConsoleAgentRole::Implicit),
+        explicit_allowed: Some(DESIGN_READONLY_ALLOWED_TOOLS),
+        denied_tools: &[],
+        allow_ask_user_base: true,
+    },
+    ToolPolicyRule {
+        profile: ToolPolicyProfile::AuditorSubagent,
+        source_role_override: Some(ConsoleAgentRole::Implicit),
+        explicit_allowed: None,
+        denied_tools: AUDITOR_DENIED_TOOLS,
+        allow_ask_user_base: false,
+    },
+    ToolPolicyRule {
+        profile: ToolPolicyProfile::ReviewerSubagent,
+        source_role_override: Some(ConsoleAgentRole::Implicit),
+        explicit_allowed: None,
+        denied_tools: REVIEWER_DENIED_TOOLS,
+        allow_ask_user_base: false,
+    },
+    ToolPolicyRule {
+        profile: ToolPolicyProfile::PlannerSubagent,
+        source_role_override: Some(ConsoleAgentRole::Implicit),
+        explicit_allowed: None,
+        denied_tools: &[],
+        allow_ask_user_base: true,
+    },
+    ToolPolicyRule {
+        profile: ToolPolicyProfile::StandardRole,
+        source_role_override: None,
+        explicit_allowed: None,
+        denied_tools: &[],
+        allow_ask_user_base: true,
+    },
+];
+
+fn lookup_policy_rule(profile: ToolPolicyProfile) -> &'static ToolPolicyRule {
+    TOOL_POLICY_TABLE
+        .iter()
+        .find(|r| r.profile == profile)
+        .unwrap_or(&TOOL_POLICY_TABLE[TOOL_POLICY_TABLE.len() - 1])
+}
+
+fn classify_policy_profile(
+    role: ConsoleAgentRole,
+    subagent_role: Option<SubagentRole>,
+    is_design_agent: bool,
+    has_write_scope: bool,
+) -> (ToolPolicyProfile, Option<SubagentRole>) {
+    if is_design_agent {
+        let profile = if has_write_scope {
+            ToolPolicyProfile::DesignAuthor
+        } else {
+            ToolPolicyProfile::DesignReadOnly
+        };
+        return (profile, None);
+    }
+    let effective_subagent = if matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit) {
+        None
+    } else {
+        subagent_role
+    };
+    let profile = match effective_subagent {
+        Some(SubagentRole::Auditor) => ToolPolicyProfile::AuditorSubagent,
+        Some(SubagentRole::Reviewer) => ToolPolicyProfile::ReviewerSubagent,
+        Some(SubagentRole::Planner) => ToolPolicyProfile::PlannerSubagent,
+        _ => ToolPolicyProfile::StandardRole,
+    };
+    (profile, effective_subagent)
+}
+
 #[derive(Debug, Clone)]
 pub struct TurnToolPolicyInput<'a> {
     pub role: ConsoleAgentRole,
@@ -45,7 +149,9 @@ pub struct TurnToolPolicyInput<'a> {
 
 #[derive(Debug, Clone)]
 pub struct TurnToolPolicy {
+    pub profile: ToolPolicyProfile,
     pub allowed_names: &'static [&'static str],
+    pub denied_names: &'static [&'static str],
     pub is_design_agent: bool,
     pub is_reviewer_subagent: bool,
     pub is_auditor_subagent: bool,
@@ -59,88 +165,58 @@ pub enum TurnToolAuthDecision {
     Denied(ToolResult),
 }
 
-/// Pure single source of truth for resolving role/subagent tool definitions (used by both live turns
-/// and `debug_context_projection` so debug context never drifts from runtime execution).
-/// When ownership has been handed back to `Explicit` or `Ceo` (e.g. orphan subagent review/closure),
-/// `subagent_role` read-only restrictions MUST NOT strip `Explicit`/`Ceo` management tools.
+/// Pure table-driven single source of truth for resolving role/subagent tool definitions.
 pub fn resolve_role_tool_definitions(
     role: ConsoleAgentRole,
     subagent_role: Option<SubagentRole>,
 ) -> Vec<ToolDefinition> {
-    let effective_subagent = if matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit) {
-        None
-    } else {
-        subagent_role
-    };
-    let allowed = effective_subagent
-        .and_then(read_only_subagent_tools)
-        .unwrap_or_else(|| default_allowed_tools(role));
-    let is_reviewer = effective_subagent == Some(SubagentRole::Reviewer);
-    let is_auditor = effective_subagent == Some(SubagentRole::Auditor);
-    let tool_source_role = if matches!(
-        effective_subagent,
-        Some(SubagentRole::Auditor | SubagentRole::Reviewer | SubagentRole::Planner)
-    ) {
-        ConsoleAgentRole::Implicit
-    } else {
-        role
-    };
+    let (profile, effective_subagent) = classify_policy_profile(role, subagent_role, false, false);
+    let rule = lookup_policy_rule(profile);
+    let allowed = rule.explicit_allowed.unwrap_or_else(|| {
+        effective_subagent
+            .and_then(read_only_subagent_tools)
+            .unwrap_or_else(|| default_allowed_tools(role))
+    });
+    let tool_source_role = rule.source_role_override.unwrap_or(role);
     core_tool_definitions_for_role(tool_source_role)
         .into_iter()
-        .filter(|t| allowed.contains(&t.name.as_str()))
-        .filter(|t| {
-            if is_auditor {
-                !matches!(t.name.as_str(), "ask.agent" | "ask.user" | "permission.request")
-            } else if is_reviewer {
-                !matches!(t.name.as_str(), "ask.user" | "permission.request")
-            } else {
-                true
-            }
-        })
+        .filter(|t| allowed.contains(&t.name.as_str()) && !rule.denied_tools.contains(&t.name.as_str()))
         .collect()
 }
 
-/// Pure single source of truth computed ONCE at turn entry (preserves upstream Prompt KV Cache!).
+/// Pure table-driven single source of truth computed ONCE at turn entry (preserves KV Cache).
 pub fn resolve_turn_tool_policy(input: &TurnToolPolicyInput<'_>) -> TurnToolPolicy {
-    let is_design_agent = input.is_design_agent;
-    let is_design_author = is_design_agent && !input.write_scope.is_empty();
-    let effective_subagent = if matches!(input.role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit) {
-        None
-    } else {
-        input.subagent_role
-    };
-    let is_reviewer_subagent = effective_subagent == Some(SubagentRole::Reviewer);
-    let is_auditor_subagent = effective_subagent == Some(SubagentRole::Auditor);
-
-    let allowed_names: &'static [&'static str] = if is_design_author {
-        DESIGN_AUTHOR_ALLOWED_TOOLS
-    } else if is_design_agent {
-        DESIGN_READONLY_ALLOWED_TOOLS
-    } else {
+    let (profile, effective_subagent) = classify_policy_profile(
+        input.role,
+        input.subagent_role,
+        input.is_design_agent,
+        !input.write_scope.is_empty(),
+    );
+    let rule = lookup_policy_rule(profile);
+    let allowed_names: &'static [&'static str] = rule.explicit_allowed.unwrap_or_else(|| {
         effective_subagent
             .and_then(read_only_subagent_tools)
             .unwrap_or_else(|| default_allowed_tools(input.role))
-    };
+    });
+    let tool_source_role = rule.source_role_override.unwrap_or(input.role);
+    let allow_ask_user = input.is_active_ceo_node && rule.allow_ask_user_base;
 
-    let mut tools = if is_design_agent {
-        core_tool_definitions_for_role(ConsoleAgentRole::Implicit)
-            .into_iter()
-            .filter(|t| allowed_names.contains(&t.name.as_str()))
-            .collect()
-    } else {
-        resolve_role_tool_definitions(input.role, effective_subagent)
-    };
-
-    let allow_ask_user = input.is_active_ceo_node && !is_reviewer_subagent && !is_auditor_subagent;
-    if !input.is_active_ceo_node {
-        tools.retain(|t| t.name != "ask.user");
-    }
+    let tools = core_tool_definitions_for_role(tool_source_role)
+        .into_iter()
+        .filter(|t| {
+            allowed_names.contains(&t.name.as_str())
+                && !rule.denied_tools.contains(&t.name.as_str())
+                && (allow_ask_user || t.name != "ask.user")
+        })
+        .collect();
 
     TurnToolPolicy {
+        profile,
         allowed_names,
-        is_design_agent,
-        is_reviewer_subagent,
-        is_auditor_subagent,
+        denied_names: rule.denied_tools,
+        is_design_agent: input.is_design_agent,
+        is_reviewer_subagent: profile == ToolPolicyProfile::ReviewerSubagent,
+        is_auditor_subagent: profile == ToolPolicyProfile::AuditorSubagent,
         allow_ask_user,
         tools,
     }
@@ -155,8 +231,8 @@ pub fn enabled_turn_tools(policy: &TurnToolPolicy) -> Vec<EnabledOp<String>> {
         .collect()
 }
 
-/// Pure runtime tool-call authorization step executed BEFORE parallel/sequential batch planning.
-/// Strictly matches `resolve_turn_tool_policy` so unauthorized tools can never reach executors.
+/// Pure runtime tool-call authorization executed BEFORE parallel/sequential batch planning.
+/// Reads strictly from the resolved `TurnToolPolicy` table entry.
 pub fn authorize_turn_tool_calls(
     tool_calls: &[ToolCall],
     policy: &TurnToolPolicy,
@@ -167,10 +243,7 @@ pub fn authorize_turn_tool_calls(
         .enumerate()
         .map(|(idx, call)| {
             let design_write_blocked = policy.is_design_agent
-                && matches!(
-                    call.name.as_str(),
-                    "write_file" | "edit_file" | "file.write" | "file.edit"
-                )
+                && DESIGN_WRITE_TOOLS.contains(&call.name.as_str())
                 && {
                     let target_p = call
                         .arguments
@@ -196,16 +269,10 @@ pub fn authorize_turn_tool_calls(
                     }),
                 );
             }
-            let denied_by_role = !policy.allowed_names.contains(&call.name.as_str())
-                || (policy.is_reviewer_subagent
-                    && matches!(call.name.as_str(), "ask.user" | "permission.request"))
-                || (policy.is_auditor_subagent
-                    && matches!(
-                        call.name.as_str(),
-                        "ask.agent" | "ask.user" | "permission.request"
-                    ))
+            let denied_by_table = !policy.allowed_names.contains(&call.name.as_str())
+                || policy.denied_names.contains(&call.name.as_str())
                 || (!policy.allow_ask_user && call.name == "ask.user");
-            if denied_by_role {
+            if denied_by_table {
                 return (
                     idx,
                     TurnToolAuthDecision::Denied(ToolResult {
@@ -236,7 +303,6 @@ mod tests {
 
     #[test]
     fn turn_tool_policy_converges_design_reviewer_and_remote_node_rules() {
-        // 1) Design readonly panelist: no write_file, even if emitted by model
         let design_ro = resolve_turn_tool_policy(&TurnToolPolicyInput {
             role: ConsoleAgentRole::Implicit,
             subagent_role: None,
@@ -244,6 +310,7 @@ mod tests {
             write_scope: &[],
             is_active_ceo_node: true,
         });
+        assert_eq!(design_ro.profile, ToolPolicyProfile::DesignReadOnly);
         assert!(design_ro.tools.iter().any(|t| t.name == "read_file"));
         assert!(!design_ro.tools.iter().any(|t| t.name == "write_file"));
         let decisions = authorize_turn_tool_calls(
@@ -257,7 +324,6 @@ mod tests {
         );
         assert!(matches!(decisions[0].1, TurnToolAuthDecision::Denied(_)));
 
-        // 2) Design author: write_file allowed ONLY for exact write_scope path
         let scope = vec!["/tmp/design.md".to_string()];
         let design_author = resolve_turn_tool_policy(&TurnToolPolicyInput {
             role: ConsoleAgentRole::Implicit,
@@ -266,6 +332,7 @@ mod tests {
             write_scope: &scope,
             is_active_ceo_node: true,
         });
+        assert_eq!(design_author.profile, ToolPolicyProfile::DesignAuthor);
         let auth_ok = authorize_turn_tool_calls(
             &[
                 ToolCall {
@@ -285,7 +352,6 @@ mod tests {
         assert!(matches!(auth_ok[0].1, TurnToolAuthDecision::Allowed(_)));
         assert!(matches!(auth_ok[1].1, TurnToolAuthDecision::Denied(_)));
 
-        // 3) Remote node Explicit: ask.user stripped from both schema AND execution gate
         let remote_explicit = resolve_turn_tool_policy(&TurnToolPolicyInput {
             role: ConsoleAgentRole::Explicit,
             subagent_role: None,
@@ -305,7 +371,6 @@ mod tests {
         );
         assert!(matches!(remote_dec[0].1, TurnToolAuthDecision::Denied(_)));
 
-        // 4) Reviewer subagent: ask.agent allowed, ask.user/permission.request denied
         let reviewer = resolve_turn_tool_policy(&TurnToolPolicyInput {
             role: ConsoleAgentRole::Implicit,
             subagent_role: Some(SubagentRole::Reviewer),
@@ -313,6 +378,7 @@ mod tests {
             write_scope: &[],
             is_active_ceo_node: true,
         });
+        assert_eq!(reviewer.profile, ToolPolicyProfile::ReviewerSubagent);
         assert!(!reviewer.tools.iter().any(|t| t.name == "ask.user"));
         assert!(!reviewer.tools.iter().any(|t| t.name == "permission.request"));
     }

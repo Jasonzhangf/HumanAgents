@@ -1235,21 +1235,26 @@ pub(crate) async fn native_start_gateway(
     let creds = load_active_credentials(&state_dir)?;
     native_stop_gateway(&state_dir);
 
+    let gw_state = ha_operators::fsm::evaluate_gateway_lifecycle_transition(
+        ha_operators::fsm::GatewayLifecycleState::Stopped,
+        ha_operators::fsm::GatewayLifecycleOp::Start,
+    )
+    .unwrap_or(ha_operators::fsm::GatewayLifecycleState::Starting);
     let (stop_tx, mut stop_rx) = watch::channel(false);
-    let connected = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let event = Arc::new(Mutex::new("starting".to_string()));
+    let connected = Arc::new(std::sync::atomic::AtomicBool::new(gw_state.is_connected()));
+    let event = Arc::new(Mutex::new(gw_state.as_str().to_string()));
     let conn_flag = Arc::clone(&connected);
     let ev_label = Arc::clone(&event);
     let rt_clone = Arc::clone(rt);
     let state_dir_clone = state_dir.clone();
     let daemon_url = format!("http://127.0.0.1:{daemon_port}");
 
-    let write_status = |sd: &Path, ev: &str, conn: bool, err: Option<&str>| {
+    let write_status = |sd: &Path, st: ha_operators::fsm::GatewayLifecycleState, err: Option<&str>| {
         let mut obj = json!({
             "pid": std::process::id(),
             "engine": "rust-native",
-            "event": ev,
-            "connected": conn,
+            "event": st.as_str(),
+            "connected": st.is_connected(),
             "daemonUrl": daemon_url,
             "updatedAt": now_iso(),
         });
@@ -1258,9 +1263,20 @@ pub(crate) async fn native_start_gateway(
         }
         let _ = write_json_0600(&sd.join("gateway-status.json"), &obj);
     };
-    write_status(&state_dir, "starting", false, None);
+    write_status(&state_dir, gw_state, None);
 
     let task = tokio::spawn(async move {
+        let mut gw_lifecycle = gw_state;
+        let apply_gw_op = |cur: &mut ha_operators::fsm::GatewayLifecycleState,
+                           op: ha_operators::fsm::GatewayLifecycleOp,
+                           conn: &std::sync::atomic::AtomicBool,
+                           label: &Mutex<String>| {
+            if let Ok(next) = ha_operators::fsm::evaluate_gateway_lifecycle_transition(*cur, op) {
+                *cur = next;
+                conn.store(next.is_connected(), std::sync::atomic::Ordering::Relaxed);
+                *label.lock().unwrap_or_else(|e| e.into_inner()) = next.as_str().to_string();
+            }
+        };
         let mut session_id: Option<String> = None;
         let mut last_seq: Option<u64> = None;
         let mut force_refresh_token = false;
@@ -1340,8 +1356,12 @@ pub(crate) async fn native_start_gateway(
                 }
                 Err(e) => {
                     eprintln!("[qqbot-rust] token error: {e}");
-                    conn_flag.store(false, std::sync::atomic::Ordering::Relaxed);
-                    *ev_label.lock().unwrap_or_else(|e| e.into_inner()) = "error".to_string();
+                    apply_gw_op(
+                        &mut gw_lifecycle,
+                        ha_operators::fsm::GatewayLifecycleOp::MarkError,
+                        &conn_flag,
+                        &ev_label,
+                    );
                     let d = delays_ms[reconnect_attempt.min(delays_ms.len() - 1)];
                     reconnect_attempt += 1;
                     tokio::select! {
@@ -1491,19 +1511,27 @@ pub(crate) async fn native_start_gateway(
                                                 if let Some(sid) = d.get("session_id").and_then(|v| v.as_str()) {
                                                     session_id = Some(sid.to_string());
                                                 }
-                                                conn_flag.store(true, std::sync::atomic::Ordering::Relaxed);
-                                                *ev_label.lock().unwrap_or_else(|e| e.into_inner()) = "ready".to_string();
+                                                apply_gw_op(
+                                                    &mut gw_lifecycle,
+                                                    ha_operators::fsm::GatewayLifecycleOp::MarkReady,
+                                                    &conn_flag,
+                                                    &ev_label,
+                                                );
                                                 let _ = write_json_0600(&state_dir_clone.join("gateway-status.json"), &json!({
                                                     "pid": std::process::id(),
                                                     "engine": "rust-native",
-                                                    "event": "ready",
-                                                    "connected": true,
+                                                    "event": gw_lifecycle.as_str(),
+                                                    "connected": gw_lifecycle.is_connected(),
                                                     "updatedAt": now_iso(),
                                                 }));
                                             }
                                             "RESUMED" => {
-                                                conn_flag.store(true, std::sync::atomic::Ordering::Relaxed);
-                                                *ev_label.lock().unwrap_or_else(|e| e.into_inner()) = "ready".to_string();
+                                                apply_gw_op(
+                                                    &mut gw_lifecycle,
+                                                    ha_operators::fsm::GatewayLifecycleOp::MarkReady,
+                                                    &conn_flag,
+                                                    &ev_label,
+                                                );
                                             }
                                             "C2C_MESSAGE_CREATE" => {
                                                 let msg_id = d
@@ -1672,8 +1700,12 @@ pub(crate) async fn native_start_gateway(
                     }
                 }
             }
-            conn_flag.store(false, std::sync::atomic::Ordering::Relaxed);
-            *ev_label.lock().unwrap_or_else(|e| e.into_inner()) = "reconnecting".to_string();
+            apply_gw_op(
+                &mut gw_lifecycle,
+                ha_operators::fsm::GatewayLifecycleOp::MarkReconnecting,
+                &conn_flag,
+                &ev_label,
+            );
             if *stop_rx.borrow() {
                 break;
             }
@@ -1685,8 +1717,12 @@ pub(crate) async fn native_start_gateway(
             }
         }
         flusher_handle.abort();
-        conn_flag.store(false, std::sync::atomic::Ordering::Relaxed);
-        *ev_label.lock().unwrap_or_else(|e| e.into_inner()) = "stopped".to_string();
+        apply_gw_op(
+            &mut gw_lifecycle,
+            ha_operators::fsm::GatewayLifecycleOp::Stop,
+            &conn_flag,
+            &ev_label,
+        );
     });
 
     {

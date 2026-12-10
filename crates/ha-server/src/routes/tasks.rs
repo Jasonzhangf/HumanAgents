@@ -957,7 +957,16 @@ pub async fn stop_task(
     let reason = body.and_then(|b| b.0.reason).unwrap_or_else(|| "operator-stop".into());
     match st.runtime.stop_task(&id, &reason).await {
         Ok(t) => Json(json!(t)).into_response(),
-        Err(err) => (StatusCode::NOT_FOUND, Json(json!({ "error": err.to_string() }))).into_response(),
+        Err(ha_types::KernelError::UnknownTask(tid)) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("unknown task: {tid}") })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": err.to_string() })),
+        )
+            .into_response(),
     }
 }
 

@@ -30,22 +30,33 @@ impl KernelRuntime {
     }
 
     /// Persist archive/unarchive state into the task's Organ Journal.
+    /// Strictly gated by `task_fsm_op::evaluate_task_transition` (`TaskOp::Archive` / `Unarchive`).
     pub fn set_task_archived(
         &self,
         task_id: &str,
         archived: bool,
     ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
-        if !self.read_state().tasks.contains_key(task_id) {
-            return Err(ha_types::KernelError::UnknownTask(task_id.to_string()));
-        }
-        let kind = if archived {
-            "task.archived"
-        } else {
-            "task.unarchived"
+        let plan = {
+            let st = self.read_state();
+            let snap = st
+                .tasks
+                .get(task_id)
+                .ok_or_else(|| ha_types::KernelError::UnknownTask(task_id.to_string()))?;
+            let op = if archived {
+                ha_operators::fsm::TaskOp::Archive
+            } else {
+                ha_operators::fsm::TaskOp::Unarchive
+            };
+            ha_operators::fsm::evaluate_task_transition(
+                snap,
+                op,
+                &ha_operators::fsm::TaskOpContext::default(),
+            )
+            .map_err(ha_types::KernelError::Invalid)?
         };
         let _ = self
             .store
-            .append(&self.store.journal_path(task_id), kind, BTreeMap::new())?;
+            .append(&self.store.journal_path(task_id), plan.event_kind, BTreeMap::new())?;
         if let Some(mut rebuilt) = self.store.rebuild_task_snapshot(task_id) {
             if archived {
                 rebuilt.images.clear();

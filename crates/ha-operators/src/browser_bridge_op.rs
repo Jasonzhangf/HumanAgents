@@ -330,70 +330,102 @@ impl BrowserSessionArbitrator {
     }
 
     pub fn begin_agent_op(&mut self, op_id: &str) -> Result<GateAction, String> {
-        match self.control_mode {
-            BrowserControlMode::HumanControl => {
-                Err("session is currently in human_control; wait for human to release back to agent".into())
-            }
-            BrowserControlMode::TakeoverPending => {
-                Err("human takeover is pending; new agent operations are paused".into())
-            }
-            BrowserControlMode::AgentActive => {
-                if let Some(ref current) = self.in_flight_op_id {
-                    return Err(format!("another browser operation is already in flight: {current}"));
+        let cur_state = crate::fsm::BrowserArbitratorState::from_parts(
+            self.control_mode,
+            self.in_flight_op_id.is_some(),
+        );
+        let (next_state, gate) = crate::fsm::evaluate_browser_arbitrator_transition(
+            cur_state,
+            crate::fsm::BrowserArbitratorOp::BeginAgentOp,
+        )
+        .map_err(|msg| {
+            if let Some(ref current) = self.in_flight_op_id {
+                if cur_state == crate::fsm::BrowserArbitratorState::AgentInFlight {
+                    return format!("another browser operation is already in flight: {current}");
                 }
-                self.in_flight_op_id = Some(op_id.to_string());
-                Ok(GateAction::LockObserveOnly)
             }
-        }
+            msg
+        })?;
+        self.in_flight_op_id = Some(op_id.to_string());
+        self.control_mode = next_state.control_mode();
+        Ok(gate)
     }
 
     pub fn finish_agent_op(&mut self, op_id: &str) -> GateAction {
-        if self.in_flight_op_id.as_deref() == Some(op_id) {
+        let had_in_flight = self.in_flight_op_id.is_some();
+        let matched = self.in_flight_op_id.as_deref() == Some(op_id);
+        if matched {
             self.in_flight_op_id = None;
         }
-        if self.control_mode == BrowserControlMode::TakeoverPending && self.in_flight_op_id.is_none() {
-            self.control_mode = BrowserControlMode::HumanControl;
-            return GateAction::UnlockOpen;
+        if !matched && self.in_flight_op_id.is_some() {
+            return GateAction::None;
         }
-        GateAction::None
+        let cur_state = crate::fsm::BrowserArbitratorState::from_parts(
+            self.control_mode,
+            had_in_flight,
+        );
+        if let Ok((next_state, gate)) = crate::fsm::evaluate_browser_arbitrator_transition(
+            cur_state,
+            crate::fsm::BrowserArbitratorOp::FinishAgentOp,
+        ) {
+            self.control_mode = next_state.control_mode();
+            gate
+        } else {
+            GateAction::None
+        }
     }
 
     pub fn request_human_takeover(&mut self, reason: Option<String>) -> (BrowserControlMode, GateAction) {
         if reason.is_some() {
             self.takeover_reason = reason;
         }
-        match self.control_mode {
-            BrowserControlMode::HumanControl => (BrowserControlMode::HumanControl, GateAction::UnlockOpen),
-            BrowserControlMode::TakeoverPending => {
-                if self.in_flight_op_id.is_none() {
-                    self.control_mode = BrowserControlMode::HumanControl;
-                    (BrowserControlMode::HumanControl, GateAction::UnlockOpen)
-                } else {
-                    (BrowserControlMode::TakeoverPending, GateAction::None)
-                }
-            }
-            BrowserControlMode::AgentActive => {
-                if self.in_flight_op_id.is_some() {
-                    self.control_mode = BrowserControlMode::TakeoverPending;
-                    (BrowserControlMode::TakeoverPending, GateAction::None)
-                } else {
-                    self.control_mode = BrowserControlMode::HumanControl;
-                    (BrowserControlMode::HumanControl, GateAction::UnlockOpen)
-                }
-            }
-        }
+        let cur_state = crate::fsm::BrowserArbitratorState::from_parts(
+            self.control_mode,
+            self.in_flight_op_id.is_some(),
+        );
+        let (next_state, gate) = crate::fsm::evaluate_browser_arbitrator_transition(
+            cur_state,
+            crate::fsm::BrowserArbitratorOp::RequestHumanTakeover,
+        )
+        .unwrap_or((cur_state, GateAction::None));
+        self.control_mode = next_state.control_mode();
+        (self.control_mode, gate)
     }
 
     pub fn release_to_agent(&mut self) -> (BrowserControlMode, GateAction) {
-        self.control_mode = BrowserControlMode::AgentActive;
+        let cur_state = crate::fsm::BrowserArbitratorState::from_parts(
+            self.control_mode,
+            self.in_flight_op_id.is_some(),
+        );
+        let (next_state, gate) = crate::fsm::evaluate_browser_arbitrator_transition(
+            cur_state,
+            crate::fsm::BrowserArbitratorOp::ReleaseToAgent,
+        )
+        .unwrap_or((
+            crate::fsm::BrowserArbitratorState::AgentIdle,
+            GateAction::LockObserveOnly,
+        ));
+        self.control_mode = next_state.control_mode();
         self.takeover_reason = None;
-        (BrowserControlMode::AgentActive, GateAction::LockObserveOnly)
+        (self.control_mode, gate)
     }
 
     pub fn cancel_takeover(&mut self) -> (BrowserControlMode, GateAction) {
-        self.control_mode = BrowserControlMode::AgentActive;
+        let cur_state = crate::fsm::BrowserArbitratorState::from_parts(
+            self.control_mode,
+            self.in_flight_op_id.is_some(),
+        );
+        let (next_state, gate) = crate::fsm::evaluate_browser_arbitrator_transition(
+            cur_state,
+            crate::fsm::BrowserArbitratorOp::CancelTakeover,
+        )
+        .unwrap_or((
+            crate::fsm::BrowserArbitratorState::AgentIdle,
+            GateAction::LockObserveOnly,
+        ));
+        self.control_mode = next_state.control_mode();
         self.takeover_reason = None;
-        (BrowserControlMode::AgentActive, GateAction::LockObserveOnly)
+        (self.control_mode, gate)
     }
 }
 

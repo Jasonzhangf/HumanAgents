@@ -677,3 +677,109 @@ async fn blackbox_ticket_holder_watchdog_wakes_idle_holder_and_reports_provider_
     mock_handle.abort();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn blackbox_table_engine_gates_archive_stop_and_steer_across_live_and_terminal_states() {
+    let started_notify = Arc::new(Notify::new());
+    let (mock_url, _captured, mock_handle) = spawn_mock_llm(vec![MockLlmReply::WaitThenJson {
+        started: Arc::clone(&started_notify),
+        delay: Duration::from_secs(15),
+        body: json!({
+            "id": "resp-slow-gate",
+            "output": [],
+            "usage": { "input_tokens": 10, "output_tokens": 0, "total_tokens": 10 }
+        }),
+    }])
+    .await;
+
+    let (base, _rt, dir, srv_handle) = spawn_live_test_server(&mock_url).await;
+    let client = reqwest::Client::new();
+
+    let created: Value = client
+        .post(format!("{base}/api/tasks"))
+        .json(&json!({
+            "title": "Table-Engine Archive/Stop/Steer Gate Blackbox",
+            "directive": "Hold running state so archive refusal can be verified",
+            "agentKey": "global:ceo"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let tid = created["taskId"].as_str().unwrap().to_string();
+
+    tokio::time::timeout(Duration::from_secs(5), started_notify.notified())
+        .await
+        .expect("task must reach running state");
+
+    // 1) Archiving a LIVE running task via unified /api/op/task/{id} MUST be rejected (400)
+    let arch_live = client
+        .post(format!("{base}/api/op/task/{tid}"))
+        .json(&json!({ "op": "archive" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        arch_live.status(),
+        StatusCode::BAD_REQUEST,
+        "running task must not be archivable via table_engine"
+    );
+
+    // 2) Stopping the live task succeeds (200) -> transitions to Stopped
+    let stop1 = client
+        .post(format!("{base}/api/tasks/{tid}/stop"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stop1.status(), StatusCode::OK);
+    let _ = await_task_status(&client, &base, &tid, &["stopped"], Duration::from_secs(5)).await;
+
+    // 3) Stopping an ALREADY Stopped task MUST be rejected (400) by table_engine
+    let stop2 = client
+        .post(format!("{base}/api/tasks/{tid}/stop"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        stop2.status(),
+        StatusCode::BAD_REQUEST,
+        "stopping an already-stopped task must be rejected by table_engine"
+    );
+
+    // 4) Archiving the Stopped task succeeds (200)
+    let arch_stopped = client
+        .post(format!("{base}/api/op/task/{tid}"))
+        .json(&json!({ "op": "archive" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(arch_stopped.status(), StatusCode::OK);
+
+    // 5) Steering an Archived task MUST be rejected (400) by table_engine
+    let steer_archived = client
+        .post(format!("{base}/api/tasks/{tid}/steer"))
+        .json(&json!({ "directive": "should be rejected when archived" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        steer_archived.status(),
+        StatusCode::BAD_REQUEST,
+        "steering an archived task must be rejected by table_engine"
+    );
+
+    // 6) Unarchiving the Archived task succeeds (200)
+    let unarch = client
+        .post(format!("{base}/api/op/task/{tid}"))
+        .json(&json!({ "op": "unarchive" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unarch.status(), StatusCode::OK);
+
+    srv_handle.abort();
+    mock_handle.abort();
+    let _ = fs::remove_dir_all(&dir);
+}

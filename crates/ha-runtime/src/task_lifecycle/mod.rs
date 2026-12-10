@@ -271,8 +271,13 @@ impl KernelRuntime {
                 let _ = self
                     .store
                     .append(&self.store.journal_path(&blocked_tid), "task.failed", fm);
-                if let Some(rebuilt) = self.store.rebuild_task_snapshot(&blocked_tid) {
-                    self.write_state().tasks.insert(blocked_tid.clone(), rebuilt);
+                {
+                    let mut st = self.write_state();
+                    st.queue.retain(|id| id != &blocked_tid);
+                    st.pending_requeue.remove(&blocked_tid);
+                    if let Some(rebuilt) = self.store.rebuild_task_snapshot(&blocked_tid) {
+                        st.tasks.insert(blocked_tid.clone(), rebuilt);
+                    }
                 }
                 self.bump_tasks_version();
                 self.broadcast_update(
