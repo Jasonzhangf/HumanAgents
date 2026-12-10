@@ -27,11 +27,17 @@ impl KernelRuntime {
         };
         match call.name.as_str() {
             "scope.status" => {
-                let pid = call
-                    .arguments
-                    .get("projectId")
-                    .and_then(|v| v.as_str())
-                    .or(snap.project_id.as_deref());
+                let vis = ha_operators::fsm::lookup_scope_visibility(
+                    ha_types::ConsoleAgentRole::from_agent_key(holder),
+                );
+                let pid = if vis.can_query_foreign_project_scope {
+                    call.arguments
+                        .get("projectId")
+                        .and_then(|v| v.as_str())
+                        .or(snap.project_id.as_deref())
+                } else {
+                    snap.project_id.as_deref()
+                };
                 Some(ok(self.scope_status(holder, pid).to_string()))
             }
             "policy.manage" => {

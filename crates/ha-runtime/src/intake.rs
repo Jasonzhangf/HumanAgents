@@ -371,9 +371,12 @@ impl KernelRuntime {
                     // Project Explicit Isolation: ONLY Global CEO may route cross-project.
                     // A project-local Explicit Agent MUST handle/dispatch user requests strictly
                     // within its own project and NEVER hijack into another project.
-                    let is_ceo = ha_types::ConsoleAgentRole::from_agent_key(eff_agent)
-                        == ha_types::ConsoleAgentRole::Ceo;
-                    if is_ceo && eff_project_id.as_deref() != Some(project_id.as_str()) {
+                    let vis = ha_operators::fsm::lookup_scope_visibility(
+                        ha_types::ConsoleAgentRole::from_agent_key(eff_agent),
+                    );
+                    if vis.can_route_cross_project
+                        && eff_project_id.as_deref() != Some(project_id.as_str())
+                    {
                         return self.route_to_project_explicit(
                             eff_agent,
                             &project_id,
@@ -554,8 +557,9 @@ impl KernelRuntime {
     }
 
     pub fn build_intake_context_reference(&self, agent_key: &str) -> String {
-        let is_ceo = ha_types::ConsoleAgentRole::from_agent_key(agent_key)
-            == ha_types::ConsoleAgentRole::Ceo;
+        let vis = ha_operators::fsm::lookup_scope_visibility(
+            ha_types::ConsoleAgentRole::from_agent_key(agent_key),
+        );
         let own_proj = ha_types::project_id_from_agent_key(agent_key);
         let reg = self.list_workspaces();
         let proj_lines: Vec<String> = reg
@@ -570,7 +574,7 @@ impl KernelRuntime {
                     .unwrap_or_default();
                 w.projects
                     .iter()
-                    .filter(move |p| is_ceo || p.id == own_proj)
+                    .filter(move |p| vis.can_see_foreign_projects || p.id == own_proj)
                     .map(move |p| {
                         format!(
                             "- workspace={} projectId={} name={} cwd={}{}",
@@ -609,7 +613,11 @@ impl KernelRuntime {
             })
             .collect();
         let task_lines: Vec<String> = self
-            .list_tasks(if is_ceo { None } else { Some(own_proj) })
+            .list_tasks(if vis.can_see_foreign_projects {
+                None
+            } else {
+                Some(own_proj)
+            })
             .into_iter()
             .take(12)
             .enumerate()
@@ -663,10 +671,11 @@ impl KernelRuntime {
         text: &str,
         images: &[ImageAttachment],
     ) -> ha_operators::intake_op::IntakeParseResult {
-        let is_ceo = ha_types::ConsoleAgentRole::from_agent_key(agent_key)
-            == ha_types::ConsoleAgentRole::Ceo;
+        let vis = ha_operators::fsm::lookup_scope_visibility(
+            ha_types::ConsoleAgentRole::from_agent_key(agent_key),
+        );
         let own_proj = ha_types::project_id_from_agent_key(agent_key);
-        let role_routing_rule = if is_ceo {
+        let role_routing_rule = if vis.can_route_cross_project {
             "- CEO ROUTING DISCIPLINE: You are the Global Control Center Node CEO (`global:ceo`, a central coordination hub, NOT a concrete code project). Your job is to route project-scoped work to that project's Explicit Agent via `route_project`, NOT to execute project work on `global:implicit`. Check Available Projects, Recent Conversation, and Historical Tasks (especially their `projectId`). If the user's request targets, continues, reviews, commits, or follows up on work belonging to ANY registered project -> return {\"kind\":\"route_project\",\"projectId\":\"<id>\",\"directive\":\"...\",\"sessionTitle\":\"...\"}. Only use `dispatch` (which runs on `global:implicit`) for genuinely global or multi-project coordination that does not belong to a single registered project.".to_string()
         } else {
             format!("- PROJECT EXPLICIT ISOLATION: You are strictly scoped to project '{own_proj}'. NEVER emit `route_project` or redirect user requests to any other project; ALWAYS handle or dispatch strictly within your own project.")

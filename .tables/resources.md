@@ -1,8 +1,8 @@
 ---
 module: resources
 mode: manual
-updated_at: 2026-12-10T13:17:18Z
-verified_commit: a2d966ad3
+updated_at: 2026-12-10T13:25:26Z
+verified_commit: 03ac1318d
 source_paths:
   - crates/ha-runtime/src/task_lifecycle/mod.rs
   - crates/ha-runtime/src/turn_loop/stream/http_sse.rs

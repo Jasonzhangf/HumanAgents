@@ -801,11 +801,83 @@ pub fn export_approval_authority_matrix_json() -> Value {
     json!({
         "ok": true,
         "sourceOfTruth": "crates/ha-operators/src/fsm/approval_policy_op.rs",
+        "scopeVisibility": SCOPE_VISIBILITY_TABLE,
         "roleScopeAndTools": ROLE_SCOPE_AND_TOOL_TABLE,
         "authorityRules": APPROVAL_AUTHORITY_TABLE,
         "resolutionRules": APPROVAL_RESOLUTION_TABLE,
         "escalationStepRules": APPROVAL_ESCALATION_STEP_TABLE,
     })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrossProjectCoordPolicy {
+    Unrestricted,
+    ResourceConflictOrExplicitUserRequestOnly,
+    Forbidden,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopeVisibilityRule {
+    pub role: ConsoleAgentRole,
+    pub can_see_foreign_projects: bool,
+    pub can_route_cross_project: bool,
+    pub can_query_foreign_project_scope: bool,
+    pub cross_project_coord_policy: CrossProjectCoordPolicy,
+}
+
+// @table:decisions module=approval_policy
+pub const SCOPE_VISIBILITY_TABLE: &[ScopeVisibilityRule] = &[
+    ScopeVisibilityRule {
+        role: ConsoleAgentRole::Ceo,
+        can_see_foreign_projects: true,
+        can_route_cross_project: true,
+        can_query_foreign_project_scope: true,
+        cross_project_coord_policy: CrossProjectCoordPolicy::Unrestricted,
+    },
+    ScopeVisibilityRule {
+        role: ConsoleAgentRole::Explicit,
+        can_see_foreign_projects: false,
+        can_route_cross_project: false,
+        can_query_foreign_project_scope: false,
+        cross_project_coord_policy: CrossProjectCoordPolicy::ResourceConflictOrExplicitUserRequestOnly,
+    },
+    ScopeVisibilityRule {
+        role: ConsoleAgentRole::Implicit,
+        can_see_foreign_projects: false,
+        can_route_cross_project: false,
+        can_query_foreign_project_scope: false,
+        cross_project_coord_policy: CrossProjectCoordPolicy::Forbidden,
+    },
+    ScopeVisibilityRule {
+        role: ConsoleAgentRole::Memory,
+        can_see_foreign_projects: false,
+        can_route_cross_project: false,
+        can_query_foreign_project_scope: false,
+        cross_project_coord_policy: CrossProjectCoordPolicy::Forbidden,
+    },
+    ScopeVisibilityRule {
+        role: ConsoleAgentRole::Patrol,
+        can_see_foreign_projects: false,
+        can_route_cross_project: false,
+        can_query_foreign_project_scope: false,
+        cross_project_coord_policy: CrossProjectCoordPolicy::Forbidden,
+    },
+    ScopeVisibilityRule {
+        role: ConsoleAgentRole::Auditor,
+        can_see_foreign_projects: false,
+        can_route_cross_project: false,
+        can_query_foreign_project_scope: false,
+        cross_project_coord_policy: CrossProjectCoordPolicy::Forbidden,
+    },
+];
+
+pub fn lookup_scope_visibility(role: ConsoleAgentRole) -> &'static ScopeVisibilityRule {
+    SCOPE_VISIBILITY_TABLE
+        .iter()
+        .find(|r| r.role == role)
+        .expect("SCOPE_VISIBILITY_TABLE must cover all ConsoleAgentRole variants")
 }
 
 /// Generates a human-readable Markdown table directly from `APPROVAL_AUTHORITY_TABLE`
@@ -994,5 +1066,24 @@ mod tests {
         assert!(!is_external_inbound_role_allowed(ConsoleAgentRole::Memory));
         assert!(!is_external_inbound_role_allowed(ConsoleAgentRole::Patrol));
         assert!(!is_external_inbound_role_allowed(ConsoleAgentRole::Auditor));
+
+        let ceo_vis = lookup_scope_visibility(ConsoleAgentRole::Ceo);
+        assert!(ceo_vis.can_see_foreign_projects && ceo_vis.can_route_cross_project && ceo_vis.can_query_foreign_project_scope);
+        for non_ceo in [
+            ConsoleAgentRole::Explicit,
+            ConsoleAgentRole::Implicit,
+            ConsoleAgentRole::Memory,
+            ConsoleAgentRole::Patrol,
+            ConsoleAgentRole::Auditor,
+        ] {
+            let vis = lookup_scope_visibility(non_ceo);
+            assert!(!vis.can_see_foreign_projects);
+            assert!(!vis.can_route_cross_project);
+            assert!(!vis.can_query_foreign_project_scope);
+        }
+        assert_eq!(
+            lookup_scope_visibility(ConsoleAgentRole::Explicit).cross_project_coord_policy,
+            CrossProjectCoordPolicy::ResourceConflictOrExplicitUserRequestOnly
+        );
     }
 }
