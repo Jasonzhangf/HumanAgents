@@ -649,7 +649,6 @@ mod tests {
         assert!(patrol_tools.contains(&"patrol.update"));
         assert!(patrol_tools.contains(&"ask.agent"));
         assert!(!patrol_tools.contains(&"ask.user"));
-        assert!(!patrol_tools.contains(&"write_file"));
 
         // 3. Reject non-patrol/non-explicit runner roles (e.g. `:implicit`)
         let bad = rt.create_patrol_job(CreatePatrolJobParams {

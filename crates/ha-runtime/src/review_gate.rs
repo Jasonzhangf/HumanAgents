@@ -1690,14 +1690,14 @@ mod contract_gate_tests {
             )
             .unwrap();
 
-        // 1) Continuing the pre-migration legacy ticket via explicit `ticketId` MUST NOT be blocked by bugIds gate
-        let cont_res = rt
+        // 1) Coupled Bug-Ticket-Task FSM law: Debug engineering task MUST NOT run under lightweight kind=task ticket
+        let debug_on_legacy = rt
             .handle_kernel_tool(
                 &exp_task.snapshot.task_id,
                 &exp_task.snapshot,
                 &explicit_key,
                 &ToolCall {
-                    call_id: "mig-continue".into(),
+                    call_id: "mig-continue-debug-reject".into(),
                     name: "task.create".into(),
                     arguments: mk_args(json!({
                         "title": "续办迁移前工单",
@@ -1712,11 +1712,38 @@ mod contract_gate_tests {
             .await
             .unwrap();
         assert!(
+            !debug_on_legacy.ok && debug_on_legacy.output.contains("三层类别耦合拒绝"),
+            "debug task under legacy kind=task ticket MUST be rejected: {}",
+            debug_on_legacy.output
+        );
+
+        // Lightweight `fast` continuation under legacy `kind=task` ticket is allowed
+        let cont_res = rt
+            .handle_kernel_tool(
+                &exp_task.snapshot.task_id,
+                &exp_task.snapshot,
+                &explicit_key,
+                &ToolCall {
+                    call_id: "mig-continue".into(),
+                    name: "task.create".into(),
+                    arguments: mk_args(json!({
+                        "title": "续办迁移前工单",
+                        "directive": "继续完成轻量核查",
+                        "taskKind": "fast",
+                        "ticketId": legacy_tkt.ticket_id,
+                        "toAgentKey": implicit_key,
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
             cont_res.ok,
-            "legacy open kind=task ticket MUST be grandfathered on dispatch: {}",
+            "legacy open kind=task ticket MUST allow fast continuation: {}",
             cont_res.output
         );
-        let imp_tid = serde_json::from_str::<Value>(&cont_res.output).unwrap()["taskId"]
+        let _fast_imp_tid = serde_json::from_str::<Value>(&cont_res.output).unwrap()["taskId"]
             .as_str()
             .unwrap()
             .to_string();
@@ -1743,7 +1770,23 @@ mod contract_gate_tests {
             .unwrap();
         assert!(!fresh_fail.ok, "brand-new debug dispatch without bugIds must still be rejected");
 
-        // 3) At delivery, the in-flight legacy debug task hits the ERP gate with actionable next-step guidance
+        // 3) At delivery, a debug task under a bug Ticket hits the ERP gate with actionable next-step guidance
+        let mig_bug = rt
+            .create_bug(Some(&proj_id), BugKind::Bug, "迁移门禁回归", "复现", Some("P1"), None, vec![], vec![], &explicit_key)
+            .unwrap();
+        let bug_tkt = rt
+            .create_structured_ticket_with_bugs(
+                &proj_id,
+                "bug",
+                "迁移门禁回归工单",
+                "修复并验证",
+                Some(&implicit_key),
+                &explicit_key,
+                None,
+                &[mig_bug.bug_id.clone()],
+            )
+            .unwrap();
+        let imp_tid = bug_tkt.linked_task_id.clone().expect("bug ticket must bind implicit task");
         let imp_snap = rt.get_task(&imp_tid).unwrap().snapshot;
         let early_end = rt
             .handle_kernel_tool(
@@ -1862,14 +1905,14 @@ mod contract_gate_tests {
             .unwrap();
         assert!(final_end.ok, "delivery after proactive review must succeed: {}", final_end.output);
 
-        // Verify legacy Ticket now carries the unforgeable ReviewReceipt trace too
-        let updated_legacy = rt
+        // Verify bug Ticket now carries the unforgeable ReviewReceipt trace
+        let updated_bug_tkt = rt
             .list_structured_tickets(Some(&proj_id))
             .into_iter()
-            .find(|t| t.ticket_id == legacy_tkt.ticket_id)
+            .find(|t| t.ticket_id == bug_tkt.ticket_id)
             .unwrap();
-        assert_eq!(updated_legacy.review_receipts.len(), 1);
-        assert_eq!(updated_legacy.review_receipts[0].verdict, "ok");
+        assert_eq!(updated_bug_tkt.review_receipts.len(), 1);
+        assert_eq!(updated_bug_tkt.review_receipts[0].verdict, "ok");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

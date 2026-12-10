@@ -236,6 +236,7 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
         // `ask.agent` / `comm.send` for upstream clarification. Zero ticket/bug/file writes.
         ConsoleAgentRole::Memory => &[
             "read_file",
+            "exec_command",
             "code.search",
             "code.symbols",
             "code.calls",

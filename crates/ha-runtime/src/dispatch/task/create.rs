@@ -226,6 +226,15 @@ impl KernelRuntime {
                 );
                 let parsed_task_kind = if splitter_marked_fast {
                     Some(ha_types::TaskKind::Fast)
+                } else if matches!(
+                    parsed_subagent_role,
+                    Some(
+                        ha_types::SubagentRole::Reviewer
+                            | ha_types::SubagentRole::Planner
+                            | ha_types::SubagentRole::Auditor
+                    )
+                ) {
+                    Some(ha_types::TaskKind::Search)
                 } else {
                     call.arguments
                         .get("taskKind")

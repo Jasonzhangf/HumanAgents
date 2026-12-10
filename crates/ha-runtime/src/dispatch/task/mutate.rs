@@ -731,6 +731,7 @@ mod tests {
             TaskStatus::Queued,
             Some(TaskStage::Dispatching),
         );
+        rt.write_state().queue.push_back("update-live".to_string());
 
         let res = call_task_update_stage(&rt, "update-live", "executing").await;
 

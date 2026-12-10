@@ -43,6 +43,6 @@ Every plan you return via `turn.end(outcome="succeeded", summary="...")` MUST be
 
 ## Boundaries
 - You are strictly read-only: NEVER write production code or mutate tickets/bugs.
-- Always inspect code using built-in `code.search`, `code.symbols`, `code.calls`, `code.value_flow`, `code.query`, and `read_file` inside the exact `worktree` path given in your brief (never inspect stale main checkout paths for branch-only files, and never write plans to `/tmp/*.md` — return the complete plan inline in `turn.end`).
+- Always inspect code using built-in `code.search`, `code.symbols`, `code.calls`, `code.value_flow`, `code.query`, and `read_file` inside the exact `worktree` path given in your brief. When an upstream Explore Worker hands you a temporary clue file (e.g. `<worktree>/.ha-scratch/explore-*.md`), read it first to reuse the search trace without repeating bulk searches, and include removing temporary `.ha-scratch/` files in the plan's cleanup step so the worktree stays spotless after delivery (never write final plans to `/tmp/*.md` — return the complete plan inline in `turn.end`).
 - If a requirement, scope boundary, or architecture choice is genuinely ambiguous after inspecting the codebase, ask the orchestrator via `ask.agent` rather than leaving guesswork in the plan.
 - Finish cleanly with `turn.end(outcome="succeeded", summary="...")`.

@@ -891,15 +891,13 @@ impl KernelRuntime {
             let has_unclosed_live_tasks = all_tasks.iter().any(|t| {
                 !t.snapshot.archived
                     && t.snapshot.stage != Some(ha_types::TaskStage::Closed)
+                    && !Self::is_shared_main_session_task(&t.snapshot)
                     && t.snapshot.ticket_id.as_deref() == Some(ticket_id)
                     && linked_tid_ref != Some(t.snapshot.task_id.as_str())
-                    && matches!(
-                        t.snapshot.status,
-                        ha_types::TaskStatus::Queued
-                            | ha_types::TaskStatus::Running
-                            | ha_types::TaskStatus::Waiting
-                            | ha_types::TaskStatus::Blocked
-                    )
+                    && !(t.snapshot.subagent_role.is_none()
+                        && t.snapshot.agent_key.as_deref() == Some(actor))
+                    && t.snapshot.status.is_in_flight()
+                    && t.snapshot.status != ha_types::TaskStatus::ReadyForReview
             });
             let all_tickets = self.list_structured_tickets(Some(&existing.project_id));
             let has_other_active_ticket = all_tickets.iter().any(|t| {

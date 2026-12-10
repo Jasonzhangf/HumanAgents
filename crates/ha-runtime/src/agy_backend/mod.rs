@@ -592,7 +592,7 @@ mod tests {
 
     #[test]
     fn build_agy_probe_args_uses_duration_unit_for_print_timeout() {
-        let args = build_agy_probe_args("gemini-4-neon-medium", Some("medium"));
+        let args = build_agy_probe_args("gemini-4-neon", Some("medium"));
         let idx = args
             .iter()
             .position(|a| a == "--print-timeout")
@@ -600,6 +600,9 @@ mod tests {
         assert_eq!(args.get(idx + 1).map(String::as_str), Some("30s"));
         assert!(args.iter().any(|a| a == "--effort"));
         assert!(args.iter().any(|a| a == "medium"));
+
+        let embedded = build_agy_probe_args("gemini-4-neon-medium", Some("medium"));
+        assert!(!embedded.iter().any(|a| a == "--effort"));
     }
 
     #[test]

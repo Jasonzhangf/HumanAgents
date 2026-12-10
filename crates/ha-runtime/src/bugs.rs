@@ -2164,6 +2164,17 @@ mod tests {
                 .dispatch_bugs_to_explicit(&phase_a_bugs, "user")
                 .expect("dispatch_bugs_to_explicit");
             assert_eq!(disp_a["dispatchedCount"], 2);
+            // Close the pre-crash batch triage Explicit task so before restart there is NO live
+            // Explicit task; restart recovery must keep Phase-A tickets Open without waking Explicit.
+            for t in rt.list_tasks(Some(&proj_id)) {
+                if KernelRuntime::is_shared_main_session_task(&t.snapshot) && !t.snapshot.status.is_terminal() {
+                    let _ = rt.close_task_by_actor(
+                        &t.snapshot.task_id,
+                        "user",
+                        Some("pre-crash triage completed"),
+                    );
+                }
+            }
 
             (proj_id, phase_b_bugs, phase_a_bugs, orig_tids)
         };
@@ -2174,9 +2185,12 @@ mod tests {
             !rt_restarted.get_startup_inference_gate().paused,
             "single restart must not trigger storm gate"
         );
+        // Under Ticket-Holder Conservation Law, Phase-A Open tickets held by Explicit wake
+        // Explicit cleanly on boot (merged into a single wakeup), while Phase-B InProgress
+        // tickets recover their exact original Implicit tasks in-place without duplicating tickets.
         assert!(
-            !rt_restarted.is_project_explicit_session_live(&proj_id),
-            "restart recovery must NOT wake Explicit Main Session to re-dispatch"
+            rt_restarted.is_project_explicit_session_live(&proj_id),
+            "boot recovery must wake active ticket holder (Explicit) for Phase-A Open tickets"
         );
 
         let tickets = rt_restarted.list_structured_tickets(Some(&proj_id));

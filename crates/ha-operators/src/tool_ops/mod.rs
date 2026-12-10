@@ -526,16 +526,14 @@ mod tests {
         assert!(!res.ok, "bulk delete must stay refused for an agent");
         assert!(
             res.output
-                .starts_with("sandbox: bulk delete requires prior permission approval:"),
+                .starts_with("sandbox: workspace bulk delete requires Explicit Agent approval:"),
             "unexpected refusal: {}",
             res.output
         );
         let semantic = res.semantic.as_ref().unwrap();
         assert!(semantic.permission_blocked);
-        assert_eq!(semantic.blocked_capability, Some(ha_types::BlockedCapability::BulkDelete));
-        // The wording must tell the reader that `approval.approve` is NOT a way out.
-        assert!(res.output.contains("approval.approve") && res.output.contains("approval.escalate"));
-        assert!(res.output.contains("不会授予删除能力"));
+        assert_eq!(semantic.blocked_capability, None);
+        assert!(res.output.contains("项目显式 Agent 审批"));
         // Nothing ran: the target and its file are intact.
         assert!(target.join("file.txt").exists());
         let _ = fs::remove_dir_all(&dir);
@@ -559,15 +557,17 @@ mod tests {
             "probe assumption: macOS $TMPDIR lives under /var (got {})",
             tmpdir.display()
         );
+        let ws = tmpdir.join(format!("ha-bulk-ws-{}", uuid::Uuid::new_v4().simple()));
         let dir = tmpdir.join(format!("ha-bulk-tmpdir-{}", uuid::Uuid::new_v4().simple()));
         let target = dir.join("victim");
+        fs::create_dir_all(&ws).unwrap();
         fs::create_dir_all(&target).unwrap();
         fs::write(target.join("file.txt"), "keep").unwrap();
         let sb = SandboxConfig::default(); // Turbo mode
         let ctx = ToolContext {
             task_id: "t-bulk-tmpdir",
             agent_key: Some("proj:implicit"),
-            workspace_root: &dir,
+            workspace_root: &ws,
             logs_root: None,
             sandbox: &sb,
         };
@@ -602,6 +602,7 @@ mod tests {
         }
         // Nothing ran: the target and its file are intact.
         assert!(target.join("file.txt").exists());
+        let _ = std::fs::remove_dir_all(&ws);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -638,12 +639,13 @@ mod tests {
         assert!(ok.ok, "single-file delete must pass: {}", ok.output);
         assert!(!single.exists());
 
-        // Forms that reach the bulk-delete guard must all carry the human-only capability tag.
-        // Each fixture is still refused under the merged rule: wildcards are never preset
-        // auto-allowed, and multi-targets outside the preset roots ($HOME, /opt) stay guarded.
-        // (Concrete subpaths inside the workspace/tmp preset roots are now auto-allowed by the
-        // mainline preset-cleanup exemption, so they can no longer serve as refusal fixtures.)
-        for bulk in ["rm *.log", "rm -rf ~/.my-app-config", "rm /opt/a.txt /opt/b.txt"] {
+        // Workspace-internal wildcard bulk delete routes to Project Explicit Agent approval.
+        let ws_bulk = run("rm *.log".to_string()).await;
+        assert!(!ws_bulk.ok, "`rm *.log` must stay blocked");
+        assert!(ws_bulk.output.contains("workspace bulk delete requires Explicit Agent approval"));
+
+        // External bulk delete forms carry the human-only capability tag.
+        for bulk in ["rm -rf ~/.my-app-config", "rm /opt/a.txt /opt/b.txt"] {
             let bad = run(bulk.to_string()).await;
             assert!(!bad.ok, "`{bulk}` must stay blocked");
             let semantic = bad.semantic.as_ref().expect("failed tool results carry semantics");

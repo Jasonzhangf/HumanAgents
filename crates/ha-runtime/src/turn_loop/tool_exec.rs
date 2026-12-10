@@ -248,9 +248,9 @@ impl KernelRuntime {
                 }
             }
         }
-        // Planner/Reviewer follow soft read-only guidance in prompts rather than hard
-        // SandboxMode::ReadOnly interception, so they can run verification commands or
-        // write review/plan docs when needed while still guarded by safety_guard.
+        // Read-only roles (Planner, Reviewer, Auditor, Memory) keep `exec_command` and follow
+        // prompt-level read-only discipline rather than hard SandboxMode::ReadOnly interception,
+        // so they are never blocked from running read/verification commands while still guarded by safety_guard.
         let tctx = ToolContext {
             task_id,
             agent_key: snap.agent_key.as_deref(),

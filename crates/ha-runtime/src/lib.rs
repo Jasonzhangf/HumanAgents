@@ -1031,7 +1031,7 @@ mod tests {
         let scope = rt.scope_status("p1:explicit", Some("p1"));
         assert_eq!(scope["contextWindowTokens"], 262_144);
         assert_eq!(scope["resources"]["highConcurrency"], true);
-        assert_eq!(scope["resources"]["projectMaxConcurrency"], 8);
+        assert_eq!(scope["resources"]["projectMaxConcurrency"], 32);
 
         // Project isolation + owner invariant check
         let t_other = rt
@@ -3097,6 +3097,31 @@ mod tests {
                 .map(|m| m.into_iter().collect())
                 .unwrap_or_default()
         };
+        let d1_bug = rt
+            .create_bug(
+                Some(&proj_id),
+                ha_types::BugKind::Bug,
+                "400 与 502 错误",
+                "复现 400/502",
+                Some("p1"),
+                Some("test"),
+                vec![],
+                vec![],
+                &explicit_key,
+            )
+            .unwrap();
+        let d1_tkt = rt
+            .create_structured_ticket_with_bugs(
+                &proj_id,
+                "bug",
+                "排查 400 与 502 错误",
+                "逐项复现并修复 400/502",
+                Some(&implicit_key),
+                &explicit_key,
+                None,
+                &[d1_bug.bug_id.clone()],
+            )
+            .unwrap();
         let d1 = rt
             .handle_kernel_tool(
                 &t1,
@@ -3109,6 +3134,8 @@ mod tests {
                         "title": "排查 400 与 502 错误",
                         "directive": "逐项复现并修复 400/502",
                         "taskKind": "debug",
+                        "ticketId": d1_tkt.ticket_id,
+                        "bugIds": [d1_bug.bug_id],
                     })),
                 },
                 &[],
@@ -3612,12 +3639,38 @@ mod tests {
             .unwrap();
         assert!(fast_worker_res.ok, "{}", fast_worker_res.output);
 
+        let complex_feat = rt
+            .create_bug(
+                Some(&proj_id),
+                ha_types::BugKind::Feature,
+                "复杂架构改造需求",
+                "跨模块改造",
+                Some("p1"),
+                Some("test"),
+                vec![],
+                vec![],
+                &format!("{proj_id}:explicit"),
+            )
+            .unwrap();
+        let complex_tkt = rt
+            .create_structured_ticket_with_bugs(
+                &proj_id,
+                "feature",
+                "复杂架构改造",
+                "跨模块改造",
+                Some(&implicit_key),
+                &format!("{proj_id}:explicit"),
+                None,
+                &[complex_feat.bug_id.clone()],
+            )
+            .unwrap();
         let complex_parent = rt
             .create_task(
                 TaskCreateInput {
                     title: "复杂架构改造".into(),
                     directive: "跨模块改造".into(),
                     project_id: Some(proj_id.clone()),
+                    ticket_id: Some(complex_tkt.ticket_id),
                     creator_id: Some(format!("{proj_id}:explicit")),
                     initial_owner: Some(implicit_key.clone()),
                     agent_key: Some(implicit_key.clone()),
@@ -3625,7 +3678,7 @@ mod tests {
                     ..Default::default()
                 },
                 false,
-            CreateTrustLevel::Internal,
+                CreateTrustLevel::Internal,
             )
             .unwrap();
         assert!(rt.task_requires_plan_and_review(&complex_parent.snapshot.task_id));
