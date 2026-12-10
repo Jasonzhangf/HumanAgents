@@ -18,6 +18,7 @@ import { captureScrollState, restoreScrollState } from '../../operators/scroll-p
 import { createStickyScrollController } from '../../operators/chat-scroll.js';
 import { deferIfEditing } from '../../operators/render-guard.js';
 import { isTaskLive } from '../../operators/op-table.js';
+import { resolveImplicitSessionFocus } from '../../operators/ui-route-table.js';
 
 let _sessionScrollCtrl = null;
 function getSessionScrollController() {
@@ -324,9 +325,19 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const preScoped = !state.selectedTaskId
     ? collectUserFacingScopedTasks(agent, proj)
     : { relayedApprovals: [], delegatedLiveTasks: [], allScopedTasks: [] };
+  const isImplicitView = Boolean(agent && agent.role === 'implicit');
+  const { implicitTasks, focusedTask, forceOpenJournal } = resolveImplicitSessionFocus(
+    agent,
+    state.tasks,
+    state.allTasks,
+    state.selectedTaskId,
+  );
+  if (isImplicitView && focusedTask && state.selectedTaskId !== focusedTask.taskId) {
+    state.selectedTaskId = focusedTask.taskId;
+  }
   if (
     state.messages.length === 0
-    && state.tasks.length === 0
+    && implicitTasks.length === 0
     && preScoped.relayedApprovals.length === 0
     && preScoped.delegatedLiveTasks.length === 0
     && !state.pendingIntakeStartedAt
@@ -338,17 +349,8 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     if (activeTasksEl) activeTasksEl.innerHTML = '';
     return;
   }
-  const isImplicitView = Boolean(agent && agent.role === 'implicit');
-  if (isImplicitView && !state.selectedTaskId && state.tasks.length > 0) {
-    state.selectedTaskId = state.tasks[0].taskId;
-  }
-  const focusedTask = state.selectedTaskId
-    ? (state.tasks.find((t) => t.taskId === state.selectedTaskId)
-      || state.allTasks.find((t) => t.taskId === state.selectedTaskId)
-      || null)
-    : null;
   const navBarHtml = renderNavBreadcrumbBar();
-  const nonDesignTasks = (state.tasks || []).filter(
+  const nonDesignTasks = (implicitTasks || []).filter(
     (t) => !isDesignMemberTask(t),
   );
   const isLiveStatus = isLiveSessionStatus;
@@ -365,8 +367,8 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const explicitSibling = proj?.agents?.find((a) => a.role === 'explicit');
   const implicitRtBarHtml = isImplicitView
     ? `<div class="implicit-rt-bar">
-        <span class="muted">任务：</span>
-        ${state.tasks.slice(0, 8).map((rt) => `
+        <span class="muted">隐式会话任务：</span>
+        ${implicitTasks.slice(0, 8).map((rt) => `
           <button type="button" class="subtle-btn ${state.selectedTaskId === rt.taskId ? 'active-rt' : ''}" data-jump-implicit-runtime="${esc(rt.taskId)}" data-agent-key="${esc(agent.key)}" data-proj-id="${esc(state.projId || '')}" data-scope-type="${esc(state.scopeType || 'workspace')}">
             ${esc((rt.title || rt.taskId).slice(0, 14))}${(rt.title || '').length > 14 ? '…' : ''} · ${esc(rt.semanticStage || rt.status)}
           </button>
@@ -581,7 +583,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   // chatFeedEl.innerHTML replacement (which would reset .live-stream-list scrollTop to 0).
   // When a live task finishes, keep its reflowed journal stream open if the user was viewing it.
   const jstreamKey = focusedTask ? `jstream:${focusedTask.taskId}` : '';
-  const shouldOpenStream = Boolean(isFocusedRunning || (jstreamKey && state.liveStreamOpenFolds.has(jstreamKey)) || (focusedTask && focusedTask.status === 'succeeded'));
+  const shouldOpenStream = Boolean(forceOpenJournal || isFocusedRunning || (jstreamKey && state.liveStreamOpenFolds.has(jstreamKey)) || (focusedTask && focusedTask.status === 'succeeded'));
   const focusedJournalPlaceholder = focusedTask
     ? `<details class="task-live-stream" id="focused-task-journal-stream" data-journal-task="${esc(focusedTask.taskId)}" data-fold-key="${esc(jstreamKey)}"${shouldOpenStream ? ' open' : ''}><summary class="live-stream-head"><span>${isFocusedRunning ? '执行过程（实时）' : '执行过程（已收拢回流）'}</span><span class="muted live-stream-meta">加载中…</span></summary><div class="live-stream-list"></div></details>`
     : '';

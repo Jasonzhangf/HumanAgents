@@ -7,6 +7,7 @@ import { apiClient, setDaemonBaseUrl, setActiveRouteBaseUrl } from '../api/clien
 import { state } from '../state/store.js';
 const openWorkspaceModal = async (...args) => (await import('../components/workspace-modal.js')).openWorkspaceModal(...args);
 import { pushNavSnapshot, restoreNavSnapshot } from '../views/session-view.js';
+import { applyUiNavTransition } from '../operators/ui-route-table.js';
 
 
 function findWorkspaceById(wsId) {
@@ -659,19 +660,29 @@ export function registerSidebarEvents(ctx) {
       e.preventDefault();
       const targetAgentKey = openSessionBtn.getAttribute('data-open-agent-session') || state.agentKey;
       const targetProjId = openSessionBtn.getAttribute('data-proj-id') || state.projId;
+      const targetTaskId = openSessionBtn.getAttribute('data-task-id') || null;
       pushNavSnapshot();
-      state.viewMode = 'agent';
-      state.historyScope = null;
-      state.sessionStickToBottom = true;
-      state.debugStickToBottom = true;
-      if (targetAgentKey) state.agentKey = targetAgentKey;
-      if (targetProjId) {
-        state.projId = targetProjId;
-        state.expandedProjIds.add(targetProjId);
-      }
-      state.selectedTaskId = null;
-      state.openPillTaskId = null;
-      state.debugLocked = false;
+      applyUiNavTransition(
+        state,
+        targetTaskId ? 'enter_implicit_session' : 'open_agent_session',
+        { agentKey: targetAgentKey, projId: targetProjId, taskId: targetTaskId },
+      );
+      closePanel();
+      void refreshAll();
+      return;
+    }
+    const openTaskTreeBtn = e.target.closest('[data-open-task-tree]');
+    if (openTaskTreeBtn) {
+      e.preventDefault();
+      const targetTaskId = openTaskTreeBtn.getAttribute('data-open-task-tree');
+      const targetAgentKey = openTaskTreeBtn.getAttribute('data-agent-key') || state.agentKey;
+      const targetProjId = openTaskTreeBtn.getAttribute('data-proj-id') || state.projId;
+      pushNavSnapshot();
+      applyUiNavTransition(state, 'open_task_tree', {
+        agentKey: targetAgentKey,
+        projId: targetProjId,
+        taskId: targetTaskId,
+      });
       closePanel();
       void refreshAll();
       return;
@@ -680,19 +691,14 @@ export function registerSidebarEvents(ctx) {
     if (enterTaskBtn && !e.target.closest('button:not([data-enter-task])')) {
       e.preventDefault();
       const targetTaskId = enterTaskBtn.getAttribute('data-enter-task');
-      const targetAgentKey = enterTaskBtn.getAttribute('data-agent-key') || state.agentKey;
+      const rawAgentKey = enterTaskBtn.getAttribute('data-agent-key') || state.agentKey;
       const targetProjId = enterTaskBtn.getAttribute('data-proj-id') || state.projId;
       pushNavSnapshot();
-      state.viewMode = 'task';
-      state.historyScope = null;
-      if (targetAgentKey) state.agentKey = targetAgentKey;
-      if (targetProjId) {
-        state.projId = targetProjId;
-        state.expandedProjIds.add(targetProjId);
-      }
-      state.selectedTaskId = targetTaskId;
-      state.openPillTaskId = null;
-      state.debugLocked = false;
+      applyUiNavTransition(state, 'enter_implicit_session', {
+        agentKey: rawAgentKey,
+        projId: targetProjId,
+        taskId: targetTaskId,
+      });
       closePanel();
       void refreshAll();
       return;
@@ -720,19 +726,12 @@ export function registerSidebarEvents(ctx) {
           }
         }
       }
-      if (targetProjId) state.expandedProjIds.add(targetProjId);
-      state.viewMode = 'agent';
-      state.historyScope = null;
-      state.sessionStickToBottom = true;
-      state.debugStickToBottom = true;
-      if (targetAgentKey) state.agentKey = targetAgentKey;
-      if (targetProjId) state.projId = targetProjId;
-      state.scopeType = targetScope;
-      state.selectedTaskId = targetTaskId;
-      state.debugLocked = false;
-      state.selectedUserSeq = null;
-      state.selectedRequestId = null;
-      state.debugReqIndex = null;
+      applyUiNavTransition(state, 'enter_implicit_session', {
+        agentKey: targetAgentKey,
+        projId: targetProjId,
+        scopeType: targetScope,
+        taskId: targetTaskId,
+      });
       setSidebarOpen(false);
       closePanel();
       void refreshAll();

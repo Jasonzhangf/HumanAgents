@@ -1,0 +1,219 @@
+/**
+ * Single-owner Table-Driven UI Navigation & View Decision Tree.
+ *
+ * Replaces scattered ad-hoc `viewMode` / `activePanel` / `selectedTaskId` / `agentKey` mutations
+ * across sidebar-events, task-card, app.js, and message-list with three pure declarative tables:
+ *   1. `UI_NAV_ACTION_TABLE`: click/intent -> atomic state transition (always clears stale panels).
+ *   2. `UI_VIEW_SHELL_TABLE`: `(viewMode, activePanel, agentRole)` -> exact visible shell regions.
+ *   3. `resolveImplicitSessionFocus`: deterministic task + stream focus for Implicit Agent sessions
+ *      so clicking an Implicit Agent entry ALWAYS shows its live/recent session conversation instead
+ *      of an empty feed with only top task pills.
+ */
+
+import { isLiveSessionStatus } from './status-selector.js';
+
+export const TAB_PANEL_KINDS = Object.freeze([
+  'board',
+  'tickets',
+  'design',
+  'inbox',
+  'patrol',
+  'bugs',
+  'browser',
+]);
+
+export const OVERVIEW_VIEW_MODES = Object.freeze([
+  'global-dashboard',
+  'usage-stats',
+  'remote-monitor',
+  'approval-inbox',
+  'memory-approvals',
+  'history',
+  'task',
+  'project',
+]);
+
+/**
+ * @table:ui_nav_actions
+ * Declarative navigation transition table: every UI entry point dispatches through one row here.
+ */
+export const UI_NAV_ACTION_TABLE = Object.freeze({
+  select_agent: Object.freeze({
+    viewMode: 'agent',
+    clearPanel: true,
+    clearHistoryScope: true,
+    keepSelectedTask: false,
+    stickBottom: true,
+    resetDebugSelection: true,
+  }),
+  enter_implicit_session: Object.freeze({
+    viewMode: 'agent',
+    clearPanel: true,
+    clearHistoryScope: true,
+    keepSelectedTask: true,
+    stickBottom: true,
+    resetDebugSelection: true,
+  }),
+  open_agent_session: Object.freeze({
+    viewMode: 'agent',
+    clearPanel: true,
+    clearHistoryScope: true,
+    keepSelectedTask: false,
+    stickBottom: true,
+    resetDebugSelection: true,
+  }),
+  open_task_tree: Object.freeze({
+    viewMode: 'task',
+    clearPanel: true,
+    clearHistoryScope: true,
+    keepSelectedTask: true,
+    stickBottom: false,
+    resetDebugSelection: false,
+  }),
+  open_panel: Object.freeze({
+    viewMode: 'agent',
+    clearPanel: false,
+    clearHistoryScope: true,
+    keepSelectedTask: false,
+    stickBottom: false,
+    resetDebugSelection: false,
+  }),
+});
+
+/**
+ * Pure transition operator driven by `UI_NAV_ACTION_TABLE`.
+ * Returns `true` if a known action was applied, `false` (Fail-Closed) otherwise.
+ */
+export function applyUiNavTransition(stateObj, actionId, payload = {}) {
+  const rule = UI_NAV_ACTION_TABLE[actionId];
+  if (!rule || !stateObj) return false;
+
+  stateObj.viewMode = rule.viewMode;
+  if (rule.clearPanel) stateObj.activePanel = null;
+  if (rule.clearHistoryScope) stateObj.historyScope = null;
+  if (rule.stickBottom) {
+    stateObj.sessionStickToBottom = true;
+    stateObj.sessionStickyBottom = true;
+    stateObj.debugStickToBottom = true;
+  }
+  if (payload.agentKey) stateObj.agentKey = payload.agentKey;
+  if (payload.projId) {
+    stateObj.projId = payload.projId;
+    if (stateObj.expandedProjIds && typeof stateObj.expandedProjIds.add === 'function') {
+      stateObj.expandedProjIds.add(payload.projId);
+    }
+  }
+  if (payload.scopeType) stateObj.scopeType = payload.scopeType;
+  if (rule.keepSelectedTask) {
+    if (payload.taskId !== undefined) stateObj.selectedTaskId = payload.taskId || null;
+  } else {
+    stateObj.selectedTaskId = null;
+  }
+  stateObj.openPillTaskId = null;
+  stateObj.debugLocked = false;
+  if (rule.resetDebugSelection) {
+    stateObj.selectedUserSeq = null;
+    stateObj.selectedRequestId = null;
+    stateObj.debugReqIndex = null;
+  }
+  if (payload.panelKind && !rule.clearPanel) {
+    stateObj.activePanel = payload.panelKind;
+  }
+  return true;
+}
+
+/**
+ * @table:ui_view_shell
+ * Pure table resolving which top-level shell regions are visible for `(viewMode, activePanel, agentRole)`.
+ */
+export function resolveUiViewShell({ viewMode = 'agent', activePanel = null, agentRole = '' } = {}) {
+  const isOverview = OVERVIEW_VIEW_MODES.includes(viewMode);
+  if (isOverview) {
+    return {
+      shell: 'overview',
+      showOverview: true,
+      showTabPanel: false,
+      showAgentSession: false,
+      showComposer: false,
+      showReadonlyBar: false,
+    };
+  }
+  const isTabPanel = Boolean(activePanel && TAB_PANEL_KINDS.includes(activePanel));
+  if (isTabPanel) {
+    return {
+      shell: 'tab_panel',
+      showOverview: false,
+      showTabPanel: true,
+      showAgentSession: false,
+      showComposer: false,
+      showReadonlyBar: false,
+    };
+  }
+  const canInput = agentRole === 'ceo' || agentRole === 'explicit' || agentRole === 'auditor';
+  return {
+    shell: 'agent_session',
+    showOverview: false,
+    showTabPanel: false,
+    showAgentSession: true,
+    showComposer: canInput,
+    showReadonlyBar: Boolean(agentRole) && !canInput,
+  };
+}
+
+/**
+ * Resolves the authoritative task list and focused task for an Implicit Agent session.
+ * Merges `stateTasks` (`chat/history` tasks) with `allTasks` matching the implicit agent or project
+ * so entering an Implicit Agent session NEVER renders a blank feed with only top pills.
+ */
+export function resolveImplicitSessionFocus(agent, stateTasks = [], allTasks = [], selectedTaskId = null) {
+  if (!agent || agent.role !== 'implicit') {
+    const focused = selectedTaskId
+      ? (stateTasks.find((t) => t?.taskId === selectedTaskId)
+        || allTasks.find((t) => t?.taskId === selectedTaskId)
+        || null)
+      : null;
+    return { implicitTasks: stateTasks, focusedTask: focused, forceOpenJournal: false };
+  }
+
+  const byId = new Map();
+  for (const t of stateTasks || []) {
+    if (t?.taskId) byId.set(t.taskId, t);
+  }
+  const agentKey = String(agent.key || '');
+  const projPrefix = agentKey.endsWith(':implicit') ? agentKey.slice(0, -':implicit'.length) : '';
+  for (const t of allTasks || []) {
+    if (!t?.taskId || byId.has(t.taskId)) continue;
+    const matchesKey = t.agentKey === agentKey || t.currentOwner === agentKey;
+    const matchesProjImplicit = Boolean(
+      projPrefix
+      && t.projectId === projPrefix
+      && (String(t.agentKey || '').endsWith(':implicit') || Boolean(t.subagentRole)),
+    );
+    if (matchesKey || matchesProjImplicit) {
+      byId.set(t.taskId, t);
+    }
+  }
+
+  const implicitTasks = Array.from(byId.values()).sort((a, b) => {
+    const aLive = isLiveSessionStatus(a.status) ? 0 : 1;
+    const bLive = isLiveSessionStatus(b.status) ? 0 : 1;
+    if (aLive !== bLive) return aLive - bLive;
+    const ta = Date.parse(a.updatedAt || a.createdAt || '') || 0;
+    const tb = Date.parse(b.updatedAt || b.createdAt || '') || 0;
+    return tb - ta;
+  });
+
+  const focusedTask = (selectedTaskId
+    ? (byId.get(selectedTaskId) || (allTasks || []).find((t) => t?.taskId === selectedTaskId) || null)
+    : null)
+    || implicitTasks[0]
+    || null;
+
+  return {
+    implicitTasks,
+    focusedTask,
+    // In Implicit Agent session view, ALWAYS expand the focused task's journal stream so the
+    // session conversation (directives, reasoning, model text, tool calls) is immediately visible.
+    forceOpenJournal: Boolean(focusedTask),
+  };
+}

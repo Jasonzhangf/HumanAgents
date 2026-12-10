@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import {
+  UI_NAV_ACTION_TABLE,
+  applyUiNavTransition,
+  resolveUiViewShell,
+  resolveImplicitSessionFocus,
+} from '../../docs/ui/operators/ui-route-table.js';
+
+// Table 1: UI_NAV_ACTION_TABLE Transition Matrix
+const NAV_MATRIX = [
+  {
+    name: 'enter_implicit_session clears stale board panel, enters agent viewMode, and keeps taskId',
+    init: { viewMode: 'agent', activePanel: 'board', agentKey: 'proj-a:explicit', selectedTaskId: null, expandedProjIds: new Set() },
+    action: 'enter_implicit_session',
+    payload: { agentKey: 'proj-a:implicit', projId: 'proj-a', taskId: 'task-imp-1', scopeType: 'workspace' },
+    expectOk: true,
+    expect: { viewMode: 'agent', activePanel: null, agentKey: 'proj-a:implicit', selectedTaskId: 'task-imp-1', sessionStickToBottom: true },
+  },
+  {
+    name: 'open_task_tree enters pure task viewMode without session',
+    init: { viewMode: 'agent', activePanel: 'tickets', agentKey: 'proj-a:explicit', selectedTaskId: null, expandedProjIds: new Set() },
+    action: 'open_task_tree',
+    payload: { agentKey: 'proj-a:implicit', projId: 'proj-a', taskId: 'task-imp-2' },
+    expectOk: true,
+    expect: { viewMode: 'task', activePanel: null, selectedTaskId: 'task-imp-2' },
+  },
+  {
+    name: 'select_agent clears stale panel and selectedTaskId',
+    init: { viewMode: 'task', activePanel: 'board', agentKey: 'proj-a:implicit', selectedTaskId: 'task-imp-1', expandedProjIds: new Set() },
+    action: 'select_agent',
+    payload: { agentKey: 'proj-a:explicit', projId: 'proj-a' },
+    expectOk: true,
+    expect: { viewMode: 'agent', activePanel: null, agentKey: 'proj-a:explicit', selectedTaskId: null },
+  },
+  {
+    name: 'unknown nav action is strictly Fail-Closed (false)',
+    init: { viewMode: 'agent', activePanel: null, agentKey: 'proj-a:explicit' },
+    action: 'nonexistent_route',
+    payload: {},
+    expectOk: false,
+    expect: { viewMode: 'agent', agentKey: 'proj-a:explicit' },
+  },
+];
+
+for (const row of NAV_MATRIX) {
+  const st = { ...row.init };
+  const ok = applyUiNavTransition(st, row.action, row.payload);
+  assert.equal(ok, row.expectOk, `ok mismatch: ${row.name}`);
+  for (const [k, v] of Object.entries(row.expect)) {
+    assert.equal(st[k], v, `${row.name} -> state.${k}`);
+  }
+}
+assert.ok(Object.keys(UI_NAV_ACTION_TABLE).length >= 5);
+
+// Table 2: resolveUiViewShell Matrix
+const SHELL_MATRIX = [
+  { input: { viewMode: 'agent', activePanel: null, agentRole: 'explicit' }, expect: { shell: 'agent_session', showAgentSession: true, showTabPanel: false, showComposer: true, showReadonlyBar: false } },
+  { input: { viewMode: 'agent', activePanel: null, agentRole: 'implicit' }, expect: { shell: 'agent_session', showAgentSession: true, showTabPanel: false, showComposer: false, showReadonlyBar: true } },
+  { input: { viewMode: 'agent', activePanel: 'board', agentRole: 'implicit' }, expect: { shell: 'tab_panel', showAgentSession: false, showTabPanel: true, showComposer: false } },
+  { input: { viewMode: 'task', activePanel: null, agentRole: 'implicit' }, expect: { shell: 'overview', showOverview: true, showAgentSession: false, showTabPanel: false } },
+];
+
+for (const row of SHELL_MATRIX) {
+  const out = resolveUiViewShell(row.input);
+  for (const [k, v] of Object.entries(row.expect)) {
+    assert.equal(out[k], v, `shell(${JSON.stringify(row.input)}).${k}`);
+  }
+}
+
+// Table 3: resolveImplicitSessionFocus Matrix
+const impAgent = { key: 'proj-a:implicit', role: 'implicit' };
+const expAgent = { key: 'proj-a:explicit', role: 'explicit' };
+
+// Case 3a: empty state.tasks (`chat/history`) but live task exists in allTasks -> must hydrate & forceOpenJournal
+const resEmptyStateTasks = resolveImplicitSessionFocus(
+  impAgent,
+  [],
+  [
+    { taskId: 't-old', agentKey: 'proj-a:implicit', projectId: 'proj-a', status: 'succeeded', updatedAt: '2026-12-09T10:00:00Z' },
+    { taskId: 't-live', agentKey: 'proj-a:implicit', projectId: 'proj-a', status: 'running', updatedAt: '2026-12-09T09:00:00Z' },
+  ],
+  null,
+);
+assert.equal(resEmptyStateTasks.implicitTasks.length, 2);
+assert.equal(resEmptyStateTasks.focusedTask?.taskId, 't-live', 'must prefer live running task over finished task');
+assert.equal(resEmptyStateTasks.forceOpenJournal, true, 'must force-open journal stream in implicit session view');
+
+// Case 3b: explicit selectedTaskId in blocked/waiting status still forces open journal stream
+const resWaitingFocus = resolveImplicitSessionFocus(
+  impAgent,
+  [{ taskId: 't-wait', agentKey: 'proj-a:implicit', projectId: 'proj-a', status: 'blocked', updatedAt: '2026-12-09T11:00:00Z' }],
+  [],
+  't-wait',
+);
+assert.equal(resWaitingFocus.focusedTask?.taskId, 't-wait');
+assert.equal(resWaitingFocus.forceOpenJournal, true);
+
+// Case 3c: explicit agent with no selectedTaskId stays on main conversation without forceOpenJournal
+const resExplicit = resolveImplicitSessionFocus(
+  expAgent,
+  [{ taskId: 't-exp', agentKey: 'proj-a:explicit', projectId: 'proj-a', status: 'running' }],
+  [],
+  null,
+);
+assert.equal(resExplicit.focusedTask, null);
+assert.equal(resExplicit.forceOpenJournal, false);
+
+console.log(
+  `PASS: ui-route-table blackbox matrix (${NAV_MATRIX.length} nav rows, ${SHELL_MATRIX.length} shell rows, 3 implicit focus rows)`
+);

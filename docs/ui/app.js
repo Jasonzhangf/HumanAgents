@@ -13,6 +13,7 @@ import {
   setActiveRouteBaseUrl,
 } from './api/client.js';
 import { configureRemoteAuthModal } from './operators/remote-auth-guard.js';
+import { resolveUiViewShell } from './operators/ui-route-table.js';
 import { createNodePool } from './api/node-pool.js';
 import { state, findCurrentSelection } from './state/store.js';
 import { formatElapsed } from './operators/checkpoint-view.js';
@@ -174,22 +175,22 @@ function renderView() {
   els.toggleRuntimeBtn.classList.add('hidden');
 
   els.projectOverviewEl.classList.add('hidden');
-  if (state.activePanel && ['board', 'tickets', 'design', 'inbox', 'patrol', 'bugs', 'browser'].includes(state.activePanel)) {
-    els.agentSessionEl.classList.add('hidden');
-    els.agentTabPanelEl?.classList.remove('hidden');
-  } else {
-    els.agentTabPanelEl?.classList.add('hidden');
-    els.agentSessionEl.classList.remove('hidden');
-  }
-  const isUserInputAllowed = Boolean(agent && (agent.role === 'ceo' || agent.role === 'explicit' || agent.role === 'auditor'));
+  const shell = resolveUiViewShell({
+    viewMode: state.viewMode,
+    activePanel: state.activePanel,
+    agentRole: agent?.role || '',
+  });
+  els.agentTabPanelEl?.classList.toggle('hidden', !shell.showTabPanel);
+  els.agentSessionEl.classList.toggle('hidden', !shell.showAgentSession);
+  const isUserInputAllowed = shell.showComposer;
   const hasRunning = isUserInputAllowed && state.tasks.some((t) => isTaskActiveRun(t) || isTaskWaitingOrBlocked(t) && t.status === 'waiting');
   const steerBtn = document.getElementById('steer-btn');
   if (steerBtn) steerBtn.classList.toggle('hidden', !hasRunning);
   const busyBtn = document.getElementById('busy-input-mode-btn');
   if (busyBtn) { const st = state.busyInputMode === 'steer'; busyBtn.textContent = st ? '直转 Steer' : '排队 Q'; busyBtn.classList.toggle('active-mode', st); }
-  els.chatForm?.classList.toggle('hidden', !isUserInputAllowed);
+  els.chatForm?.classList.toggle('hidden', !shell.showComposer);
   const roBar = document.getElementById('non-explicit-readonly-bar');
-  if (roBar) roBar.classList.toggle('hidden', isUserInputAllowed || !agent);
+  if (roBar) roBar.classList.toggle('hidden', !shell.showReadonlyBar);
 
   if (agent) {
     const scopeLabel = state.scopeType === 'global'
