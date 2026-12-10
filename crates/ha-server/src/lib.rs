@@ -192,8 +192,6 @@ pub fn build_router_with_options(
         .route("/api/op/{resource}/{id}", post(routes::api::post_resource_op))
         .route("/api/memory/pending", get(routes::api::get_memory_pending))
         .route("/api/memory/stored", get(routes::api::get_memory_stored))
-        .route("/api/memory/{id}/approve", post(routes::api::post_memory_approve))
-        .route("/api/memory/{id}/remove", post(routes::api::post_memory_remove))
         .route("/api/memory/{id}/revise", post(routes::api::post_memory_revise))
         .route("/api/memory/{id}/review", post(routes::api::post_memory_review))
         .route("/api/memory/reconcile", get(routes::api::get_memory_reconcile))
@@ -208,18 +206,6 @@ pub fn build_router_with_options(
             "/api/designs/{design_id}",
             get(routes::api::get_design).delete(routes::api::delete_design),
         )
-        .route("/api/designs/{design_id}/interject", post(routes::api::post_design_interject))
-        .route("/api/designs/{design_id}/continue", post(routes::api::post_design_continue))
-        .route("/api/designs/{design_id}/stop", post(routes::api::post_design_stop))
-        .route("/api/designs/{design_id}/finalize", post(routes::api::post_design_finalize))
-        .route(
-            "/api/designs/{design_id}/deliver-ticket",
-            post(routes::api::post_design_deliver_ticket),
-        )
-        .route(
-            "/api/designs/{design_id}/deliver-bug",
-            post(routes::api::post_design_deliver_bug),
-        )
         .route(
             "/api/designs/{design_id}/document",
             get(routes::api::get_design_document),
@@ -230,7 +216,6 @@ pub fn build_router_with_options(
         )
         .route("/api/bugs/dispatch", post(routes::api::post_bugs_dispatch))
         .route("/api/bugs/{id}/reopen", post(routes::api::post_bug_reopen))
-        .route("/api/bugs/{id}/review", post(routes::api::post_bug_review))
         .route("/api/bugs/{id}/update", post(routes::api::post_bug_update))
         .route("/api/files/read", get(routes::api::get_file_read))
         .route("/api/files/open", post(routes::api::post_file_open))
@@ -258,20 +243,15 @@ pub fn build_router_with_options(
         .route("/api/tasks", get(routes::api::list_tasks).post(routes::api::create_task))
         .route("/api/tasks/archived", get(routes::api::get_archived_tasks))
         .route("/api/tasks/{id}", get(routes::api::get_task))
-        .route("/api/tasks/{id}/remove", post(routes::api::post_task_remove))
         .route("/api/tasks/{id}/close", post(routes::api::post_task_close))
         .route("/api/tasks/{id}/kernel-tool", post(routes::api::post_task_kernel_tool))
         .route("/api/tasks/{id}/detail/{detail_id}", get(routes::api::get_task_detail))
-        .route("/api/tasks/{id}/archive", post(routes::api::post_task_archive))
-        .route("/api/tasks/{id}/unarchive", post(routes::api::post_task_unarchive))
         .route("/api/tasks/{id}/approval", post(routes::api::post_task_approval))
         .route("/api/tasks/{id}/escalate", post(routes::api::post_task_escalate))
         .route("/api/auditor/dispatch", post(routes::api::post_auditor_dispatch))
         .route("/api/tasks/batch-review", post(routes::api::post_batch_review_tasks))
         .route("/api/tasks/{id}/audit", post(routes::api::post_task_audit))
         .route("/api/tickets/{id}/audit", post(routes::api::post_ticket_audit))
-        .route("/api/tasks/{id}/audit-rework", post(routes::api::post_task_audit_rework))
-        .route("/api/tasks/{id}/inspect-stall", post(routes::api::post_task_inspect_stall))
         .route("/api/tasks/{id}/stop", post(routes::api::stop_task))
         .route("/api/runtime/stop-all", post(routes::api::post_runtime_stop_all))
         .route("/api/runtime/resume-all", post(routes::api::post_runtime_resume_all))

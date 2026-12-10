@@ -821,17 +821,4 @@ impl KernelRuntime {
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
-
-    pub async fn stop_zterm_sse_tunnel(&self, target_device_id: &str, stream_id: &str) {
-        let sub = ZTermSseTunnelSubscribe {
-            stream_id: stream_id.to_string(),
-            path: String::new(),
-            session_id: None,
-            active: false,
-        };
-        let payload = serde_json::to_value(&sub).unwrap_or_else(|_| json!({}));
-        let _ = self
-            .send_remote_envelope(target_device_id, ZTERM_SSE_SUB_TOPIC, payload, "best_effort")
-            .await;
-    }
 }

@@ -618,11 +618,6 @@ pub async fn post_session_rerun(
     )
 }
 
-pub async fn post_task_remove(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
-    let ok = st.runtime.remove_task_entry(&id);
-    Json(json!({ "ok": ok, "taskId": id }))
-}
-
 #[derive(Deserialize, Default)]
 pub struct CloseTaskBody {
     actor: Option<String>,
@@ -651,22 +646,6 @@ pub async fn get_task_detail(
     AxumPath((id, detail_id)): AxumPath<(String, String)>,
 ) -> Json<Value> {
     Json(json!({ "detail": st.runtime.get_task_detail(&id, &detail_id) }))
-}
-
-pub async fn post_task_archive(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
-    super::json_ok_or_bad_request(
-        st.runtime
-            .set_task_archived(&id, true)
-            .map(|t| json!({ "ok": true, "task": compact_projected_task(t) })),
-    )
-}
-
-pub async fn post_task_unarchive(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
-    super::json_ok_or_bad_request(
-        st.runtime
-            .set_task_archived(&id, false)
-            .map(|t| json!({ "ok": true, "task": compact_projected_task(t) })),
-    )
 }
 
 #[derive(Deserialize)]
@@ -963,39 +942,6 @@ pub async fn post_ticket_audit(
             .create_ticket_audit(&id, focus.as_deref())
             .map(|task| json!({ "ok": true, "task": task })),
     )
-}
-
-#[derive(Deserialize, Default)]
-pub struct AuditReworkBody {
-    note: Option<String>,
-}
-
-pub async fn post_task_audit_rework(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    body: Option<Json<AuditReworkBody>>,
-) -> Response {
-    let note = body.and_then(|b| b.0.note);
-    super::json_created_or_bad_request(
-        st.runtime
-            .create_audit_rework_task(&id, note.as_deref())
-            .map(|task| json!({ "ok": true, "task": task })),
-    )
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct InspectStallBody {
-    pub target: Option<String>,
-}
-
-pub async fn post_task_inspect_stall(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    body: Option<Json<InspectStallBody>>,
-) -> Response {
-    let target = body.and_then(|b| b.0.target).unwrap_or_else(|| "superior".to_string());
-    super::json_ok_or_bad_request(st.runtime.dispatch_stall_inspection(&id, &target))
 }
 
 #[derive(Deserialize, Default)]

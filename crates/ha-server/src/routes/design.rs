@@ -15,29 +15,8 @@ pub struct ListDesignsQuery {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DesignInterjectBody {
-    pub content: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DesignContinueBody {
-    pub extra_rounds: Option<u32>,
-    pub guidance: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct DesignParticipantsBody {
     pub participants: Vec<ha_types::DesignParticipant>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DesignDeliverBugBody {
-    pub kind: String,
-    #[serde(default)]
-    pub severity: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -105,72 +84,6 @@ pub async fn delete_design(
         StatusCode::OK,
         StatusCode::BAD_REQUEST,
     )
-}
-
-pub async fn post_design_interject(
-    State(state): State<AppState>,
-    Path(design_id): Path<String>,
-    Json(body): Json<DesignInterjectBody>,
-) -> (StatusCode, Json<Value>) {
-    design_result(
-        state.runtime.interject_design_session(&design_id, &body.content),
-        StatusCode::OK,
-        StatusCode::BAD_REQUEST,
-    )
-}
-
-pub async fn post_design_continue(
-    State(state): State<AppState>,
-    Path(design_id): Path<String>,
-    Json(body): Json<DesignContinueBody>,
-) -> (StatusCode, Json<Value>) {
-    design_result(
-        state.runtime.continue_design_session(&design_id, body.extra_rounds, body.guidance.as_deref()),
-        StatusCode::OK,
-        StatusCode::BAD_REQUEST,
-    )
-}
-
-pub async fn post_design_stop(
-    State(state): State<AppState>,
-    Path(design_id): Path<String>,
-) -> (StatusCode, Json<Value>) {
-    design_result(state.runtime.stop_design_session(&design_id), StatusCode::OK, StatusCode::BAD_REQUEST)
-}
-
-pub async fn post_design_finalize(
-    State(state): State<AppState>,
-    Path(design_id): Path<String>,
-) -> (StatusCode, Json<Value>) {
-    design_result(state.runtime.finalize_design_session(&design_id), StatusCode::OK, StatusCode::BAD_REQUEST)
-}
-
-pub async fn post_design_deliver_ticket(
-    State(state): State<AppState>,
-    Path(design_id): Path<String>,
-) -> (StatusCode, Json<Value>) {
-    super::json_tuple_or_err(
-        state.runtime.deliver_design_to_ticket(&design_id),
-        StatusCode::OK,
-        StatusCode::BAD_REQUEST,
-    )
-}
-
-pub async fn post_design_deliver_bug(
-    State(state): State<AppState>,
-    Path(design_id): Path<String>,
-    Json(body): Json<DesignDeliverBugBody>,
-) -> (StatusCode, Json<Value>) {
-    match state
-        .runtime
-        .deliver_design_to_bug(&design_id, &body.kind, body.severity.as_deref())
-    {
-        Ok(payload) => (StatusCode::OK, Json(payload)),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": err.to_string() })),
-        ),
-    }
 }
 
 pub async fn get_design_document(

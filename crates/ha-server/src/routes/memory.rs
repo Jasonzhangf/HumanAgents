@@ -33,19 +33,6 @@ pub async fn get_memory_stored(
     Json(res)
 }
 
-pub async fn post_memory_approve(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
-    let ok = st.runtime.resolve_pending_memory(&id, true);
-    Json(json!({ "ok": ok, "id": id, "status": "approved" }))
-}
-
-pub async fn post_memory_remove(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
-    let ok = st.runtime.resolve_pending_memory(&id, false);
-    if ok {
-        st.runtime.schedule_rejection_habit_reflection(45);
-    }
-    Json(json!({ "ok": ok, "id": id, "status": "removed" }))
-}
-
 pub async fn post_memory_review(
     State(st): State<AppState>,
     AxumPath(id): AxumPath<String>,

@@ -132,19 +132,6 @@ pub async fn post_bug_reopen(
     )
 }
 
-pub async fn post_bug_review(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    body: Option<Json<Value>>,
-) -> Response {
-    let focus = body.as_ref().and_then(|Json(v)| v.get("focus").and_then(|x| x.as_str()));
-    super::json_ok_or_bad_request(
-        st.runtime
-            .create_bug_review_task(&id, focus)
-            .map(|task| json!({ "ok": true, "task": task })),
-    )
-}
-
 pub async fn post_project_review(
     State(st): State<AppState>,
     AxumPath(id): AxumPath<String>,

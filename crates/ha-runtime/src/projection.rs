@@ -187,14 +187,6 @@ impl KernelRuntime {
         let _ = self.event_tx.send(json!({ "kind": kind, "data": payload }));
     }
 
-    /// Startup self-check: compare persisted task states against live runtime state.
-    /// For any interrupted non-terminal task, record `task.startup_self_check` and notify
-    /// both its owner and dispatcher so the agent itself decides whether to resume, re-dispatch, or close.
-    /// Framework-authoritative task projection: `active` & `queue` override any stale journal state.
-    pub fn project_task(&self, snap: &TaskSnapshot) -> ProjectedTask {
-        self.project_task_owned(snap.clone())
-    }
-
     /// Single Authoritative In-Memory Execution Truth (唯一内存态运行状态出口):
     /// A task is `Running` ONLY when present in `st.active` (this process's live turn pool),
     /// and `Queued` ONLY when present in `st.queue` (this process's scheduler queue).

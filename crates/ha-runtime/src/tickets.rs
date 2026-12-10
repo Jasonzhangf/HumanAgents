@@ -145,30 +145,6 @@ impl KernelRuntime {
         }
     }
 
-    pub fn mint_dispatch_ticket(
-        &self,
-        project_id: &str,
-        parent_ticket_id: Option<&str>,
-        title: &str,
-        description: &str,
-        from_agent_key: &str,
-        from_task_id: Option<&str>,
-        assignee_agent_key: &str,
-        linked_task_id: Option<&str>,
-    ) -> Result<TicketRecord, KernelError> {
-        self.mint_dispatch_ticket_with_bugs(
-            project_id,
-            parent_ticket_id,
-            title,
-            description,
-            from_agent_key,
-            from_task_id,
-            assignee_agent_key,
-            linked_task_id,
-            &[],
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub fn mint_dispatch_ticket_with_bugs(
         &self,

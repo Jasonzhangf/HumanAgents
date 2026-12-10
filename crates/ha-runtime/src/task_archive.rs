@@ -4,13 +4,6 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 
 impl KernelRuntime {
-    pub fn has_remaining_children(&self, task_id: &str) -> bool {
-        let st = self.read_state();
-        st.tasks
-            .values()
-            .any(|t| t.task_id != task_id && t.parent_task_id.as_deref() == Some(task_id))
-    }
-
     pub fn remove_task_entry(&self, task_id: &str) -> bool {
         let (existed, abort_tx) = {
             let mut st = self.write_state();

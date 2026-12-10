@@ -177,21 +177,6 @@ impl KernelRuntime {
         Ok(None)
     }
 
-    /// Resolves the next healthy backup (fallback) endpoint from the ordered multi-level chain.
-    pub async fn resolve_fallback_endpoint_with_meta_for_task(
-        &self,
-        snap: &TaskSnapshot,
-        failed_provider_id: &str,
-    ) -> Result<Option<(ModelEndpointConfig, String, String)>, String> {
-        let exclude = if failed_provider_id.trim().is_empty() {
-            Vec::new()
-        } else {
-            vec![failed_provider_id.to_string()]
-        };
-        self.resolve_next_healthy_fallback_endpoint(snap, &exclude)
-            .await
-    }
-
     /// Resolves the live provider endpoint for Two-Tier Intake (`ceo` / `explicit`) directly from
     /// live `provider_pool` + `subagent_defaults` + `default_provider_id`, ensuring intake never
     /// falls back to stale `127.0.0.1:4444` or unauthenticated `codex-oauth`.
