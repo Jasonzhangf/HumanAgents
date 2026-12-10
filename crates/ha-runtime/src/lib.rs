@@ -908,13 +908,9 @@ impl KernelRuntime {
             // Phase 2: Ticket / Review / Internal-Approval Holder Conservation Wakeups.
             // Strictly at most ONE merged wakeup per holder agent (Zero-Storm Guarantee).
             for wh in &plan.wake_holders {
-                let mut lines = Vec::with_capacity(wh.items.len() + 2);
-                lines.push(format!(
-                    "[重启恢复·持票责任人继续推进] 服务已完成重启，你名下仍有 {} 项未结案事项等待继续处理：",
-                    wh.items.len()
-                ));
-                for (idx, item) in wh.items.iter().enumerate() {
-                    let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+                let mut persisted_items = Vec::with_capacity(wh.items.len());
+                for item in &wh.items {
+                    match self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
                         target_agent_key: wh.holder.clone(),
                         project_id: item.project_id.clone().or_else(|| wh.project_id.clone()),
                         category: item.category,
@@ -925,7 +921,26 @@ impl KernelRuntime {
                         dedupe_key: Some(item.dedupe_key.clone()),
                         ref_task_id: None,
                         ref_ticket_id: None,
-                    });
+                    }) {
+                        Ok(_) => persisted_items.push(item),
+                        Err(e) => {
+                            eprintln!(
+                                "[ha-runtime] boot holder inbox enqueue failed for holder={} dedupe_key={}: {e}",
+                                wh.holder, item.dedupe_key
+                            );
+                            continue;
+                        }
+                    }
+                }
+                if persisted_items.is_empty() {
+                    continue;
+                }
+                let mut lines = Vec::with_capacity(persisted_items.len() + 2);
+                lines.push(format!(
+                    "[重启恢复·持票责任人继续推进] 服务已完成重启，你名下仍有 {} 项未结案事项等待继续处理：",
+                    persisted_items.len()
+                ));
+                for (idx, item) in persisted_items.iter().enumerate() {
                     lines.push(format!("{}. {} — {}", idx + 1, item.inbox_title, item.summary));
                 }
                 lines.push("请基于当前持久化状态直接继续推进，不要重复派发已存在的活跃子任务。".to_string());
@@ -1026,7 +1041,7 @@ impl KernelRuntime {
             .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
         let memory_agent_key =
             ha_types::agent_key_for_project(target_project, ha_types::ConsoleAgentRole::Memory);
-        let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+        if let Err(error) = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
             target_agent_key: memory_agent_key,
             project_id: Some(target_project.to_string()),
             category: ha_types::InboxCategory::Memory,
@@ -1039,7 +1054,11 @@ impl KernelRuntime {
             dedupe_key: Some(format!("policy_audit:{scope}:{target_project}")),
             ref_task_id: None,
             ref_ticket_id: None,
-        });
+        }) {
+            eprintln!(
+                "[ha-runtime] record_policy_mutation_audit inbox wake failed for scope={scope} projectId={target_project} actor={actor}: {error}"
+            );
+        }
     }
 
     pub fn list_policy_mutation_audits(&self, limit: usize) -> Vec<Value> {
