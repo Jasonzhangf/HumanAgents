@@ -951,7 +951,7 @@ impl KernelRuntime {
             .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
         let memory_agent_key =
             ha_types::agent_key_for_project(target_project, ha_types::ConsoleAgentRole::Memory);
-        let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+        if let Err(error) = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
             target_agent_key: memory_agent_key,
             project_id: Some(target_project.to_string()),
             category: ha_types::InboxCategory::Memory,
@@ -964,7 +964,11 @@ impl KernelRuntime {
             dedupe_key: Some(format!("policy_audit:{scope}:{target_project}")),
             ref_task_id: None,
             ref_ticket_id: None,
-        });
+        }) {
+            eprintln!(
+                "[ha-runtime] record_policy_mutation_audit inbox wake failed for scope={scope} projectId={target_project} actor={actor}: {error}"
+            );
+        }
     }
 
     pub fn list_policy_mutation_audits(&self, limit: usize) -> Vec<Value> {

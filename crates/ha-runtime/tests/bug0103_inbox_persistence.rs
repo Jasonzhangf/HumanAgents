@@ -1802,6 +1802,154 @@ fn inbox_claim_replay_does_not_write_or_publish() {
     );
 }
 
+// Isolate OS stderr capture in the test executable itself, with no production capture hook.
+fn replay_policy_override_with_stderr(name: &str) -> bool {
+    if std::env::var("BUG0103_POLICY_OVERRIDE_CHILD").as_deref() == Ok(name) {
+        return false;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env("BUG0103_POLICY_OVERRIDE_CHILD", name)
+        .output()
+        .expect("run real kernel child test");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    print!("{stdout}");
+    eprint!("{stderr}");
+    assert!(
+        output.status.success(),
+        "real kernel child failed: {}",
+        output.status
+    );
+    let expected = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("BUG0103 expected_error="))
+        .expect("actual rename failure reason");
+    let evidence = stdout
+        .lines()
+        .find(|line| line.starts_with("BUG0103 policy override failure evidence "))
+        .expect("policy override failure evidence line");
+    let project = evidence
+        .split_whitespace()
+        .find_map(|part| part.strip_prefix("projectId="))
+        .expect("evidence projectId");
+    let actor = evidence
+        .split_whitespace()
+        .find_map(|part| part.strip_prefix("actor="))
+        .expect("evidence actor");
+    let diagnostic = stderr
+        .lines()
+        .find(|line| {
+            line.contains("record_policy_mutation_audit inbox wake failed for scope=project")
+                && line.contains(&format!("projectId={project}"))
+                && line.contains(&format!("actor={actor}"))
+        })
+        .expect(
+            "policy override inbox failure must record scope, project, actor and the runtime error",
+        );
+    assert!(
+        diagnostic.contains(expected),
+        "original io/OS rename error must be preserved: {diagnostic}"
+    );
+    true
+}
+
+// A committed runtime policy override must keep its effective in-memory state when the
+// post-commit Memory inbox wake fails on real disk IO, must publish no item or event, and must
+// report the original IO error together with the mutation's scope, project and actor.
+#[test]
+fn policy_override_inbox_write_failure_preserves_effective_policy() {
+    if replay_policy_override_with_stderr(
+        "policy_override_inbox_write_failure_preserves_effective_policy",
+    ) {
+        return;
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let fixture = runtime.block_on(Fixture::new());
+    let memory_key = format!("{}:memory", fixture.pid);
+    let actor = "bug0103-policy-audit-probe";
+    fixture.inject_directory();
+    let mut events = fixture.rt.subscribe_events();
+    let mut changed = ha_operators::fsm::ProjectPolicyOverride::default();
+    changed
+        .role_sandbox_unrestricted
+        .insert("implicit".into(), true);
+    fixture
+        .rt
+        .set_project_policy_override(&fixture.pid, changed.clone(), Some(actor))
+        .expect("a failed inbox wake must not roll back the committed policy override");
+    let committed = fixture.rt.get_runtime_policy_overrides();
+    let stored = committed
+        .project_overrides
+        .get(&fixture.pid)
+        .expect("committed project override must stay visible");
+    assert_eq!(
+        &stored.role_sandbox_unrestricted, &changed.role_sandbox_unrestricted,
+        "effective policy must stay committed despite the inbox write failure"
+    );
+    assert_eq!(stored.updated_by.as_deref(), Some(actor));
+    let audits = fixture.rt.list_policy_mutation_audits(50);
+    let ours: Vec<&Value> = audits
+        .iter()
+        .filter(|row| row["data"]["actor"] == json!(actor))
+        .collect();
+    assert_eq!(
+        ours.len(),
+        1,
+        "preexisting policy audit append must still record the mutation: {audits:?}"
+    );
+    assert_eq!(ours[0]["data"]["scope"], json!("project"));
+    assert_eq!(ours[0]["data"]["projectId"], json!(fixture.pid));
+    let items = fixture
+        .rt
+        .list_inbox_items(Some(&memory_key), Some(InboxCategory::Memory), true);
+    let published = inbox_events(&mut events);
+    assert!(
+        items.is_empty(),
+        "failed inbox save published ghost Memory items: {items:?}"
+    );
+    assert!(
+        published.is_empty(),
+        "failed inbox save emitted inbox.updated: {published:?}"
+    );
+    assert!(fixture.inbox_path().is_dir());
+    println!(
+        "BUG0103 policy override failure evidence projectId={} actor={} policyVisible=true items=0 events=0",
+        fixture.pid, actor
+    );
+    fixture.restore_directory();
+    let mut retried_policy = changed.clone();
+    retried_policy
+        .role_sandbox_unrestricted
+        .insert("explicit".into(), true);
+    fixture
+        .rt
+        .set_project_policy_override(&fixture.pid, retried_policy, Some(actor))
+        .expect("a durable inbox destination must accept the retried mutation");
+    let retried = fixture
+        .rt
+        .list_inbox_items(Some(&memory_key), Some(InboxCategory::Memory), true);
+    assert_eq!(retried.len(), 1, "recovery must publish exactly one item");
+    let expected_dedupe = format!("policy_audit:project:{}", fixture.pid);
+    assert_eq!(
+        retried[0].dedupe_key.as_deref(),
+        Some(expected_dedupe.as_str())
+    );
+    let on_disk: Vec<AgentInboxItem> =
+        serde_json::from_str(&std::fs::read_to_string(fixture.inbox_path()).unwrap()).unwrap();
+    assert_eq!(
+        on_disk.iter().filter(|it| it.id == retried[0].id).count(),
+        1
+    );
+    println!(
+        "BUG0103 policy override recovery item={} disk_id={}",
+        retried[0].id, retried[0].id
+    );
+}
+
 fn assert_original_item(fixture: &Fixture, target: &str, original: &AgentInboxItem) {
     let items = fixture
         .rt
