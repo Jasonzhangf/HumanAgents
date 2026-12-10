@@ -730,6 +730,87 @@ pub fn evaluate_bug_ticket_conservation(
     Err(msg.to_string())
 }
 
+// ---------------------------------------------------------------------------
+// Table 9: Explicit Session Chat Purity (`SESSION_CHAT_VISIBILITY_TABLE`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionChatSource {
+    ExplicitUserFacingConclusion,
+    MemoryAgentConclusion,
+    InternalTicketOrSubtaskConclusion,
+    InternalTicketDispatchNotice,
+    InternalCrossProjectDispatchNotice,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionChatVisibilityRule {
+    pub source: SessionChatSource,
+    pub verdict: CrossObjectVerdict,
+    pub reason: &'static str,
+}
+
+/// @table:session_chat_visibility
+/// Single authoritative table governing what is allowed to enter the human-facing Explicit/CEO
+/// Session chat. Internal Ticket mechanics, Memory Agent background audits, and sub-agent
+/// lifecycles NEVER pollute the user's Session conversation.
+pub const SESSION_CHAT_VISIBILITY_TABLE: &[SessionChatVisibilityRule] = &[
+    SessionChatVisibilityRule {
+        source: SessionChatSource::ExplicitUserFacingConclusion,
+        verdict: CrossObjectVerdict::Allow,
+        reason: "显式 Agent / CEO 直接面向用户的结论允许写入会话",
+    },
+    SessionChatVisibilityRule {
+        source: SessionChatSource::MemoryAgentConclusion,
+        verdict: CrossObjectVerdict::Deny,
+        reason: "记忆 Agent 为纯后台静默审计，严禁写入显式会话",
+    },
+    SessionChatVisibilityRule {
+        source: SessionChatSource::InternalTicketOrSubtaskConclusion,
+        verdict: CrossObjectVerdict::Deny,
+        reason: "内部 Ticket / 隐式执行 / 子任务结案与停止事件严禁直接倾倒进显式会话，由显式 Agent 提取语义后向用户汇报",
+    },
+    SessionChatVisibilityRule {
+        source: SessionChatSource::InternalTicketDispatchNotice,
+        verdict: CrossObjectVerdict::Deny,
+        reason: "内部 Ticket 派发通知走 comm.send 与 Ticket 看板，严禁混入显式会话",
+    },
+    SessionChatVisibilityRule {
+        source: SessionChatSource::InternalCrossProjectDispatchNotice,
+        verdict: CrossObjectVerdict::Deny,
+        reason: "跨项目内部挂单走内部通信与任务面板，严禁直接写入用户会话",
+    },
+];
+
+pub fn evaluate_session_chat_visibility(source: SessionChatSource) -> CrossObjectVerdict {
+    SESSION_CHAT_VISIBILITY_TABLE
+        .iter()
+        .find(|r| r.source == source)
+        .map(|r| r.verdict)
+        .unwrap_or(CrossObjectVerdict::Deny)
+}
+
+pub fn classify_task_conclusion_chat_source(
+    role: ConsoleAgentRole,
+    has_subagent_role: bool,
+    has_live_parent: bool,
+    is_internal_ticket_task: bool,
+) -> SessionChatSource {
+    if role == ConsoleAgentRole::Memory {
+        return SessionChatSource::MemoryAgentConclusion;
+    }
+    if has_subagent_role
+        || has_live_parent
+        || is_internal_ticket_task
+        || !matches!(role, ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo)
+    {
+        return SessionChatSource::InternalTicketOrSubtaskConclusion;
+    }
+    SessionChatSource::ExplicitUserFacingConclusion
+}
+
 pub fn export_cross_object_coupling_table_json() -> Value {
     let preserve_rows: Vec<Value> = PRESERVE_TICKET_CLOSE_TABLE
         .iter()
@@ -805,6 +886,7 @@ pub fn export_cross_object_coupling_table_json() -> Value {
         "memoryCurationTriggerRules": MEMORY_CURATION_TRIGGER_TABLE,
         "explicitPriorityRules": EXPLICIT_PRIORITY_TABLE,
         "bugTicketConservationRules": BUG_TICKET_CONSERVATION_TABLE,
+        "sessionChatVisibilityRules": SESSION_CHAT_VISIBILITY_TABLE,
         "mermaid": mermaid,
     })
 }

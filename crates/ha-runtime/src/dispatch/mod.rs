@@ -60,6 +60,7 @@ const KERNEL_TOOL_ROUTES: &[(&str, KernelToolGroup)] = &[
     ("approval.approve", KernelToolGroup::EscalationComm),
     ("approval.reject", KernelToolGroup::EscalationComm),
     ("approval.escalate", KernelToolGroup::EscalationComm),
+    ("user.reply", KernelToolGroup::EscalationComm),
     ("ask.user", KernelToolGroup::EscalationComm),
     ("ask.agent", KernelToolGroup::EscalationComm),
     ("comm.inbox", KernelToolGroup::EscalationComm),

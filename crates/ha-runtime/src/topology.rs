@@ -88,10 +88,8 @@ impl KernelRuntime {
                     if t.archived || t.stage == Some(TaskStage::Closed) {
                         continue;
                     }
-                    let is_live = st.active.contains(&t.task_id)
-                        || st.queue.iter().any(|q| q == &t.task_id)
-                        || resuming_task_ids.contains(&t.task_id);
-                    if is_live {
+                    let is_reasoning = st.active.contains(&t.task_id);
+                    if is_reasoning {
                         if let Some(ref ak) = t.agent_key {
                             *map.entry(ak.clone()).or_insert(0) += 1;
                         }

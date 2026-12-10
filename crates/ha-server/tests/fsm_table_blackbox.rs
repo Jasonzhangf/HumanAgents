@@ -708,4 +708,7 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
     assert!(coup2["bugTicketConservationRules"]
         .as_array()
         .is_some_and(|a| a.len() == 4));
+    assert!(coup2["sessionChatVisibilityRules"]
+        .as_array()
+        .is_some_and(|a| a.len() == 5));
 }

@@ -1243,10 +1243,11 @@ impl KernelRuntime {
                 cloned
             })
             .collect();
-        ha_operators::status_projection_op::project_authoritative_status_snapshot(
+        ha_operators::status_projection_op::project_authoritative_status_snapshot_with_active(
             &snaps,
             &known_projects,
             &known_agents,
+            &st.active,
             tasks_version,
         )
     }

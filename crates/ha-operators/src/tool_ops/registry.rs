@@ -227,6 +227,25 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
             parameters: json!({ "type": "object", "properties": { "taskId": { "type": "string" }, "title": { "type": "string" }, "progressNote": { "type": "string" }, "directive": { "type": "string" }, "deliveryMode": { "type": "string", "enum": ["steer", "queue"], "description": "When target task is Running and directive is provided: steer (preempt & redirect immediately) or queue (queue follow-up behind current task)." }, "stage": { "type": "string" } }, "required": ["taskId"] }),
         },
         ToolDefinition {
+            name: "user.reply".into(),
+            description: "Immediately post a concise, human-readable reply or progress update to the user in the Explicit/CEO Session chat WITHOUT ending your turn. Call this FIRST when receiving a user request to acknowledge what you know and what you are about to do, and call it again whenever you dispatch work or receive meaningful downstream progress. Write plain human semantics only (what you are doing, what you asked downstream to do, what came back, and next steps) — NEVER mention internal ticket IDs (tkt-...), task IDs, or internal tool/dispatch mechanics.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "message": {
+                        "type": "string",
+                        "description": "Concise plain-language message for the user (no ticket IDs, no raw internal tool chatter)."
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["ack", "progress", "update"],
+                        "description": "Message kind: ack (immediate acknowledgement before execution), progress (after dispatching or receiving downstream update), update (mid-turn status change)."
+                    }
+                },
+                "required": ["message"]
+            }),
+        },
+        ToolDefinition {
             name: "ask.user".into(),
             description: "Ask the human user for a high-level decision ONLY when you genuinely cannot resolve the issue yourself (Explicit/CEO/Auditor direct user chat only). NEVER include low-level implementation details, file paths, ticket/task IDs, or who-did-what logs; state ONLY plain abstract semantics (what goal we are working on, why we cannot solve it ourselves, why user direction is needed) with 2-4 high-level decision directions as clickable options (a trailing custom-input option is appended automatically).".into(),
             parameters: json!({

@@ -169,10 +169,14 @@ export function computeStatusSnapshot(
       projectWaiting.set(pid, Number(pInfo?.waitingCount || 0));
     }
     const agentLive = new Map();
+    const agentReasoning = new Map();
+    const agentRuntimeStatus = new Map();
     const agentWaiting = new Map();
     const agentActiveTasks = new Map();
     for (const [akey, aInfo] of Object.entries(authoritativeProjection.agents)) {
       agentLive.set(akey, Number(aInfo?.liveCount || 0));
+      agentReasoning.set(akey, Number(aInfo?.reasoningCount || 0));
+      agentRuntimeStatus.set(akey, String(aInfo?.runtimeStatus || 'idle'));
       agentWaiting.set(akey, Number(aInfo?.waitingCount || 0));
       const ids = Array.isArray(aInfo?.activeTaskIds) ? aInfo.activeTaskIds : [];
       agentActiveTasks.set(
@@ -188,6 +192,8 @@ export function computeStatusSnapshot(
       projectWaiting,
       projectTasks,
       agentLive,
+      agentReasoning,
+      agentRuntimeStatus,
       agentWaiting,
       agentActiveTasks,
       fromBackendProjection: true,
@@ -212,6 +218,8 @@ export function computeStatusSnapshot(
     projectWaiting: new Map(),
     projectTasks,
     agentLive: new Map(),
+    agentReasoning: new Map(),
+    agentRuntimeStatus: new Map(),
     agentWaiting: new Map(),
     agentActiveTasks: new Map(),
     fromBackendProjection: false,
@@ -233,18 +241,23 @@ export function selectProjectStatus(snap, projId) {
 export function selectAgentStatus(snap, agent) {
   const key = agent?.key || '';
   const liveCount = snap.agentLive.get(key) || 0;
+  const reasoningCount = snap.agentReasoning?.get(key) || 0;
   const waitingCount = snap.agentWaiting.get(key) || 0;
-  const runtimeStatus = liveCount > 0 ? 'busy' : 'idle';
+  // Strict Inference-Only Busy Law: an agent is busy ONLY when actively running inference.
+  // Delegated/queued tasks on other agents NEVER mark this agent busy.
+  const backendStatus = snap.agentRuntimeStatus?.get(key);
+  const runtimeStatus = backendStatus === 'busy' || reasoningCount > 0 ? 'busy' : 'idle';
+  const isBusy = runtimeStatus === 'busy';
   const isSingleSession = agent?.role === 'ceo' || agent?.role === 'explicit';
-  const shortLabel = liveCount > 0 && waitingCount > 0
-    ? (isSingleSession ? `忙碌 · 待审 ${waitingCount}` : `忙碌 ${liveCount} · 待审 ${waitingCount}`)
-    : (liveCount > 0
-      ? (isSingleSession ? '忙碌' : `忙碌 (${liveCount})`)
+  const shortLabel = isBusy && waitingCount > 0
+    ? (isSingleSession ? `忙碌 · 待审 ${waitingCount}` : `忙碌 ${reasoningCount || 1} · 待审 ${waitingCount}`)
+    : (isBusy
+      ? (isSingleSession ? '忙碌' : `忙碌 (${reasoningCount || 1})`)
       : (waitingCount > 0 ? `待审 (${waitingCount})` : '空闲'));
-  const headerLabel = liveCount > 0 && waitingCount > 0
-    ? (isSingleSession ? `忙碌 (BUSY · 待审 ${waitingCount})` : `忙碌 (BUSY · ${liveCount} / 待审 ${waitingCount})`)
-    : (liveCount > 0
-      ? (isSingleSession ? '忙碌 (BUSY)' : `忙碌 (BUSY · ${liveCount})`)
+  const headerLabel = isBusy && waitingCount > 0
+    ? (isSingleSession ? `忙碌 (BUSY · 待审 ${waitingCount})` : `忙碌 (BUSY · ${reasoningCount || 1} / 待审 ${waitingCount})`)
+    : (isBusy
+      ? (isSingleSession ? '忙碌 (BUSY)' : `忙碌 (BUSY · ${reasoningCount || 1})`)
       : (waitingCount > 0 ? `待审 (WAITING · ${waitingCount})` : '空闲 (IDLE)'));
   const activeTasks = (snap.agentActiveTasks.get(key) || []).slice().sort((x, y) => {
     const xb = isLiveTaskStatus(x.status) ? 0 : 1;

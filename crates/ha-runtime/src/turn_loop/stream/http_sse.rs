@@ -710,6 +710,23 @@ impl KernelRuntime {
                             break;
                         }
                         ha_operators::fsm::TurnStepDecision::ExecuteToolCalls => {
+                            // Immediate Reply First Law: whenever Explicit or CEO emits visible
+                            // natural-language text alongside tool calls (e.g. acknowledging the
+                            // user's request and stating the plan before executing), publish it
+                            // to the Session chat immediately so the user never waits in silence.
+                            if matches!(
+                                ConsoleAgentRole::from_agent_key(&holder),
+                                ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
+                            ) && !text.trim().is_empty()
+                            {
+                                self.append_chat(
+                                    "assistant",
+                                    text.trim(),
+                                    Some(&holder),
+                                    Some(task_id),
+                                    &[],
+                                );
+                            }
                             // Keep live-turn `messages` strictly append-only (matching DSH's KV-cache
                             // discipline): do not mutate or prune earlier messages mid-turn.
                             messages.push(ModelMessage {

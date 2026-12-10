@@ -23,19 +23,24 @@ impl KernelRuntime {
                 }
             }
         }
-        let summary = ha_operators::status_projection_op::project_registry_status(
+        let active_ids = self.read_state().active.clone();
+        let summary = ha_operators::status_projection_op::project_registry_status_with_active(
             &projected_tasks,
             &known_projects,
             &known_agents,
+            &active_ids,
         );
         for p in &mut reg.global_projects {
             p.live_task_count = *summary.project_live_counts.get(&p.id).unwrap_or(&0);
             for a in &mut p.agents {
                 let cnt = *summary.agent_live_counts.get(&a.key).unwrap_or(&0);
+                let reasoning = *summary.agent_reasoning_counts.get(&a.key).unwrap_or(&0);
                 a.live = true;
                 a.live_task_count = cnt;
                 a.runtime_status = Some(
-                    ha_operators::status_projection_op::derive_agent_runtime_status(true, cnt),
+                    ha_operators::status_projection_op::derive_agent_runtime_status(
+                        true, reasoning,
+                    ),
                 );
             }
         }
@@ -44,10 +49,13 @@ impl KernelRuntime {
                 p.live_task_count = *summary.project_live_counts.get(&p.id).unwrap_or(&0);
                 for a in &mut p.agents {
                     let cnt = *summary.agent_live_counts.get(&a.key).unwrap_or(&0);
+                    let reasoning = *summary.agent_reasoning_counts.get(&a.key).unwrap_or(&0);
                     a.live = true;
                     a.live_task_count = cnt;
                     a.runtime_status = Some(
-                        ha_operators::status_projection_op::derive_agent_runtime_status(true, cnt),
+                        ha_operators::status_projection_op::derive_agent_runtime_status(
+                            true, reasoning,
+                        ),
                     );
                 }
             }

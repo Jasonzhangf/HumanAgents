@@ -85,14 +85,21 @@ impl KernelRuntime {
                         target_pid_str,
                         ha_types::ConsoleAgentRole::Explicit,
                     );
-                    let caller_label = ha_types::display_name_for_agent_key(holder);
-                    self.append_chat(
-                        "user",
-                        &format!("[来自 {caller_label} 跨项目挂单] {directive}"),
-                        Some(&target_explicit),
-                        None,
-                        &[],
-                    );
+                    // Table-driven Session Chat Purity: cross-project dispatch stays in comm/Ticket,
+                    // NEVER polluting the target Explicit Agent's human-facing Session chat.
+                    if ha_operators::fsm::evaluate_session_chat_visibility(
+                        ha_operators::fsm::SessionChatSource::InternalCrossProjectDispatchNotice,
+                    ) == ha_operators::fsm::CrossObjectVerdict::Allow
+                    {
+                        let caller_label = ha_types::display_name_for_agent_key(holder);
+                        self.append_chat(
+                            "user",
+                            &format!("[来自 {caller_label} 跨项目挂单] {directive}"),
+                            Some(&target_explicit),
+                            None,
+                            &[],
+                        );
+                    }
                     (holder.to_string(), Some(target_explicit))
                 } else {
                     let eff_agent = if matches!(

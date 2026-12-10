@@ -364,6 +364,38 @@ impl KernelRuntime {
                 }
                 Some(ok(json!({ "sent": true, "to": to, "wokenTaskId": dispatched_task_id, "autoFixTaskId": dispatched_task_id }).to_string()))
             }
+            "user.reply" => {
+                let caller_role = ha_types::ConsoleAgentRole::from_agent_key(holder);
+                if !matches!(
+                    caller_role,
+                    ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
+                ) {
+                    return Some(err(
+                        "user.reply 仅允许显式 Agent 或全局 CEO 在面向用户的会话中调用。".to_string(),
+                    ));
+                }
+                let message = call
+                    .arguments
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if message.is_empty() {
+                    return Some(err("user.reply 的 message 不能为空。".to_string()));
+                }
+                let kind = call
+                    .arguments
+                    .get("kind")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("progress");
+                self.append_chat("assistant", message, Some(holder), Some(task_id), &[]);
+                Some(ok(json!({
+                    "replied": true,
+                    "kind": kind,
+                    "agentKey": holder
+                })
+                .to_string()))
+            }
             "ask.user" => {
                 let caller_role = ha_types::ConsoleAgentRole::from_agent_key(holder);
                 // Remote (`local_president`) nodes NEVER ask the human directly — transparently

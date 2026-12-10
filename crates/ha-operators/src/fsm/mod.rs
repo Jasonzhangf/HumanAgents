@@ -103,17 +103,19 @@ pub use memory_reconcile_fsm_op::{
     MemoryReconcileRunState,
 };
 pub use object_coupling_table::{
-    evaluate_backend_auto_close_table, evaluate_bug_ticket_conservation,
-    evaluate_memory_curation_trigger, evaluate_preserve_ticket_close_table,
+    classify_task_conclusion_chat_source, evaluate_backend_auto_close_table,
+    evaluate_bug_ticket_conservation, evaluate_memory_curation_trigger,
+    evaluate_preserve_ticket_close_table, evaluate_session_chat_visibility,
     evaluate_task_outcome_notification_table, evaluate_turn_end_conservation_table,
     export_cross_object_coupling_table_json, resolve_explicit_queue_priority_bonus,
     BackendAutoCloseFacts, BugTicketConservationFacts, BugTicketConservationRule,
     CrossObjectExitAction, CrossObjectVerdict, ExplicitPriorityRule, MemoryCurationTriggerFacts,
     MemoryCurationTriggerRule, MemoryCurationVerdict, ObjectRelationRule, PreserveTicketCloseFacts,
-    PreserveTicketRule, TaskOutcomeNotifyAction, TaskOutcomeNotifyFacts, TaskOutcomeNotifyRule,
-    TaskOutcomeStatusBucket, TurnEndConservationFacts, TurnEndConservationRule,
-    BUG_TICKET_CONSERVATION_TABLE, EXPLICIT_PRIORITY_TABLE, MEMORY_CURATION_TRIGGER_TABLE,
-    OBJECT_RELATION_TABLE, PRESERVE_TICKET_CLOSE_TABLE, TASK_OUTCOME_NOTIFICATION_TABLE,
+    PreserveTicketRule, SessionChatSource, SessionChatVisibilityRule, TaskOutcomeNotifyAction,
+    TaskOutcomeNotifyFacts, TaskOutcomeNotifyRule, TaskOutcomeStatusBucket,
+    TurnEndConservationFacts, TurnEndConservationRule, BUG_TICKET_CONSERVATION_TABLE,
+    EXPLICIT_PRIORITY_TABLE, MEMORY_CURATION_TRIGGER_TABLE, OBJECT_RELATION_TABLE,
+    PRESERVE_TICKET_CLOSE_TABLE, SESSION_CHAT_VISIBILITY_TABLE, TASK_OUTCOME_NOTIFICATION_TABLE,
     TURN_END_CONSERVATION_TABLE,
 };
 pub use patrol_fsm_op::{
