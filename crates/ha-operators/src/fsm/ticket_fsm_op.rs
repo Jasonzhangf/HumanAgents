@@ -241,8 +241,11 @@ pub fn evaluate_ticket_transition(
         return Ok(target);
     }
     if is_ticket_terminal(rec.status) {
+        if target == TicketStatus::Open {
+            return Ok(TicketStatus::Open);
+        }
         return Err(format!(
-            "[ERP 工单状态机拒绝] Ticket `{}` 已处于终态（{:?}），禁止通过状态更新回退为 {:?}。",
+            "[ERP 工单状态机拒绝] Ticket `{}` 已处于终态（{:?}），禁止通过状态更新回退为 {:?}（如需重开请置为 open）。",
             rec.ticket_id, rec.status, target
         ));
     }
