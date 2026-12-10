@@ -45,6 +45,17 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     keepSelectedTask: false,
     stickBottom: true,
     resetDebugSelection: true,
+    clearRemoteNode: true,
+  }),
+  select_project: Object.freeze({
+    viewMode: 'agent',
+    clearPanel: false,
+    defaultPanel: 'board',
+    clearHistoryScope: true,
+    keepSelectedTask: false,
+    stickBottom: false,
+    resetDebugSelection: true,
+    clearRemoteNode: true,
   }),
   enter_implicit_session: Object.freeze({
     viewMode: 'agent',
@@ -88,8 +99,21 @@ export function applyUiNavTransition(stateObj, actionId, payload = {}) {
   const rule = UI_NAV_ACTION_TABLE[actionId];
   if (!rule || !stateObj) return false;
 
+  const prevAgentKey = stateObj.agentKey;
+  const prevProjId = stateObj.projId;
+  stateObj.navEpoch = Number(stateObj.navEpoch || 0) + 1;
+
+  if (rule.clearRemoteNode && !payload.keepRemoteNode) {
+    stateObj.activeNodeId = null;
+  }
   stateObj.viewMode = rule.viewMode;
-  if (rule.clearPanel) stateObj.activePanel = null;
+  if (rule.clearPanel) {
+    stateObj.activePanel = null;
+  } else if (payload.panelKind) {
+    stateObj.activePanel = payload.panelKind;
+  } else if (rule.defaultPanel) {
+    stateObj.activePanel = rule.defaultPanel;
+  }
   if (rule.clearHistoryScope) stateObj.historyScope = null;
   if (rule.stickBottom) {
     stateObj.sessionStickToBottom = true;
@@ -116,8 +140,13 @@ export function applyUiNavTransition(stateObj, actionId, payload = {}) {
     stateObj.selectedRequestId = null;
     stateObj.debugReqIndex = null;
   }
-  if (payload.panelKind && !rule.clearPanel) {
-    stateObj.activePanel = payload.panelKind;
+  // Immediately clear stale feed data when switching agent/project so old content can NEVER linger
+  if (stateObj.agentKey !== prevAgentKey) {
+    stateObj.messages = [];
+    stateObj.tasks = [];
+  }
+  if (stateObj.projId !== prevProjId && stateObj.activePanel === 'board') {
+    stateObj.boardClearedOnSwitch = true;
   }
   return true;
 }

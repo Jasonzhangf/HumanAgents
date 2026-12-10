@@ -248,6 +248,11 @@ impl KernelRuntime {
                 }
             }
         }
+        for p in ha_operators::tool_ops::discover_linked_git_worktree_roots(&ws_root) {
+            if !effective_sandbox.extra_allowed_paths.iter().any(|x| x == &p) {
+                effective_sandbox.extra_allowed_paths.push(p);
+            }
+        }
         for p in &snap.approved_extra_paths {
             if !effective_sandbox.extra_allowed_paths.iter().any(|x| x == p) {
                 effective_sandbox.extra_allowed_paths.push(p.clone());

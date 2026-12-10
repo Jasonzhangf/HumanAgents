@@ -613,19 +613,21 @@ export function registerSidebarEvents(ctx) {
         || null;
       const switchedProject = state.projId !== pid;
       state.navStack = [];
-      state.viewMode = 'agent';
-      state.historyScope = null;
-      state.projId = pid;
-      state.scopeType = scope;
-      if (defaultAgent?.key) state.agentKey = defaultAgent.key;
-      state.selectedTaskId = null;
-      state.activePanel = 'board';
+      setActiveRouteBaseUrl('');
+      applyUiNavTransition(state, 'select_project', {
+        projId: pid,
+        scopeType: scope,
+        agentKey: defaultAgent?.key || state.agentKey,
+      });
       els.sidePanelEl?.classList.add('hidden');
       if (switchedProject && els.tabPanelContentEl) {
         delete els.tabPanelContentEl.dataset.lastBoardHtml;
+        delete els.tabPanelContentEl.dataset.renderedPanelKind;
       }
+      if (els.chatFeedEl) delete els.chatFeedEl.dataset.lastHtml;
       setSidebarOpen(false);
       renderSidebar();
+      renderView();
       await refreshAll();
       return;
     }
@@ -747,26 +749,28 @@ export function registerSidebarEvents(ctx) {
       } else if (fromSidebar) {
         state.navStack = [];
       }
-      state.viewMode = 'agent';
-      state.historyScope = null;
-      state.sessionStickToBottom = true;
-      state.debugStickToBottom = true;
-      state.agentKey = nextAgentKey;
-      state.projId = agentBtn.getAttribute('data-proj-id');
-      state.scopeType = agentBtn.getAttribute('data-scope-type') || 'workspace';
-      if (state.projId) state.expandedProjIds.add(state.projId);
-      state.selectedTaskId = null;
+      setActiveRouteBaseUrl('');
+      applyUiNavTransition(state, 'select_agent', {
+        agentKey: nextAgentKey,
+        projId: agentBtn.getAttribute('data-proj-id'),
+        scopeType: agentBtn.getAttribute('data-scope-type') || 'workspace',
+      });
       state.debugSelectedAgentKey = nextAgentKey;
       state.debugSelectedTaskId = null;
       state.debugPaneMode = 'callchain';
-      state.debugLocked = false;
-      state.selectedUserSeq = null;
-      state.selectedRequestId = null;
-      state.debugReqIndex = null;
       const dbgSummary = document.getElementById('debug-summary');
       if (dbgSummary) dbgSummary.textContent = '上下文';
+      if (els.chatFeedEl) delete els.chatFeedEl.dataset.lastHtml;
+      if (els.tabPanelContentEl) {
+        delete els.tabPanelContentEl.dataset.lastBoardHtml;
+        delete els.tabPanelContentEl.dataset.renderedPanelKind;
+      }
       setSidebarOpen(false);
+      els.sidePanelEl?.classList.add('hidden');
+      els.agentTabPanelEl?.classList.add('hidden');
       closePanel();
+      renderSidebar();
+      renderView();
       window.dispatchEvent(new CustomEvent('ha:agent-changed', { detail: { agentKey: nextAgentKey } }));
       void refreshAll();
       return;

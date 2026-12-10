@@ -12,7 +12,8 @@
 import { state } from '../state/store.js';
 import { esc, formatOwnerLabel, formatTimelineTime } from '../operators/task-tree.js';
 import { renderOpButtons } from '../operators/op-table.js';
-import { formatTaskTrackingBadge, renderLastActivitySpanHtml } from '../operators/task-activity.js';
+import { formatTaskTrackingBadge } from '../components/status-badge.js';
+import { renderLastActivitySpanHtml } from '../operators/task-activity.js';
 
 const STATUS_LABEL_TABLE = {
   created: { label: '已创建', cls: 'is-muted' },

@@ -256,6 +256,7 @@ async function refreshAll() {
     return;
   }
   refreshInFlight = true;
+  const refreshStartEpoch = Number(state.navEpoch || 0);
   try {
     let wsRes;
     try {
@@ -293,11 +294,17 @@ async function refreshAll() {
     if (!state.projId && sel.proj) state.projId = sel.proj.id;
 
     // Stage 1 (Critical First-Paint Shard): fetch ONLY chat + tasks + liveness so mobile paints immediately
+    const fetchedAgentKey = state.agentKey;
     const [chatRes, liveRes, allTasksRes] = await Promise.all([
-      apiClient.getChatHistory(state.agentKey),
+      apiClient.getChatHistory(fetchedAgentKey),
       apiClient.getLiveness(),
       apiClient.getTasks(),
     ]);
+    // Discard stale in-flight response if the user switched project/agent while fetching
+    if (Number(state.navEpoch || 0) !== refreshStartEpoch || state.agentKey !== fetchedAgentKey) {
+      refreshQueued = true;
+      return;
+    }
     Object.assign(state, {
       messages: chatRes.messages || [],
       tasks: chatRes.tasks || [],
@@ -424,7 +431,8 @@ async function refreshAll() {
     refreshInFlight = false;
     if (refreshQueued) {
       refreshQueued = false;
-      scheduleBackgroundRefresh(450);
+      const delayMs = Number(state.navEpoch || 0) !== refreshStartEpoch ? 10 : 450;
+      scheduleBackgroundRefresh(delayMs);
     }
   }
 }

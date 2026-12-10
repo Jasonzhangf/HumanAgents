@@ -10,8 +10,8 @@ mod shell_semantic;
 use fs_sandbox::{check_shell_command_workspace_paths, check_workspace_boundary};
 use ha_types::{FileChangeRecord, SandboxConfig, SandboxMode, ToolCall, ToolResult, ToolSemantic};
 pub use fs_sandbox::{
-    build_line_diff, detect_bulk_delete_shell_command, extract_outside_workspace_path,
-    writable_roots, ShellGuardRejection,
+    build_line_diff, detect_bulk_delete_shell_command, discover_linked_git_worktree_roots,
+    extract_outside_workspace_path, writable_roots, ShellGuardRejection,
 };
 pub use readonly_plan::{is_readonly_safe_shell_command, plan_readonly_exec, ReadonlyExecPlan};
 pub use registry::{core_tool_definitions, core_tool_definitions_for_role, is_permission_block_error, is_pure_readonly_tool};

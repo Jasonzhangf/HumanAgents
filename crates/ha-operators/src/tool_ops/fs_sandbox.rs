@@ -837,20 +837,113 @@ pub(super) fn check_shell_command_workspace_paths(
 }
 
 /// Extracts the blocked external path from a `sandbox: path outside workspace ...` error string.
+/// Extracts ONLY a clean, valid absolute filesystem path token after a sandbox outside-workspace
+/// marker, stripping trailing prose, quotes, parentheses, and CJK/ASCII punctuation so `grantedPaths`
+/// can never be polluted by surrounding approval explanation text (BUG-0100).
 pub fn extract_outside_workspace_path(reason: &str) -> Option<String> {
     for marker in [
         "sandbox: path outside workspace (approval required): ",
         "sandbox: path outside workspace: ",
     ] {
         if let Some(idx) = reason.find(marker) {
-            let rest = reason[idx + marker.len()..].trim();
-            let path = rest.lines().next().unwrap_or(rest).trim();
-            if !path.is_empty() {
-                return Some(path.to_string());
+            let rest = reason[idx + marker.len()..].trim_start();
+            let trimmed_lead = rest.trim_start_matches(|c: char| matches!(c, '`' | '\'' | '"' | '“' | '‘' | '「' | '(' | '['));
+            let token: String = trimmed_lead
+                .chars()
+                .take_while(|c| {
+                    !c.is_whitespace()
+                        && !matches!(
+                            c,
+                            '`' | '\'' | '"' | '”' | '’' | '」' | ',' | ';' | '，' | '。' | '；' | '、' | '(' | ')' | '（' | '）' | '[' | ']' | '<' | '>'
+                        )
+                })
+                .collect();
+            let clean = token.trim_end_matches(|c: char| matches!(c, '.' | ':' | '：' | '!'));
+            let looks_abs = clean.starts_with('/')
+                || (clean.len() >= 3
+                    && clean.as_bytes()[0].is_ascii_alphabetic()
+                    && clean.as_bytes()[1] == b':'
+                    && matches!(clean.as_bytes()[2], b'\\' | b'/'));
+            if looks_abs && clean.len() > 1 && !clean.contains('\n') && !clean.contains('\r') {
+                return Some(clean.to_string());
             }
         }
     }
     None
+}
+
+/// Discovers all registered linked Git worktree roots belonging to `ws_root` by reading
+/// `<git_common_dir>/worktrees/*/gitdir` directly (zero subprocess, ~0.1ms).
+/// Ensures workers operating on a project's legitimate isolated worktrees (e.g. sibling or
+/// playground worktrees) are natively admitted into the project's writable sandbox roots.
+pub fn discover_linked_git_worktree_roots(ws_root: &Path) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let dot_git = ws_root.join(".git");
+    let git_common_dir = if dot_git.is_dir() {
+        dot_git
+    } else if dot_git.is_file() {
+        let Ok(raw) = fs::read_to_string(&dot_git) else {
+            return out;
+        };
+        let Some(gd_str) = raw.lines().find_map(|l| l.trim().strip_prefix("gitdir:")) else {
+            return out;
+        };
+        let gd_path = Path::new(gd_str.trim());
+        let resolved_gd = if gd_path.is_absolute() {
+            gd_path.to_path_buf()
+        } else {
+            ws_root.join(gd_path)
+        };
+        // If `resolved_gd` is `<main>/.git/worktrees/<name>`, resolve its commondir
+        let common = resolved_gd
+            .parent()
+            .and_then(|p| p.parent())
+            .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some(".git"))
+            .map(Path::to_path_buf)
+            .unwrap_or(resolved_gd);
+        if let Some(main_root) = common.parent().filter(|p| p.is_dir()) {
+            let main_str = fs::canonicalize(main_root)
+                .unwrap_or_else(|_| main_root.to_path_buf())
+                .to_string_lossy()
+                .to_string();
+            out.push(main_str);
+        }
+        common
+    } else {
+        return out;
+    };
+
+    let worktrees_dir = git_common_dir.join("worktrees");
+    let Ok(entries) = fs::read_dir(&worktrees_dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let gitdir_file = entry.path().join("gitdir");
+        let Ok(raw) = fs::read_to_string(&gitdir_file) else {
+            continue;
+        };
+        let line = raw.lines().next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let wt_git = Path::new(line);
+        let wt_root = if wt_git.file_name().and_then(|n| n.to_str()) == Some(".git") {
+            wt_git.parent()
+        } else {
+            Some(wt_git)
+        };
+        let Some(root_dir) = wt_root.filter(|p| p.is_dir()) else {
+            continue;
+        };
+        let canon = fs::canonicalize(root_dir)
+            .unwrap_or_else(|_| root_dir.to_path_buf())
+            .to_string_lossy()
+            .to_string();
+        if !out.iter().any(|x| x == &canon) {
+            out.push(canon);
+        }
+    }
+    out
 }
 
 /// Builds a concise line-level diff (`+line` / `-line`) trimming common prefix and suffix lines.
@@ -1142,5 +1235,74 @@ mod tests {
                 "`{blocked}` must retain BulkDelete capability"
             );
         }
+    }
+
+    #[test]
+    fn extract_outside_workspace_path_strips_prose_and_punctuation_pollution() {
+        assert_eq!(
+            extract_outside_workspace_path(
+                "sandbox: path outside workspace (approval required): /Volumes/extension/code/mac-wechat-auto-r37-tests (Writable roots: [/Users/fanzhang/code/mac-wechat-auto])"
+            )
+            .as_deref(),
+            Some("/Volumes/extension/code/mac-wechat-auto-r37-tests")
+        );
+        assert_eq!(
+            extract_outside_workspace_path(
+                "sandbox: path outside workspace (approval required): `/Volumes/extension/code/mac-wechat-auto-r37-docs/README.md`，请批准继续写入"
+            )
+            .as_deref(),
+            Some("/Volumes/extension/code/mac-wechat-auto-r37-docs/README.md")
+        );
+        assert_eq!(
+            extract_outside_workspace_path(
+                "sandbox: path outside workspace (approval required): 纯中文说明没有任何绝对路径"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn discover_linked_git_worktree_roots_reads_registered_worktrees() {
+        let base = std::env::temp_dir().join(format!(
+            "ha-linked-wt-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let main_repo = base.join("main-repo");
+        let wt_tests = base.join("main-repo-r37-tests");
+        fs::create_dir_all(main_repo.join(".git/worktrees/r37-tests")).unwrap();
+        fs::create_dir_all(&wt_tests).unwrap();
+        let wt_git_file = wt_tests.join(".git");
+        fs::write(
+            &wt_git_file,
+            format!("gitdir: {}\n", main_repo.join(".git/worktrees/r37-tests").display()),
+        )
+        .unwrap();
+        fs::write(
+            main_repo.join(".git/worktrees/r37-tests/gitdir"),
+            format!("{}\n", wt_git_file.display()),
+        )
+        .unwrap();
+
+        let roots = discover_linked_git_worktree_roots(&main_repo);
+        let expected_wt = fs::canonicalize(&wt_tests)
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        assert!(
+            roots.contains(&expected_wt),
+            "expected linked worktree {expected_wt} in {roots:?}"
+        );
+
+        let from_wt = discover_linked_git_worktree_roots(&wt_tests);
+        let expected_main = fs::canonicalize(&main_repo)
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        assert!(
+            from_wt.contains(&expected_main),
+            "expected main repo {expected_main} when queried from worktree: {from_wt:?}"
+        );
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
