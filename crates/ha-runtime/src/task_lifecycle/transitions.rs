@@ -297,7 +297,9 @@ impl KernelRuntime {
             if reconcile_plan {
                 self.reconcile_plan_steps_on_terminal(tid, "stopped");
             }
-            self.emit_explicit_session_summary_if_top_level(tid, &stop_summary);
+            if reason != "steered" {
+                self.emit_explicit_session_summary_if_top_level(tid, &stop_summary);
+            }
             self.broadcast_update("task.stopped", json!({ "taskId": tid, "reason": reason }));
             stopped.push(tid.clone());
         }

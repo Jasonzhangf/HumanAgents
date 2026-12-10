@@ -306,6 +306,12 @@ impl KernelRuntime {
                         format!("【任务受阻交代】任务「{}」当前受阻：{detail}", snap.title)
                     }
                     ha_operators::fsm::TaskOutcomeStatusBucket::Stopped => {
+                        if detail.eq_ignore_ascii_case("steered")
+                            || detail.contains("已停止：steered")
+                            || detail.contains("steered")
+                        {
+                            return;
+                        }
                         format!("【任务已停止】任务「{}」已停止：{detail}", snap.title)
                     }
                     ha_operators::fsm::TaskOutcomeStatusBucket::Live => return,
