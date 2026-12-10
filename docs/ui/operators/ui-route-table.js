@@ -256,6 +256,8 @@ export const UI_SESSION_SURFACE_TABLE = Object.freeze({
     showMessages: true,
     showTaskCardsInTimeline: false,
     showRunningTaskCardsInLiveZone: true,
+    showOwnLiveJournalInFirstScreen: true,
+    allowEnterOwnRootTask: false,
     showHumanApprovalCards: true,
     showBoardJumpBar: true,
     showTopTaskPillBar: false,
@@ -264,6 +266,8 @@ export const UI_SESSION_SURFACE_TABLE = Object.freeze({
     showMessages: true,
     showTaskCardsInTimeline: true,
     showRunningTaskCardsInLiveZone: false,
+    showOwnLiveJournalInFirstScreen: false,
+    allowEnterOwnRootTask: true,
     showHumanApprovalCards: true,
     showBoardJumpBar: false,
     showTopTaskPillBar: true,
@@ -272,6 +276,8 @@ export const UI_SESSION_SURFACE_TABLE = Object.freeze({
     showMessages: true,
     showTaskCardsInTimeline: false,
     showRunningTaskCardsInLiveZone: false,
+    showOwnLiveJournalInFirstScreen: false,
+    allowEnterOwnRootTask: true,
     showHumanApprovalCards: true,
     showBoardJumpBar: true,
     showTopTaskPillBar: true,
@@ -287,6 +293,45 @@ export function resolveSessionSurface({ agentRole = '', hasFocusedTask = false }
     return UI_SESSION_SURFACE_TABLE.user_facing_session;
   }
   return UI_SESSION_SURFACE_TABLE.implicit_overview_session;
+}
+
+/**
+ * Pure table-driven lookup for whether a task card offers "进入会话 →" inside the current Session.
+ */
+export function canEnterTaskFromSession(task, { selectedTaskId = null, currentAgentKey = '', currentAgentRole = '' } = {}) {
+  if (!task || selectedTaskId === task.taskId) return false;
+  const surface = resolveSessionSurface({ agentRole: currentAgentRole, hasFocusedTask: Boolean(selectedTaskId) });
+  if (!surface.allowEnterOwnRootTask && task.agentKey && task.agentKey === currentAgentKey && !task.parentTaskId) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Pure table-driven lookup for whether the breadcrumb bar should display the Explicit sibling root crumb.
+ */
+export function shouldShowExplicitRootCrumb({ explicitKey = '', currentAgentKey = '', currentAgentRole = '', isImplicit = false, selectedTaskId = null, ancestorCount = 0 } = {}) {
+  if (!explicitKey) return false;
+  if (isImplicit) return true;
+  if (!selectedTaskId) return false;
+  const surface = resolveSessionSurface({ agentRole: currentAgentRole, hasFocusedTask: false });
+  return surface.allowEnterOwnRootTask || currentAgentKey !== explicitKey || ancestorCount > 0;
+}
+
+/**
+ * @table:ui_live_zone_fold
+ * Declarative default fold state for Session `.live-zone` across viewport widths.
+ */
+export const LIVE_ZONE_FOLD_TABLE = Object.freeze({
+  has_waiting_approval: Object.freeze({ defaultOpen: true }),
+  narrow_running_only: Object.freeze({ defaultOpen: false }),
+  wide_running_only: Object.freeze({ defaultOpen: true }),
+});
+
+export function resolveLiveZoneDefaultOpen({ waitingCount = 0, isNarrow = false } = {}) {
+  if (waitingCount > 0) return LIVE_ZONE_FOLD_TABLE.has_waiting_approval.defaultOpen;
+  if (isNarrow) return LIVE_ZONE_FOLD_TABLE.narrow_running_only.defaultOpen;
+  return LIVE_ZONE_FOLD_TABLE.wide_running_only.defaultOpen;
 }
 
 /**

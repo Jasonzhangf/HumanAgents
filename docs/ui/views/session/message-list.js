@@ -27,7 +27,7 @@ import {
   isDesignWaitingHuman,
   resolveDesignStatusDisplay,
 } from '../../operators/op-table.js';
-import { resolveImplicitSessionFocus, resolveSessionSurface } from '../../operators/ui-route-table.js';
+import { resolveImplicitSessionFocus, resolveLiveZoneDefaultOpen, resolveSessionSurface } from '../../operators/ui-route-table.js';
 
 let _sessionScrollCtrl = null;
 function getSessionScrollController() {
@@ -604,11 +604,17 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const liveZoneTitle = waitingCount > 0
     ? `待审批 ${waitingCount}`
     : (runningCount > 0 ? `正在运行 ${runningCount}` : '执行中');
+  const isNarrowViewport = typeof window !== 'undefined' && window.innerWidth <= 900;
+  const liveZoneFoldKey = `livezone:${agent?.key || 'session'}`;
+  const liveZoneOpen = resolveLiveZoneDefaultOpen({ waitingCount, isNarrow: isNarrowViewport });
   const liveZoneHtml = boardJumpBarHtml + (hasLiveCardContent
-    ? `<section class="live-zone" aria-label="会话待处理项">
-        <div class="live-zone-head"><span class="pulse-dot"></span><span>${esc(liveZoneTitle)}</span></div>
-        ${liveBodyHtml}
-      </section>`
+    ? `<details class="live-zone" data-fold-key="${esc(liveZoneFoldKey)}"${liveZoneOpen ? ' open' : ''} aria-label="会话待处理项">
+        <summary class="live-zone-head live-zone-toggle">
+          <span class="live-zone-head-left"><span class="pulse-dot"></span><span>${esc(liveZoneTitle)}</span></span>
+          <span class="live-zone-fold-hint" aria-hidden="true"></span>
+        </summary>
+        <div class="live-zone-body">${liveBodyHtml}</div>
+      </details>`
     : '');
   const archiveBarHtml = !focusedTask
     ? `<div class="history-tier-head" style="margin-bottom:6px;">
@@ -622,7 +628,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     : '';
   if (!state.focusedJournalHtmlByTask) state.focusedJournalHtmlByTask = new Map();
   const liveJournalTask = focusedTask
-    || (isUserFacingAgent
+    || (surface.showOwnLiveJournalInFirstScreen
       ? (ownRunningTasks.find((t) => isTaskLive(t) && !isTaskCreated(t)) || ownRunningTasks[0] || null)
       : null);
   const isFocusedRunning = Boolean(liveJournalTask && isTaskLive(liveJournalTask) && !isTaskCreated(liveJournalTask));

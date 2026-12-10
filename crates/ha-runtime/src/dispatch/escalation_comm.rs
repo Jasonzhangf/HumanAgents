@@ -343,29 +343,23 @@ impl KernelRuntime {
                         dispatched_task_id = Some(existing_tid);
                     } else {
                         let sender_role = ha_types::ConsoleAgentRole::from_agent_key(holder);
-                        let is_ephemeral_audit_sender = matches!(
-                            sender_role,
-                            ha_types::ConsoleAgentRole::Memory
-                                | ha_types::ConsoleAgentRole::Auditor
-                                | ha_types::ConsoleAgentRole::Patrol
-                        );
-                        // Ephemeral background roles (Memory/Auditor/Patrol/Reviewer) close at the
-                        // end of their turn and do not supervise long-running execution children;
-                        // detach parent_task_id and assign creator_id to Explicit so the child is
-                        // never orphaned and reports back to Explicit on completion.
-                        let (parent_tid, eff_creator) = if is_ephemeral_audit_sender {
-                            let explicit_creator = target_proj
-                                .as_deref()
-                                .map(|pid| {
-                                    ha_types::agent_key_for_project(
-                                        pid,
-                                        ha_types::ConsoleAgentRole::Explicit,
-                                    )
-                                })
-                                .unwrap_or_else(|| holder.to_string());
-                            (None, explicit_creator)
-                        } else {
-                            (Some(task_id.to_string()), holder.to_string())
+                        let policy = ha_operators::fsm::evaluate_comm_send_parent_policy(sender_role);
+                        let parent_tid = policy
+                            .attach_sender_as_parent
+                            .then(|| task_id.to_string());
+                        let eff_creator = match policy.creator_mode {
+                            ha_operators::fsm::CommSendCreatorMode::Sender => holder.to_string(),
+                            ha_operators::fsm::CommSendCreatorMode::TargetProjectExplicit => {
+                                target_proj
+                                    .as_deref()
+                                    .map(|pid| {
+                                        ha_types::agent_key_for_project(
+                                            pid,
+                                            ha_types::ConsoleAgentRole::Explicit,
+                                        )
+                                    })
+                                    .unwrap_or_else(|| holder.to_string())
+                            }
                         };
                         match self.create_task(
                             TaskCreateInput {

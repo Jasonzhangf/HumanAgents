@@ -32,7 +32,7 @@ import {
   isTaskFailed,
   resolveTaskStatusMeta,
 } from '../../operators/op-table.js';
-import { resolveSessionSurface } from '../../operators/ui-route-table.js';
+import { resolveSessionSurface, shouldShowExplicitRootCrumb } from '../../operators/ui-route-table.js';
 
 export function currentNavLabel() {
   if (state.viewMode === 'global-dashboard') return '全局 Dashboard';
@@ -180,7 +180,14 @@ export function renderNavBreadcrumbBar() {
     ).join('');
   } else {
     const parts = [];
-    if (explicitSibling && (isImplicit || (state.selectedTaskId && (agent?.key !== explicitSibling.key || ancestors.length > 0)))) {
+    if (shouldShowExplicitRootCrumb({
+      explicitKey: explicitSibling?.key || '',
+      currentAgentKey: agent?.key || '',
+      currentAgentRole: agent?.role || '',
+      isImplicit,
+      selectedTaskId: state.selectedTaskId,
+      ancestorCount: ancestors.length,
+    })) {
       parts.push(`<button type="button" class="nav-crumb" data-select-agent="${esc(explicitSibling.key)}" data-proj-id="${esc(state.projId || '')}" data-scope-type="${esc(state.scopeType || 'workspace')}">${esc(explicitSibling.name)}</button>`);
     }
     if (agent && state.selectedTaskId && agent.key !== explicitSibling?.key) {

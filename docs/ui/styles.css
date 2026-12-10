@@ -2097,11 +2097,27 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
   border: 1px dashed rgba(34, 197, 94, 0.35);
   border-radius: 12px;
   background: rgba(34, 197, 94, 0.03);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
 .live-zone-head { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--muted); }
+.live-zone-toggle {
+  list-style: none;
+  cursor: pointer;
+  justify-content: space-between;
+  user-select: none;
+}
+.live-zone-toggle::-webkit-details-marker { display: none; }
+.live-zone-head-left { display: inline-flex; align-items: center; gap: 8px; }
+.live-zone-fold-hint {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--muted);
+}
+details.live-zone:not([open]) .live-zone-fold-hint::after { content: '展开 ▸'; }
+details.live-zone[open] .live-zone-fold-hint::after { content: '收起 ▾'; }
+.live-zone-body { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
 
 .flow-diagram { display: flex; flex-direction: column; align-items: center; gap: 0; padding: 6px 2px 16px; }
 .flow-box {

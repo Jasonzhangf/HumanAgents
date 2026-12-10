@@ -360,6 +360,45 @@ pub fn evaluate_backend_auto_close_table(facts: BackendAutoCloseFacts) -> CrossO
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+pub enum CommSendCreatorMode {
+    Sender,
+    TargetProjectExplicit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct CommSendParentPolicy {
+    pub role: ConsoleAgentRole,
+    pub attach_sender_as_parent: bool,
+    pub creator_mode: CommSendCreatorMode,
+}
+
+/// @table:comm_send_parent_policy
+/// Exhaustive role policy governing whether `comm.send(autoFix/wake)` attaches the sender as
+/// `parent_task_id` or detaches and assigns `creator_id` to the target project's Explicit agent
+/// (ephemeral background roles close on `turn.end` and must never orphan execution children).
+pub const COMM_SEND_PARENT_POLICY_TABLE: &[CommSendParentPolicy] = &[
+    CommSendParentPolicy { role: ConsoleAgentRole::Ceo, attach_sender_as_parent: true, creator_mode: CommSendCreatorMode::Sender },
+    CommSendParentPolicy { role: ConsoleAgentRole::Explicit, attach_sender_as_parent: true, creator_mode: CommSendCreatorMode::Sender },
+    CommSendParentPolicy { role: ConsoleAgentRole::Implicit, attach_sender_as_parent: true, creator_mode: CommSendCreatorMode::Sender },
+    CommSendParentPolicy { role: ConsoleAgentRole::Memory, attach_sender_as_parent: false, creator_mode: CommSendCreatorMode::TargetProjectExplicit },
+    CommSendParentPolicy { role: ConsoleAgentRole::Patrol, attach_sender_as_parent: false, creator_mode: CommSendCreatorMode::TargetProjectExplicit },
+    CommSendParentPolicy { role: ConsoleAgentRole::Auditor, attach_sender_as_parent: false, creator_mode: CommSendCreatorMode::TargetProjectExplicit },
+];
+
+pub fn evaluate_comm_send_parent_policy(sender_role: ConsoleAgentRole) -> CommSendParentPolicy {
+    COMM_SEND_PARENT_POLICY_TABLE
+        .iter()
+        .copied()
+        .find(|r| r.role == sender_role)
+        .unwrap_or(CommSendParentPolicy {
+            role: sender_role,
+            attach_sender_as_parent: false,
+            creator_mode: CommSendCreatorMode::TargetProjectExplicit,
+        })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TaskOutcomeStatusBucket {
     Live,
     SucceededOrClosed,

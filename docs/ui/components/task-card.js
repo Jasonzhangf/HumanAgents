@@ -4,6 +4,7 @@
  */
 
 import { state } from '../state/store.js';
+import { canEnterTaskFromSession } from '../operators/ui-route-table.js';
 import {
   esc,
   normalizeText,
@@ -411,8 +412,12 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const subtasksHtml = renderSubtasksHtml(subtasks);
   const planChecklistHtml = renderPlanChecklistHtml(t.planSteps, isLiveTask, t.status);
   const isFocus = state.selectedTaskId === t.taskId ? ' selected-focus' : '';
-  const canEnterDirect = state.selectedTaskId !== t.taskId
-    && !(opts.allowUserAction && t.agentKey && t.agentKey === state.agentKey && !t.parentTaskId);
+  const currentAgentRole = (state.agentKey || '').split(':').pop() || '';
+  const canEnterDirect = canEnterTaskFromSession(t, {
+    selectedTaskId: state.selectedTaskId,
+    currentAgentKey: state.agentKey || '',
+    currentAgentRole,
+  });
 
   const renderCompactBranchChips = () => {
     if (subtasks.length === 0) return '';
