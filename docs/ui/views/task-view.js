@@ -11,7 +11,7 @@
 
 import { state } from '../state/store.js';
 import { esc, formatOwnerLabel, formatTimelineTime } from '../operators/task-tree.js';
-import { renderOpButtons } from '../operators/op-table.js';
+import { renderOpButtons, isTaskBlocked, isTaskFailed } from '../operators/op-table.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderLastActivitySpanHtml } from '../operators/task-activity.js';
 
@@ -151,7 +151,7 @@ export function renderTaskView(container, taskId) {
       </section>`
     : '';
 
-  const errorHtml = (task.status === 'failed' || task.status === 'blocked') && task.error?.message
+  const errorHtml = (isTaskFailed(task) || isTaskBlocked(task)) && task.error?.message
     ? `<section class="task-pure-section is-error">
         <div class="task-pure-section-head">异常 / 阻塞信息</div>
         <div class="task-pure-body">${esc(task.error.message)}</div>

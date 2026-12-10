@@ -10,6 +10,7 @@ import { esc, formatOwnerLabel } from '../operators/task-tree.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
 import { withPreservedScroll } from '../operators/scroll-preserve.js';
 import { deferIfEditing } from '../operators/render-guard.js';
+import { isTaskRunning } from '../operators/op-table.js';
 
 let inboxRenderSeq = 0;
 
@@ -223,7 +224,7 @@ export async function renderApprovalInboxView(containerEl, forceRedraw = false) 
             : '';
 
           const audit = item.auditAdvice || null;
-          const isAuditRunning = audit?.status === 'running';
+          const isAuditRunning = isTaskRunning(audit);
           const auditBtnHtml = `<button type="button" class="subtle-btn" data-inbox-audit-task="${esc(item.taskId)}" ${isAuditRunning ? 'disabled' : ''} title="派发项目独立只读 Reviewer 核查事实并给出建议">${isAuditRunning ? '独立审计中...' : '独立审计'}</button>`;
           const auditCardHtml = audit ? (() => {
             const clsName = isAuditRunning

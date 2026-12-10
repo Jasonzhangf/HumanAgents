@@ -289,30 +289,51 @@ impl KernelRuntime {
                                 target_role,
                                 ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
                             ) {
+                                let target_proj = inp.project_id.as_deref().or_else(|| {
+                                    let p = ha_types::project_id_from_agent_key(target_key);
+                                    if p.is_empty() {
+                                        None
+                                    } else {
+                                        Some(p)
+                                    }
+                                });
                                 let existing_main = {
                                     let st = self.state.read().unwrap_or_else(|e| e.into_inner());
                                     let is_for_target = |t: &&TaskSnapshot| {
-                                        !t.archived && t.agent_key.as_deref() == Some(target_key)
+                                        !t.archived
+                                            && t.agent_key.as_deref() == Some(target_key)
+                                            // Strict project boundary: NEVER hijack another project's
+                                            // task even if agent_key drifted during a handoff.
+                                            && target_proj
+                                                .map(|p| t.project_id.as_deref() == Some(p))
+                                                .unwrap_or(true)
                                     };
                                     st.tasks
                                         .values()
                                         .filter(|t| {
                                             is_for_target(t)
                                                 && t.stage != Some(TaskStage::Closed)
+                                                // Never clobber a Waiting/Blocked human-ask session
+                                                // with unrelated background callbacks.
                                                 && matches!(
                                                     t.status,
                                                     TaskStatus::Created
                                                         | TaskStatus::Queued
                                                         | TaskStatus::Running
-                                                        | TaskStatus::Waiting
-                                                        | TaskStatus::Blocked
                                                 )
                                         })
                                         .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
                                         .or_else(|| {
                                             st.tasks
                                                 .values()
-                                                .filter(|t| is_for_target(t))
+                                                .filter(|t| {
+                                                    is_for_target(t)
+                                                        && !matches!(
+                                                            t.status,
+                                                            TaskStatus::Waiting
+                                                                | TaskStatus::Blocked
+                                                        )
+                                                })
                                                 .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
                                         })
                                         .map(|t| {

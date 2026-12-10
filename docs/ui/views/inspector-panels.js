@@ -20,9 +20,11 @@ import { deferIfEditing } from '../operators/render-guard.js';
 import {
   isBugClosed,
   isBugDispatchable,
+  isBugInProgress,
   isBugPending,
   isTaskActiveRun,
   isTaskLive,
+  isTaskSucceeded,
   isTicketDone,
   isTicketFailed,
   renderOpButtons,
@@ -1217,7 +1219,7 @@ export async function openPanel(kind, taskId, els) {
       ? '<div class="msg system">当前范围暂无匹配的 Bug / Feature 记录。</div>'
       : `${batchBarHtml}<div class="bug-ledger-list">${sortedLedgerBugs.map((b) => {
           const isClosed = isBugClosed(b);
-          const isInProgress = b.status === 'in_progress';
+          const isInProgress = isBugInProgress(b);
           const sev = resolveBugSeverity(b);
           const sevBadge = `<span class="bug-sev-pill is-${esc(sev)}">${esc(sev.toUpperCase())}</span>`;
           const kindBadge = b.kind === 'feature'
@@ -1244,7 +1246,7 @@ export async function openPanel(kind, taskId, els) {
           );
           const latestAudit = bugAuditTasks[0] || null;
           const auditRunning = latestAudit && isTaskActiveRun(latestAudit);
-          const auditDone = latestAudit && latestAudit.status === 'succeeded';
+          const auditDone = Boolean(latestAudit && isTaskSucceeded(latestAudit));
           const auditSummary = String(latestAudit?.checkpoint?.summary || latestAudit?.resultSummary || '').trim();
           const auditPanelHtml = auditRunning
             ? `<div class="muted" style="margin-top:6px;padding:7px 9px;border-radius:7px;border:1px solid rgba(56,189,248,0.35);background:rgba(56,189,248,0.08);font-size:11.5px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">

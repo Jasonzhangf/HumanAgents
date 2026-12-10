@@ -304,6 +304,24 @@ pub fn effective_execution_holder(snap: &TaskSnapshot) -> &str {
         .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY)
 }
 
+/// Authoritative runtime scheduling slot for `drain_queue` Single-Runtime serialization.
+/// Always prefers `agent_key` (the actual executing runtime) over `current_owner` (handoff/review
+/// responsibility) so a running `:implicit` worker task whose `current_owner` was handed back to
+/// `:explicit` NEVER steals the `:explicit` Single-Runtime lock and deadlocks queued `:explicit` tasks.
+pub fn effective_runtime_slot(snap: &TaskSnapshot) -> &str {
+    snap.agent_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "user")
+        .or_else(|| {
+            snap.current_owner
+                .as_deref()
+                .map(str::trim)
+                .filter(|o| !o.is_empty() && *o != "user")
+        })
+        .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY)
+}
+
 /// Pure isolated operation-enablement table for `Task`, driven by `table_engine` + context guards.
 /// Single source of truth for backend `task.inspect.availableActions`, API `availableOperations`,
 /// and frontend UI action buttons (`task-card.js`, `board-view.js`, `inspector-panels.js`).

@@ -6,6 +6,10 @@
 import { apiClient } from '../../api/client.js';
 import { state } from '../../state/store.js';
 import { esc } from '../../operators/task-tree.js';
+import {
+  isSystemPermissionGranted,
+  resolveSystemPermissionMeta,
+} from '../../operators/op-table.js';
 
 function permsSignature(data) {
   if (!data || !Array.isArray(data.items)) return '';
@@ -21,16 +25,17 @@ export function createSafetyTab(shared, { modal, renderModal, onChanged, closeSe
     const items = Array.isArray(data?.items) ? data.items : [];
     const sysItems = items.filter((it) => it.category === 'system_permission');
     const svcItems = items.filter((it) => it.category !== 'system_permission');
-    const pendingSys = sysItems.filter((it) => it.status !== 'granted').length;
+    const pendingSys = sysItems.filter((it) => !isSystemPermissionGranted(it)).length;
     const binPath = data?.binaryPath || '~/Applications/HumanAgent.app';
     const isMac = data?.os === 'macos';
 
     const renderRow = (it) => {
-      const isOk = it.status === 'granted';
+      const permMeta = resolveSystemPermissionMeta(it);
+      const isOk = permMeta.granted;
       const dotCls = isOk ? 'ok' : (it.required ? 'warn' : 'off');
       const statusText = isOk
-        ? (it.needsRestart ? '已授权（需重启生效）' : '已授权')
-        : (it.status === 'unavailable' ? '未就绪' : '未授权');
+        ? (it.needsRestart ? '已授权（需重启生效）' : permMeta.label)
+        : permMeta.label;
       const actionBtn = it.canActivate
         ? `<button type="button" class="${isOk ? 'subtle-btn' : 'send-btn'}" data-activate-perm="${esc(it.id)}" style="padding:3px 10px;font-size:11.5px;white-space:nowrap;">${isOk ? '已开启' : '去激活'}</button>`
         : `<span class="muted" style="font-size:11px;white-space:nowrap;">${esc(statusText)}</span>`;

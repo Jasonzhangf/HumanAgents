@@ -5,6 +5,7 @@
 
 import { apiClient } from '../../api/client.js';
 import { esc } from '../../operators/task-tree.js';
+import { resolveQrSessionMeta } from '../../operators/op-table.js';
 
 export function createClusterTab(shared, { renderModal, onChanged }) {
   const renderAccountBody = async () => {
@@ -82,7 +83,7 @@ export function createClusterTab(shared, { renderModal, onChanged }) {
   const renderQqbotBody = async () => {
     const st = await apiClient.getQqbotStatus().catch((e) => ({ ok: false, error: e?.message || String(e) }));
     const qr = st?.qrSession || null;
-    const qrWaiting = qr?.status === 'waiting_scan' && qr?.qrDataUrl;
+    const qrWaiting = resolveQrSessionMeta(qr).waitingScan && qr?.qrDataUrl;
     const bots = Array.isArray(st?.bots) ? st.bots : [];
     const activeBotLabel = st?.botName
       ? `${st.botName} (${st.appIdMasked || ''})`
@@ -257,15 +258,16 @@ export function createClusterTab(shared, { renderModal, onChanged }) {
         }
         await renderModal(null);
       });
-      if (result?.qqStatus?.qrSession?.status === 'waiting_scan' || result?.qqStatus?.qrSession?.status === 'starting') {
+      if (resolveQrSessionMeta(result?.qqStatus?.qrSession).polling) {
         shared.permPollTimer = setInterval(async () => {
           if (shared.activeTab !== 'qqbot') return;
           const fresh = await apiClient.getQqbotStatus().catch(() => null);
-          if (fresh?.qrSession?.status === 'scanned') {
+          const freshQrMeta = resolveQrSessionMeta(fresh?.qrSession);
+          if (freshQrMeta.scanned) {
             shared.feedbackText = '手机 QQ 扫码配对成功！正在自动启动网关...';
             await apiClient.startQqbotGateway().catch(() => null);
             await renderModal(null);
-          } else if (fresh?.qrSession?.status === 'error') {
+          } else if (freshQrMeta.failed) {
             shared.feedbackText = `扫码失败：${fresh.qrSession.error || '未知错误'}`;
             await renderModal(null);
           }

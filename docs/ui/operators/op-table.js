@@ -455,3 +455,61 @@ export function isMemoryApproved(itemOrStatus) {
 export function isMemoryRejected(itemOrStatus) {
   return Boolean(resolveMemoryStatusMeta(itemOrStatus).rejected);
 }
+
+export function isBugInProgress(bugOrStatus) {
+  return statusOf(bugOrStatus) === 'in_progress';
+}
+
+// @table:ui object=SystemPermission kind=permission_status_meta module=ui
+export const SYSTEM_PERMISSION_STATUS_META = Object.freeze({
+  granted:     { granted: true,  label: '已授权' },
+  unavailable: { granted: false, label: '未就绪' },
+  denied:      { granted: false, label: '未授权' },
+  missing:     { granted: false, label: '未授权' },
+});
+
+export function resolveSystemPermissionMeta(itemOrStatus) {
+  const st = statusOf(itemOrStatus);
+  return SYSTEM_PERMISSION_STATUS_META[st] || { granted: false, label: '未授权' };
+}
+
+export function isSystemPermissionGranted(itemOrStatus) {
+  return Boolean(resolveSystemPermissionMeta(itemOrStatus).granted);
+}
+
+// @table:ui object=RemoteDispatch kind=remote_dispatch_status_meta module=ui
+export const REMOTE_DISPATCH_STATUS_META = Object.freeze({
+  completed: { label: '已完成', pillCls: 'muted' },
+  blocked:   { label: '受阻',   pillCls: 'warn'  },
+  accepted:  { label: '执行中', pillCls: 'muted' },
+});
+
+export function resolveRemoteDispatchMeta(itemOrStatus) {
+  const st = statusOf(itemOrStatus);
+  return REMOTE_DISPATCH_STATUS_META[st] || { label: '已派发', pillCls: 'muted' };
+}
+
+// @table:ui object=QrSession kind=qr_session_status_meta module=ui
+export const QR_SESSION_STATUS_META = Object.freeze({
+  waiting_scan: { waitingScan: true,  polling: true,  scanned: false, failed: false },
+  starting:     { waitingScan: false, polling: true,  scanned: false, failed: false },
+  scanned:      { waitingScan: false, polling: false, scanned: true,  failed: false },
+  error:        { waitingScan: false, polling: false, scanned: false, failed: true  },
+});
+
+export function resolveQrSessionMeta(qrOrStatus) {
+  const st = statusOf(qrOrStatus);
+  return QR_SESSION_STATUS_META[st] || { waitingScan: false, polling: false, scanned: false, failed: false };
+}
+
+// @table:ui object=HealthReport kind=health_report_status_meta module=ui
+export const HEALTH_REPORT_STATUS_META = Object.freeze({
+  critical: { critical: true,  warning: false, borderStyle: 'border-color:rgba(248,113,113,0.55);', color: '#f87171' },
+  warning:  { critical: false, warning: true,  borderStyle: 'border-color:rgba(251,191,36,0.5);',   color: '#fbbf24' },
+  ok:       { critical: false, warning: false, borderStyle: '',                                      color: '#4ade80' },
+});
+
+export function resolveHealthReportMeta(reportOrStatus) {
+  const st = statusOf(reportOrStatus);
+  return HEALTH_REPORT_STATUS_META[st] || HEALTH_REPORT_STATUS_META.ok;
+}

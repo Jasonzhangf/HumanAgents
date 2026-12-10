@@ -9,6 +9,7 @@ import { esc, formatOwnerLabel, buildTaskHierarchy, isTerminalTaskStatus } from 
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderWinTreeNode } from '../components/win-tree.js';
 import { captureFoldState, restoreFoldState } from '../operators/fold-state.js';
+import { isTaskBlocked, isTaskFailed } from '../operators/op-table.js';
 
 export function renderTaskHistoryTreeNode(t, childrenByParent, depth = 0, seen = new Set()) {
   if (seen.has(t.taskId)) return '';
@@ -22,8 +23,9 @@ export function renderTaskHistoryTreeNode(t, childrenByParent, depth = 0, seen =
   const endMs = isLive ? Date.now() : Date.parse(t.updatedAt || t.createdAt || '');
   const elapsedMs = Math.max(0, endMs - Date.parse(t.createdAt || ''));
   const elapsedText = Number.isFinite(elapsedMs) && elapsedMs > 0 ? `${(elapsedMs / 1000).toFixed(1)}s` : '';
+  const isBlockedOrFailed = isTaskBlocked(t) || isTaskFailed(t);
   const outcomeRaw = String(
-    (t.status === 'blocked' || t.status === 'failed')
+    isBlockedOrFailed
       ? (t.pendingApproval?.reason || t.blockerDiagnosis?.diagnosis || t.error?.message || t.checkpoint?.title || '')
       : (t.progressNote || t.checkpoint?.title || t.directive || ''),
   ).replace(/\s+/g, ' ').trim();
@@ -44,7 +46,7 @@ export function renderTaskHistoryTreeNode(t, childrenByParent, depth = 0, seen =
       ${tsStart ? `<span>· ${esc(tsStart)}</span>` : ''}
       ${elapsedText ? `<span>· ${isLive ? '已运行' : '用时'} ${esc(elapsedText)}</span>` : ''}
     </div>
-    ${outcomeBrief ? `<div class="${(t.status === 'blocked' || t.status === 'failed') ? 'track-row-blocker' : 'muted'}" style="font-size:11.5px;margin-left:22px;">${esc(outcomeBrief)}</div>` : ''}
+    ${outcomeBrief ? `<div class="${isBlockedOrFailed ? 'track-row-blocker' : 'muted'}" style="font-size:11.5px;margin-left:22px;">${esc(outcomeBrief)}</div>` : ''}
     <div class="task-actions" style="margin-top:4px;padding-left:22px;">
       <button type="button" class="subtle-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(targetAgentKey)}" data-proj-id="${esc(targetProjId)}">查看关联 Session →</button>
       <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">轨迹</button>
