@@ -190,6 +190,7 @@ async fn async_main(args: Vec<String>) {
         max_sessions_mb: read_arg(&args, "--max-sessions-mb").and_then(|s| s.parse::<u64>().ok()),
         auto_archive_after_days: read_arg(&args, "--auto-archive-days").and_then(|s| s.parse::<u64>().ok()),
         sessions_backup_dir: read_arg(&args, "--sessions-backup-dir").map(PathBuf::from),
+        playground_dir: read_arg(&args, "--playground-dir").map(PathBuf::from),
     }));
 
     if cmd == "doctor" {

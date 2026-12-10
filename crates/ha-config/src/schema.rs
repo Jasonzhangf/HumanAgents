@@ -121,6 +121,8 @@ pub struct KernelRuntimeConfig {
     pub auto_archive_after_days: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sessions_backup_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub playground_dir: PathBuf,
     pub max_concurrent_tasks: usize,
     pub context_window_tokens: usize,
     pub default_project_high_concurrency: bool,
@@ -160,4 +162,5 @@ pub struct ConfigOverrides {
     pub max_sessions_mb: Option<u64>,
     pub auto_archive_after_days: Option<u64>,
     pub sessions_backup_dir: Option<PathBuf>,
+    pub playground_dir: Option<PathBuf>,
 }

@@ -141,6 +141,13 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .map(|s| expand_home_path(&s, &home));
+    let mut playground_dir = std::env::var("HUMANAGENT_PLAYGROUND_DIR")
+        .or_else(|_| std::env::var("HA_PLAYGROUND_DIR"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| expand_home_path(&s, &home))
+        .unwrap_or_else(|| data_root.join("playground"));
 
     if let Ok(raw) = fs::read_to_string(data_root.join("internal.toml")) {
         let internal = parse_simple_toml(&raw);
@@ -270,6 +277,14 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
                 let trimmed = raw_dir.trim();
                 if !trimmed.is_empty() {
                     sessions_backup_dir = Some(expand_home_path(trimmed, &home));
+                }
+            }
+            if let Some(raw_pg) = get_str(storage, "playground_dir")
+                .or_else(|| get_str(storage, "playgroundDir"))
+            {
+                let trimmed = raw_pg.trim();
+                if !trimmed.is_empty() {
+                    playground_dir = expand_home_path(trimmed, &home);
                 }
             }
         }
@@ -446,6 +461,9 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
     if let Some(dir) = ov.sessions_backup_dir {
         sessions_backup_dir = Some(dir);
     }
+    if let Some(dir) = ov.playground_dir {
+        playground_dir = dir;
+    }
     if let Some(u) = ov.rcc_base_url {
         rcc_base_url = u;
     }
@@ -538,6 +556,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         max_sessions_mb,
         auto_archive_after_days,
         sessions_backup_dir,
+        playground_dir,
         max_concurrent_tasks,
         context_window_tokens,
         default_project_high_concurrency,

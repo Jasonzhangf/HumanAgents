@@ -1180,3 +1180,34 @@ pub async fn post_agent_pause(
     Json(res)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaygroundConfigBody {
+    playground_dir: String,
+}
+
+pub async fn get_playground_config(State(st): State<AppState>) -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "playgroundDir": st.runtime.playground_dir().display().to_string(),
+    }))
+}
+
+pub async fn put_playground_config(
+    State(st): State<AppState>,
+    Json(body): Json<PlaygroundConfigBody>,
+) -> Response {
+    match st.runtime.set_playground_dir(&body.playground_dir) {
+        Ok(dir) => Json(json!({
+            "ok": true,
+            "playgroundDir": dir.display().to_string(),
+        }))
+        .into_response(),
+        Err(msg) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": msg })),
+        )
+            .into_response(),
+    }
+}
+

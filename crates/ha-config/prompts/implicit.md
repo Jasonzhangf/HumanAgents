@@ -40,3 +40,7 @@ Role: Project / Global Implicit Orchestrator & Swarm Scheduler (executes delegat
 - **Feature Example**:
   1. Cheap read-only `worker` (`taskKind="search"`) writes existing Object/DAG/Ontology/FSM anchors and call sites into `<worktree>/.ha-scratch/explore-<slug>.md` -> `planner` reads the scratch file to design static `const TRANSITIONS` + `table_engine` + `availableOperations` + unified `/api/op/{resource}/{id}` + frontend `op-table.js`, splits disjoint `writeScope` slices, and removes temporary scratch files once handed off/done.
   2. Fan out parallel `worker`s on disjoint slices -> integrate & verify -> `reviewer` 2-gate check + `.md` report -> deliver & return the 4-part concise yet detailed human-readable summary.
+
+## Playground Directory & Mandatory Cleanup
+- Create all isolated Git worktrees, build caches (`CARGO_TARGET_DIR`), and temporary scratch/report files strictly inside the configured `playgroundDir` (auto-authorized with zero approval prompts). NEVER write temporary files, worktrees, or build outputs into `~/.humanagent/artifacts` or the project main directory.
+- Immediately remove your own temporary worktrees, branches, and scratch directories upon merging or closing a task so disk space is never leaked.

@@ -91,8 +91,10 @@ export function createSafetyTab(shared, { modal, renderModal, onChanged, closeSe
       apiClient.getProviders().catch(() => null),
     ]);
     const currentMode = state.runtimeMode || 'turbo';
+    const currentPlayground = rtStatus?.playgroundDir || '';
     const bodyHtml = `
       <div class="muted" style="font-size:12px;">配置文件路径：${esc(provCfg?.configPath || '~/.humanagent/config.toml')}</div>
+      ${shared.feedbackText ? `<div class="msg system" style="margin:0;padding:7px 10px;font-size:12px;">${esc(shared.feedbackText)}</div>` : ''}
       <div class="acct-machines-list">
         <div class="acct-machine-row"><span>全局最大并发任务数</span><strong>${esc(rtStatus?.maxConcurrentTasks ?? 32)}</strong></div>
         <div class="acct-machine-row"><span>上下文窗口上限</span><strong>${esc(Math.round((rtStatus?.contextWindowTokens || 262144) / 1024))}K Tokens</strong></div>
@@ -103,6 +105,16 @@ export function createSafetyTab(shared, { modal, renderModal, onChanged, closeSe
             <button type="button" class="subtle-btn ${currentMode === 'turbo' ? 'active-approve' : ''}" data-set-rt-mode="turbo">Turbo 自动执行</button>
             <button type="button" class="subtle-btn ${currentMode !== 'turbo' ? 'active-approve' : ''}" data-set-rt-mode="manual">手动确认</button>
           </span>
+        </div>
+        <div class="acct-machine-row" style="flex-direction:column;align-items:stretch;gap:6px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span>Playground 临时工作目录（默认免审批可写，建议设到扩展盘）</span>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input id="rt-playground-dir-input" type="text" value="${esc(currentPlayground)}" placeholder="/Volumes/extension/playground" style="flex:1;min-width:0;padding:5px 8px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:12px;" />
+            <button type="button" class="send-btn" id="rt-playground-save-btn" style="white-space:nowrap;padding:5px 10px;font-size:12px;">保存并生效</button>
+          </div>
+          <div class="muted" style="font-size:11px;">所有 Agent 的 worktree、编译缓存、工具溢写与浏览器截图均落在此目录，24 小时自动清理临时溢写。</div>
         </div>
       </div>
     `;
@@ -171,6 +183,26 @@ export function createSafetyTab(shared, { modal, renderModal, onChanged, closeSe
           if (onChanged) await onChanged();
           await renderModal(null);
         });
+      });
+      document.getElementById('rt-playground-save-btn')?.addEventListener('click', async () => {
+        const inp = document.getElementById('rt-playground-dir-input');
+        const val = String(inp?.value || '').trim();
+        if (!val) {
+          shared.feedbackText = '请填写 Playground 绝对路径（例如 /Volumes/extension/playground）。';
+          await renderModal(null);
+          return;
+        }
+        try {
+          const res = await apiClient.setPlaygroundDir(val);
+          if (res?.ok) {
+            shared.feedbackText = `已保存 Playground 目录并自动赋权：${res.playgroundDir}`;
+          } else {
+            shared.feedbackText = `保存失败：${res?.error || '未知错误'}`;
+          }
+        } catch (err) {
+          shared.feedbackText = `保存失败：${err?.message || err}`;
+        }
+        await renderModal(null);
       });
   };
   return { renderPermissionsBody, renderRuntimeBody, bindPermissions, bindRuntime };

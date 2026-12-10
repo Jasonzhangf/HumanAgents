@@ -382,9 +382,9 @@ impl KernelRuntime {
             }
         }
 
-        // Prepare screenshot path if requested
+        // Prepare screenshot path if requested (stored under playground/.ha-tmp/browser with TTL cleanup)
         let shot_path = if req.op == BrowserOpKind::Screenshot {
-            let dir = self.data_root().join("artifacts").join("browser");
+            let dir = self.playground_dir().join(".ha-tmp").join("browser");
             let _ = std::fs::create_dir_all(&dir);
             Some(
                 dir.join(format!("{}-{}.png", req.session_id, Uuid::new_v4()))

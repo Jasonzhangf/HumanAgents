@@ -748,6 +748,7 @@ impl KernelRuntime {
             "maxConcurrentTasks": self.config.max_concurrent_tasks,
             "contextWindowTokens": self.config.context_window_tokens,
             "sandboxMode": self.config.sandbox.mode,
+            "playgroundDir": self.playground_dir().display().to_string(),
             "saveSuccessLogs": self.save_success_logs_enabled(),
             "busyInputMode": self.busy_input_mode(),
             "defaultProvider": default_id,

@@ -312,6 +312,11 @@ export const apiClient = {
   acpCall: (method, params = {}) => defaultNode.acpCall(method, params),
   getUiSchema: () => requestJson('/api/system/ui-schema').catch(() => null),
   getRuntimeStatus: () => requestJson('/api/runtime/status?includeTasks=false'),
+  setPlaygroundDir: (playgroundDir) => requestJson('/api/config/playground', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ playgroundDir }),
+  }),
   getDashboard: ({ statusGroup = 'active', limit = 150, offset = 0 } = {}) => {
     const qs = new URLSearchParams();
     if (statusGroup) qs.set('statusGroup', statusGroup);

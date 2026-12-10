@@ -78,6 +78,7 @@ impl KernelRuntime {
     /// abstractions, reusable methods, and architecture rules proposed by the Memory Agent belong
     /// in the approval queue.
     pub fn run_daily_midnight_consolidation(&self) -> Option<MemoryEntry> {
+        self.cleanup_expired_playground_tmp();
         let _ = self.record_periodic_host_resource_summary("midnight_consolidation");
         None
     }
