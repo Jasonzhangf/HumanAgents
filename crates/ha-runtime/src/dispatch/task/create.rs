@@ -243,6 +243,11 @@ impl KernelRuntime {
                         )));
                     }
                 }
+                let deferred = call
+                    .arguments
+                    .get("deferred")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 // Idempotent duplicate-child guard: if an active (Created/Queued/Running) child
                 // with the exact same normalized title and subagent role already exists under this
                 // parent, return it instead of spawning a duplicate clone.
@@ -263,20 +268,44 @@ impl KernelRuntime {
                                 )
                                 && t.title.trim().to_lowercase() == norm_new_title
                             {
-                                Some((t.task_id.clone(), t.status))
+                                Some((t.task_id.clone(), t.status, t.agent_key.clone()))
                             } else {
                                 None
                             }
                         })
                     };
-                    if let Some((dup_id, dup_status)) = dup_child {
-                        return Some(ok(json!({
+                    if let Some((dup_id, dup_status, dup_agent_key)) = dup_child {
+                        if deferred && dup_status == ha_types::TaskStatus::Created {
+                            let Some(target) = dup_agent_key.as_deref() else {
+                                return Some(err(format!(
+                                    "既有任务 {dup_id} 缺少已提交的 agent_key：未复用成功，也未创建副本。请先检查该任务，再决定显式恢复或关闭。"
+                                )));
+                            };
+                            let dedupe = format!("task:{dup_id}");
+                            let persisted = self.list_inbox_items(
+                                Some(target),
+                                Some(ha_types::InboxCategory::Task),
+                                false,
+                            );
+                            if !persisted.iter().any(|it| {
+                                it.ref_task_id.as_deref() == Some(dup_id.as_str())
+                                    && it.dedupe_key.as_deref() == Some(dedupe.as_str())
+                            }) {
+                                return Some(err(format!(
+                                    "既有任务 {dup_id} 没有活动的 Task Inbox 项（目标 {target}，ref_task_id={dup_id}，dedupe_key={dedupe}）：未复用成功，也未创建副本。请先检查该任务，再决定显式恢复或关闭。"
+                                )));
+                            }
+                        }
+                        let mut receipt = json!({
                             "taskId": dup_id,
                             "status": dup_status,
                             "reused": true,
                             "note": "已存在同名活跃子任务，直接复用以避免重复派发克隆。",
-                        })
-                        .to_string()));
+                        });
+                        if deferred {
+                            receipt["agentKey"] = json!(dup_agent_key);
+                        }
+                        return Some(ok(receipt.to_string()));
                     }
                 }
                 // Minimal-Necessity Reviewer Anti-Spin Guard:
@@ -586,11 +615,6 @@ impl KernelRuntime {
                         .ok()
                         .map(|t| t.ticket_id),
                 };
-                let deferred = call
-                    .arguments
-                    .get("deferred")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
                 match self.create_task(
                     TaskCreateInput {
                         title: title.clone(),
@@ -613,9 +637,10 @@ impl KernelRuntime {
                     CreateTrustLevel::Internal,
                 ) {
                     Ok(c) => {
+                        let mut inbox_error = None;
                         if deferred {
                             if let Some(ref target_ak) = c.snapshot.agent_key {
-                                let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+                                if let Err(e) = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
                                     target_agent_key: target_ak.clone(),
                                     project_id: c.snapshot.project_id.clone(),
                                     category: ha_types::InboxCategory::Task,
@@ -626,30 +651,70 @@ impl KernelRuntime {
                                     dedupe_key: Some(format!("task:{}", c.snapshot.task_id)),
                                     ref_task_id: Some(c.snapshot.task_id.clone()),
                                     ref_ticket_id: minted_ticket_id.clone(),
-                                });
+                                }) {
+                                    eprintln!(
+                                        "[ha-runtime] deferred task inbox enqueue failed for {} ticket={:?}, not dispatched: {e}",
+                                        c.snapshot.task_id, minted_ticket_id
+                                    );
+                                    inbox_error = Some(e.to_string());
+                                }
                             }
                         }
-                        self.record_dispatch_event(
-                            &c.snapshot.task_id,
-                            Some(task_id),
-                            minted_ticket_id.as_deref(),
-                            holder,
-                            c.snapshot.agent_key.as_deref(),
-                            c.snapshot.subagent_role,
-                            c.snapshot.task_kind,
-                            "task.create",
-                            "queued",
-                            None,
-                            Some(&c.snapshot.title),
-                        );
-                        if let Some(ref tid_str) = minted_ticket_id {
-                            let _ = self.update_structured_ticket(
-                                tid_str,
+                        if inbox_error.is_none() {
+                            self.record_dispatch_event(
+                                &c.snapshot.task_id,
+                                Some(task_id),
+                                minted_ticket_id.as_deref(),
+                                holder,
+                                c.snapshot.agent_key.as_deref(),
+                                c.snapshot.subagent_role,
+                                c.snapshot.task_kind,
+                                "task.create",
+                                "queued",
+                                None,
+                                Some(&c.snapshot.title),
+                            );
+                        }
+                        // The reverse link is a fact only when the Ticket owner receipt carries it:
+                        // a minted Ticket ID alone proves no binding, and a rejected append must stay visible.
+                        let mut ticket_note = String::new();
+                        if let Some(tid) = minted_ticket_id.as_deref() {
+                            match self.update_structured_ticket(
+                                tid,
                                 holder,
                                 Some(ha_types::TicketStatus::InProgress),
-                                Some(&c.snapshot.task_id),
+                                Some(c.snapshot.task_id.as_str()),
                                 None,
-                            );
+                            ) {
+                                Ok(updated) => {
+                                    if inbox_error.is_some() {
+                                        ticket_note = if updated.linked_task_id.as_deref()
+                                            == Some(c.snapshot.task_id.as_str())
+                                        {
+                                            format!("，ticket {tid} 已链接")
+                                        } else {
+                                            format!(
+                                                "，ticket {tid} 未确认反向链接（回执未绑定该子任务）"
+                                            )
+                                        };
+                                    }
+                                }
+                                Err(link_err) => {
+                                    eprintln!(
+                                        "[ha-runtime] task.create ticket reverse-link update failed for task={} ticket={tid}: {link_err}",
+                                        c.snapshot.task_id
+                                    );
+                                    if inbox_error.is_some() {
+                                        ticket_note = format!("，ticket {tid} 未确认反向链接（{link_err}）");
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(e) = inbox_error {
+                            return Some(err(format!(
+                                "deferred task inbox enqueue failed for {}: {e}。已创建子任务 {}{}，尚未 dispatch。不要再创建副本；请先检查现有任务，再决定显式恢复或关闭。",
+                                c.snapshot.task_id, c.snapshot.task_id, ticket_note
+                            )));
                         }
                         let mut out_val = json!(c);
                         if let Some(hint) = ha_operators::fsm::dispatch_next_action_hint(

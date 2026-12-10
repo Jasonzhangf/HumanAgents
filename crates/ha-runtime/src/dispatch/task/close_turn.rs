@@ -191,7 +191,11 @@ impl KernelRuntime {
                             }
                         }
                         self.cascade_close_reviewed_children(tid, outcome);
-                        let _ = self.activate_memory_agent_for_closed_task(&s, outcome);
+                        if let Err(e) = self.activate_memory_agent_for_closed_task(&s, outcome) {
+                            eprintln!(
+                                "[ha-runtime] task.close post-close memory activation failed for {tid}: {e}"
+                            );
+                        }
                         self.broadcast_update(
                             "task.updated",
                             json!({ "taskId": tid, "closed": true, "outcome": outcome }),
