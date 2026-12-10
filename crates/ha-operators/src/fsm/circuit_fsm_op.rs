@@ -46,11 +46,26 @@ const CIRCUIT_TRANSITIONS: &[TransitionRule<CircuitState, CircuitOp>] = &[
     TransitionRule::new(CircuitState::HalfOpen, CircuitOp::ResetToUnknown, CircuitState::Unknown),
 ];
 
-fn circuit_deny_reason(_state: CircuitState, op: CircuitOp) -> &'static str {
-    match op {
-        CircuitOp::RouteRequest => "熔断器处于打开（open）冷却期，禁止路由请求",
-        CircuitOp::ProbeCooldown => "仅熔断打开态需要冷却探测转入半开态",
-        _ => "当前熔断状态不允许该操作",
+fn circuit_deny_reason(state: CircuitState, op: CircuitOp) -> &'static str {
+    match (state, op) {
+        (CircuitState::Open, CircuitOp::RouteRequest) => "熔断器处于打开（open）冷却期，禁止路由请求",
+        (
+            CircuitState::Unknown | CircuitState::Healthy | CircuitState::Degraded | CircuitState::HalfOpen,
+            CircuitOp::ProbeCooldown,
+        ) => "仅熔断打开态需要冷却探测转入半开态",
+        (
+            CircuitState::Unknown | CircuitState::Healthy | CircuitState::Degraded | CircuitState::HalfOpen,
+            CircuitOp::RouteRequest,
+        )
+        | (CircuitState::Open, CircuitOp::ProbeCooldown)
+        | (
+            CircuitState::Unknown
+            | CircuitState::Healthy
+            | CircuitState::Degraded
+            | CircuitState::Open
+            | CircuitState::HalfOpen,
+            CircuitOp::RecordSuccess | CircuitOp::RecordFailure | CircuitOp::ResetToUnknown,
+        ) => "",
     }
 }
 

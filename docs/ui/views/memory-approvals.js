@@ -445,8 +445,8 @@ function renderMemoryPreviewPaneHtml(flatItems, selectedIdx, activeTab) {
 
   const ra = isPending ? (item.reviewAdvice || null) : null;
   const isReviewRunning = ra?.status === 'running';
-  const canApproveMem = isOpEnabled(item, 'human_approve', isPending);
-  const canRejectMem = isOpEnabled(item, 'human_reject', isPending);
+  const canApproveMem = isOpEnabled(item, 'human_approve');
+  const canRejectMem = isOpEnabled(item, 'human_reject');
   const reviewAdviceHtml = ra ? (() => {
     const metaKey = ra.status === 'running' ? 'running' : (ra.verdict || 'approve');
     const { cls, badge } = resolveStatusMeta(metaKey, REVIEW_ADVICE_META, REVIEW_ADVICE_META.approve);

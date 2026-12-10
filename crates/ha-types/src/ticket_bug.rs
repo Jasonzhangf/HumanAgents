@@ -9,6 +9,9 @@ pub enum TicketStatus {
     InProgress,
     Resolved,
     Rejected,
+    /// Fail-closed state for any unrecognized/corrupted persisted ticket status.
+    #[serde(other)]
+    Unknown,
 }
 
 impl TicketStatus {
@@ -48,6 +51,9 @@ pub enum BugStatus {
     Reopened,
     Resolved,
     Closed,
+    /// Fail-closed state for any unrecognized/corrupted persisted bug status.
+    #[serde(other)]
+    Unknown,
 }
 
 impl BugStatus {

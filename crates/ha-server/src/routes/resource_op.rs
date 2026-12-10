@@ -40,11 +40,9 @@ pub async fn post_resource_op(
                 .map(|t| json!({ "ok": true, "task": compact_projected_task(t) })),
         ),
         ("task", "close") => {
-            let actor = body
-                .get("actor")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
+            let Some(actor) = body.get("actor").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) else {
+                return super::json_ok_or_bad_request::<&str>(Err("missing required `actor` field for task/close"));
+            };
             let note = body.get("note").and_then(|v| v.as_str());
             super::json_ok_or_bad_request(
                 st.runtime
@@ -63,7 +61,9 @@ pub async fn post_resource_op(
             Json(json!({ "ok": ok, "taskId": id })).into_response()
         }
         ("task", "inspect_stall") => {
-            let target = body.get("target").and_then(|v| v.as_str()).unwrap_or("superior");
+            let Some(target) = body.get("target").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) else {
+                return super::json_ok_or_bad_request::<&str>(Err("missing required `target` field for task/inspect_stall"));
+            };
             super::json_ok_or_bad_request(st.runtime.dispatch_stall_inspection(&id, target))
         }
         ("task", "audit") => {
@@ -86,7 +86,9 @@ pub async fn post_resource_op(
 
         // ---- Bug / Feature ----
         ("bug", "reopen") => {
-            let reason = body.get("reason").and_then(|v| v.as_str()).unwrap_or("问题复现，重新打开");
+            let Some(reason) = body.get("reason").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) else {
+                return super::json_ok_or_bad_request::<&str>(Err("missing required `reason` field for bug/reopen"));
+            };
             let evidence = body.get("evidence").and_then(|v| v.as_str());
             let source = body.get("source").and_then(|v| v.as_str()).or(Some("user"));
             super::json_ok_or_bad_request(st.runtime.reopen_bug(&id, reason, evidence, source, "user").map(|bug| {
@@ -101,7 +103,17 @@ pub async fn post_resource_op(
             )
         }
         ("bug", "update") => {
-            let status = body.get("status").and_then(|v| v.as_str()).and_then(ha_types::BugStatus::parse_loose);
+            let status = match body.get("status").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw) => match ha_types::BugStatus::parse_loose(raw) {
+                    Some(st_val) => Some(st_val),
+                    None => {
+                        return super::json_ok_or_bad_request::<String>(Err(format!(
+                            "unknown bug status: `{raw}`"
+                        )));
+                    }
+                },
+                None => None,
+            };
             let note = body.get("note").and_then(|v| v.as_str());
             let evidence = body.get("evidence").and_then(|v| v.as_str());
             let resolution = body.get("resolution").and_then(|v| v.as_str());
@@ -143,7 +155,9 @@ pub async fn post_resource_op(
         }
         ("design", "deliver_ticket") => super::json_ok_or_bad_request(st.runtime.deliver_design_to_ticket(&id)),
         ("design", "deliver_bug") => {
-            let kind = body.get("kind").and_then(|v| v.as_str()).unwrap_or("feature");
+            let Some(kind) = body.get("kind").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) else {
+                return super::json_ok_or_bad_request::<&str>(Err("missing required `kind` field for design/deliver_bug"));
+            };
             let severity = body.get("severity").and_then(|v| v.as_str());
             super::json_ok_or_bad_request(st.runtime.deliver_design_to_bug(&id, kind, severity))
         }

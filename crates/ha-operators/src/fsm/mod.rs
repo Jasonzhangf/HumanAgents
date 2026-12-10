@@ -95,7 +95,8 @@ pub use stall_watchdog_op::{
     STALL_MAX_SELF_WAKES, ZOMBIE_COORD_MAX_WAKES,
 };
 pub use table_engine::{
-    table_enabled_operations, table_evaluate_transition, table_is_op_enabled, TransitionRule,
+    table_enabled_operations, table_evaluate_transition, table_is_op_enabled,
+    validate_transition_table, TransitionRule,
 };
 pub use task_fsm_op::{
     classify_task_lifecycle_state, effective_execution_holder, enabled_task_operations,

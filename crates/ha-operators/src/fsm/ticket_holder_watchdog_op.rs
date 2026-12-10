@@ -34,6 +34,7 @@ pub enum TicketHolderWatchdogState {
 pub enum TicketHolderWatchdogOp {
     WakeHolder,
     ReportProviderErrorToCeo,
+    ReportUnknownState,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +51,7 @@ pub struct TicketHolderWatchdogFacts {
 const ALL_WATCHDOG_OPS: &[TicketHolderWatchdogOp] = &[
     TicketHolderWatchdogOp::WakeHolder,
     TicketHolderWatchdogOp::ReportProviderErrorToCeo,
+    TicketHolderWatchdogOp::ReportUnknownState,
 ];
 
 const WATCHDOG_TRANSITIONS: &[TransitionRule<TicketHolderWatchdogState, TicketHolderWatchdogOp>] = &[
@@ -63,12 +65,22 @@ const WATCHDOG_TRANSITIONS: &[TransitionRule<TicketHolderWatchdogState, TicketHo
         TicketHolderWatchdogOp::ReportProviderErrorToCeo,
         TicketHolderWatchdogState::ProviderErrorReported,
     ),
+    // Explicit Unknown-state handling plan: surface diagnostic alert instead of silently returning None.
+    TransitionRule::new(
+        TicketHolderWatchdogState::Unknown,
+        TicketHolderWatchdogOp::ReportUnknownState,
+        TicketHolderWatchdogState::ProviderErrorReported,
+    ),
 ];
 
 /// Classifies the current unattended-ticket holder facts into a discrete FSM state.
+/// Invalid/contradictory facts explicitly map to `TicketHolderWatchdogState::Unknown`.
 pub fn classify_ticket_holder_watchdog_state(
     facts: &TicketHolderWatchdogFacts,
 ) -> TicketHolderWatchdogState {
+    if facts.age_secs < 0 || (facts.holder_is_busy && facts.holder_is_paused) {
+        return TicketHolderWatchdogState::Unknown;
+    }
     if facts.holder_is_paused {
         return TicketHolderWatchdogState::HolderPaused;
     }
@@ -117,9 +129,19 @@ pub fn enabled_ticket_holder_watchdog_ops(
             }
             (
                 TicketHolderWatchdogState::IdleUnattended,
-                TicketHolderWatchdogOp::ReportProviderErrorToCeo,
-            ) => "无 Provider 异常，无需上报错误",
-            _ => "当前状态不允许该巡检动作",
+                TicketHolderWatchdogOp::ReportProviderErrorToCeo | TicketHolderWatchdogOp::ReportUnknownState,
+            ) => "无 Provider 或状态异常，无需上报错误",
+            (
+                TicketHolderWatchdogState::ProviderErrorBlocked,
+                TicketHolderWatchdogOp::ReportUnknownState,
+            ) => "已知为 Provider 异常，请走 ReportProviderErrorToCeo",
+            (
+                TicketHolderWatchdogState::Unknown,
+                TicketHolderWatchdogOp::WakeHolder | TicketHolderWatchdogOp::ReportProviderErrorToCeo,
+            ) => "未知/矛盾巡检态仅允许执行 ReportUnknownState 上报诊断",
+            (TicketHolderWatchdogState::IdleUnattended, TicketHolderWatchdogOp::WakeHolder)
+            | (TicketHolderWatchdogState::ProviderErrorBlocked, TicketHolderWatchdogOp::ReportProviderErrorToCeo)
+            | (TicketHolderWatchdogState::Unknown, TicketHolderWatchdogOp::ReportUnknownState) => "",
         }
     })
 }

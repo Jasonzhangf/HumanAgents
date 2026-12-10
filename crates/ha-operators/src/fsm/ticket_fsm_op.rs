@@ -51,15 +51,17 @@ pub fn ticket_kind_requires_review(raw_kind: &str) -> bool {
     )
 }
 
-/// Maps a Ticket `kind` string to its canonical `TaskKind`.
-pub fn default_task_kind_for_ticket(raw_ticket_kind: &str) -> TaskKind {
+/// Maps a Ticket `kind` string to its canonical `TaskKind` (Fail-Closed on unknown kinds).
+pub fn default_task_kind_for_ticket(raw_ticket_kind: &str) -> Result<TaskKind, String> {
     match raw_ticket_kind.trim().to_ascii_lowercase().as_str() {
-        "simple" | "discussion" => TaskKind::Simple,
-        "fast" => TaskKind::Fast,
-        "search" => TaskKind::Search,
-        "bug" | "debug" => TaskKind::Debug,
-        "feature" | "dev" | "coding" | "work" => TaskKind::Coding,
-        _ => TaskKind::Fast,
+        "simple" | "discussion" => Ok(TaskKind::Simple),
+        "fast" | "small" | "minor" | "task" => Ok(TaskKind::Fast),
+        "search" | "review" | "subticket" | "audit" => Ok(TaskKind::Search),
+        "bug" | "debug" => Ok(TaskKind::Debug),
+        "feature" | "dev" | "coding" | "work" => Ok(TaskKind::Coding),
+        other => Err(format!(
+            "[TicketFSM 拒绝] 未知工单类型 `{other}`，无法推导任务类型（禁止静默兜底为 Fast）。"
+        )),
     }
 }
 
@@ -189,6 +191,8 @@ const TICKET_TRANSITIONS: &[TransitionRule<TicketStatus, TicketOp>] = &[
     TransitionRule::new(TicketStatus::Open, TicketOp::Reject, TicketStatus::Rejected),
     TransitionRule::new(TicketStatus::Triaged, TicketOp::Reject, TicketStatus::Rejected),
     TransitionRule::new(TicketStatus::InProgress, TicketOp::Reject, TicketStatus::Rejected),
+    // Explicit Unknown-state handling plan: fail-closed, only Reject is permitted to close corrupted state.
+    TransitionRule::new(TicketStatus::Unknown, TicketOp::Reject, TicketStatus::Rejected),
 ];
 
 fn ticket_deny_reason(_status: TicketStatus, op: TicketOp) -> &'static str {
@@ -245,7 +249,8 @@ pub fn evaluate_ticket_transition(
     match (rec.status, target) {
         (TicketStatus::Open, TicketStatus::Triaged | TicketStatus::InProgress | TicketStatus::Rejected)
         | (TicketStatus::Triaged, TicketStatus::Open | TicketStatus::InProgress | TicketStatus::Rejected)
-        | (TicketStatus::InProgress, TicketStatus::Open | TicketStatus::Triaged | TicketStatus::Rejected) => Ok(target),
+        | (TicketStatus::InProgress, TicketStatus::Open | TicketStatus::Triaged | TicketStatus::Rejected)
+        | (TicketStatus::Unknown, TicketStatus::Rejected) => Ok(target),
         (TicketStatus::Open | TicketStatus::Triaged | TicketStatus::InProgress, TicketStatus::Resolved) => {
             if ticket_kind_requires_review(&rec.kind) && !has_valid_ok_review {
                 Err(format!(
@@ -430,6 +435,29 @@ mod tests {
         let done = mk_ticket("debug", TicketStatus::Resolved);
         assert!(evaluate_ticket_transition(&done, TicketStatus::InProgress, true).is_err());
 
+        // Static table integrity + Unknown state fail-closed recovery (only Reject allowed)
+        let all_states = [
+            TicketStatus::Open,
+            TicketStatus::Triaged,
+            TicketStatus::InProgress,
+            TicketStatus::Resolved,
+            TicketStatus::Rejected,
+            TicketStatus::Unknown,
+        ];
+        assert!(super::super::table_engine::validate_transition_table(
+            &all_states,
+            ALL_TICKET_OPS,
+            TICKET_TRANSITIONS
+        )
+        .is_ok());
+        let unknown_tkt = mk_ticket("debug", TicketStatus::Unknown);
+        assert!(evaluate_ticket_transition(&unknown_tkt, TicketStatus::InProgress, true).is_err());
+        assert!(evaluate_ticket_transition(&unknown_tkt, TicketStatus::Resolved, true).is_err());
+        assert_eq!(
+            evaluate_ticket_transition(&unknown_tkt, TicketStatus::Rejected, false).unwrap(),
+            TicketStatus::Rejected
+        );
+
         // Category coupling: Coding/Debug cannot attach to simple/fast/search Ticket
         assert!(validate_task_ticket_kind_coupling(
             TaskCategory::Standard,
@@ -452,9 +480,13 @@ mod tests {
             false
         )
         .is_ok());
-        assert_eq!(default_task_kind_for_ticket("feature"), TaskKind::Coding);
-        assert_eq!(default_task_kind_for_ticket("bug"), TaskKind::Debug);
-        assert_eq!(default_task_kind_for_ticket("fast"), TaskKind::Fast);
+        assert_eq!(default_task_kind_for_ticket("feature").unwrap(), TaskKind::Coding);
+        assert_eq!(default_task_kind_for_ticket("bug").unwrap(), TaskKind::Debug);
+        assert_eq!(default_task_kind_for_ticket("fast").unwrap(), TaskKind::Fast);
+        assert!(
+            default_task_kind_for_ticket("typo_unknown_kind").is_err(),
+            "unknown ticket kind must fail closed rather than silently defaulting to Fast"
+        );
 
         // Last active ticket cannot resolve while unclosed live tasks remain
         assert!(evaluate_ticket_resolve_guard(

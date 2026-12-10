@@ -425,7 +425,7 @@ export const apiClient = {
   reworkFromAudit: (auditTaskId, note = '') => execOp('task', auditTaskId, 'audit_rework', note ? { note } : {}),
   unarchiveTask: (taskId) => execOp('task', taskId, 'unarchive'),
   removeTask: (taskId) => execOp('task', taskId, 'remove'),
-  closeTask: (taskId, actor, note) => execOp('task', taskId, 'close', { actor, note }),
+  closeTask: (taskId, actor = 'user', note = '') => execOp('task', taskId, 'close', { actor: actor || 'user', note }),
   stopTask: (taskId) => execOp('task', taskId, 'stop'),
   stopAllReasoning: (reason = 'global-emergency-brake') => post('/api/runtime/stop-all', { reason }),
   resumeAllReasoning: () => post('/api/runtime/resume-all'),

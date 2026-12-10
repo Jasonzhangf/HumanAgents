@@ -13,10 +13,9 @@ export function findOpEntry(entity, opName) {
   return ops.find((o) => o && o.op === opName) || null;
 }
 
-export function isOpEnabled(entity, opName, fallback = false) {
+export function isOpEnabled(entity, opName) {
   const entry = findOpEntry(entity, opName);
-  if (!entry) return Boolean(fallback);
-  return entry.enabled === true;
+  return Boolean(entry && entry.enabled === true);
 }
 
 export function getOpDisabledReason(entity, opName) {
@@ -60,12 +59,20 @@ export function renderOpButtons(entity, uiTable = []) {
 }
 
 /**
- * Pure declarative status-to-display table lookup (replaces nested status ternary chains).
+ * Pure declarative status-to-display table lookup (Fail-Visible on unknown status).
+ * Any unrecognized status renders an explicit warning badge instead of silent blank output.
  */
-export function resolveStatusMeta(status, table, fallback = {}) {
-  return (status && table && Object.prototype.hasOwnProperty.call(table, status))
-    ? table[status]
-    : fallback;
+export function resolveStatusMeta(status, table) {
+  if (status && table && Object.prototype.hasOwnProperty.call(table, status)) {
+    return table[status];
+  }
+  const raw = status == null || status === '' ? 'empty' : String(status);
+  return {
+    dot: '<span class="step-dot fail"></span>',
+    borderClass: 'failed',
+    terminalLabel: `⚠ 未知状态 (${raw})`,
+    unknown: true,
+  };
 }
 
 export const TASK_STATUS_META = Object.freeze({

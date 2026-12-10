@@ -69,3 +69,66 @@ pub fn table_is_op_enabled<S: Copy + Eq, Op: Copy + Eq>(
 ) -> bool {
     rules.iter().any(|r| r.from == state && r.op == op)
 }
+
+/// Static table integrity validator (used by unit tests across all FSM operators):
+/// - Rejects duplicate `(from, op)` keys (prevents silent rule shadowing).
+/// - Rejects any `from`/`to` state missing from `all_states` or any `op` missing from `all_ops`.
+pub fn validate_transition_table<S, Op>(
+    all_states: &[S],
+    all_ops: &[Op],
+    rules: &[TransitionRule<S, Op>],
+) -> Result<(), String>
+where
+    S: Copy + Eq + std::fmt::Debug,
+    Op: Copy + Eq + std::fmt::Debug,
+{
+    for (idx, rule) in rules.iter().enumerate() {
+        if !all_states.contains(&rule.from) {
+            return Err(format!("rule[{idx}]: unregistered from-state {:?}", rule.from));
+        }
+        if !all_states.contains(&rule.to) {
+            return Err(format!("rule[{idx}]: unregistered to-state {:?}", rule.to));
+        }
+        if !all_ops.contains(&rule.op) {
+            return Err(format!("rule[{idx}]: unregistered op {:?}", rule.op));
+        }
+        if rules[..idx].iter().any(|prev| prev.from == rule.from && prev.op == rule.op) {
+            return Err(format!(
+                "rule[{idx}]: duplicate transition key ({:?}, {:?})",
+                rule.from, rule.op
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum S { A, B, Unknown }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum O { Go, Reset }
+
+    #[test]
+    fn validate_transition_table_rejects_duplicate_and_unregistered_entries() {
+        let valid = [TransitionRule::new(S::A, O::Go, S::B)];
+        assert!(validate_transition_table(&[S::A, S::B, S::Unknown], &[O::Go, O::Reset], &valid).is_ok());
+
+        let dup = [
+            TransitionRule::new(S::A, O::Go, S::B),
+            TransitionRule::new(S::A, O::Go, S::Unknown),
+        ];
+        assert!(validate_transition_table(&[S::A, S::B, S::Unknown], &[O::Go], &dup)
+            .unwrap_err()
+            .contains("duplicate transition key"));
+
+        assert!(validate_transition_table(&[S::A], &[O::Go], &valid)
+            .unwrap_err()
+            .contains("unregistered to-state"));
+        assert!(validate_transition_table(&[S::A, S::B], &[O::Reset], &valid)
+            .unwrap_err()
+            .contains("unregistered op"));
+    }
+}

@@ -747,6 +747,9 @@ impl KernelRuntime {
                         .insert(err_sig, "reported".into());
                     report_provider_hits.push((tkt, holder, hit));
                 }
+                Some(ha_operators::fsm::TicketHolderWatchdogOp::ReportUnknownState) => {
+                    anomaly_ids.push(format!("unknown_watchdog_state:{}", tkt.ticket_id));
+                }
                 None => {}
             }
         }

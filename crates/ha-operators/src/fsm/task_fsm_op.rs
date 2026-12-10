@@ -445,19 +445,21 @@ pub fn is_task_op_enabled(ops: &[EnabledOp<TaskOp>], target: TaskOp) -> bool {
     ops.iter().any(|o| o.op == target && o.enabled)
 }
 
-/// Pure table-driven state-transition evaluator strictly backed by `enabled_task_operations`.
+/// Pure table-driven state-transition evaluator strictly backed by `enabled_task_operations` (Fail-Closed).
 pub fn evaluate_task_transition(
     snap: &TaskSnapshot,
     op: TaskOp,
     ctx: &TaskOpContext,
 ) -> Result<TaskTransitionPlan, String> {
     let ops = enabled_task_operations(snap, ctx);
-    if let Some(entry) = ops.into_iter().find(|o| o.op == op) {
-        if !entry.enabled {
-            return Err(entry
-                .reason
-                .unwrap_or_else(|| format!("任务 {} 当前状态不允许执行 {:?}", snap.task_id, op)));
-        }
+    let entry = ops
+        .into_iter()
+        .find(|o| o.op == op)
+        .ok_or_else(|| format!("任务 {} 的操作 {:?} 未在使能表中注册，拒绝执行", snap.task_id, op))?;
+    if !entry.enabled {
+        return Err(entry
+            .reason
+            .unwrap_or_else(|| format!("任务 {} 当前状态不允许执行 {:?}", snap.task_id, op)));
     }
     let &(_, next_status, next_stage, event_kind) = TASK_OP_EFFECTS
         .iter()

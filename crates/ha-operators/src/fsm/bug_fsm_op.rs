@@ -37,20 +37,23 @@ const BUG_TRANSITIONS: &[TransitionRule<BugStatus, BugOp>] = &[
     TransitionRule::new(BugStatus::Open, BugOp::Resolve, BugStatus::Resolved),
     TransitionRule::new(BugStatus::InProgress, BugOp::Resolve, BugStatus::Resolved),
     TransitionRule::new(BugStatus::Reopened, BugOp::Resolve, BugStatus::Resolved),
-    // Close allowed from any non-Closed state
+    // Close allowed from any non-Closed state (including Unknown for explicit fail-closed recovery)
     TransitionRule::new(BugStatus::Open, BugOp::Close, BugStatus::Closed),
     TransitionRule::new(BugStatus::InProgress, BugOp::Close, BugStatus::Closed),
     TransitionRule::new(BugStatus::Reopened, BugOp::Close, BugStatus::Closed),
     TransitionRule::new(BugStatus::Resolved, BugOp::Close, BugStatus::Closed),
-    // Reopen allowed from closed-like states
+    TransitionRule::new(BugStatus::Unknown, BugOp::Close, BugStatus::Closed),
+    // Reopen allowed from closed-like states and Unknown (explicit recovery to Reopened)
     TransitionRule::new(BugStatus::Resolved, BugOp::Reopen, BugStatus::Reopened),
     TransitionRule::new(BugStatus::Closed, BugOp::Reopen, BugStatus::Reopened),
+    TransitionRule::new(BugStatus::Unknown, BugOp::Reopen, BugStatus::Reopened),
     // Audit allowed in every state
     TransitionRule::new(BugStatus::Open, BugOp::Audit, BugStatus::Open),
     TransitionRule::new(BugStatus::InProgress, BugOp::Audit, BugStatus::InProgress),
     TransitionRule::new(BugStatus::Reopened, BugOp::Audit, BugStatus::Reopened),
     TransitionRule::new(BugStatus::Resolved, BugOp::Audit, BugStatus::Resolved),
     TransitionRule::new(BugStatus::Closed, BugOp::Audit, BugStatus::Closed),
+    TransitionRule::new(BugStatus::Unknown, BugOp::Audit, BugStatus::Unknown),
 ];
 
 fn bug_deny_reason(_status: BugStatus, op: BugOp) -> &'static str {
@@ -182,5 +185,25 @@ mod tests {
         let reopen_plan = evaluate_bug_transition(&resolved, BugStatus::Reopened, false).unwrap();
         assert!(reopen_plan.clear_resolution);
         assert!(reopen_plan.increment_reopen_count);
+
+        // Static table integrity + Unknown state fail-closed recovery check
+        let all_states = [
+            BugStatus::Open,
+            BugStatus::InProgress,
+            BugStatus::Reopened,
+            BugStatus::Resolved,
+            BugStatus::Closed,
+            BugStatus::Unknown,
+        ];
+        assert!(super::super::table_engine::validate_transition_table(
+            &all_states,
+            ALL_BUG_OPS,
+            BUG_TRANSITIONS
+        )
+        .is_ok());
+        assert!(!is_bug_op_enabled(BugStatus::Unknown, BugOp::DispatchTicket));
+        assert!(!is_bug_op_enabled(BugStatus::Unknown, BugOp::Resolve));
+        assert!(is_bug_op_enabled(BugStatus::Unknown, BugOp::Reopen));
+        assert!(is_bug_op_enabled(BugStatus::Unknown, BugOp::Close));
     }
 }

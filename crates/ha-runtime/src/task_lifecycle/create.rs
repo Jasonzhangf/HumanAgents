@@ -221,7 +221,10 @@ impl KernelRuntime {
                 .find(|t| t.ticket_id == *bound_tid)
             {
                 if input.task_kind.is_none() {
-                    input.task_kind = Some(ha_operators::fsm::default_task_kind_for_ticket(&tkt.kind));
+                    input.task_kind = Some(
+                        ha_operators::fsm::default_task_kind_for_ticket(&tkt.kind)
+                            .map_err(KernelError::Invalid)?,
+                    );
                 }
                 ha_operators::fsm::validate_task_ticket_kind_coupling(
                     effective_category,
