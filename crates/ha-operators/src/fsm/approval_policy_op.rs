@@ -8,9 +8,275 @@
 //! Whenever an approval or audit issue occurs, inspect THIS table (or `GET /api/system/approval-matrix`)
 //! first to verify which rule matched and whether the policy needs adjustment.
 
-use ha_types::{ApprovalChannel, BlockedCapability, ConsoleAgentRole};
+use ha_types::{ApprovalChannel, BlockedCapability, ConsoleAgentRole, SubagentRole};
 use serde::Serialize;
 use serde_json::{json, Value};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoleProfileId {
+    Ceo,
+    Explicit,
+    Implicit,
+    Worker,
+    Planner,
+    Reviewer,
+    AuditorRole,
+    AuditorSubagent,
+    Memory,
+    Patrol,
+    DesignAuthor,
+    DesignReadOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionScopeKind {
+    Global,
+    ProjectWorkspace,
+    WriteScopeOrWorkspace,
+    MemoryRootOnly,
+    DesignDocOnly,
+    ReadOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolConfigAuthority {
+    FullGlobalAndProject,
+    ProjectLocal,
+    LeafExecutionOnly,
+    MemoryProposalOnly,
+    ReadOnlyFixed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleScopeAndToolRule {
+    pub profile: RoleProfileId,
+    pub base_role: ConsoleAgentRole,
+    pub subagent_role: Option<SubagentRole>,
+    pub execution_scope: ExecutionScopeKind,
+    pub external_inbound_allowed: bool,
+    pub write_scope_extends_sandbox: bool,
+    pub can_ask_user: bool,
+    pub can_approve_internal: bool,
+    pub can_approve_human: bool,
+    pub tool_config_authority: ToolConfigAuthority,
+    pub rationale: &'static str,
+}
+
+/// @table:permissions module=approval_authority
+/// Single authoritative table covering EVERY role's execution scope, external inbound boundary,
+/// `writeScope` sandbox extension, approval authority, and tool configuration authority.
+pub const ROLE_SCOPE_AND_TOOL_TABLE: &[RoleScopeAndToolRule] = &[
+    RoleScopeAndToolRule {
+        profile: RoleProfileId::Ceo,
+        base_role: ConsoleAgentRole::Ceo,
+        subagent_role: None,
+        execution_scope: ExecutionScopeKind::Global,
+        external_inbound_allowed: true,
+        write_scope_extends_sandbox: true,
+        can_ask_user: true,
+        can_approve_internal: true,
+        can_approve_human: false,
+        tool_config_authority: ToolConfigAuthority::FullGlobalAndProject,
+        rationale: "全局总控 CEO：全工具配置权与全局视野，外部可达，可审批内部请求，人类审批直达 human",
+    },
+    RoleScopeAndToolRule {
+        profile: RoleProfileId::Explicit,
+        base_role: ConsoleAgentRole::Explicit,
+        subagent_role: None,
+        execution_scope: ExecutionScopeKind::ProjectWorkspace,
+        external_inbound_allowed: true,
+        write_scope_extends_sandbox: true,
+        can_ask_user: true,
+        can_approve_internal: true,
+        can_approve_human: false,
+        tool_config_authority: ToolConfigAuthority::ProjectLocal,
+        rationale: "项目显式 Agent：对外唯一项目入口，拥有本项目工具/派发/内部审批裁量权，ask.user 直达 human",
+    },
+    RoleScopeAndToolRule {
+        profile: RoleProfileId::Implicit,
+        base_role: ConsoleAgentRole::Implicit,
+        subagent_role: None,
+        execution_scope: ExecutionScopeKind::WriteScopeOrWorkspace,
+        external_inbound_allowed: false,
+        write_scope_extends_sandbox: true,
+        can_ask_user: false,
+        can_approve_internal: false,
+        can_approve_human: false,
+        tool_config_authority: ToolConfigAuthority::ProjectLocal,
+        rationale: "项目隐式编排：禁止外部直连与 ask.user，受限于项目工作区与授予的 writeScope",
+    },
+    RoleScopeAndToolRule {
+        profile: RoleProfileId::Worker,
+        base_role: ConsoleAgentRole::Implicit,
+        subagent_role: Some(SubagentRole::Worker),
+        execution_scope: ExecutionScopeKind::WriteScopeOrWorkspace,
+        external_inbound_allowed: false,
+        write_scope_extends_sandbox: true,
+        can_ask_user: false,
+        can_approve_internal: false,
+        can_approve_human: false,
+        tool_config_authority: ToolConfigAuthority::LeafExecutionOnly,
+        rationale: "实施 Worker：仅保留叶子读写与验证工具，任务授予的 writeScope（如独立 worktree）自动成为合法沙箱可写根",
+    },
+    RoleScopeAndToolRule {
+        profile: RoleProfileId::Planner,
+        base_role: ConsoleAgentRole::Implicit,
+        subagent_role: Some(SubagentRole::Planner),
+        execution_scope: ExecutionScopeKind::ReadOnly,
+        external_inbound_allowed: false,
+        write_scope_extends_sandbox: false,
+        can_ask_user: false,
+        can_approve_internal: false,
+        can_approve_human: false,
+        tool_config_authority: ToolConfigAuthority::ReadOnlyFixed,
+        rationale: "规划子 Agent：只读探索与方案制定，无 write_file/edit_file，仅通过 ask.agent 请示",
+    },
+    RoleScopeAndToolRule {
+        profile: RoleProfileId::Reviewer,
+        base_role: ConsoleAgentRole::Implicit,
+        subagent_role: Some(SubagentRole::Reviewer),
+        execution_scope: ExecutionScopeKind::ReadOnly,
+        external_inbound_allowed: false,
+        write_scope_extends_sandbox: false,
+        can_ask_user: false,
+        can_approve_internal: false,
+        can_approve_human: false,
+        tool_config_authority: ToolConfigAuthority::ReadOnlyFixed,
+        rationale: "独立 Reviewer：只读代码与证据核验，无写工具与人类交互工具",
+    },
+    RoleScopeAndToolRule {
+        profile: RoleProfileId::AuditorRole,
+        base_role: ConsoleAgentRole::Auditor,
+        subagent_role: None,
+        execution_scope: ExecutionScopeKind::ReadOnly,
+        external_inbound_allowed: false,
+        write_scope_extends_sandbox: false,
+        can_ask_user: true,
+        can_approve_internal: false,
+        can_approve_human: false,
+        tool_config_authority: ToolConfigAuthority::ReadOnlyFixed,
+        rationale: "深度审计角色：只读源码/任务核查并向用户汇报，不写源码、不改 Bug/Ticket",
+    },
+    RoleScopeAndToolRule {
+        profile: RoleProfileId::AuditorSubagent,
+        base_role: ConsoleAgentRole::Implicit,
+        subagent_role: Some(SubagentRole::Auditor),
+        execution_scope: ExecutionScopeKind::ReadOnly,
+        external_inbound_allowed: false,
+        write_scope_extends_sandbox: false,
+        can_ask_user: false,
+        can_approve_internal: false,
+        can_approve_human: false,
+        tool_config_authority: ToolConfigAuthority::ReadOnlyFixed,
+        rationale: "内部只读审计子任务：严格只读且禁用 ask.user/ask.agent",
+    },
+    RoleScopeAndToolRule {
+        profile: RoleProfileId::Memory,
+        base_role: ConsoleAgentRole::Memory,
+        subagent_role: None,
+        execution_scope: ExecutionScopeKind::MemoryRootOnly,
+        external_inbound_allowed: false,
+        write_scope_extends_sandbox: false,
+        can_ask_user: false,
+        can_approve_internal: false,
+        can_approve_human: false,
+        tool_config_authority: ToolConfigAuthority::MemoryProposalOnly,
+        rationale: "记忆 Agent：仅写记忆提案，免除工作区路径沙箱阻塞，提案须人类批准入库",
+    },
+    RoleScopeAndToolRule {
+        profile: RoleProfileId::Patrol,
+        base_role: ConsoleAgentRole::Patrol,
+        subagent_role: None,
+        execution_scope: ExecutionScopeKind::ProjectWorkspace,
+        external_inbound_allowed: false,
+        write_scope_extends_sandbox: true,
+        can_ask_user: false,
+        can_approve_internal: false,
+        can_approve_human: false,
+        tool_config_authority: ToolConfigAuthority::ProjectLocal,
+        rationale: "巡检 Agent：评估外部事件池并做可逆稳态处置，异常经 ask.agent 上报",
+    },
+    RoleScopeAndToolRule {
+        profile: RoleProfileId::DesignAuthor,
+        base_role: ConsoleAgentRole::Implicit,
+        subagent_role: None,
+        execution_scope: ExecutionScopeKind::DesignDocOnly,
+        external_inbound_allowed: false,
+        write_scope_extends_sandbox: false,
+        can_ask_user: false,
+        can_approve_internal: false,
+        can_approve_human: false,
+        tool_config_authority: ToolConfigAuthority::ReadOnlyFixed,
+        rationale: "会审主笔：仅可写入指定共享设计文档 writeScope，代码只读",
+    },
+    RoleScopeAndToolRule {
+        profile: RoleProfileId::DesignReadOnly,
+        base_role: ConsoleAgentRole::Implicit,
+        subagent_role: None,
+        execution_scope: ExecutionScopeKind::ReadOnly,
+        external_inbound_allowed: false,
+        write_scope_extends_sandbox: false,
+        can_ask_user: false,
+        can_approve_internal: false,
+        can_approve_human: false,
+        tool_config_authority: ToolConfigAuthority::ReadOnlyFixed,
+        rationale: "会审评审成员：严格只读",
+    },
+];
+
+pub fn resolve_role_profile_id(
+    role: ConsoleAgentRole,
+    subagent_role: Option<SubagentRole>,
+    is_design_agent: bool,
+    has_write_scope: bool,
+) -> RoleProfileId {
+    if is_design_agent {
+        return if has_write_scope {
+            RoleProfileId::DesignAuthor
+        } else {
+            RoleProfileId::DesignReadOnly
+        };
+    }
+    match role {
+        ConsoleAgentRole::Ceo => RoleProfileId::Ceo,
+        ConsoleAgentRole::Explicit => RoleProfileId::Explicit,
+        ConsoleAgentRole::Memory => RoleProfileId::Memory,
+        ConsoleAgentRole::Patrol => RoleProfileId::Patrol,
+        ConsoleAgentRole::Auditor => RoleProfileId::AuditorRole,
+        ConsoleAgentRole::Implicit => match subagent_role {
+            Some(SubagentRole::Worker) => RoleProfileId::Worker,
+            Some(SubagentRole::Planner) => RoleProfileId::Planner,
+            Some(SubagentRole::Reviewer) => RoleProfileId::Reviewer,
+            Some(SubagentRole::Auditor) => RoleProfileId::AuditorSubagent,
+            None => RoleProfileId::Implicit,
+        },
+    }
+}
+
+pub fn lookup_role_scope_and_tool(profile: RoleProfileId) -> &'static RoleScopeAndToolRule {
+    ROLE_SCOPE_AND_TOOL_TABLE
+        .iter()
+        .find(|r| r.profile == profile)
+        .expect("ROLE_SCOPE_AND_TOOL_TABLE covers every RoleProfileId")
+}
+
+pub fn is_external_inbound_role_allowed(role: ConsoleAgentRole) -> bool {
+    let profile = resolve_role_profile_id(role, None, false, false);
+    lookup_role_scope_and_tool(profile).external_inbound_allowed
+}
+
+pub fn should_extend_sandbox_with_write_scope(
+    role: ConsoleAgentRole,
+    subagent_role: Option<SubagentRole>,
+    is_design_agent: bool,
+) -> bool {
+    let profile = resolve_role_profile_id(role, subagent_role, is_design_agent, false);
+    lookup_role_scope_and_tool(profile).write_scope_extends_sandbox
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -438,6 +704,7 @@ pub fn export_approval_authority_matrix_json() -> Value {
     json!({
         "ok": true,
         "sourceOfTruth": "crates/ha-operators/src/fsm/approval_policy_op.rs",
+        "roleScopeAndTools": ROLE_SCOPE_AND_TOOL_TABLE,
         "authorityRules": APPROVAL_AUTHORITY_TABLE,
         "resolutionRules": APPROVAL_RESOLUTION_TABLE,
     })
@@ -586,6 +853,10 @@ mod tests {
         assert!(md.contains("WorkspacePathSandbox"));
         let js = export_approval_authority_matrix_json();
         assert_eq!(
+            js["roleScopeAndTools"].as_array().unwrap().len(),
+            ROLE_SCOPE_AND_TOOL_TABLE.len()
+        );
+        assert_eq!(
             js["authorityRules"].as_array().unwrap().len(),
             APPROVAL_AUTHORITY_TABLE.len()
         );
@@ -593,5 +864,37 @@ mod tests {
             js["resolutionRules"].as_array().unwrap().len(),
             APPROVAL_RESOLUTION_TABLE.len()
         );
+    }
+
+    #[test]
+    fn role_scope_and_tool_table_covers_all_profiles_and_wechat_writescope_fix() {
+        // Worker with assigned writeScope extends sandbox writable roots; Planner/Reviewer remain read-only
+        assert!(should_extend_sandbox_with_write_scope(
+            ConsoleAgentRole::Implicit,
+            Some(SubagentRole::Worker),
+            false
+        ));
+        assert!(!should_extend_sandbox_with_write_scope(
+            ConsoleAgentRole::Implicit,
+            Some(SubagentRole::Planner),
+            false
+        ));
+        assert!(!should_extend_sandbox_with_write_scope(
+            ConsoleAgentRole::Implicit,
+            Some(SubagentRole::Reviewer),
+            false
+        ));
+        assert!(!should_extend_sandbox_with_write_scope(
+            ConsoleAgentRole::Implicit,
+            None,
+            true
+        ));
+        // External inbound strictly stops at Ceo and Explicit
+        assert!(is_external_inbound_role_allowed(ConsoleAgentRole::Ceo));
+        assert!(is_external_inbound_role_allowed(ConsoleAgentRole::Explicit));
+        assert!(!is_external_inbound_role_allowed(ConsoleAgentRole::Implicit));
+        assert!(!is_external_inbound_role_allowed(ConsoleAgentRole::Memory));
+        assert!(!is_external_inbound_role_allowed(ConsoleAgentRole::Patrol));
+        assert!(!is_external_inbound_role_allowed(ConsoleAgentRole::Auditor));
     }
 }

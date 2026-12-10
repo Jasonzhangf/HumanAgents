@@ -21,10 +21,9 @@ pub enum CreateTrustLevel {
     Internal,
 }
 
-/// 外部入站允许的目标角色集合（`BUG-0025`）：跨项目封装红线规定外部颗粒度止步于
+/// 外部入站允许的目标角色真源已统一收口至 `ha_operators::fsm::ROLE_SCOPE_AND_TOOL_TABLE`
+///（`is_external_inbound_role_allowed`）：跨项目封装红线规定外部颗粒度止步于
 /// `<project>:explicit` 与全局 `global:ceo`。
-const EXTERNAL_ALLOWED_ROLES: [ConsoleAgentRole; 2] =
-    [ConsoleAgentRole::Explicit, ConsoleAgentRole::Ceo];
 
 /// 把 `AgentKeyParseError.reason` 投影为人类可读中文文案（`BUG-0025`）。
 ///
@@ -51,7 +50,7 @@ fn assert_external_target_field(field: &str, raw_target: &str) -> Result<(), Ker
             reason: format!("{field}：{}", describe_parse_reason(e.reason)),
         }
     })?;
-    if !EXTERNAL_ALLOWED_ROLES.contains(&canonical.role) {
+    if !ha_operators::fsm::is_external_inbound_role_allowed(canonical.role) {
         return Err(KernelError::InboundRoleForbidden {
             target: raw_target.to_string(),
             reason: format!("{field}：外部入口仅允许 <project>:explicit 与 global:ceo 目标"),

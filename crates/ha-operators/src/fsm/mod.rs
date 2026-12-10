@@ -37,10 +37,12 @@ pub mod turn_tool_policy_op;
 
 pub use approval_policy_op::{
     authorize_approval_resolution, export_approval_authority_matrix_json,
-    export_approval_authority_matrix_markdown, is_role_workspace_sandbox_unrestricted,
-    lookup_approval_policy, resolve_escalation_route, ApprovalPolicyRule,
-    ApprovalResolutionRule, ApprovalRouteTarget, ApprovalTrigger, APPROVAL_AUTHORITY_TABLE,
-    APPROVAL_RESOLUTION_TABLE,
+    export_approval_authority_matrix_markdown, is_external_inbound_role_allowed,
+    is_role_workspace_sandbox_unrestricted, lookup_approval_policy, lookup_role_scope_and_tool,
+    resolve_escalation_route, resolve_role_profile_id, should_extend_sandbox_with_write_scope,
+    ApprovalPolicyRule, ApprovalResolutionDirective, ApprovalResolutionRule, ApprovalRouteTarget,
+    ApprovalTrigger, ExecutionScopeKind, RoleProfileId, RoleScopeAndToolRule, ToolConfigAuthority,
+    APPROVAL_AUTHORITY_TABLE, APPROVAL_RESOLUTION_TABLE, ROLE_SCOPE_AND_TOOL_TABLE,
 };
 pub use board_fsm_op::{classify_board_lane, BoardLane};
 pub use boot_fsm_op::{

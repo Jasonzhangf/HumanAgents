@@ -226,10 +226,27 @@ impl KernelRuntime {
         let save_success_logs = self.save_success_logs_enabled();
         let mut effective_sandbox = self.config.sandbox.clone();
         effective_sandbox.safety_guard = self.get_safety_guard();
-        // Workspace path sandbox exemption is driven strictly by `APPROVAL_AUTHORITY_TABLE`
-        // (destructive-command `safety_guard` always remains enforced).
+        // Workspace path sandbox exemption & writeScope extension are driven strictly by
+        // `APPROVAL_AUTHORITY_TABLE` and `ROLE_SCOPE_AND_TOOL_TABLE` (destructive `safety_guard` always enforced).
         if ha_operators::fsm::is_role_workspace_sandbox_unrestricted(role) {
             effective_sandbox.mode = ha_types::SandboxMode::Unrestricted;
+        }
+        if ha_operators::fsm::should_extend_sandbox_with_write_scope(
+            role,
+            snap.subagent_role,
+            tool_policy.is_design_agent,
+        ) {
+            for p in &snap.write_scope {
+                let clean = p.trim();
+                if !clean.is_empty()
+                    && !effective_sandbox
+                        .extra_allowed_paths
+                        .iter()
+                        .any(|x| x == clean)
+                {
+                    effective_sandbox.extra_allowed_paths.push(clean.to_string());
+                }
+            }
         }
         for p in &snap.approved_extra_paths {
             if !effective_sandbox.extra_allowed_paths.iter().any(|x| x == p) {
@@ -1088,4 +1105,82 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[tokio::test]
+    async fn worker_write_scope_extends_sandbox_beyond_workspace_cwd() {
+        // Use `/Volumes/extension/playground` (outside `$HOME`, `/tmp`, and `main_ws`) so only explicit `writeScope` permits writing.
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let base_tmp = PathBuf::from(format!("/Volumes/extension/playground/ha-ws-test-{id}"));
+        let data_root = base_tmp.join("data");
+        let main_ws = base_tmp.join("main");
+        let ext_worktree = base_tmp.join("ext-worktree");
+        let _ = std::fs::create_dir_all(&data_root);
+        let _ = std::fs::create_dir_all(&main_ws);
+        let _ = std::fs::create_dir_all(&ext_worktree);
+
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(data_root.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        let task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "worker-ext-worktree".into(),
+                    directive: "write into bound writeScope worktree".into(),
+                    project_id: Some("p-wechat".into()),
+                    agent_key: Some("p-wechat:implicit".into()),
+                    workspace_cwd: Some(main_ws.display().to_string()),
+                    subagent_role: Some(ha_types::SubagentRole::Worker),
+                    write_scope: vec![ext_worktree.display().to_string()],
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let tid = task.snapshot.task_id.clone();
+        let holder = "p-wechat:implicit".to_string();
+        let (_tx, mut rx) = watch::channel(false);
+
+        let target_file = ext_worktree.join("Package.swift");
+        let mut args = BTreeMap::new();
+        args.insert("path".into(), Value::String(target_file.display().to_string()));
+        args.insert("content".into(), Value::String("// swift-tools-version: 5.9\n".into()));
+
+        let policy = test_tool_policy(&["write_file"]);
+        let outcome = rt
+            .execute_turn_tools(
+                &tid,
+                &task.snapshot,
+                &holder,
+                ConsoleAgentRole::Implicit,
+                &main_ws,
+                &policy,
+                vec![ToolCall {
+                    call_id: "w-1".into(),
+                    name: "write_file".into(),
+                    arguments: args,
+                }],
+                &json!({}),
+                &mut rx,
+                TurnToolState {
+                    messages: Vec::new(),
+                    turn_file_changes: Vec::new(),
+                    turn_tool_trace: Vec::new(),
+                    last_failed_tool: None,
+                    consecutive_tool_failures: 0,
+                },
+            )
+            .await;
+
+        assert!(
+            target_file.is_file(),
+            "Worker with writeScope must be permitted to write into ext_worktree; output={}",
+            outcome.state.messages[0].content
+        );
+
+        let _ = std::fs::remove_dir_all(&base_tmp);
+    }
 }

@@ -329,6 +329,10 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
     assert_eq!(mat_code, StatusCode::OK, "GET /api/system/approval-matrix must succeed: {mat_body}");
     assert_eq!(mat_body["ok"], true);
     assert!(
+        mat_body["roleScopeAndTools"].as_array().is_some_and(|a| a.len() == 12),
+        "roleScopeAndTools must cover all 12 RoleProfileId entries"
+    );
+    assert!(
         mat_body["authorityRules"].as_array().is_some_and(|a| !a.is_empty()),
         "authorityRules must be non-empty"
     );
