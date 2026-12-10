@@ -160,19 +160,7 @@ pub struct WorkspaceRegistry {
     pub workspaces: Vec<WorkspaceNode>,
 }
 fn to_semantic_stage(status: TaskStatus, stage: Option<TaskStage>) -> &'static str {
-    if status == TaskStatus::ReadyForReview || stage == Some(TaskStage::ReadyForReview) {
-        return "待创建者验收";
-    }
-    match status {
-        TaskStatus::Created | TaskStatus::Queued => "已派发待执行",
-        TaskStatus::Running => "执行中",
-        TaskStatus::Waiting => "等待补充信息",
-        TaskStatus::Blocked => "受阻待协调",
-        TaskStatus::Stopped => "已收拢停止",
-        TaskStatus::Succeeded => "已完成",
-        TaskStatus::Failed => "执行失败",
-        TaskStatus::ReadyForReview => "待创建者验收",
-    }
+    ha_operators::status_projection_op::resolve_task_semantic_stage(status, stage)
 }
 
 impl KernelRuntime {
@@ -196,15 +184,11 @@ impl KernelRuntime {
         st: &crate::RuntimeState,
         t: &TaskSnapshot,
     ) -> TaskStatus {
-        if st.active.contains(&t.task_id) && t.status != TaskStatus::Waiting {
-            TaskStatus::Running
-        } else if st.queue.iter().any(|id| id == &t.task_id) {
-            TaskStatus::Queued
-        } else if matches!(t.status, TaskStatus::Running | TaskStatus::Queued) {
-            TaskStatus::Stopped
-        } else {
-            t.status
-        }
+        ha_operators::status_projection_op::resolve_effective_task_status(
+            t.status,
+            st.active.contains(&t.task_id),
+            st.queue.iter().any(|id| id == &t.task_id),
+        )
     }
 
     #[cfg(test)]
@@ -214,9 +198,8 @@ impl KernelRuntime {
     ) -> bool {
         !t.archived
             && t.stage != Some(TaskStage::Closed)
-            && matches!(
+            && ha_operators::status_projection_op::is_live_task_status(
                 Self::effective_task_status_in_state(st, t),
-                TaskStatus::Running | TaskStatus::Queued
             )
     }
 

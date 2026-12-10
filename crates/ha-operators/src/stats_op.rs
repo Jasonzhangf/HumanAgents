@@ -1,5 +1,107 @@
+use ha_types::{ConsoleAgentRole, SubagentRole};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoleUsageProfileRow {
+    pub role: ConsoleAgentRole,
+    pub agent_category: &'static str,
+    pub default_work_role: &'static str,
+    pub allow_subagent_override: bool,
+}
+
+// @table:protocols object=RoleUsage module=stats
+pub const ROLE_USAGE_PROFILE_TABLE: &[RoleUsageProfileRow] = &[
+    RoleUsageProfileRow {
+        role: ConsoleAgentRole::Ceo,
+        agent_category: "ceo",
+        default_work_role: "interaction",
+        allow_subagent_override: true,
+    },
+    RoleUsageProfileRow {
+        role: ConsoleAgentRole::Explicit,
+        agent_category: "explicit",
+        default_work_role: "interaction",
+        allow_subagent_override: true,
+    },
+    RoleUsageProfileRow {
+        role: ConsoleAgentRole::Implicit,
+        agent_category: "implicit",
+        default_work_role: "orchestration",
+        allow_subagent_override: true,
+    },
+    RoleUsageProfileRow {
+        role: ConsoleAgentRole::Memory,
+        agent_category: "memory",
+        default_work_role: "memory",
+        allow_subagent_override: false,
+    },
+    RoleUsageProfileRow {
+        role: ConsoleAgentRole::Patrol,
+        agent_category: "patrol",
+        default_work_role: "patrol",
+        allow_subagent_override: true,
+    },
+    RoleUsageProfileRow {
+        role: ConsoleAgentRole::Auditor,
+        agent_category: "auditor",
+        default_work_role: "auditor",
+        allow_subagent_override: true,
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubagentWorkRoleRow {
+    pub subagent_role: SubagentRole,
+    pub work_role: &'static str,
+}
+
+// @table:protocols object=SubagentWorkRole module=stats
+pub const SUBAGENT_WORK_ROLE_TABLE: &[SubagentWorkRoleRow] = &[
+    SubagentWorkRoleRow {
+        subagent_role: SubagentRole::Planner,
+        work_role: "planner",
+    },
+    SubagentWorkRoleRow {
+        subagent_role: SubagentRole::Worker,
+        work_role: "worker",
+    },
+    SubagentWorkRoleRow {
+        subagent_role: SubagentRole::Reviewer,
+        work_role: "reviewer",
+    },
+    SubagentWorkRoleRow {
+        subagent_role: SubagentRole::Auditor,
+        work_role: "auditor",
+    },
+];
+
+/// Single authoritative table-driven classifier for usage ledger `(agent_category, work_role)`.
+pub fn classify_usage_role(
+    role: ConsoleAgentRole,
+    subagent_role: Option<SubagentRole>,
+    has_parent_task: bool,
+) -> (&'static str, &'static str) {
+    let profile = ROLE_USAGE_PROFILE_TABLE
+        .iter()
+        .find(|row| row.role == role)
+        .expect("ROLE_USAGE_PROFILE_TABLE must cover every ConsoleAgentRole");
+    let agent_category =
+        if profile.allow_subagent_override && (subagent_role.is_some() || has_parent_task) {
+            "subagent"
+        } else {
+            profile.agent_category
+        };
+    let work_role = subagent_role
+        .and_then(|sr| {
+            SUBAGENT_WORK_ROLE_TABLE
+                .iter()
+                .find(|row| row.subagent_role == sr)
+                .map(|row| row.work_role)
+        })
+        .unwrap_or(profile.default_work_role);
+    (agent_category, work_role)
+}
 
 /// Single immutable usage record persisted to `~/.humanagent/stats/usage.jsonl`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1591,6 +1693,37 @@ mod tests {
         assert!(
             attrs.iter().any(|a| a.code == "prefix_floor_stuck" && a.sample_task_ids.contains(&"task-floor".to_string())),
             "expected prefix_floor_stuck attribution, got: {attrs:?}"
+        );
+    }
+
+    #[test]
+    fn role_usage_profile_table_covers_all_roles_and_subagent_override() {
+        for role in [
+            ConsoleAgentRole::Ceo,
+            ConsoleAgentRole::Explicit,
+            ConsoleAgentRole::Implicit,
+            ConsoleAgentRole::Memory,
+            ConsoleAgentRole::Patrol,
+            ConsoleAgentRole::Auditor,
+        ] {
+            let (cat, work) = classify_usage_role(role, None, false);
+            assert!(!cat.is_empty() && !work.is_empty());
+        }
+        assert_eq!(
+            classify_usage_role(ConsoleAgentRole::Memory, Some(SubagentRole::Worker), true),
+            ("memory", "worker")
+        );
+        assert_eq!(
+            classify_usage_role(ConsoleAgentRole::Implicit, Some(SubagentRole::Planner), true),
+            ("subagent", "planner")
+        );
+        assert_eq!(
+            classify_usage_role(ConsoleAgentRole::Explicit, None, true),
+            ("subagent", "interaction")
+        );
+        assert_eq!(
+            classify_usage_role(ConsoleAgentRole::Implicit, None, false),
+            ("implicit", "orchestration")
         );
     }
 }

@@ -1,6 +1,6 @@
 use ha_types::{
-    project_id_from_agent_key, AgentRuntimeStatus, SubagentRole, TaskSnapshot, TaskStatus,
-    DEFAULT_CEO_AGENT_KEY, DEFAULT_GLOBAL_PROJECT_ID,
+    project_id_from_agent_key, AgentRuntimeStatus, SubagentRole, TaskSnapshot, TaskStage,
+    TaskStatus, DEFAULT_CEO_AGENT_KEY, DEFAULT_GLOBAL_PROJECT_ID,
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -50,12 +50,239 @@ pub const AGENT_RUNTIME_STATUS_TABLE: &[AgentRuntimeStatusRule] = &[
     },
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskStatusClassificationRow {
+    pub status: TaskStatus,
+    pub semantic_stage_zh: &'static str,
+    pub is_live: bool,
+    pub is_attention: bool,
+    pub is_orphan_live_candidate: bool,
+    pub is_abnormal_child_alert: bool,
+    pub abnormal_child_label_zh: Option<&'static str>,
+    pub is_child_wave_success: bool,
+    pub child_wave_outcome_str: &'static str,
+    pub is_parent_terminal_for_review: bool,
+    pub is_orphan_review_candidate: bool,
+    pub is_provider_error_candidate: bool,
+}
+
+// @table:decisions object=TaskStatusClassification module=status-projection
+pub const TASK_STATUS_CLASSIFICATION_TABLE: &[TaskStatusClassificationRow] = &[
+    TaskStatusClassificationRow {
+        status: TaskStatus::Created,
+        semantic_stage_zh: "已派发待执行",
+        is_live: false,
+        is_attention: false,
+        is_orphan_live_candidate: false,
+        is_abnormal_child_alert: false,
+        abnormal_child_label_zh: None,
+        is_child_wave_success: false,
+        child_wave_outcome_str: "failed",
+        is_parent_terminal_for_review: false,
+        is_orphan_review_candidate: false,
+        is_provider_error_candidate: false,
+    },
+    TaskStatusClassificationRow {
+        status: TaskStatus::Queued,
+        semantic_stage_zh: "已派发待执行",
+        is_live: true,
+        is_attention: false,
+        is_orphan_live_candidate: true,
+        is_abnormal_child_alert: false,
+        abnormal_child_label_zh: None,
+        is_child_wave_success: false,
+        child_wave_outcome_str: "failed",
+        is_parent_terminal_for_review: false,
+        is_orphan_review_candidate: false,
+        is_provider_error_candidate: false,
+    },
+    TaskStatusClassificationRow {
+        status: TaskStatus::Running,
+        semantic_stage_zh: "执行中",
+        is_live: true,
+        is_attention: false,
+        is_orphan_live_candidate: true,
+        is_abnormal_child_alert: false,
+        abnormal_child_label_zh: None,
+        is_child_wave_success: false,
+        child_wave_outcome_str: "failed",
+        is_parent_terminal_for_review: false,
+        is_orphan_review_candidate: false,
+        is_provider_error_candidate: false,
+    },
+    TaskStatusClassificationRow {
+        status: TaskStatus::Waiting,
+        semantic_stage_zh: "等待补充信息",
+        is_live: false,
+        is_attention: true,
+        is_orphan_live_candidate: false,
+        is_abnormal_child_alert: false,
+        abnormal_child_label_zh: None,
+        is_child_wave_success: false,
+        child_wave_outcome_str: "failed",
+        is_parent_terminal_for_review: false,
+        is_orphan_review_candidate: false,
+        is_provider_error_candidate: false,
+    },
+    TaskStatusClassificationRow {
+        status: TaskStatus::Blocked,
+        semantic_stage_zh: "受阻待协调",
+        is_live: false,
+        is_attention: true,
+        is_orphan_live_candidate: false,
+        is_abnormal_child_alert: false,
+        abnormal_child_label_zh: None,
+        is_child_wave_success: false,
+        child_wave_outcome_str: "failed",
+        is_parent_terminal_for_review: false,
+        is_orphan_review_candidate: false,
+        is_provider_error_candidate: false,
+    },
+    TaskStatusClassificationRow {
+        status: TaskStatus::Stopped,
+        semantic_stage_zh: "已收拢停止",
+        is_live: false,
+        is_attention: false,
+        is_orphan_live_candidate: false,
+        is_abnormal_child_alert: true,
+        abnormal_child_label_zh: Some("已停止"),
+        is_child_wave_success: false,
+        child_wave_outcome_str: "failed",
+        is_parent_terminal_for_review: true,
+        is_orphan_review_candidate: false,
+        is_provider_error_candidate: false,
+    },
+    TaskStatusClassificationRow {
+        status: TaskStatus::Succeeded,
+        semantic_stage_zh: "已完成",
+        is_live: false,
+        is_attention: false,
+        is_orphan_live_candidate: false,
+        is_abnormal_child_alert: false,
+        abnormal_child_label_zh: None,
+        is_child_wave_success: true,
+        child_wave_outcome_str: "succeeded",
+        is_parent_terminal_for_review: true,
+        is_orphan_review_candidate: false,
+        is_provider_error_candidate: false,
+    },
+    TaskStatusClassificationRow {
+        status: TaskStatus::Failed,
+        semantic_stage_zh: "执行失败",
+        is_live: false,
+        is_attention: false,
+        is_orphan_live_candidate: false,
+        is_abnormal_child_alert: true,
+        abnormal_child_label_zh: Some("已失败"),
+        is_child_wave_success: false,
+        child_wave_outcome_str: "failed",
+        is_parent_terminal_for_review: true,
+        is_orphan_review_candidate: false,
+        is_provider_error_candidate: true,
+    },
+    TaskStatusClassificationRow {
+        status: TaskStatus::ReadyForReview,
+        semantic_stage_zh: "待创建者验收",
+        is_live: false,
+        is_attention: false,
+        is_orphan_live_candidate: false,
+        is_abnormal_child_alert: false,
+        abnormal_child_label_zh: None,
+        is_child_wave_success: true,
+        child_wave_outcome_str: "succeeded",
+        is_parent_terminal_for_review: false,
+        is_orphan_review_candidate: true,
+        is_provider_error_candidate: false,
+    },
+];
+
+pub fn classify_task_status(status: TaskStatus) -> &'static TaskStatusClassificationRow {
+    TASK_STATUS_CLASSIFICATION_TABLE
+        .iter()
+        .find(|row| row.status == status)
+        .expect("TASK_STATUS_CLASSIFICATION_TABLE must cover every TaskStatus")
+}
+
+pub fn resolve_task_semantic_stage(status: TaskStatus, stage: Option<TaskStage>) -> &'static str {
+    let effective = if stage == Some(TaskStage::ReadyForReview) {
+        TaskStatus::ReadyForReview
+    } else {
+        status
+    };
+    classify_task_status(effective).semantic_stage_zh
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EffectiveTaskStatusRule {
+    pub in_active: Option<bool>,
+    pub in_queue: Option<bool>,
+    pub persisted_is_waiting: Option<bool>,
+    pub persisted_is_live: Option<bool>,
+    pub resolved: Option<TaskStatus>,
+}
+
+// @table:decisions object=EffectiveTaskStatus module=status-projection
+pub const EFFECTIVE_TASK_STATUS_TABLE: &[EffectiveTaskStatusRule] = &[
+    EffectiveTaskStatusRule {
+        in_active: Some(true),
+        in_queue: None,
+        persisted_is_waiting: Some(false),
+        persisted_is_live: None,
+        resolved: Some(TaskStatus::Running),
+    },
+    EffectiveTaskStatusRule {
+        in_active: None,
+        in_queue: Some(true),
+        persisted_is_waiting: None,
+        persisted_is_live: None,
+        resolved: Some(TaskStatus::Queued),
+    },
+    EffectiveTaskStatusRule {
+        in_active: Some(false),
+        in_queue: Some(false),
+        persisted_is_waiting: None,
+        persisted_is_live: Some(true),
+        resolved: Some(TaskStatus::Stopped),
+    },
+    EffectiveTaskStatusRule {
+        in_active: None,
+        in_queue: None,
+        persisted_is_waiting: None,
+        persisted_is_live: None,
+        resolved: None,
+    },
+];
+
+/// Single authoritative table-driven resolver for in-memory effective task status.
+pub fn resolve_effective_task_status(
+    persisted: TaskStatus,
+    in_active: bool,
+    in_queue: bool,
+) -> TaskStatus {
+    let persisted_is_waiting = persisted == TaskStatus::Waiting;
+    let persisted_is_live = classify_task_status(persisted).is_live;
+    EFFECTIVE_TASK_STATUS_TABLE
+        .iter()
+        .find(|rule| {
+            rule.in_active.map_or(true, |v| v == in_active)
+                && rule.in_queue.map_or(true, |v| v == in_queue)
+                && rule
+                    .persisted_is_waiting
+                    .map_or(true, |v| v == persisted_is_waiting)
+                && rule
+                    .persisted_is_live
+                    .map_or(true, |v| v == persisted_is_live)
+        })
+        .and_then(|rule| rule.resolved)
+        .unwrap_or(persisted)
+}
+
 pub fn is_live_task_status(status: TaskStatus) -> bool {
-    matches!(status, TaskStatus::Running | TaskStatus::Queued)
+    classify_task_status(status).is_live
 }
 
 pub fn is_attention_task_status(status: TaskStatus) -> bool {
-    matches!(status, TaskStatus::Waiting | TaskStatus::Blocked)
+    classify_task_status(status).is_attention
 }
 
 /// Deterministically attribute a task to exactly ONE registered `(project_id, agent_key)` pair
@@ -361,5 +588,67 @@ pub fn project_authoritative_status_snapshot_with_active(
         },
         projects: proj_map,
         agents: agent_map,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_status_classification_table_covers_all_statuses() {
+        let all = [
+            TaskStatus::Created,
+            TaskStatus::Queued,
+            TaskStatus::Running,
+            TaskStatus::Waiting,
+            TaskStatus::Blocked,
+            TaskStatus::Stopped,
+            TaskStatus::Succeeded,
+            TaskStatus::Failed,
+            TaskStatus::ReadyForReview,
+        ];
+        assert_eq!(TASK_STATUS_CLASSIFICATION_TABLE.len(), all.len());
+        for st in all {
+            let row = classify_task_status(st);
+            assert_eq!(row.status, st);
+            assert!(!row.semantic_stage_zh.is_empty());
+        }
+        assert_eq!(
+            resolve_task_semantic_stage(TaskStatus::Running, Some(TaskStage::ReadyForReview)),
+            "待创建者验收"
+        );
+        assert_eq!(
+            resolve_task_semantic_stage(TaskStatus::Running, None),
+            "执行中"
+        );
+    }
+
+    #[test]
+    fn effective_task_status_table_enforces_in_memory_truth() {
+        assert_eq!(
+            resolve_effective_task_status(TaskStatus::Running, false, false),
+            TaskStatus::Stopped
+        );
+        assert_eq!(
+            resolve_effective_task_status(TaskStatus::Queued, false, false),
+            TaskStatus::Stopped
+        );
+        assert_eq!(
+            resolve_effective_task_status(TaskStatus::Created, true, false),
+            TaskStatus::Running
+        );
+        assert_eq!(
+            resolve_effective_task_status(TaskStatus::Waiting, true, false),
+            TaskStatus::Waiting
+        );
+        assert_eq!(
+            resolve_effective_task_status(TaskStatus::Created, false, true),
+            TaskStatus::Queued
+        );
+        assert_eq!(
+            resolve_effective_task_status(TaskStatus::Succeeded, false, false),
+            TaskStatus::Succeeded
+        );
     }
 }

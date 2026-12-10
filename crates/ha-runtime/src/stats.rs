@@ -1,9 +1,10 @@
 use crate::KernelRuntime;
 use chrono::{Datelike, Duration, NaiveDate, TimeZone, Utc};
 use ha_operators::stats_op::{
-    aggregate_usage_stats_with_known_patterns, KnownCachePattern, StatsFilter, UsageLedgerRecord,
+    aggregate_usage_stats_with_known_patterns, classify_usage_role, KnownCachePattern, StatsFilter,
+    UsageLedgerRecord,
 };
-use ha_types::{ConsoleAgentRole, SubagentRole, TaskSnapshot};
+use ha_types::{ConsoleAgentRole, TaskSnapshot};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -48,35 +49,11 @@ pub fn classify_task_agent_and_role(
     holder: &str,
     snap: &TaskSnapshot,
 ) -> (&'static str, &'static str) {
-    let role = ConsoleAgentRole::from_agent_key(holder);
-    let agent_category = if role == ConsoleAgentRole::Memory {
-        "memory"
-    } else if snap.subagent_role.is_some() || snap.parent_task_id.is_some() {
-        "subagent"
-    } else {
-        match role {
-            ConsoleAgentRole::Ceo => "ceo",
-            ConsoleAgentRole::Explicit => "explicit",
-            ConsoleAgentRole::Implicit => "implicit",
-            ConsoleAgentRole::Memory => "memory",
-            ConsoleAgentRole::Patrol => "patrol",
-            ConsoleAgentRole::Auditor => "auditor",
-        }
-    };
-    let work_role = match snap.subagent_role {
-        Some(SubagentRole::Planner) => "planner",
-        Some(SubagentRole::Worker) => "worker",
-        Some(SubagentRole::Reviewer) => "reviewer",
-        Some(SubagentRole::Auditor) => "auditor",
-        None => match role {
-            ConsoleAgentRole::Memory => "memory",
-            ConsoleAgentRole::Implicit => "orchestration",
-            ConsoleAgentRole::Patrol => "patrol",
-            ConsoleAgentRole::Auditor => "auditor",
-            ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit => "interaction",
-        },
-    };
-    (agent_category, work_role)
+    classify_usage_role(
+        ConsoleAgentRole::from_agent_key(holder),
+        snap.subagent_role,
+        snap.parent_task_id.is_some(),
+    )
 }
 
 fn parse_date_bounds(
@@ -338,15 +315,9 @@ impl KernelRuntime {
                     .and_then(|tid| task_map.get(tid))
                     .cloned()
                     .unwrap_or_else(|| {
-                        let role = ConsoleAgentRole::from_agent_key(&agent_key);
-                        match role {
-                            ConsoleAgentRole::Ceo => ("ceo".into(), "interaction".into(), None),
-                            ConsoleAgentRole::Explicit => ("explicit".into(), "interaction".into(), None),
-                            ConsoleAgentRole::Implicit => ("implicit".into(), "orchestration".into(), None),
-                            ConsoleAgentRole::Memory => ("memory".into(), "memory".into(), None),
-                            ConsoleAgentRole::Patrol => ("patrol".into(), "patrol".into(), None),
-                            ConsoleAgentRole::Auditor => ("auditor".into(), "auditor".into(), None),
-                        }
+                        let (cat, work) =
+                            classify_usage_role(ConsoleAgentRole::from_agent_key(&agent_key), None, false);
+                        (cat.into(), work.into(), None)
                     });
                 let provider_id = task_pid
                     .as_deref()

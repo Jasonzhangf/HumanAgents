@@ -19,7 +19,8 @@ impl KernelRuntime {
                 .filter(|t| {
                     !t.archived
                         && t.stage != Some(TaskStage::Closed)
-                        && matches!(t.status, TaskStatus::Running | TaskStatus::Queued)
+                        && ha_operators::status_projection_op::classify_task_status(t.status)
+                            .is_orphan_live_candidate
                         && !st.active.contains(&t.task_id)
                         && !st.queue.iter().any(|q| q == &t.task_id)
                 })
@@ -85,7 +86,8 @@ impl KernelRuntime {
                 .values()
                 .filter_map(|child| {
                     if child.archived
-                        || !matches!(child.status, TaskStatus::Stopped | TaskStatus::Failed)
+                        || !ha_operators::status_projection_op::classify_task_status(child.status)
+                            .is_abnormal_child_alert
                     {
                         return None;
                     }
@@ -119,11 +121,9 @@ impl KernelRuntime {
                 }
                 st.patrol_woken_parents.insert(sig, "notified".into());
             }
-            let st_label = if status == TaskStatus::Stopped {
-                "已停止"
-            } else {
-                "已失败"
-            };
+            let st_label = ha_operators::status_projection_op::classify_task_status(status)
+                .abnormal_child_label_zh
+                .unwrap_or("已失败");
             let notice = format!(
                 "[子任务异常通知 · 无需巡航] 子任务「{title}」（{cid}）已变为「{st_label}」。请父任务（{pid}）立即检查并决定调用 task.resume 恢复、重派替代子任务，或将其收口。"
             );
@@ -235,7 +235,10 @@ impl KernelRuntime {
             }
             let ok_cnt = kids
                 .iter()
-                .filter(|k| matches!(k.status, TaskStatus::Succeeded | TaskStatus::ReadyForReview))
+                .filter(|k| {
+                    ha_operators::status_projection_op::classify_task_status(k.status)
+                        .is_child_wave_success
+                })
                 .count();
             let fail_cnt = kids.len() - ok_cnt;
             let child_lines: Vec<String> = kids
@@ -322,11 +325,9 @@ impl KernelRuntime {
                         .chars()
                         .take(220)
                         .collect();
-                    let status_str = if matches!(k.status, TaskStatus::Succeeded | TaskStatus::ReadyForReview) {
-                        "succeeded"
-                    } else {
-                        "failed"
-                    };
+                    let status_str =
+                        ha_operators::status_projection_op::classify_task_status(k.status)
+                            .child_wave_outcome_str;
                     json!({
                         "taskId": k.task_id,
                         "title": k.title,
@@ -405,18 +406,17 @@ impl KernelRuntime {
                             .map(|p| {
                                 p.archived
                                     || p.stage == Some(TaskStage::Closed)
-                                    || matches!(
+                                    || ha_operators::status_projection_op::classify_task_status(
                                         p.status,
-                                        TaskStatus::Succeeded
-                                            | TaskStatus::Failed
-                                            | TaskStatus::Stopped
                                     )
+                                    .is_parent_terminal_for_review
                             })
                             .unwrap_or(true),
                     };
                     !t.archived
                         && t.stage != Some(TaskStage::Closed)
-                        && t.status == TaskStatus::ReadyForReview
+                        && ha_operators::status_projection_op::classify_task_status(t.status)
+                            .is_orphan_review_candidate
                         && parent_cannot_wake
                         && !st.active.contains(&t.task_id)
                         && !st.queue.iter().any(|q| q == &t.task_id)
@@ -656,7 +656,8 @@ impl KernelRuntime {
                     .values()
                     .filter(|t| {
                         !t.archived
-                            && t.status == TaskStatus::Failed
+                            && ha_operators::status_projection_op::classify_task_status(t.status)
+                                .is_provider_error_candidate
                             && (t.ticket_id.as_deref() == Some(tkt.ticket_id.as_str())
                                 || (t.agent_key.as_deref() == Some(holder.as_str())
                                     && t.updated_at >= tkt.created_at))
