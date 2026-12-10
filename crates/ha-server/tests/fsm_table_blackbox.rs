@@ -340,4 +340,88 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
         mat_body["resolutionRules"].as_array().is_some_and(|a| !a.is_empty()),
         "resolutionRules must be non-empty"
     );
+
+    // =========================================================================
+    // Table 6: Live Executable DAG Tables & Runtime-Modifiable Policy Table API
+    // =========================================================================
+    let dag_res = client
+        .get(format!("{}/api/system/dag-tables", srv.base))
+        .send()
+        .await
+        .expect("GET /api/system/dag-tables");
+    assert_eq!(dag_res.status(), StatusCode::OK);
+    let dag_body: Value = dag_res.json().await.unwrap();
+    assert_eq!(dag_body["ok"], true);
+    let dag_tables = dag_body["tables"].as_array().expect("dag tables array");
+    assert!(dag_tables.iter().any(|t| {
+        t["id"] == "tool_exec_gate"
+            && t["mermaid"]
+                .as_str()
+                .is_some_and(|m| m.contains("flowchart TD"))
+    }));
+    assert!(dag_tables.iter().any(|t| {
+        t["id"] == "task_create_dispatch"
+            && t["mermaid"]
+                .as_str()
+                .is_some_and(|m| m.contains("persist_and_register_worktree"))
+    }));
+
+    // Dynamically modify runtime permission policy table without restart
+    let put_ok = client
+        .put(format!("{}/api/system/policy-table", srv.base))
+        .json(&json!({
+            "roleSandboxUnrestricted": { "implicit": true },
+            "roleWriteScopeExtendsSandbox": { "worker": true },
+            "approvalRouteOverrides": []
+        }))
+        .send()
+        .await
+        .expect("PUT /api/system/policy-table valid");
+    assert_eq!(put_ok.status(), StatusCode::OK);
+    let put_ok_body: Value = put_ok.json().await.unwrap();
+    assert_eq!(
+        put_ok_body["runtimeOverrides"]["roleSandboxUnrestricted"]["implicit"],
+        true
+    );
+
+    // Verify GET /api/system/policy-table reflects the live update immediately
+    let get_pol: Value = client
+        .get(format!("{}/api/system/policy-table", srv.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        get_pol["runtimeOverrides"]["roleSandboxUnrestricted"]["implicit"],
+        true
+    );
+
+    // Fail-closed: unknown role or bypassing DestructiveCapability must return 400
+    let put_bad_role = client
+        .put(format!("{}/api/system/policy-table", srv.base))
+        .json(&json!({
+            "roleSandboxUnrestricted": { "unknown_role_xyz": true }
+        }))
+        .send()
+        .await
+        .expect("PUT /api/system/policy-table bad role");
+    assert_eq!(put_bad_role.status(), StatusCode::BAD_REQUEST);
+
+    let put_bad_destructive = client
+        .put(format!("{}/api/system/policy-table", srv.base))
+        .json(&json!({
+            "approvalRouteOverrides": [{
+                "role": "implicit",
+                "trigger": "destructive_capability",
+                "route": "self_decide_no_approval",
+                "requiresHuman": false,
+                "rationale": "should fail closed"
+            }]
+        }))
+        .send()
+        .await
+        .expect("PUT /api/system/policy-table bad destructive");
+    assert_eq!(put_bad_destructive.status(), StatusCode::BAD_REQUEST);
 }

@@ -9,10 +9,10 @@
 //! first to verify which rule matched and whether the policy needs adjustment.
 
 use ha_types::{ApprovalChannel, BlockedCapability, ConsoleAgentRole, SubagentRole};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RoleProfileId {
     Ceo,
@@ -278,7 +278,7 @@ pub fn should_extend_sandbox_with_write_scope(
     lookup_role_scope_and_tool(profile).write_scope_extends_sandbox
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalTrigger {
     AskUser,
@@ -289,7 +289,7 @@ pub enum ApprovalTrigger {
     TaskCloseSelfOrChild,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalRouteTarget {
     /// Role is authorized to act directly without any approval prompt.

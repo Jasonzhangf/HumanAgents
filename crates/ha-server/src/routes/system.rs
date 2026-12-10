@@ -30,9 +30,55 @@ pub async fn get_daemon_permissions(State(st): State<AppState>) -> Json<Value> {
     Json(res)
 }
 
-/// Live code-generated single-source-of-truth approval, sandbox, and review authority matrix.
-pub async fn get_system_approval_matrix() -> Json<Value> {
-    Json(ha_operators::fsm::export_approval_authority_matrix_json())
+/// Live code-generated single-source-of-truth approval, sandbox, and review authority matrix
+/// (enriched with any active runtime policy table overrides).
+pub async fn get_system_approval_matrix(State(st): State<AppState>) -> Json<Value> {
+    let mut base = ha_operators::fsm::export_approval_authority_matrix_json();
+    if let Some(obj) = base.as_object_mut() {
+        obj.insert(
+            "runtimeOverrides".into(),
+            json!(st.runtime.get_runtime_policy_overrides()),
+        );
+    }
+    Json(base)
+}
+
+/// Live executable SESE DAG wiring tables (JSON + Mermaid generated from the running tables).
+pub async fn get_system_dag_tables() -> Json<Value> {
+    Json(ha_operators::fsm::export_runtime_dag_tables_json())
+}
+
+/// Effective permission & approval policy table (compiled baseline + live runtime overrides).
+pub async fn get_system_policy_table(State(st): State<AppState>) -> Json<Value> {
+    let overrides = st.runtime.get_runtime_policy_overrides();
+    Json(ha_operators::fsm::export_effective_policy_table_json(
+        &overrides,
+    ))
+}
+
+/// Dynamically updates and persists the live runtime permission/sandbox/approval policy table.
+/// Fails closed on unknown roles/profiles or attempts to bypass `DestructiveCapability`.
+pub async fn put_system_policy_table(
+    State(st): State<AppState>,
+    Json(ov): Json<ha_operators::fsm::RuntimePolicyTableOverride>,
+) -> Response {
+    match st
+        .runtime
+        .set_runtime_policy_overrides(ov, Some("runtime_api"))
+    {
+        Ok(saved) => (
+            StatusCode::OK,
+            Json(ha_operators::fsm::export_effective_policy_table_json(
+                &saved,
+            )),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 #[derive(Deserialize)]

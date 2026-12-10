@@ -191,313 +191,365 @@ impl KernelRuntime {
 
     pub fn create_task(
         self: &Arc<Self>,
-        mut input: TaskCreateInput,
+        input: TaskCreateInput,
         auto_dispatch: bool,
         trust: CreateTrustLevel,
     ) -> Result<ProjectedTask, KernelError> {
-        // 0) Inbound role gate (`BUG-0025`): the single creation entry carries its trust level, so
-        //    no caller can reach task creation without deciding it. The check runs before any
-        //    session reuse, journal append or enqueue side effect.
-        if trust == CreateTrustLevel::External {
-            assert_external_target_allowed(&input)?;
-        }
-        // 0b) 3-Layer Category Coupling Gate (`BugKind <-> Ticket.kind <-> TaskKind / TaskCategory`):
-        //     When bound to a Ticket, infer missing `task_kind` from `ticket.kind` and forbid
-        //     attaching `Coding`/`Debug` business tasks onto lightweight `simple`/`fast`/`search` tickets.
-        let effective_category = input
-            .task_category
-            .unwrap_or(ha_types::TaskCategory::Standard);
-        if let Some(ref bound_tid) = input
-            .ticket_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-        {
-            if let Some(tkt) = self
-                .list_structured_tickets(None)
-                .into_iter()
-                .find(|t| t.ticket_id == *bound_tid)
-            {
-                if input.task_kind.is_none() {
-                    input.task_kind = Some(
-                        ha_operators::fsm::default_task_kind_for_ticket(&tkt.kind)
-                            .map_err(KernelError::Invalid)?,
-                    );
-                }
-                ha_operators::fsm::validate_task_ticket_kind_coupling(
-                    effective_category,
-                    input.task_kind,
-                    Some(&tkt.kind),
-                    !tkt.bug_ids.is_empty(),
-                )
-                .map_err(KernelError::Invalid)?;
+        struct CreateDagErr(KernelError);
+        impl From<String> for CreateDagErr {
+            fn from(s: String) -> Self {
+                Self(KernelError::Invalid(s))
             }
         }
-        // 1) Explicit / CEO Single Persistent Main Session Law:
-        //    Every Explicit Agent and CEO has ONE canonical Main Session. Unless explicitly
-        //    creating a side topic, ALL new user requests, tickets, and restarts reuse/reopen
-        //    that single Main Session instead of spawning a new session each time.
-        // 2) Implicit Agent 3-Step Session Routing & Reuse Law (max 8 live sessions/project):
-        //    Step 1: Route to live session holding the ticket (or matching topic).
-        //    Step 2: Wake/reopen a same-day historical session (or closed session bound to an
-        //            unresolved ticket).
-        //    Step 3: Only open a new Implicit session if Steps 1 & 2 miss.
-        if auto_dispatch && input.subagent_role.is_none() {
-            let raw_target_key = input
-                .agent_key
-                .as_deref()
-                .or(input.initial_owner.as_deref())
-                .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
-            let canonical_target_owned = if raw_target_key.starts_with("remote:") {
-                input
-                    .project_id
-                    .as_deref()
-                    .filter(|p| !p.trim().is_empty() && *p != ha_types::DEFAULT_GLOBAL_PROJECT_ID)
-                    .map(|pid| ha_types::default_explicit_agent_for_project(pid))
-                    .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string())
-            } else {
-                raw_target_key.to_string()
-            };
-            let target_key = canonical_target_owned.as_str();
-            let target_role = ConsoleAgentRole::from_agent_key(target_key);
-            if matches!(
-                target_role,
-                ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
-            ) {
-                let existing_main = {
-                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                    let is_for_target = |t: &&TaskSnapshot| {
-                        !t.archived && t.agent_key.as_deref() == Some(target_key)
-                    };
-                    // Prefer currently live main session; otherwise reuse/reopen the latest main session
-                    st.tasks
-                        .values()
-                        .filter(|t| {
-                            is_for_target(t)
-                                && t.stage != Some(TaskStage::Closed)
-                                && matches!(
-                                    t.status,
-                                    TaskStatus::Created
-                                        | TaskStatus::Queued
-                                        | TaskStatus::Running
-                                        | TaskStatus::Waiting
-                                        | TaskStatus::Blocked
-                                )
-                        })
-                        .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
-                        .or_else(|| {
-                            st.tasks
-                                .values()
-                                .filter(|t| is_for_target(t))
-                                .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
-                        })
-                        .map(|t| {
-                            (
-                                t.task_id.clone(),
-                                t.status,
-                                t.stage == Some(TaskStage::Closed),
-                            )
-                        })
-                };
-                if let Some((existing_tid, existing_status, existing_closed)) = existing_main {
-                    return self.reuse_or_reopen_session(
-                        &existing_tid,
-                        existing_status,
-                        existing_closed,
-                        &input.title,
-                        &input.directive,
-                        input.ticket_id.as_deref(),
-                        &input.images,
-                        "复用唯一显式主 Session",
-                    );
-                }
-            } else if target_role == ConsoleAgentRole::Implicit && input.subagent_role.is_none() {
-                let today_prefix = chrono::Utc::now().format("%Y-%m-%d").to_string();
-                let norm_title = input.title.trim().to_lowercase();
-                let target_proj = input.project_id.as_deref().or_else(|| {
-                    let p = ha_types::project_id_from_agent_key(target_key);
-                    if p.is_empty() {
-                        None
-                    } else {
-                        Some(p)
-                    }
-                });
-                let reusable = {
-                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-                    let same_implicit = |t: &&TaskSnapshot| {
-                        !t.archived
-                            && t.subagent_role.is_none()
-                            && t.agent_key.as_deref() == Some(target_key)
-                            && target_proj
-                                .map(|p| t.project_id.as_deref() == Some(p))
-                                .unwrap_or(true)
-                    };
-                    // Step 1: Match by exact ticketId (live OR closed unresolved ticket -> wake it!)
-                    let by_ticket = input.ticket_id.as_deref().and_then(|tkt| {
-                        st.tasks
-                            .values()
-                            .filter(|t| same_implicit(t) && t.ticket_id.as_deref() == Some(tkt))
-                            .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
-                    });
-                    // Step 2: Match live or same-day historical session with same normalized title
-                    let by_today = if by_ticket.is_none() && !norm_title.is_empty() {
-                        st.tasks
-                            .values()
-                            .filter(|t| {
-                                same_implicit(t)
-                                    && t.title.trim().to_lowercase() == norm_title
-                                    && (t.stage != Some(TaskStage::Closed)
-                                        || t.updated_at.starts_with(&today_prefix)
-                                        || t.created_at.starts_with(&today_prefix))
-                            })
-                            .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
-                    } else {
-                        None
-                    };
-                    by_ticket.or(by_today).map(|t| {
-                        (
-                            t.task_id.clone(),
-                            t.status,
-                            t.stage == Some(TaskStage::Closed),
-                        )
-                    })
-                };
-                if let Some((existing_tid, existing_status, existing_closed)) = reusable {
-                    return self.reuse_or_reopen_session(
-                        &existing_tid,
-                        existing_status,
-                        existing_closed,
-                        &input.title,
-                        &input.directive,
-                        input.ticket_id.as_deref(),
-                        &input.images,
-                        "复用/唤醒隐式 Session",
-                    );
-                }
+        impl From<KernelError> for CreateDagErr {
+            fn from(e: KernelError) -> Self {
+                Self(e)
             }
         }
-        {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            if !input.depends_on.is_empty() {
-                ha_operators::dag_sched_op::validate_dag_dependencies(
-                    None,
-                    &input.depends_on,
-                    &st.tasks,
-                )
-                .map_err(KernelError::Invalid)?;
-            }
-            if let Some(ref pid) = input.parent_task_id {
-                // Depth guard (<= 5) and per-parent fan-out guard (<= 32)
-                let mut depth = 1usize;
-                let mut cur = Some(pid.as_str());
-                let mut seen = HashSet::new();
-                while let Some(c) = cur {
-                    if !seen.insert(c) {
-                        break;
-                    }
-                    if let Some(p) = st.tasks.get(c) {
-                        if let Some(ref pp) = p.parent_task_id {
-                            depth += 1;
-                            cur = Some(pp.as_str());
-                        } else {
-                            break;
-                        }
-                    } else {
-                        break;
-                    }
-                }
-                if depth > 5 {
-                    return Err(KernelError::Invalid(format!(
-                        "任务派生深度超限（depth={depth} > 5），拒绝递归派发以防死循环"
-                    )));
-                }
-                // Only count ACTIVE (non-terminal, non-closed) children toward the 32-child fan-out guard,
-                // so long-lived Explicit Main Sessions are never permanently deadlocked by historical finished tasks.
-                let active_child_count = st
-                    .tasks
-                    .values()
-                    .filter(|t| {
-                        !t.archived
-                            && t.parent_task_id.as_deref() == Some(pid.as_str())
-                            && t.stage != Some(ha_types::TaskStage::Closed)
-                            && !t.status.is_terminal()
-                    })
-                    .count();
-                if active_child_count >= 32 {
-                    return Err(KernelError::Invalid(format!(
-                        "父任务 {pid} 活跃子任务数已达上限（32），请先收口已有波次后再派发"
-                    )));
-                }
-            }
+        struct CreateDagCtx {
+            input: Option<TaskCreateInput>,
+            created_tid: Option<String>,
+            result: Option<ProjectedTask>,
         }
-        let mut input = input;
-        if let Some(proj_id) = input
-            .project_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-        {
-            if let Some(ak) = input.agent_key.as_deref() {
-                if ak.starts_with(':') {
-                    input.agent_key = Some(format!("{proj_id}{ak}"));
-                }
-            }
-            if let Some(owner) = input.initial_owner.as_deref() {
-                if owner.starts_with(':') {
-                    input.initial_owner = Some(format!("{proj_id}{owner}"));
-                }
-            }
-            // Structurally register any explicit task worktree `workspace_cwd` in the project's
-            // permission registry at task creation time so workers immediately have clean access.
-            if let Some(wt_cwd) = input
-                .workspace_cwd
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                let _ = self.register_project_worktree_path(&proj_id, wt_cwd);
-            }
-        }
-        // Hold the write lock across parent-terminal validation, journal commit, and insertion
-        // so concurrent `close_task_by_actor` and child `create_task` serialize atomically.
-        let snap = {
-            let mut st = self.write_state();
-            if let Some(ref pid) = input.parent_task_id {
-                if let Some(parent) = st.tasks.get(pid) {
-                    if parent.archived
-                        || parent.stage == Some(ha_types::TaskStage::Closed)
-                        || parent.status.is_terminal()
-                    {
-                        return Err(KernelError::Invalid(format!(
-                            "父任务 {pid} 已终态/关闭（status={:?}），拒绝派生新子任务",
-                            parent.status
-                        )));
-                    }
-                }
-            }
-            let snap = task_create_op(&self.store, input)?;
-            st.tasks.insert(snap.task_id.clone(), snap.clone());
-            snap
+        let mut ctx = CreateDagCtx {
+            input: Some(input),
+            created_tid: None,
+            result: None,
         };
-        let tid = snap.task_id.clone();
-        if let Some(target_key) = snap.agent_key.as_deref() {
-            if ConsoleAgentRole::from_agent_key(target_key) == ConsoleAgentRole::Implicit {
-                let caller_label = snap
-                    .creator_id
-                    .as_deref()
-                    .map(ha_types::display_name_for_agent_key)
-                    .unwrap_or_else(|| "上游调用方".to_string());
-                let incoming = format!("[来自 {caller_label}] {}", snap.directive);
-                self.append_chat("user", &incoming, Some(target_key), Some(&tid), &[]);
-            }
-        }
-        self.broadcast_update("task.created", json!({ "taskId": tid }));
-        if auto_dispatch {
-            self.enqueue(&tid)?;
-        }
-        Ok(self.get_task(&tid).unwrap())
+        ha_operators::fsm::execute_dag_sync(
+            &ha_operators::fsm::TASK_CREATE_DISPATCH_DAG,
+            &mut ctx,
+            |node, ctx| -> Result<Option<ha_operators::fsm::TaskCreateBranch>, CreateDagErr> {
+                match node {
+                    ha_operators::fsm::TaskCreateNode::ValidateInboundTrust => {
+                        if trust == CreateTrustLevel::External {
+                            if let Some(ref inp) = ctx.input {
+                                assert_external_target_allowed(inp)?;
+                            }
+                        }
+                        Ok(Some(ha_operators::fsm::TaskCreateBranch::Next))
+                    }
+                    ha_operators::fsm::TaskCreateNode::ValidateTicketCoupling => {
+                        let inp = ctx.input.as_mut().expect("input present");
+                        let effective_category = inp
+                            .task_category
+                            .unwrap_or(ha_types::TaskCategory::Standard);
+                        if let Some(ref bound_tid) = inp
+                            .ticket_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string)
+                        {
+                            if let Some(tkt) = self
+                                .list_structured_tickets(None)
+                                .into_iter()
+                                .find(|t| t.ticket_id == *bound_tid)
+                            {
+                                if inp.task_kind.is_none() {
+                                    inp.task_kind = Some(
+                                        ha_operators::fsm::default_task_kind_for_ticket(&tkt.kind)
+                                            .map_err(KernelError::Invalid)?,
+                                    );
+                                }
+                                ha_operators::fsm::validate_task_ticket_kind_coupling(
+                                    effective_category,
+                                    inp.task_kind,
+                                    Some(&tkt.kind),
+                                    !tkt.bug_ids.is_empty(),
+                                )
+                                .map_err(KernelError::Invalid)?;
+                            }
+                        }
+                        Ok(Some(ha_operators::fsm::TaskCreateBranch::Next))
+                    }
+                    ha_operators::fsm::TaskCreateNode::RouteSession => {
+                        let inp = ctx.input.as_ref().expect("input present");
+                        if auto_dispatch && inp.subagent_role.is_none() {
+                            let raw_target_key = inp
+                                .agent_key
+                                .as_deref()
+                                .or(inp.initial_owner.as_deref())
+                                .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
+                            let canonical_target_owned = if raw_target_key.starts_with("remote:") {
+                                inp.project_id
+                                    .as_deref()
+                                    .filter(|p| {
+                                        !p.trim().is_empty()
+                                            && *p != ha_types::DEFAULT_GLOBAL_PROJECT_ID
+                                    })
+                                    .map(|pid| ha_types::default_explicit_agent_for_project(pid))
+                                    .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string())
+                            } else {
+                                raw_target_key.to_string()
+                            };
+                            let target_key = canonical_target_owned.as_str();
+                            let target_role = ConsoleAgentRole::from_agent_key(target_key);
+                            if matches!(
+                                target_role,
+                                ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
+                            ) {
+                                let existing_main = {
+                                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                                    let is_for_target = |t: &&TaskSnapshot| {
+                                        !t.archived && t.agent_key.as_deref() == Some(target_key)
+                                    };
+                                    st.tasks
+                                        .values()
+                                        .filter(|t| {
+                                            is_for_target(t)
+                                                && t.stage != Some(TaskStage::Closed)
+                                                && matches!(
+                                                    t.status,
+                                                    TaskStatus::Created
+                                                        | TaskStatus::Queued
+                                                        | TaskStatus::Running
+                                                        | TaskStatus::Waiting
+                                                        | TaskStatus::Blocked
+                                                )
+                                        })
+                                        .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                                        .or_else(|| {
+                                            st.tasks
+                                                .values()
+                                                .filter(|t| is_for_target(t))
+                                                .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                                        })
+                                        .map(|t| {
+                                            (
+                                                t.task_id.clone(),
+                                                t.status,
+                                                t.stage == Some(TaskStage::Closed),
+                                            )
+                                        })
+                                };
+                                if let Some((existing_tid, existing_status, existing_closed)) =
+                                    existing_main
+                                {
+                                    let reused = self.reuse_or_reopen_session(
+                                        &existing_tid,
+                                        existing_status,
+                                        existing_closed,
+                                        &inp.title,
+                                        &inp.directive,
+                                        inp.ticket_id.as_deref(),
+                                        &inp.images,
+                                        "复用唯一显式主 Session",
+                                    )?;
+                                    ctx.result = Some(reused);
+                                    return Ok(Some(
+                                        ha_operators::fsm::TaskCreateBranch::ReuseExisting,
+                                    ));
+                                }
+                            } else if target_role == ConsoleAgentRole::Implicit
+                                && inp.subagent_role.is_none()
+                            {
+                                let today_prefix = chrono::Utc::now().format("%Y-%m-%d").to_string();
+                                let norm_title = inp.title.trim().to_lowercase();
+                                let target_proj = inp.project_id.as_deref().or_else(|| {
+                                    let p = ha_types::project_id_from_agent_key(target_key);
+                                    if p.is_empty() {
+                                        None
+                                    } else {
+                                        Some(p)
+                                    }
+                                });
+                                let reusable = {
+                                    let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                                    let same_implicit = |t: &&TaskSnapshot| {
+                                        !t.archived
+                                            && t.subagent_role.is_none()
+                                            && t.agent_key.as_deref() == Some(target_key)
+                                            && target_proj
+                                                .map(|p| t.project_id.as_deref() == Some(p))
+                                                .unwrap_or(true)
+                                    };
+                                    let by_ticket = inp.ticket_id.as_deref().and_then(|tkt| {
+                                        st.tasks
+                                            .values()
+                                            .filter(|t| {
+                                                same_implicit(t)
+                                                    && t.ticket_id.as_deref() == Some(tkt)
+                                            })
+                                            .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                                    });
+                                    let by_today = if by_ticket.is_none() && !norm_title.is_empty()
+                                    {
+                                        st.tasks
+                                            .values()
+                                            .filter(|t| {
+                                                same_implicit(t)
+                                                    && t.title.trim().to_lowercase() == norm_title
+                                                    && (t.stage != Some(TaskStage::Closed)
+                                                        || t.updated_at.starts_with(&today_prefix)
+                                                        || t.created_at.starts_with(&today_prefix))
+                                            })
+                                            .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                                    } else {
+                                        None
+                                    };
+                                    by_ticket.or(by_today).map(|t| {
+                                        (
+                                            t.task_id.clone(),
+                                            t.status,
+                                            t.stage == Some(TaskStage::Closed),
+                                        )
+                                    })
+                                };
+                                if let Some((existing_tid, existing_status, existing_closed)) =
+                                    reusable
+                                {
+                                    let reused = self.reuse_or_reopen_session(
+                                        &existing_tid,
+                                        existing_status,
+                                        existing_closed,
+                                        &inp.title,
+                                        &inp.directive,
+                                        inp.ticket_id.as_deref(),
+                                        &inp.images,
+                                        "复用/唤醒隐式 Session",
+                                    )?;
+                                    ctx.result = Some(reused);
+                                    return Ok(Some(
+                                        ha_operators::fsm::TaskCreateBranch::ReuseExisting,
+                                    ));
+                                }
+                            }
+                        }
+                        Ok(Some(ha_operators::fsm::TaskCreateBranch::CreateNew))
+                    }
+                    ha_operators::fsm::TaskCreateNode::PersistAndRegisterWorktree => {
+                        let mut inp = ctx.input.take().expect("input present");
+                        {
+                            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                            if !inp.depends_on.is_empty() {
+                                ha_operators::dag_sched_op::validate_dag_dependencies(
+                                    None,
+                                    &inp.depends_on,
+                                    &st.tasks,
+                                )
+                                .map_err(KernelError::Invalid)?;
+                            }
+                            if let Some(ref pid) = inp.parent_task_id {
+                                let mut depth = 1usize;
+                                let mut cur = Some(pid.as_str());
+                                let mut seen = HashSet::new();
+                                while let Some(c) = cur {
+                                    if !seen.insert(c) {
+                                        break;
+                                    }
+                                    if let Some(p) = st.tasks.get(c) {
+                                        if let Some(ref pp) = p.parent_task_id {
+                                            depth += 1;
+                                            cur = Some(pp.as_str());
+                                        } else {
+                                            break;
+                                        }
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                if depth > 5 {
+                                    return Err(CreateDagErr(KernelError::Invalid(format!(
+                                        "任务派生深度超限（depth={depth} > 5），拒绝递归派发以防死循环"
+                                    ))));
+                                }
+                                let active_child_count = st
+                                    .tasks
+                                    .values()
+                                    .filter(|t| {
+                                        !t.archived
+                                            && t.parent_task_id.as_deref() == Some(pid.as_str())
+                                            && t.stage != Some(ha_types::TaskStage::Closed)
+                                            && !t.status.is_terminal()
+                                    })
+                                    .count();
+                                if active_child_count >= 32 {
+                                    return Err(CreateDagErr(KernelError::Invalid(format!(
+                                        "父任务 {pid} 活跃子任务数已达上限（32），请先收口已有波次后再派发"
+                                    ))));
+                                }
+                            }
+                        }
+                        if let Some(proj_id) = inp
+                            .project_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string)
+                        {
+                            if let Some(ak) = inp.agent_key.as_deref() {
+                                if ak.starts_with(':') {
+                                    inp.agent_key = Some(format!("{proj_id}{ak}"));
+                                }
+                            }
+                            if let Some(owner) = inp.initial_owner.as_deref() {
+                                if owner.starts_with(':') {
+                                    inp.initial_owner = Some(format!("{proj_id}{owner}"));
+                                }
+                            }
+                            if let Some(wt_cwd) = inp
+                                .workspace_cwd
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                let _ = self.register_project_worktree_path(&proj_id, wt_cwd);
+                            }
+                        }
+                        let snap = {
+                            let mut st = self.write_state();
+                            if let Some(ref pid) = inp.parent_task_id {
+                                if let Some(parent) = st.tasks.get(pid) {
+                                    if parent.archived
+                                        || parent.stage == Some(ha_types::TaskStage::Closed)
+                                        || parent.status.is_terminal()
+                                    {
+                                        return Err(CreateDagErr(KernelError::Invalid(format!(
+                                            "父任务 {pid} 已终态/关闭（status={:?}），拒绝派生新子任务",
+                                            parent.status
+                                        ))));
+                                    }
+                                }
+                            }
+                            let snap = task_create_op(&self.store, inp)?;
+                            st.tasks.insert(snap.task_id.clone(), snap.clone());
+                            snap
+                        };
+                        let tid = snap.task_id.clone();
+                        if let Some(target_key) = snap.agent_key.as_deref() {
+                            if ConsoleAgentRole::from_agent_key(target_key)
+                                == ConsoleAgentRole::Implicit
+                            {
+                                let caller_label = snap
+                                    .creator_id
+                                    .as_deref()
+                                    .map(ha_types::display_name_for_agent_key)
+                                    .unwrap_or_else(|| "上游调用方".to_string());
+                                let incoming = format!("[来自 {caller_label}] {}", snap.directive);
+                                self.append_chat("user", &incoming, Some(target_key), Some(&tid), &[]);
+                            }
+                        }
+                        ctx.created_tid = Some(tid);
+                        Ok(Some(ha_operators::fsm::TaskCreateBranch::Next))
+                    }
+                    ha_operators::fsm::TaskCreateNode::EnqueueOrIdle => {
+                        let tid = ctx.created_tid.as_deref().expect("created_tid present");
+                        self.broadcast_update("task.created", json!({ "taskId": tid }));
+                        if auto_dispatch {
+                            self.enqueue(tid)?;
+                        }
+                        ctx.result = self.get_task(tid);
+                        Ok(Some(ha_operators::fsm::TaskCreateBranch::Next))
+                    }
+                    ha_operators::fsm::TaskCreateNode::FinalizeCreate => Ok(None),
+                }
+            },
+        )
+        .map_err(|e| e.0)?;
+
+        ctx.result
+            .ok_or_else(|| KernelError::Invalid("TASK_CREATE_DISPATCH_DAG completed without result".into()))
     }
 }
 

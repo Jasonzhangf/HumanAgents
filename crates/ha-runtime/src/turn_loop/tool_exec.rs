@@ -224,56 +224,152 @@ impl KernelRuntime {
         mut state: TurnToolState,
     ) -> ToolBatchOutcome {
         let save_success_logs = self.save_success_logs_enabled();
-        let mut effective_sandbox = self.config.sandbox.clone();
-        effective_sandbox.mode = self.read_state().sandbox_mode;
-        effective_sandbox.safety_guard = self.get_safety_guard();
-        // Workspace path sandbox exemption & writeScope extension are driven strictly by
-        // `APPROVAL_AUTHORITY_TABLE` and `ROLE_SCOPE_AND_TOOL_TABLE` (destructive `safety_guard` always enforced).
-        if ha_operators::fsm::is_role_workspace_sandbox_unrestricted(role) {
-            effective_sandbox.mode = ha_types::SandboxMode::Unrestricted;
+        let live_policy_overrides = self.get_runtime_policy_overrides();
+
+        // Execute pre-dispatch gate strictly by walking `TOOL_EXEC_GATE_DAG`:
+        // AssembleSandbox -> AuthorizeCalls -> (AllDenied -> FinalizeGate | HasAuthorized -> PlanBatches -> FinalizeGate).
+        struct ToolGateCtx<'a> {
+            effective_sandbox: ha_types::SandboxConfig,
+            authorized_calls: Vec<(usize, ToolCall)>,
+            results_by_idx: std::collections::HashMap<usize, (ToolCall, ha_types::ToolResult, u128)>,
+            batch_plan: Option<ToolBatchPlan>,
+            policy_overrides: &'a ha_operators::fsm::RuntimePolicyTableOverride,
         }
-        if ha_operators::fsm::should_extend_sandbox_with_write_scope(
-            role,
-            snap.subagent_role,
-            tool_policy.is_design_agent,
-        ) {
-            for p in &snap.write_scope {
-                let clean = p.trim();
-                if !clean.is_empty()
-                    && !effective_sandbox
-                        .extra_allowed_paths
-                        .iter()
-                        .any(|x| x == clean)
-                {
-                    effective_sandbox.extra_allowed_paths.push(clean.to_string());
+        let mut gate_ctx = ToolGateCtx {
+            effective_sandbox: self.config.sandbox.clone(),
+            authorized_calls: Vec::with_capacity(tool_calls.len()),
+            results_by_idx: std::collections::HashMap::with_capacity(tool_calls.len()),
+            batch_plan: None,
+            policy_overrides: &live_policy_overrides,
+        };
+        let _gate_trace = ha_operators::fsm::execute_dag_sync(
+            &ha_operators::fsm::TOOL_EXEC_GATE_DAG,
+            &mut gate_ctx,
+            |node, ctx| -> Result<Option<ha_operators::fsm::ToolExecGateBranch>, String> {
+                match node {
+                    ha_operators::fsm::ToolExecGateNode::AssembleSandbox => {
+                        ctx.effective_sandbox.mode = self.read_state().sandbox_mode;
+                        ctx.effective_sandbox.safety_guard = self.get_safety_guard();
+                        if ha_operators::fsm::resolve_effective_role_sandbox_unrestricted(
+                            role,
+                            ctx.policy_overrides,
+                        ) {
+                            ctx.effective_sandbox.mode = ha_types::SandboxMode::Unrestricted;
+                        }
+                        if ha_operators::fsm::resolve_effective_write_scope_extends_sandbox(
+                            role,
+                            snap.subagent_role,
+                            tool_policy.is_design_agent,
+                            ctx.policy_overrides,
+                        ) {
+                            for p in &snap.write_scope {
+                                let clean = p.trim();
+                                if !clean.is_empty()
+                                    && !ctx
+                                        .effective_sandbox
+                                        .extra_allowed_paths
+                                        .iter()
+                                        .any(|x| x == clean)
+                                {
+                                    ctx.effective_sandbox
+                                        .extra_allowed_paths
+                                        .push(clean.to_string());
+                                }
+                            }
+                        }
+                        for p in ha_operators::tool_ops::discover_linked_git_worktree_roots(ws_root)
+                        {
+                            if !ctx
+                                .effective_sandbox
+                                .extra_allowed_paths
+                                .iter()
+                                .any(|x| x == &p)
+                            {
+                                ctx.effective_sandbox.extra_allowed_paths.push(p);
+                            }
+                        }
+                        for p in &snap.approved_extra_paths {
+                            if !ctx
+                                .effective_sandbox
+                                .extra_allowed_paths
+                                .iter()
+                                .any(|x| x == p)
+                            {
+                                ctx.effective_sandbox.extra_allowed_paths.push(p.clone());
+                            }
+                        }
+                        for p in self.list_project_allowed_paths(snap.project_id.as_deref()) {
+                            if !ctx
+                                .effective_sandbox
+                                .extra_allowed_paths
+                                .iter()
+                                .any(|x| x == &p)
+                            {
+                                ctx.effective_sandbox.extra_allowed_paths.push(p);
+                            }
+                        }
+                        if let Some(ak) = snap.agent_key.as_deref() {
+                            for p in self.list_agent_allowed_paths(ak) {
+                                if !ctx
+                                    .effective_sandbox
+                                    .extra_allowed_paths
+                                    .iter()
+                                    .any(|x| x == &p)
+                                {
+                                    ctx.effective_sandbox.extra_allowed_paths.push(p);
+                                }
+                            }
+                        }
+                        Ok(Some(ha_operators::fsm::ToolExecGateBranch::Next))
+                    }
+                    ha_operators::fsm::ToolExecGateNode::AuthorizeCalls => {
+                        let decisions =
+                            authorize_turn_tool_calls(&tool_calls, tool_policy, &snap.write_scope);
+                        for (idx, decision) in decisions {
+                            match decision {
+                                TurnToolAuthDecision::Allowed(call) => {
+                                    ctx.authorized_calls.push((idx, call));
+                                }
+                                TurnToolAuthDecision::Denied(tr) => {
+                                    let call = tool_calls[idx].clone();
+                                    let mut cm = BTreeMap::new();
+                                    cm.insert("callId".into(), Value::String(call.call_id.clone()));
+                                    cm.insert("name".into(), Value::String(call.name.clone()));
+                                    cm.insert("arguments".into(), json!(call.arguments));
+                                    if let Err(err) = self.store.append(
+                                        &self.store.journal_path(task_id),
+                                        "tool.call",
+                                        cm,
+                                    ) {
+                                        eprintln!("[ha-runtime] tool.call journal append failed for {task_id}: {err}");
+                                    }
+                                    ctx.results_by_idx.insert(idx, (call, tr, 0));
+                                }
+                            }
+                        }
+                        Ok(Some(if ctx.authorized_calls.is_empty() {
+                            ha_operators::fsm::ToolExecGateBranch::AllDenied
+                        } else {
+                            ha_operators::fsm::ToolExecGateBranch::HasAuthorized
+                        }))
+                    }
+                    ha_operators::fsm::ToolExecGateNode::PlanBatches => {
+                        let calls = std::mem::take(&mut ctx.authorized_calls);
+                        ctx.batch_plan = Some(plan_tool_batches(calls));
+                        Ok(Some(ha_operators::fsm::ToolExecGateBranch::Next))
+                    }
+                    ha_operators::fsm::ToolExecGateNode::FinalizeGate => Ok(None),
                 }
-            }
-        }
-        for p in ha_operators::tool_ops::discover_linked_git_worktree_roots(&ws_root) {
-            if !effective_sandbox.extra_allowed_paths.iter().any(|x| x == &p) {
-                effective_sandbox.extra_allowed_paths.push(p);
-            }
-        }
-        for p in &snap.approved_extra_paths {
-            if !effective_sandbox.extra_allowed_paths.iter().any(|x| x == p) {
-                effective_sandbox.extra_allowed_paths.push(p.clone());
-            }
-        }
-        for p in self.list_project_allowed_paths(snap.project_id.as_deref()) {
-            if !effective_sandbox.extra_allowed_paths.iter().any(|x| x == &p) {
-                effective_sandbox.extra_allowed_paths.push(p);
-            }
-        }
-        if let Some(ak) = snap.agent_key.as_deref() {
-            for p in self.list_agent_allowed_paths(ak) {
-                if !effective_sandbox.extra_allowed_paths.iter().any(|x| x == &p) {
-                    effective_sandbox.extra_allowed_paths.push(p);
-                }
-            }
-        }
-        // Read-only roles (Planner, Reviewer, Auditor, Memory) keep `exec_command` and follow
-        // prompt-level read-only discipline rather than hard SandboxMode::ReadOnly interception,
-        // so they are never blocked from running read/verification commands while still guarded by safety_guard.
+            },
+        )
+        .expect("TOOL_EXEC_GATE_DAG is statically validated SESE");
+
+        let effective_sandbox = gate_ctx.effective_sandbox;
+        let mut results_by_idx = gate_ctx.results_by_idx;
+        let planned_batch = gate_ctx
+            .batch_plan
+            .unwrap_or_else(|| ToolBatchPlan::Sequential(Vec::new()));
+
         let tctx = ToolContext {
             task_id,
             agent_key: snap.agent_key.as_deref(),
@@ -296,36 +392,7 @@ impl KernelRuntime {
         }
         let mut turn_ended = false;
 
-        // Step 1 (Pure): Authorize every tool call via single-owner `turn_tool_policy_op`
-        // BEFORE parallel vs sequential planning.
-        let decisions = authorize_turn_tool_calls(&tool_calls, tool_policy, &snap.write_scope);
-        let mut results_by_idx: std::collections::HashMap<
-            usize,
-            (ToolCall, ha_types::ToolResult, u128),
-        > = std::collections::HashMap::with_capacity(tool_calls.len());
-        let mut authorized_calls: Vec<(usize, ToolCall)> = Vec::with_capacity(tool_calls.len());
-        for (idx, decision) in decisions {
-            match decision {
-                TurnToolAuthDecision::Allowed(call) => authorized_calls.push((idx, call)),
-                TurnToolAuthDecision::Denied(tr) => {
-                    let call = tool_calls[idx].clone();
-                    let mut cm = BTreeMap::new();
-                    cm.insert("callId".into(), Value::String(call.call_id.clone()));
-                    cm.insert("name".into(), Value::String(call.name.clone()));
-                    cm.insert("arguments".into(), json!(call.arguments));
-                    if let Err(err) = self
-                        .store
-                        .append(&self.store.journal_path(task_id), "tool.call", cm)
-                    {
-                        eprintln!("[ha-runtime] tool.call journal append failed for {task_id}: {err}");
-                    }
-                    results_by_idx.insert(idx, (call, tr, 0));
-                }
-            }
-        }
-
-        // Step 2 (Pure): Plan parallel readonly vs sequential execution on authorized calls only.
-        match plan_tool_batches(authorized_calls) {
+        match planned_batch {
             ToolBatchPlan::ParallelReadonly(batch) => {
                 if *abort_rx.borrow() {
                     turn_ended = true;

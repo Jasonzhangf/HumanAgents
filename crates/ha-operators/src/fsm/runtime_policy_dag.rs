@@ -1,0 +1,422 @@
+//! Executable Runtime DAG Tables & Live-Modifiable Permission Policy Overlay.
+//!
+//! Two complementary capabilities live here:
+//! 1. Executable SESE DAG wiring tables (`TOOL_EXEC_GATE_DAG`, `TASK_CREATE_DISPATCH_DAG`):
+//!    runtime orchestration literally executes by walking these tables via `dag_engine`, and
+//!    `export_runtime_dag_tables_json()` exports the exact same tables as JSON + Mermaid.
+//! 2. `RuntimePolicyTableOverride`: structured, fail-closed runtime overlay on top of
+//!    `ROLE_SCOPE_AND_TOOL_TABLE` and `APPROVAL_AUTHORITY_TABLE` so authorized runtimes or
+//!    operators can dynamically adjust sandbox/permission/approval routing by updating the table
+//!    without recompiling or restarting.
+
+use super::approval_policy_op::{
+    export_approval_authority_matrix_json, is_role_workspace_sandbox_unrestricted,
+    lookup_approval_policy, should_extend_sandbox_with_write_scope, ApprovalRouteTarget,
+    ApprovalTrigger, RoleProfileId,
+};
+use super::dag_engine::{export_dag_json, DagEdge, DagNodeMeta, DagTable};
+use ha_types::{ConsoleAgentRole, SubagentRole};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+// ---------------------------------------------------------------------------
+// 1. Executable DAG Table: Tool Execution Gate (`TOOL_EXEC_GATE_DAG`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolExecGateNode {
+    AssembleSandbox,
+    AuthorizeCalls,
+    PlanBatches,
+    FinalizeGate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolExecGateBranch {
+    Next,
+    HasAuthorized,
+    AllDenied,
+}
+
+/// @table:dag object=ToolExecGate module=turn_loop
+pub const TOOL_EXEC_GATE_DAG: DagTable<ToolExecGateNode, ToolExecGateBranch> = DagTable {
+    id: "tool_exec_gate",
+    title: "工具门禁与沙盒装配可执行 DAG",
+    entry: ToolExecGateNode::AssembleSandbox,
+    exit: ToolExecGateNode::FinalizeGate,
+    nodes: &[
+        DagNodeMeta::new(
+            ToolExecGateNode::AssembleSandbox,
+            "assemble_sandbox",
+            "装配实时沙盒、动态权限表与 Worktree 注册白名单",
+        ),
+        DagNodeMeta::new(
+            ToolExecGateNode::AuthorizeCalls,
+            "authorize_calls",
+            "按角色工具白名单与写域边界逐项授权",
+        ),
+        DagNodeMeta::new(
+            ToolExecGateNode::PlanBatches,
+            "plan_batches",
+            "规划只读并发与有副作用串行批次",
+        ),
+        DagNodeMeta::new(
+            ToolExecGateNode::FinalizeGate,
+            "finalize_gate",
+            "输出门禁计划与拒绝回执（单出口）",
+        ),
+    ],
+    edges: &[
+        DagEdge::new(
+            ToolExecGateNode::AssembleSandbox,
+            ToolExecGateBranch::Next,
+            ToolExecGateNode::AuthorizeCalls,
+            "沙盒上下文就绪",
+        ),
+        DagEdge::new(
+            ToolExecGateNode::AuthorizeCalls,
+            ToolExecGateBranch::HasAuthorized,
+            ToolExecGateNode::PlanBatches,
+            "存在获准工具调用",
+        ),
+        DagEdge::new(
+            ToolExecGateNode::AuthorizeCalls,
+            ToolExecGateBranch::AllDenied,
+            ToolExecGateNode::FinalizeGate,
+            "全部拒绝直接收敛",
+        ),
+        DagEdge::new(
+            ToolExecGateNode::PlanBatches,
+            ToolExecGateBranch::Next,
+            ToolExecGateNode::FinalizeGate,
+            "批次规划完成",
+        ),
+    ],
+};
+
+// ---------------------------------------------------------------------------
+// 2. Executable DAG Table: Task Create & Dispatch (`TASK_CREATE_DISPATCH_DAG`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskCreateNode {
+    ValidateInboundTrust,
+    ValidateTicketCoupling,
+    RouteSession,
+    PersistAndRegisterWorktree,
+    EnqueueOrIdle,
+    FinalizeCreate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskCreateBranch {
+    Next,
+    ReuseExisting,
+    CreateNew,
+}
+
+/// @table:dag object=TaskCreateDispatch module=task_lifecycle
+pub const TASK_CREATE_DISPATCH_DAG: DagTable<TaskCreateNode, TaskCreateBranch> = DagTable {
+    id: "task_create_dispatch",
+    title: "任务创建、权限登记与会话路由可执行 DAG",
+    entry: TaskCreateNode::ValidateInboundTrust,
+    exit: TaskCreateNode::FinalizeCreate,
+    nodes: &[
+        DagNodeMeta::new(
+            TaskCreateNode::ValidateInboundTrust,
+            "validate_inbound_trust",
+            "外部信任边界与角色准入校验",
+        ),
+        DagNodeMeta::new(
+            TaskCreateNode::ValidateTicketCoupling,
+            "validate_ticket_coupling",
+            "Ticket 类别与 Task 类型耦合校验",
+        ),
+        DagNodeMeta::new(
+            TaskCreateNode::RouteSession,
+            "route_session",
+            "显式主会话 / 隐式三步路由复用判定",
+        ),
+        DagNodeMeta::new(
+            TaskCreateNode::PersistAndRegisterWorktree,
+            "persist_and_register_worktree",
+            "落盘任务事件并结构化注册 Worktree 权限",
+        ),
+        DagNodeMeta::new(
+            TaskCreateNode::EnqueueOrIdle,
+            "enqueue_or_idle",
+            "派发调度入队并刷新任务投影",
+        ),
+        DagNodeMeta::new(
+            TaskCreateNode::FinalizeCreate,
+            "finalize_create",
+            "返回投影任务（单出口）",
+        ),
+    ],
+    edges: &[
+        DagEdge::new(
+            TaskCreateNode::ValidateInboundTrust,
+            TaskCreateBranch::Next,
+            TaskCreateNode::ValidateTicketCoupling,
+            "入站放行",
+        ),
+        DagEdge::new(
+            TaskCreateNode::ValidateTicketCoupling,
+            TaskCreateBranch::Next,
+            TaskCreateNode::RouteSession,
+            "票据校验通过",
+        ),
+        DagEdge::new(
+            TaskCreateNode::RouteSession,
+            TaskCreateBranch::ReuseExisting,
+            TaskCreateNode::FinalizeCreate,
+            "命中既有会话复用",
+        ),
+        DagEdge::new(
+            TaskCreateNode::RouteSession,
+            TaskCreateBranch::CreateNew,
+            TaskCreateNode::PersistAndRegisterWorktree,
+            "新建任务实例",
+        ),
+        DagEdge::new(
+            TaskCreateNode::PersistAndRegisterWorktree,
+            TaskCreateBranch::Next,
+            TaskCreateNode::EnqueueOrIdle,
+            "落盘与权限登记完成",
+        ),
+        DagEdge::new(
+            TaskCreateNode::EnqueueOrIdle,
+            TaskCreateBranch::Next,
+            TaskCreateNode::FinalizeCreate,
+            "调度完成",
+        ),
+    ],
+};
+
+/// Exports all live executable DAG tables (JSON + Mermaid) directly from the compiled tables.
+pub fn export_runtime_dag_tables_json() -> Value {
+    json!({
+        "ok": true,
+        "engine": "dag_table_sese_v1",
+        "tables": [
+            export_dag_json(&TOOL_EXEC_GATE_DAG),
+            export_dag_json(&TASK_CREATE_DISPATCH_DAG),
+        ]
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 3. Live-Modifiable Permission & Approval Policy Overlay
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalRouteOverrideRule {
+    pub role: ConsoleAgentRole,
+    pub trigger: ApprovalTrigger,
+    pub route: ApprovalRouteTarget,
+    pub requires_human: bool,
+    #[serde(default)]
+    pub rationale: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimePolicyTableOverride {
+    /// Dynamically override workspace sandbox exemption per `ConsoleAgentRole`
+    /// (key: `ceo` | `explicit` | `implicit` | `memory` | `patrol` | `auditor`).
+    #[serde(default)]
+    pub role_sandbox_unrestricted: BTreeMap<String, bool>,
+    /// Dynamically override whether `writeScope` extends sandbox per `RoleProfileId`
+    /// (key: snake_case `RoleProfileId`, e.g. `worker`, `implicit`, `planner`).
+    #[serde(default)]
+    pub role_write_scope_extends_sandbox: BTreeMap<String, bool>,
+    /// Dynamically override `(role, trigger) -> (route, requires_human)` routing entries.
+    #[serde(default)]
+    pub approval_route_overrides: Vec<ApprovalRouteOverrideRule>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub updated_by: Option<String>,
+}
+
+fn role_key(role: ConsoleAgentRole) -> &'static str {
+    match role {
+        ConsoleAgentRole::Ceo => "ceo",
+        ConsoleAgentRole::Explicit => "explicit",
+        ConsoleAgentRole::Implicit => "implicit",
+        ConsoleAgentRole::Memory => "memory",
+        ConsoleAgentRole::Patrol => "patrol",
+        ConsoleAgentRole::Auditor => "auditor",
+    }
+}
+
+fn parse_role_key(key: &str) -> Result<ConsoleAgentRole, String> {
+    match key {
+        "ceo" => Ok(ConsoleAgentRole::Ceo),
+        "explicit" => Ok(ConsoleAgentRole::Explicit),
+        "implicit" => Ok(ConsoleAgentRole::Implicit),
+        "memory" => Ok(ConsoleAgentRole::Memory),
+        "patrol" => Ok(ConsoleAgentRole::Patrol),
+        "auditor" => Ok(ConsoleAgentRole::Auditor),
+        other => Err(format!("unknown ConsoleAgentRole key `{other}`")),
+    }
+}
+
+fn profile_key(profile: RoleProfileId) -> String {
+    serde_json::to_value(profile)
+        .ok()
+        .and_then(|v| v.as_str().map(|s| s.to_string()))
+        .unwrap_or_default()
+}
+
+fn parse_profile_key(key: &str) -> Result<RoleProfileId, String> {
+    serde_json::from_value(Value::String(key.to_string()))
+        .map_err(|_| format!("unknown RoleProfileId key `{key}`"))
+}
+
+/// Fail-closed validation for dynamic runtime policy table updates.
+/// Rejects unknown role/profile keys, duplicate `(role, trigger)` overrides, or
+/// overriding `DestructiveCapability` to `SelfDecideNoApproval` (hard safety invariant).
+pub fn validate_runtime_policy_override(ov: &RuntimePolicyTableOverride) -> Result<(), String> {
+    for key in ov.role_sandbox_unrestricted.keys() {
+        parse_role_key(key)?;
+    }
+    for key in ov.role_write_scope_extends_sandbox.keys() {
+        parse_profile_key(key)?;
+    }
+    for (idx, rule) in ov.approval_route_overrides.iter().enumerate() {
+        if rule.trigger == ApprovalTrigger::DestructiveCapability
+            && rule.route == ApprovalRouteTarget::SelfDecideNoApproval
+        {
+            return Err(format!(
+                "approvalRouteOverrides[{idx}]: DestructiveCapability cannot be overridden to self_decide_no_approval"
+            ));
+        }
+        if ov.approval_route_overrides[idx + 1..]
+            .iter()
+            .any(|other| other.role == rule.role && other.trigger == rule.trigger)
+        {
+            return Err(format!(
+                "approvalRouteOverrides[{idx}]: duplicate override for ({:?}, {:?})",
+                rule.role, rule.trigger
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Resolves whether a role bypasses workspace path sandbox, applying live runtime table overrides first.
+pub fn resolve_effective_role_sandbox_unrestricted(
+    role: ConsoleAgentRole,
+    overrides: &RuntimePolicyTableOverride,
+) -> bool {
+    if let Some(&v) = overrides.role_sandbox_unrestricted.get(role_key(role)) {
+        return v;
+    }
+    is_role_workspace_sandbox_unrestricted(role)
+}
+
+/// Resolves whether `writeScope` extends sandbox roots, applying live runtime table overrides first.
+pub fn resolve_effective_write_scope_extends_sandbox(
+    role: ConsoleAgentRole,
+    subagent_role: Option<SubagentRole>,
+    is_design_agent: bool,
+    overrides: &RuntimePolicyTableOverride,
+) -> bool {
+    let profile = super::approval_policy_op::resolve_role_profile_id(
+        role,
+        subagent_role,
+        is_design_agent,
+        false,
+    );
+    if let Some(&v) = overrides
+        .role_write_scope_extends_sandbox
+        .get(&profile_key(profile))
+    {
+        return v;
+    }
+    should_extend_sandbox_with_write_scope(role, subagent_role, is_design_agent)
+}
+
+/// Resolves `(ApprovalRouteTarget, requires_human)` for `(role, trigger)`, applying live runtime
+/// table overrides on top of `APPROVAL_AUTHORITY_TABLE`.
+pub fn resolve_effective_approval_route(
+    role: ConsoleAgentRole,
+    trigger: ApprovalTrigger,
+    overrides: &RuntimePolicyTableOverride,
+) -> (ApprovalRouteTarget, bool) {
+    if let Some(ov) = overrides
+        .approval_route_overrides
+        .iter()
+        .find(|r| r.role == role && r.trigger == trigger)
+    {
+        return (ov.route, ov.requires_human);
+    }
+    match lookup_approval_policy(role, trigger) {
+        Some(base) => (base.route, base.requires_human),
+        None => (ApprovalRouteTarget::Forbidden, false),
+    }
+}
+
+/// Exports the combined compiled baseline + live runtime policy overrides.
+pub fn export_effective_policy_table_json(overrides: &RuntimePolicyTableOverride) -> Value {
+    json!({
+        "ok": true,
+        "baseline": export_approval_authority_matrix_json(),
+        "runtimeOverrides": overrides,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fsm::dag_engine::validate_dag_table;
+
+    #[test]
+    fn runtime_executable_dags_pass_sese_validation() {
+        validate_dag_table(&TOOL_EXEC_GATE_DAG).expect("TOOL_EXEC_GATE_DAG must be valid SESE");
+        validate_dag_table(&TASK_CREATE_DISPATCH_DAG)
+            .expect("TASK_CREATE_DISPATCH_DAG must be valid SESE");
+
+        let exported = export_runtime_dag_tables_json();
+        assert_eq!(exported["tables"].as_array().map(|a| a.len()), Some(2));
+    }
+
+    #[test]
+    fn runtime_policy_override_dynamically_updates_sandbox_and_rejects_unsafe_rules() {
+        let mut ov = RuntimePolicyTableOverride::default();
+        assert!(!resolve_effective_role_sandbox_unrestricted(
+            ConsoleAgentRole::Implicit,
+            &ov
+        ));
+        ov.role_sandbox_unrestricted
+            .insert("implicit".to_string(), true);
+        validate_runtime_policy_override(&ov).expect("valid role override must pass");
+        assert!(resolve_effective_role_sandbox_unrestricted(
+            ConsoleAgentRole::Implicit,
+            &ov
+        ));
+
+        // Unknown role must fail closed.
+        let mut bad_role = RuntimePolicyTableOverride::default();
+        bad_role
+            .role_sandbox_unrestricted
+            .insert("nonexistent_role".to_string(), true);
+        assert!(validate_runtime_policy_override(&bad_role).is_err());
+
+        // DestructiveCapability cannot be bypassed via runtime override.
+        let bad_destructive = RuntimePolicyTableOverride {
+            approval_route_overrides: vec![ApprovalRouteOverrideRule {
+                role: ConsoleAgentRole::Implicit,
+                trigger: ApprovalTrigger::DestructiveCapability,
+                route: ApprovalRouteTarget::SelfDecideNoApproval,
+                requires_human: false,
+                rationale: "attempt bypass".to_string(),
+            }],
+            ..Default::default()
+        };
+        assert!(validate_runtime_policy_override(&bad_destructive).is_err());
+    }
+}

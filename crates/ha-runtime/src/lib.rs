@@ -188,6 +188,7 @@ pub(crate) struct RuntimeState {
     pub(crate) patrol_subscriptions: HashMap<String, PatrolSubscription>,
     pub(crate) patrol_jobs: HashMap<String, ha_types::PatrolJob>,
     pub(crate) safety_guard: ha_types::SafetyGuardConfig,
+    pub(crate) policy_overrides: ha_operators::fsm::RuntimePolicyTableOverride,
     pub(crate) pending_timers: HashMap<String, TimerScheduleRecord>,
     pub(crate) provider_pool: BTreeMap<String, ha_config::ProviderPoolEntry>,
     pub(crate) provider_health: BTreeMap<String, ha_operators::provider_health_op::ProviderHealthState>,
@@ -271,6 +272,11 @@ impl KernelRuntime {
             .ok()
             .and_then(|s| serde_json::from_str::<ha_types::SafetyGuardConfig>(&s).ok())
             .unwrap_or_default();
+        let initial_policy_overrides = std::fs::read_to_string(config.data_root.join("policy-table.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<ha_operators::fsm::RuntimePolicyTableOverride>(&s).ok())
+            .filter(|ov| ha_operators::fsm::validate_runtime_policy_override(ov).is_ok())
+            .unwrap_or_default();
         let (_, _, _, live_turn_cache_cap) = adaptive_host_profile(initial_power_mode.enabled);
         let runtime = Arc::new(Self {
             config,
@@ -297,6 +303,7 @@ impl KernelRuntime {
                 patrol_subscriptions: HashMap::new(),
                 patrol_jobs: HashMap::new(),
                 safety_guard: initial_safety_guard,
+                policy_overrides: initial_policy_overrides,
                 pending_timers: HashMap::new(),
                 provider_pool: initial_provider_pool,
                 provider_health: BTreeMap::new(),
@@ -885,6 +892,42 @@ impl KernelRuntime {
         let def = ha_types::SafetyGuardConfig::default();
         let _ = self.set_safety_guard(def.clone());
         def
+    }
+
+    pub fn get_runtime_policy_overrides(&self) -> ha_operators::fsm::RuntimePolicyTableOverride {
+        self.state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .policy_overrides
+            .clone()
+    }
+
+    pub fn set_runtime_policy_overrides(
+        &self,
+        mut ov: ha_operators::fsm::RuntimePolicyTableOverride,
+        actor: Option<&str>,
+    ) -> Result<ha_operators::fsm::RuntimePolicyTableOverride, KernelError> {
+        ha_operators::fsm::validate_runtime_policy_override(&ov)
+            .map_err(KernelError::Invalid)?;
+        ov.updated_at = Some(chrono::Utc::now().to_rfc3339());
+        if let Some(a) = actor.map(str::trim).filter(|s| !s.is_empty()) {
+            ov.updated_by = Some(a.to_string());
+        }
+        ha_store::write_json_document(&self.config.data_root.join("policy-table.json"), &ov)
+            .map_err(KernelError::Io)?;
+        self.state
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .policy_overrides = ov.clone();
+        self.broadcast_update(
+            "policy_table.updated",
+            json!({
+                "roleSandboxOverrides": ov.role_sandbox_unrestricted.len(),
+                "writeScopeOverrides": ov.role_write_scope_extends_sandbox.len(),
+                "approvalRouteOverrides": ov.approval_route_overrides.len(),
+            }),
+        );
+        Ok(ov)
     }
 
     /// Public HTTP bridge for managed execution backends (such as AGY CLI in `"native"` mode)

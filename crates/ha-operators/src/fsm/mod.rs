@@ -16,6 +16,7 @@ pub mod boot_fsm_op;
 pub mod bug_fsm_op;
 pub mod circuit_fsm_op;
 pub mod cluster_lease_fsm_op;
+pub mod dag_engine;
 pub mod design_fsm_op;
 pub mod edge_state_fsm_op;
 pub mod error_fsm_op;
@@ -25,6 +26,7 @@ pub mod memory_reconcile_fsm_op;
 pub mod patrol_fsm_op;
 pub mod pause_fsm_op;
 pub mod plan_step_fsm_op;
+pub mod runtime_policy_dag;
 pub mod stall_watchdog_op;
 pub mod table_engine;
 #[cfg(test)]
@@ -105,6 +107,17 @@ pub use stall_watchdog_op::{
     enabled_zombie_coord_ops, evaluate_stall_watchdog_step, evaluate_zombie_coord_step,
     StallWatchdogOp, StallWatchdogState, ZombieCoordFacts, ZombieCoordOp, ZombieCoordState,
     STALL_MAX_SELF_WAKES, ZOMBIE_COORD_MAX_WAKES,
+};
+pub use dag_engine::{
+    dag_next, execute_dag_sync, export_dag_json, export_dag_mermaid, validate_dag_table, DagEdge,
+    DagNodeMeta, DagTable,
+};
+pub use runtime_policy_dag::{
+    export_effective_policy_table_json, export_runtime_dag_tables_json,
+    resolve_effective_approval_route, resolve_effective_role_sandbox_unrestricted,
+    resolve_effective_write_scope_extends_sandbox, validate_runtime_policy_override,
+    ApprovalRouteOverrideRule, RuntimePolicyTableOverride, TaskCreateBranch, TaskCreateNode,
+    ToolExecGateBranch, ToolExecGateNode, TASK_CREATE_DISPATCH_DAG, TOOL_EXEC_GATE_DAG,
 };
 pub use table_engine::{
     table_enabled_operations, table_evaluate_transition, table_is_op_enabled,
