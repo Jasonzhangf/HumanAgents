@@ -581,8 +581,11 @@ const TOOL_LABELS = {
   'task.close': '关闭任务',
   'checkpoint.read': '读取检查点',
   'plan.update': '更新计划',
-  'ticket.create': '创建 Ticket',
-  'comm.send': '发送消息',
+  'user.reply': '回复用户',
+  'ticket.create': '安排协作',
+  'ticket.update': '同步协作进展',
+  'ticket.resolve': '确认交付',
+  'comm.send': '同步消息',
   'memory.propose_approval': '记忆提案',
   'turn.end': '结束本轮',
   'ask.user': '询问用户',
@@ -699,6 +702,14 @@ export function resolveToolDisplay(name, args, extra = {}) {
     targetLabel = to && subj ? `${to} · ${subj}` : (subj || to);
   } else if (rawName === 'memory.propose_approval') {
     targetLabel = String(argsObj.title || '').trim();
+  } else if (rawName === 'plan.update') {
+    const cnt = Array.isArray(argsObj.steps) ? argsObj.steps.length : 0;
+    const focus = String(argsObj.focus || '').trim();
+    targetLabel = focus || (cnt > 0 ? `共 ${cnt} 个步骤` : '刷新步骤');
+  } else if (rawName === 'user.reply') {
+    const focus = String(argsObj.focus || '').trim();
+    const msg = String(argsObj.message || '').trim();
+    targetLabel = focus || (msg.length > 36 ? `${msg.slice(0, 36)}…` : msg);
   } else if (rawName === 'turn.end') {
     targetLabel = String(argsObj.outcome || '').trim();
   } else if (shortPath) {

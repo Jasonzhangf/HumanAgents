@@ -388,10 +388,20 @@ impl KernelRuntime {
                     .get("kind")
                     .and_then(|v| v.as_str())
                     .unwrap_or("progress");
+                let focus = call
+                    .arguments
+                    .get("focus")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(f) = focus {
+                    self.set_task_live_focus(task_id, f);
+                }
                 self.append_chat("assistant", message, Some(holder), Some(task_id), &[]);
                 Some(ok(json!({
                     "replied": true,
                     "kind": kind,
+                    "focus": focus,
                     "agentKey": holder
                 })
                 .to_string()))

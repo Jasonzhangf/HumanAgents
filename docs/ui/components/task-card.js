@@ -447,6 +447,13 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
           <div style="margin-top:8px;">${detailsBody}</div>
         </details>`
       : '';
+    const isDebug = Boolean(state.debugOpen);
+    const debugBtns = isDebug
+      ? `<button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
+          <button type="button" class="subtle-btn" data-ckpt-task="${esc(t.taskId)}">Checkpoint</button>
+          <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">轨迹</button>`
+      : '';
+    const hasActions = Boolean(debugBtns || canUserClose || canResume || canReopen || canArchive);
     return `
       <article class="task-card ${borderClass}${isFocus} codex-finished-card" data-task-id="${esc(t.taskId)}">
         <div class="task-head" ${canEnterDirect ? `data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}" title="点击查看任务详情"` : ''}>
@@ -455,18 +462,16 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
         </div>
         ${!hasSpokenConclusion ? conclusionHtml : ''}
         ${editedFilesHtml}
-        ${renderCompactBranchChips()}
+        ${isDebug ? renderCompactBranchChips() : ''}
         ${errHtml}
         ${collapsibleFooter}
-        <div class="task-actions" style="margin-top:8px;">
-          <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
-          <button type="button" class="subtle-btn" data-ckpt-task="${esc(t.taskId)}">Checkpoint</button>
-          <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">轨迹</button>
+        ${hasActions ? `<div class="task-actions" style="margin-top:8px;">
+          ${debugBtns}
           ${canUserClose ? `<button type="button" class="send-btn" data-close-task="${esc(t.taskId)}">验收关闭</button>` : ''}
           ${canResume ? `<button type="button" class="subtle-btn" data-resume-task="${esc(t.taskId)}">继续执行</button>` : ''}
           ${canReopen ? `<button type="button" class="subtle-btn" data-reopen-task="${esc(t.taskId)}">重新打开执行</button>` : ''}
           ${canArchive ? `<button type="button" class="subtle-btn" data-archive-task="${esc(t.taskId)}">归档</button>` : ''}
-        </div>
+        </div>` : ''}
       </article>
     `;
   }
@@ -486,12 +491,17 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
     const subBadgeLabel = liveSubCount > 0
       ? `${liveSubCount}/${subtasks.length} 活跃子任务`
       : `${subtasks.length} 已结子任务`;
+    const isDebug = Boolean(state.debugOpen);
     const liveSubBadge = subtasks.length > 0
-      ? `<button type="button" class="codex-live-chain-pill" data-open-callchain-task="${esc(t.taskId)}" title="点击在右侧展开多层级调用链（活跃 ${liveSubCount} / 历史累计 ${subtasks.length}）">${subBadgeLabel} ›</button>`
-      : `<button type="button" class="codex-live-chain-pill subtle" data-open-callchain-task="${esc(t.taskId)}" title="点击查看调用链">调用链 ›</button>`;
-    const latestStepHint = steps.length > 0
-      ? String(steps[steps.length - 1]?.title || '').trim()
-      : (t.progressNote ? String(t.progressNote).trim() : '');
+      ? `<button type="button" class="codex-live-chain-pill" data-open-callchain-task="${esc(t.taskId)}" title="点击查看子任务进度（活跃 ${liveSubCount} / 累计 ${subtasks.length}）">${subBadgeLabel} ›</button>`
+      : (isDebug
+        ? `<button type="button" class="codex-live-chain-pill subtle" data-open-callchain-task="${esc(t.taskId)}" title="点击查看调用链">调用链 ›</button>`
+        : '');
+    // Live Focus Priority: prefer the model's explicit human-language `progressNote` (`focus`)
+    // over raw internal tool call titles so the user always reads plain semantics.
+    const explicitFocus = t.progressNote ? String(t.progressNote).trim() : '';
+    const latestStepHint = explicitFocus
+      || (steps.length > 0 ? String(steps[steps.length - 1]?.title || '').trim() : '');
     const fmtCompactTok = (n) => {
       const v = Number(n || 0);
       if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
@@ -535,6 +545,18 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
     `;
     const shortGoalTitle = String(t.title || t.taskId || '').trim();
     const isOpenByDefault = Boolean(state.selectedTaskId === t.taskId);
+    const technicalDetailsHtml = isDebug
+      ? `${liveStatsBarHtml}${ownerMetaHtml}${retryHtml}${renderCompactBranchChips()}${subtasksHtml}${stepsHtml}`
+      : `${retryHtml}${stepsHtml || subtasksHtml ? `<details class="stable-steps-fold" data-fold-key="tech:${esc(t.taskId)}" style="margin-top:6px;">
+          <summary><span>查看执行细节</span></summary>
+          <div style="margin-top:6px;">${liveStatsBarHtml}${ownerMetaHtml}${renderCompactBranchChips()}${subtasksHtml}${stepsHtml}</div>
+        </details>` : ''}`;
+    const liveDebugBtns = isDebug
+      ? `<button type="button" class="subtle-btn" data-open-task-tree="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">任务拆解</button>
+            <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
+            <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">只读观测</button>
+            <button type="button" class="subtle-btn" data-ckpt-task="${esc(t.taskId)}">Checkpoint</button>`
+      : '';
     return `
       <details class="task-card ${borderClass}${isFocus} codex-live-card${isActivelyRunning ? ' is-shimmering' : ''}${stallBadgeHtml ? ' is-stall-suspected' : ''}" data-task-id="${esc(t.taskId)}" data-fold-key="livecard:${esc(t.taskId)}"${isOpenByDefault ? ' open' : ''}>
         <summary class="codex-live-summary">
@@ -545,31 +567,23 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
           </span>
           <span class="codex-live-right">
             ${stallBadgeHtml}
-            ${liveModel ? `<span class="codex-live-model-pill" title="${esc(modelLabel)}">${esc(liveModel)}</span>` : ''}
+            ${isDebug && liveModel ? `<span class="codex-live-model-pill" title="${esc(modelLabel)}">${esc(liveModel)}</span>` : ''}
             ${liveSubBadge}
             <span class="codex-live-stage">${esc(liveStageText)}</span>
-            ${lastActivityInline}
+            ${isDebug ? lastActivityInline : ''}
             ${stageTimer}
             ${canEnterDirect ? `<button type="button" class="codex-live-enter-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">进入会话 →</button>` : ''}
           </span>
         </summary>
         <div class="codex-live-body">
           ${stallBannerHtml}
-          ${liveStatsBarHtml}
-          ${ownerMetaHtml}
-          ${retryHtml}
-          ${renderCompactBranchChips()}
           ${planChecklistHtml}
-          ${subtasksHtml}
-          ${stepsHtml}
+          ${technicalDetailsHtml}
           <div class="task-actions">
             ${canEnterDirect ? `<button type="button" class="send-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">进入会话 →</button>` : ''}
-            <button type="button" class="subtle-btn" data-open-task-tree="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">任务拆解</button>
-            <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
-            <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">只读观测</button>
-            <button type="button" class="subtle-btn" data-ckpt-task="${esc(t.taskId)}">Checkpoint</button>
+            ${liveDebugBtns}
             ${canStop ? `<button type="button" class="subtle-btn" data-stop-task="${esc(t.taskId)}">停止任务</button>` : ''}
-            <button type="button" class="subtle-btn" data-remove-task="${esc(t.taskId)}">移除</button>
+            ${isDebug ? `<button type="button" class="subtle-btn" data-remove-task="${esc(t.taskId)}">移除</button>` : ''}
           </div>
         </div>
       </details>

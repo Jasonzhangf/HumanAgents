@@ -531,9 +531,18 @@ impl KernelRuntime {
                             .collect()
                     })
                     .unwrap_or_default();
+                let focus = call
+                    .arguments
+                    .get("focus")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(f) = focus {
+                    self.set_task_live_focus(target_tid, f);
+                }
                 match self.update_task_plan_steps(target_tid, parsed) {
                     Ok(t) => Some(ok(
-                        json!({ "ok": true, "planSteps": t.snapshot.plan_steps }).to_string(),
+                        json!({ "ok": true, "focus": focus, "planSteps": t.snapshot.plan_steps }).to_string(),
                     )),
                     Err(e) => Some(err(e.to_string())),
                 }

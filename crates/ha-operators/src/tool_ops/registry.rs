@@ -228,13 +228,17 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
         },
         ToolDefinition {
             name: "user.reply".into(),
-            description: "Immediately post a concise, human-readable reply or progress update to the user in the Explicit/CEO Session chat WITHOUT ending your turn. Call this FIRST when receiving a user request to acknowledge what you know and what you are about to do, and call it again whenever you dispatch work or receive meaningful downstream progress. Write plain human semantics only (what you are doing, what you asked downstream to do, what came back, and next steps) — NEVER mention internal ticket IDs (tkt-...), task IDs, or internal tool/dispatch mechanics.".into(),
+            description: "Immediately post a concise, human-readable reply or progress update to the user in the Explicit/CEO Session chat WITHOUT ending your turn, and optionally update the live one-line focus shown in the UI. Call this FIRST when receiving a user request to acknowledge what you know and what you are about to do, and call it again whenever you dispatch work or receive meaningful downstream progress. Write plain human semantics only — NEVER mention internal ticket IDs (tkt-...), task IDs, or internal tool/dispatch mechanics.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "message": {
                         "type": "string",
                         "description": "Concise plain-language message for the user (no ticket IDs, no raw internal tool chatter)."
+                    },
+                    "focus": {
+                        "type": "string",
+                        "description": "Optional short plain-language live status phrase shown in the UI while you work (e.g. '正在核对项目阻塞点', '正在安排后台实施'). No IDs or jargon."
                     },
                     "kind": {
                         "type": "string",
@@ -606,11 +610,15 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
         },
         ToolDefinition {
             name: "plan.update".into(),
-            description: "Update the live checklist of sub-steps for the current task (supports pending, in_progress, done, edited, and removed steps; automatically tracks edits and marks dropped steps as removed).".into(),
+            description: "Update the live checklist of sub-steps for the current task (supports pending, in_progress, done, edited, and removed steps; automatically tracks edits and marks dropped steps as removed) and optionally update the live one-line focus phrase.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "taskId": { "type": "string" },
+                    "focus": {
+                        "type": "string",
+                        "description": "Optional short plain-language live status phrase shown in the UI (e.g. '正在跑通 CLI 实测'). No IDs or internal jargon."
+                    },
                     "steps": {
                         "type": "array",
                         "items": {
