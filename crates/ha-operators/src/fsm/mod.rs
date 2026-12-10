@@ -94,9 +94,11 @@ pub use memory_reconcile_fsm_op::{
 };
 pub use object_coupling_table::{
     evaluate_backend_auto_close_table, evaluate_preserve_ticket_close_table,
-    export_cross_object_coupling_table_json, BackendAutoCloseFacts, CrossObjectExitAction,
-    CrossObjectVerdict, ObjectRelationRule, PreserveTicketCloseFacts, PreserveTicketRule,
-    OBJECT_RELATION_TABLE, PRESERVE_TICKET_CLOSE_TABLE,
+    evaluate_turn_end_conservation_table, export_cross_object_coupling_table_json,
+    BackendAutoCloseFacts, CrossObjectExitAction, CrossObjectVerdict, ObjectRelationRule,
+    PreserveTicketCloseFacts, PreserveTicketRule, TurnEndConservationFacts,
+    TurnEndConservationRule, OBJECT_RELATION_TABLE, PRESERVE_TICKET_CLOSE_TABLE,
+    TURN_END_CONSERVATION_TABLE,
 };
 pub use patrol_fsm_op::{
     enabled_patrol_operations, evaluate_patrol_trigger, PatrolOp, PatrolStateView,
@@ -137,8 +139,7 @@ pub use table_engine::{
 };
 pub use task_fsm_op::{
     classify_task_lifecycle_state, effective_execution_holder, enabled_task_operations,
-    evaluate_task_stage_update, evaluate_task_transition, is_task_op_enabled,
-    validate_preserve_ticket_close, validate_turn_end_bound_ticket_conservation, TaskLifecycleState,
+    evaluate_task_stage_update, evaluate_task_transition, is_task_op_enabled, TaskLifecycleState,
     TaskOp, TaskOpContext, TaskTransitionPlan,
 };
 pub use ticket_fsm_op::{

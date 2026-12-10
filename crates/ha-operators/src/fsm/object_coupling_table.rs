@@ -147,6 +147,166 @@ pub fn evaluate_preserve_ticket_close_table(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnEndConservationFacts<'a> {
+    pub should_rollback: bool,
+    pub is_design_agent: bool,
+    pub outcome_is_succeeded: bool,
+    pub is_closed: bool,
+    pub has_parent_or_subagent: bool,
+    pub has_agent_creator: bool,
+    pub has_active_ticket: bool,
+    pub active_ticket_id: Option<&'a str>,
+    pub has_inflight_delegations: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnEndConservationRule {
+    pub should_rollback: Option<bool>,
+    pub is_design_agent: Option<bool>,
+    pub outcome_is_succeeded: Option<bool>,
+    pub is_closed: Option<bool>,
+    pub has_parent_or_subagent: Option<bool>,
+    pub has_agent_creator: Option<bool>,
+    pub has_active_ticket: Option<bool>,
+    pub has_inflight_delegations: Option<bool>,
+    pub verdict: CrossObjectVerdict,
+    pub reason: &'static str,
+}
+
+/// @table:decisions object=CrossObjectExit module=cross_object_lifecycle
+/// Single exhaustive decision table for `turn.end` execution-authority conservation.
+/// Replaces both legacy `validate_turn_end_bound_ticket_conservation` and hand-written
+/// top-level `if !should_rollback && ...` checks in `close_turn.rs`.
+pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
+    TurnEndConservationRule {
+        should_rollback: Some(true),
+        is_design_agent: None,
+        outcome_is_succeeded: None,
+        is_closed: None,
+        has_parent_or_subagent: None,
+        has_agent_creator: None,
+        has_active_ticket: None,
+        has_inflight_delegations: None,
+        verdict: CrossObjectVerdict::Allow,
+        reason: "回滚分支允许退出本轮",
+    },
+    TurnEndConservationRule {
+        should_rollback: Some(false),
+        is_design_agent: Some(true),
+        outcome_is_succeeded: None,
+        is_closed: None,
+        has_parent_or_subagent: None,
+        has_agent_creator: None,
+        has_active_ticket: None,
+        has_inflight_delegations: None,
+        verdict: CrossObjectVerdict::Allow,
+        reason: "Design 会审成员通过 turn.end 交回会审编排器",
+    },
+    TurnEndConservationRule {
+        should_rollback: Some(false),
+        is_design_agent: Some(false),
+        outcome_is_succeeded: None,
+        is_closed: None,
+        has_parent_or_subagent: Some(true),
+        has_agent_creator: None,
+        has_active_ticket: None,
+        has_inflight_delegations: None,
+        verdict: CrossObjectVerdict::Allow,
+        reason: "子任务或 subagent 合法通过 turn.end 将执行权交回父任务",
+    },
+    TurnEndConservationRule {
+        should_rollback: Some(false),
+        is_design_agent: Some(false),
+        outcome_is_succeeded: None,
+        is_closed: None,
+        has_parent_or_subagent: Some(false),
+        has_agent_creator: Some(true),
+        has_active_ticket: None,
+        has_inflight_delegations: None,
+        verdict: CrossObjectVerdict::Allow,
+        reason: "受托 Agent 任务合法通过 turn.end 将执行权交回发起 Agent",
+    },
+    TurnEndConservationRule {
+        should_rollback: Some(false),
+        is_design_agent: Some(false),
+        outcome_is_succeeded: None,
+        is_closed: None,
+        has_parent_or_subagent: Some(false),
+        has_agent_creator: Some(false),
+        has_active_ticket: None,
+        has_inflight_delegations: Some(true),
+        verdict: CrossObjectVerdict::Allow,
+        reason: "顶层任务存在在途子任务或跨项目 Ticket，合法让出等待回调",
+    },
+    TurnEndConservationRule {
+        should_rollback: Some(false),
+        is_design_agent: Some(false),
+        outcome_is_succeeded: Some(true),
+        is_closed: None,
+        has_parent_or_subagent: Some(false),
+        has_agent_creator: Some(false),
+        has_active_ticket: Some(true),
+        has_inflight_delegations: Some(false),
+        verdict: CrossObjectVerdict::Deny,
+        reason: "[CrossObjectTable 守恒拒绝停机] 当前任务或主会话名下仍有未结案的活跃 Ticket，且无任何在途委派。严禁以 succeeded 静默结束本轮；请先调用 ticket.resolve / ticket.reject 结案，或调用 task.create 继续派发执行。",
+    },
+    TurnEndConservationRule {
+        should_rollback: Some(false),
+        is_design_agent: Some(false),
+        outcome_is_succeeded: None,
+        is_closed: Some(false),
+        has_parent_or_subagent: Some(false),
+        has_agent_creator: Some(false),
+        has_active_ticket: None,
+        has_inflight_delegations: Some(false),
+        verdict: CrossObjectVerdict::Deny,
+        reason: "[CrossObjectTable 执行权守恒拒绝停机] 当前任务尚未关闭（stage != closed），且没有任何在途子任务、跨项目 Ticket 或其他 Agent 接收方（执行权仍在你手中）。必须选择合法出口：1) task.create / task.handoff / ticket.create 移交执行权；2) ask.user 移交人类；3) task.close 正式关闭任务。",
+    },
+    TurnEndConservationRule {
+        should_rollback: Some(false),
+        is_design_agent: Some(false),
+        outcome_is_succeeded: None,
+        is_closed: Some(true),
+        has_parent_or_subagent: Some(false),
+        has_agent_creator: Some(false),
+        has_active_ticket: None,
+        has_inflight_delegations: Some(false),
+        verdict: CrossObjectVerdict::Allow,
+        reason: "已关闭顶层任务允许结束本轮",
+    },
+];
+
+/// Evaluates `turn.end` conservation strictly from `TURN_END_CONSERVATION_TABLE` (Fail-Closed).
+pub fn evaluate_turn_end_conservation_table(
+    facts: TurnEndConservationFacts<'_>,
+) -> Result<(), String> {
+    let Some(rule) = TURN_END_CONSERVATION_TABLE.iter().find(|r| {
+        matches_opt(r.should_rollback, facts.should_rollback)
+            && matches_opt(r.is_design_agent, facts.is_design_agent)
+            && matches_opt(r.outcome_is_succeeded, facts.outcome_is_succeeded)
+            && matches_opt(r.is_closed, facts.is_closed)
+            && matches_opt(r.has_parent_or_subagent, facts.has_parent_or_subagent)
+            && matches_opt(r.has_agent_creator, facts.has_agent_creator)
+            && matches_opt(r.has_active_ticket, facts.has_active_ticket)
+            && matches_opt(r.has_inflight_delegations, facts.has_inflight_delegations)
+    }) else {
+        return Err(format!(
+            "[CrossObjectTable Fail-Closed] 未覆盖的 turn.end 守恒组合：{facts:?}"
+        ));
+    };
+    match rule.verdict {
+        CrossObjectVerdict::Allow => Ok(()),
+        CrossObjectVerdict::Deny | CrossObjectVerdict::ReturnToCreator => {
+            if let Some(tid) = facts.active_ticket_id {
+                Err(format!("{} (ticketId={tid})", rule.reason))
+            } else {
+                Err(rule.reason.to_string())
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BackendAutoCloseFacts {
     pub role: ConsoleAgentRole,
     pub has_parent_task: bool,
@@ -201,11 +361,30 @@ pub fn export_cross_object_coupling_table_json() -> Value {
         })
     })
     .collect();
+    let turn_end_rows: Vec<Value> = TURN_END_CONSERVATION_TABLE
+        .iter()
+        .map(|r| {
+            json!({
+                "action": CrossObjectExitAction::TurnEndSucceeded,
+                "shouldRollback": r.should_rollback,
+                "isDesignAgent": r.is_design_agent,
+                "outcomeIsSucceeded": r.outcome_is_succeeded,
+                "isClosed": r.is_closed,
+                "hasParentOrSubagent": r.has_parent_or_subagent,
+                "hasAgentCreator": r.has_agent_creator,
+                "hasActiveTicket": r.has_active_ticket,
+                "hasInflightDelegations": r.has_inflight_delegations,
+                "verdict": r.verdict,
+                "reason": r.reason,
+            })
+        })
+        .collect();
     let mermaid = "flowchart TD\n  Bug[\"Bug / Feature 档案\"] -->|\"1 -> 0..N 拆解承接\"| Ticket[\"Ticket 协作工单\"]\n  Ticket -->|\"1 -> 0..N 派发执行\"| Task[\"Task 执行实例\"]\n  Task -->|\"N -> 1 纯查表投影\"| Board[\"Board 泳道视图（只读）\"]\n  Task -->|\"单向收敛 reconcile\"| Ticket\n  Ticket -->|\"无活跃票才可结案\"| Bug\n  Ticket -->|\"退出执行权守恒\"| Task\n";
     json!({
         "ok": true,
         "relations": OBJECT_RELATION_TABLE,
         "preserveTicketCloseRules": preserve_rows,
+        "turnEndConservationRules": turn_end_rows,
         "backendAutoCloseRules": backend_close_rows,
         "mermaid": mermaid,
     })
@@ -267,6 +446,58 @@ mod tests {
                 CrossObjectVerdict::ReturnToCreator,
                 "role {non_self_close:?} must return ownership to creator instead of TASK_CLOSE_FORBIDDEN"
             );
+        }
+    }
+
+    #[test]
+    fn turn_end_conservation_table_covers_all_256_boolean_combinations() {
+        for should_rollback in [false, true] {
+            for is_design_agent in [false, true] {
+                for outcome_is_succeeded in [false, true] {
+                    for is_closed in [false, true] {
+                        for has_parent_or_subagent in [false, true] {
+                            for has_agent_creator in [false, true] {
+                                for has_active_ticket in [false, true] {
+                                    for has_inflight_delegations in [false, true] {
+                                        let facts = TurnEndConservationFacts {
+                                            should_rollback,
+                                            is_design_agent,
+                                            outcome_is_succeeded,
+                                            is_closed,
+                                            has_parent_or_subagent,
+                                            has_agent_creator,
+                                            has_active_ticket,
+                                            active_ticket_id: has_active_ticket
+                                                .then_some("tkt-test-1"),
+                                            has_inflight_delegations,
+                                        };
+                                        let res = evaluate_turn_end_conservation_table(facts);
+                                        if let Err(ref msg) = res {
+                                            assert!(
+                                                !msg.contains("未覆盖"),
+                                                "unhandled combination: {facts:?}"
+                                            );
+                                        }
+                                        let top_level_no_deleg = !should_rollback
+                                            && !is_design_agent
+                                            && !has_parent_or_subagent
+                                            && !has_agent_creator
+                                            && !has_inflight_delegations;
+                                        let expected_deny = top_level_no_deleg
+                                            && ((outcome_is_succeeded && has_active_ticket)
+                                                || !is_closed);
+                                        assert_eq!(
+                                            res.is_err(),
+                                            expected_deny,
+                                            "mismatch for {facts:?}: {res:?}"
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

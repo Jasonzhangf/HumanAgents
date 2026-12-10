@@ -475,20 +475,6 @@ pub fn evaluate_task_transition(
     })
 }
 
-/// Pure guard for `task.close(preserveTicket=true)`.
-pub fn validate_preserve_ticket_close(
-    preserve_ticket: bool,
-    has_active_ticket: bool,
-) -> Result<(), String> {
-    if preserve_ticket && !has_active_ticket {
-        return Err(
-            "[TaskFSM 拒绝] task.close(preserveTicket=true) 要求当前存在未结案的活跃 Ticket；当前没有任何活跃 Ticket 承接，禁止把工作静默关进黑洞。请先通过 ticket.create 建立承接票并派发后续执行，或确认全部交付后去掉 preserveTicket 正式结案。"
-                .to_string(),
-        );
-    }
-    Ok(())
-}
-
 /// Pure guard for `task.update(stage=...)`: prevents reviving a closed/terminal task via stage edit.
 pub fn evaluate_task_stage_update(
     snap: &TaskSnapshot,
@@ -506,30 +492,6 @@ pub fn evaluate_task_stage_update(
     } else {
         Ok(Some(raw_stage.to_string()))
     }
-}
-
-/// Pure coupled guard for `turn.end`: prevents a top-level holder from exiting with `succeeded`
-/// while its bound Ticket is still active and zero in-flight delegations remain.
-pub fn validate_turn_end_bound_ticket_conservation(
-    outcome: &str,
-    bound_ticket_id: Option<&str>,
-    bound_ticket_is_active: bool,
-    has_inflight_delegations: bool,
-    is_subagent: bool,
-    has_agent_creator: bool,
-) -> Result<(), String> {
-    if outcome == "succeeded"
-        && bound_ticket_is_active
-        && !has_inflight_delegations
-        && !is_subagent
-        && !has_agent_creator
-    {
-        let tid = bound_ticket_id.unwrap_or("unknown");
-        return Err(format!(
-            "[Ticket 守恒拒绝停机] 当前任务绑定的 Ticket `{tid}` 尚未结案，且名下已无在途子任务。严禁在未交付 Ticket 时以 succeeded 结束本轮；请先调用 ticket.resolve / ticket.reject 结案，或调用 task.create(ticketId=\"{tid}\", ...) 继续派发执行。"
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

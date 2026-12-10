@@ -427,47 +427,38 @@ impl KernelRuntime {
                     .unwrap_or(false)
                     || snap.subagent_role.is_some();
                 let has_inflight = self.has_inflight_delegations(task_id);
-                if !should_rollback && !is_design_agent {
-                    let all_proj_tickets = self.list_structured_tickets(snap.project_id.as_deref());
-                    let bound_tid = snap.ticket_id.as_deref().filter(|s| !s.trim().is_empty());
-                    let active_holder_ticket = all_proj_tickets.iter().find(|t| {
-                        matches!(
-                            t.status,
-                            ha_types::TicketStatus::Open
-                                | ha_types::TicketStatus::Triaged
-                                | ha_types::TicketStatus::InProgress
-                        ) && (bound_tid.map_or(false, |btid| t.ticket_id == btid)
-                            || (bound_tid.is_none()
-                                && t.assignee_agent_key == holder
-                                && t.linked_task_id
-                                    .as_deref()
-                                    .map(|s| s.trim().is_empty())
-                                    .unwrap_or(true)))
-                    });
-                    let effective_tid = bound_tid
-                        .or_else(|| active_holder_ticket.map(|t| t.ticket_id.as_str()));
-                    let bound_active = active_holder_ticket.is_some();
-                    if let Err(msg) = ha_operators::fsm::validate_turn_end_bound_ticket_conservation(
-                        &outcome,
-                        effective_tid,
-                        bound_active,
-                        has_inflight,
-                        has_parent_task,
+                let all_proj_tickets = self.list_structured_tickets(snap.project_id.as_deref());
+                let bound_tid = snap.ticket_id.as_deref().filter(|s| !s.trim().is_empty());
+                let active_holder_ticket = all_proj_tickets.iter().find(|t| {
+                    matches!(
+                        t.status,
+                        ha_types::TicketStatus::Open
+                            | ha_types::TicketStatus::Triaged
+                            | ha_types::TicketStatus::InProgress
+                    ) && (bound_tid.map_or(false, |btid| t.ticket_id == btid)
+                        || (bound_tid.is_none()
+                            && t.assignee_agent_key == holder
+                            && t.linked_task_id
+                                .as_deref()
+                                .map(|s| s.trim().is_empty())
+                                .unwrap_or(true)))
+                });
+                let effective_tid =
+                    bound_tid.or_else(|| active_holder_ticket.map(|t| t.ticket_id.as_str()));
+                if let Err(msg) = ha_operators::fsm::evaluate_turn_end_conservation_table(
+                    ha_operators::fsm::TurnEndConservationFacts {
+                        should_rollback,
+                        is_design_agent,
+                        outcome_is_succeeded: outcome == "succeeded",
+                        is_closed: snap.stage == Some(TaskStage::Closed),
+                        has_parent_or_subagent: has_parent_task,
                         has_agent_creator,
-                    ) {
-                        return Some(err(msg));
-                    }
-                }
-                if !should_rollback
-                    && !is_design_agent
-                    && !has_agent_creator
-                    && !has_parent_task
-                    && snap.stage != Some(TaskStage::Closed)
-                    && !has_inflight
-                {
-                    return Some(err(
-                        "执行权守恒拒绝停机：当前任务尚未关闭（stage != closed），且没有任何在途子任务、未结案 Ticket 或其他 Agent 接收方（执行权仍在你手中）。你不能静默停下来，必须选择以下合法出口之一：1) 若仍有执行工作，用 task.create / task.handoff / ticket.create 移交执行权；2) 若需用户确认、验收或授权，用 ask.user(question, options=[...]) 将执行权移交给用户；3) 若目标已全部达成且无需用户确认，用 task.close(taskId, outcome=\"succeeded\", summary=\"...\") 正式关闭任务。".to_string(),
-                    ));
+                        has_active_ticket: active_holder_ticket.is_some(),
+                        active_ticket_id: effective_tid,
+                        has_inflight_delegations: has_inflight,
+                    },
+                ) {
+                    return Some(err(msg));
                 }
                 if should_rollback {
                     let mut rb = std::collections::BTreeMap::new();
