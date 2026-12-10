@@ -225,6 +225,7 @@ impl KernelRuntime {
     ) -> ToolBatchOutcome {
         let save_success_logs = self.save_success_logs_enabled();
         let mut effective_sandbox = self.config.sandbox.clone();
+        effective_sandbox.mode = self.read_state().sandbox_mode;
         effective_sandbox.safety_guard = self.get_safety_guard();
         // Workspace path sandbox exemption & writeScope extension are driven strictly by
         // `APPROVAL_AUTHORITY_TABLE` and `ROLE_SCOPE_AND_TOOL_TABLE` (destructive `safety_guard` always enforced).

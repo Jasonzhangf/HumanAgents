@@ -380,6 +380,33 @@ impl KernelRuntime {
         Ok(list)
     }
 
+    /// Structurally associates a worktree directory with a project's permission registry
+    /// (`<projectId>:explicit` allowed paths) when a worktree is requested or bound to a task,
+    /// eliminating fragile prose-parsing path grants.
+    pub fn register_project_worktree_path(
+        &self,
+        project_id: &str,
+        worktree_path: &str,
+    ) -> Result<Vec<String>, KernelError> {
+        let pid = project_id.trim();
+        let trimmed = worktree_path.trim();
+        if pid.is_empty() || ha_types::is_global_project(pid) || trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let p = std::path::Path::new(trimmed);
+        if !p.is_absolute() {
+            return Ok(Vec::new());
+        }
+        // Never register the runtime's own `~/.humanagent` data root as a project worktree.
+        let data_root = self.store.root_dir();
+        if p.starts_with(data_root) {
+            return Ok(Vec::new());
+        }
+        let explicit_key =
+            ha_types::agent_key_for_project(pid, ha_types::ConsoleAgentRole::Explicit);
+        self.add_agent_allowed_path(&explicit_key, trimmed)
+    }
+
     pub fn remove_agent_allowed_path(
         &self,
         agent_key: &str,

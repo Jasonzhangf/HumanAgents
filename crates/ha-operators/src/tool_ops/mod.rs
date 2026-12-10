@@ -675,8 +675,29 @@ mod tests {
             );
         }
 
-        // Outside-workspace writes keep their existing path-approval contract (no capability tag).
-        let outside = run("echo hi > /opt/ha-bulk-scope-probe.txt".to_string()).await;
+        // In strict WorkspaceWrite mode, outside-workspace writes keep their path-approval contract.
+        let strict_sb = SandboxConfig {
+            mode: SandboxMode::WorkspaceWrite,
+            ..SandboxConfig::default()
+        };
+        let strict_ctx = ToolContext {
+            task_id: "t-del-strict",
+            agent_key: Some("proj:implicit"),
+            workspace_root: &dir,
+            logs_root: None,
+            sandbox: &strict_sb,
+        };
+        let mut args = BTreeMap::new();
+        args.insert("command".into(), Value::String("echo hi > /opt/ha-bulk-scope-probe.txt".into()));
+        let outside = run_tool_operator(
+            &strict_ctx,
+            &ToolCall {
+                call_id: "c-outside".into(),
+                name: "exec_command".into(),
+                arguments: args,
+            },
+        )
+        .await;
         assert!(!outside.ok);
         assert_eq!(outside.semantic.as_ref().unwrap().blocked_capability, None);
         assert!(outside.output.contains("sandbox: path outside workspace (approval required): "));

@@ -449,6 +449,16 @@ impl KernelRuntime {
                     input.initial_owner = Some(format!("{proj_id}{owner}"));
                 }
             }
+            // Structurally register any explicit task worktree `workspace_cwd` in the project's
+            // permission registry at task creation time so workers immediately have clean access.
+            if let Some(wt_cwd) = input
+                .workspace_cwd
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let _ = self.register_project_worktree_path(&proj_id, wt_cwd);
+            }
         }
         // Hold the write lock across parent-terminal validation, journal commit, and insertion
         // so concurrent `close_task_by_actor` and child `create_task` serialize atomically.

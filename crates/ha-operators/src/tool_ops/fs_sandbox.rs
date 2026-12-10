@@ -557,6 +557,12 @@ pub(super) fn check_workspace_boundary(
             display_dirs
         ));
     }
+    // Turbo mode: non-sensitive, non-protected writes (including sibling/playground worktrees)
+    // proceed directly without outside-workspace approval nags; destructive `safety_guard`,
+    // `BlockedCapability::BulkDelete`, and sensitive credential paths remain strictly enforced.
+    if sandbox.mode == SandboxMode::Turbo {
+        return Ok(joined);
+    }
     let roots = writable_roots(workspace_root, sandbox);
     if roots.iter().any(|root| path_starts_with_root(&target_canon, root)) {
         return Ok(joined);
@@ -1077,7 +1083,7 @@ mod tests {
     #[test]
     fn shell_workspace_guard_follows_dsh_writable_roots_and_reports_allowed_roots() {
         let ws = Path::new("/Volumes/extension/code/humanagent");
-        let mut sb = SandboxConfig::default(); // Turbo mode
+        let sb = SandboxConfig::default(); // Turbo mode
 
         // Non-sensitive external reads are allowed immediately
         assert!(check_shell_command_workspace_paths(
@@ -1170,11 +1176,24 @@ mod tests {
         assert!(check_shell_command_workspace_paths("cat ~/.ssh/id_rsa", ws, &sb).is_err());
         assert!(check_shell_command_workspace_paths("echo x > ~/.ssh/authorized_keys", ws, &sb).is_err());
 
-        // System writes outside workspace/$HOME/tmp require approval and list writable roots
-        let err = check_shell_command_workspace_paths(
+        // Turbo mode allows non-sensitive writes outside workspace without nagging approval,
+        // while keeping sensitive credential paths & bulk-delete guards strictly enforced.
+        assert!(check_shell_command_workspace_paths(
             "echo hi > /opt/custom-service/out.txt",
             ws,
             &sb,
+        )
+        .is_ok());
+
+        // Strict WorkspaceWrite mode blocks writes outside workspace/$HOME/tmp and lists writable roots
+        let mut strict_sb = SandboxConfig {
+            mode: SandboxMode::WorkspaceWrite,
+            ..SandboxConfig::default()
+        };
+        let err = check_shell_command_workspace_paths(
+            "echo hi > /opt/custom-service/out.txt",
+            ws,
+            &strict_sb,
         )
         .unwrap_err();
         assert!(
@@ -1186,12 +1205,12 @@ mod tests {
         let extracted = extract_outside_workspace_path(&err.message).unwrap();
         assert_eq!(extracted, "/opt/custom-service/out.txt");
 
-        // After approval grants that path in extra_allowed_paths, it is permitted
-        sb.extra_allowed_paths.push(extracted);
+        // After approval/registration grants that path in extra_allowed_paths, it is permitted
+        strict_sb.extra_allowed_paths.push(extracted);
         assert!(check_shell_command_workspace_paths(
             "echo hi > /opt/custom-service/out.txt",
             ws,
-            &sb,
+            &strict_sb,
         )
         .is_ok());
     }
