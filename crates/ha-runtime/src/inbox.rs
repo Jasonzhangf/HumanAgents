@@ -157,11 +157,7 @@ impl KernelRuntime {
                         .map(|ak| it.target_agent_key == ak)
                         .unwrap_or(true)
                         && category.map(|c| it.category == c).unwrap_or(true)
-                        && (include_done
-                            || matches!(
-                                it.status,
-                                InboxItemStatus::Queued | InboxItemStatus::Claimed
-                            ))
+                        && (include_done || ha_operators::fsm::is_inbox_active(it.status))
                 })
                 .cloned()
                 .collect()

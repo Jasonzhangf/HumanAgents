@@ -610,6 +610,482 @@ async fn deferred_task_create_inbox_failure_reports_ticket_owner_receipt() {
     }
 }
 
+async fn native_tool(
+    fixture: &Fixture,
+    root: &TaskSnapshot,
+    holder: &str,
+    call_id: &str,
+    name: &str,
+    args: Value,
+) -> ha_types::ToolResult {
+    let call = ToolCall {
+        call_id: call_id.into(),
+        name: name.into(),
+        arguments: serde_json::from_value(args).unwrap(),
+    };
+    let result = fixture
+        .rt
+        .handle_kernel_tool(&root.task_id, root, holder, &call, &[])
+        .await
+        .expect("recognized native kernel tool");
+    assert_eq!(result.call_id, call_id);
+    assert_eq!(result.name, name);
+    result
+}
+
+#[derive(Debug, PartialEq)]
+struct ReplayEvidence {
+    inbox_bytes: Option<Vec<u8>>,
+    ticket_bytes: Option<Vec<u8>>,
+    inbox_projection: Value,
+    child: Value,
+    child_ids: Vec<String>,
+    journal: Value,
+    dispatch: Value,
+    #[cfg(unix)]
+    inbox_identity: Option<(u64, u64)>,
+}
+
+fn replay_evidence(fixture: &Fixture, root: &TaskSnapshot, child_id: &str) -> ReplayEvidence {
+    let read = |path: PathBuf| match std::fs::read(&path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => panic!("cannot read replay evidence {}: {error}", path.display()),
+    };
+    let child = fixture
+        .rt
+        .get_task(child_id)
+        .expect("existing replay child")
+        .snapshot;
+    let journal = fixture.rt.read_task_journal_tail(child_id, 100);
+    assert_eq!(
+        journal.iter().filter(|e| e.kind == "task.created").count(),
+        1
+    );
+    assert!(!journal.iter().any(|e| e.kind == "task.started"));
+    if child.status == ha_types::TaskStatus::Created {
+        assert!(!journal.iter().any(|e| e.kind == "task.queued"));
+    }
+    let mut child_ids = fixture
+        .rt
+        .list_tasks(Some(&fixture.pid))
+        .into_iter()
+        .filter(|t| t.snapshot.parent_task_id.as_deref() == Some(root.task_id.as_str()))
+        .map(|t| t.snapshot.task_id)
+        .collect::<Vec<_>>();
+    child_ids.sort();
+    assert_eq!(child_ids, vec![child_id.to_string()]);
+    ReplayEvidence {
+        inbox_bytes: read(fixture.inbox_path()),
+        ticket_bytes: read(fixture.rt.config.data_root.join("tickets.jsonl")),
+        inbox_projection: serde_json::to_value(fixture.rt.list_inbox_items(None, None, true))
+            .unwrap(),
+        child: serde_json::to_value(child).unwrap(),
+        child_ids,
+        journal: serde_json::to_value(journal).unwrap(),
+        dispatch: serde_json::to_value(ha_operators::dispatch_log_op::load_dispatch_events(
+            &fixture.rt.config.data_root,
+            Some(root.task_id.as_str()),
+            100,
+        ))
+        .unwrap(),
+        #[cfg(unix)]
+        inbox_identity: {
+            use std::os::unix::fs::MetadataExt;
+            match std::fs::metadata(fixture.inbox_path()) {
+                Ok(metadata) => Some((metadata.dev(), metadata.ino())),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => panic!("cannot stat replay Inbox evidence: {error}"),
+            }
+        },
+    }
+}
+
+fn assert_replay_unchanged(
+    fixture: &Fixture,
+    root: &TaskSnapshot,
+    child_id: &str,
+    before: ReplayEvidence,
+    events: &mut broadcast::Receiver<Value>,
+) {
+    assert!(
+        inbox_events(events).is_empty(),
+        "replay must not publish Inbox events"
+    );
+    assert_eq!(replay_evidence(fixture, root, child_id), before);
+}
+
+async fn create_deferred_replay_child(
+    fixture: &Fixture,
+    root: &TaskSnapshot,
+    explicit: &str,
+    implicit: &str,
+    args: &Value,
+) -> (String, AgentInboxItem) {
+    let first = native_tool(
+        fixture,
+        root,
+        explicit,
+        "replay-first-create",
+        "task.create",
+        args.clone(),
+    )
+    .await;
+    assert!(first.ok, "first deferred creation: {}", first.output);
+    let receipt: Value = serde_json::from_str(&first.output).unwrap();
+    let child_id = receipt["taskId"]
+        .as_str()
+        .expect("flattened taskId")
+        .to_string();
+    assert_eq!(receipt["agentKey"], implicit);
+    assert_eq!(receipt["status"], "created");
+    let child = fixture.rt.get_task(&child_id).unwrap().snapshot;
+    assert_eq!(child.parent_task_id.as_deref(), Some(root.task_id.as_str()));
+    assert_eq!(child.status, ha_types::TaskStatus::Created);
+    assert_eq!(child.agent_key.as_deref(), Some(implicit));
+    let items = fixture
+        .rt
+        .list_inbox_items(Some(implicit), Some(InboxCategory::Task), true);
+    assert_eq!(items.len(), 1);
+    let item = items.into_iter().next().unwrap();
+    assert_eq!(item.status, InboxItemStatus::Queued);
+    assert_eq!(item.target_agent_key, implicit);
+    assert_eq!(item.category, InboxCategory::Task);
+    assert_eq!(item.ref_task_id.as_deref(), Some(child_id.as_str()));
+    assert_eq!(
+        item.dedupe_key.as_deref(),
+        Some(format!("task:{child_id}").as_str())
+    );
+    let disk: Vec<AgentInboxItem> =
+        serde_json::from_slice(&std::fs::read(fixture.inbox_path()).unwrap()).unwrap();
+    assert_eq!(serde_json::to_value(disk).unwrap(), json!([item]));
+    let evidence = replay_evidence(fixture, root, &child_id);
+    let dispatch = evidence
+        .dispatch
+        .as_array()
+        .expect("complete dispatch vector");
+    assert_eq!(dispatch.len(), 1, "first creation emits exactly one audit");
+    assert_eq!(dispatch[0]["taskId"], child_id);
+    assert_eq!(dispatch[0]["action"], "task.create");
+    assert_eq!(dispatch[0]["status"], "queued");
+    (child_id, item)
+}
+
+#[tokio::test]
+async fn deferred_task_create_replay_requires_active_inbox() {
+    for (dismiss, final_status) in [
+        (true, InboxItemStatus::Dismissed),
+        (false, InboxItemStatus::Done),
+    ] {
+        let fixture = Fixture::new().await;
+        let ticket_id = fixture.open_unlinked_ticket();
+        let root = fixture.root("Deferred replay parent");
+        let explicit = format!("{}:explicit", fixture.pid);
+        let implicit = format!("{}:implicit", fixture.pid);
+        let args = json!({
+            "title": "Deferred Inbox replay child",
+            "directive": "Summarize two project findings",
+            "toAgentKey": implicit,
+            "ticketId": ticket_id,
+            "taskKind": "simple",
+            "deferred": true,
+        });
+        let (child_id, item) =
+            create_deferred_replay_child(&fixture, &root, &explicit, &implicit, &args).await;
+        let mut events = fixture.rt.subscribe_events();
+        let before = replay_evidence(&fixture, &root, &child_id);
+        let active = native_tool(
+            &fixture,
+            &root,
+            &explicit,
+            "replay-active-queued",
+            "task.create",
+            args.clone(),
+        )
+        .await;
+        assert!(active.ok, "active exact replay: {}", active.output);
+        let receipt: Value = serde_json::from_str(&active.output).unwrap();
+        assert_eq!(receipt["reused"], true);
+        assert_eq!(receipt["taskId"], child_id);
+        assert_eq!(receipt["status"], "created");
+        assert_replay_unchanged(&fixture, &root, &child_id, before, &mut events);
+
+        let completed = native_tool(
+            &fixture,
+            &root,
+            &implicit,
+            "replay-complete",
+            "inbox.complete",
+            json!({"ids": [item.id], "dismiss": dismiss}),
+        )
+        .await;
+        assert!(completed.ok, "native completion: {}", completed.output);
+        let receipt: Value = serde_json::from_str(&completed.output).unwrap();
+        assert_eq!(receipt["updatedCount"], 1);
+        assert_eq!(receipt["items"][0]["id"], item.id);
+        assert_eq!(receipt["items"][0]["status"], json!(final_status));
+        let disk: Vec<AgentInboxItem> =
+            serde_json::from_slice(&std::fs::read(fixture.inbox_path()).unwrap()).unwrap();
+        assert_eq!(disk.len(), 1);
+        assert_eq!(disk[0].id, item.id);
+        assert_eq!(disk[0].status, final_status);
+        assert_eq!(
+            fixture.rt.get_task(&child_id).unwrap().snapshot.status,
+            ha_types::TaskStatus::Created
+        );
+        for call_id in ["replay-terminal-first", "replay-terminal-second"] {
+            let mut events = fixture.rt.subscribe_events();
+            let before = replay_evidence(&fixture, &root, &child_id);
+            let result = native_tool(
+                &fixture,
+                &root,
+                &explicit,
+                call_id,
+                "task.create",
+                args.clone(),
+            )
+            .await;
+            assert!(
+                !result.ok,
+                "terminal {final_status:?} replay falsely succeeded: {}",
+                result.output
+            );
+            assert!(
+                result.output.contains("没有活动的 Task Inbox 项"),
+                "{}",
+                result.output
+            );
+            assert!(result.output.contains(&implicit), "{}", result.output);
+            assert!(result.output.contains(&child_id), "{}", result.output);
+            assert_replay_unchanged(&fixture, &root, &child_id, before, &mut events);
+            println!("BUG0103 native terminal {final_status:?} {call_id}: refused; ledgers, inode, Journal, dispatch, child and events unchanged");
+        }
+    }
+}
+
+#[tokio::test]
+async fn deferred_task_create_replay_uses_committed_owner_and_preserves_queued_reuse() {
+    let fixture = Fixture::new().await;
+    let ticket_id = fixture.open_unlinked_ticket();
+    let root = fixture.root("Committed owner replay parent");
+    let explicit = format!("{}:explicit", fixture.pid);
+    let implicit = format!("{}:implicit", fixture.pid);
+    let patrol = format!("{}:patrol", fixture.pid);
+    let args = json!({
+        "title": "Deferred Inbox replay child",
+        "directive": "Summarize two project findings",
+        "toAgentKey": implicit,
+        "ticketId": ticket_id,
+        "taskKind": "simple",
+        "deferred": true,
+    });
+    let (child_id, item) =
+        create_deferred_replay_child(&fixture, &root, &explicit, &implicit, &args).await;
+    let mut alternate = args.clone();
+    alternate["toAgentKey"] = json!(patrol);
+    let mut events = fixture.rt.subscribe_events();
+    let before = replay_evidence(&fixture, &root, &child_id);
+    let result = native_tool(
+        &fixture,
+        &root,
+        &explicit,
+        "replay-alternate-target",
+        "task.create",
+        alternate,
+    )
+    .await;
+    assert!(
+        result.ok,
+        "valid alternate request must reuse committed owner: {}",
+        result.output
+    );
+    let receipt: Value = serde_json::from_str(&result.output).unwrap();
+    assert_eq!(receipt["reused"], true);
+    assert_eq!(receipt["taskId"], child_id);
+    assert_eq!(receipt["status"], "created");
+    assert_eq!(receipt["agentKey"], implicit);
+    assert!(fixture
+        .rt
+        .list_inbox_items(Some(&patrol), None, true)
+        .is_empty());
+    assert_replay_unchanged(&fixture, &root, &child_id, before, &mut events);
+    println!("BUG0103 native alternate target: committed owner retained; no mutation");
+
+    let claimed = native_tool(
+        &fixture,
+        &root,
+        &implicit,
+        "replay-claim",
+        "inbox.claim",
+        json!({"ids": [item.id]}),
+    )
+    .await;
+    assert!(claimed.ok, "native Claim: {}", claimed.output);
+    let receipt: Value = serde_json::from_str(&claimed.output).unwrap();
+    assert_eq!(receipt["claimedCount"], 1);
+    assert_eq!(receipt["claimed"][0]["id"], item.id);
+    assert_eq!(receipt["claimed"][0]["status"], "claimed");
+    assert_eq!(receipt["claimed"][0]["claimedByTaskId"], root.task_id);
+    assert_eq!(
+        fixture.rt.get_task(&child_id).unwrap().snapshot.status,
+        ha_types::TaskStatus::Created
+    );
+    let mut events = fixture.rt.subscribe_events();
+    let before = replay_evidence(&fixture, &root, &child_id);
+    let result = native_tool(
+        &fixture,
+        &root,
+        &explicit,
+        "replay-active-claimed",
+        "task.create",
+        args.clone(),
+    )
+    .await;
+    assert!(result.ok, "Claimed item is active: {}", result.output);
+    let receipt: Value = serde_json::from_str(&result.output).unwrap();
+    assert_eq!(receipt["reused"], true);
+    assert_eq!(receipt["taskId"], child_id);
+    assert_eq!(receipt["status"], "created");
+    assert_eq!(receipt["agentKey"], implicit);
+    assert_replay_unchanged(&fixture, &root, &child_id, before, &mut events);
+    println!("BUG0103 native Claimed replay: reused Created child; no mutation");
+
+    let registry = fixture.rt.list_workspaces();
+    assert!(!registry
+        .global_projects
+        .iter()
+        .chain(registry.workspaces.iter().flat_map(|w| w.projects.iter()))
+        .any(|p| p.id == "proj-bug0103-absent"));
+    let mut unknown = args.clone();
+    unknown["toAgentKey"] = json!("proj-bug0103-absent:implicit");
+    let mut events = fixture.rt.subscribe_events();
+    let before = replay_evidence(&fixture, &root, &child_id);
+    let result = native_tool(
+        &fixture,
+        &root,
+        &explicit,
+        "replay-unknown-project",
+        "task.create",
+        unknown,
+    )
+    .await;
+    assert!(!result.ok, "unknown project must fail: {}", result.output);
+    assert!(
+        result.output.contains("目标项目不存在"),
+        "{}",
+        result.output
+    );
+    assert_replay_unchanged(&fixture, &root, &child_id, before, &mut events);
+    println!("BUG0103 native unknown project: rejected; no mutation");
+
+    let queued_fixture = Fixture::new().await;
+    let queued_root = queued_fixture.root("Queued replay parent");
+    let prerequisite = queued_fixture.root("Unfinished queue prerequisite");
+    let queued_implicit = format!("{}:implicit", queued_fixture.pid);
+    let queued_explicit = format!("{}:explicit", queued_fixture.pid);
+    let child = queued_fixture
+        .rt
+        .create_task(
+            TaskCreateInput {
+                title: "Already queued replay child".into(),
+                directive: "Summarize after prerequisite".into(),
+                project_id: Some(queued_fixture.pid.clone()),
+                parent_task_id: Some(queued_root.task_id.clone()),
+                initial_owner: Some(queued_implicit.clone()),
+                agent_key: Some(queued_implicit.clone()),
+                depends_on: vec![prerequisite.task_id.clone()],
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("public ordinary child seed")
+        .snapshot;
+    assert_eq!(
+        child.parent_task_id.as_deref(),
+        Some(queued_root.task_id.as_str())
+    );
+    assert_eq!(child.status, ha_types::TaskStatus::Created);
+    assert!(child.subagent_role.is_none());
+    assert_eq!(
+        queued_fixture.rt.resume_project(&queued_fixture.pid)["ok"],
+        true
+    );
+    queued_fixture
+        .rt
+        .enqueue(&child.task_id)
+        .expect("public enqueue after resume");
+    assert_eq!(
+        queued_fixture
+            .rt
+            .get_task(&child.task_id)
+            .unwrap()
+            .snapshot
+            .status,
+        ha_types::TaskStatus::Queued
+    );
+    assert_eq!(
+        queued_fixture
+            .rt
+            .get_task(&prerequisite.task_id)
+            .unwrap()
+            .snapshot
+            .status,
+        ha_types::TaskStatus::Created
+    );
+    assert!(queued_fixture
+        .rt
+        .list_inbox_items(None, None, true)
+        .is_empty());
+    let mut events = queued_fixture.rt.subscribe_events();
+    let before = replay_evidence(&queued_fixture, &queued_root, &child.task_id);
+    assert!(before.inbox_bytes.is_none());
+    let result = native_tool(
+        &queued_fixture,
+        &queued_root,
+        &queued_explicit,
+        "replay-already-queued",
+        "task.create",
+        json!({
+            "title": child.title,
+            "directive": "Summarize after prerequisite",
+            "toAgentKey": queued_implicit,
+            "taskKind": "simple",
+            "deferred": true,
+        }),
+    )
+    .await;
+    assert!(
+        result.ok,
+        "already Queued child without Inbox must remain reusable: {}",
+        result.output
+    );
+    let receipt: Value = serde_json::from_str(&result.output).unwrap();
+    assert_eq!(receipt["reused"], true);
+    assert_eq!(receipt["taskId"], child.task_id);
+    assert_eq!(receipt["status"], "queued");
+    assert_eq!(receipt["agentKey"], queued_implicit);
+    assert_replay_unchanged(
+        &queued_fixture,
+        &queued_root,
+        &child.task_id,
+        before,
+        &mut events,
+    );
+    assert_eq!(
+        queued_fixture
+            .rt
+            .get_task(&child.task_id)
+            .unwrap()
+            .snapshot
+            .status,
+        ha_types::TaskStatus::Queued
+    );
+    println!(
+        "BUG0103 native already Queued child without Inbox: reused; remains Queued; no mutation"
+    );
+}
+
 // Replay the reconcile regression in a child process so the failure report can be asserted
 // exactly, with no production capture hook.
 fn replay_reconcile_with_stderr(name: &str) -> bool {

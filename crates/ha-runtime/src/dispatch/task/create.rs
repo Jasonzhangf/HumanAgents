@@ -287,37 +287,44 @@ impl KernelRuntime {
                                 )
                                 && t.title.trim().to_lowercase() == norm_new_title
                             {
-                                Some((t.task_id.clone(), t.status))
+                                Some((t.task_id.clone(), t.status, t.agent_key.clone()))
                             } else {
                                 None
                             }
                         })
                     };
-                    if let Some((dup_id, dup_status)) = dup_child {
-                        if deferred {
-                            let target = to_agent.as_deref().unwrap_or("");
+                    if let Some((dup_id, dup_status, dup_agent_key)) = dup_child {
+                        if deferred && dup_status == ha_types::TaskStatus::Created {
+                            let Some(target) = dup_agent_key.as_deref() else {
+                                return Some(err(format!(
+                                    "既有任务 {dup_id} 缺少已提交的 agent_key：未复用成功，也未创建副本。请先检查该任务，再决定显式恢复或关闭。"
+                                )));
+                            };
+                            let dedupe = format!("task:{dup_id}");
                             let persisted = self.list_inbox_items(
                                 Some(target),
                                 Some(ha_types::InboxCategory::Task),
-                                true,
+                                false,
                             );
-                            let dedupe = format!("task:{dup_id}");
                             if !persisted.iter().any(|it| {
                                 it.ref_task_id.as_deref() == Some(dup_id.as_str())
                                     && it.dedupe_key.as_deref() == Some(dedupe.as_str())
                             }) {
                                 return Some(err(format!(
-                                    "既有任务 {dup_id} 未进入 Inbox（目标 {target} 缺少 ref_task_id={dup_id} 且 dedupe_key={dedupe} 的持久项）：未复用成功，也未创建副本。请先检查现有任务 {dup_id} 的实际状态，再决定显式恢复或关闭它。"
+                                    "既有任务 {dup_id} 没有活动的 Task Inbox 项（目标 {target}，ref_task_id={dup_id}，dedupe_key={dedupe}）：未复用成功，也未创建副本。请先检查该任务，再决定显式恢复或关闭。"
                                 )));
                             }
                         }
-                        return Some(ok(json!({
+                        let mut receipt = json!({
                             "taskId": dup_id,
                             "status": dup_status,
                             "reused": true,
                             "note": "已存在同名活跃子任务，直接复用以避免重复派发克隆。",
-                        })
-                        .to_string()));
+                        });
+                        if deferred {
+                            receipt["agentKey"] = json!(dup_agent_key);
+                        }
+                        return Some(ok(receipt.to_string()));
                     }
                 }
                 // Minimal-Necessity Reviewer Anti-Spin Guard:
