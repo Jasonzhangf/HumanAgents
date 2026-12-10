@@ -429,15 +429,9 @@ export function resolveMessageChannelMeta(m, role) {
   return { side: 'left', channel: '系统', actor: selfLabel, isBugCenter: false };
 }
 
-export const LIVE_SESSION_STATUSES = ['created', 'queued', 'running', 'waiting', 'blocked'];
-
-export function isLiveSessionTaskStatus(status) {
-  return LIVE_SESSION_STATUSES.includes(status);
-}
-
 function isMemoryAgentTask(t) {
   if (!t) return false;
-  if (t.creatorId === 'framework-memory-auditor' || t.agentRole === 'memory') return true;
+  if (t.taskCategory === 'memory_audit' || t.dispatchPurpose?.kind === 'memory_audit' || t.agentRole === 'memory') return true;
   const key = t.agentKey;
   if (!key) return false;
   for (const p of (state.globalProjects || [])) {
@@ -491,7 +485,7 @@ export function collectUserFacingScopedTasks(agent, proj, excludeIds = new Set()
   };
   for (const t of projectScoped) pushDelegated(t);
   for (const t of state.allTasks || []) {
-    if (t && !t.archived && t.creatorId === agent.key && isLiveSessionTaskStatus(t.status)) {
+    if (t && !t.archived && t.creatorId === agent.key && isLiveSessionStatus(t.status)) {
       pushDelegated(t);
     }
   }

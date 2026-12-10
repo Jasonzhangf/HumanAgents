@@ -103,11 +103,7 @@ pub fn project_registry_status(
         if t.archived || t.status.is_terminal() {
             continue;
         }
-        if t.agent_key
-            .as_deref()
-            .map(|k| k.starts_with("design:"))
-            .unwrap_or(false)
-        {
+        if t.is_design_member() {
             continue;
         }
         let is_live = is_live_task_status(t.status);
@@ -234,11 +230,7 @@ pub fn project_authoritative_status_snapshot(
         if t.archived || t.status.is_terminal() {
             continue;
         }
-        if t.agent_key
-            .as_deref()
-            .map(|k| k.starts_with("design:"))
-            .unwrap_or(false)
-        {
+        if t.is_design_member() {
             continue;
         }
         let is_live = is_live_task_status(t.status);

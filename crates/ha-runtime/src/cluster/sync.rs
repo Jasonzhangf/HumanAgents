@@ -444,7 +444,10 @@ impl KernelRuntime {
                 let is_open = !t.archived && t.stage != Some(ha_types::TaskStage::Closed);
                 let is_ceo = t.agent_key.as_deref() == Some(ha_types::DEFAULT_CEO_AGENT_KEY)
                     || t.current_owner.as_deref() == Some(ha_types::DEFAULT_CEO_AGENT_KEY);
-                let is_monitor = t.creator_id.as_deref() == Some("framework-provider-monitor");
+                let is_monitor = t
+                    .dispatch_purpose
+                    .as_ref()
+                    .is_some_and(|dp| dp.kind == ha_types::DispatchPurposeKind::ProviderMonitor);
                 if is_open && is_ceo && is_monitor && t.directive.contains(&dedup_tag) {
                     Some(t.task_id.clone())
                 } else {
@@ -524,7 +527,11 @@ impl KernelRuntime {
                 project_id: Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string()),
                 parent_task_id: None,
                 ticket_id: report.ticket_id.clone(),
-                creator_id: Some("framework-provider-monitor".into()),
+                dispatch_purpose: Some(ha_types::DispatchPurpose {
+                    kind: ha_types::DispatchPurposeKind::ProviderMonitor,
+                    source_task_id: Some(report.task_id.clone()),
+                    target_id: Some(report.provider_id.clone()),
+                }),
                 initial_owner: Some(ha_types::DEFAULT_CEO_AGENT_KEY.to_string()),
                 agent_key: Some(ha_types::DEFAULT_CEO_AGENT_KEY.to_string()),
                 workspace_cwd: None,

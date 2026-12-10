@@ -7,20 +7,27 @@
  * and a root task pill NEVER displays "已完成" while any descendant is still running/queued.
  */
 
+import {
+  isTaskActiveRun,
+  isTaskLive,
+  isTaskTerminal,
+  isTaskWaitingOrBlocked,
+} from './op-table.js';
+
 const DEFAULT_GLOBAL_PROJECT_ID = ['gp', 'mvp'].join('-');
 const DEFAULT_CEO_AGENT_KEY = [DEFAULT_GLOBAL_PROJECT_ID, 'ceo'].join(':');
 const DEFAULT_GLOBAL_IMPLICIT_KEY = [DEFAULT_GLOBAL_PROJECT_ID, 'implicit'].join(':');
 
 export function isLiveTaskStatus(status) {
-  return status === 'running' || status === 'queued';
+  return isTaskActiveRun(status) && status !== 'created';
 }
 
 export function isActiveRunningStatus(status) {
-  return status === 'created' || status === 'queued' || status === 'running';
+  return isTaskActiveRun(status);
 }
 
 export function isLiveSessionStatus(status) {
-  return status === 'created' || status === 'queued' || status === 'running' || status === 'waiting' || status === 'blocked';
+  return isTaskLive(status);
 }
 
 /**
@@ -32,7 +39,7 @@ export function isDesignMemberTask(t) {
 }
 
 export function isAttentionTaskStatus(status) {
-  return status === 'waiting' || status === 'blocked';
+  return isTaskWaitingOrBlocked(status);
 }
 
 /**
@@ -123,8 +130,7 @@ function roleFromAgentKey(agentKey) {
 
 function isTerminalTaskStatus(task) {
   if (task?.isTerminal === true) return true;
-  const st = String(task?.status || '').toLowerCase();
-  return st === 'succeeded' || st === 'failed' || st === 'stopped' || st === 'cancelled' || st === 'closed';
+  return isTaskTerminal(task);
 }
 
 /**

@@ -79,6 +79,7 @@ pub struct TerminalEscalationInput<'a> {
     pub task_id: &'a str,
     pub holder: &'a str,
     pub creator_id: Option<&'a str>,
+    pub dispatch_purpose: Option<ha_types::DispatchPurposeKind>,
     pub subagent_role: Option<SubagentRole>,
     pub parent_task_id: Option<&'a str>,
     pub parent_is_live: bool,
@@ -308,8 +309,11 @@ pub fn evaluate_tool_failure_breaker(
 
 /// Pure terminal failure escalation planner (single source of truth for `escalate_terminal_task_failure`).
 pub fn evaluate_terminal_escalation(input: &TerminalEscalationInput<'_>) -> TerminalEscalationPlan {
+    let purpose_policy = input
+        .dispatch_purpose
+        .map(super::dispatch_policy_op::lookup_dispatch_purpose_policy);
     let is_memory_agent = ConsoleAgentRole::from_agent_key(input.holder) == ConsoleAgentRole::Memory
-        || input.creator_id == Some("framework-memory-auditor");
+        || purpose_policy.is_some_and(|p| p.is_memory_background);
     if is_memory_agent {
         return TerminalEscalationPlan {
             mode: TerminalEscalationMode::DeferMemoryClose,
@@ -321,7 +325,7 @@ pub fn evaluate_terminal_escalation(input: &TerminalEscalationInput<'_>) -> Term
         };
     }
 
-    let report_to_active_ceo = input.creator_id != Some("framework-provider-monitor");
+    let report_to_active_ceo = !purpose_policy.is_some_and(|p| p.skip_error_ceo_report);
     let wake_live_parent = input.parent_task_id.is_some() && input.parent_is_live;
     let (parent_role_hint, parent_escalation_message) = if wake_live_parent {
         let role_hint = match input.subagent_role {
@@ -403,7 +407,8 @@ mod tests {
         let mem_plan = evaluate_terminal_escalation(&TerminalEscalationInput {
             task_id: "t-mem",
             holder: "proj-1:memory",
-            creator_id: Some("framework-memory-auditor"),
+            creator_id: None,
+            dispatch_purpose: Some(ha_types::DispatchPurposeKind::MemoryAudit),
             subagent_role: None,
             parent_task_id: None,
             parent_is_live: false,
@@ -416,6 +421,7 @@ mod tests {
             task_id: "t-sub",
             holder: "proj-1:implicit",
             creator_id: Some("proj-1:explicit"),
+            dispatch_purpose: None,
             subagent_role: Some(SubagentRole::Planner),
             parent_task_id: Some("t-parent"),
             parent_is_live: true,

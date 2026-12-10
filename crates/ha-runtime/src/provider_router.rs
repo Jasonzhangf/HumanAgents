@@ -683,6 +683,7 @@ impl KernelRuntime {
                 task_id,
                 holder,
                 creator_id: snap.creator_id.as_deref(),
+                dispatch_purpose: snap.dispatch_purpose.as_ref().map(|dp| dp.kind),
                 subagent_role: snap.subagent_role,
                 parent_task_id: snap.parent_task_id.as_deref(),
                 parent_is_live,

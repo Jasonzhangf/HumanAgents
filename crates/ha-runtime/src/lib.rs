@@ -593,7 +593,11 @@ impl KernelRuntime {
                 project_id: project_id.map(str::to_string),
                 agent_key: Some(holder.to_string()),
                 workspace_cwd: recovered_cwd,
-                creator_id: Some(format!("framework-{reason}")),
+                dispatch_purpose: Some(ha_types::DispatchPurpose {
+                    kind: ha_types::DispatchPurposeKind::WakeupRelay,
+                    source_task_id: None,
+                    target_id: Some(reason.to_string()),
+                }),
                 task_category: Some(ha_types::TaskCategory::WakeupRelay),
                 ..Default::default()
             },

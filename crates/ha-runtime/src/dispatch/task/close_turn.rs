@@ -309,12 +309,16 @@ impl KernelRuntime {
                 // Inline-only reviews are strictly rejected — Reviewer MUST write a standalone `.md`
                 // report file (via `review.write_report`) and declare explicit `verdict` (`ok`|`rejected`).
                 let is_reviewer_turn = snap.subagent_role == Some(ha_types::SubagentRole::Reviewer);
-                let is_memory_or_approval_audit = snap.creator_id.as_deref()
-                    == Some("framework-memory-reviewer")
-                    || snap.creator_id.as_deref() == Some("framework-approval-auditor")
-                    || snap.creator_id.as_deref() == Some("framework-memory-reconciler");
+                let requires_review_report = snap
+                    .dispatch_purpose
+                    .as_ref()
+                    .map(|dp| {
+                        ha_operators::fsm::lookup_dispatch_purpose_policy(dp.kind)
+                            .requires_review_report
+                    })
+                    .unwrap_or(true);
                 let mut verified_review_report_path: Option<String> = None;
-                if is_reviewer_turn && !is_memory_or_approval_audit && outcome == "succeeded" {
+                if is_reviewer_turn && requires_review_report && outcome == "succeeded" {
                     let has_explicit_verdict = matches!(
                         explicit_verdict.as_deref(),
                         Some("ok" | "pass" | "passed" | "approved" | "approve" | "rejected" | "reject" | "failed" | "fail")
@@ -415,11 +419,16 @@ impl KernelRuntime {
                 // Note: creator_id == "user" is NOT a valid silent turn.end target — returning to the
                 // human user MUST go through ask.user(options) or task.close.
                 let is_design_agent = snap.is_design_member();
+                let is_memory_background = snap.dispatch_purpose.as_ref().is_some_and(|dp| {
+                    ha_operators::fsm::lookup_dispatch_purpose_policy(dp.kind).is_memory_background
+                }) || ha_types::ConsoleAgentRole::from_agent_key(holder)
+                    == ha_types::ConsoleAgentRole::Memory;
                 let has_agent_creator = snap
                     .creator_id
                     .as_deref()
                     .map(|c| !c.trim().is_empty() && c != holder && c != "user")
-                    .unwrap_or(false);
+                    .unwrap_or(false)
+                    || is_memory_background;
                 let has_parent_task = snap
                     .parent_task_id
                     .as_deref()

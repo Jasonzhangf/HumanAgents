@@ -102,7 +102,9 @@ impl KernelRuntime {
                 ha_types::ConsoleAgentRole::from_agent_key(k) == ha_types::ConsoleAgentRole::Memory
             })
             .unwrap_or(false)
-            || snap.creator_id.as_deref() == Some("framework-memory-auditor");
+            || snap.dispatch_purpose.as_ref().is_some_and(|dp| {
+                ha_operators::fsm::lookup_dispatch_purpose_policy(dp.kind).is_memory_background
+            });
         if is_mem {
             return false;
         }
@@ -416,7 +418,7 @@ impl KernelRuntime {
             .workspace_cwd
             .clone()
             .or_else(|| self.find_project_cwd(&pid));
-        let reviewer_key = format!("{}:reviewer", ha_types::canonical_project_id(&pid));
+        let reviewer_key = ha_types::reviewer_agent_for_project(&pid);
         let reason = snap
             .pending_approval
             .as_ref()
@@ -508,27 +510,17 @@ impl KernelRuntime {
         outcome: &str,
         summary_note: &str,
     ) -> bool {
-        let target_tid = if let Some(dp) = snap
+        let Some(target_tid) = snap
             .dispatch_purpose
             .as_ref()
             .filter(|d| d.kind == ha_types::DispatchPurposeKind::ApprovalReview)
-        {
-            match dp
-                .target_id
-                .as_deref()
-                .or(dp.source_task_id.as_deref())
-                .filter(|s| !s.is_empty())
-            {
-                Some(t) => t,
-                None => return false,
-            }
-        } else if let Some(t) = snap
-            .creator_id
-            .as_deref()
-            .and_then(|c| c.strip_prefix("framework-approval-reviewer:"))
-        {
-            t
-        } else {
+            .and_then(|d| {
+                d.target_id
+                    .as_deref()
+                    .or(d.source_task_id.as_deref())
+                    .filter(|s| !s.is_empty())
+            })
+        else {
             return false;
         };
         let raw = summary_note.trim();

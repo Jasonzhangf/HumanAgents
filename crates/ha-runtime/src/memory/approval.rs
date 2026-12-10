@@ -310,7 +310,11 @@ impl KernelRuntime {
                     directive: audit_directive,
                     project_id: Some(proj_id),
                     parent_task_id: None,
-                    creator_id: Some("framework-memory-auditor".into()),
+                    dispatch_purpose: Some(ha_types::DispatchPurpose {
+                        kind: ha_types::DispatchPurposeKind::MemoryAudit,
+                        source_task_id: Some(closed.task_id.clone()),
+                        target_id: Some(closed.task_id.clone()),
+                    }),
                     initial_owner: Some(memory_agent_key.clone()),
                     agent_key: Some(memory_agent_key.clone()),
                     task_category: Some(ha_types::TaskCategory::MemoryAudit),
@@ -647,7 +651,7 @@ impl KernelRuntime {
             .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID)
             .to_string();
         let cwd = self.find_project_cwd(&pid);
-        let reviewer_key = format!("{}:reviewer", ha_types::canonical_project_id(&pid));
+        let reviewer_key = ha_types::reviewer_agent_for_project(&pid);
         let scope_label = match entry.scope {
             MemoryTargetScope::UserPreference => "用户偏好 (user_preference)",
             MemoryTargetScope::GlobalMemory => "全局记忆 (global_memory)",
@@ -728,22 +732,12 @@ impl KernelRuntime {
         outcome: &str,
         summary_note: &str,
     ) -> bool {
-        let rest = if let Some(dp) = snap
+        let Some(rest) = snap
             .dispatch_purpose
             .as_ref()
             .filter(|d| d.kind == ha_types::DispatchPurposeKind::MemoryReview)
-        {
-            match dp.target_id.as_deref() {
-                Some(t) => t,
-                None => return false,
-            }
-        } else if let Some(legacy) = snap
-            .creator_id
-            .as_deref()
-            .and_then(|c| c.strip_prefix("framework-memory-reviewer:"))
-        {
-            legacy
-        } else {
+            .and_then(|d| d.target_id.as_deref())
+        else {
             return false;
         };
         let mut parts = rest.splitn(2, ':');

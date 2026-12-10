@@ -2,7 +2,7 @@
  * Operator layer: sole owner of escaping, hierarchy, ownership, status, and task formatting helpers.
  * Exports the shared pure task projection primitives consumed by components and views.
  */
-import { isTaskActiveRun, isTaskLiveOrReview } from './op-table.js';
+import { isTaskActiveRun, isTaskLiveOrReview, isTaskTerminal } from './op-table.js';
 
 export function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -50,8 +50,7 @@ export function isTerminalTaskStatus(statusOrTask) {
   if (statusOrTask && typeof statusOrTask === 'object' && typeof statusOrTask.isTerminal === 'boolean') {
     return statusOrTask.isTerminal;
   }
-  const s = typeof statusOrTask === 'object' ? statusOrTask?.status : statusOrTask;
-  return ['succeeded', 'failed', 'stopped'].includes(s);
+  return isTaskTerminal(statusOrTask);
 }
 
 export function resolveRootTaskId(task, taskMap) {

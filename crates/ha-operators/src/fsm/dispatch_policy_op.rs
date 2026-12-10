@@ -4,7 +4,62 @@
 //! by converging gate-tier aliases, `TaskKind` bug-binding requirements, `SubagentRole`
 //! routing defaults, and `nextActionHint` response shaping into static declarative tables.
 
-use ha_types::{BugKind, ConsoleAgentRole, SubagentRole, TaskKind};
+use ha_types::{BugKind, ConsoleAgentRole, DispatchPurposeKind, SubagentRole, TaskKind};
+
+#[derive(Debug, Clone, Copy)]
+pub struct DispatchPurposePolicyRow {
+    pub kind: DispatchPurposeKind,
+    pub requires_review_report: bool,
+    pub skip_error_ceo_report: bool,
+    pub is_memory_background: bool,
+}
+
+// @table:decisions module=task_dispatch
+pub const DISPATCH_PURPOSE_POLICY_TABLE: &[DispatchPurposePolicyRow] = &[
+    DispatchPurposePolicyRow {
+        kind: DispatchPurposeKind::ApprovalReview,
+        requires_review_report: false,
+        skip_error_ceo_report: false,
+        is_memory_background: false,
+    },
+    DispatchPurposePolicyRow {
+        kind: DispatchPurposeKind::MemoryReview,
+        requires_review_report: false,
+        skip_error_ceo_report: false,
+        is_memory_background: false,
+    },
+    DispatchPurposePolicyRow {
+        kind: DispatchPurposeKind::MemoryReconcile,
+        requires_review_report: false,
+        skip_error_ceo_report: false,
+        is_memory_background: false,
+    },
+    DispatchPurposePolicyRow {
+        kind: DispatchPurposeKind::MemoryAudit,
+        requires_review_report: false,
+        skip_error_ceo_report: true,
+        is_memory_background: true,
+    },
+    DispatchPurposePolicyRow {
+        kind: DispatchPurposeKind::ProviderMonitor,
+        requires_review_report: false,
+        skip_error_ceo_report: true,
+        is_memory_background: false,
+    },
+    DispatchPurposePolicyRow {
+        kind: DispatchPurposeKind::WakeupRelay,
+        requires_review_report: false,
+        skip_error_ceo_report: false,
+        is_memory_background: false,
+    },
+];
+
+pub fn lookup_dispatch_purpose_policy(kind: DispatchPurposeKind) -> &'static DispatchPurposePolicyRow {
+    DISPATCH_PURPOSE_POLICY_TABLE
+        .iter()
+        .find(|r| r.kind == kind)
+        .expect("DISPATCH_PURPOSE_POLICY_TABLE must cover all DispatchPurposeKind variants")
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct GateTierAliasRow {
@@ -220,5 +275,23 @@ mod tests {
         assert!(dispatch_next_action_hint(ConsoleAgentRole::Ceo).is_some());
         assert!(dispatch_next_action_hint(ConsoleAgentRole::Implicit).is_none());
         assert!(dispatch_next_action_hint(ConsoleAgentRole::Patrol).is_none());
+    }
+
+    #[test]
+    fn dispatch_purpose_policy_table_covers_all_variants() {
+        for kind in [
+            DispatchPurposeKind::ApprovalReview,
+            DispatchPurposeKind::MemoryReview,
+            DispatchPurposeKind::MemoryReconcile,
+            DispatchPurposeKind::MemoryAudit,
+            DispatchPurposeKind::ProviderMonitor,
+            DispatchPurposeKind::WakeupRelay,
+        ] {
+            let row = lookup_dispatch_purpose_policy(kind);
+            assert_eq!(row.kind, kind);
+            assert!(!row.requires_review_report);
+        }
+        assert!(lookup_dispatch_purpose_policy(DispatchPurposeKind::MemoryAudit).is_memory_background);
+        assert!(lookup_dispatch_purpose_policy(DispatchPurposeKind::ProviderMonitor).skip_error_ceo_report);
     }
 }

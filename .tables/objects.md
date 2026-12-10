@@ -1,8 +1,8 @@
 ---
 module: objects
 mode: manual
-updated_at: 2026-12-10T11:19:02Z
-verified_commit: 8dc344e7f
+updated_at: 2026-12-10T11:52:17Z
+verified_commit: ed2f2cd03
 source_paths:
   - crates/ha-types/src
   - crates/ha-runtime/src/bugs.rs

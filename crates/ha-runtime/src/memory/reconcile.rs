@@ -356,7 +356,7 @@ impl KernelRuntime {
             }
         );
 
-        let reviewer_key = format!("{}:reviewer", ha_types::canonical_project_id(&effective_pid));
+        let reviewer_key = ha_types::reviewer_agent_for_project(&effective_pid);
         let created = self.create_task(
             crate::TaskCreateInput {
                 title: format!("[记忆核对] Ontology 与现状核查（{scope_tag}）"),
@@ -415,22 +415,12 @@ impl KernelRuntime {
         outcome: &str,
         summary_note: &str,
     ) -> bool {
-        let rest = if let Some(dp) = snap
+        let Some(rest) = snap
             .dispatch_purpose
             .as_ref()
             .filter(|d| d.kind == ha_types::DispatchPurposeKind::MemoryReconcile)
-        {
-            match dp.target_id.as_deref() {
-                Some(t) => t,
-                None => return false,
-            }
-        } else if let Some(legacy) = snap
-            .creator_id
-            .as_deref()
-            .and_then(|c| c.strip_prefix("framework-memory-reconciler:"))
-        {
-            legacy
-        } else {
+            .and_then(|d| d.target_id.as_deref())
+        else {
             return false;
         };
         let mut parts = rest.splitn(2, ':');

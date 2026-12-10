@@ -220,7 +220,11 @@ impl KernelRuntime {
                     directive,
                     project_id: Some(DEFAULT_GLOBAL_PROJECT_ID.to_string()),
                     parent_task_id: None,
-                    creator_id: Some("framework-memory-auditor".into()),
+                    dispatch_purpose: Some(ha_types::DispatchPurpose {
+                        kind: ha_types::DispatchPurposeKind::MemoryAudit,
+                        source_task_id: None,
+                        target_id: Some("memory_rejection_reflection".into()),
+                    }),
                     initial_owner: Some(memory_agent_key.clone()),
                     agent_key: Some(memory_agent_key),
                     task_category: Some(ha_types::TaskCategory::MemoryAudit),

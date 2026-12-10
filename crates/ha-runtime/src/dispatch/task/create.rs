@@ -191,7 +191,7 @@ impl KernelRuntime {
                     let rev_proj = target_proj_id
                         .as_deref()
                         .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
-                    Some(format!("{rev_proj}:reviewer"))
+                    Some(ha_types::reviewer_agent_for_project(rev_proj))
                 } else {
                     to_agent
                 };

@@ -69,9 +69,10 @@ pub use design_fsm_op::{
     evaluate_design_transition, DesignOp, DesignRoundOp,
 };
 pub use dispatch_policy_op::{
-    dispatch_next_action_hint, lookup_subagent_role_dispatch, lookup_task_kind_dispatch,
-    resolve_gate_tier_task_kind, DispatchResponseRow, GateTierAliasRow, SubagentRoleDispatchRow,
-    TaskKindDispatchRow, DISPATCH_RESPONSE_TABLE, GATE_TIER_ALIAS_TABLE,
+    dispatch_next_action_hint, lookup_dispatch_purpose_policy, lookup_subagent_role_dispatch,
+    lookup_task_kind_dispatch, resolve_gate_tier_task_kind, DispatchPurposePolicyRow,
+    DispatchResponseRow, GateTierAliasRow, SubagentRoleDispatchRow, TaskKindDispatchRow,
+    DISPATCH_PURPOSE_POLICY_TABLE, DISPATCH_RESPONSE_TABLE, GATE_TIER_ALIAS_TABLE,
     SUBAGENT_ROLE_DISPATCH_TABLE, TASK_KIND_DISPATCH_TABLE,
 };
 pub use edge_state_fsm_op::{

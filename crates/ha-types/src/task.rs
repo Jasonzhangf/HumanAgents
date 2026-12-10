@@ -52,8 +52,7 @@ impl TaskCategory {
 }
 
 /// Typed semantic purpose for framework-initiated dispatches.
-/// Replaces magic `creator_id` string prefixes (`framework-approval-reviewer:`,
-/// `framework-memory-reviewer:`, `framework-memory-reconciler:`).
+/// Replaces all magic `creator_id` string prefixes (`framework-*`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DispatchPurposeKind {
@@ -63,6 +62,12 @@ pub enum DispatchPurposeKind {
     MemoryReview,
     /// Framework-spawned reconciler verifying/reconciling memory state.
     MemoryReconcile,
+    /// Framework-spawned background memory curation / reflection audit.
+    MemoryAudit,
+    /// Cluster provider health monitor notification task to Active CEO.
+    ProviderMonitor,
+    /// Framework-initiated holder wakeup / stall relay task.
+    WakeupRelay,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

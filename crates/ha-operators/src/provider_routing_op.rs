@@ -5,22 +5,34 @@ use std::collections::{BTreeMap, HashSet};
 #[derive(Debug, Clone, Copy)]
 pub struct DispatchPurposeRouteRow {
     pub purpose_kind: DispatchPurposeKind,
-    pub role_routing_key: &'static str,
+    pub role_routing_key: Option<&'static str>,
 }
 
 // @table:decisions module=provider_routing
 pub const DISPATCH_PURPOSE_ROUTING_TABLE: &[DispatchPurposeRouteRow] = &[
     DispatchPurposeRouteRow {
         purpose_kind: DispatchPurposeKind::ApprovalReview,
-        role_routing_key: "task_review",
+        role_routing_key: Some("task_review"),
     },
     DispatchPurposeRouteRow {
         purpose_kind: DispatchPurposeKind::MemoryReview,
-        role_routing_key: "memory_review",
+        role_routing_key: Some("memory_review"),
     },
     DispatchPurposeRouteRow {
         purpose_kind: DispatchPurposeKind::MemoryReconcile,
-        role_routing_key: "memory_review",
+        role_routing_key: Some("memory_review"),
+    },
+    DispatchPurposeRouteRow {
+        purpose_kind: DispatchPurposeKind::MemoryAudit,
+        role_routing_key: Some("memory"),
+    },
+    DispatchPurposeRouteRow {
+        purpose_kind: DispatchPurposeKind::ProviderMonitor,
+        role_routing_key: None,
+    },
+    DispatchPurposeRouteRow {
+        purpose_kind: DispatchPurposeKind::WakeupRelay,
+        role_routing_key: None,
     },
 ];
 
@@ -28,27 +40,18 @@ pub const DISPATCH_PURPOSE_ROUTING_TABLE: &[DispatchPurposeRouteRow] = &[
 /// `memory_review`, `worker`, `ceo`, `explicit`, `implicit`, `memory`, or `patrol`).
 pub fn role_routing_key_for_task(snap: &TaskSnapshot) -> &'static str {
     if let Some(dp) = snap.dispatch_purpose.as_ref() {
-        if let Some(row) = DISPATCH_PURPOSE_ROUTING_TABLE
+        if let Some(rk) = DISPATCH_PURPOSE_ROUTING_TABLE
             .iter()
             .find(|r| r.purpose_kind == dp.kind)
+            .and_then(|r| r.role_routing_key)
         {
-            return row.role_routing_key;
+            return rk;
         }
     }
     if let Some(sub) = snap.subagent_role {
         return match sub {
             SubagentRole::Planner => "planner",
-            SubagentRole::Reviewer => {
-                // Read-only legacy folding for historical snapshots without `dispatch_purpose`.
-                let creator = snap.creator_id.as_deref().unwrap_or("");
-                if creator.starts_with("framework-memory-reviewer:")
-                    || creator.starts_with("framework-memory-reconcile:")
-                {
-                    "memory_review"
-                } else {
-                    "task_review"
-                }
-            }
+            SubagentRole::Reviewer => "task_review",
             SubagentRole::Worker => "worker",
             SubagentRole::Auditor => "auditor",
         };
@@ -421,12 +424,6 @@ mod tests {
 
         let task_rev = mk_rev("proj-demo:implicit");
         assert_eq!(role_routing_key_for_task(&task_rev), "task_review");
-
-        let mem_rev = mk_rev("framework-memory-reviewer:mem-1:manual");
-        assert_eq!(role_routing_key_for_task(&mem_rev), "memory_review");
-
-        let reconcile_rev = mk_rev("framework-memory-reconcile:run-1");
-        assert_eq!(role_routing_key_for_task(&reconcile_rev), "memory_review");
 
         let mut typed_approval = mk_rev("");
         typed_approval.dispatch_purpose = Some(ha_types::DispatchPurpose {
