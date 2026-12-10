@@ -295,3 +295,31 @@ export function resolvePlanStepStatus(rawStatus, isTerminalTask, terminalSucceed
   }
   return raw;
 }
+
+// @table:protocols object=DesignStatus module=ui_op_table
+export const DESIGN_STATUS_META = Object.freeze({
+  running:          { running: true,  waitingHuman: false, active: true  },
+  paused_for_human: { running: false, waitingHuman: true,  active: true  },
+  ready:            { running: false, waitingHuman: true,  active: true  },
+  approved:         { running: false, waitingHuman: false, active: false },
+  completed:        { running: false, waitingHuman: false, active: false },
+  stopped:          { running: false, waitingHuman: false, active: false },
+  rejected:         { running: false, waitingHuman: false, active: false },
+  cancelled:        { running: false, waitingHuman: false, active: false },
+  closed:           { running: false, waitingHuman: false, active: false },
+});
+
+export function isDesignRunning(designOrStatus) {
+  const st = typeof designOrStatus === 'object' ? String(designOrStatus?.status || '') : String(designOrStatus || '');
+  return Boolean(DESIGN_STATUS_META[st]?.running);
+}
+
+export function isDesignWaitingHuman(designOrStatus) {
+  const st = typeof designOrStatus === 'object' ? String(designOrStatus?.status || '') : String(designOrStatus || '');
+  return Boolean(DESIGN_STATUS_META[st]?.waitingHuman);
+}
+
+export function isDesignActive(designOrStatus) {
+  const st = typeof designOrStatus === 'object' ? String(designOrStatus?.status || '') : String(designOrStatus || '');
+  return Boolean(DESIGN_STATUS_META[st]?.active);
+}

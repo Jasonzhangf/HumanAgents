@@ -20,6 +20,11 @@ import { withPreservedScroll } from '../operators/scroll-preserve.js';
 import { captureFoldState, restoreFoldState } from '../operators/fold-state.js';
 import { deferIfEditing } from '../operators/render-guard.js';
 import {
+  isDesignRunning,
+  isDesignWaitingHuman,
+  isDesignActive,
+} from '../operators/op-table.js';
+import {
   isTaskOpEnabled,
   resolveBoardLane,
   renderLastActivitySpanHtml,
@@ -296,9 +301,10 @@ export function renderBoardView(renderArgs) {
   };
 
   const designList = Array.isArray(designs) ? designs : [];
-  const activeDesignStatuses = new Set(['running', 'paused_for_human', 'ready']);
-  const activeDesigns = designList.filter((d) => activeDesignStatuses.has(d?.status));
-  const completedDesigns = designList.filter((d) => !activeDesignStatuses.has(d?.status));
+  const runningDesigns = designList.filter((d) => isDesignRunning(d));
+  const waitingDesigns = designList.filter((d) => isDesignWaitingHuman(d));
+  const activeDesigns = designList.filter((d) => isDesignActive(d));
+  const completedDesigns = designList.filter((d) => !isDesignActive(d));
   const hasDesigns = designList.length > 0;
   const designStatusMeta = (d) => {
     const st = String(d?.status || '');
@@ -380,7 +386,7 @@ export function renderBoardView(renderArgs) {
   const designZoneHtml = hasDesigns
     ? `
       <section class="board-zone board-zone-design" aria-label="Design 协同设计">
-        <div class="debug-section-title" style="margin-top:14px;">二、Design 协同设计（进行中 ${activeDesigns.length} · 已完成 ${completedDesigns.length}）</div>
+        <div class="debug-section-title" style="margin-top:14px;">二、Design 协同设计（运行中 ${runningDesigns.length} · 待介入 ${waitingDesigns.length} · 已完成 ${completedDesigns.length}）</div>
         <div class="sub-card board-design-card" style="margin-top:8px;">
           ${activeDesigns.length > 0
             ? `<div class="board-design-group">
@@ -598,7 +604,9 @@ export function renderBoardView(renderArgs) {
         ${humanApprovals.length > 0 ? `<span class="board-kpi-pill is-attention">待审批 <strong>${humanApprovals.length}</strong></span>` : ''}
         <span class="board-kpi-pill${inProgressTasks.length > 0 ? ' is-live' : ''}">${inProgressTasks.length > 0 ? '<span class="pulse-dot"></span>' : ''}运行中 <strong>${inProgressTasks.length}</strong></span>
         ${pendingTasks.length > 0 ? `<span class="board-kpi-pill">待进行 <strong>${pendingTasks.length}</strong></span>` : ''}
-        ${hasDesigns ? `<span class="board-kpi-pill${activeDesigns.length > 0 ? ' is-design-live' : ''}">${activeDesigns.length > 0 ? '<span class="pulse-dot"></span>' : ''}Design <strong>${activeDesigns.length > 0 ? `运行 ${activeDesigns.length}` : completedDesigns.length}</strong></span>` : ''}
+        ${runningDesigns.length > 0 ? `<span class="board-kpi-pill is-design-live"><span class="pulse-dot"></span>Design <strong>运行 ${runningDesigns.length}</strong></span>` : ''}
+        ${waitingDesigns.length > 0 ? `<span class="board-kpi-pill">Design <strong>待介入 ${waitingDesigns.length}</strong></span>` : ''}
+        ${hasDesigns && runningDesigns.length === 0 && waitingDesigns.length === 0 ? `<span class="board-kpi-pill">Design <strong>${completedDesigns.length}</strong></span>` : ''}
         <span class="board-kpi-pill">今日完成 <strong>${todayCompletedTasks.length}</strong></span>
       </div>
       <div class="board-hero-actions">
