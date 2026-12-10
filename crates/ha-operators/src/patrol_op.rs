@@ -218,11 +218,12 @@ pub fn build_patrol_execution_directive(job: &PatrolJob) -> String {
         问题投递目标：{}\n\n\
         【语义目标】\n{}\n\n\
         【本次巡检执行要求与 Action Items】\n{}\n\n\
-        【巡检执行、动态更新与问题投递规则】\n\
-        1. 按上方 Action Items 逐条执行：先核查真实状态并收集客观证据，遇到什么情况执行对应动作。\n\
-        2. 巡检自更新门禁：当发现巡检范围、阈值、周期或依赖变更，导致现有巡检目标/提示词或任务计划不再准确时，必须在本轮主动调用 `patrol.update(jobId=\"{}\", ...)` 更新巡检目标/提示词，并调用 `plan.update` / `task.update` 同步更新关联任务计划。\n\
-        3. 若一切正常无异常：直接调用 turn.end(outcome=\"succeeded\", summary=\"[巡检正常] ...\") 结束本轮，无需打扰他人。\n\
-        4. 若发现问题或异常：先调用 bug.search(query=\"...\", includeClosed=true) 查重——旧问题调用 bug.reopen，活跃问题调用 bug.update 追加证据，新问题调用 bug.create(kind=\"bug\", source=\"patrol\", ...) 直接建单（无需人工确认）；随后调用 ticket.create(kind=\"bug\", bugIds=[\"BUG-...\"], assigneeAgentKey=\"{}\", title=\"[巡检发现问题] {}\", description=\"...\") 将问题正式投递给「{}」跟进解决，最后调用 turn.end(outcome=\"succeeded\", summary=\"[巡检发现问题并已登记 Bug 投递给 {}] ...\")。",
+        【本次巡检核心纪律（聚焦当次 · 历史差异 · Action Item · 动态修目标）】\n\
+        1. 聚焦当次目标与历史差异：先核查真实状态并对照上次巡检基线/历史记录，明确指出「本次新增 / 恶化 / 恢复 / 偏移」的客观差异，不重复已知无变化的噪音。\n\
+        2. 严禁停留在观察（必须有 Action Item 闭环）：遇到问题必须立即确认是否有对应 Action Item——先调用 `bug.search(query=\"...\", includeClosed=true)` 查重：旧问题 `bug.reopen`、在途问题 `bug.update` 追加证据、新问题 `bug.create(kind=\"bug\", source=\"patrol\", ...)` 直接建单；随后立即调用 `ticket.create(kind=\"bug\", bugIds=[\"BUG-...\"], assigneeAgentKey=\"{}\", title=\"[巡检发现问题] {}\", description=\"...\")` 投递给「{}」推进解决（系统资源危机先安全止血再汇报）。\n\
+        3. 现象/情况变化时必须修正巡检目标：一旦发现现场现象、错误特征、阈值、巡检范围或前置条件发生变化，导致当前巡检目标或检查项不再准确，必须在本轮主动调用 `patrol.update(jobId=\"{}\", ...)` 修改更新巡检目标与 `checkPrompt`，并同步 `plan.update` / `task.update`。\n\
+        4. 若一切正常且无新增异常差异：直接调用 `turn.end(outcome=\"succeeded\", summary=\"[巡检正常 · 无新增差异] ...\")` 结束本轮。\n\
+        5. 若已处置异常或修正目标：调用 `turn.end(outcome=\"succeeded\", summary=\"[巡检完成 · 差异与 Action Item 已闭环] ...\")` 写明当次差异、关联 `BUG-*`/`tkt-*` 及是否更新了巡检目标。",
         job.title,
         job.id,
         schedule_desc,
@@ -230,11 +231,10 @@ pub fn build_patrol_execution_directive(job: &PatrolJob) -> String {
         job.deliver_to_agent_key,
         job.description,
         job.check_prompt,
-        job.id,
         job.deliver_to_agent_key,
         job.title,
         job.deliver_to_agent_key,
-        job.deliver_to_agent_key,
+        job.id,
     )
 }
 

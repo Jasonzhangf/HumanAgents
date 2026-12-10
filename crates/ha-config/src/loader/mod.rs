@@ -494,6 +494,19 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         &home,
     );
 
+    if !subagent_defaults.contains_key("patrol") {
+        if let Some(rcc) = provider_pool.get("rcc-responses").filter(|e| e.enabled) {
+            subagent_defaults.insert(
+                "patrol".to_string(),
+                SubagentDefaultConfig {
+                    provider: Some("rcc-responses".to_string()),
+                    model: rcc.model.clone(),
+                    ..Default::default()
+                },
+            );
+        }
+    }
+
     let mut endpoints = BTreeMap::new();
     for role in [
         BrainRole::Interaction,

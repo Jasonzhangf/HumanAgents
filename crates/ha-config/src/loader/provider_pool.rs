@@ -155,6 +155,7 @@ pub(super) fn load_provider_sections(
                     | "explicit"
                     | "implicit"
                     | "memory"
+                    | "patrol"
             ) {
                 let fallback_providers = sec
                     .get("fallbackProviders")

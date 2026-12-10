@@ -424,9 +424,17 @@ impl KernelRuntime {
                 .unwrap_or_else(|| "{}".to_string());
             task_title = format!("[巡检告警 · {sev}] {}", job.title);
             directive = format!(
-                "[外部监控脚本实时告警 Trigger]\n- 来源：{src}\n- 严重级别：{sev}\n- 告警摘要：{sum}\n- 现场指标快照：\n```json\n{metrics_block}\n```\n\n请立即按以下闭环执行：\n1. 先核实真实状态与根因；若为系统资源危机（磁盘/CPU/内存濒临崩溃），在安全护栏内优先执行可逆止血控局；\n2. 严格落实本巡检任务的 Action Items（含 Bug 去重登记/重开、派发对应项目显式 Agent 或 Codex 参与修复）；\n3. 若为 P0/局势升级，立即通过 `ask.agent` 与 `comm.send` 通知全局 CEO（`gp-mvp:ceo`）多渠道触达人类；\n4. 结合本次新发现动态更新巡检规则（`patrol.update`）与底层监控脚本（`~/.humanagent/patrol-scripts/{id}.sh`）。\n\n---\n\n{directive}"
+                "[外部监控实时告警 Trigger]\n- 来源：{src}\n- 严重级别：{sev}\n- 告警摘要：{sum}\n- 现场指标快照：\n```json\n{metrics_block}\n```\n\n请立即按以下闭环执行：\n1. 聚焦当次告警与历史基线差异：核实当前真实状态与根因，明确对比之前是否新增/恶化/变化；系统资源危机在安全护栏内优先可逆止血；\n2. 严禁停留在观察，必须落实 Action Item：查重 `bug.search` → 新建/重开/更新 Bug 并经 `ticket.create(bugIds=[...])` 派发对应项目显式 Agent 修复闭环；\n3. 若为 P0/局势升级，立即通过 `ask.agent` 与 `comm.send` 通知全局 CEO（`gp-mvp:ceo`）；\n4. 若现场现象、阈值或情况发生变化，必须在本轮调用 `patrol.update` 修正巡检目标与检查项。\n\n---\n\n{directive}"
             );
         }
+        let (patrol_provider, patrol_model) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let cfg = st.subagent_defaults.get("patrol");
+            (
+                cfg.and_then(|c| c.provider.clone()).filter(|s| !s.trim().is_empty()),
+                cfg.and_then(|c| c.model.clone()).filter(|s| !s.trim().is_empty()),
+            )
+        };
         let created = self.create_task(
             TaskCreateInput {
                 title: task_title,
@@ -436,6 +444,8 @@ impl KernelRuntime {
                 agent_key: Some(executor_agent.clone()),
                 initial_owner: Some(executor_agent),
                 creator_id: Some(job.deliver_to_agent_key.clone()),
+                provider_id: patrol_provider,
+                model_override: patrol_model,
                 task_kind: Some(ha_types::TaskKind::Search),
                 ..TaskCreateInput::default()
             },

@@ -50,6 +50,7 @@ export function createPoolListRenderer(state) {
         task_review: mkSlot('task_review', 'reviewer'),
         memory_review: mkSlot('memory_review'),
         auditor: mkSlot('auditor'),
+        patrol: mkSlot('patrol'),
       };
     }
 
@@ -539,6 +540,7 @@ export function createPoolListRenderer(state) {
         ${renderRouteRow('task_review', 'Task Review（任务审查）', state.routingDraft.task_review.provider, state.routingDraft.task_review.model, true, state.routingDraft.task_review)}
         ${renderRouteRow('memory_review', 'Memory Review（记忆审查）', state.routingDraft.memory_review.provider, state.routingDraft.memory_review.model, true, state.routingDraft.memory_review)}
         ${renderRouteRow('auditor', '深度审计 Auditor（独立模型）', state.routingDraft.auditor.provider, state.routingDraft.auditor.model, true, state.routingDraft.auditor)}
+        ${renderRouteRow('patrol', '巡检 Patrol（专用模型）', state.routingDraft.patrol.provider, state.routingDraft.patrol.model, true, state.routingDraft.patrol)}
         <div class="ws-modal-footer" style="margin-top:2px;">
           <button type="submit" class="send-btn">确认保存默认路由到 config.toml</button>
         </div>

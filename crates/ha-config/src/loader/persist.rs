@@ -252,6 +252,7 @@ pub fn update_provider_defaults_in_config_toml(
         "explicit",
         "implicit",
         "memory",
+        "patrol",
     ] {
         let sec_key = format!("subagents.{role}");
         if let Some(cfg) = subagent_defaults.get(role) {

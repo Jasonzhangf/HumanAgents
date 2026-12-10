@@ -190,7 +190,7 @@ export function createRoleDefaultsBinder(state) {
             '（跟随默认）',
           );
           // Also refresh any role slots that follow global default provider
-          for (const roleSlot of ['ceo', 'explicit', 'implicit', 'planner', 'worker', 'task_review', 'memory_review', 'auditor']) {
+          for (const roleSlot of ['ceo', 'explicit', 'implicit', 'planner', 'worker', 'task_review', 'memory_review', 'auditor', 'patrol']) {
             if (state.routingDraft[roleSlot] && !state.routingDraft[roleSlot].provider) {
               rebuildModelSelectInPlace(
                 modal.querySelector(`select[data-route-model="${roleSlot}"]`),
@@ -284,6 +284,7 @@ export function createRoleDefaultsBinder(state) {
             task_review: cleanSlot(state.routingDraft.task_review),
             memory_review: cleanSlot(state.routingDraft.memory_review),
             auditor: cleanSlot(state.routingDraft.auditor),
+            patrol: cleanSlot(state.routingDraft.patrol),
           },
         });
         state.routingDraft = null;
