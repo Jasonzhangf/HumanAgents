@@ -424,4 +424,20 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
         .await
         .expect("PUT /api/system/policy-table bad destructive");
     assert_eq!(put_bad_destructive.status(), StatusCode::BAD_REQUEST);
+
+    // Project-scoped dynamic policy update via PUT /api/projects/{project_id}/policy-table
+    let put_proj = client
+        .put(format!("{}/api/projects/mac-wechat-auto/policy-table", srv.base))
+        .json(&json!({
+            "roleSandboxUnrestricted": { "implicit": true }
+        }))
+        .send()
+        .await
+        .expect("PUT /api/projects/mac-wechat-auto/policy-table");
+    assert_eq!(put_proj.status(), StatusCode::OK);
+    let put_proj_body: Value = put_proj.json().await.unwrap();
+    assert_eq!(
+        put_proj_body["runtimeOverrides"]["projectOverrides"]["mac-wechat-auto"]["roleSandboxUnrestricted"]["implicit"],
+        true
+    );
 }

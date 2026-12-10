@@ -67,6 +67,7 @@ const KERNEL_TOOL_ROUTES: &[(&str, KernelToolGroup)] = &[
     ("qqbot.send", KernelToolGroup::EscalationComm),
     // Context, checkpoints, inbox & memory
     ("scope.status", KernelToolGroup::ContextMemory),
+    ("policy.manage", KernelToolGroup::ContextMemory),
     ("board.read", KernelToolGroup::ContextMemory),
     ("session.list", KernelToolGroup::ContextMemory),
     ("checkpoint.search", KernelToolGroup::ContextMemory),

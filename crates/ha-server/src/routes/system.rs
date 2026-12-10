@@ -81,6 +81,31 @@ pub async fn put_system_policy_table(
     }
 }
 
+/// Dynamically updates and persists a single project's runtime permission policy override.
+pub async fn put_project_policy_table(
+    State(st): State<AppState>,
+    AxumPath(project_id): AxumPath<String>,
+    Json(pov): Json<ha_operators::fsm::ProjectPolicyOverride>,
+) -> Response {
+    match st
+        .runtime
+        .set_project_policy_override(&project_id, pov, Some("runtime_project_api"))
+    {
+        Ok(saved) => (
+            StatusCode::OK,
+            Json(ha_operators::fsm::export_effective_policy_table_json(
+                &saved,
+            )),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 #[derive(Deserialize)]
 pub struct ActivatePermissionReq {
     pub id: String,

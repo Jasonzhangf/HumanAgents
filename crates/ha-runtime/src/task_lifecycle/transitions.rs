@@ -49,6 +49,59 @@ impl KernelRuntime {
         Ok(())
     }
 
+    /// Single-owner task wakeup helper for timers, ticket callbacks, and internal wakeups.
+    ///
+    /// If the target task is in a terminal status (`Succeeded | Stopped | Failed`) while not
+    /// archived/closed, transitions it through `TaskFSM` (`task.reopened`) before appending
+    /// `task.input` and enqueuing, preventing silent `Succeeded -> Enqueue` rejections.
+    pub(crate) fn wake_task_with_input(
+        self: &Arc<Self>,
+        task_id: &str,
+        input_text: &str,
+        reopen_reason: &str,
+        progress_note: Option<&str>,
+    ) -> Result<bool, KernelError> {
+        let (needs_reopen, is_closed_or_missing, is_active) = {
+            let st = self.read_state();
+            match st.tasks.get(task_id) {
+                None => (false, true, false),
+                Some(t) => (
+                    t.status.is_terminal(),
+                    t.archived || t.stage == Some(TaskStage::Closed),
+                    st.active.contains(task_id),
+                ),
+            }
+        };
+        if is_closed_or_missing {
+            return Ok(false);
+        }
+        let jpath = self.store.journal_path(task_id);
+        if needs_reopen {
+            let mut reopen_data = BTreeMap::new();
+            reopen_data.insert("reason".into(), Value::String(reopen_reason.to_string()));
+            self.store.append(&jpath, "task.reopened", reopen_data)?;
+        }
+        let mut inp = BTreeMap::new();
+        inp.insert("text".into(), Value::String(input_text.to_string()));
+        self.store.append(&jpath, "task.input", inp)?;
+        if let Some(note) = progress_note {
+            let mut upd = BTreeMap::new();
+            upd.insert("progressNote".into(), Value::String(note.to_string()));
+            let _ = self.store.append(&jpath, "task.updated", upd);
+        }
+        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+            self.write_state().tasks.insert(task_id.to_string(), rebuilt);
+        }
+        if is_active {
+            return Ok(true);
+        }
+        let enqueued = self.enqueue_without_drain(task_id)?;
+        if enqueued {
+            self.drain_queue();
+        }
+        Ok(enqueued)
+    }
+
     fn collect_live_descendants(&self, root_ids: &[String]) -> Vec<String> {
         let st = self.state.read().unwrap_or_else(|e| e.into_inner());
         let mut seen: HashSet<String> = root_ids.iter().cloned().collect();
@@ -974,6 +1027,67 @@ mod tests {
             rt.reopen_task_by_actor("task-stopped-fsm", "user").is_err(),
             "Reopen must be refused on an already live task"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn wake_task_with_input_reopens_and_enqueues_succeeded_task_without_stall() {
+        let (rt, dir) = isolated_runtime();
+        install_task(
+            &rt,
+            "task-timer-succeeded",
+            TaskStatus::Succeeded,
+            Some(TaskStage::Executing),
+        );
+
+        let woke = rt
+            .wake_task_with_input(
+                "task-timer-succeeded",
+                "[内置定时器唤醒 tmr-test] 定时等待已到期",
+                "timer.fired: tmr-test",
+                Some("内置定时器 tmr-test 到期唤醒"),
+            )
+            .expect("wake_task_with_input must succeed");
+        assert!(woke, "succeeded non-closed task must be reopened and enqueued");
+
+        let snap = rt
+            .read_state()
+            .tasks
+            .get("task-timer-succeeded")
+            .cloned()
+            .expect("task snapshot present");
+        assert!(
+            matches!(snap.status, TaskStatus::Queued | TaskStatus::Running),
+            "woken task must transition cleanly from Succeeded -> Reopened -> Queued/Running, got {:?}",
+            snap.status
+        );
+        let in_queue_or_active = {
+            let st = rt.read_state();
+            st.queue.iter().any(|id| id == "task-timer-succeeded")
+                || st.active.contains("task-timer-succeeded")
+        };
+        assert!(
+            in_queue_or_active,
+            "woken task must enter runtime queue or active execution"
+        );
+
+        // Closed task must NOT be woken
+        install_task(
+            &rt,
+            "task-timer-closed",
+            TaskStatus::Succeeded,
+            Some(TaskStage::Closed),
+        );
+        let woke_closed = rt
+            .wake_task_with_input(
+                "task-timer-closed",
+                "should ignore",
+                "timer.fired: tmr-closed",
+                None,
+            )
+            .expect("closed check must succeed");
+        assert!(!woke_closed, "closed task must never be woken");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -925,9 +925,28 @@ impl KernelRuntime {
                 "roleSandboxOverrides": ov.role_sandbox_unrestricted.len(),
                 "writeScopeOverrides": ov.role_write_scope_extends_sandbox.len(),
                 "approvalRouteOverrides": ov.approval_route_overrides.len(),
+                "projectOverrides": ov.project_overrides.len(),
             }),
         );
         Ok(ov)
+    }
+
+    pub fn set_project_policy_override(
+        &self,
+        project_id: &str,
+        mut pov: ha_operators::fsm::ProjectPolicyOverride,
+        actor: Option<&str>,
+    ) -> Result<ha_operators::fsm::RuntimePolicyTableOverride, KernelError> {
+        let pid = project_id.trim();
+        ha_operators::fsm::validate_project_policy_override(pid, &pov)
+            .map_err(KernelError::Invalid)?;
+        pov.updated_at = Some(chrono::Utc::now().to_rfc3339());
+        if let Some(a) = actor.map(str::trim).filter(|s| !s.is_empty()) {
+            pov.updated_by = Some(a.to_string());
+        }
+        let mut full = self.get_runtime_policy_overrides();
+        full.project_overrides.insert(pid.to_string(), pov);
+        self.set_runtime_policy_overrides(full, actor)
     }
 
     /// Public HTTP bridge for managed execution backends (such as AGY CLI in `"native"` mode)

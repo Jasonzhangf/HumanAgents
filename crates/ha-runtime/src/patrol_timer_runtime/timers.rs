@@ -125,28 +125,19 @@ impl KernelRuntime {
                 }
                 .unwrap_or(false);
                 if should_wake {
-                    // Append wake notice as `task.input` — NEVER overwrite the task's original `directive`.
-                    let mut inp = BTreeMap::new();
-                    inp.insert("text".into(), Value::String(notice.clone()));
-                    let _ = rt
-                        .store
-                        .append(&rt.store.journal_path(tid), "task.input", inp);
-                    let mut upd = BTreeMap::new();
-                    upd.insert(
-                        "progressNote".into(),
-                        Value::String(format!("内置定时器 {} 到期唤醒", rec.timer_id)),
-                    );
-                    let _ = rt
-                        .store
-                        .append(&rt.store.journal_path(tid), "task.updated", upd);
-                    if let Some(rebuilt) = rt.store.rebuild_task_snapshot(tid) {
-                        rt.state
-                            .write()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .tasks
-                            .insert(tid.clone(), rebuilt);
+                    let progress = format!("内置定时器 {} 到期唤醒", rec.timer_id);
+                    let reopen_reason = format!("timer.fired: {}", rec.timer_id);
+                    if let Err(err) = rt.wake_task_with_input(
+                        tid,
+                        &notice,
+                        &reopen_reason,
+                        Some(&progress),
+                    ) {
+                        eprintln!(
+                            "[timers] wake_task_with_input failed for {tid} ({}): {err}",
+                            rec.timer_id
+                        );
                     }
-                    let _ = rt.enqueue(tid);
                 }
             }
             // Remove timer from persistent store only AFTER wakeup delivery succeeds

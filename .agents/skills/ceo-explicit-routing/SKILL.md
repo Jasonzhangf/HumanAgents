@@ -46,3 +46,11 @@ description: CEO 与显式 Agent 的接单、已注册项目核查、远端/本�
 1. **只有 Planner（以及 Reviewer/Auditor）要求严格只读；Worker 与其他执行角色全部可读可写且工具齐全**（仅隐藏少数控制流程的内部工具）。
 2. **Planner 报「只有只读权限」绝不是阻塞或缺陷**：显式 Agent 与 CEO 必须清楚 Planner 本来就是只读做计划的，所有写工作由 `Worker` 承担；收到此类回报时直接让 `<projectId>:implicit` 按计划派 `Worker` 执行，严禁卡死或向上级/人类申请写权限。
 3. **显式 Agent 派单时必须把只读与可写流程讲清楚**：发给 `<projectId>:implicit` 的合同中须明确区分只读阶段（探索/Planner 规划/Reviewer 审查）与可写阶段（Worker 实施与验证），不得把写代码任务误派给只读角色。
+
+## 5. 按 Scope 边界动态管理权限策略表（`policy.manage`）
+
+权限与工具门禁由可执行 DAG 表（`TOOL_EXEC_GATE_DAG`）与动态权限策略表（`RuntimePolicyTableOverride` + 项目 `allowed-paths.json`）唯一驱动，操作人的 Scope 严格决定可管理的权限边界：
+
+1. **CEO（`global:ceo`，`FullGlobalAndProject`）**：拥有最高动态调权能力，可通过 `policy.manage(action="inspect"|"update_policy"|"add_allowed_path"|"remove_allowed_path", scope="global"|"project", projectId=...)` 动态查看和调整**全局策略表**以及**任意项目**的访问路径与沙盒/审批策略，修改后即时生效且持久化，无需重启。
+2. **项目显式 Agent（`<projectId>:explicit`，`ProjectLocal`）**：仅可管理**本项目**的访问权限——当本项目执行者需要访问关联 worktree 或项目外特定目录时，直接调用 `policy.manage(action="add_allowed_path"|"remove_allowed_path"|"update_policy", scope="project", ...)` 动态放行或收紧，无需向 CEO 或人类层层请示；任何试图修改 `scope="global"` 或其他项目 `projectId` 的调用都会被内核 Fail-Closed 拒绝。
+3. **不可绕过安全底线**：无论全局还是项目级动态改表，均严禁将 `DestructiveCapability`（批量删除/高危命令护栏）覆写为免审批，且严禁将 `~/.humanagent` 运行时根目录加入可写白名单。

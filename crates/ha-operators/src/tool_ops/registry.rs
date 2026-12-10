@@ -137,6 +137,48 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
             }),
         },
         ToolDefinition {
+            name: "policy.manage".into(),
+            description: "Scope-bound dynamic permission & access policy manager: CEO (global:ceo) can inspect/modify global and any project's policy table and allowed paths; a Project Explicit Agent (<project>:explicit) can inspect/modify ONLY its own project's policy table and allowed paths. DestructiveCapability safety guards can never be bypassed.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["inspect", "update_policy", "add_allowed_path", "remove_allowed_path"],
+                        "description": "Operation to perform on the runtime permission policy table or project allowed-paths registry."
+                    },
+                    "scope": {
+                        "type": "string",
+                        "enum": ["global", "project"],
+                        "description": "Target scope: 'global' (CEO only) or 'project' (CEO for any project, Explicit Agent for own project only)."
+                    },
+                    "projectId": {
+                        "type": "string",
+                        "description": "Target projectId when scope='project' (defaults to caller's own projectId for Explicit Agent)."
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "Absolute filesystem path for add_allowed_path / remove_allowed_path."
+                    },
+                    "roleSandboxUnrestricted": {
+                        "type": "object",
+                        "additionalProperties": { "type": "boolean" },
+                        "description": "Optional map of ConsoleAgentRole (e.g. 'implicit') -> bool overriding workspace sandbox exemption."
+                    },
+                    "roleWriteScopeExtendsSandbox": {
+                        "type": "object",
+                        "additionalProperties": { "type": "boolean" },
+                        "description": "Optional map of RoleProfileId (e.g. 'worker') -> bool overriding writeScope sandbox extension."
+                    },
+                    "approvalRouteOverrides": {
+                        "type": "array",
+                        "description": "Optional list of { role, trigger, route, requiresHuman, rationale } approval routing overrides."
+                    }
+                },
+                "required": ["action"]
+            }),
+        },
+        ToolDefinition {
             name: "task.create".into(),
             description: if matches!(
                 role,

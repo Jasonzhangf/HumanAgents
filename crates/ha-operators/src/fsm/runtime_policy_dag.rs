@@ -11,8 +11,9 @@
 
 use super::approval_policy_op::{
     export_approval_authority_matrix_json, is_role_workspace_sandbox_unrestricted,
-    lookup_approval_policy, should_extend_sandbox_with_write_scope, ApprovalRouteTarget,
-    ApprovalTrigger, RoleProfileId,
+    lookup_approval_policy, lookup_role_scope_and_tool, resolve_role_profile_id,
+    should_extend_sandbox_with_write_scope, ApprovalRouteTarget, ApprovalTrigger, RoleProfileId,
+    ToolConfigAuthority,
 };
 use super::dag_engine::{export_dag_json, DagEdge, DagNodeMeta, DagTable};
 use ha_types::{ConsoleAgentRole, SubagentRole};
@@ -223,6 +224,30 @@ pub struct ApprovalRouteOverrideRule {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ProjectPolicyOverride {
+    /// Project-scoped workspace sandbox exemption overrides per `ConsoleAgentRole`.
+    #[serde(default)]
+    pub role_sandbox_unrestricted: BTreeMap<String, bool>,
+    /// Project-scoped `writeScope` sandbox extension overrides per `RoleProfileId`.
+    #[serde(default)]
+    pub role_write_scope_extends_sandbox: BTreeMap<String, bool>,
+    /// Project-scoped `(role, trigger) -> (route, requires_human)` routing overrides.
+    #[serde(default)]
+    pub approval_route_overrides: Vec<ApprovalRouteOverrideRule>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub updated_by: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PolicyMutationScope<'a> {
+    Global,
+    Project(&'a str),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RuntimePolicyTableOverride {
     /// Dynamically override workspace sandbox exemption per `ConsoleAgentRole`
     /// (key: `ceo` | `explicit` | `implicit` | `memory` | `patrol` | `auditor`).
@@ -235,6 +260,9 @@ pub struct RuntimePolicyTableOverride {
     /// Dynamically override `(role, trigger) -> (route, requires_human)` routing entries.
     #[serde(default)]
     pub approval_route_overrides: Vec<ApprovalRouteOverrideRule>,
+    /// Per-project dynamic policy overrides managed by each project's Explicit Agent (or CEO).
+    #[serde(default)]
+    pub project_overrides: BTreeMap<String, ProjectPolicyOverride>,
     #[serde(default)]
     pub updated_at: Option<String>,
     #[serde(default)]
@@ -276,30 +304,32 @@ fn parse_profile_key(key: &str) -> Result<RoleProfileId, String> {
         .map_err(|_| format!("unknown RoleProfileId key `{key}`"))
 }
 
-/// Fail-closed validation for dynamic runtime policy table updates.
-/// Rejects unknown role/profile keys, duplicate `(role, trigger)` overrides, or
-/// overriding `DestructiveCapability` to `SelfDecideNoApproval` (hard safety invariant).
-pub fn validate_runtime_policy_override(ov: &RuntimePolicyTableOverride) -> Result<(), String> {
-    for key in ov.role_sandbox_unrestricted.keys() {
-        parse_role_key(key)?;
+fn validate_policy_fields(
+    scope_label: &str,
+    role_sandbox_unrestricted: &BTreeMap<String, bool>,
+    role_write_scope_extends_sandbox: &BTreeMap<String, bool>,
+    approval_route_overrides: &[ApprovalRouteOverrideRule],
+) -> Result<(), String> {
+    for key in role_sandbox_unrestricted.keys() {
+        parse_role_key(key).map_err(|e| format!("{scope_label}: {e}"))?;
     }
-    for key in ov.role_write_scope_extends_sandbox.keys() {
-        parse_profile_key(key)?;
+    for key in role_write_scope_extends_sandbox.keys() {
+        parse_profile_key(key).map_err(|e| format!("{scope_label}: {e}"))?;
     }
-    for (idx, rule) in ov.approval_route_overrides.iter().enumerate() {
+    for (idx, rule) in approval_route_overrides.iter().enumerate() {
         if rule.trigger == ApprovalTrigger::DestructiveCapability
             && rule.route == ApprovalRouteTarget::SelfDecideNoApproval
         {
             return Err(format!(
-                "approvalRouteOverrides[{idx}]: DestructiveCapability cannot be overridden to self_decide_no_approval"
+                "{scope_label}.approvalRouteOverrides[{idx}]: DestructiveCapability cannot be overridden to self_decide_no_approval"
             ));
         }
-        if ov.approval_route_overrides[idx + 1..]
+        if approval_route_overrides[idx + 1..]
             .iter()
             .any(|other| other.role == rule.role && other.trigger == rule.trigger)
         {
             return Err(format!(
-                "approvalRouteOverrides[{idx}]: duplicate override for ({:?}, {:?})",
+                "{scope_label}.approvalRouteOverrides[{idx}]: duplicate override for ({:?}, {:?})",
                 rule.role, rule.trigger
             ));
         }
@@ -307,46 +337,168 @@ pub fn validate_runtime_policy_override(ov: &RuntimePolicyTableOverride) -> Resu
     Ok(())
 }
 
-/// Resolves whether a role bypasses workspace path sandbox, applying live runtime table overrides first.
-pub fn resolve_effective_role_sandbox_unrestricted(
+/// Fail-closed validation for a single project's dynamic policy override.
+pub fn validate_project_policy_override(
+    project_id: &str,
+    ov: &ProjectPolicyOverride,
+) -> Result<(), String> {
+    let pid = project_id.trim();
+    if pid.is_empty() || pid == ha_types::DEFAULT_GLOBAL_PROJECT_ID {
+        return Err(format!("invalid project policy target `{project_id}`"));
+    }
+    validate_policy_fields(
+        &format!("projectOverrides[{pid}]"),
+        &ov.role_sandbox_unrestricted,
+        &ov.role_write_scope_extends_sandbox,
+        &ov.approval_route_overrides,
+    )
+}
+
+/// Scope-bound authority guard driven by `ROLE_SCOPE_AND_TOOL_TABLE`:
+/// - `CEO` (`FullGlobalAndProject`): may mutate `Global` and any `Project(pid)`.
+/// - `Explicit` (`ProjectLocal` + `can_approve_internal`): may mutate ONLY its own `Project(pid)`.
+/// - All other roles: Fail-Closed denied.
+pub fn authorize_policy_table_mutation(
+    actor_role: ConsoleAgentRole,
+    actor_project_id: Option<&str>,
+    target_scope: PolicyMutationScope<'_>,
+) -> Result<(), String> {
+    let profile = resolve_role_profile_id(actor_role, None, false, false);
+    let rule = lookup_role_scope_and_tool(profile);
+    match rule.tool_config_authority {
+        ToolConfigAuthority::FullGlobalAndProject => Ok(()),
+        ToolConfigAuthority::ProjectLocal if rule.can_approve_internal => match target_scope {
+            PolicyMutationScope::Global => Err(
+                "项目显式 Agent 仅可管理本项目的权限策略表，无权修改全局策略表（全局权限归 CEO）"
+                    .to_string(),
+            ),
+            PolicyMutationScope::Project(target_pid) => {
+                let target_pid = target_pid.trim();
+                let own_pid = actor_project_id.map(str::trim).filter(|s| !s.is_empty());
+                if target_pid.is_empty() {
+                    return Err("target projectId 不能为空".to_string());
+                }
+                if own_pid == Some(target_pid) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "越权拒绝：当前显式 Agent 仅归属项目 `{}`，无权修改项目 `{target_pid}` 的访问权限",
+                        own_pid.unwrap_or("<unknown>")
+                    ))
+                }
+            }
+        },
+        _ => Err(format!(
+            "角色 {:?} 无动态修改权限策略表的权限（仅 CEO 可改全局/跨项目，项目显式 Agent 可改本项目）",
+            actor_role
+        )),
+    }
+}
+
+/// Fail-closed validation for dynamic runtime policy table updates.
+/// Rejects unknown role/profile keys, duplicate `(role, trigger)` overrides, or
+/// overriding `DestructiveCapability` to `SelfDecideNoApproval` (hard safety invariant).
+pub fn validate_runtime_policy_override(ov: &RuntimePolicyTableOverride) -> Result<(), String> {
+    validate_policy_fields(
+        "global",
+        &ov.role_sandbox_unrestricted,
+        &ov.role_write_scope_extends_sandbox,
+        &ov.approval_route_overrides,
+    )?;
+    for (pid, pov) in &ov.project_overrides {
+        validate_project_policy_override(pid, pov)?;
+    }
+    Ok(())
+}
+
+/// Resolves whether a role bypasses workspace path sandbox, applying project override ->
+/// global override -> compiled baseline in strict precedence order.
+pub fn resolve_effective_role_sandbox_unrestricted_for_project(
     role: ConsoleAgentRole,
+    project_id: Option<&str>,
     overrides: &RuntimePolicyTableOverride,
 ) -> bool {
-    if let Some(&v) = overrides.role_sandbox_unrestricted.get(role_key(role)) {
+    let rk = role_key(role);
+    if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(pov) = overrides.project_overrides.get(pid) {
+            if let Some(&v) = pov.role_sandbox_unrestricted.get(rk) {
+                return v;
+            }
+        }
+    }
+    if let Some(&v) = overrides.role_sandbox_unrestricted.get(rk) {
         return v;
     }
     is_role_workspace_sandbox_unrestricted(role)
 }
 
-/// Resolves whether `writeScope` extends sandbox roots, applying live runtime table overrides first.
+/// Resolves whether a role bypasses workspace path sandbox (global scope).
+pub fn resolve_effective_role_sandbox_unrestricted(
+    role: ConsoleAgentRole,
+    overrides: &RuntimePolicyTableOverride,
+) -> bool {
+    resolve_effective_role_sandbox_unrestricted_for_project(role, None, overrides)
+}
+
+/// Resolves whether `writeScope` extends sandbox roots, applying project override ->
+/// global override -> compiled baseline in strict precedence order.
+pub fn resolve_effective_write_scope_extends_sandbox_for_project(
+    role: ConsoleAgentRole,
+    subagent_role: Option<SubagentRole>,
+    is_design_agent: bool,
+    project_id: Option<&str>,
+    overrides: &RuntimePolicyTableOverride,
+) -> bool {
+    let profile = resolve_role_profile_id(role, subagent_role, is_design_agent, false);
+    let pk = profile_key(profile);
+    if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(pov) = overrides.project_overrides.get(pid) {
+            if let Some(&v) = pov.role_write_scope_extends_sandbox.get(&pk) {
+                return v;
+            }
+        }
+    }
+    if let Some(&v) = overrides.role_write_scope_extends_sandbox.get(&pk) {
+        return v;
+    }
+    should_extend_sandbox_with_write_scope(role, subagent_role, is_design_agent)
+}
+
+/// Resolves whether `writeScope` extends sandbox roots (global scope).
 pub fn resolve_effective_write_scope_extends_sandbox(
     role: ConsoleAgentRole,
     subagent_role: Option<SubagentRole>,
     is_design_agent: bool,
     overrides: &RuntimePolicyTableOverride,
 ) -> bool {
-    let profile = super::approval_policy_op::resolve_role_profile_id(
+    resolve_effective_write_scope_extends_sandbox_for_project(
         role,
         subagent_role,
         is_design_agent,
-        false,
-    );
-    if let Some(&v) = overrides
-        .role_write_scope_extends_sandbox
-        .get(&profile_key(profile))
-    {
-        return v;
-    }
-    should_extend_sandbox_with_write_scope(role, subagent_role, is_design_agent)
+        None,
+        overrides,
+    )
 }
 
-/// Resolves `(ApprovalRouteTarget, requires_human)` for `(role, trigger)`, applying live runtime
-/// table overrides on top of `APPROVAL_AUTHORITY_TABLE`.
-pub fn resolve_effective_approval_route(
+/// Resolves `(ApprovalRouteTarget, requires_human)` for `(role, trigger)`, applying project override ->
+/// global override -> compiled baseline.
+pub fn resolve_effective_approval_route_for_project(
     role: ConsoleAgentRole,
     trigger: ApprovalTrigger,
+    project_id: Option<&str>,
     overrides: &RuntimePolicyTableOverride,
 ) -> (ApprovalRouteTarget, bool) {
+    if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(pov) = overrides.project_overrides.get(pid) {
+            if let Some(ov) = pov
+                .approval_route_overrides
+                .iter()
+                .find(|r| r.role == role && r.trigger == trigger)
+            {
+                return (ov.route, ov.requires_human);
+            }
+        }
+    }
     if let Some(ov) = overrides
         .approval_route_overrides
         .iter()
@@ -358,6 +510,15 @@ pub fn resolve_effective_approval_route(
         Some(base) => (base.route, base.requires_human),
         None => (ApprovalRouteTarget::Forbidden, false),
     }
+}
+
+/// Resolves `(ApprovalRouteTarget, requires_human)` for `(role, trigger)` (global scope).
+pub fn resolve_effective_approval_route(
+    role: ConsoleAgentRole,
+    trigger: ApprovalTrigger,
+    overrides: &RuntimePolicyTableOverride,
+) -> (ApprovalRouteTarget, bool) {
+    resolve_effective_approval_route_for_project(role, trigger, None, overrides)
 }
 
 /// Exports the combined compiled baseline + live runtime policy overrides.
@@ -418,5 +579,78 @@ mod tests {
             ..Default::default()
         };
         assert!(validate_runtime_policy_override(&bad_destructive).is_err());
+    }
+
+    #[test]
+    fn scope_bound_policy_mutation_authority_enforces_ceo_global_and_explicit_own_project() {
+        // CEO has Global + any project authority
+        assert!(authorize_policy_table_mutation(
+            ConsoleAgentRole::Ceo,
+            Some("global"),
+            PolicyMutationScope::Global,
+        )
+        .is_ok());
+        assert!(authorize_policy_table_mutation(
+            ConsoleAgentRole::Ceo,
+            Some("global"),
+            PolicyMutationScope::Project("mac-wechat-auto"),
+        )
+        .is_ok());
+
+        // Project Explicit Agent can ONLY manage its own project
+        assert!(authorize_policy_table_mutation(
+            ConsoleAgentRole::Explicit,
+            Some("mac-wechat-auto"),
+            PolicyMutationScope::Project("mac-wechat-auto"),
+        )
+        .is_ok());
+        assert!(authorize_policy_table_mutation(
+            ConsoleAgentRole::Explicit,
+            Some("mac-wechat-auto"),
+            PolicyMutationScope::Global,
+        )
+        .is_err());
+        assert!(authorize_policy_table_mutation(
+            ConsoleAgentRole::Explicit,
+            Some("mac-wechat-auto"),
+            PolicyMutationScope::Project("humanagent"),
+        )
+        .is_err());
+
+        // Implicit / Patrol / Memory / Auditor cannot mutate policy tables
+        for denied_role in [
+            ConsoleAgentRole::Implicit,
+            ConsoleAgentRole::Patrol,
+            ConsoleAgentRole::Memory,
+            ConsoleAgentRole::Auditor,
+        ] {
+            assert!(authorize_policy_table_mutation(
+                denied_role,
+                Some("mac-wechat-auto"),
+                PolicyMutationScope::Project("mac-wechat-auto"),
+            )
+            .is_err());
+        }
+
+        // Project override takes precedence over global override for that project only
+        let mut ov = RuntimePolicyTableOverride::default();
+        ov.role_sandbox_unrestricted
+            .insert("implicit".to_string(), false);
+        let mut proj_ov = ProjectPolicyOverride::default();
+        proj_ov
+            .role_sandbox_unrestricted
+            .insert("implicit".to_string(), true);
+        ov.project_overrides
+            .insert("mac-wechat-auto".to_string(), proj_ov);
+        assert!(resolve_effective_role_sandbox_unrestricted_for_project(
+            ConsoleAgentRole::Implicit,
+            Some("mac-wechat-auto"),
+            &ov
+        ));
+        assert!(!resolve_effective_role_sandbox_unrestricted_for_project(
+            ConsoleAgentRole::Implicit,
+            Some("other-project"),
+            &ov
+        ));
     }
 }

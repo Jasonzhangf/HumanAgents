@@ -113,10 +113,14 @@ pub use dag_engine::{
     DagNodeMeta, DagTable,
 };
 pub use runtime_policy_dag::{
-    export_effective_policy_table_json, export_runtime_dag_tables_json,
-    resolve_effective_approval_route, resolve_effective_role_sandbox_unrestricted,
-    resolve_effective_write_scope_extends_sandbox, validate_runtime_policy_override,
-    ApprovalRouteOverrideRule, RuntimePolicyTableOverride, TaskCreateBranch, TaskCreateNode,
+    authorize_policy_table_mutation, export_effective_policy_table_json,
+    export_runtime_dag_tables_json, resolve_effective_approval_route,
+    resolve_effective_approval_route_for_project, resolve_effective_role_sandbox_unrestricted,
+    resolve_effective_role_sandbox_unrestricted_for_project,
+    resolve_effective_write_scope_extends_sandbox,
+    resolve_effective_write_scope_extends_sandbox_for_project, validate_project_policy_override,
+    validate_runtime_policy_override, ApprovalRouteOverrideRule, PolicyMutationScope,
+    ProjectPolicyOverride, RuntimePolicyTableOverride, TaskCreateBranch, TaskCreateNode,
     ToolExecGateBranch, ToolExecGateNode, TASK_CREATE_DISPATCH_DAG, TOOL_EXEC_GATE_DAG,
 };
 pub use table_engine::{

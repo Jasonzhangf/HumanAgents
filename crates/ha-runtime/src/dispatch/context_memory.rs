@@ -34,6 +34,203 @@ impl KernelRuntime {
                     .or(snap.project_id.as_deref());
                 Some(ok(self.scope_status(holder, pid).to_string()))
             }
+            "policy.manage" => {
+                let actor_role = ha_types::ConsoleAgentRole::from_agent_key(holder);
+                let actor_pid = snap.project_id.as_deref().or_else(|| {
+                    let p = ha_types::project_id_from_agent_key(holder);
+                    if p.is_empty() {
+                        None
+                    } else {
+                        Some(p)
+                    }
+                });
+                let action = call
+                    .arguments
+                    .get("action")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("inspect")
+                    .trim();
+                let requested_scope = call
+                    .arguments
+                    .get("scope")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or(if actor_role == ha_types::ConsoleAgentRole::Ceo {
+                        "global"
+                    } else {
+                        "project"
+                    });
+                let target_pid = call
+                    .arguments
+                    .get("projectId")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or(actor_pid);
+
+                if action == "inspect" {
+                    let overrides = self.get_runtime_policy_overrides();
+                    let allowed_paths = target_pid
+                        .map(|pid| self.list_project_allowed_paths(Some(pid)))
+                        .unwrap_or_default();
+                    return Some(ok(json!({
+                        "ok": true,
+                        "actor": holder,
+                        "actorRole": actor_role,
+                        "actorProjectId": actor_pid,
+                        "targetProjectId": target_pid,
+                        "projectAllowedPaths": allowed_paths,
+                        "policyTable": ha_operators::fsm::export_effective_policy_table_json(&overrides),
+                    })
+                    .to_string()));
+                }
+
+                let mutation_scope = match requested_scope {
+                    "global" => ha_operators::fsm::PolicyMutationScope::Global,
+                    "project" => {
+                        let Some(pid) = target_pid else {
+                            return Some(err("policy.manage(scope=project) 必须指定有效的 projectId".to_string()));
+                        };
+                        ha_operators::fsm::PolicyMutationScope::Project(pid)
+                    }
+                    other => {
+                        return Some(err(format!(
+                            "policy.manage: 未知 scope `{other}`（仅支持 global / project）"
+                        )));
+                    }
+                };
+
+                if let Err(reason) = ha_operators::fsm::authorize_policy_table_mutation(
+                    actor_role,
+                    actor_pid,
+                    mutation_scope,
+                ) {
+                    return Some(err(reason));
+                }
+
+                match action {
+                    "add_allowed_path" => {
+                        let Some(pid) = target_pid else {
+                            return Some(err("add_allowed_path 仅支持绑定到具体 projectId".to_string()));
+                        };
+                        let Some(path) = call
+                            .arguments
+                            .get("path")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        else {
+                            return Some(err("add_allowed_path 缺少非空 path 参数".to_string()));
+                        };
+                        match self.register_project_worktree_path(pid, path) {
+                            Ok(paths) => Some(ok(json!({
+                                "ok": true,
+                                "action": "add_allowed_path",
+                                "projectId": pid,
+                                "allowedPaths": paths,
+                            })
+                            .to_string())),
+                            Err(e) => Some(err(e.to_string())),
+                        }
+                    }
+                    "remove_allowed_path" => {
+                        let Some(pid) = target_pid else {
+                            return Some(err("remove_allowed_path 仅支持绑定到具体 projectId".to_string()));
+                        };
+                        let Some(path) = call
+                            .arguments
+                            .get("path")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        else {
+                            return Some(err("remove_allowed_path 缺少非空 path 参数".to_string()));
+                        };
+                        let explicit_key = ha_types::default_explicit_agent_for_project(pid);
+                        match self.remove_agent_allowed_path(&explicit_key, path) {
+                            Ok(paths) => Some(ok(json!({
+                                "ok": true,
+                                "action": "remove_allowed_path",
+                                "projectId": pid,
+                                "allowedPaths": paths,
+                            })
+                            .to_string())),
+                            Err(e) => Some(err(e.to_string())),
+                        }
+                    }
+                    "update_policy" => match mutation_scope {
+                        ha_operators::fsm::PolicyMutationScope::Global => {
+                            let mut cur = self.get_runtime_policy_overrides();
+                            if let Some(m) = call.arguments.get("roleSandboxUnrestricted") {
+                                match serde_json::from_value(m.clone()) {
+                                    Ok(parsed) => cur.role_sandbox_unrestricted = parsed,
+                                    Err(e) => return Some(err(format!("roleSandboxUnrestricted 格式错误：{e}"))),
+                                }
+                            }
+                            if let Some(m) = call.arguments.get("roleWriteScopeExtendsSandbox") {
+                                match serde_json::from_value(m.clone()) {
+                                    Ok(parsed) => cur.role_write_scope_extends_sandbox = parsed,
+                                    Err(e) => return Some(err(format!("roleWriteScopeExtendsSandbox 格式错误：{e}"))),
+                                }
+                            }
+                            if let Some(m) = call.arguments.get("approvalRouteOverrides") {
+                                match serde_json::from_value(m.clone()) {
+                                    Ok(parsed) => cur.approval_route_overrides = parsed,
+                                    Err(e) => return Some(err(format!("approvalRouteOverrides 格式错误：{e}"))),
+                                }
+                            }
+                            match self.set_runtime_policy_overrides(cur, Some(holder)) {
+                                Ok(saved) => Some(ok(json!({
+                                    "ok": true,
+                                    "scope": "global",
+                                    "runtimeOverrides": saved,
+                                })
+                                .to_string())),
+                                Err(e) => Some(err(e.to_string())),
+                            }
+                        }
+                        ha_operators::fsm::PolicyMutationScope::Project(pid) => {
+                            let cur_all = self.get_runtime_policy_overrides();
+                            let mut pov = cur_all
+                                .project_overrides
+                                .get(pid)
+                                .cloned()
+                                .unwrap_or_default();
+                            if let Some(m) = call.arguments.get("roleSandboxUnrestricted") {
+                                match serde_json::from_value(m.clone()) {
+                                    Ok(parsed) => pov.role_sandbox_unrestricted = parsed,
+                                    Err(e) => return Some(err(format!("roleSandboxUnrestricted 格式错误：{e}"))),
+                                }
+                            }
+                            if let Some(m) = call.arguments.get("roleWriteScopeExtendsSandbox") {
+                                match serde_json::from_value(m.clone()) {
+                                    Ok(parsed) => pov.role_write_scope_extends_sandbox = parsed,
+                                    Err(e) => return Some(err(format!("roleWriteScopeExtendsSandbox 格式错误：{e}"))),
+                                }
+                            }
+                            if let Some(m) = call.arguments.get("approvalRouteOverrides") {
+                                match serde_json::from_value(m.clone()) {
+                                    Ok(parsed) => pov.approval_route_overrides = parsed,
+                                    Err(e) => return Some(err(format!("approvalRouteOverrides 格式错误：{e}"))),
+                                }
+                            }
+                            match self.set_project_policy_override(pid, pov, Some(holder)) {
+                                Ok(saved) => Some(ok(json!({
+                                    "ok": true,
+                                    "scope": "project",
+                                    "projectId": pid,
+                                    "projectOverride": saved.project_overrides.get(pid),
+                                })
+                                .to_string())),
+                                Err(e) => Some(err(e.to_string())),
+                            }
+                        }
+                    },
+                    other => Some(err(format!(
+                        "policy.manage: 未知 action `{other}`（仅支持 inspect / update_policy / add_allowed_path / remove_allowed_path）"
+                    ))),
+                }
+            }
             "inbox.list" => {
                 let category = call
                     .arguments

@@ -143,6 +143,10 @@ pub fn build_router_with_options(
             "/api/system/policy-table",
             get(routes::api::get_system_policy_table).put(routes::api::put_system_policy_table),
         )
+        .route(
+            "/api/projects/{project_id}/policy-table",
+            axum::routing::put(routes::api::put_project_policy_table),
+        )
         .route("/api/system/power-mode", axum::routing::put(routes::api::put_system_power_mode))
         .route("/api/runtime/mode", post(routes::api::set_runtime_mode))
         .route("/api/runtime/logging", post(routes::api::set_runtime_logging))

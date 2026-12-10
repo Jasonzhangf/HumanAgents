@@ -1116,20 +1116,17 @@ impl KernelRuntime {
                 .map(|t| !t.snapshot.archived && t.snapshot.stage != Some(TaskStage::Closed))
                 .unwrap_or(false);
             if should_wake {
-                let mut inp = BTreeMap::new();
-                inp.insert("text".into(), Value::String(cb_msg.clone()));
-                let _ = self
-                    .store
-                    .append(&self.store.journal_path(origin_tid), "task.input", inp);
-                if let Some(rebuilt) = self.store.rebuild_task_snapshot(origin_tid) {
-                    self.state
-                        .write()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .tasks
-                        .insert(origin_tid.clone(), rebuilt);
+                let reopen_reason = format!("ticket.callback: {}", updated.ticket_id);
+                match self.wake_task_with_input(origin_tid, &cb_msg, &reopen_reason, None) {
+                    Ok(true) => woke_origin = true,
+                    Ok(false) => {}
+                    Err(err) => {
+                        eprintln!(
+                            "[tickets] wake_task_with_input failed for {origin_tid} ({}): {err}",
+                            updated.ticket_id
+                        );
+                    }
                 }
-                let _ = self.enqueue(origin_tid);
-                woke_origin = true;
             }
         }
         // Fallback wakeup: if originating task was already closed or absent, spawn a callback task

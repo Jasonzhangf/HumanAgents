@@ -250,16 +250,18 @@ impl KernelRuntime {
                     ha_operators::fsm::ToolExecGateNode::AssembleSandbox => {
                         ctx.effective_sandbox.mode = self.read_state().sandbox_mode;
                         ctx.effective_sandbox.safety_guard = self.get_safety_guard();
-                        if ha_operators::fsm::resolve_effective_role_sandbox_unrestricted(
+                        if ha_operators::fsm::resolve_effective_role_sandbox_unrestricted_for_project(
                             role,
+                            snap.project_id.as_deref(),
                             ctx.policy_overrides,
                         ) {
                             ctx.effective_sandbox.mode = ha_types::SandboxMode::Unrestricted;
                         }
-                        if ha_operators::fsm::resolve_effective_write_scope_extends_sandbox(
+                        if ha_operators::fsm::resolve_effective_write_scope_extends_sandbox_for_project(
                             role,
                             snap.subagent_role,
                             tool_policy.is_design_agent,
+                            snap.project_id.as_deref(),
                             ctx.policy_overrides,
                         ) {
                             for p in &snap.write_scope {
