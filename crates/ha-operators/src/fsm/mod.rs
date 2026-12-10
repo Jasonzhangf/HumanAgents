@@ -94,10 +94,12 @@ pub use memory_reconcile_fsm_op::{
 };
 pub use object_coupling_table::{
     evaluate_backend_auto_close_table, evaluate_preserve_ticket_close_table,
-    evaluate_turn_end_conservation_table, export_cross_object_coupling_table_json,
-    BackendAutoCloseFacts, CrossObjectExitAction, CrossObjectVerdict, ObjectRelationRule,
-    PreserveTicketCloseFacts, PreserveTicketRule, TurnEndConservationFacts,
-    TurnEndConservationRule, OBJECT_RELATION_TABLE, PRESERVE_TICKET_CLOSE_TABLE,
+    evaluate_task_outcome_notification_table, evaluate_turn_end_conservation_table,
+    export_cross_object_coupling_table_json, BackendAutoCloseFacts, CrossObjectExitAction,
+    CrossObjectVerdict, ObjectRelationRule, PreserveTicketCloseFacts, PreserveTicketRule,
+    TaskOutcomeNotifyAction, TaskOutcomeNotifyFacts, TaskOutcomeNotifyRule,
+    TaskOutcomeStatusBucket, TurnEndConservationFacts, TurnEndConservationRule,
+    OBJECT_RELATION_TABLE, PRESERVE_TICKET_CLOSE_TABLE, TASK_OUTCOME_NOTIFICATION_TABLE,
     TURN_END_CONSERVATION_TABLE,
 };
 pub use patrol_fsm_op::{
