@@ -238,13 +238,25 @@ pub async fn get_agent_state(State(st): State<AppState>, AxumPath(key): AxumPath
         .into_iter()
         .map(compact_projected_task)
         .collect();
+    let perm_view = st.runtime.resolve_effective_permission_view(
+        Some(&key),
+        None,
+        None,
+        None,
+        false,
+        &[],
+        &[],
+    );
     Json(json!({
         "agentKey": key,
         "board": unified.get("board").cloned().unwrap_or_else(|| json!({})),
         "tickets": unified.get("tickets").cloned().unwrap_or_else(|| json!([])),
         "scope": unified.get("scope").cloned().unwrap_or_else(|| json!({})),
         "inbox": st.runtime.list_agent_inbox(&key),
-        "allowedPaths": st.runtime.list_agent_allowed_paths(&key),
+        "allowedPaths": perm_view.registered_allowed_paths,
+        "linkedGitWorktrees": perm_view.linked_git_worktrees,
+        "effectiveAllowedPaths": perm_view.effective_allowed_paths,
+        "sandboxMode": perm_view.sandbox_mode,
         "tasks": tasks,
         "approvals": approvals,
     }))

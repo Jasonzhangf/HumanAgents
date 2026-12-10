@@ -769,17 +769,23 @@ pub async fn get_agent_paths(
     State(st): State<AppState>,
     AxumPath(key): AxumPath<String>,
 ) -> Json<Value> {
-    let pid = ha_types::project_id_from_agent_key(&key);
-    let primary_path = if !pid.is_empty() && !ha_types::is_global_project(pid) {
-        st.runtime.find_project_cwd(pid)
-    } else {
-        None
-    };
-    let paths = st.runtime.list_agent_allowed_paths(&key);
+    let view = st.runtime.resolve_effective_permission_view(
+        Some(&key),
+        None,
+        None,
+        None,
+        false,
+        &[],
+        &[],
+    );
     Json(json!({
         "ok": true,
-        "primaryPath": primary_path,
-        "allowedPaths": paths,
+        "primaryPath": view.primary_path,
+        "allowedPaths": view.registered_allowed_paths,
+        "linkedGitWorktrees": view.linked_git_worktrees,
+        "effectiveAllowedPaths": view.effective_allowed_paths,
+        "sandboxMode": view.sandbox_mode,
+        "turboOutsideWorkspaceWriteAllowed": view.turbo_outside_workspace_write_allowed,
     }))
 }
 

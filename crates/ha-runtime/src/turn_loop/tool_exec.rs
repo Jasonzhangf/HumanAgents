@@ -224,23 +224,20 @@ impl KernelRuntime {
         mut state: TurnToolState,
     ) -> ToolBatchOutcome {
         let save_success_logs = self.save_success_logs_enabled();
-        let live_policy_overrides = self.get_runtime_policy_overrides();
 
         // Execute pre-dispatch gate strictly by walking `TOOL_EXEC_GATE_DAG`:
         // AssembleSandbox -> AuthorizeCalls -> (AllDenied -> FinalizeGate | HasAuthorized -> PlanBatches -> FinalizeGate).
-        struct ToolGateCtx<'a> {
+        struct ToolGateCtx {
             effective_sandbox: ha_types::SandboxConfig,
             authorized_calls: Vec<(usize, ToolCall)>,
             results_by_idx: std::collections::HashMap<usize, (ToolCall, ha_types::ToolResult, u128)>,
             batch_plan: Option<ToolBatchPlan>,
-            policy_overrides: &'a ha_operators::fsm::RuntimePolicyTableOverride,
         }
         let mut gate_ctx = ToolGateCtx {
             effective_sandbox: self.config.sandbox.clone(),
             authorized_calls: Vec::with_capacity(tool_calls.len()),
             results_by_idx: std::collections::HashMap::with_capacity(tool_calls.len()),
             batch_plan: None,
-            policy_overrides: &live_policy_overrides,
         };
         let _gate_trace = ha_operators::fsm::execute_dag_sync(
             &ha_operators::fsm::TOOL_EXEC_GATE_DAG,
@@ -248,79 +245,23 @@ impl KernelRuntime {
             |node, ctx| -> Result<Option<ha_operators::fsm::ToolExecGateBranch>, String> {
                 match node {
                     ha_operators::fsm::ToolExecGateNode::AssembleSandbox => {
-                        ctx.effective_sandbox.mode = self.read_state().sandbox_mode;
-                        ctx.effective_sandbox.safety_guard = self.get_safety_guard();
+                        let view = self.resolve_effective_permission_view(
+                            snap.agent_key.as_deref().or(Some(holder.as_str())),
+                            snap.project_id.as_deref(),
+                            Some(ws_root.as_path()),
+                            snap.subagent_role,
+                            tool_policy.is_design_agent,
+                            &snap.write_scope,
+                            &snap.approved_extra_paths,
+                        );
+                        ctx.effective_sandbox = view.effective_sandbox;
+                        // Preserve explicit `role` override if caller passed a role differing from `snap.agent_key`.
                         if ha_operators::fsm::resolve_effective_role_sandbox_unrestricted_for_project(
                             role,
                             snap.project_id.as_deref(),
-                            ctx.policy_overrides,
+                            &self.get_runtime_policy_overrides(),
                         ) {
                             ctx.effective_sandbox.mode = ha_types::SandboxMode::Unrestricted;
-                        }
-                        if ha_operators::fsm::resolve_effective_write_scope_extends_sandbox_for_project(
-                            role,
-                            snap.subagent_role,
-                            tool_policy.is_design_agent,
-                            snap.project_id.as_deref(),
-                            ctx.policy_overrides,
-                        ) {
-                            for p in &snap.write_scope {
-                                let clean = p.trim();
-                                if !clean.is_empty()
-                                    && !ctx
-                                        .effective_sandbox
-                                        .extra_allowed_paths
-                                        .iter()
-                                        .any(|x| x == clean)
-                                {
-                                    ctx.effective_sandbox
-                                        .extra_allowed_paths
-                                        .push(clean.to_string());
-                                }
-                            }
-                        }
-                        for p in ha_operators::tool_ops::discover_linked_git_worktree_roots(ws_root)
-                        {
-                            if !ctx
-                                .effective_sandbox
-                                .extra_allowed_paths
-                                .iter()
-                                .any(|x| x == &p)
-                            {
-                                ctx.effective_sandbox.extra_allowed_paths.push(p);
-                            }
-                        }
-                        for p in &snap.approved_extra_paths {
-                            if !ctx
-                                .effective_sandbox
-                                .extra_allowed_paths
-                                .iter()
-                                .any(|x| x == p)
-                            {
-                                ctx.effective_sandbox.extra_allowed_paths.push(p.clone());
-                            }
-                        }
-                        for p in self.list_project_allowed_paths(snap.project_id.as_deref()) {
-                            if !ctx
-                                .effective_sandbox
-                                .extra_allowed_paths
-                                .iter()
-                                .any(|x| x == &p)
-                            {
-                                ctx.effective_sandbox.extra_allowed_paths.push(p);
-                            }
-                        }
-                        if let Some(ak) = snap.agent_key.as_deref() {
-                            for p in self.list_agent_allowed_paths(ak) {
-                                if !ctx
-                                    .effective_sandbox
-                                    .extra_allowed_paths
-                                    .iter()
-                                    .any(|x| x == &p)
-                                {
-                                    ctx.effective_sandbox.extra_allowed_paths.push(p);
-                                }
-                            }
                         }
                         Ok(Some(ha_operators::fsm::ToolExecGateBranch::Next))
                     }

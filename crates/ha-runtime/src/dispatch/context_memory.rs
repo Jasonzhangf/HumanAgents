@@ -70,43 +70,15 @@ impl KernelRuntime {
 
                 if action == "inspect" {
                     let overrides = self.get_runtime_policy_overrides();
-                    let (sandbox_mode, ws_cwd) = {
-                        let st = self.read_state();
-                        let cwd = target_pid
-                            .and_then(|pid| {
-                                st.workspaces
-                                    .workspaces
-                                    .iter()
-                                    .find(|w| w.projects.iter().any(|p| p.id == pid))
-                                    .map(|w| w.cwd.clone())
-                            })
-                            .or_else(|| snap.workspace_cwd.clone());
-                        (st.sandbox_mode, cwd)
-                    };
-                    let allowed_paths = target_pid
-                        .map(|pid| self.list_project_allowed_paths(Some(pid)))
-                        .unwrap_or_default();
-                    let linked_worktrees = ws_cwd
-                        .as_deref()
-                        .map(|cwd| {
-                            ha_operators::tool_ops::discover_linked_git_worktree_roots(
-                                std::path::Path::new(cwd),
-                            )
-                        })
-                        .unwrap_or_default();
-                    let mut effective_allowed_paths: Vec<String> = Vec::new();
-                    for p in ws_cwd
-                        .iter()
-                        .chain(allowed_paths.iter())
-                        .chain(linked_worktrees.iter())
-                    {
-                        if !p.trim().is_empty() && !effective_allowed_paths.iter().any(|x| x == p) {
-                            effective_allowed_paths.push(p.clone());
-                        }
-                    }
-                    let turbo_outside_write = matches!(
-                        sandbox_mode,
-                        ha_types::SandboxMode::Turbo | ha_types::SandboxMode::Unrestricted
+                    let ws_override = snap.workspace_cwd.as_deref().map(std::path::Path::new);
+                    let view = self.resolve_effective_permission_view(
+                        Some(holder),
+                        target_pid,
+                        ws_override,
+                        snap.subagent_role,
+                        snap.is_design_member(),
+                        &snap.write_scope,
+                        &snap.approved_extra_paths,
                     );
                     return Some(ok(json!({
                         "ok": true,
@@ -114,12 +86,14 @@ impl KernelRuntime {
                         "actorRole": actor_role,
                         "actorProjectId": actor_pid,
                         "targetProjectId": target_pid,
-                        "sandboxMode": sandbox_mode,
-                        "turboOutsideWorkspaceWriteAllowed": turbo_outside_write,
-                        "projectWorkspaceCwd": ws_cwd,
-                        "projectAllowedPaths": allowed_paths,
-                        "linkedGitWorktrees": linked_worktrees,
-                        "effectiveAllowedPaths": effective_allowed_paths,
+                        "sandboxMode": view.sandbox_mode,
+                        "turboOutsideWorkspaceWriteAllowed": view.turbo_outside_workspace_write_allowed,
+                        "roleSandboxUnrestricted": view.role_sandbox_unrestricted,
+                        "writeScopeExtendsSandbox": view.write_scope_extends_sandbox,
+                        "projectWorkspaceCwd": view.primary_path,
+                        "projectAllowedPaths": view.registered_allowed_paths,
+                        "linkedGitWorktrees": view.linked_git_worktrees,
+                        "effectiveAllowedPaths": view.effective_allowed_paths,
                         "policyTable": ha_operators::fsm::export_effective_policy_table_json(&overrides),
                     })
                     .to_string()));

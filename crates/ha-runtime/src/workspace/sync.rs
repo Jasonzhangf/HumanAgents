@@ -359,6 +359,129 @@ impl KernelRuntime {
         self.list_agent_allowed_paths(&explicit_key)
     }
 
+    /// Single authoritative Read/Enforce permission resolver backed by `ROLE_SCOPE_AND_TOOL_TABLE`,
+    /// `APPROVAL_AUTHORITY_TABLE`, ephemeral `RuntimePolicyTableOverride`, and live `sandbox_mode`.
+    /// Consumed identically by `TOOL_EXEC_GATE_DAG`, `policy.manage(inspect)`,
+    /// `GET /api/agents/{key}/paths`, and `GET /api/agents/{key}/console`.
+    pub fn resolve_effective_permission_view(
+        &self,
+        agent_key: Option<&str>,
+        project_id: Option<&str>,
+        workspace_cwd_override: Option<&std::path::Path>,
+        subagent_role: Option<ha_types::SubagentRole>,
+        is_design_agent: bool,
+        write_scope: &[String],
+        approved_extra_paths: &[String],
+    ) -> EffectivePermissionView {
+        let role = agent_key
+            .map(ha_types::ConsoleAgentRole::from_agent_key)
+            .unwrap_or(ha_types::ConsoleAgentRole::Implicit);
+        let derived_pid = project_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !ha_types::is_global_project(s))
+            .or_else(|| {
+                agent_key
+                    .map(ha_types::project_id_from_agent_key)
+                    .filter(|p| !p.is_empty() && !ha_types::is_global_project(p))
+            });
+        let overrides = self.get_runtime_policy_overrides();
+        let sandbox_mode = self.read_state().sandbox_mode;
+        let safety_guard = self.get_safety_guard();
+        let role_unrestricted = ha_operators::fsm::resolve_effective_role_sandbox_unrestricted_for_project(
+            role,
+            derived_pid,
+            &overrides,
+        );
+        let write_scope_extends =
+            ha_operators::fsm::resolve_effective_write_scope_extends_sandbox_for_project(
+                role,
+                subagent_role,
+                is_design_agent,
+                derived_pid,
+                &overrides,
+            );
+        let primary_path = workspace_cwd_override
+            .map(|p| p.to_string_lossy().to_string())
+            .or_else(|| derived_pid.and_then(|pid| self.find_project_cwd(pid)));
+
+        let mut registered_allowed_paths: Vec<String> = Vec::new();
+        for p in self.list_project_allowed_paths(derived_pid) {
+            if !registered_allowed_paths.iter().any(|x| x == &p) {
+                registered_allowed_paths.push(p);
+            }
+        }
+        if let Some(ak) = agent_key {
+            for p in self.list_agent_allowed_paths(ak) {
+                if !registered_allowed_paths.iter().any(|x| x == &p) {
+                    registered_allowed_paths.push(p);
+                }
+            }
+        }
+
+        let linked_git_worktrees = primary_path
+            .as_deref()
+            .map(|cwd| {
+                ha_operators::tool_ops::discover_linked_git_worktree_roots(std::path::Path::new(
+                    cwd,
+                ))
+            })
+            .unwrap_or_default();
+
+        let mut effective_sandbox = self.config.sandbox.clone();
+        effective_sandbox.mode = if role_unrestricted {
+            ha_types::SandboxMode::Unrestricted
+        } else {
+            sandbox_mode
+        };
+        effective_sandbox.safety_guard = safety_guard;
+
+        let push_unique = |target: &mut Vec<String>, raw: &str| {
+            let clean = raw.trim();
+            if !clean.is_empty() && !target.iter().any(|x| x == clean) {
+                target.push(clean.to_string());
+            }
+        };
+        if write_scope_extends {
+            for p in write_scope {
+                push_unique(&mut effective_sandbox.extra_allowed_paths, p);
+            }
+        }
+        for p in &linked_git_worktrees {
+            push_unique(&mut effective_sandbox.extra_allowed_paths, p);
+        }
+        for p in approved_extra_paths {
+            push_unique(&mut effective_sandbox.extra_allowed_paths, p);
+        }
+        for p in &registered_allowed_paths {
+            push_unique(&mut effective_sandbox.extra_allowed_paths, p);
+        }
+
+        let mut effective_allowed_paths: Vec<String> = Vec::new();
+        if let Some(ref primary) = primary_path {
+            push_unique(&mut effective_allowed_paths, primary);
+        }
+        for p in &effective_sandbox.extra_allowed_paths {
+            push_unique(&mut effective_allowed_paths, p);
+        }
+
+        let turbo_outside_workspace_write_allowed = matches!(
+            effective_sandbox.mode,
+            ha_types::SandboxMode::Turbo | ha_types::SandboxMode::Unrestricted
+        );
+
+        EffectivePermissionView {
+            sandbox_mode,
+            turbo_outside_workspace_write_allowed,
+            role_sandbox_unrestricted: role_unrestricted,
+            write_scope_extends_sandbox: write_scope_extends,
+            primary_path,
+            registered_allowed_paths,
+            linked_git_worktrees,
+            effective_allowed_paths,
+            effective_sandbox,
+        }
+    }
+
     pub fn add_agent_allowed_path(
         &self,
         agent_key: &str,
