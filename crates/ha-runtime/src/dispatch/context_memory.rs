@@ -70,16 +70,56 @@ impl KernelRuntime {
 
                 if action == "inspect" {
                     let overrides = self.get_runtime_policy_overrides();
+                    let (sandbox_mode, ws_cwd) = {
+                        let st = self.read_state();
+                        let cwd = target_pid
+                            .and_then(|pid| {
+                                st.workspaces
+                                    .workspaces
+                                    .iter()
+                                    .find(|w| w.projects.iter().any(|p| p.id == pid))
+                                    .map(|w| w.cwd.clone())
+                            })
+                            .or_else(|| snap.workspace_cwd.clone());
+                        (st.sandbox_mode, cwd)
+                    };
                     let allowed_paths = target_pid
                         .map(|pid| self.list_project_allowed_paths(Some(pid)))
                         .unwrap_or_default();
+                    let linked_worktrees = ws_cwd
+                        .as_deref()
+                        .map(|cwd| {
+                            ha_operators::tool_ops::discover_linked_git_worktree_roots(
+                                std::path::Path::new(cwd),
+                            )
+                        })
+                        .unwrap_or_default();
+                    let mut effective_allowed_paths: Vec<String> = Vec::new();
+                    for p in ws_cwd
+                        .iter()
+                        .chain(allowed_paths.iter())
+                        .chain(linked_worktrees.iter())
+                    {
+                        if !p.trim().is_empty() && !effective_allowed_paths.iter().any(|x| x == p) {
+                            effective_allowed_paths.push(p.clone());
+                        }
+                    }
+                    let turbo_outside_write = matches!(
+                        sandbox_mode,
+                        ha_types::SandboxMode::Turbo | ha_types::SandboxMode::Unrestricted
+                    );
                     return Some(ok(json!({
                         "ok": true,
                         "actor": holder,
                         "actorRole": actor_role,
                         "actorProjectId": actor_pid,
                         "targetProjectId": target_pid,
+                        "sandboxMode": sandbox_mode,
+                        "turboOutsideWorkspaceWriteAllowed": turbo_outside_write,
+                        "projectWorkspaceCwd": ws_cwd,
                         "projectAllowedPaths": allowed_paths,
+                        "linkedGitWorktrees": linked_worktrees,
+                        "effectiveAllowedPaths": effective_allowed_paths,
                         "policyTable": ha_operators::fsm::export_effective_policy_table_json(&overrides),
                     })
                     .to_string()));
