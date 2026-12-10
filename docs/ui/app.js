@@ -260,57 +260,6 @@ const pendingSseTaskIds = new Set();
 let pendingSseNeedsActiveSlice = false;
 let pendingSseNeedsActiveModule = false;
 
-function isCompletedOrArchivedLane(t) {
-  if (!t) return false;
-  if (t.archived) return true;
-  const lane = String(t.boardLane || '').toLowerCase();
-  if (lane === 'completed' || lane === 'archived') return true;
-  const st = String(t.status || '').toLowerCase();
-  return st === 'succeeded' || st === 'failed' || st === 'stopped' || st === 'cancelled' || st === 'closed';
-}
-
-function mergeActiveTaskSlice(prevAllTasks, freshActiveTasks) {
-  const byId = new Map();
-  for (const t of Array.isArray(freshActiveTasks) ? freshActiveTasks : []) {
-    if (t?.taskId) byId.set(t.taskId, t);
-  }
-  // Preserve already-loaded completed tasks (e.g. Board slices) so refreshing active tasks
-  // never wipes lazy-loaded completed history, while dropping stale active entries that finished.
-  for (const old of Array.isArray(prevAllTasks) ? prevAllTasks : []) {
-    if (!old?.taskId || byId.has(old.taskId)) continue;
-    if (isCompletedOrArchivedLane(old)) {
-      byId.set(old.taskId, old);
-    }
-  }
-  return Array.from(byId.values());
-}
-
-function upsertCompactTasksInState(compactTasks) {
-  if (!Array.isArray(compactTasks) || compactTasks.length === 0) return false;
-  const allMap = new Map();
-  for (const t of Array.isArray(state.allTasks) ? state.allTasks : []) {
-    if (t?.taskId) allMap.set(t.taskId, t);
-  }
-  const curTasksMap = new Map();
-  for (const t of Array.isArray(state.tasks) ? state.tasks : []) {
-    if (t?.taskId) curTasksMap.set(t.taskId, t);
-  }
-  for (const tk of compactTasks) {
-    if (!tk?.taskId) continue;
-    allMap.set(tk.taskId, tk);
-    if (
-      curTasksMap.has(tk.taskId)
-      || (state.agentKey && (tk.agentKey === state.agentKey || tk.currentOwner === state.agentKey))
-      || (state.projId && tk.projectId === state.projId)
-    ) {
-      curTasksMap.set(tk.taskId, tk);
-    }
-  }
-  state.allTasks = Array.from(allMap.values());
-  state.tasks = Array.from(curTasksMap.values());
-  return true;
-}
-
 function scheduleSseDeltaFlush(delayMs = 350) {
   if (sseDeltaTimer) return;
   sseDeltaTimer = setTimeout(() => {
@@ -384,20 +333,6 @@ async function flushSseDelta() {
           tasksVersion: Number(snapRes.tasksVersion || 0),
         });
         for (const r of res.dirtyRegions) dirty.add(r);
-      } else if (!snapRes) {
-        const sliceRes = await apiClient.getTasks({
-          statusGroup: 'active',
-          limit: 150,
-          sinceVersion: state.tasksVersion || null,
-        });
-        if (Number(state.navEpoch || 0) !== deltaEpoch) return;
-        if (!sliceRes?.unchanged) {
-          const res = commitUiStateDelta(state, 'state_snapshot', {
-            activeTasks: sliceRes.tasks || [],
-            tasksVersion: Number(sliceRes.tasksVersion || 0),
-          });
-          for (const r of res.dirtyRegions) dirty.add(r);
-        }
       }
     }
 
@@ -469,8 +404,10 @@ async function refreshAll({ includeBackgroundShards = true } = {}) {
         throw err;
       }
     }
-    state.globalProjects = wsRes.globalProjects || [];
-    state.workspaces = wsRes.workspaces || [];
+    commitUiStateDelta(state, 'workspaces_sync', {
+      globalProjects: wsRes.globalProjects || [],
+      workspaces: wsRes.workspaces || [],
+    });
     if (!state.activeNodeId) {
       state.localGlobalProjects = state.globalProjects;
       state.localWorkspaces = state.workspaces;
@@ -511,18 +448,18 @@ async function refreshAll({ includeBackgroundShards = true } = {}) {
       refreshQueued = true;
       return;
     }
-    const activeTasksList = snapRes?.ok && Array.isArray(snapRes.activeTasks)
-      ? snapRes.activeTasks
-      : (await apiClient.getTasks({ statusGroup: loadSpec.taskStatusGroup, limit: loadSpec.taskLimit })).tasks || [];
+    if (!snapRes?.ok) {
+      throw new Error('后端状态投影接口 /api/state/snapshot 不可用');
+    }
     commitUiStateDelta(state, 'liveness_sync', {
       liveness: liveRes,
-      projection: snapRes?.projection || liveRes?.projection || null,
-      tasksVersion: Number(snapRes?.tasksVersion || liveRes?.tasksVersion || 0),
+      projection: snapRes.projection || liveRes?.projection || null,
+      tasksVersion: Number(snapRes.tasksVersion || liveRes?.tasksVersion || 0),
     });
     commitUiStateDelta(state, 'state_snapshot', {
-      activeTasks: activeTasksList,
-      projection: snapRes?.projection || liveRes?.projection || null,
-      tasksVersion: Number(snapRes?.tasksVersion || liveRes?.tasksVersion || 0),
+      activeTasks: Array.isArray(snapRes.activeTasks) ? snapRes.activeTasks : [],
+      projection: snapRes.projection || liveRes?.projection || null,
+      tasksVersion: Number(snapRes.tasksVersion || liveRes?.tasksVersion || 0),
     });
     if (chatRes) {
       commitUiStateDelta(state, 'chat_delta', {
@@ -612,7 +549,7 @@ async function refreshAll({ includeBackgroundShards = true } = {}) {
         changed = true;
       }
       if (changed) {
-        renderSidebar(els.globalProjListEl, els.workspaceTreeEl);
+        void appRenderer.schedule(['sidebar']);
       }
     });
 
@@ -630,13 +567,13 @@ async function refreshAll({ includeBackgroundShards = true } = {}) {
         if (item?.scope !== 'project_memory' || !item?.projectId || item.projectId === defaultGlobalProjId) globalMemCount += 1;
         else memByProj.set(item.projectId, (memByProj.get(item.projectId) || 0) + 1);
       }
-      Object.assign(state, {
+      commitUiStateDelta(state, 'background_meta', {
         clusterNodes: Array.isArray(clusterNodes) ? clusterNodes : [],
         pendingMemoryTotal: globalMemCount,
         pendingMemoryByProject: memByProj,
       });
       setPendingUpdateHint(false);
-      renderSidebar(els.globalProjListEl, els.workspaceTreeEl);
+      void appRenderer.schedule(['sidebar']);
       if (state.expandedRemoteNodes?.size > 0) {
         for (const nid of state.expandedRemoteNodes) {
           if (!state.remoteNodeSnapshots?.[nid]) {
@@ -676,7 +613,7 @@ async function refreshRemoteNodeSnapshot(nodeId, { forceLoading = false } = {}) 
   const hasPrevData = Boolean(prev && (Array.isArray(prev.workspaces) || Array.isArray(prev.globalProjects)));
   if (forceLoading || !hasPrevData) {
     state.remoteNodeSnapshots[id] = { loading: true };
-    renderSidebar(els.globalProjListEl, els.workspaceTreeEl);
+    void appRenderer.schedule(['sidebar']);
   }
   try {
     const [wsRes, tasksRes] = await Promise.all([
@@ -698,7 +635,7 @@ async function refreshRemoteNodeSnapshot(nodeId, { forceLoading = false } = {}) 
     }
   } finally {
     remoteSnapshotInFlight.delete(id);
-    renderSidebar(els.globalProjListEl, els.workspaceTreeEl);
+    void appRenderer.schedule(['sidebar']);
   }
 }
 
@@ -717,8 +654,8 @@ registerDomEvents({
   nodePool,
   refreshAll,
   refreshRemoteNodeSnapshot,
-  renderView,
-  renderSidebar: () => renderSidebar(els.globalProjListEl, els.workspaceTreeEl),
+  renderView: () => { void appRenderer.schedule(['main'], { immediate: true }); },
+  renderSidebar: () => { void appRenderer.schedule(['sidebar'], { immediate: true }); },
   renderChat: (agent) => renderChat(agent, { chatFeedEl: els.chatFeedEl, activeTasksEl: els.activeTasksEl }),
   renderTaskPills: () => renderTaskPills(els.taskPillBarEl),
   openPanel: (kind, taskId) => lazyOpenPanel(kind, taskId, els),

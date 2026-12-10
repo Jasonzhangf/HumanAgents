@@ -19,6 +19,7 @@ import { isDesignMemberTask, isHumanApprovalRequired } from '../operators/status
 import { withPreservedScroll } from '../operators/scroll-preserve.js';
 import { captureFoldState, restoreFoldState } from '../operators/fold-state.js';
 import { deferIfEditing } from '../operators/render-guard.js';
+import { commitUiStateDelta } from '../operators/ui-state-dag.js';
 import {
   isDesignRunning,
   isDesignWaitingHuman,
@@ -639,14 +640,7 @@ export function renderBoardView(renderArgs) {
           });
           const incoming = Array.isArray(res?.tasks) ? res.tasks : [];
           if (incoming.length > 0) {
-            const merged = new Map();
-            for (const t of Array.isArray(state.allTasks) ? state.allTasks : []) {
-              if (t?.taskId) merged.set(t.taskId, t);
-            }
-            for (const t of incoming) {
-              if (t?.taskId) merged.set(t.taskId, t);
-            }
-            state.allTasks = Array.from(merged.values());
+            commitUiStateDelta(state, 'task_patch', { tasks: incoming });
           }
           const latestArgs = targetContentEl._lastBoardRenderArgs;
           if (latestArgs) {

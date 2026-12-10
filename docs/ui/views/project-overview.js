@@ -34,9 +34,6 @@ function classifyBugSeverity(text, status = '') {
   return 'P2';
 }
 
-const ACTIVE_TASK_STATUSES = new Set(['running', 'queued', 'created', 'waiting', 'blocked', 'ready_for_review']);
-const FAILED_TASK_STATUSES = new Set(['failed', 'stopped']);
-
 function parseTaskTimeMs(iso) {
   const ms = Date.parse(String(iso || ''));
   return Number.isFinite(ms) ? ms : 0;

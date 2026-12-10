@@ -17,6 +17,7 @@ import {
 } from '../operators/task-tree.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
 import { deferIfEditing } from '../operators/render-guard.js';
+import { commitUiStateDelta } from '../operators/ui-state-dag.js';
 import {
   isBugClosed,
   isBugDispatchable,
@@ -1587,14 +1588,7 @@ export async function openPanel(kind, taskId, els) {
       ...(Array.isArray(ceoCompletedSlice?.tasks) ? ceoCompletedSlice.tasks : []),
     ];
     if (extraTasks.length > 0) {
-      const merged = new Map();
-      for (const t of Array.isArray(state.allTasks) ? state.allTasks : []) {
-        if (t?.taskId) merged.set(t.taskId, t);
-      }
-      for (const t of extraTasks) {
-        if (t?.taskId) merged.set(t.taskId, t);
-      }
-      state.allTasks = Array.from(merged.values());
+      commitUiStateDelta(state, 'task_patch', { tasks: extraTasks });
     }
   }
   const currentAddr = resolveAgentAddress(agent.key, state);

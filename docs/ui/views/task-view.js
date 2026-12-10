@@ -11,21 +11,15 @@
 
 import { state } from '../state/store.js';
 import { esc, formatOwnerLabel, formatTimelineTime } from '../operators/task-tree.js';
-import { renderOpButtons, isTaskBlocked, isTaskFailed } from '../operators/op-table.js';
+import {
+  TASK_STATUS_META,
+  resolveStatusMeta,
+  renderOpButtons,
+  isTaskBlocked,
+  isTaskFailed,
+} from '../operators/op-table.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderLastActivitySpanHtml } from '../operators/task-activity.js';
-
-const STATUS_LABEL_TABLE = {
-  created: { label: '已创建', cls: 'is-muted' },
-  queued: { label: '排队中', cls: 'is-muted' },
-  running: { label: '执行中', cls: 'is-ok' },
-  waiting: { label: '等待确认', cls: 'is-warn' },
-  blocked: { label: '受阻', cls: 'is-fail' },
-  ready_for_review: { label: '待验收', cls: 'is-warn' },
-  succeeded: { label: '已完成', cls: 'is-ok' },
-  stopped: { label: '已停止', cls: 'is-muted' },
-  failed: { label: '已失败', cls: 'is-fail' },
-};
 
 const PLAN_STEP_LABEL = {
   pending: '待执行',
@@ -114,7 +108,11 @@ export function renderTaskView(container, taskId) {
     return;
   }
 
-  const stMeta = STATUS_LABEL_TABLE[task.status] || { label: task.status || '未知', cls: 'is-muted' };
+  const rawMeta = resolveStatusMeta(task.status, TASK_STATUS_META);
+  const stMeta = {
+    label: rawMeta.terminalLabel || task.status || '未知',
+    cls: rawMeta.cardCls === 'fail' ? 'is-fail' : (rawMeta.cardCls === 'done' || rawMeta.activeRun ? 'is-ok' : 'is-muted'),
+  };
   const ownerKey = task.currentOwner || task.agentKey || '';
   const ownerLabel = formatOwnerLabel(ownerKey);
   const creatorLabel = task.creatorId ? formatOwnerLabel(task.creatorId) : '用户';
