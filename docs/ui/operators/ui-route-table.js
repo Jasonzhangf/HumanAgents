@@ -335,6 +335,25 @@ export function resolveLiveZoneDefaultOpen({ waitingCount = 0, isNarrow = false 
 }
 
 /**
+ * @table:ui_child_kind_labels
+ * Distinguishes spawned `SubWorker` (`worker`/`planner`/`reviewer`) from implicit `子分支`.
+ */
+export const CHILD_KIND_LABEL_TABLE = Object.freeze({
+  subworker: Object.freeze({ unit: 'SubWorker' }),
+  branch: Object.freeze({ unit: '子分支' }),
+});
+
+export function formatChildGroupBadge(subtasks = [], isLiveFn = () => false) {
+  if (!Array.isArray(subtasks) || subtasks.length === 0) return '';
+  const hasSubworker = subtasks.some((st) => Boolean(st?.subagentRole));
+  const unit = hasSubworker ? CHILD_KIND_LABEL_TABLE.subworker.unit : CHILD_KIND_LABEL_TABLE.branch.unit;
+  const liveCount = subtasks.filter((st) => isLiveFn(st)).length;
+  return liveCount > 0
+    ? `${liveCount}/${subtasks.length} 活跃 ${unit}`
+    : `${subtasks.length} 已结 ${unit}`;
+}
+
+/**
  * @table:ui_module_load
  * Modular, sliced first-paint loading policy per active view/panel.
  * Prevents mobile/remote cold-start from blocking on full 1,500+ task history payloads.

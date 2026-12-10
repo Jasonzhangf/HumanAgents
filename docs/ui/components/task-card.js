@@ -4,7 +4,7 @@
  */
 
 import { state } from '../state/store.js';
-import { canEnterTaskFromSession } from '../operators/ui-route-table.js';
+import { canEnterTaskFromSession, formatChildGroupBadge } from '../operators/ui-route-table.js';
 import {
   esc,
   normalizeText,
@@ -494,12 +494,10 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
       ? '<span class="codex-live-spinner" aria-hidden="true"></span>'
       : '<span class="codex-queued-dot" aria-hidden="true">◷</span>';
     const liveSubCount = subtasks.filter((st) => isTaskLive(st)).length;
-    const subBadgeLabel = liveSubCount > 0
-      ? `${liveSubCount}/${subtasks.length} 活跃子任务`
-      : `${subtasks.length} 已结子任务`;
+    const subBadgeLabel = formatChildGroupBadge(subtasks, isTaskLive);
     const isDebug = Boolean(state.debugOpen);
     const liveSubBadge = subtasks.length > 0
-      ? `<button type="button" class="codex-live-chain-pill" data-open-callchain-task="${esc(t.taskId)}" title="点击查看子任务进度（活跃 ${liveSubCount} / 累计 ${subtasks.length}）">${subBadgeLabel} ›</button>`
+      ? `<button type="button" class="codex-live-chain-pill" data-open-callchain-task="${esc(t.taskId)}" title="点击查看进度（活跃 ${liveSubCount} / 累计 ${subtasks.length}）">${subBadgeLabel} ›</button>`
       : (isDebug
         ? `<button type="button" class="codex-live-chain-pill subtle" data-open-callchain-task="${esc(t.taskId)}" title="点击查看调用链">调用链 ›</button>`
         : '');
@@ -550,12 +548,13 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
       </div>
     `;
     const shortGoalTitle = String(t.title || t.taskId || '').trim();
-    const isOpenByDefault = Boolean(state.selectedTaskId === t.taskId);
+    const isOpenByDefault = Boolean(state.selectedTaskId === t.taskId || liveSubCount > 0);
+    const hasStepsOrBranches = Boolean(stepsHtml);
     const technicalDetailsHtml = isDebug
-      ? `${liveStatsBarHtml}${ownerMetaHtml}${retryHtml}${renderCompactBranchChips()}${subtasksHtml}${stepsHtml}`
-      : `${retryHtml}${stepsHtml || subtasksHtml ? `<details class="stable-steps-fold" data-fold-key="tech:${esc(t.taskId)}" style="margin-top:6px;">
+      ? `${liveStatsBarHtml}${ownerMetaHtml}${retryHtml}${renderCompactBranchChips()}${stepsHtml}`
+      : `${retryHtml}${hasStepsOrBranches ? `<details class="stable-steps-fold" data-fold-key="tech:${esc(t.taskId)}" style="margin-top:6px;">
           <summary><span>查看执行细节</span></summary>
-          <div style="margin-top:6px;">${liveStatsBarHtml}${ownerMetaHtml}${renderCompactBranchChips()}${subtasksHtml}${stepsHtml}</div>
+          <div style="margin-top:6px;">${liveStatsBarHtml}${ownerMetaHtml}${renderCompactBranchChips()}${stepsHtml}</div>
         </details>` : ''}`;
     const liveDebugBtns = isDebug
       ? `<button type="button" class="subtle-btn" data-open-task-tree="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">任务拆解</button>
@@ -584,6 +583,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
         <div class="codex-live-body">
           ${stallBannerHtml}
           ${planChecklistHtml}
+          ${subtasksHtml}
           ${technicalDetailsHtml}
           <div class="task-actions">
             ${canEnterDirect ? `<button type="button" class="send-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">进入会话 →</button>` : ''}
