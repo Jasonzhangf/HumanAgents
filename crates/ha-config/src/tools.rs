@@ -341,8 +341,9 @@ pub fn read_only_subagent_tools(role: SubagentRole) -> Option<&'static [&'static
             "ticket.list",
             "turn.end",
         ]),
-        // Leaf Worker: execution tools ONLY — no task/ticket orchestration, no plan mutation,
-        // and NO human-interactive tools (`ask.user`, `browser.takeover`, `vault.request_credential`).
+        // Leaf Worker: full read/write/shell/code/web/remote/browser execution tools.
+        // ONLY hides internal flow-control tools (`task.create`, `ticket.create`, `plan.update`,
+        // `ask.user`, `browser.takeover`, `vault.request_credential`).
         SubagentRole::Worker => Some(&[
             "read_file",
             "write_file",
@@ -356,7 +357,10 @@ pub fn read_only_subagent_tools(role: SubagentRole) -> Option<&'static [&'static
             "web.search",
             "web.fetch",
             "board.read",
+            "scope.status",
             "checkpoint.read",
+            "task.inspect",
+            "ticket.list",
             "bug.search",
             "bug.create",
             "bug.reopen",
