@@ -12,8 +12,43 @@ pub struct RegistryStatusSummary {
     pub project_live_counts: HashMap<String, usize>,
     pub project_waiting_counts: HashMap<String, usize>,
     pub agent_live_counts: HashMap<String, usize>,
+    pub agent_reasoning_counts: HashMap<String, usize>,
     pub agent_waiting_counts: HashMap<String, usize>,
 }
+
+/// Static decision table for Agent runtime status (`offline` / `busy` / `idle`).
+/// Strict Inference-Only Busy Law: an agent is `Busy` IF AND ONLY IF it is currently
+/// executing an active inference turn (`actively_reasoning_count > 0`). Delegating a task
+/// or holding open tickets/waiting tasks NEVER makes an agent `Busy`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentRuntimeStatusRule {
+    pub agent_live: bool,
+    pub has_active_inference: bool,
+    pub status: AgentRuntimeStatus,
+}
+
+pub const AGENT_RUNTIME_STATUS_TABLE: &[AgentRuntimeStatusRule] = &[
+    AgentRuntimeStatusRule {
+        agent_live: false,
+        has_active_inference: false,
+        status: AgentRuntimeStatus::Offline,
+    },
+    AgentRuntimeStatusRule {
+        agent_live: false,
+        has_active_inference: true,
+        status: AgentRuntimeStatus::Offline,
+    },
+    AgentRuntimeStatusRule {
+        agent_live: true,
+        has_active_inference: true,
+        status: AgentRuntimeStatus::Busy,
+    },
+    AgentRuntimeStatusRule {
+        agent_live: true,
+        has_active_inference: false,
+        status: AgentRuntimeStatus::Idle,
+    },
+];
 
 pub fn is_live_task_status(status: TaskStatus) -> bool {
     matches!(status, TaskStatus::Running | TaskStatus::Queued)
@@ -80,81 +115,79 @@ pub fn attribute_task_scope(
 
 /// Single authoritative status projection operator shared by all runtime status endpoints.
 ///
-/// Busy/Idle Distinction:
-/// 1. When an Explicit / CEO parent task has already delegated execution to an open (non-terminal)
-///    child task and is NOT currently reasoning (`active_lease.is_none()`), it must display `Idle`.
-///    If it IS actively reasoning (`active_lease.is_some()`), it displays `Busy`.
-/// 2. An Implicit Agent typically holds only one ticket and must NEVER display `Idle` while it
-///    holds any open (non-archived, non-terminal) ticket — even when waiting/blocked or delegating
-///    subagents.
+/// Strict Inference-Only Busy Law:
+/// An agent displays `Busy` IF AND ONLY IF it has at least one task currently executing an
+/// active inference loop (`active_task_ids.contains(task_id)`). Delegating a task to another
+/// agent or holding open tickets/waiting tasks NEVER makes an agent display `Busy`.
 pub fn project_registry_status(
     tasks: &[TaskSnapshot],
     known_project_ids: &HashSet<String>,
     known_agent_keys: &HashSet<String>,
 ) -> RegistryStatusSummary {
-    let parents_with_open_child: HashSet<&str> = tasks
+    let active_from_leases: HashSet<String> = tasks
         .iter()
-        .filter(|t| !t.archived && !t.status.is_terminal())
-        .filter_map(|t| t.parent_task_id.as_deref())
+        .filter(|t| !t.archived && !t.status.is_terminal() && t.active_lease.is_some())
+        .map(|t| t.task_id.clone())
         .collect();
+    project_registry_status_with_active(
+        tasks,
+        known_project_ids,
+        known_agent_keys,
+        &active_from_leases,
+    )
+}
 
-    let mut out = RegistryStatusSummary::default();
-    for t in tasks {
-        if t.archived || t.status.is_terminal() {
-            continue;
+pub fn project_registry_status_with_active(
+    tasks: &[TaskSnapshot],
+    known_project_ids: &HashSet<String>,
+    known_agent_keys: &HashSet<String>,
+    active_task_ids: &HashSet<String>,
+) -> RegistryStatusSummary {
+    let snap = project_authoritative_status_snapshot_with_active(
+        tasks,
+        known_project_ids,
+        known_agent_keys,
+        active_task_ids,
+        0,
+    );
+    let mut out = RegistryStatusSummary {
+        global_live_count: snap.global.live_count,
+        global_waiting_count: snap.global.waiting_count,
+        ..Default::default()
+    };
+    for (pid, p) in snap.projects {
+        if p.live_count > 0 {
+            out.project_live_counts.insert(pid.clone(), p.live_count);
         }
-        if t.is_design_member() {
-            continue;
+        if p.waiting_count > 0 {
+            out.project_waiting_counts.insert(pid, p.waiting_count);
         }
-        let is_live = is_live_task_status(t.status);
-        let is_wait = is_attention_task_status(t.status);
-        let (proj_id, agent_key) = attribute_task_scope(t, known_project_ids, known_agent_keys);
-        let role = ha_types::ConsoleAgentRole::from_agent_key(&agent_key);
-        let is_explicit_or_ceo = matches!(
-            role,
-            ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
-        );
-        let is_implicit = role == ha_types::ConsoleAgentRole::Implicit;
-
-        let delegated_explicit_not_reasoning = is_explicit_or_ceo
-            && parents_with_open_child.contains(t.task_id.as_str())
-            && t.active_lease.is_none();
-
-        // Implicit agent holding ANY open ticket is always Busy (never Idle).
-        // Explicit/CEO agent is Busy only when live and not merely holding a delegated ticket without reasoning.
-        let counts_as_live = if is_implicit {
-            true
-        } else {
-            is_live && !delegated_explicit_not_reasoning
-        };
-
-        if counts_as_live {
-            out.global_live_count += 1;
-            *out.project_live_counts.entry(proj_id.clone()).or_insert(0) += 1;
-            *out.agent_live_counts.entry(agent_key.clone()).or_insert(0) += 1;
+    }
+    for (akey, a) in snap.agents {
+        if a.live_count > 0 {
+            out.agent_live_counts.insert(akey.clone(), a.live_count);
         }
-        let is_human_wait = is_wait
-            && t.pending_approval
-                .as_ref()
-                .map(|a| a.requires_human)
-                .unwrap_or(false);
-        if is_human_wait {
-            out.global_waiting_count += 1;
-            *out.project_waiting_counts.entry(proj_id).or_insert(0) += 1;
-            *out.agent_waiting_counts.entry(agent_key).or_insert(0) += 1;
+        if a.reasoning_count > 0 {
+            out.agent_reasoning_counts
+                .insert(akey.clone(), a.reasoning_count);
+        }
+        if a.waiting_count > 0 {
+            out.agent_waiting_counts.insert(akey, a.waiting_count);
         }
     }
     out
 }
 
-pub fn derive_agent_runtime_status(agent_live: bool, live_task_count: usize) -> AgentRuntimeStatus {
-    if !agent_live {
-        AgentRuntimeStatus::Offline
-    } else if live_task_count > 0 {
-        AgentRuntimeStatus::Busy
-    } else {
-        AgentRuntimeStatus::Idle
-    }
+pub fn derive_agent_runtime_status(
+    agent_live: bool,
+    actively_reasoning_count: usize,
+) -> AgentRuntimeStatus {
+    let has_active_inference = actively_reasoning_count > 0;
+    AGENT_RUNTIME_STATUS_TABLE
+        .iter()
+        .find(|r| r.agent_live == agent_live && r.has_active_inference == has_active_inference)
+        .map(|r| r.status)
+        .unwrap_or(AgentRuntimeStatus::Idle)
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -177,6 +210,7 @@ pub struct ProjectStatusProjection {
 #[serde(rename_all = "camelCase")]
 pub struct AgentStatusProjection {
     pub live_count: usize,
+    pub reasoning_count: usize,
     pub waiting_count: usize,
     pub runtime_status: String,
     pub active_task_ids: Vec<String>,
@@ -200,6 +234,27 @@ pub fn project_authoritative_status_snapshot(
     tasks: &[TaskSnapshot],
     known_project_ids: &HashSet<String>,
     known_agent_keys: &HashSet<String>,
+    tasks_version: u64,
+) -> AuthoritativeStatusProjection {
+    let active_from_leases: HashSet<String> = tasks
+        .iter()
+        .filter(|t| !t.archived && !t.status.is_terminal() && t.active_lease.is_some())
+        .map(|t| t.task_id.clone())
+        .collect();
+    project_authoritative_status_snapshot_with_active(
+        tasks,
+        known_project_ids,
+        known_agent_keys,
+        &active_from_leases,
+        tasks_version,
+    )
+}
+
+pub fn project_authoritative_status_snapshot_with_active(
+    tasks: &[TaskSnapshot],
+    known_project_ids: &HashSet<String>,
+    known_agent_keys: &HashSet<String>,
+    active_task_ids: &HashSet<String>,
     tasks_version: u64,
 ) -> AuthoritativeStatusProjection {
     let parents_with_open_child: HashSet<&str> = tasks
@@ -245,9 +300,10 @@ pub fn project_authoritative_status_snapshot(
             t.subagent_role,
             Some(SubagentRole::Auditor) | Some(SubagentRole::Reviewer)
         );
+        let is_actively_reasoning = active_task_ids.contains(&t.task_id);
         let delegated_explicit_not_reasoning = is_explicit_or_ceo
             && parents_with_open_child.contains(t.task_id.as_str())
-            && t.active_lease.is_none();
+            && !is_actively_reasoning;
 
         let counts_as_live = if role == ha_types::ConsoleAgentRole::Implicit && is_independent_audit
         {
@@ -256,6 +312,15 @@ pub fn project_authoritative_status_snapshot(
             is_live && !delegated_explicit_not_reasoning
         };
 
+        if is_actively_reasoning {
+            let a = agent_map.entry(agent_key.clone()).or_default();
+            a.reasoning_count += 1;
+            a.runtime_status = "busy".to_string();
+            if !a.active_task_ids.contains(&t.task_id) {
+                a.active_task_ids.push(t.task_id.clone());
+            }
+        }
+
         if counts_as_live {
             global_live += 1;
             let p = proj_map.entry(proj_id.clone()).or_default();
@@ -263,7 +328,6 @@ pub fn project_authoritative_status_snapshot(
             p.is_busy = true;
             let a = agent_map.entry(agent_key.clone()).or_default();
             a.live_count += 1;
-            a.runtime_status = "busy".to_string();
             if !a.active_task_ids.contains(&t.task_id) {
                 a.active_task_ids.push(t.task_id.clone());
             }

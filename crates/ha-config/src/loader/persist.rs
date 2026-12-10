@@ -326,3 +326,23 @@ pub fn update_provider_defaults_in_config_toml(
 
     write_config_toml_atomic(data_root, &root)
 }
+
+/// Persists `[storage].playground_dir` into `<data_root>/config.toml` while preserving all other sections.
+pub fn persist_playground_dir(data_root: &Path, playground_dir: &Path) -> Result<(), String> {
+    let mut root = fs::read_to_string(data_root.join("config.toml"))
+        .map(|raw| parse_simple_toml(&raw))
+        .unwrap_or_default();
+    let entry = root
+        .entry("storage".to_string())
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    if !entry.is_object() {
+        *entry = Value::Object(serde_json::Map::new());
+    }
+    if let Some(map) = entry.as_object_mut() {
+        map.insert(
+            "playground_dir".to_string(),
+            Value::String(playground_dir.display().to_string()),
+        );
+    }
+    write_config_toml_atomic(data_root, &root)
+}

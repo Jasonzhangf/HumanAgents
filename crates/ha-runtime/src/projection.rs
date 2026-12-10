@@ -748,6 +748,7 @@ impl KernelRuntime {
             "maxConcurrentTasks": self.config.max_concurrent_tasks,
             "contextWindowTokens": self.config.context_window_tokens,
             "sandboxMode": self.config.sandbox.mode,
+            "playgroundDir": self.playground_dir().display().to_string(),
             "saveSuccessLogs": self.save_success_logs_enabled(),
             "busyInputMode": self.busy_input_mode(),
             "defaultProvider": default_id,
@@ -760,10 +761,21 @@ impl KernelRuntime {
         })
     }
     pub fn scope_status(&self, caller_agent_key: &str, project_id: Option<&str>) -> Value {
-        let tasks = self.list_tasks(project_id);
+        let vis = ha_operators::fsm::lookup_scope_visibility(ConsoleAgentRole::from_agent_key(
+            caller_agent_key,
+        ));
+        let caller_proj_id = ha_types::project_id_from_agent_key(caller_agent_key);
+        let scoped_project_id = if vis.can_query_foreign_project_scope {
+            project_id
+        } else if !caller_proj_id.is_empty() {
+            Some(caller_proj_id)
+        } else {
+            project_id
+        };
+        let tasks = self.list_tasks(scoped_project_id);
         let (global_busy, active_snapshot, proj_meta, workspaces_snapshot) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            let meta = project_id.and_then(|pid| {
+            let meta = scoped_project_id.and_then(|pid| {
                 st.workspaces
                     .global_projects
                     .iter()
@@ -850,13 +862,16 @@ impl KernelRuntime {
                 })
             })
             .collect();
-        let caller_proj_id = ha_types::project_id_from_agent_key(caller_agent_key);
         let workspaces_summary: Vec<Value> = workspaces_snapshot
             .iter()
-            .map(|w| {
+            .filter_map(|w| {
                 let projs: Vec<Value> = w
                     .projects
                     .iter()
+                    .filter(|p| {
+                        vis.can_see_foreign_projects
+                            || (!caller_proj_id.is_empty() && caller_proj_id == p.id)
+                    })
                     .map(|p| {
                         // Core encapsulation boundary: external callers only see `<project>:explicit`;
                         // `<project>:implicit` is private to that project and only exposed to same-project callers.
@@ -878,12 +893,15 @@ impl KernelRuntime {
                         }
                     })
                     .collect();
-                json!({
+                if !vis.can_see_foreign_projects && projs.is_empty() {
+                    return None;
+                }
+                Some(json!({
                     "workspaceId": w.id,
                     "name": w.name,
                     "cwd": w.cwd,
                     "projects": projs,
-                })
+                }))
             })
             .collect();
         let downstream_runtimes: Vec<Value> = tasks
@@ -1243,10 +1261,11 @@ impl KernelRuntime {
                 cloned
             })
             .collect();
-        ha_operators::status_projection_op::project_authoritative_status_snapshot(
+        ha_operators::status_projection_op::project_authoritative_status_snapshot_with_active(
             &snaps,
             &known_projects,
             &known_agents,
+            &st.active,
             tasks_version,
         )
     }

@@ -458,6 +458,54 @@ impl KernelRuntime {
                 });
                 let effective_tid =
                     bound_tid.or_else(|| active_holder_ticket.map(|t| t.ticket_id.as_str()));
+                // Bug-Ticket-Implicit driver conservation: an Explicit Agent carrying an
+                // unresolved Bug CANNOT stop (`turn.end`) unless an Implicit/downstream Ticket
+                // or inflight delegation is actively driving the Bug forward.
+                let holder_is_explicit =
+                    ha_types::ConsoleAgentRole::from_agent_key(holder)
+                        == ha_types::ConsoleAgentRole::Explicit;
+                let linked_ticket_for_bug = active_holder_ticket.or_else(|| {
+                    bound_tid.and_then(|btid| all_proj_tickets.iter().find(|t| t.ticket_id == btid))
+                });
+                let has_unresolved_bug_without_implicit_driver = if holder_is_explicit
+                    && !has_inflight
+                {
+                    if let Some(tkt) = linked_ticket_for_bug.filter(|t| !t.bug_ids.is_empty()) {
+                        let proj_bugs = self.list_bugs(snap.project_id.as_deref(), None, true);
+                        let has_unresolved_bug = tkt.bug_ids.iter().any(|bid| {
+                            proj_bugs.iter().any(|b| {
+                                b.bug_id.eq_ignore_ascii_case(bid)
+                                    && !matches!(
+                                        b.status,
+                                        ha_types::BugStatus::Resolved
+                                            | ha_types::BugStatus::Closed
+                                    )
+                            })
+                        });
+                        if has_unresolved_bug {
+                            let has_downstream_active_ticket = all_proj_tickets.iter().any(|ot| {
+                                ot.ticket_id != tkt.ticket_id
+                                    && ot.assignee_agent_key != holder
+                                    && matches!(
+                                        ot.status,
+                                        ha_types::TicketStatus::Open
+                                            | ha_types::TicketStatus::Triaged
+                                            | ha_types::TicketStatus::InProgress
+                                    )
+                                    && ot.bug_ids.iter().any(|b| {
+                                        tkt.bug_ids.iter().any(|tb| tb.eq_ignore_ascii_case(b))
+                                    })
+                            });
+                            !has_downstream_active_ticket
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
                 if let Err(msg) = ha_operators::fsm::evaluate_turn_end_conservation_table(
                     ha_operators::fsm::TurnEndConservationFacts {
                         should_rollback,
@@ -469,6 +517,7 @@ impl KernelRuntime {
                         has_active_ticket: active_holder_ticket.is_some(),
                         active_ticket_id: effective_tid,
                         has_inflight_delegations: has_inflight,
+                        has_unresolved_bug_without_implicit_driver,
                     },
                 ) {
                     return Some(err(msg));

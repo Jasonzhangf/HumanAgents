@@ -157,6 +157,9 @@ pub struct TurnEndConservationFacts<'a> {
     pub has_active_ticket: bool,
     pub active_ticket_id: Option<&'a str>,
     pub has_inflight_delegations: bool,
+    /// True when an Explicit Agent still owns an unresolved Bug (open/reopened/in_progress)
+    /// with NO active Implicit/downstream Ticket or running delegation carrying it forward.
+    pub has_unresolved_bug_without_implicit_driver: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,14 +172,16 @@ pub struct TurnEndConservationRule {
     pub has_agent_creator: Option<bool>,
     pub has_active_ticket: Option<bool>,
     pub has_inflight_delegations: Option<bool>,
+    pub has_unresolved_bug_without_implicit_driver: Option<bool>,
     pub verdict: CrossObjectVerdict,
     pub reason: &'static str,
 }
 
 /// @table:decisions object=CrossObjectExit module=cross_object_lifecycle
 /// Single exhaustive decision table for `turn.end` execution-authority conservation.
-/// Replaces both legacy `validate_turn_end_bound_ticket_conservation` and hand-written
-/// top-level `if !should_rollback && ...` checks in `close_turn.rs`.
+/// Enforces BOTH task-ticket conservation AND Bug-Ticket-Implicit driver conservation:
+/// an Explicit Agent carrying an unresolved Bug CANNOT stop (`turn.end`) while no Implicit
+/// Agent / downstream Ticket is running, even when `has_agent_creator == true` or `is_closed == true`.
 pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
     TurnEndConservationRule {
         should_rollback: Some(true),
@@ -187,6 +192,7 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
         has_agent_creator: None,
         has_active_ticket: None,
         has_inflight_delegations: None,
+        has_unresolved_bug_without_implicit_driver: None,
         verdict: CrossObjectVerdict::Allow,
         reason: "回滚分支允许退出本轮",
     },
@@ -199,6 +205,7 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
         has_agent_creator: None,
         has_active_ticket: None,
         has_inflight_delegations: None,
+        has_unresolved_bug_without_implicit_driver: None,
         verdict: CrossObjectVerdict::Allow,
         reason: "Design 会审成员通过 turn.end 交回会审编排器",
     },
@@ -211,8 +218,22 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
         has_agent_creator: None,
         has_active_ticket: None,
         has_inflight_delegations: None,
+        has_unresolved_bug_without_implicit_driver: None,
         verdict: CrossObjectVerdict::Allow,
         reason: "子任务或 subagent 合法通过 turn.end 将执行权交回父任务",
+    },
+    TurnEndConservationRule {
+        should_rollback: Some(false),
+        is_design_agent: Some(false),
+        outcome_is_succeeded: None,
+        is_closed: None,
+        has_parent_or_subagent: Some(false),
+        has_agent_creator: None,
+        has_active_ticket: None,
+        has_inflight_delegations: Some(false),
+        has_unresolved_bug_without_implicit_driver: Some(true),
+        verdict: CrossObjectVerdict::Deny,
+        reason: "[CrossObjectTable Bug-Ticket 守恒拒绝停机] 当前显式 Agent 名下仍挂有未解决的 Bug，且没有任何隐式 Agent 或下游活跃 Ticket 在运行。严禁仅汇报进度就结案停机；必须先拆解并派发下一步 Ticket 给隐式 Agent，或显式调用 ask.user 请人类拍板。",
     },
     TurnEndConservationRule {
         should_rollback: Some(false),
@@ -223,6 +244,7 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
         has_agent_creator: Some(true),
         has_active_ticket: None,
         has_inflight_delegations: None,
+        has_unresolved_bug_without_implicit_driver: None,
         verdict: CrossObjectVerdict::Allow,
         reason: "受托 Agent 任务合法通过 turn.end 将执行权交回发起 Agent",
     },
@@ -235,6 +257,7 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
         has_agent_creator: Some(false),
         has_active_ticket: None,
         has_inflight_delegations: Some(true),
+        has_unresolved_bug_without_implicit_driver: None,
         verdict: CrossObjectVerdict::Allow,
         reason: "顶层任务存在在途子任务或跨项目 Ticket，合法让出等待回调",
     },
@@ -247,6 +270,7 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
         has_agent_creator: Some(false),
         has_active_ticket: Some(true),
         has_inflight_delegations: Some(false),
+        has_unresolved_bug_without_implicit_driver: None,
         verdict: CrossObjectVerdict::Deny,
         reason: "[CrossObjectTable 守恒拒绝停机] 当前任务或主会话名下仍有未结案的活跃 Ticket，且无任何在途委派。严禁以 succeeded 静默结束本轮；请先调用 ticket.resolve / ticket.reject 结案，或调用 task.create 继续派发执行。",
     },
@@ -259,6 +283,7 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
         has_agent_creator: Some(false),
         has_active_ticket: None,
         has_inflight_delegations: Some(false),
+        has_unresolved_bug_without_implicit_driver: None,
         verdict: CrossObjectVerdict::Deny,
         reason: "[CrossObjectTable 执行权守恒拒绝停机] 当前任务尚未关闭（stage != closed），且没有任何在途子任务、跨项目 Ticket 或其他 Agent 接收方（执行权仍在你手中）。必须选择合法出口：1) task.create / task.handoff / ticket.create 移交执行权；2) ask.user 移交人类；3) task.close 正式关闭任务。",
     },
@@ -271,6 +296,7 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
         has_agent_creator: Some(false),
         has_active_ticket: None,
         has_inflight_delegations: Some(false),
+        has_unresolved_bug_without_implicit_driver: None,
         verdict: CrossObjectVerdict::Allow,
         reason: "已关闭顶层任务允许结束本轮",
     },
@@ -289,6 +315,10 @@ pub fn evaluate_turn_end_conservation_table(
             && matches_opt(r.has_agent_creator, facts.has_agent_creator)
             && matches_opt(r.has_active_ticket, facts.has_active_ticket)
             && matches_opt(r.has_inflight_delegations, facts.has_inflight_delegations)
+            && matches_opt(
+                r.has_unresolved_bug_without_implicit_driver,
+                facts.has_unresolved_bug_without_implicit_driver,
+            )
     }) else {
         return Err(format!(
             "[CrossObjectTable Fail-Closed] 未覆盖的 turn.end 守恒组合：{facts:?}"
@@ -510,6 +540,277 @@ pub fn evaluate_task_outcome_notification_table(
 }
 
 /// Exports the full Cross-Object Lifecycle Coupling Table + Mermaid ER diagram for live API audit.
+// ---------------------------------------------------------------------------
+// Table 6: Background Silent Memory Curation Gate (`MEMORY_CURATION_TRIGGER_TABLE`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryCurationVerdict {
+    AllowBackgroundSilent,
+    Skip,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryCurationTriggerFacts {
+    pub outcome_is_succeeded: bool,
+    pub stage_is_closed: bool,
+    pub is_top_level_user_task: bool,
+    pub skips_memory_curation: bool,
+    pub has_substantive_delivery: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryCurationTriggerRule {
+    pub condition: &'static str,
+    pub verdict: MemoryCurationVerdict,
+    pub visible_in_explicit_session: bool,
+    pub rationale: &'static str,
+}
+
+/// @table:memory_curation_trigger
+/// Single-source gate: Memory Agent ONLY scans in the background AFTER a top-level task
+/// genuinely completes (`succeeded` + `closed`) with substantive delivery, and NEVER appears
+/// inside the Explicit Agent's user-facing session.
+pub const MEMORY_CURATION_TRIGGER_TABLE: &[MemoryCurationTriggerRule] = &[
+    MemoryCurationTriggerRule {
+        condition: "succeeded && closed && top_level_user_task && substantive_delivery && !skip",
+        verdict: MemoryCurationVerdict::AllowBackgroundSilent,
+        visible_in_explicit_session: false,
+        rationale: "仅任务真正完成结案且有实质交付时在后台静默触发记忆扫描，显式会话零体现",
+    },
+    MemoryCurationTriggerRule {
+        condition: "failed || stopped || blocked || waiting || !closed || subagent || pure_chat",
+        verdict: MemoryCurationVerdict::Skip,
+        visible_in_explicit_session: false,
+        rationale: "未完成、失败、停止、纯对话或子任务严禁触发记忆 Agent",
+    },
+];
+
+pub fn evaluate_memory_curation_trigger(
+    facts: MemoryCurationTriggerFacts,
+) -> MemoryCurationVerdict {
+    if facts.outcome_is_succeeded
+        && facts.stage_is_closed
+        && facts.is_top_level_user_task
+        && !facts.skips_memory_curation
+        && facts.has_substantive_delivery
+    {
+        MemoryCurationVerdict::AllowBackgroundSilent
+    } else {
+        MemoryCurationVerdict::Skip
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Table 7: Explicit Agent P0 User Priority Preemption (`EXPLICIT_PRIORITY_TABLE`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExplicitPriorityRule {
+    pub is_control_plane: bool,
+    pub is_direct_user_input: bool,
+    pub priority_bonus: usize,
+    pub tier: &'static str,
+    pub rationale: &'static str,
+}
+
+/// @table:explicit_priority
+/// User input to Explicit/CEO ALWAYS holds P0 priority above all background callbacks/patrols.
+pub const EXPLICIT_PRIORITY_TABLE: &[ExplicitPriorityRule] = &[
+    ExplicitPriorityRule {
+        is_control_plane: true,
+        is_direct_user_input: true,
+        priority_bonus: 500_000,
+        tier: "P0_USER_FOREGROUND",
+        rationale: "用户直接发给显式 Agent/CEO 的消息永远是绝对最高优先级，立即可抢占后台回调队列",
+    },
+    ExplicitPriorityRule {
+        is_control_plane: true,
+        is_direct_user_input: false,
+        priority_bonus: 100_000,
+        tier: "P1_CONTROL_CALLBACK",
+        rationale: "后台 Ticket 回调、审批裁决与巡检唤醒低于用户直接输入，严禁阻塞前台对话",
+    },
+    ExplicitPriorityRule {
+        is_control_plane: false,
+        is_direct_user_input: false,
+        priority_bonus: 0,
+        tier: "P2_WORKER_EXECUTION",
+        rationale: "隐式编排与子任务在后台并发槽位执行",
+    },
+];
+
+pub fn resolve_explicit_queue_priority_bonus(
+    is_control_plane: bool,
+    is_direct_user_input: bool,
+) -> usize {
+    EXPLICIT_PRIORITY_TABLE
+        .iter()
+        .find(|r| {
+            r.is_control_plane == is_control_plane
+                && (!is_control_plane || r.is_direct_user_input == is_direct_user_input)
+        })
+        .map(|r| r.priority_bonus)
+        .unwrap_or(0)
+}
+
+// ---------------------------------------------------------------------------
+// Table 8: Bug-Ticket Conservation Law (`BUG_TICKET_CONSERVATION_TABLE`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BugTicketConservationFacts {
+    pub has_unresolved_linked_bug: bool,
+    pub resolves_bug_with_delivery: bool,
+    pub has_other_active_ticket_for_bug: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BugTicketConservationRule {
+    pub has_unresolved_linked_bug: bool,
+    pub resolves_bug_with_delivery: bool,
+    pub has_other_active_ticket_for_bug: bool,
+    pub verdict: CrossObjectVerdict,
+    pub reason: &'static str,
+}
+
+/// @table:bug_ticket_conservation
+/// Hard conservation law: while a Bug remains unresolved, at least one active Ticket must remain
+/// open (assigned to Implicit / downstream execution). Closing the LAST open Ticket of an
+/// unresolved Bug without genuinely resolving the Bug is Fail-Closed rejected.
+pub const BUG_TICKET_CONSERVATION_TABLE: &[BugTicketConservationRule] = &[
+    BugTicketConservationRule {
+        has_unresolved_linked_bug: false,
+        resolves_bug_with_delivery: false,
+        has_other_active_ticket_for_bug: false,
+        verdict: CrossObjectVerdict::Allow,
+        reason: "无未解决关联 Bug，允许关闭 Ticket",
+    },
+    BugTicketConservationRule {
+        has_unresolved_linked_bug: true,
+        resolves_bug_with_delivery: true,
+        has_other_active_ticket_for_bug: false,
+        verdict: CrossObjectVerdict::Allow,
+        reason: "本次关闭已完成真实交付并同步解决关联 Bug，允许关闭 Ticket",
+    },
+    BugTicketConservationRule {
+        has_unresolved_linked_bug: true,
+        resolves_bug_with_delivery: false,
+        has_other_active_ticket_for_bug: true,
+        verdict: CrossObjectVerdict::Allow,
+        reason: "关联 Bug 下已存在其他未关闭的后续活跃 Ticket 承接下一步拆解，允许关闭当前阶段 Ticket",
+    },
+    BugTicketConservationRule {
+        has_unresolved_linked_bug: true,
+        resolves_bug_with_delivery: false,
+        has_other_active_ticket_for_bug: false,
+        verdict: CrossObjectVerdict::Deny,
+        reason: "Bug-Ticket 守恒违约：关联 Bug 尚未解决，且该 Bug 下没有其他进行中的后续 Ticket。严禁仅汇报进度就关闭最后一个 Ticket；请先新开下一步拆解 Ticket 并派给隐式 Agent，或完成真实修复验收后再关闭。",
+    },
+];
+
+pub fn evaluate_bug_ticket_conservation(
+    facts: BugTicketConservationFacts,
+) -> Result<(), String> {
+    if !facts.has_unresolved_linked_bug
+        || facts.resolves_bug_with_delivery
+        || facts.has_other_active_ticket_for_bug
+    {
+        return Ok(());
+    }
+    let msg = BUG_TICKET_CONSERVATION_TABLE
+        .iter()
+        .find(|r| r.verdict == CrossObjectVerdict::Deny)
+        .map(|r| r.reason)
+        .unwrap_or("Bug-Ticket 守恒违约：关联 Bug 未解决且无后续活跃 Ticket");
+    Err(msg.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Table 9: Explicit Session Chat Purity (`SESSION_CHAT_VISIBILITY_TABLE`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionChatSource {
+    ExplicitUserFacingConclusion,
+    MemoryAgentConclusion,
+    InternalTicketOrSubtaskConclusion,
+    InternalTicketDispatchNotice,
+    InternalCrossProjectDispatchNotice,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionChatVisibilityRule {
+    pub source: SessionChatSource,
+    pub verdict: CrossObjectVerdict,
+    pub reason: &'static str,
+}
+
+/// @table:session_chat_visibility
+/// Single authoritative table governing what is allowed to enter the human-facing Explicit/CEO
+/// Session chat. Internal Ticket mechanics, Memory Agent background audits, and sub-agent
+/// lifecycles NEVER pollute the user's Session conversation.
+pub const SESSION_CHAT_VISIBILITY_TABLE: &[SessionChatVisibilityRule] = &[
+    SessionChatVisibilityRule {
+        source: SessionChatSource::ExplicitUserFacingConclusion,
+        verdict: CrossObjectVerdict::Allow,
+        reason: "显式 Agent / CEO 直接面向用户的结论允许写入会话",
+    },
+    SessionChatVisibilityRule {
+        source: SessionChatSource::MemoryAgentConclusion,
+        verdict: CrossObjectVerdict::Deny,
+        reason: "记忆 Agent 为纯后台静默审计，严禁写入显式会话",
+    },
+    SessionChatVisibilityRule {
+        source: SessionChatSource::InternalTicketOrSubtaskConclusion,
+        verdict: CrossObjectVerdict::Deny,
+        reason: "内部 Ticket / 隐式执行 / 子任务结案与停止事件严禁直接倾倒进显式会话，由显式 Agent 提取语义后向用户汇报",
+    },
+    SessionChatVisibilityRule {
+        source: SessionChatSource::InternalTicketDispatchNotice,
+        verdict: CrossObjectVerdict::Deny,
+        reason: "内部 Ticket 派发通知走 comm.send 与 Ticket 看板，严禁混入显式会话",
+    },
+    SessionChatVisibilityRule {
+        source: SessionChatSource::InternalCrossProjectDispatchNotice,
+        verdict: CrossObjectVerdict::Deny,
+        reason: "跨项目内部挂单走内部通信与任务面板，严禁直接写入用户会话",
+    },
+];
+
+pub fn evaluate_session_chat_visibility(source: SessionChatSource) -> CrossObjectVerdict {
+    SESSION_CHAT_VISIBILITY_TABLE
+        .iter()
+        .find(|r| r.source == source)
+        .map(|r| r.verdict)
+        .unwrap_or(CrossObjectVerdict::Deny)
+}
+
+pub fn classify_task_conclusion_chat_source(
+    role: ConsoleAgentRole,
+    has_subagent_role: bool,
+    has_live_parent: bool,
+    is_internal_ticket_task: bool,
+) -> SessionChatSource {
+    if role == ConsoleAgentRole::Memory {
+        return SessionChatSource::MemoryAgentConclusion;
+    }
+    if has_subagent_role
+        || has_live_parent
+        || is_internal_ticket_task
+        || !matches!(role, ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo)
+    {
+        return SessionChatSource::InternalTicketOrSubtaskConclusion;
+    }
+    SessionChatSource::ExplicitUserFacingConclusion
+}
+
 pub fn export_cross_object_coupling_table_json() -> Value {
     let preserve_rows: Vec<Value> = PRESERVE_TICKET_CLOSE_TABLE
         .iter()
@@ -555,6 +856,7 @@ pub fn export_cross_object_coupling_table_json() -> Value {
                 "hasAgentCreator": r.has_agent_creator,
                 "hasActiveTicket": r.has_active_ticket,
                 "hasInflightDelegations": r.has_inflight_delegations,
+                "hasUnresolvedBugWithoutImplicitDriver": r.has_unresolved_bug_without_implicit_driver,
                 "verdict": r.verdict,
                 "reason": r.reason,
             })
@@ -581,6 +883,10 @@ pub fn export_cross_object_coupling_table_json() -> Value {
         "turnEndConservationRules": turn_end_rows,
         "backendAutoCloseRules": backend_close_rows,
         "taskOutcomeNotificationRules": outcome_notify_rows,
+        "memoryCurationTriggerRules": MEMORY_CURATION_TRIGGER_TABLE,
+        "explicitPriorityRules": EXPLICIT_PRIORITY_TABLE,
+        "bugTicketConservationRules": BUG_TICKET_CONSERVATION_TABLE,
+        "sessionChatVisibilityRules": SESSION_CHAT_VISIBILITY_TABLE,
         "mermaid": mermaid,
     })
 }
@@ -654,6 +960,7 @@ mod tests {
                             for has_agent_creator in [false, true] {
                                 for has_active_ticket in [false, true] {
                                     for has_inflight_delegations in [false, true] {
+                                      for has_unresolved_bug_without_implicit_driver in [false, true] {
                                         let facts = TurnEndConservationFacts {
                                             should_rollback,
                                             is_design_agent,
@@ -665,6 +972,7 @@ mod tests {
                                             active_ticket_id: has_active_ticket
                                                 .then_some("tkt-test-1"),
                                             has_inflight_delegations,
+                                            has_unresolved_bug_without_implicit_driver,
                                         };
                                         let res = evaluate_turn_end_conservation_table(facts);
                                         if let Err(ref msg) = res {
@@ -673,19 +981,26 @@ mod tests {
                                                 "unhandled combination: {facts:?}"
                                             );
                                         }
+                                        let bug_driver_deny = !should_rollback
+                                            && !is_design_agent
+                                            && !has_parent_or_subagent
+                                            && !has_inflight_delegations
+                                            && has_unresolved_bug_without_implicit_driver;
                                         let top_level_no_deleg = !should_rollback
                                             && !is_design_agent
                                             && !has_parent_or_subagent
                                             && !has_agent_creator
                                             && !has_inflight_delegations;
-                                        let expected_deny = top_level_no_deleg
-                                            && ((outcome_is_succeeded && has_active_ticket)
-                                                || !is_closed);
+                                        let expected_deny = bug_driver_deny
+                                            || (top_level_no_deleg
+                                                && ((outcome_is_succeeded && has_active_ticket)
+                                                    || !is_closed));
                                         assert_eq!(
                                             res.is_err(),
                                             expected_deny,
                                             "mismatch for {facts:?}: {res:?}"
                                         );
+                                      }
                                     }
                                 }
                             }

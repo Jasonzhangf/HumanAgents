@@ -4,6 +4,7 @@
  */
 
 import { apiClient } from '../api/client.js';
+import { state } from '../state/store.js';
 import { esc } from '../operators/task-tree.js';
 
 let pollTimer = null;
@@ -220,11 +221,18 @@ export async function renderBrowserView(containerEl) {
       opt.textContent = n.isLocal ? `${n.deviceId}（本机）` : `${n.deviceId}（远端）`;
       deviceEl.appendChild(opt);
     }
+    const activeNodeMatch = state.activeNodeId
+      ? browserUiState.nodes.find((n) => n.deviceId === state.activeNodeId)
+      : null;
+    const localNodeMatch = browserUiState.nodes.find((n) => n.isLocal);
     if (
       !browserUiState.device ||
       !browserUiState.nodes.some((n) => n.deviceId === browserUiState.device)
     ) {
-      browserUiState.device = browserUiState.nodes[0]?.deviceId || browserUiState.localDeviceId;
+      browserUiState.device = activeNodeMatch?.deviceId
+        || localNodeMatch?.deviceId
+        || browserUiState.nodes[0]?.deviceId
+        || browserUiState.localDeviceId;
     }
     deviceEl.value = browserUiState.device;
     populateSessionsDropdown();

@@ -90,6 +90,14 @@ export const TASK_STATUS_META = Object.freeze({
     borderClass: 'active-run',
     terminalLabel: '运行中',
     cardCls: 'live',
+    debugCls: 'running',
+    shortLabel: '运行',
+    sidebarLabel: '忙碌',
+    trackCls: 'track-running',
+    trackText: '运行中',
+    headerText: '运行中',
+    headerCls: 'is-running',
+    priorityHint: null,
     activeRun: true,
     queued: false,
     live: true,
@@ -103,6 +111,14 @@ export const TASK_STATUS_META = Object.freeze({
     borderClass: '',
     terminalLabel: '排队中',
     cardCls: 'live',
+    debugCls: 'queued',
+    shortLabel: '排队',
+    sidebarLabel: '排队中',
+    trackCls: 'track-muted',
+    trackText: '○ 排队中',
+    headerText: '排队中',
+    headerCls: 'is-queued',
+    priorityHint: null,
     activeRun: true,
     queued: true,
     live: true,
@@ -116,6 +132,14 @@ export const TASK_STATUS_META = Object.freeze({
     borderClass: '',
     terminalLabel: '已创建',
     cardCls: 'live',
+    debugCls: 'queued',
+    shortLabel: '排队',
+    sidebarLabel: '排队中',
+    trackCls: 'track-muted',
+    trackText: '○ 待执行',
+    headerText: '待执行',
+    headerCls: 'is-queued',
+    priorityHint: null,
     activeRun: true,
     queued: true,
     live: true,
@@ -129,6 +153,16 @@ export const TASK_STATUS_META = Object.freeze({
     borderClass: '',
     terminalLabel: '等待确认',
     cardCls: 'idle',
+    debugCls: 'waiting',
+    shortLabel: '待审',
+    sidebarLabel: '待审批',
+    trackCls: 'track-waiting',
+    trackText: '⏳ 等待输入',
+    internalTrackCls: 'track-muted',
+    internalTrackText: '⇄ 内部协调中',
+    headerText: '等待输入',
+    headerCls: 'is-waiting',
+    priorityHint: null,
     activeRun: false,
     queued: false,
     live: true,
@@ -142,6 +176,16 @@ export const TASK_STATUS_META = Object.freeze({
     borderClass: 'failed',
     terminalLabel: '已阻塞',
     cardCls: 'fail',
+    debugCls: 'waiting',
+    shortLabel: '待审',
+    sidebarLabel: '受阻待审',
+    trackCls: 'track-blocked',
+    trackText: '⚠ 受阻 (Blocked)',
+    internalTrackCls: 'track-muted',
+    internalTrackText: '⇄ 内部协调中',
+    headerText: '受阻',
+    headerCls: 'is-blocked',
+    priorityHint: 'P0',
     activeRun: false,
     queued: false,
     live: true,
@@ -155,6 +199,14 @@ export const TASK_STATUS_META = Object.freeze({
     borderClass: '',
     terminalLabel: '✓ 已交回待验收',
     cardCls: 'idle',
+    debugCls: 'waiting',
+    shortLabel: '待验',
+    sidebarLabel: '待验收',
+    trackCls: 'track-waiting',
+    trackText: '◎ 待 Agent 验收',
+    headerText: '待验收',
+    headerCls: 'is-waiting',
+    priorityHint: null,
     activeRun: false,
     queued: false,
     live: false,
@@ -168,6 +220,14 @@ export const TASK_STATUS_META = Object.freeze({
     borderClass: 'succeeded',
     terminalLabel: '✓ 已完成',
     cardCls: 'done',
+    debugCls: 'ok',
+    shortLabel: '完成',
+    sidebarLabel: '已完成',
+    trackCls: 'track-done',
+    trackText: '✓ 已完成',
+    headerText: '已完成',
+    headerCls: 'is-done',
+    priorityHint: null,
     activeRun: false,
     queued: false,
     live: false,
@@ -181,6 +241,14 @@ export const TASK_STATUS_META = Object.freeze({
     borderClass: 'failed',
     terminalLabel: '✕ 已失败',
     cardCls: 'fail',
+    debugCls: 'fail',
+    shortLabel: '失败',
+    sidebarLabel: '已失败',
+    trackCls: 'track-failed',
+    trackText: '✕ 已失败',
+    headerText: '已失败',
+    headerCls: 'is-failed',
+    priorityHint: 'P1',
     activeRun: false,
     queued: false,
     live: false,
@@ -194,6 +262,14 @@ export const TASK_STATUS_META = Object.freeze({
     borderClass: '',
     terminalLabel: '■ 已停止',
     cardCls: 'idle',
+    debugCls: 'muted',
+    shortLabel: '已停',
+    sidebarLabel: '已停止',
+    trackCls: 'track-muted',
+    trackText: '■ 已停止',
+    headerText: '已停止',
+    headerCls: 'is-stopped',
+    priorityHint: null,
     activeRun: false,
     queued: false,
     live: false,
@@ -202,6 +278,16 @@ export const TASK_STATUS_META = Object.freeze({
     reopenable: true,
     terminal: true,
   },
+});
+
+// @table:ui object=CircuitBreaker kind=circuit_status_meta module=ui
+export const CIRCUIT_STATUS_META = Object.freeze({
+  healthy:   { label: '健康',     color: '#4ade80', border: 'rgba(74,222,128,0.4)' },
+  degraded:  { label: '降级',     color: '#fbbf24', border: 'rgba(251,191,36,0.4)' },
+  open:      { label: '熔断',     color: '#f87171', border: 'rgba(248,113,113,0.45)' },
+  half_open: { label: '半开探测', color: '#38bdf8', border: 'rgba(56,189,248,0.4)' },
+  closed:    { label: '正常',     color: '#34d399', border: 'rgba(52,211,153,0.35)' },
+  unknown:   { label: '待探测',   color: '',        border: '', muted: true },
 });
 
 // @table:ui object=Bug kind=bug_status_meta module=ui
@@ -228,13 +314,42 @@ export const TICKET_STATUS_META = Object.freeze({
 
 // @table:ui object=PlanStep kind=plan_step_status_meta module=ui
 export const PLAN_STEP_STATUS_META = Object.freeze({
-  pending: { openOnTerminal: true },
-  in_progress: { openOnTerminal: true },
-  edited: { openOnTerminal: true },
-  done: { openOnTerminal: false },
-  skipped: { openOnTerminal: false },
-  removed: { openOnTerminal: false },
+  pending:     { openOnTerminal: true,  icon: '<span class="plan-icon pending" aria-label="待执行">○</span>', badge: '' },
+  in_progress: { openOnTerminal: true,  icon: '<span class="plan-icon spinner" aria-label="执行中"><i></i><i></i><i></i><i></i></span>', badge: '' },
+  edited:      { openOnTerminal: true,  icon: '<span class="plan-icon pending" aria-label="待执行">○</span>', badge: '' },
+  done:        { openOnTerminal: false, icon: '<span class="plan-icon done" aria-label="已完成">✓</span>', badge: '' },
+  skipped:     { openOnTerminal: false, icon: '<span class="plan-icon removed" aria-label="任务已结束">–</span>', badge: '<span class="plan-tag removed">已结束</span>' },
+  removed:     { openOnTerminal: false, icon: '<span class="plan-icon removed" aria-label="已移除">×</span>', badge: '<span class="plan-tag removed">已移除</span>' },
+  failed:      { openOnTerminal: false, icon: '<span class="plan-icon failed" aria-label="失败">!</span>', badge: '' },
 });
+
+// @table:ui object=Approval kind=approval_item_meta module=ui
+export const APPROVAL_ITEM_META = Object.freeze({
+  permission: { category: 'permission', label: '权限申请' },
+  decision:   { category: 'decision',   label: '方案裁决' },
+  task:       { category: 'task',       label: '任务确认' },
+});
+
+export function classifyApprovalItemKind(item) {
+  if (!item) return 'task';
+  if (APPROVAL_ITEM_META[item.kind]) return APPROVAL_ITEM_META[item.kind].category;
+  const opts = Array.isArray(item.options) ? item.options.filter((o) => String(o || '').trim()) : [];
+  return opts.length > 0 ? APPROVAL_ITEM_META.decision.category : APPROVAL_ITEM_META.task.category;
+}
+
+// @table:ui object=RoleScope kind=role_visibility_meta module=ui
+export const ROLE_VISIBILITY_META = Object.freeze({
+  ceo:      { canSeeForeignProjects: true,  canRouteCrossProject: true,  crossProjectCoordPolicy: 'unrestricted' },
+  explicit: { canSeeForeignProjects: false, canRouteCrossProject: false, crossProjectCoordPolicy: 'resource_conflict_or_explicit_user_request_only' },
+  implicit: { canSeeForeignProjects: false, canRouteCrossProject: false, crossProjectCoordPolicy: 'forbidden' },
+  memory:   { canSeeForeignProjects: false, canRouteCrossProject: false, crossProjectCoordPolicy: 'forbidden' },
+  patrol:   { canSeeForeignProjects: false, canRouteCrossProject: false, crossProjectCoordPolicy: 'forbidden' },
+  auditor:  { canSeeForeignProjects: false, canRouteCrossProject: false, crossProjectCoordPolicy: 'forbidden' },
+});
+
+export function lookupRoleVisibilityMeta(role) {
+  return ROLE_VISIBILITY_META[String(role || '').toLowerCase()] || ROLE_VISIBILITY_META.implicit;
+}
 
 export function isTaskActiveRun(taskOrStatus) {
   return Boolean(TASK_STATUS_META[statusOf(taskOrStatus)]?.activeRun);
@@ -512,4 +627,35 @@ export const HEALTH_REPORT_STATUS_META = Object.freeze({
 export function resolveHealthReportMeta(reportOrStatus) {
   const st = statusOf(reportOrStatus);
   return HEALTH_REPORT_STATUS_META[st] || HEALTH_REPORT_STATUS_META.ok;
+}
+
+export function resolveTaskStatusMeta(taskOrStatus) {
+  const st = statusOf(taskOrStatus);
+  return liveSchemaTables.taskStatuses[st] || TASK_STATUS_META[st] || null;
+}
+
+export function resolveDebugStatusClass(taskOrStatus) {
+  return resolveTaskStatusMeta(taskOrStatus)?.debugCls || 'muted';
+}
+
+export function resolveDebugStatusLabel(taskOrStatus) {
+  return resolveTaskStatusMeta(taskOrStatus)?.shortLabel || statusOf(taskOrStatus) || '未知';
+}
+
+export function resolveSidebarChildStatusLabel(taskOrStatus) {
+  return resolveTaskStatusMeta(taskOrStatus)?.sidebarLabel || '待审';
+}
+
+export function resolveTaskPriorityHint(taskOrStatus) {
+  return resolveTaskStatusMeta(taskOrStatus)?.priorityHint || null;
+}
+
+export function resolveCircuitStatusMeta(state) {
+  const st = String(state || 'unknown').toLowerCase();
+  return CIRCUIT_STATUS_META[st] || CIRCUIT_STATUS_META.unknown;
+}
+
+export function resolvePlanStepDisplayMeta(status) {
+  const st = String(status || 'pending').toLowerCase();
+  return PLAN_STEP_STATUS_META[st] || PLAN_STEP_STATUS_META.pending;
 }

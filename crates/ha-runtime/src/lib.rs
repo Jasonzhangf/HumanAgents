@@ -3,6 +3,7 @@
 //! Domain contracts, pure operators, and journal storage remain in their own crates;
 //! edge adapters reach orchestration through `OrchestrationGateway`.
 mod agy_backend;
+use std::path::PathBuf;
 pub mod gateway;
 pub use gateway::OrchestrationGateway;
 mod bugs;
@@ -179,6 +180,7 @@ pub(crate) struct RuntimeState {
     pub(crate) project_overrides: HashMap<String, ProjectConcurrencyConfig>,
     pub(crate) workspaces: WorkspaceRegistry,
     pub(crate) sandbox_mode: SandboxMode,
+    pub(crate) playground_dir: PathBuf,
     pub(crate) save_success_logs: bool,
     pub(crate) busy_input_mode: ha_types::BusyInputMode,
     pub(crate) stats_timezone: String,
@@ -264,6 +266,7 @@ impl KernelRuntime {
             .tcp_keepalive(std::time::Duration::from_secs(30))
             .build()
             .unwrap_or_else(|_| Client::new());
+        let initial_playground_dir = config.playground_dir.clone();
         let initial_provider_pool = config.provider_pool.clone();
         let initial_subagent_defaults = config.subagent_defaults.clone();
         let initial_default_provider_id = config.default_provider_id.clone();
@@ -292,6 +295,7 @@ impl KernelRuntime {
                 project_overrides: saved_overrides,
                 workspaces,
                 sandbox_mode,
+                playground_dir: initial_playground_dir,
                 save_success_logs,
                 busy_input_mode: saved_busy_input_mode,
                 stats_timezone: saved_stats_timezone,
@@ -339,6 +343,7 @@ impl KernelRuntime {
         });
         runtime.load_and_recover(skip_recovery);
         if !skip_recovery {
+            runtime.cleanup_expired_playground_tmp();
             runtime.ensure_today_daily_backup();
             runtime.restore_patrol_subscriptions();
             runtime.restore_and_spawn_patrol_jobs();
@@ -366,6 +371,87 @@ impl KernelRuntime {
 
     pub fn uptime_secs(&self) -> u64 {
         self.started_at.elapsed().as_secs()
+    }
+
+    /// Returns the configured Playground root directory (auto-granted write permission to agents).
+    pub fn playground_dir(&self) -> PathBuf {
+        self.read_state().playground_dir.clone()
+    }
+
+    /// Updates the Playground root directory live (no restart needed), creates the directory,
+    /// and persists `[storage].playground_dir` to `config.toml`.
+    pub fn set_playground_dir(&self, raw: &str) -> Result<PathBuf, String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err("playgroundDir 不能为空".to_string());
+        }
+        let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
+            let home = std::env::var("HOME").unwrap_or_default();
+            if home.is_empty() {
+                PathBuf::from(trimmed)
+            } else {
+                PathBuf::from(home).join(rest)
+            }
+        } else {
+            PathBuf::from(trimmed)
+        };
+        if !expanded.is_absolute() {
+            return Err("playgroundDir 必须是绝对路径（例如 /Volumes/extension/playground）".to_string());
+        }
+        std::fs::create_dir_all(&expanded)
+            .map_err(|e| format!("无法创建 Playground 目录 {}: {e}", expanded.display()))?;
+        ha_config::persist_playground_dir(&self.config.data_root, &expanded)?;
+        {
+            let mut st = self.write_state();
+            st.playground_dir = expanded.clone();
+        }
+        self.broadcast_update(
+            "config.updated",
+            json!({ "playgroundDir": expanded.display().to_string() }),
+        );
+        Ok(expanded)
+    }
+
+    /// Removes expired (>24h) and over-budget (>512MB) ephemeral files under
+    /// `<playgroundDir>/.ha-tmp/{spills,browser}` so temporary tool outputs never bloat disk.
+    pub fn cleanup_expired_playground_tmp(&self) {
+        const TTL_SECS: u64 = 24 * 3600;
+        const MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+        let tmp_root = self.playground_dir().join(".ha-tmp");
+        let now = std::time::SystemTime::now();
+        let mut remaining: Vec<(PathBuf, std::time::SystemTime, u64)> = Vec::new();
+        for sub in ["spills", "browser"] {
+            let dir = tmp_root.join(sub);
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for ent in entries.flatten() {
+                let path = ent.path();
+                let Ok(meta) = ent.metadata() else { continue };
+                if !meta.is_file() {
+                    continue;
+                }
+                let modified = meta.modified().unwrap_or(now);
+                let age = now.duration_since(modified).map(|d| d.as_secs()).unwrap_or(0);
+                if age > TTL_SECS {
+                    let _ = std::fs::remove_file(&path);
+                } else {
+                    remaining.push((path, modified, meta.len()));
+                }
+            }
+        }
+        let mut total: u64 = remaining.iter().map(|(_, _, sz)| *sz).sum();
+        if total > MAX_TOTAL_BYTES {
+            remaining.sort_by_key(|(_, m, _)| *m);
+            for (path, _, sz) in remaining {
+                if total <= MAX_TOTAL_BYTES {
+                    break;
+                }
+                if std::fs::remove_file(&path).is_ok() {
+                    total = total.saturating_sub(sz);
+                }
+            }
+        }
     }
 
     pub fn record_successful_request(&self) -> u64 {

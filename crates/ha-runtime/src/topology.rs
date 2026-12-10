@@ -13,7 +13,7 @@
 
 use crate::KernelRuntime;
 use ha_operators::fsm::{evaluate_inbox_transition, InboxOp};
-use ha_types::{AgentRuntimeStatus, TaskStage, TicketStatus};
+use ha_types::{TaskStage, TicketStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -90,10 +90,8 @@ impl KernelRuntime {
                     if t.archived || t.stage == Some(TaskStage::Closed) {
                         continue;
                     }
-                    let is_live = st.active.contains(&t.task_id)
-                        || st.queue.iter().any(|q| q == &t.task_id)
-                        || resuming_task_ids.contains(&t.task_id);
-                    if is_live {
+                    let is_reasoning = st.active.contains(&t.task_id);
+                    if is_reasoning {
                         if let Some(ref ak) = t.agent_key {
                             *map.entry(ak.clone()).or_insert(0) += 1;
                         }
@@ -114,11 +112,9 @@ impl KernelRuntime {
                     keys.push(agent.key.clone());
                     let cnt = live_count_by_agent.get(&agent.key).copied().unwrap_or(0);
                     agent.live_task_count = cnt;
-                    agent.runtime_status = if cnt > 0 {
-                        Some(AgentRuntimeStatus::Busy)
-                    } else {
-                        Some(AgentRuntimeStatus::Idle)
-                    };
+                    agent.runtime_status = Some(
+                        ha_operators::status_projection_op::derive_agent_runtime_status(true, cnt),
+                    );
                     proj_live += cnt;
                 }
                 proj.live_task_count = proj_live;

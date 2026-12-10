@@ -54,6 +54,32 @@ impl KernelRuntime {
     /// CheckWakeable -> (NotWakeable -> FinalizeWakeup
     ///                  | NeedsReopen -> ReopenTerminal -> AppendInputAndRefresh -> EnqueueOrActive -> FinalizeWakeup
     ///                  | AlreadyLive -> AppendInputAndRefresh -> EnqueueOrActive -> FinalizeWakeup).
+    /// Updates the task's live human-readable focus phrase (`progressNote`) in-memory, in the
+    /// journal, and broadcasts a lightweight `task.updated` delta so the UI reflects it immediately.
+    pub(crate) fn set_task_live_focus(&self, task_id: &str, focus: &str) {
+        let trimmed = focus.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let clipped: String = trimmed.chars().take(120).collect();
+        let mut upd = BTreeMap::new();
+        upd.insert("progressNote".into(), Value::String(clipped.clone()));
+        let _ = self
+            .store
+            .append(&self.store.journal_path(task_id), "task.updated", upd);
+        {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(t) = st.tasks.get_mut(task_id) {
+                t.progress_note = Some(clipped.clone());
+                t.updated_at = chrono::Utc::now().to_rfc3339();
+            }
+        }
+        self.broadcast_update(
+            "task.updated",
+            json!({ "taskId": task_id, "progressNote": clipped }),
+        );
+    }
+
     pub(crate) fn wake_task_with_input(
         self: &Arc<Self>,
         task_id: &str,
@@ -271,7 +297,9 @@ impl KernelRuntime {
             if reconcile_plan {
                 self.reconcile_plan_steps_on_terminal(tid, "stopped");
             }
-            self.emit_explicit_session_summary_if_top_level(tid, &stop_summary);
+            if reason != "steered" {
+                self.emit_explicit_session_summary_if_top_level(tid, &stop_summary);
+            }
             self.broadcast_update("task.stopped", json!({ "taskId": tid, "reason": reason }));
             stopped.push(tid.clone());
         }

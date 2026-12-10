@@ -37,7 +37,8 @@ impl KernelRuntime {
         }
 
         // Fast path: direct Tailscale/LAN Cluster HTTP RPC (~150ms vs ~20s ZTerm relay).
-        // Falls through cleanly to ZTerm App Channel when peer has no direct HTTP endpoint.
+        // When the remote peer returns a valid BrowserOpResponse JSON (ok or structured error),
+        // return it directly instead of falling through to a ZTerm timeout.
         if let Some(base_url) = self.resolve_browser_peer_http_url(target) {
             let wait_ms = req.timeout_ms.unwrap_or(35_000).clamp(5_000, 180_000) + 5_000;
             let url = format!("{base_url}/api/browser/op");
@@ -49,10 +50,8 @@ impl KernelRuntime {
                 .send()
                 .await
             {
-                if resp.status().is_success() {
-                    if let Ok(parsed) = resp.json::<BrowserOpResponse>().await {
-                        return Ok(parsed);
-                    }
+                if let Ok(parsed) = resp.json::<BrowserOpResponse>().await {
+                    return Ok(parsed);
                 }
             }
         }

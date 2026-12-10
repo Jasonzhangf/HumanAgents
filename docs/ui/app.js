@@ -35,7 +35,7 @@ import { isGlobalBackgroundRefreshPaused, onGlobalEditingIdle } from './operator
 import { initOtaUpdater } from './operators/ota-updater.js';
 import {
   isTaskActiveRun,
-  isTaskWaitingOrBlocked,
+  isTaskWaiting,
   hydrateUiSchemaFromBackend,
 } from './operators/op-table.js';
 
@@ -198,7 +198,7 @@ function renderView() {
   els.agentTabPanelEl?.classList.toggle('hidden', !shell.showTabPanel);
   els.agentSessionEl.classList.toggle('hidden', !shell.showAgentSession);
   const isUserInputAllowed = shell.showComposer;
-  const hasRunning = isUserInputAllowed && state.tasks.some((t) => isTaskActiveRun(t) || isTaskWaitingOrBlocked(t) && t.status === 'waiting');
+  const hasRunning = isUserInputAllowed && state.tasks.some((t) => isTaskActiveRun(t) || isTaskWaiting(t));
   const steerBtn = document.getElementById('steer-btn');
   if (steerBtn) steerBtn.classList.toggle('hidden', !hasRunning);
   const busyBtn = document.getElementById('busy-input-mode-btn');

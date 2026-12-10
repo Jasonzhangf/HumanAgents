@@ -604,7 +604,7 @@ impl KernelRuntime {
 
             const MAX_TOOL_MODEL_CHARS: usize = 24_000;
             let spill_path = if reduced.needs_spill {
-                let spill_dir = self.config.data_root.join("artifacts").join("spills");
+                let spill_dir = self.playground_dir().join(".ha-tmp").join("spills");
                 if let Err(err) = std::fs::create_dir_all(&spill_dir) {
                     eprintln!("[ha-runtime] diagnostic spill dir create failed for {task_id}: {err}");
                     None

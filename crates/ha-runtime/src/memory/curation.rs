@@ -123,12 +123,7 @@ impl KernelRuntime {
             return None;
         }
 
-        // Cancel any pending debounce timer and persist watermark BEFORE dispatching
-        self.rejection_reflection_gen.fetch_add(1, Ordering::SeqCst);
         let batch_ids: Vec<String> = batch.iter().map(|e| e.id.clone()).collect();
-        let mut wm = BTreeMap::new();
-        wm.insert("ids".into(), json!(batch_ids));
-        let _ = self.store.append(&path, "memory.rejection_reflected", wm);
 
         let rejected_samples = batch
             .iter()
@@ -183,7 +178,7 @@ impl KernelRuntime {
         );
 
         let title = format!("[记忆偏好复盘] 复盘 {} 条被拒提案并抽象用户习惯", batch.len());
-        let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+        if let Err(e) = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
             target_agent_key: memory_agent_key.clone(),
             project_id: Some(DEFAULT_GLOBAL_PROJECT_ID.to_string()),
             category: ha_types::InboxCategory::Memory,
@@ -194,7 +189,24 @@ impl KernelRuntime {
             dedupe_key: Some("memory_rejection_reflection".into()),
             ref_task_id: None,
             ref_ticket_id: None,
-        });
+        }) {
+            eprintln!(
+                "[ha-runtime] trigger_rejection_habit_reflection inbox enqueue failed for agent={memory_agent_key} batch={batch_ids:?}: {e}"
+            );
+            return None;
+        }
+        // Mark only durably queued work reflected; leave that Inbox item intact on append failure.
+        let mut wm = BTreeMap::new();
+        wm.insert("ids".into(), json!(batch_ids));
+        if let Err(e) = self.store.append(&path, "memory.rejection_reflected", wm) {
+            eprintln!(
+                "[ha-runtime] trigger_rejection_habit_reflection watermark append failed for agent={memory_agent_key} batch={batch_ids:?} path={}: {e}",
+                path.display()
+            );
+            return None;
+        }
+        // Cancel the pending debounce only after the durable watermark succeeds.
+        self.rejection_reflection_gen.fetch_add(1, Ordering::SeqCst);
         // Memory Agent is strictly single-concurrency: if already busy, leave queued in inbox.
         let memory_busy = {
             let st = self.read_state();
@@ -213,28 +225,34 @@ impl KernelRuntime {
         if memory_busy {
             return None;
         }
-        let created = self
-            .create_task(
-                crate::TaskCreateInput {
-                    title,
-                    directive,
-                    project_id: Some(DEFAULT_GLOBAL_PROJECT_ID.to_string()),
-                    parent_task_id: None,
-                    dispatch_purpose: Some(ha_types::DispatchPurpose {
-                        kind: ha_types::DispatchPurposeKind::MemoryAudit,
-                        source_task_id: None,
-                        target_id: Some("memory_rejection_reflection".into()),
-                    }),
-                    initial_owner: Some(memory_agent_key.clone()),
-                    agent_key: Some(memory_agent_key),
-                    task_category: Some(ha_types::TaskCategory::MemoryAudit),
-                    workspace_cwd: self.find_project_cwd(DEFAULT_GLOBAL_PROJECT_ID),
-                    ..Default::default()
-                },
-                true,
+        let created = match self.create_task(
+            crate::TaskCreateInput {
+                title,
+                directive,
+                project_id: Some(DEFAULT_GLOBAL_PROJECT_ID.to_string()),
+                parent_task_id: None,
+                dispatch_purpose: Some(ha_types::DispatchPurpose {
+                    kind: ha_types::DispatchPurposeKind::MemoryAudit,
+                    source_task_id: None,
+                    target_id: Some("memory_rejection_reflection".into()),
+                }),
+                initial_owner: Some(memory_agent_key.clone()),
+                agent_key: Some(memory_agent_key.clone()),
+                task_category: Some(ha_types::TaskCategory::MemoryAudit),
+                workspace_cwd: self.find_project_cwd(DEFAULT_GLOBAL_PROJECT_ID),
+                ..Default::default()
+            },
+            true,
             CreateTrustLevel::Internal,
-            )
-            .ok()?;
+        ) {
+            Ok(created) => created,
+            Err(e) => {
+                eprintln!(
+                    "[ha-runtime] trigger_rejection_habit_reflection create_task failed for agent={memory_agent_key} batch={batch_ids:?}: {e}"
+                );
+                return None;
+            }
+        };
         Some(created.snapshot.task_id)
     }
 

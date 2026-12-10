@@ -30,6 +30,7 @@ import {
   isTaskSucceeded,
   isTaskBlocked,
   isTaskFailed,
+  resolveTaskStatusMeta,
 } from '../../operators/op-table.js';
 import { resolveSessionSurface } from '../../operators/ui-route-table.js';
 
@@ -205,14 +206,11 @@ export function renderNavBreadcrumbBar() {
 
 export function renderEventCardHtml(m, focusClass, attrs) {
   const card = m.data.eventCard || {};
-  const status = String(card.status || 'succeeded').toLowerCase();
-  const statusMeta = status === 'failed'
-    ? { cls: 'is-failed', label: '失败' }
-    : (status === 'stopped'
-      ? { cls: 'is-stopped', label: '已停止' }
-      : (status === 'waiting'
-        ? { cls: 'is-waiting', label: '待处理' }
-        : { cls: 'is-succeeded', label: '已完成' }));
+  const meta = resolveTaskStatusMeta(card.status || 'succeeded');
+  const statusMeta = {
+    cls: meta?.headerCls || 'is-succeeded',
+    label: meta?.headerText || '已完成',
+  };
   const sourceLabel = card.sourceAgent ? formatOwnerLabel(card.sourceAgent) : '';
   const taskId = card.taskId || m.data?.taskId || '';
   const taskTitle = card.taskTitle || taskId;
@@ -634,7 +632,7 @@ export function renderTaskPills(taskPillBarEl) {
     const liveDescendants = descendants.filter((d) => isLiveStatus(d.task.status));
     const treeStatus = selectTaskTreeStatus(root, allTaskList);
     const hasRunning = treeStatus.isLive;
-    const hasBlocked = treeStatus.effectiveStatus === 'blocked';
+    const hasBlocked = isTaskBlocked(treeStatus.effectiveStatus);
     const dot = hasRunning
       ? '<span class="pulse-dot"></span>'
       : (hasBlocked ? '<span class="step-dot fail"></span>' : '<span class="step-dot"></span>');
@@ -661,9 +659,7 @@ export function renderTaskPills(taskPillBarEl) {
       ? (isTaskQueued(root) && !hasRunningDescendant
         ? '排队待执行'
         : (treeStatus.executionPhase?.label || '执行中'))
-      : (treeStatus.effectiveStatus === 'blocked'
-        ? '受阻待协调'
-        : (treeStatus.effectiveStatus === 'waiting' ? '等待补充信息' : (root.semanticStage || root.status)));
+      : (resolveTaskStatusMeta(treeStatus.effectiveStatus)?.headerText || root.semanticStage || root.status);
     return `<button type="button" class="task-pill ${esc(treeStatus.effectiveStatus)}${isOpen ? ' is-open' : ''}" data-pill-task="${esc(root.taskId)}">${dot}<span>${esc(roleTag)}${esc(shortTitle)}</span>${childBadge}<span class="muted">${esc(pillStageText)}</span>${stallPill}${lastActPill}${timer}${caret}</button>`;
   }).join('');
 

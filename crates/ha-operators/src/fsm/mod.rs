@@ -42,13 +42,15 @@ pub mod turn_tool_policy_op;
 pub use approval_policy_op::{
     authorize_approval_resolution, export_approval_authority_matrix_json,
     export_approval_authority_matrix_markdown, is_external_inbound_role_allowed,
-    is_role_workspace_sandbox_unrestricted, lookup_approval_policy, lookup_role_scope_and_tool,
-    resolve_escalation_route, resolve_next_approval_escalation, resolve_role_profile_id,
-    should_extend_sandbox_with_write_scope, ApprovalEscalationStepRule, ApprovalPolicyRule,
-    ApprovalResolutionDirective, ApprovalResolutionRule, ApprovalRouteTarget, ApprovalTrigger,
-    ExecutionScopeKind, ResolvedApprovalEscalation, RoleProfileId, RoleScopeAndToolRule,
-    ToolConfigAuthority, APPROVAL_AUTHORITY_TABLE, APPROVAL_ESCALATION_STEP_TABLE,
-    APPROVAL_RESOLUTION_TABLE, ROLE_SCOPE_AND_TOOL_TABLE,
+    is_role_workspace_sandbox_unrestricted, lookup_approval_kind_event, lookup_approval_policy,
+    lookup_role_scope_and_tool, lookup_scope_visibility, resolve_escalation_route,
+    resolve_next_approval_escalation, resolve_role_profile_id,
+    should_extend_sandbox_with_write_scope, ApprovalEscalationStepRule, ApprovalKindEventRow,
+    ApprovalPolicyRule, ApprovalResolutionDirective, ApprovalResolutionRule, ApprovalRouteTarget,
+    ApprovalTrigger, CrossProjectCoordPolicy, ExecutionScopeKind, ResolvedApprovalEscalation,
+    RoleProfileId, RoleScopeAndToolRule, ScopeVisibilityRule, ToolConfigAuthority,
+    APPROVAL_AUTHORITY_TABLE, APPROVAL_ESCALATION_STEP_TABLE, APPROVAL_KIND_EVENT_TABLE,
+    APPROVAL_RESOLUTION_TABLE, ROLE_SCOPE_AND_TOOL_TABLE, SCOPE_VISIBILITY_TABLE,
 };
 pub use board_fsm_op::{classify_board_lane, BoardLane};
 pub use boot_fsm_op::{
@@ -103,13 +105,19 @@ pub use memory_reconcile_fsm_op::{
     MemoryReconcileRunState,
 };
 pub use object_coupling_table::{
-    evaluate_backend_auto_close_table, evaluate_preserve_ticket_close_table,
+    classify_task_conclusion_chat_source, evaluate_backend_auto_close_table,
+    evaluate_bug_ticket_conservation, evaluate_memory_curation_trigger,
+    evaluate_preserve_ticket_close_table, evaluate_session_chat_visibility,
     evaluate_task_outcome_notification_table, evaluate_turn_end_conservation_table,
-    export_cross_object_coupling_table_json, BackendAutoCloseFacts, CrossObjectExitAction,
-    CrossObjectVerdict, ObjectRelationRule, PreserveTicketCloseFacts, PreserveTicketRule,
-    TaskOutcomeNotifyAction, TaskOutcomeNotifyFacts, TaskOutcomeNotifyRule,
-    TaskOutcomeStatusBucket, TurnEndConservationFacts, TurnEndConservationRule,
-    OBJECT_RELATION_TABLE, PRESERVE_TICKET_CLOSE_TABLE, TASK_OUTCOME_NOTIFICATION_TABLE,
+    export_cross_object_coupling_table_json, resolve_explicit_queue_priority_bonus,
+    BackendAutoCloseFacts, BugTicketConservationFacts, BugTicketConservationRule,
+    CrossObjectExitAction, CrossObjectVerdict, ExplicitPriorityRule, MemoryCurationTriggerFacts,
+    MemoryCurationTriggerRule, MemoryCurationVerdict, ObjectRelationRule, PreserveTicketCloseFacts,
+    PreserveTicketRule, SessionChatSource, SessionChatVisibilityRule, TaskOutcomeNotifyAction,
+    TaskOutcomeNotifyFacts, TaskOutcomeNotifyRule, TaskOutcomeStatusBucket,
+    TurnEndConservationFacts, TurnEndConservationRule, BUG_TICKET_CONSERVATION_TABLE,
+    EXPLICIT_PRIORITY_TABLE, MEMORY_CURATION_TRIGGER_TABLE, OBJECT_RELATION_TABLE,
+    PRESERVE_TICKET_CLOSE_TABLE, SESSION_CHAT_VISIBILITY_TABLE, TASK_OUTCOME_NOTIFICATION_TABLE,
     TURN_END_CONSERVATION_TABLE,
 };
 pub use patrol_fsm_op::{

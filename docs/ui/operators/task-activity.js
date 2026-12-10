@@ -4,7 +4,12 @@
  */
 
 import { esc, formatOwnerLabel } from './task-tree.js';
-import { isTaskQueued, isTaskWaitingOrBlocked } from './op-table.js';
+import {
+  isTaskQueued,
+  isTaskReadyForReview,
+  isTaskRunning,
+  isTaskWaitingOrBlocked,
+} from './op-table.js';
 
 export const STALL_SUSPECT_SECS = 300;
 const LIVE_STATUSES = new Set(['running', 'queued', 'created']);
@@ -66,7 +71,7 @@ function ownActivityIso(task) {
 
 function inferStuckStep(task) {
   if (!task) return '处理中';
-  if (task.status === 'queued') return '排队等待执行槽位';
+  if (isTaskQueued(task)) return '排队等待执行槽位';
   const planSteps = Array.isArray(task.planSteps) ? task.planSteps : [];
   const activeStep = planSteps.find((s) => s?.status === 'in_progress');
   if (activeStep?.title) return `计划步骤：${String(activeStep.title).trim()}`;
@@ -249,8 +254,8 @@ export function resolveBoardLane(task) {
   if (task?.boardLane) return String(task.boardLane);
   if (task?.archived) return 'archived';
   if (task?.stage === 'closed') return 'completed';
-  if (task?.status === 'running') return 'running';
+  if (isTaskRunning(task)) return 'running';
   if (isTaskQueued(task) || isTaskWaitingOrBlocked(task)) return 'waiting';
-  if (task?.status === 'ready_for_review') return 'ready_for_review';
+  if (isTaskReadyForReview(task)) return 'ready_for_review';
   return 'completed';
 }

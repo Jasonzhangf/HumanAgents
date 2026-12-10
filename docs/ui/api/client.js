@@ -312,6 +312,11 @@ export const apiClient = {
   acpCall: (method, params = {}) => defaultNode.acpCall(method, params),
   getUiSchema: () => requestJson('/api/system/ui-schema').catch(() => null),
   getRuntimeStatus: () => requestJson('/api/runtime/status?includeTasks=false'),
+  setPlaygroundDir: (playgroundDir) => requestJson('/api/config/playground', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ playgroundDir }),
+  }),
   getDashboard: ({ statusGroup = 'active', limit = 150, offset = 0 } = {}) => {
     const qs = new URLSearchParams();
     if (statusGroup) qs.set('statusGroup', statusGroup);
@@ -514,7 +519,8 @@ export const apiClient = {
   getTaskTrace: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/trace`),
   getTaskJournal: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/journal`),
   requestRawJson: async (url, opts) => {
-    const res = await fetch(url, opts);
+    const resolved = /^https?:\/\//i.test(String(url || '')) ? url : buildDaemonUrl(url);
+    const res = await fetch(resolved, opts);
     const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
     return { status: res.status, data };
   },

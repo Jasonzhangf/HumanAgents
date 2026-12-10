@@ -231,7 +231,25 @@ impl KernelRuntime {
                 // `holder` is the acting owner's agent key resolved by the turn loop
                 // (`current_owner` / `agent_key` / CEO fallback), i.e. the true resume actor.
                 let actor = holder;
-                if let Err(e) = self.resume_task_by_actor(tid, actor) {
+                let is_manager = matches!(
+                    ha_types::ConsoleAgentRole::from_agent_key(holder),
+                    ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+                );
+                let resume_res = if is_manager
+                    && (existing.snapshot.archived
+                        || existing.snapshot.stage == Some(TaskStage::Closed)
+                        || existing.snapshot.status.is_terminal())
+                {
+                    if existing.snapshot.archived {
+                        if let Err(e) = self.set_task_archived(tid, false) {
+                            return Some(err(e.to_string()));
+                        }
+                    }
+                    self.reopen_task_by_actor(tid, actor)
+                } else {
+                    self.resume_task_by_actor(tid, actor)
+                };
+                if let Err(e) = resume_res {
                     return Some(err(e.to_string()));
                 }
                 // Directive write runs **after** the state gate passed: a rejected resume can no
@@ -438,9 +456,10 @@ impl KernelRuntime {
                     upd.insert("directive".into(), serde_json::Value::String(d.to_string()));
                 }
                 if let Some(s) = call.arguments.get("stage").and_then(|v| v.as_str()) {
-                    // Single-owner terminal state gate (`BUG-0025`): delegates to
-                    // `ha_operators::fsm::evaluate_task_stage_update`, sharing the same
-                    // `is_closed_or_terminal` predicate as `evaluate_task_transition(Resume)`.
+                    let is_manager = matches!(
+                        ha_types::ConsoleAgentRole::from_agent_key(holder),
+                        ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+                    );
                     match ha_operators::fsm::evaluate_task_stage_update(
                         &existing_task.snapshot,
                         s,
@@ -449,6 +468,17 @@ impl KernelRuntime {
                             upd.insert("stage".into(), serde_json::Value::String(stage_str));
                         }
                         Ok(None) => {}
+                        Err(_) if is_manager => {
+                            if existing_task.snapshot.archived {
+                                if let Err(e) = self.set_task_archived(tid, false) {
+                                    return Some(err(e.to_string()));
+                                }
+                            }
+                            if let Err(e) = self.reopen_task_by_actor(tid, holder) {
+                                return Some(err(e.to_string()));
+                            }
+                            upd.insert("stage".into(), serde_json::Value::String(s.trim().to_ascii_lowercase()));
+                        }
                         Err(msg) => return Some(err(msg)),
                     }
                 }
@@ -501,9 +531,18 @@ impl KernelRuntime {
                             .collect()
                     })
                     .unwrap_or_default();
+                let focus = call
+                    .arguments
+                    .get("focus")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(f) = focus {
+                    self.set_task_live_focus(target_tid, f);
+                }
                 match self.update_task_plan_steps(target_tid, parsed) {
                     Ok(t) => Some(ok(
-                        json!({ "ok": true, "planSteps": t.snapshot.plan_steps }).to_string(),
+                        json!({ "ok": true, "focus": focus, "planSteps": t.snapshot.plan_steps }).to_string(),
                     )),
                     Err(e) => Some(err(e.to_string())),
                 }

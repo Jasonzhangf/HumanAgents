@@ -83,9 +83,27 @@ impl KernelRuntime {
         let Some(snap) = snap_opt else {
             return;
         };
-        // Internal subagents whose parent orchestrator is still live roll up into their parent's
-        // summary; top-level / explicit / CEO turns always advance the Explicit/CEO session.
-        if has_live_parent && snap.subagent_role.is_some() {
+        // Table-driven Session Chat Purity: only direct user-facing Explicit/CEO task conclusions
+        // may enter the Explicit/CEO Session chat. Memory Agent audits, internal Ticket/Implicit
+        // lifecycles, and subagent tasks NEVER leak into the user's Session conversation.
+        let task_owner_key = snap
+            .agent_key
+            .as_deref()
+            .or(snap.current_owner.as_deref())
+            .unwrap_or("");
+        let task_role = ha_types::ConsoleAgentRole::from_agent_key(task_owner_key);
+        let is_internal_ticket_task = snap.ticket_id.is_some()
+            || snap.title.starts_with("Ticket [")
+            || snap.title.starts_with("[记忆审计:");
+        let chat_source = ha_operators::fsm::classify_task_conclusion_chat_source(
+            task_role,
+            snap.subagent_role.is_some(),
+            has_live_parent,
+            is_internal_ticket_task,
+        );
+        if ha_operators::fsm::evaluate_session_chat_visibility(chat_source)
+            != ha_operators::fsm::CrossObjectVerdict::Allow
+        {
             return;
         }
         let hub = self.resolve_registered_explicit_hub(&snap);

@@ -7,6 +7,7 @@
 import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 import { esc, formatOwnerLabel } from '../operators/task-tree.js';
+import { classifyApprovalItemKind } from '../operators/op-table.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
 import { withPreservedScroll } from '../operators/scroll-preserve.js';
 import { deferIfEditing } from '../operators/render-guard.js';
@@ -32,10 +33,7 @@ function extractOutsideWorkspacePath(reason) {
 }
 
 function classifyApprovalItem(item) {
-  const opts = Array.isArray(item.options) ? item.options.filter((o) => String(o || '').trim()) : [];
-  if (item.kind === 'permission') return 'permission';
-  if (opts.length > 0) return 'decision';
-  return 'task';
+  return classifyApprovalItemKind(item);
 }
 
 function computeInboxSignature(data, selectedTicketKey, filterCat) {

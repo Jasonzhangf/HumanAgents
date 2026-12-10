@@ -85,14 +85,6 @@ impl KernelRuntime {
                         target_pid_str,
                         ha_types::ConsoleAgentRole::Explicit,
                     );
-                    let caller_label = ha_types::display_name_for_agent_key(holder);
-                    self.append_chat(
-                        "user",
-                        &format!("[来自 {caller_label} 跨项目挂单] {directive}"),
-                        Some(&target_explicit),
-                        None,
-                        &[],
-                    );
                     (holder.to_string(), Some(target_explicit))
                 } else {
                     let eff_agent = if matches!(

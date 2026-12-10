@@ -1,8 +1,8 @@
 ---
 module: events
 mode: manual
-updated_at: 2026-12-10T12:17:08Z
-verified_commit: 9122cca81
+updated_at: 2026-12-10T13:36:44Z
+verified_commit: b70b98fdc
 source_paths:
   - crates/ha-runtime/src/task_lifecycle/
   - crates/ha-runtime/src/patrol_timer_runtime/

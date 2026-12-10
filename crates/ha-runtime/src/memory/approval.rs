@@ -78,6 +78,7 @@ impl KernelRuntime {
     /// abstractions, reusable methods, and architecture rules proposed by the Memory Agent belong
     /// in the approval queue.
     pub fn run_daily_midnight_consolidation(&self) -> Option<MemoryEntry> {
+        self.cleanup_expired_playground_tmp();
         // The Option is prompt text, not a persistence receipt; system_metrics.rs records the
         // real archive failures, so this entry point only requests the sample archive.
         self.record_periodic_host_resource_summary("midnight_consolidation");
@@ -199,20 +200,24 @@ impl KernelRuntime {
         closed: &ha_types::TaskSnapshot,
         outcome: &str,
     ) -> Result<Option<String>, crate::KernelError> {
-        if outcome != "succeeded" {
-            return Ok(None);
-        }
-        if closed.parent_task_id.is_some() {
-            return Ok(None);
-        }
-        if closed.creator_id.as_deref() != Some("user") {
-            return Ok(None);
-        }
-        // Only major/root tasks enqueue into Memory Agent's inbox; skip small subagent child tasks.
-        if closed.parent_task_id.is_some() || closed.subagent_role.is_some() {
-            return Ok(None);
-        }
-        if closed.skips_memory_curation() {
+        let has_substantive_delivery = closed
+            .checkpoint
+            .as_ref()
+            .map(|c| !c.summary.trim().is_empty())
+            .unwrap_or(false)
+            || !closed.output.trim().is_empty();
+        let verdict = ha_operators::fsm::evaluate_memory_curation_trigger(
+            ha_operators::fsm::MemoryCurationTriggerFacts {
+                outcome_is_succeeded: outcome == "succeeded",
+                stage_is_closed: closed.stage == Some(ha_types::TaskStage::Closed),
+                is_top_level_user_task: closed.parent_task_id.is_none()
+                    && closed.subagent_role.is_none()
+                    && closed.creator_id.as_deref() == Some("user"),
+                skips_memory_curation: closed.skips_memory_curation(),
+                has_substantive_delivery,
+            },
+        );
+        if verdict != ha_operators::fsm::MemoryCurationVerdict::AllowBackgroundSilent {
             return Ok(None);
         }
         let marker = format!("[记忆审计:{}]", closed.task_id);

@@ -291,6 +291,7 @@ pub fn build_router_with_options(
         .route("/api/patrol/sources/{id}", axum::routing::delete(routes::api::delete_patrol_source))
         .route("/api/patrol/silences", get(routes::api::get_patrol_silences).post(routes::api::post_patrol_silence))
         .route("/api/safety-guard", get(routes::api::get_safety_guard).put(routes::api::put_safety_guard))
+        .route("/api/config/playground", get(routes::api::get_playground_config).put(routes::api::put_playground_config))
         .route("/api/safety-guard/reset", post(routes::api::post_safety_guard_reset))
         .route("/api/safety-guard/test", post(routes::api::post_safety_guard_test))
         .route("/api/zterm/logout", post(routes::api::post_zterm_logout))

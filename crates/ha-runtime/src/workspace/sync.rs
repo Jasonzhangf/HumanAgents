@@ -455,6 +455,12 @@ impl KernelRuntime {
         for p in &registered_allowed_paths {
             push_unique(&mut effective_sandbox.extra_allowed_paths, p);
         }
+        // Auto-grant configured Playground directory so agents never hit permission prompts
+        // when creating isolated worktrees, build caches, or temporary scratch files.
+        let pg_dir = self.playground_dir();
+        if let Some(pg_str) = pg_dir.to_str() {
+            push_unique(&mut effective_sandbox.extra_allowed_paths, pg_str);
+        }
 
         let mut effective_allowed_paths: Vec<String> = Vec::new();
         if let Some(ref primary) = primary_path {

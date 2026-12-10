@@ -647,7 +647,7 @@ mod tests {
             .is_empty());
 
         // 2) First major root task enqueues into Memory inbox and wakes idle Memory Agent (1 task)
-        let root1 = rt
+        let mut root1 = rt
             .create_task(
                 crate::TaskCreateInput {
                     title: "Major feature A".into(),
@@ -660,6 +660,8 @@ mod tests {
                 crate::CreateTrustLevel::Internal,
             )
             .unwrap();
+        root1.snapshot.stage = Some(ha_types::TaskStage::Closed);
+        root1.snapshot.output = "Major feature A delivered".into();
         let mem_tid1 = rt
             .activate_memory_agent_for_closed_task(&root1.snapshot, "succeeded")
             .expect("activate memory audit")
@@ -671,7 +673,7 @@ mod tests {
         }
 
         // 3) Second major root task enqueues into Memory inbox WITHOUT spawning a 2nd concurrent Memory task!
-        let root2 = rt
+        let mut root2 = rt
             .create_task(
                 crate::TaskCreateInput {
                     title: "Major feature B".into(),
@@ -684,6 +686,8 @@ mod tests {
                 crate::CreateTrustLevel::Internal,
             )
             .unwrap();
+        root2.snapshot.stage = Some(ha_types::TaskStage::Closed);
+        root2.snapshot.output = "Major feature B delivered".into();
         assert!(
             rt.activate_memory_agent_for_closed_task(&root2.snapshot, "succeeded")
                 .expect("activate memory audit")

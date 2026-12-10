@@ -404,6 +404,32 @@ async fn task_close_memory_inbox_write_failure_is_isolated() {
     fixture.assert_success_branch(&good, &mut events);
 }
 
+// Give the linked task the same substantive delivery a completed turn would persist.
+fn commit_project_delivery(fixture: &Fixture, root: &TaskSnapshot) {
+    ha_operators::checkpoint_op::commit_checkpoint(
+        &fixture.rt.store,
+        &root.task_id,
+        ha_operators::checkpoint_op::CommitCheckpointInput {
+            outcome: "succeeded".into(),
+            summary: "Project findings delivered".into(),
+            turn_count: 1,
+            compressed: None,
+            recovery_state: None,
+        },
+    )
+    .expect("commit real substantive delivery checkpoint");
+    let durable = fixture
+        .rt
+        .store
+        .rebuild_task_snapshot(&root.task_id)
+        .expect("durable task snapshot");
+    assert_eq!(
+        durable.checkpoint.as_ref().map(|c| c.summary.as_str()),
+        Some("Project findings delivered")
+    );
+    assert_ne!(durable.stage, Some(TaskStage::Closed));
+}
+
 #[tokio::test]
 async fn ticket_resolve_memory_inbox_write_failure_is_isolated() {
     if replay_with_stderr(
@@ -414,6 +440,7 @@ async fn ticket_resolve_memory_inbox_write_failure_is_isolated() {
     }
     let fixture = Fixture::new().await;
     let bad = fixture.root("Linked project report with unavailable inbox");
+    commit_project_delivery(&fixture, &bad);
     let bad_ticket = fixture.mint_ticket(&bad);
     fixture.inject_directory();
     let mut events = fixture.rt.subscribe_events();
@@ -421,6 +448,7 @@ async fn ticket_resolve_memory_inbox_write_failure_is_isolated() {
     fixture.assert_failed_branch(&bad, &mut events);
     fixture.restore_directory();
     let good = fixture.root("Linked project report with durable inbox");
+    commit_project_delivery(&fixture, &good);
     let good_ticket = fixture.mint_ticket(&good);
     let mut events = fixture.rt.subscribe_events();
     fixture.close(&good, Some(&good_ticket)).await;
@@ -1947,6 +1975,224 @@ fn policy_override_inbox_write_failure_preserves_effective_policy() {
     println!(
         "BUG0103 policy override recovery item={} disk_id={}",
         retried[0].id, retried[0].id
+    );
+}
+
+// Capture the production diagnostic in a separate process without a runtime logging hook.
+fn replay_rejection_reflection_with_stderr(name: &str) -> bool {
+    if std::env::var("BUG0103_REJECTION_REFLECTION_CHILD").as_deref() == Ok(name) {
+        return false;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env("BUG0103_REJECTION_REFLECTION_CHILD", name)
+        .output()
+        .expect("run real rejection-reflection child test");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    print!("{stdout}");
+    eprint!("{stderr}");
+    assert!(
+        output.status.success(),
+        "real kernel child failed: {}",
+        output.status
+    );
+    let expected = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("BUG0103 expected_error="))
+        .expect("actual rename failure reason");
+    let evidence = stdout
+        .lines()
+        .find(|line| line.starts_with("BUG0103 rejection reflection failure evidence "))
+        .expect("rejection-reflection failure evidence line");
+    let agent = evidence
+        .split_whitespace()
+        .find_map(|part| part.strip_prefix("agent="))
+        .expect("evidence agent");
+    let batch = evidence
+        .split_whitespace()
+        .find_map(|part| part.strip_prefix("batch="))
+        .expect("evidence rejected sample ID");
+    let diagnostic = stderr
+        .lines()
+        .find(|line| {
+            line.contains("trigger_rejection_habit_reflection inbox enqueue failed")
+                && line.contains(agent)
+                && line.contains(batch)
+        })
+        .expect("enqueue failure must record the original error with agent and batch context");
+    assert!(
+        diagnostic.contains(expected),
+        "original IO/OS error must survive: {diagnostic}"
+    );
+    true
+}
+
+// A failed Inbox rename must leave the real rejected sample unwatermarked and retryable.
+#[test]
+fn rejection_reflection_inbox_write_failure_preserves_unwatermarked_batch() {
+    if replay_rejection_reflection_with_stderr(
+        "rejection_reflection_inbox_write_failure_preserves_unwatermarked_batch",
+    ) {
+        return;
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _runtime_guard = runtime.enter();
+    let fixture = runtime.block_on(Fixture::new());
+    let memory_key = ha_types::agent_key_for_project(
+        ha_types::DEFAULT_GLOBAL_PROJECT_ID,
+        ha_types::ConsoleAgentRole::Memory,
+    );
+    let sample = fixture.rt.propose_memory_for_approval(
+        ha_types::MemoryTargetScope::ProjectMemory,
+        Some(&fixture.pid),
+        None,
+        "单次交付过程记录",
+        "本轮完成文件核对和构建，未抽象为可复用的规则。",
+    );
+    assert!(fixture.rt.resolve_pending_memory(&sample.id, false));
+    let pending_path = fixture.rt.config.data_root.join("memory/pending.jsonl");
+    let pending_before = std::fs::read(&pending_path).expect("read real rejected-sample journal");
+    let rows_before: Vec<Value> = String::from_utf8(pending_before.clone())
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(rows_before.iter().any(|row| {
+        row["kind"] == "memory.removed"
+            && row["data"]["id"] == sample.id
+            && row["data"]["trackReflection"] == true
+    }));
+    assert!(!rows_before
+        .iter()
+        .any(|row| row["kind"] == "memory.rejection_reflected"));
+    let tasks_before: Vec<String> = fixture
+        .rt
+        .list_tasks(None)
+        .into_iter()
+        .map(|t| t.snapshot.task_id)
+        .collect();
+    fixture.inject_directory();
+    let mut events = fixture.rt.subscribe_events();
+    let failed = fixture.rt.trigger_rejection_habit_reflection();
+    let items = fixture.rt.list_inbox_items(None, None, true);
+    let published = inbox_events(&mut events);
+    let tasks_after: Vec<String> = fixture
+        .rt
+        .list_tasks(None)
+        .into_iter()
+        .map(|t| t.snapshot.task_id)
+        .collect();
+    let pending_after = std::fs::read(&pending_path).unwrap();
+    println!(
+        "BUG0103 rejection reflection failure evidence agent={} batch={} result={failed:?} items={} events={} tasks_before={} tasks_after={} journalUnchanged={}",
+        memory_key, sample.id, items.len(), published.len(), tasks_before.len(), tasks_after.len(),
+        pending_before == pending_after
+    );
+    assert!(
+        failed.is_none(),
+        "failed enqueue must not create a reflection task: {failed:?}"
+    );
+    assert!(
+        items.is_empty(),
+        "failed enqueue must not publish a live ghost: {items:?}"
+    );
+    assert!(
+        published.is_empty(),
+        "failed enqueue must not emit inbox.updated: {published:?}"
+    );
+    assert_eq!(
+        tasks_after, tasks_before,
+        "failed enqueue must create no task"
+    );
+    assert_eq!(
+        pending_after, pending_before,
+        "failed enqueue must leave the batch unwatermarked"
+    );
+    assert!(
+        fixture.inbox_path().is_dir(),
+        "failed rename must not publish disk JSON"
+    );
+    assert!(std::fs::read_dir(fixture.inbox_path())
+        .unwrap()
+        .next()
+        .is_none());
+
+    fixture.restore_directory();
+    let task_id = fixture
+        .rt
+        .trigger_rejection_habit_reflection()
+        .expect("the same rejected sample must dispatch after disk recovery");
+    let recovered = fixture.rt.list_inbox_items(None, None, true);
+    assert_eq!(
+        recovered.len(),
+        1,
+        "recovery must persist only one Inbox item"
+    );
+    let item = &recovered[0];
+    assert_eq!(item.target_agent_key, memory_key);
+    assert_eq!(item.category, InboxCategory::Memory);
+    assert_eq!(item.status, InboxItemStatus::Queued);
+    assert_eq!(
+        item.dedupe_key.as_deref(),
+        Some("memory_rejection_reflection")
+    );
+    let disk_bytes = std::fs::read(fixture.inbox_path()).unwrap();
+    let on_disk: Vec<AgentInboxItem> = serde_json::from_slice(&disk_bytes).unwrap();
+    assert_eq!(on_disk.len(), 1);
+    assert_eq!(
+        serde_json::to_value(&on_disk[0]).unwrap(),
+        serde_json::to_value(item).unwrap()
+    );
+    let published = inbox_events(&mut events);
+    assert_eq!(
+        published.len(),
+        1,
+        "recovery must publish exactly one Inbox event"
+    );
+    assert_eq!(published[0]["data"]["itemId"], item.id);
+    let task = fixture
+        .rt
+        .get_task(&task_id)
+        .expect("durable reflection task");
+    assert_eq!(
+        task.snapshot.agent_key.as_deref(),
+        Some(memory_key.as_str())
+    );
+    assert!(task.snapshot.directive.contains(&sample.id));
+    let tasks = fixture.rt.list_tasks(None);
+    assert_eq!(
+        tasks.len(),
+        tasks_before.len() + 1,
+        "recovery must create exactly one task"
+    );
+    let recovered_journal = std::fs::read(&pending_path).unwrap();
+    let rows: Vec<Value> = String::from_utf8(recovered_journal.clone())
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let watermarks: Vec<&Value> = rows
+        .iter()
+        .filter(|row| row["kind"] == "memory.rejection_reflected")
+        .collect();
+    assert_eq!(watermarks.len(), 1);
+    assert_eq!(watermarks[0]["data"]["ids"], json!([sample.id]));
+    assert!(fixture.rt.trigger_rejection_habit_reflection().is_none());
+    assert_eq!(std::fs::read(fixture.inbox_path()).unwrap(), disk_bytes);
+    assert_eq!(std::fs::read(&pending_path).unwrap(), recovered_journal);
+    assert_eq!(fixture.rt.list_inbox_items(None, None, true).len(), 1);
+    assert_eq!(fixture.rt.list_tasks(None).len(), tasks.len());
+    assert!(
+        inbox_events(&mut events).is_empty(),
+        "repeat must emit no duplicate event"
+    );
+    println!(
+        "BUG0103 rejection reflection recovery batch={} item={} disk_id={} task={} events=1 watermarks=1 repeatDuplicates=0",
+        sample.id, item.id, on_disk[0].id, task_id
     );
 }
 
