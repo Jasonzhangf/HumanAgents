@@ -23,6 +23,7 @@ import {
 } from '../operators/shell-tool.js';
 import { renderCheckpoint3LayerItem } from '../components/win-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
+import { isTaskLive } from '../operators/op-table.js';
 
 export function renderRegistryTree(key, value, openByDefault = false, depth = 0) {
   if (value === null || value === undefined || typeof value === 'number' || typeof value === 'boolean') {
@@ -187,7 +188,7 @@ function buildCallChainPaneHtml(centerTaskId, activeAgentKey) {
     const agentTasks = allList
       .filter((t) => t.agentKey === activeAgentKey || t.currentOwner === activeAgentKey)
       .sort((a, b) => Date.parse(b.updatedAt || b.createdAt || '') - Date.parse(a.updatedAt || a.createdAt || ''));
-    cur = agentTasks.find((t) => ['running', 'queued', 'waiting', 'blocked'].includes(t.status)) || agentTasks[0] || null;
+    cur = agentTasks.find((t) => isTaskLive(t) && t.status !== 'created') || agentTasks[0] || null;
   }
   if (!cur) {
     return '<div class="muted" style="font-size:11px;padding:8px 4px;">暂无调用链</div>';

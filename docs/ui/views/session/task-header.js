@@ -22,6 +22,7 @@ import {
 import { captureFoldState, restoreFoldState } from '../../operators/fold-state.js';
 import { captureScrollState, restoreScrollState } from '../../operators/scroll-preserve.js';
 import { captureWaitingInputFocus, restoreWaitingInputFocus } from './composer-bar.js';
+import { isTaskActiveRun } from '../../operators/op-table.js';
 
 export function currentNavLabel() {
   if (state.viewMode === 'global-dashboard') return '全局 Dashboard';
@@ -664,7 +665,7 @@ export function renderTaskPills(taskPillBarEl) {
               const cTimer = child.status === 'running'
                 ? `<span class="live-timer" data-started-at="${esc(child.createdAt)}">${formatElapsed(child.createdAt)}</span>`
                 : '';
-              const cLastAct = ['running', 'queued', 'created'].includes(child.status)
+              const cLastAct = isTaskActiveRun(child)
                 ? renderLastActivitySpanHtml(child, allTaskList, { prefix: '最近 ', compact: true })
                 : '';
               const indentStyle = depth > 0 ? ` style="margin-left:${Math.min(depth, 3) * 14}px"` : '';

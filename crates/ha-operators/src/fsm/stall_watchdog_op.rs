@@ -39,6 +39,7 @@ const ALL_STALL_WATCHDOG_OPS: &[StallWatchdogOp] = &[
     StallWatchdogOp::AbortAndEscalate,
 ];
 
+// @table:transitions object=Stall module=stall-watchdog initial=ActiveHealthy,StalledRetryable,StalledExhausted terminal=ActiveHealthy,StalledExhausted
 const STALL_WATCHDOG_TRANSITIONS: &[TransitionRule<StallWatchdogState, StallWatchdogOp>] = &[
     TransitionRule::new(
         StallWatchdogState::ActiveHealthy,
@@ -57,6 +58,7 @@ const STALL_WATCHDOG_TRANSITIONS: &[TransitionRule<StallWatchdogState, StallWatc
     ),
 ];
 
+// @table:decisions object=StallWatchdog module=stall-watchdog
 const STALL_WATCHDOG_DISPATCH_TABLE: &[(StallWatchdogState, StallWatchdogOp)] = &[
     (StallWatchdogState::ActiveHealthy, StallWatchdogOp::Noop),
     (StallWatchdogState::StalledRetryable, StallWatchdogOp::SelfWake),
@@ -158,6 +160,7 @@ const ALL_ZOMBIE_COORD_OPS: &[ZombieCoordOp] = &[
     ZombieCoordOp::ConvergeFailed,
 ];
 
+// @table:transitions object=ZombieCoord module=stall-watchdog initial=FreshOrHumanWait,CooldownActive,ReadyWakeOwner,ReadyEscalateCeo,ExhaustedTimeout terminal=FreshOrHumanWait,CooldownActive,ExhaustedTimeout
 const ZOMBIE_COORD_TRANSITIONS: &[TransitionRule<ZombieCoordState, ZombieCoordOp>] = &[
     TransitionRule::new(
         ZombieCoordState::FreshOrHumanWait,
@@ -186,6 +189,7 @@ const ZOMBIE_COORD_TRANSITIONS: &[TransitionRule<ZombieCoordState, ZombieCoordOp
     ),
 ];
 
+// @table:decisions object=ZombieCoord module=stall-watchdog
 const ZOMBIE_COORD_DISPATCH_TABLE: &[(ZombieCoordState, ZombieCoordOp)] = &[
     (ZombieCoordState::FreshOrHumanWait, ZombieCoordOp::Noop),
     (ZombieCoordState::CooldownActive, ZombieCoordOp::Noop),

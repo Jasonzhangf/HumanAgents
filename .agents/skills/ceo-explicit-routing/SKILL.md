@@ -31,3 +31,18 @@ description: CEO 与显式 Agent 的接单、已注册项目核查、远端/本�
    - 所有巡检内容（`checkPrompt`）必须包含可执行的 **action items**，明确：① **遇到什么情况做什么事**（正常静默 / 异常查重登记 Bug 并投递 / 自愈）；② **什么时候更新巡检目标、巡检提示词（`patrol.update`）与任务计划（`plan.update` / `task.update`）**。
 4. 用户纠偏时使用 steer 转向，不丢弃上下文；隐式 Agent 需要用户输入或审批时做好 relay。
 5. 交付前对照用户最新指令验收 checkpoint 与证据。
+
+## 三、全局角色权限矩阵与只读/可写分工铁律（CEO 与显式 Agent 必读）
+
+| 角色 | 读写权限 | 工具范围 | 职责边界与报错处置 |
+|---|---|---|---|
+| `CEO` / `Explicit`（显式 Agent） | 可读可写（无路径沙箱限制） | 全量常规工具 + 审批/人机交互（`ask.user`） | 仅靠提示词引导「只做规划、派发与验收，不亲自下场改代码」；工程实施一律派发给 `<projectId>:implicit`；真正需人类拍板直调 `ask.user` |
+| `Implicit`（隐式编排） | 可读可写 | 全量编排、读写、Shell 与子 Agent 派发 | 负责拆解并发 DAG，按「只读探索/规划 → Worker 写执行 → Reviewer 只读审查」推进交付 |
+| `Worker`（执行器） | 可读可写（默认全功能） | 全量读写、Shell、代码检索、网络、远端与浏览器工具（仅隐藏少数流程控制内部工具如 `task.create`/`ticket.create`/`ask.user`） | 一切写代码、改文件、构建、测试与提交的唯一执行者 |
+| `Planner`（规划器） | 严格只读（设计如此） | 全量只读与 Shell 查证（无 `write_file`/`edit_file`） | 只负责产出机械执行计划；若 Planner 回报「自己只有只读权限」，这是预期设计而非故障——严禁给 Planner 申请写权限或当阻塞上报，写工作必须交由 `Implicit` → `Worker` 执行 |
+| `Reviewer` / `Auditor`（审查/审计） | 严格只读（设计如此） | 全量只读查证 + `review.write_report`（仅 Reviewer） | 只做独立审查/审计并落盘报告，严禁改业务代码；发现缺陷打回交 `Worker` 修复 |
+| `Memory`（记忆） | 只读源码 + 记忆提案 | 无工作区路径沙箱拦截 | 负责整理项目/跨项目记忆，不阻断主线交付 |
+
+1. **只有 Planner（以及 Reviewer/Auditor）要求严格只读；Worker 与其他执行角色全部可读可写且工具齐全**（仅隐藏少数控制流程的内部工具）。
+2. **Planner 报「只有只读权限」绝不是阻塞或缺陷**：显式 Agent 与 CEO 必须清楚 Planner 本来就是只读做计划的，所有写工作由 `Worker` 承担；收到此类回报时直接让 `<projectId>:implicit` 按计划派 `Worker` 执行，严禁卡死或向上级/人类申请写权限。
+3. **显式 Agent 派单时必须把只读与可写流程讲清楚**：发给 `<projectId>:implicit` 的合同中须明确区分只读阶段（探索/Planner 规划/Reviewer 审查）与可写阶段（Worker 实施与验证），不得把写代码任务误派给只读角色。

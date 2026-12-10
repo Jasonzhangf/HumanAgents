@@ -4,6 +4,7 @@
  */
 
 import { esc, formatOwnerLabel } from './task-tree.js';
+import { isTaskQueued, isTaskWaitingOrBlocked } from './op-table.js';
 
 export const STALL_SUSPECT_SECS = 300;
 const LIVE_STATUSES = new Set(['running', 'queued', 'created']);
@@ -249,7 +250,7 @@ export function resolveBoardLane(task) {
   if (task?.archived) return 'archived';
   if (task?.stage === 'closed') return 'completed';
   if (task?.status === 'running') return 'running';
-  if (['created', 'queued', 'waiting', 'blocked'].includes(task?.status)) return 'waiting';
+  if (isTaskQueued(task) || isTaskWaitingOrBlocked(task)) return 'waiting';
   if (task?.status === 'ready_for_review') return 'ready_for_review';
   return 'completed';
 }

@@ -12,6 +12,7 @@ import {
   selectAgentStatus,
   selectProjectStatus,
 } from '../operators/status-selector.js';
+import { isTaskLive, isTaskQueued } from '../operators/op-table.js';
 
 export function taskBelongsToProject(t, p, isGlobal) {
   if (isGlobal) {
@@ -128,7 +129,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
                 })
                 .sort((x, y) => Date.parse(y.updatedAt || y.createdAt || '') - Date.parse(x.updatedAt || x.createdAt || ''))
             : [];
-          const liveAuditorTasks = projAuditorTasks.filter((t) => ['running', 'queued', 'created', 'waiting', 'blocked'].includes(t.status));
+          const liveAuditorTasks = projAuditorTasks.filter((t) => isTaskLive(t));
           const recentAuditorTasks = projAuditorTasks.filter((t) => !liveAuditorTasks.includes(t)).slice(0, 2);
           const liveAgentTasks = isImplicit
             ? agentStatus.activeTasks.filter((rt) => !isIndependentAuditRole(rt))
@@ -168,7 +169,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
             : ((isAuditor && (liveAuditorTasks.length > 0 || recentAuditorTasks.length > 0))
               ? `<div class="implicit-rt-list">${[...liveAuditorTasks, ...recentAuditorTasks].map((rt) => {
                   const isRun = rt.status === 'running';
-                  const isQueue = ['queued', 'created'].includes(rt.status);
+                  const isQueue = isTaskQueued(rt);
                   const rtAct = state.viewMode === 'agent' && state.selectedTaskId === rt.taskId;
                   const dotCls = isRun ? 'rt-dot live' : (isQueue ? 'rt-dot queued' : 'rt-dot');
                   const stText = isRun ? '运行中' : (isQueue ? '排队中' : (rt.status === 'succeeded' ? '已完成' : '已结束'));
@@ -218,13 +219,13 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
             const matched = allProjTasks
               .filter(matcher)
               .sort((a, b) => Date.parse(b.updatedAt || b.createdAt || '') - Date.parse(a.updatedAt || a.createdAt || ''));
-            const liveList = matched.filter((t) => ['running', 'queued', 'created', 'waiting', 'blocked'].includes(t.status));
+            const liveList = matched.filter((t) => isTaskLive(t));
             const recentDone = matched.filter((t) => !liveList.includes(t)).slice(0, 2);
             if (liveList.length === 0 && recentDone.length === 0) return '';
             const visible = [...liveList, ...recentDone];
             const rowsHtml = visible.map((rt) => {
               const isRun = rt.status === 'running';
-              const isQueue = ['queued', 'created'].includes(rt.status);
+              const isQueue = isTaskQueued(rt);
               const rtAct = state.viewMode === 'agent' && state.selectedTaskId === rt.taskId;
               const dotCls = isRun ? 'rt-dot live' : (isQueue ? 'rt-dot queued' : 'rt-dot');
               const stText = isRun ? '运行中' : (isQueue ? '排队中' : (rt.status === 'succeeded' ? '已完成' : '已结束'));
@@ -475,7 +476,7 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
         if (!state.collapsedRemoteAgents) state.collapsedRemoteAgents = new Set();
         const liveTasksForRemoteAgent = (agentKey) => rTasks.filter((t) => {
           if (t.archived || t.stage === 'closed') return false;
-          if (!['created', 'queued', 'running', 'waiting', 'blocked'].includes(t.status)) return false;
+          if (!isTaskLive(t)) return false;
           return t.agentKey === agentKey;
         });
         const formatRemoteAgentBadge = (a, agentTasks) => {

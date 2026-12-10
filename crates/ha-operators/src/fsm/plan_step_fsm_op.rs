@@ -23,6 +23,7 @@ pub(crate) const ALL_PLAN_STEP_OPS: &[PlanStepOp] = &[
     PlanStepOp::Remove,
 ];
 
+// @table:transitions object=PlanStep module=plan-step initial=Pending,Failed terminal=Done,Skipped,Removed
 pub(crate) const PLAN_STEP_TRANSITIONS: &[TransitionRule<PlanStepStatus, PlanStepOp>] = &[
     TransitionRule::new(PlanStepStatus::Pending, PlanStepOp::Start, PlanStepStatus::InProgress),
     TransitionRule::new(PlanStepStatus::Edited, PlanStepOp::Start, PlanStepStatus::InProgress),

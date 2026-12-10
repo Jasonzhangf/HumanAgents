@@ -124,6 +124,7 @@ pub(crate) const ALL_TURN_OPS: &[TurnOp] = &[
     TurnOp::Finalize,
 ];
 
+// @table:transitions object=TurnLoop module=turn-loop initial=Preparing,CallingModel,ExecutingTools,RecoveringEmptyResponse,NudgingExitContract,Finalizing,Unknown terminal=Done,Failed,Aborted
 pub(crate) const TURN_TRANSITIONS: &[TransitionRule<TurnLoopState, TurnOp>] = &[
     TransitionRule::new(TurnLoopState::Preparing, TurnOp::CompactContext, TurnLoopState::Preparing),
     TransitionRule::new(TurnLoopState::CallingModel, TurnOp::CompactContext, TurnLoopState::CallingModel),

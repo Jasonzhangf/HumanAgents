@@ -660,7 +660,13 @@ impl KernelRuntime {
                     .append(&self.store.journal_path(&tid), "task.startup_self_check", sm);
                 // Memory truth on daemon restart: the old process is gone, so no task is
                 // running or holding a live lease until explicitly re-enqueued below.
-                snap.status = TaskStatus::Stopped;
+                if let Ok(plan) = ha_operators::fsm::evaluate_task_transition(
+                    &snap,
+                    ha_operators::fsm::TaskOp::Stop,
+                    &ha_operators::fsm::TaskOpContext::default(),
+                ) {
+                    snap.status = plan.next_status;
+                }
                 snap.active_lease = None;
             }
             self.state

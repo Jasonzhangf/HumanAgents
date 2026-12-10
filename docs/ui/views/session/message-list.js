@@ -17,6 +17,7 @@ import { captureFoldState, restoreFoldState } from '../../operators/fold-state.j
 import { captureScrollState, restoreScrollState } from '../../operators/scroll-preserve.js';
 import { createStickyScrollController } from '../../operators/chat-scroll.js';
 import { deferIfEditing } from '../../operators/render-guard.js';
+import { isTaskLive } from '../../operators/op-table.js';
 
 let _sessionScrollCtrl = null;
 function getSessionScrollController() {
@@ -573,7 +574,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       <div class="archive-search-results" data-archive-results="session"></div>`
     : '';
   if (!state.focusedJournalHtmlByTask) state.focusedJournalHtmlByTask = new Map();
-  const isFocusedRunning = Boolean(focusedTask && ['running', 'queued', 'waiting', 'blocked'].includes(focusedTask.status));
+  const isFocusedRunning = Boolean(focusedTask && isTaskLive(focusedTask) && focusedTask.status !== 'created');
   if (!state.liveStreamScrollByTask) state.liveStreamScrollByTask = new Map();
   if (!state.liveStreamOpenFolds) state.liveStreamOpenFolds = new Set();
   // Use a stable shell signature in itemsHtml so live journal updates never trigger full

@@ -2,6 +2,7 @@
  * Operator layer: sole owner of escaping, hierarchy, ownership, status, and task formatting helpers.
  * Exports the shared pure task projection primitives consumed by components and views.
  */
+import { isTaskActiveRun, isTaskLiveOrReview } from './op-table.js';
 
 export function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -42,7 +43,7 @@ export function isLiveTaskStatus(statusOrTask) {
     return statusOrTask.isLive;
   }
   const s = typeof statusOrTask === 'object' ? statusOrTask?.status : statusOrTask;
-  return ['created', 'queued', 'running', 'waiting', 'blocked', 'ready_for_review'].includes(s);
+  return isTaskLiveOrReview(s);
 }
 
 export function isTerminalTaskStatus(statusOrTask) {
@@ -84,7 +85,7 @@ export function computeProjectStats(tasks, serverStats = {}) {
   const succeeded = list.filter((t) => t.status === 'succeeded').length;
   const blocked = list.filter((t) => t.status === 'blocked' || t.status === 'waiting').length;
   const failed = list.filter((t) => t.status === 'failed').length;
-  const activeAgents = list.filter((t) => ['running', 'queued', 'created'].includes(t.status)).length;
+  const activeAgents = list.filter((t) => isTaskActiveRun(t)).length;
   return {
     total: total > 0 ? total : (serverStats.total || 0),
     succeeded: total > 0 ? succeeded : (serverStats.succeeded || 0),

@@ -91,9 +91,17 @@ pub fn fold_bug_journal(
                         let can_reopen =
                             crate::fsm::is_bug_op_enabled(rec.status, crate::fsm::BugOp::Reopen);
                         if can_reopen {
-                            rec.status = BugStatus::Reopened;
-                            rec.reopen_count = rec.reopen_count.saturating_add(1);
-                            rec.resolution = None;
+                            if let Ok(plan) =
+                                crate::fsm::evaluate_bug_transition(rec, BugStatus::Reopened, false)
+                            {
+                                rec.status = plan.next_status;
+                                if plan.increment_reopen_count {
+                                    rec.reopen_count = rec.reopen_count.saturating_add(1);
+                                }
+                                if plan.clear_resolution {
+                                    rec.resolution = None;
+                                }
+                            }
                         }
                         if let Some(reason) = str_f("reason").filter(|s| !s.trim().is_empty()) {
                             let tag = if can_reopen {

@@ -24,6 +24,7 @@ import { registerDomEvents } from './dom-events.js';
 import { installMobileSelectSheet } from './components/mobile-select-sheet.js';
 import { isGlobalBackgroundRefreshPaused, onGlobalEditingIdle } from './operators/render-guard.js';
 import { initOtaUpdater } from './operators/ota-updater.js';
+import { isTaskActiveRun, isTaskWaitingOrBlocked } from './operators/op-table.js';
 
 // On-demand lazy chunk loader: secondary views, inspector panels, debug pane, and modals
 // are fetched only when opened, keeping initial mobile cold-start minimal.
@@ -181,7 +182,7 @@ function renderView() {
     els.agentSessionEl.classList.remove('hidden');
   }
   const isUserInputAllowed = Boolean(agent && (agent.role === 'ceo' || agent.role === 'explicit' || agent.role === 'auditor'));
-  const hasRunning = isUserInputAllowed && state.tasks.some((t) => ['created', 'queued', 'running', 'waiting'].includes(t.status));
+  const hasRunning = isUserInputAllowed && state.tasks.some((t) => isTaskActiveRun(t) || isTaskWaitingOrBlocked(t) && t.status === 'waiting');
   const steerBtn = document.getElementById('steer-btn');
   if (steerBtn) steerBtn.classList.toggle('hidden', !hasRunning);
   const busyBtn = document.getElementById('busy-input-mode-btn');

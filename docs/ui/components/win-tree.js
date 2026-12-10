@@ -5,6 +5,7 @@
 
 import { esc } from '../operators/task-tree.js';
 import { projectCheckpoint3Layers, renderMarkdown } from '../operators/checkpoint-view.js';
+import { isTaskLive, resolvePlanStepStatus } from '../operators/op-table.js';
 
 export function renderWinTreeNode({ cardClass = '', dataAttr = '', foldKey = '', headHtml = '', bodyHtml = '', childrenHtml = '', open = true }) {
   const hasChildren = Boolean(childrenHtml && childrenHtml.trim());
@@ -34,14 +35,12 @@ export function renderWinTreeNode({ cardClass = '', dataAttr = '', foldKey = '',
 
 export function renderPlanChecklistHtml(planSteps, isTaskLive = true, taskStatus = '') {
   if (!Array.isArray(planSteps) || planSteps.length === 0) return '';
-  const isTerminalTask = !isTaskLive || ['succeeded', 'completed', 'failed', 'stopped'].includes(taskStatus);
+  const isTerminalTask = !isTaskLive || (!isTaskLive(taskStatus) && taskStatus !== 'ready_for_review' && Boolean(taskStatus));
   const renderStepRow = (s) => {
     const rawSt = s.status || 'pending';
     // When a task has already terminated, any historical open step (pending/in_progress/edited)
     // is reconciled visually as closed/skipped rather than appearing stuck open.
-    const st = (isTerminalTask && ['pending', 'in_progress', 'edited'].includes(rawSt))
-      ? 'skipped'
-      : rawSt;
+    const st = resolvePlanStepStatus(rawSt, isTerminalTask, false);
     const icon = st === 'done'
       ? '<span class="plan-icon done" aria-label="已完成">✓</span>'
       : (st === 'in_progress'

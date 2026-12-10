@@ -54,6 +54,7 @@ pub(crate) const ALL_WATCHDOG_OPS: &[TicketHolderWatchdogOp] = &[
     TicketHolderWatchdogOp::ReportUnknownState,
 ];
 
+// @table:transitions object=TicketHolder module=ticket-holder-watchdog initial=IdleUnattended,ProviderErrorBlocked,Unknown terminal=HolderBusy,ProviderErrorReported
 pub(crate) const WATCHDOG_TRANSITIONS: &[TransitionRule<TicketHolderWatchdogState, TicketHolderWatchdogOp>] = &[
     TransitionRule::new(
         TicketHolderWatchdogState::IdleUnattended,

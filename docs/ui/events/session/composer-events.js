@@ -8,6 +8,7 @@ import { state, findCurrentSelection } from '../../state/store.js';
 import { esc } from '../../operators/task-tree.js';
 
 import { openImageLightbox } from './task-action-events.js';
+import { isTaskLive } from '../../operators/op-table.js';
 
 export function createComposerEvents(ctx) {
   const { els, refreshAll, renderView, renderChat, renderTaskPills, openPanel, closePanel } = ctx;
@@ -451,7 +452,7 @@ export function createComposerEvents(ctx) {
       const isFocusedLive = Boolean(
         focusedLiveTask
         && focusedLiveTask.agentKey === agent.key
-        && ['created', 'queued', 'running', 'waiting', 'blocked'].includes(focusedLiveTask.status),
+        && isTaskLive(focusedLiveTask),
       );
       const effectiveMode = 'queue';
       await apiClient.sendChat({
