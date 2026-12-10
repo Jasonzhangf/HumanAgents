@@ -51,6 +51,30 @@ impl TaskCategory {
     }
 }
 
+/// Typed semantic purpose for framework-initiated dispatches.
+/// Replaces magic `creator_id` string prefixes (`framework-approval-reviewer:`,
+/// `framework-memory-reviewer:`, `framework-memory-reconciler:`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DispatchPurposeKind {
+    /// Framework-spawned reviewer evaluating a `PendingApproval` escalation.
+    ApprovalReview,
+    /// Framework-spawned reviewer evaluating a memory proposal.
+    MemoryReview,
+    /// Framework-spawned reconciler verifying/reconciling memory state.
+    MemoryReconcile,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DispatchPurpose {
+    pub kind: DispatchPurposeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SubagentRole {
@@ -477,6 +501,8 @@ pub struct TaskSnapshot {
     pub task_kind: Option<TaskKind>,
     #[serde(default, skip_serializing_if = "TaskCategory::is_standard")]
     pub task_category: TaskCategory,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_purpose: Option<DispatchPurpose>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

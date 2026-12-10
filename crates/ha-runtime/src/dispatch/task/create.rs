@@ -218,30 +218,19 @@ impl KernelRuntime {
                     .get("gateTier")
                     .or_else(|| call.arguments.get("taskTier"))
                     .or_else(|| call.arguments.get("complexity"))
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.trim().to_ascii_lowercase());
-                let splitter_marked_fast = matches!(
-                    raw_gate_tier.as_deref(),
-                    Some("fast") | Some("simple") | Some("small") | Some("minor") | Some("light")
-                );
-                let parsed_task_kind = if splitter_marked_fast {
-                    Some(ha_types::TaskKind::Fast)
-                } else if matches!(
-                    parsed_subagent_role,
-                    Some(
-                        ha_types::SubagentRole::Reviewer
-                            | ha_types::SubagentRole::Planner
-                            | ha_types::SubagentRole::Auditor
-                    )
-                ) {
-                    Some(ha_types::TaskKind::Search)
-                } else {
-                    call.arguments
-                        .get("taskKind")
-                        .and_then(|v| v.as_str())
-                        .and_then(ha_types::TaskKind::parse_loose)
-                        .or(snap.task_kind)
-                };
+                    .and_then(|v| v.as_str());
+                let role_default_kind = parsed_subagent_role
+                    .and_then(ha_operators::fsm::lookup_subagent_role_dispatch)
+                    .and_then(|r| r.default_task_kind);
+                let parsed_task_kind = ha_operators::fsm::resolve_gate_tier_task_kind(raw_gate_tier)
+                    .or(role_default_kind)
+                    .or_else(|| {
+                        call.arguments
+                            .get("taskKind")
+                            .and_then(|v| v.as_str())
+                            .and_then(ha_types::TaskKind::parse_loose)
+                            .or(snap.task_kind)
+                    });
                 // Reviewer rejection loop circuit breaker: stop spinning after MAX_REVIEW_REJECT_ROUNDS.
                 if caller_role == ha_types::ConsoleAgentRole::Implicit
                     && matches!(
@@ -376,15 +365,8 @@ impl KernelRuntime {
                 // in `subagent_defaults`, ignore ad-hoc model-supplied `providerId` so routing is
                 // 100% governed by framework config.
                 let role_has_configured_provider = parsed_subagent_role
-                    .map(|r| {
-                        let rk = match r {
-                            ha_types::SubagentRole::Planner => "planner",
-                            ha_types::SubagentRole::Reviewer => "task_review",
-                            ha_types::SubagentRole::Worker => "worker",
-                            ha_types::SubagentRole::Auditor => "auditor",
-                        };
-                        self.subagent_role_has_provider(rk)
-                    })
+                    .and_then(ha_operators::fsm::lookup_subagent_role_dispatch)
+                    .map(|row| self.subagent_role_has_provider(row.provider_role_key))
                     .unwrap_or(false);
                 let effective_provider_id = if role_has_configured_provider {
                     None
@@ -454,15 +436,12 @@ impl KernelRuntime {
                 };
                 let (mut require_bug_for_task, expected_bug_kind_for_task, kind_label_for_task) =
                     if is_top_level_business_dispatch {
-                        match parsed_task_kind {
-                            Some(ha_types::TaskKind::Debug) => {
-                                (true, Some(ha_types::BugKind::Bug), "debug")
-                            }
-                            Some(ha_types::TaskKind::Coding) => (true, None, "dev/coding"),
-                            Some(ha_types::TaskKind::Work) => (true, None, "work"),
-                            Some(ha_types::TaskKind::Simple) => (false, None, "simple"),
-                            Some(ha_types::TaskKind::Fast) => (false, None, "fast"),
-                            Some(ha_types::TaskKind::Search) => (false, None, "search"),
+                        match parsed_task_kind.map(ha_operators::fsm::lookup_task_kind_dispatch) {
+                            Some(row) => (
+                                row.require_bug_ids,
+                                row.expected_bug_kind.clone(),
+                                row.kind_label,
+                            ),
                             None => (false, None, "unknown"),
                         }
                     } else {
@@ -681,16 +660,13 @@ impl KernelRuntime {
                             );
                         }
                         let mut out_val = json!(c);
-                        if matches!(
+                        if let Some(hint) = ha_operators::fsm::dispatch_next_action_hint(
                             ha_types::ConsoleAgentRole::from_agent_key(holder),
-                            ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
                         ) {
                             if let Some(obj) = out_val.as_object_mut() {
                                 obj.insert(
                                     "nextActionHint".into(),
-                                    serde_json::Value::String(
-                                        "任务已异步派发，下游完成后框架会自动唤醒你。如当前无其他立即可处理事项，建议直接调用 turn.end(outcome=\"succeeded\", summary=\"...\") 进入 IDLE 状态以承接其他项目，无需原地 sleep 轮询等待。".into(),
-                                    ),
+                                    serde_json::Value::String(hint.into()),
                                 );
                             }
                         }

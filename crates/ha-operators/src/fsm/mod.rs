@@ -18,6 +18,7 @@ pub mod circuit_fsm_op;
 pub mod cluster_lease_fsm_op;
 pub mod dag_engine;
 pub mod design_fsm_op;
+pub mod dispatch_policy_op;
 pub mod edge_state_fsm_op;
 pub mod error_fsm_op;
 pub mod inbox_fsm_op;
@@ -66,6 +67,12 @@ pub use cluster_lease_fsm_op::{
 pub use design_fsm_op::{
     enabled_design_operations, enabled_design_round_operations, evaluate_design_round_transition,
     evaluate_design_transition, DesignOp, DesignRoundOp,
+};
+pub use dispatch_policy_op::{
+    dispatch_next_action_hint, lookup_subagent_role_dispatch, lookup_task_kind_dispatch,
+    resolve_gate_tier_task_kind, DispatchResponseRow, GateTierAliasRow, SubagentRoleDispatchRow,
+    TaskKindDispatchRow, DISPATCH_RESPONSE_TABLE, GATE_TIER_ALIAS_TABLE,
+    SUBAGENT_ROLE_DISPATCH_TABLE, TASK_KIND_DISPATCH_TABLE,
 };
 pub use edge_state_fsm_op::{
     enabled_browser_arbitrator_ops, enabled_gateway_lifecycle_ops, enabled_patrol_event_ops,

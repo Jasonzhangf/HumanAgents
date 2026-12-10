@@ -626,10 +626,11 @@ impl KernelRuntime {
     }
 
     fn resolve_auditor_agent_key(project_id: Option<&str>) -> String {
-        project_id
-            .filter(|pid| !pid.is_empty() && *pid != DEFAULT_GLOBAL_PROJECT_ID)
-            .map(|pid| format!("{pid}:auditor"))
-            .unwrap_or_else(|| "global:auditor".to_string())
+        let pid = project_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
+        ha_types::agent_key_for_project(pid, ha_types::ConsoleAgentRole::Auditor)
     }
 
     fn new_audit_task_id() -> String {
@@ -723,7 +724,7 @@ impl KernelRuntime {
         let cwd = self.find_project_cwd(pid).ok_or_else(|| {
             ha_types::KernelError::Invalid(format!("未找到项目 {pid} 的有效工作目录"))
         })?;
-        let reviewer_key = format!("{pid}:reviewer");
+        let reviewer_key = format!("{}:reviewer", ha_types::canonical_project_id(pid));
         let focus_line = Self::format_opt_focus(focus, "\n- 用户重点关注：");
         let directive = format!(
             "[项目最新提交架构与冗余 Review · 独立只读 Reviewer]\n请作为独立只读架构审查者（Reviewer），审查项目 `{pid}`（工作目录：`{cwd}`）的最新提交代码（严禁修改任何文件或提交代码）：{focus_line}\n\n审查步骤：\n1. 在 `{cwd}` 下先执行只读 `git log -n 10 --oneline` 与 `git show --stat` / `git diff` 核查最近提交（默认重点审查最新 5 次提交及变更文件），并对照项目 `AGENTS.md` 核对架构边界。\n2. 围绕以下三项输出结构化报告：\n   - **一、架构一致性核查**：是否遵守单一入口/单一出口、唯一 owner、分层边界与控制面/业务隔离；是否存在越层穿透、旁路补丁、静默吞错或状态漂移。\n   - **二、代码冗余与消融审查**：是否存在同义重复实现、冗余包装/转发层、死代码、无消费的历史字段或可合并算子。\n   - **三、分级整改建议（P0 / P1 / P2）**：每条必须给出确切 `file:line` 锚点、问题根因与最小可执行消融/修复建议。\n3. 结束时调用 `turn.end(outcome=\"succeeded\", verdict=\"ok\"|\"rejected\", summary=\"...\")` 返回完整 Markdown 审查报告与建议。"
@@ -1121,11 +1122,10 @@ impl KernelRuntime {
         };
         let snap = &audit_task.snapshot;
         let project_id = snap.project_id.clone();
-        let owner_agent_key = project_id
-            .as_deref()
-            .filter(|pid| !pid.is_empty() && *pid != DEFAULT_GLOBAL_PROJECT_ID)
-            .map(|pid| format!("{pid}:explicit"))
-            .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
+        let owner_agent_key = ha_types::agent_key_for_project(
+            project_id.as_deref().unwrap_or(DEFAULT_GLOBAL_PROJECT_ID),
+            ha_types::ConsoleAgentRole::Explicit,
+        );
         let audit_report = snap
             .checkpoint
             .as_ref()
