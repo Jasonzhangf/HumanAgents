@@ -391,25 +391,15 @@ impl KernelRuntime {
         Some(receipt)
     }
 
-    /// Returns `true` when task `tid` requires a Planner contract & independent Reviewer
-    /// runtime receipt (`Coding` or `Debug` tasks, OR any task that declared non-empty
-    /// `writeScope` or recorded actual `file_changes`). Pure `Search`/`Simple` tasks return `false`.
+    /// Table-driven check (`REVIEW_GATE_POLICY_TABLE`): returns `true` ONLY when task `tid`
+    /// genuinely requires an independent Reviewer `.md` report receipt before acceptance/close.
+    /// Pure read-only / search / simple / fast tasks and Explicit/CEO roots whose children are
+    /// exempt (`fast`/`simple`/`search`) return `false`.
     pub fn task_requires_plan_and_review(&self, tid: &str) -> bool {
         let st = self.state.read().unwrap_or_else(|e| e.into_inner());
         let Some(task) = st.tasks.get(tid) else {
             return false;
         };
-        if let Some(kind) = task.task_kind {
-            if kind.skips_plan_and_review_gate() {
-                return false;
-            }
-            if kind.requires_plan_and_review() {
-                return true;
-            }
-        }
-        if !task.write_scope.is_empty() {
-            return true;
-        }
         let has_file_changes = |t: &TaskSnapshot| -> bool {
             t.checkpoints.iter().any(|c| {
                 c.compressed
@@ -418,22 +408,52 @@ impl KernelRuntime {
                     .unwrap_or(false)
             })
         };
-        if has_file_changes(task) {
-            return true;
-        }
-        for child in st.tasks.values() {
+        let role = task
+            .agent_key
+            .as_deref()
+            .map(ConsoleAgentRole::from_agent_key)
+            .unwrap_or(ConsoleAgentRole::Implicit);
+        let is_explicit_or_ceo_root = task.parent_task_id.is_none()
+            && matches!(role, ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo);
+        let skips_gate_by_kind = task
+            .task_kind
+            .map(|k| k.skips_plan_and_review_gate())
+            .unwrap_or(false);
+        let requires_gate_by_kind = task
+            .task_kind
+            .map(|k| k.requires_plan_and_review())
+            .unwrap_or(false);
+        let has_own_write_scope_or_file_changes =
+            !task.write_scope.is_empty() || has_file_changes(task);
+        let has_non_exempt_engineering_child = st.tasks.values().any(|child| {
             if child.archived || child.parent_task_id.as_deref() != Some(tid) {
-                continue;
+                return false;
             }
-            if child.task_kind.map(|k| k.requires_plan_and_review()).unwrap_or(false)
+            if child
+                .task_kind
+                .map(|k| k.skips_plan_and_review_gate())
+                .unwrap_or(false)
+            {
+                return false;
+            }
+            child
+                .task_kind
+                .map(|k| k.requires_plan_and_review())
+                .unwrap_or(false)
                 || (child.subagent_role == Some(ha_types::SubagentRole::Worker)
                     && !child.write_scope.is_empty())
-                || has_file_changes(child)
-            {
-                return true;
-            }
-        }
-        false
+                || (child.subagent_role.is_none() && has_file_changes(child))
+        });
+
+        ha_operators::review_op::evaluate_review_gate_requirement(
+            ha_operators::review_op::ReviewGateFacts {
+                skips_gate_by_kind,
+                requires_gate_by_kind,
+                is_explicit_or_ceo_root,
+                has_own_write_scope_or_file_changes,
+                has_non_exempt_engineering_child,
+            },
+        ) == ha_operators::review_op::ReviewGateRequirement::RequireStandaloneMdReview
     }
 
     /// Enforces the runtime-minted `ReviewReceipt` gate before returning/closing a coding/debug task.

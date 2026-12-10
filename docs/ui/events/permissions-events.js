@@ -89,7 +89,7 @@ export function registerPermissionsEvents(ctx) {
             hostCard.querySelectorAll(`button[data-ask-task="${CSS.escape(tid)}"]`).forEach((b) => b.classList.remove('is-selected'));
             customOptBtn.classList.add('is-selected');
           }
-          const inputEl = hostCard.querySelector(`form[data-waiting-task="${CSS.escape(tid)}"] input[type="text"]`)
+          const inputEl = hostCard.querySelector(`form[data-waiting-task="${CSS.escape(tid)}"] textarea, form[data-waiting-task="${CSS.escape(tid)}"] input[type="text"]`)
             || hostCard.querySelector('.approval-note-input');
           if (state.waitingDrafts) state.waitingDrafts.set(tid, formattedAdvice);
           if (inputEl) {

@@ -206,7 +206,7 @@ export function captureWaitingInputFocus(container) {
 export function restoreWaitingInputFocus(container, focusInfo) {
   if (!container || !focusInfo) return;
   const target = focusInfo.taskId
-    ? container.querySelector(`form[data-waiting-task="${CSS.escape(focusInfo.taskId)}"] input`)
+    ? container.querySelector(`form[data-waiting-task="${CSS.escape(focusInfo.taskId)}"] textarea, form[data-waiting-task="${CSS.escape(focusInfo.taskId)}"] input`)
     : (focusInfo.approvalTaskId
       ? container.querySelector(`.task-approval-card[data-approval-task="${CSS.escape(focusInfo.approvalTaskId)}"] .approval-note-input`)
       : null);

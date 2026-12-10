@@ -385,7 +385,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
           ${taskAuditHtml}
           ${askOptsHtml}
           <form class="waiting-form" data-waiting-task="${esc(t.taskId)}" data-ask-multi="${isMultiSelect ? '1' : '0'}">
-            <input type="text" value="${esc(savedDraft)}" placeholder="${isMultiSelect ? '可选：输入额外自定义选项或补充说明...' : (hasAskMenu ? '或直接输入自定义回复（输入即默认选最后一项）...' : '请输入补充说明...')}"${isMultiSelect ? '' : ' required'} />
+            <textarea class="waiting-reply-textarea" rows="2" placeholder="${isMultiSelect ? '可选：输入额外自定义选项或补充说明（Enter 换行，Cmd/Ctrl+Enter 或点提交）...' : (hasAskMenu ? '或直接输入自定义回复（Enter 换行，Cmd/Ctrl+Enter 或点提交）...' : '请输入补充说明（Enter 换行，Cmd/Ctrl+Enter 或点提交）...')}"${isMultiSelect ? '' : ' required'}>${esc(savedDraft)}</textarea>
             ${taskAuditBtnHtml}
             ${isMultiSelect
               ? `<button type="button" class="send-btn" data-ask-multi-submit="${esc(t.taskId)}">提交已选${multiSelSet.size > 0 ? ` (${multiSelSet.size})` : ''}</button>`

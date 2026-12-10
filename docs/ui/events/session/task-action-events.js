@@ -336,7 +336,7 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
     const form = e.target.closest?.('form[data-waiting-task]');
     if (!form) return;
     const tid = form.getAttribute('data-waiting-task');
-    if (tid && e.target instanceof HTMLInputElement) {
+    if (tid && (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
       state.waitingDrafts.set(tid, e.target.value);
     }
   });
@@ -372,7 +372,7 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
   }
 
   document.addEventListener('input', (e) => {
-    const waitingInput = e.target?.closest?.('form[data-waiting-task] input');
+    const waitingInput = e.target?.closest?.('form[data-waiting-task] textarea, form[data-waiting-task] input');
     if (waitingInput) {
       const formEl = waitingInput.closest('form[data-waiting-task]');
       const tid = formEl?.getAttribute('data-waiting-task');
@@ -383,8 +383,16 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
     }
   });
 
+  document.addEventListener('keydown', (e) => {
+    const ta = e.target?.closest?.('form[data-waiting-task] textarea');
+    if (ta && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      ta.closest('form[data-waiting-task]')?.requestSubmit?.();
+    }
+  });
+
   document.addEventListener('focusin', (e) => {
-    const waitingInput = e.target?.closest?.('form[data-waiting-task] input');
+    const waitingInput = e.target?.closest?.('form[data-waiting-task] textarea, form[data-waiting-task] input');
     if (waitingInput) {
       const formEl = waitingInput.closest('form[data-waiting-task]');
       const tid = formEl?.getAttribute('data-waiting-task');
@@ -402,7 +410,7 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       e.preventDefault();
       const taskId = waitingForm.getAttribute('data-waiting-task');
       const isMulti = waitingForm.getAttribute('data-ask-multi') === '1';
-      const rawInput = waitingForm.querySelector('input')?.value?.trim() || '';
+      const rawInput = waitingForm.querySelector('textarea, input')?.value?.trim() || '';
       if (isMulti) {
         const picked = Array.from(state.askMultiSelectedByTask?.get?.(taskId) || []);
         if (rawInput) picked.push(rawInput);
@@ -530,7 +538,7 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       const tid = multiSubmitBtn.getAttribute('data-ask-multi-submit');
       if (!tid) return;
       const formEl = multiSubmitBtn.closest('form[data-waiting-task]');
-      const extraText = formEl?.querySelector('input')?.value?.trim() || String(state.waitingDrafts?.get?.(tid) || '').trim();
+      const extraText = formEl?.querySelector('textarea, input')?.value?.trim() || String(state.waitingDrafts?.get?.(tid) || '').trim();
       const picked = Array.from(state.askMultiSelectedByTask?.get?.(tid) || []);
       if (extraText) picked.push(extraText);
       if (picked.length === 0) {
@@ -568,7 +576,7 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
         const formEl = document.querySelector(`form[data-waiting-task="${CSS.escape(tid)}"]`);
         if (formEl) {
           formEl.hidden = false;
-          const inputEl = formEl.querySelector('input');
+          const inputEl = formEl.querySelector('textarea, input');
           if (inputEl) {
             inputEl.placeholder = '请输入你的自定义补充说明...';
             inputEl.focus();

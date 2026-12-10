@@ -471,7 +471,7 @@ export function renderBoardView(renderArgs) {
           </button>`;
         }).join('')}</div>
         <form class="waiting-form" data-waiting-task="${esc(apTask.taskId)}" data-ask-multi="${isMultiSelect ? '1' : '0'}" style="margin-top:6px;">
-          <input type="text" value="${esc(savedDraft)}" placeholder="${isMultiSelect ? '可选：输入额外自定义选项或补充说明...' : '或直接输入自定义裁决（输入即默认选最后一项）...'}"${isMultiSelect ? '' : ' required'} />
+          <textarea class="waiting-reply-textarea" rows="2" placeholder="${isMultiSelect ? '可选：输入额外自定义选项或补充说明（Enter 换行，Cmd/Ctrl+Enter 或点提交）...' : '或直接输入自定义裁决（Enter 换行，Cmd/Ctrl+Enter 或点提交）...'}"${isMultiSelect ? '' : ' required'}>${esc(savedDraft)}</textarea>
           ${isMultiSelect
             ? `<button type="button" class="send-btn" data-ask-multi-submit="${esc(apTask.taskId)}">提交已选${multiSelSet.size > 0 ? ` (${multiSelSet.size})` : ''}</button>`
             : '<button type="submit" class="send-btn">提交</button>'}

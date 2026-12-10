@@ -1,8 +1,111 @@
 use ha_types::{ReviewReceipt, TaskSnapshot};
+use serde::Serialize;
 use std::path::Path;
 
 /// Minimum byte length of a real standalone Markdown review report file (rejects empty/stub files).
 pub const MIN_REVIEW_REPORT_BYTES: usize = 30;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewGateRequirement {
+    Exempt,
+    RequireStandaloneMdReview,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReviewGateFacts {
+    pub skips_gate_by_kind: bool,
+    pub requires_gate_by_kind: bool,
+    pub is_explicit_or_ceo_root: bool,
+    pub has_own_write_scope_or_file_changes: bool,
+    pub has_non_exempt_engineering_child: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewGatePolicyRule {
+    pub skips_gate_by_kind: Option<bool>,
+    pub requires_gate_by_kind: Option<bool>,
+    pub is_explicit_or_ceo_root: Option<bool>,
+    pub has_own_write_scope_or_file_changes: Option<bool>,
+    pub has_non_exempt_engineering_child: Option<bool>,
+    pub requirement: ReviewGateRequirement,
+    pub reason: &'static str,
+}
+
+/// @table:review_gate_policy
+/// Single authoritative table deciding whether a task requires an independent Reviewer
+/// `ReviewReceipt(verdict="ok")` + standalone `.md` report before acceptance/close.
+/// Pure read-only / search / simple / fast tasks and Explicit/CEO roots without non-exempt
+/// engineering children are strictly Exempt.
+pub const REVIEW_GATE_POLICY_TABLE: &[ReviewGatePolicyRule] = &[
+    ReviewGatePolicyRule {
+        skips_gate_by_kind: Some(true),
+        requires_gate_by_kind: None,
+        is_explicit_or_ceo_root: None,
+        has_own_write_scope_or_file_changes: None,
+        has_non_exempt_engineering_child: None,
+        requirement: ReviewGateRequirement::Exempt,
+        reason: "simple/fast/search/discussion 类型任务豁免独立 .md 审查门禁",
+    },
+    ReviewGatePolicyRule {
+        skips_gate_by_kind: Some(false),
+        requires_gate_by_kind: Some(true),
+        is_explicit_or_ceo_root: None,
+        has_own_write_scope_or_file_changes: None,
+        has_non_exempt_engineering_child: None,
+        requirement: ReviewGateRequirement::RequireStandaloneMdReview,
+        reason: "coding/debug/work 工程任务必须经独立 Reviewer 签发 .md 审查回执",
+    },
+    ReviewGatePolicyRule {
+        skips_gate_by_kind: Some(false),
+        requires_gate_by_kind: Some(false),
+        is_explicit_or_ceo_root: None,
+        has_own_write_scope_or_file_changes: None,
+        has_non_exempt_engineering_child: Some(true),
+        requirement: ReviewGateRequirement::RequireStandaloneMdReview,
+        reason: "存在非豁免工程子任务，必须校验其独立 .md 审查回执",
+    },
+    ReviewGatePolicyRule {
+        skips_gate_by_kind: Some(false),
+        requires_gate_by_kind: Some(false),
+        is_explicit_or_ceo_root: Some(false),
+        has_own_write_scope_or_file_changes: Some(true),
+        has_non_exempt_engineering_child: Some(false),
+        requirement: ReviewGateRequirement::RequireStandaloneMdReview,
+        reason: "执行层任务存在写域或文件改动，必须经独立 Reviewer 签发 .md 审查回执",
+    },
+    ReviewGatePolicyRule {
+        skips_gate_by_kind: Some(false),
+        requires_gate_by_kind: Some(false),
+        is_explicit_or_ceo_root: None,
+        has_own_write_scope_or_file_changes: None,
+        has_non_exempt_engineering_child: Some(false),
+        requirement: ReviewGateRequirement::Exempt,
+        reason: "只读核验、显式编排根任务或仅含 fast/simple 子任务，无需独立 .md 审查报告",
+    },
+];
+
+pub fn evaluate_review_gate_requirement(facts: ReviewGateFacts) -> ReviewGateRequirement {
+    let matches_opt = |rule_val: Option<bool>, actual: bool| rule_val.map_or(true, |v| v == actual);
+    REVIEW_GATE_POLICY_TABLE
+        .iter()
+        .find(|r| {
+            matches_opt(r.skips_gate_by_kind, facts.skips_gate_by_kind)
+                && matches_opt(r.requires_gate_by_kind, facts.requires_gate_by_kind)
+                && matches_opt(r.is_explicit_or_ceo_root, facts.is_explicit_or_ceo_root)
+                && matches_opt(
+                    r.has_own_write_scope_or_file_changes,
+                    facts.has_own_write_scope_or_file_changes,
+                )
+                && matches_opt(
+                    r.has_non_exempt_engineering_child,
+                    facts.has_non_exempt_engineering_child,
+                )
+        })
+        .map(|r| r.requirement)
+        .unwrap_or(ReviewGateRequirement::Exempt)
+}
 
 /// Pure validator enforcing the standalone `.md` review report contract (no inline-only prose).
 pub fn validate_review_report_file(path: &str) -> Result<String, String> {

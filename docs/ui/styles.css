@@ -627,16 +627,25 @@ button.active { background: var(--text); color: var(--bg); font-weight: 500; }
   gap: 8px;
   font-size: 13px;
 }
-.waiting-form { display: flex; gap: 8px; width: 100%; }
-.waiting-form input {
+.waiting-form { display: flex; gap: 8px; width: 100%; align-items: flex-end; }
+.waiting-form input,
+.waiting-form textarea {
   flex: 1;
   min-width: 0;
   background: var(--surface);
   color: var(--text);
-  border: none;
+  border: 1px solid var(--divider);
   border-radius: 6px;
   padding: 7px 10px;
   font-size: 13px;
+  font-family: inherit;
+  line-height: 1.45;
+}
+.waiting-form textarea.waiting-reply-textarea {
+  min-height: 52px;
+  max-height: 150px;
+  resize: vertical;
+  overflow-y: auto;
 }
 
 .composer {
@@ -2306,6 +2315,15 @@ details.live-zone[open] .live-zone-fold-hint::after { content: '收起 ▾'; }
   margin: 4px 0;
 }
 .live-stream-steer-tag { display: inline-block; font-size: 11px; font-weight: 600; color: #34d399; margin-bottom: 3px; }
+.live-stream-steer .md-body {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 5;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.5;
+}
 .live-stream-alert { font-size: 11.5px; color: #fbbf24; background: rgba(251, 191, 36, 0.1); border: 1px solid rgba(251, 191, 36, 0.35); border-radius: 6px; padding: 5px 8px; }
 @keyframes ha-attention-flash {
   0%, 100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.55); border-color: rgba(245, 158, 11, 0.85); background: rgba(245, 158, 11, 0.16); }
