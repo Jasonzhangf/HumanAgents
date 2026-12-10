@@ -33,9 +33,9 @@ export function renderWinTreeNode({ cardClass = '', dataAttr = '', foldKey = '',
   `;
 }
 
-export function renderPlanChecklistHtml(planSteps, isTaskLive = true, taskStatus = '') {
+export function renderPlanChecklistHtml(planSteps, taskLiveFlag = true, taskStatus = '') {
   if (!Array.isArray(planSteps) || planSteps.length === 0) return '';
-  const isTerminalTask = !isTaskLive || (!isTaskLive(taskStatus) && taskStatus !== 'ready_for_review' && Boolean(taskStatus));
+  const isTerminalTask = !taskLiveFlag || (!isTaskLive(taskStatus) && taskStatus !== 'ready_for_review' && Boolean(taskStatus));
   const renderStepRow = (s) => {
     const rawSt = s.status || 'pending';
     // When a task has already terminated, any historical open step (pending/in_progress/edited)
