@@ -724,6 +724,7 @@ button.active { background: var(--text); color: var(--bg); font-weight: 500; }
 .composer-ctx-pill.danger .ctx-ring-fg { stroke: #ef4444; }
 .composer-ctx-pill.danger { color: #fca5a5; border-color: rgba(239, 68, 68, 0.4); }
 .send-btn { background: var(--text); color: var(--bg); font-weight: 600; padding: 7px 14px; white-space: nowrap; flex-shrink: 0; }
+#steer-btn, .turbo-pill { white-space: nowrap; flex-shrink: 0; }
 .send-btn:hover { background: var(--text); color: var(--bg); opacity: 0.86; }
 .composer-send-btn {
   display: inline-flex;
@@ -2973,15 +2974,19 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
 }
 
 /* Narrow Desktop & Mobile (<=960px): stack master-detail splits vertically to prevent crushed columns */
-/* Compact / split-screen desktop windows (760px - 1080px): keep tabs single-row and prevent sidebar/pill squeeze */
-@media (max-width: 1080px) and (min-width: 760px) {
+/* Compact / split-screen desktop windows (width <= 1120px or short height <= 820px): maximize reading space for message body */
+@media (max-width: 1120px), (max-height: 820px) {
   .sidebar {
-    width: 236px;
-    min-width: 220px;
+    width: 228px;
+    min-width: 210px;
   }
   .toolbar-wrap {
-    padding: 6px 12px;
-    gap: 5px;
+    padding: 5px 10px;
+    gap: 4px;
+  }
+  .status-line, #header-cwd {
+    font-size: 11px;
+    gap: 6px;
   }
   #toolbar-row-2 .group {
     flex-wrap: nowrap;
@@ -2994,14 +2999,34 @@ pre { margin: 6px 0 0; font-size: 11px; overflow-x: auto; white-space: pre-wrap;
   .tool-tab {
     flex-shrink: 0;
     white-space: nowrap;
-    padding: 4px 8px;
+    padding: 3px 8px;
     font-size: 12px;
   }
   .task-pill-bar {
-    gap: 5px;
+    gap: 4px;
   }
   .task-pill {
     max-width: 100%;
+    padding: 2px 8px;
+    font-size: 11.5px;
+  }
+  #debug-bar {
+    padding: 4px 10px;
+    min-height: 28px;
+    font-size: 11.5px;
+  }
+  .composer {
+    padding: 6px 8px;
+    gap: 4px;
+  }
+  #chat-input {
+    min-height: 36px;
+  }
+  #composer-paths-bar {
+    display: none !important;
+  }
+  .corner-controls {
+    padding: 4px 8px;
   }
 }
 

@@ -4,7 +4,7 @@
  */
 
 import { apiClient } from '../api/client.js';
-import { MAIN_TAB_PANELS, state, findCurrentSelection } from '../state/store.js';
+import { MAIN_TAB_PANELS, state, findCurrentSelection, enforceExclusiveSpacePanel } from '../state/store.js';
 import {
   esc,
   formatOwnerLabel,
@@ -225,6 +225,7 @@ export async function openPanel(kind, taskId, els) {
     for (const b of document.querySelectorAll('.tool-tab')) b.classList.toggle('active', b.dataset.panel === kind);
     syncHeaderTitleForActivePanel();
   } else {
+    enforceExclusiveSpacePanel('sidePanel');
     sidePanelEl.classList.remove('hidden');
     debugPaneEl?.classList.add('hidden');
   }

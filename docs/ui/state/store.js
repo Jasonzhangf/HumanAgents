@@ -27,6 +27,7 @@ export const state = {
   pendingIntakeStartedAt: null,
   pendingText: null,
   openPillTaskId: null,
+  taskPillBarExpanded: false,
   stickToBottom: true,
   pillStickToBottom: true,
   sandboxMode: 'turbo',
@@ -47,6 +48,31 @@ export const state = {
   localGlobalProjects: [],
   localWorkspaces: [],
 };
+
+export function enforceExclusiveSpacePanel(keepPanel) {
+  if (keepPanel !== 'pillBar' && keepPanel !== 'pillPopover') {
+    state.taskPillBarExpanded = false;
+  }
+  if (keepPanel !== 'pillPopover') {
+    state.openPillTaskId = null;
+  }
+  if (keepPanel !== 'sidePanel' && typeof document !== 'undefined') {
+    document.getElementById('side-panel')?.classList.add('hidden');
+  }
+  if (keepPanel !== 'debugPane' && typeof window !== 'undefined' && (window.innerWidth <= 1120 || window.innerHeight <= 820)) {
+    state.debug = false;
+    state.debugCollapsed = false;
+    if (typeof document !== 'undefined') {
+      document.getElementById('debug-pane')?.classList.add('hidden');
+      const btn = document.getElementById('debug-toggle-btn');
+      if (btn) btn.textContent = '打开 Debug';
+    }
+  }
+  if (typeof document !== 'undefined') {
+    const pillBar = document.getElementById('task-pill-bar');
+    if (pillBar) delete pillBar.dataset.lastPillHtml;
+  }
+}
 
 export function findCurrentSelection() {
   const allProjects = [

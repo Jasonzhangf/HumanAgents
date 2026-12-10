@@ -3,14 +3,18 @@
  * Exports registerDebugControls and createDebugPaneEvents for session event composition.
  */
 
-import { state, findCurrentSelection } from '../../state/store.js';
+import { state, findCurrentSelection, enforceExclusiveSpacePanel } from '../../state/store.js';
 import { renderDebugPane } from '../../views/debug-pane.js';
 
 export function registerDebugControls(ctx) {
   const { els: { debugToggleBtn }, renderView } = ctx;
   debugToggleBtn?.addEventListener('click', () => {
-    state.debug = !state.debug;
-    if (state.debug) state.debugCollapsed = false;
+    const nextDebug = !state.debug;
+    if (nextDebug) {
+      enforceExclusiveSpacePanel('debugPane');
+      state.debugCollapsed = false;
+    }
+    state.debug = nextDebug;
     debugToggleBtn.textContent = state.debug ? 'Debug：开' : '打开 Debug';
     renderView();
   });

@@ -584,6 +584,31 @@ export function renderTaskPills(taskPillBarEl) {
     return;
   }
 
+  const isCompactSpace = typeof window !== 'undefined' && (window.innerWidth <= 1120 || window.innerHeight <= 820);
+  if (isCompactSpace && visibleRoots.length > 1 && !state.taskPillBarExpanded && !state.openPillTaskId) {
+    let runningCnt = 0;
+    let queuedCnt = 0;
+    let blockedCnt = 0;
+    for (const root of visibleRoots) {
+      if (root.status === 'running') runningCnt += 1;
+      else if (root.status === 'blocked' || root.status === 'waiting') blockedCnt += 1;
+      else queuedCnt += 1;
+    }
+    const parts = [];
+    if (runningCnt > 0) parts.push(`执行中 ${runningCnt}`);
+    if (queuedCnt > 0) parts.push(`排队 ${queuedCnt}`);
+    if (blockedCnt > 0) parts.push(`待协调 ${blockedCnt}`);
+    const summaryHtml = `<button type="button" class="task-pill task-pill-summary-btn" data-pill-bar-toggle="1" title="点击展开全部 ${visibleRoots.length} 条在途任务（会自动收起其他占空间面板）"><span class="pulse-dot"></span><span>在途任务 (${visibleRoots.length})</span><span class="muted">${esc(parts.join(' · '))}</span><span class="task-pill-caret">展开 ▾</span></button>`;
+    if (taskPillBarEl.dataset.lastPillHtml === summaryHtml) return;
+    taskPillBarEl.dataset.lastPillHtml = summaryHtml;
+    taskPillBarEl.innerHTML = summaryHtml;
+    return;
+  }
+
+  const collapseToggleHtml = (isCompactSpace && visibleRoots.length > 1)
+    ? `<button type="button" class="task-pill task-pill-collapse-btn" data-pill-bar-toggle="1" title="收起任务胶囊，留出更多正文阅读空间">收起 ▴</button>`
+    : '';
+
   const allTaskList = Array.from(allById.values());
   const pillsHtml = visibleRoots.map((root) => {
     const descendants = collectDescendants(root.taskId);
@@ -693,7 +718,7 @@ export function renderTaskPills(taskPillBarEl) {
     </div>`;
   }
 
-  const nextPillHtml = pillsHtml + popoverHtml;
+  const nextPillHtml = collapseToggleHtml + pillsHtml + popoverHtml;
   if (taskPillBarEl.dataset.lastPillHtml === nextPillHtml) {
     return;
   }
