@@ -12,7 +12,8 @@
 //! (`Agents <-> Tasks (DAG) <-> Tickets <-> Priority Inbox`) onto the fresh runtime instance.
 
 use crate::KernelRuntime;
-use ha_types::{AgentRuntimeStatus, InboxItemStatus, TaskStage, TicketStatus};
+use ha_operators::fsm::{evaluate_inbox_transition, InboxOp};
+use ha_types::{AgentRuntimeStatus, TaskStage, TicketStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -64,8 +65,9 @@ impl KernelRuntime {
             .map(|t| t.ticket_id.clone())
             .collect();
 
-        let (snapshot, inbox_dirty, inbox_to_save) = {
+        let snapshot = {
             let mut st = self.write_state();
+            let mut inbox_candidate = st.agent_inbox.clone();
 
             // 1. Strip dead process leases from EVERY task snapshot (old PID/run_id is gone).
             let active_ids = st.active.clone();
@@ -178,10 +180,7 @@ impl KernelRuntime {
             let mut inbox_requeued_orphan_claims = 0usize;
             let mut dirty = false;
 
-            for it in &mut st.agent_inbox {
-                if !matches!(it.status, InboxItemStatus::Queued | InboxItemStatus::Claimed) {
-                    continue;
-                }
+            for it in &mut inbox_candidate {
                 let ref_task_terminal = it
                     .ref_task_id
                     .as_deref()
@@ -193,33 +192,35 @@ impl KernelRuntime {
                     .map(|tkt| terminal_ticket_ids.contains(tkt))
                     .unwrap_or(false);
                 if ref_task_terminal || ref_ticket_terminal {
-                    it.status = InboxItemStatus::Done;
-                    it.updated_at = now.clone();
-                    inbox_auto_completed += 1;
-                    dirty = true;
+                    if let Ok(next_st) = evaluate_inbox_transition(it.status, InboxOp::Complete) {
+                        it.status = next_st;
+                        it.updated_at = now.clone();
+                        inbox_auto_completed += 1;
+                        dirty = true;
+                    }
                     continue;
                 }
-                if it.status == InboxItemStatus::Claimed {
-                    let claimer_alive = it
-                        .claimed_by_task_id
-                        .as_deref()
-                        .map(|cid| {
-                            live_or_resuming_task_ids.contains(cid)
-                                || resuming_task_ids.contains(cid)
-                                || paused_ids.contains(cid)
-                        })
-                        .unwrap_or(false);
-                    let ref_task_alive = it
-                        .ref_task_id
-                        .as_deref()
-                        .map(|tid| {
-                            live_or_resuming_task_ids.contains(tid)
-                                || resuming_task_ids.contains(tid)
-                                || paused_ids.contains(tid)
-                        })
-                        .unwrap_or(false);
-                    if !claimer_alive && !ref_task_alive {
-                        it.status = InboxItemStatus::Queued;
+                let claimer_alive = it
+                    .claimed_by_task_id
+                    .as_deref()
+                    .map(|cid| {
+                        live_or_resuming_task_ids.contains(cid)
+                            || resuming_task_ids.contains(cid)
+                            || paused_ids.contains(cid)
+                    })
+                    .unwrap_or(false);
+                let ref_task_alive = it
+                    .ref_task_id
+                    .as_deref()
+                    .map(|tid| {
+                        live_or_resuming_task_ids.contains(tid)
+                            || resuming_task_ids.contains(tid)
+                            || paused_ids.contains(tid)
+                    })
+                    .unwrap_or(false);
+                if !claimer_alive && !ref_task_alive {
+                    if let Ok(next_st) = evaluate_inbox_transition(it.status, InboxOp::Release) {
+                        it.status = next_st;
                         it.claimed_by_task_id = None;
                         it.claimed_at = None;
                         it.updated_at = now.clone();
@@ -229,7 +230,7 @@ impl KernelRuntime {
                 }
             }
 
-            let topo = RuntimeTopologySnapshot {
+            let mut topo = RuntimeTopologySnapshot {
                 boot_pid: std::process::id(),
                 hydrated_at: now,
                 registered_projects,
@@ -242,20 +243,22 @@ impl KernelRuntime {
                 inbox_requeued_orphan_claims,
                 agents_by_project,
             };
-            st.runtime_topology = topo.clone();
-            let inbox_snap = if dirty {
-                Some(st.agent_inbox.clone())
-            } else {
-                None
-            };
-            (topo, dirty, inbox_snap)
-        };
-
-        if inbox_dirty {
-            if let Some(items) = inbox_to_save {
-                crate::inbox::save_agent_inbox(&self.config.data_root, &items);
+            if dirty {
+                match crate::inbox::save_agent_inbox(&self.config.data_root, &inbox_candidate) {
+                    Ok(()) => st.agent_inbox = inbox_candidate,
+                    Err(e) => {
+                        eprintln!(
+                            "[ha-runtime] rehydrate inbox failed for {}: {e}",
+                            st.cluster.local_node_id
+                        );
+                        topo.inbox_auto_completed = 0;
+                        topo.inbox_requeued_orphan_claims = 0;
+                    }
+                }
             }
-        }
+            st.runtime_topology = topo.clone();
+            topo
+        };
         snapshot
     }
 }
@@ -265,7 +268,7 @@ mod tests {
     use super::*;
     use crate::inbox::InboxEnqueueInput;
     use ha_config::{resolve_kernel_config, ConfigOverrides};
-    use ha_types::{InboxCategory, InboxPriority};
+    use ha_types::{InboxCategory, InboxItemStatus, InboxPriority};
 
     #[tokio::test]
     async fn boot_topology_rehydrates_agents_strips_dead_leases_and_reattaches_inbox_cleanly() {
@@ -283,7 +286,7 @@ mod tests {
             }))
         };
 
-        let (proj_id, orphan_inbox_id, done_inbox_id) = {
+        let (proj_id, orphan_inbox_id, stale_inbox_id, claimed_stale_before, already_done_before) = {
             let rt = KernelRuntime::new(make_cfg(), true);
             let ws = rt.create_workspace("demo", &proj_dir.display().to_string());
             let proj_id = ws.projects[0].id.clone();
@@ -301,7 +304,8 @@ mod tests {
                 dedupe_key: Some("apr:orphan".into()),
                 ref_task_id: None,
                 ref_ticket_id: None,
-            });
+            })
+                .expect("persist inbox item");
             rt.claim_inbox_items(
                 Some(&explicit_key),
                 &[ibx_orphan.id.clone()],
@@ -335,14 +339,22 @@ mod tests {
                 dedupe_key: None,
                 ref_task_id: None,
                 ref_ticket_id: Some(tkt_done.ticket_id.clone()),
-            });
+            })
+                .expect("persist inbox item");
             // Mark ticket resolved directly before restart
             let _ = rt
                 .resolve_or_reject_ticket(&tkt_done.ticket_id, &explicit_key, false, "completed")
                 .unwrap();
+            let already_done_before = rt
+                .list_inbox_items(Some(&explicit_key), None, true)
+                .into_iter()
+                .find(|it| it.id == ibx_done.id)
+                .expect("resolved ticket item stays in the inbox");
+            assert_eq!(already_done_before.status, InboxItemStatus::Done);
+
             // Re-insert a stale Queued item pointing to the already-resolved ticket to simulate crash skew
             let (ibx_stale, _) = rt.enqueue_inbox_item(InboxEnqueueInput {
-                target_agent_key: explicit_key,
+                target_agent_key: explicit_key.clone(),
                 project_id: Some(proj_id.clone()),
                 category: InboxCategory::Task,
                 priority: InboxPriority::P1,
@@ -351,10 +363,45 @@ mod tests {
                 source: "ticket".into(),
                 dedupe_key: Some("stale:resolved".into()),
                 ref_task_id: None,
+                ref_ticket_id: Some(tkt_done.ticket_id.clone()),
+            })
+                .expect("persist inbox item");
+            // A terminal reference must win over the dead claimer: Complete, never Release.
+            let (ibx_claimed_stale, _) = rt.enqueue_inbox_item(InboxEnqueueInput {
+                target_agent_key: explicit_key.clone(),
+                project_id: Some(proj_id.clone()),
+                category: InboxCategory::Task,
+                priority: InboxPriority::P1,
+                title: "Claimed stale resolved notice".into(),
+                summary: "terminal reference wins over dead claimer".into(),
+                source: "ticket".into(),
+                dedupe_key: Some("stale:claimed:resolved".into()),
+                ref_task_id: None,
                 ref_ticket_id: Some(tkt_done.ticket_id),
-            });
-            let _ = ibx_done;
-            (proj_id, ibx_orphan.id, ibx_stale.id)
+            })
+                .expect("persist claimed stale fixture");
+            let claimed_stale = rt
+                .claim_inbox_items(
+                    Some(&explicit_key),
+                    &[ibx_claimed_stale.id.clone()],
+                    Some("dead-task-9999"),
+                )
+                .expect("claim stale terminal-ticket item");
+            assert_eq!(claimed_stale.len(), 1);
+            let claimed_stale_before = claimed_stale[0].clone();
+            assert_eq!(claimed_stale_before.status, InboxItemStatus::Claimed);
+            assert_eq!(
+                claimed_stale_before.claimed_by_task_id.as_deref(),
+                Some("dead-task-9999")
+            );
+            assert!(claimed_stale_before.claimed_at.is_some());
+            (
+                proj_id,
+                ibx_orphan.id,
+                ibx_stale.id,
+                claimed_stale_before,
+                already_done_before,
+            )
         };
 
         // Boot a brand-new Runtime on the same persisted `dir`
@@ -364,21 +411,88 @@ mod tests {
         assert!(topo.registered_agents >= 4);
         assert!(topo.agents_by_project.contains_key(&proj_id));
         assert_eq!(topo.inbox_requeued_orphan_claims, 1);
-        assert_eq!(topo.inbox_auto_completed, 1);
+        assert_eq!(topo.inbox_auto_completed, 2);
 
         let explicit_key = format!("{proj_id}:explicit");
         let items = rt_boot.list_inbox_items(Some(&explicit_key), None, true);
-        let orphan_after = items.iter().find(|i| i.id == orphan_inbox_id).unwrap();
+        let path = dir.join("agent-inbox.json");
+        let disk_items: Vec<ha_types::AgentInboxItem> =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for observed in [&items, &disk_items] {
+            assert_eq!(observed.len(), 4);
+            let orphan_after = observed.iter().find(|i| i.id == orphan_inbox_id).unwrap();
+            assert_eq!(
+                orphan_after.status,
+                InboxItemStatus::Queued,
+                "claimed item from dead runtime must re-attach as Queued on fresh boot"
+            );
+            assert!(orphan_after.claimed_by_task_id.is_none());
+            assert!(orphan_after.claimed_at.is_none());
+            let stale_after = observed.iter().find(|i| i.id == stale_inbox_id).unwrap();
+            assert_eq!(
+                stale_after.status,
+                InboxItemStatus::Done,
+                "inbox item referencing already-resolved ticket must auto-complete on boot"
+            );
+            let claimed_stale_after = observed
+                .iter()
+                .find(|i| i.id == claimed_stale_before.id)
+                .unwrap();
+            assert_eq!(claimed_stale_after.status, InboxItemStatus::Done);
+            assert_eq!(
+                claimed_stale_after.claimed_by_task_id, claimed_stale_before.claimed_by_task_id,
+                "Complete must preserve old claim attribution"
+            );
+            assert_eq!(
+                claimed_stale_after.claimed_at, claimed_stale_before.claimed_at,
+                "Complete must preserve the old claim timestamp"
+            );
+            let already_done_after = observed
+                .iter()
+                .find(|i| i.id == already_done_before.id)
+                .unwrap();
+            assert_eq!(
+                serde_json::to_value(already_done_after).unwrap(),
+                serde_json::to_value(&already_done_before).unwrap(),
+                "denied Complete must leave the entire Done item unchanged"
+            );
+        }
+        for item in &items {
+            let persisted = disk_items.iter().find(|it| it.id == item.id).unwrap();
+            assert_eq!(
+                serde_json::to_value(persisted).unwrap(),
+                serde_json::to_value(item).unwrap(),
+                "all four live items must match the committed disk snapshot"
+            );
+        }
+        let bytes_before = std::fs::read(&path).unwrap();
+        #[cfg(unix)]
+        let metadata_before = std::fs::metadata(&path).unwrap();
+        let second_fold = rt_boot.rehydrate_runtime_topology(&HashSet::new());
+        assert_eq!(second_fold.inbox_requeued_orphan_claims, 0);
+        assert_eq!(second_fold.inbox_auto_completed, 0);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes_before);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let after = std::fs::metadata(&path).unwrap();
+            assert_eq!(
+                (after.dev(), after.ino()),
+                (metadata_before.dev(), metadata_before.ino()),
+                "second fold must not rewrite the inbox"
+            );
+        }
+        let second_items = rt_boot.list_inbox_items(Some(&explicit_key), None, true);
         assert_eq!(
-            orphan_after.status,
-            InboxItemStatus::Queued,
-            "claimed item from dead runtime must re-attach as Queued on fresh boot"
+            serde_json::to_value(&second_items).unwrap(),
+            serde_json::to_value(&items).unwrap()
         );
-        let stale_after = items.iter().find(|i| i.id == done_inbox_id).unwrap();
-        assert_eq!(
-            stale_after.status,
-            InboxItemStatus::Done,
-            "inbox item referencing already-resolved ticket must auto-complete on boot"
+        println!(
+            "BUG0103 topology restart Release={} Complete={} four live/disk items agree; second fold Release={} Complete={} bytes/dev/inode unchanged",
+            topo.inbox_requeued_orphan_claims,
+            topo.inbox_auto_completed,
+            second_fold.inbox_requeued_orphan_claims,
+            second_fold.inbox_auto_completed
         );
 
         let _ = std::fs::remove_dir_all(&dir);

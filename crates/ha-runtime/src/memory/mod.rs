@@ -798,6 +798,7 @@ mod tests {
 
         let mem_tid = rt
             .activate_memory_agent_for_closed_task(&root_task.snapshot, "succeeded")
+            .expect("memory audit activation must not fail on persistence")
             .expect("memory agent should activate on closed user root task");
         let mem_snap = rt.get_task(&mem_tid).unwrap().snapshot;
         assert!(

@@ -646,7 +646,7 @@ impl KernelRuntime {
             }
         };
         // Always enqueue into the manager's dedicated high-priority `Approval` (`P0`) inbox category.
-        let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+        if let Err(e) = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
             target_agent_key: effective_manager_key.clone(),
             project_id: target_proj.clone(),
             category: ha_types::InboxCategory::Approval,
@@ -657,7 +657,13 @@ impl KernelRuntime {
             dedupe_key: Some(format!("approval:{}", snap.task_id)),
             ref_task_id: Some(snap.task_id.clone()),
             ref_ticket_id: snap.ticket_id.clone(),
-        });
+        }) {
+            eprintln!(
+                "[ha-runtime] wake_manager_for_approval_triage inbox enqueue failed for {} manager={}: {e}",
+                snap.task_id, effective_manager_key
+            );
+            return;
+        }
         // Avoid unbounded concurrent adjudication task creation: if the manager already has a live
         // running/queued task in memory, let it pick up this P0 approval from its Priority Inbox
         // without spawning another concurrent `create_task`.
