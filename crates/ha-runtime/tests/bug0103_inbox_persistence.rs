@@ -144,7 +144,7 @@ impl Fixture {
     fn mint_ticket(&self, root: &TaskSnapshot) -> String {
         let ticket = self
             .rt
-            .mint_dispatch_ticket(
+            .mint_dispatch_ticket_with_bugs(
                 &self.pid,
                 None,
                 "Project report",
@@ -153,6 +153,7 @@ impl Fixture {
                 None,
                 &format!("{}:implicit", self.pid),
                 Some(&root.task_id),
+                &[],
             )
             .expect("mint real linked ticket");
         assert_eq!(
