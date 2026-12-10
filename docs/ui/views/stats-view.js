@@ -6,7 +6,7 @@
 import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 import { esc } from '../operators/task-tree.js';
-import { resolveHealthReportMeta } from '../operators/op-table.js';
+import { resolveHealthReportMeta, resolveCircuitStatusMeta } from '../operators/op-table.js';
 
 const STATS_TIMEZONE_OPTIONS = [
   ['Asia/Shanghai', '北京时间 (UTC+8)'],
@@ -56,12 +56,11 @@ function gaugeBar(pct, warnAt = 75, critAt = 90) {
 }
 
 function circuitBadge(circuit) {
-  const c = String(circuit || 'unknown').toLowerCase();
-  if (c === 'healthy') return '<span class="subtle-btn" style="font-size:10.5px;padding:1px 6px;color:#4ade80;border-color:rgba(74,222,128,0.4);">健康</span>';
-  if (c === 'degraded') return '<span class="subtle-btn" style="font-size:10.5px;padding:1px 6px;color:#fbbf24;border-color:rgba(251,191,36,0.4);">降级</span>';
-  if (c === 'open') return '<span class="subtle-btn" style="font-size:10.5px;padding:1px 6px;color:#f87171;border-color:rgba(248,113,113,0.45);">熔断</span>';
-  if (c === 'half_open') return '<span class="subtle-btn" style="font-size:10.5px;padding:1px 6px;color:#38bdf8;border-color:rgba(56,189,248,0.4);">半开探测</span>';
-  return '<span class="subtle-btn muted" style="font-size:10.5px;padding:1px 6px;">待探测</span>';
+  const m = resolveCircuitStatusMeta(circuit);
+  if (m.muted) {
+    return `<span class="subtle-btn muted" style="font-size:10.5px;padding:1px 6px;">${m.label}</span>`;
+  }
+  return `<span class="subtle-btn" style="font-size:10.5px;padding:1px 6px;color:${m.color};border-color:${m.border};">${m.label}</span>`;
 }
 
 function renderLocalSystemPanel(sysData, cardStyle, kpiStyle) {

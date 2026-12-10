@@ -143,52 +143,36 @@ pub fn project_registry_status_with_active(
     known_agent_keys: &HashSet<String>,
     active_task_ids: &HashSet<String>,
 ) -> RegistryStatusSummary {
-    let parents_with_open_child: HashSet<&str> = tasks
-        .iter()
-        .filter(|t| !t.archived && !t.status.is_terminal())
-        .filter_map(|t| t.parent_task_id.as_deref())
-        .collect();
-
-    let mut out = RegistryStatusSummary::default();
-    for t in tasks {
-        if t.archived || t.status.is_terminal() {
-            continue;
+    let snap = project_authoritative_status_snapshot_with_active(
+        tasks,
+        known_project_ids,
+        known_agent_keys,
+        active_task_ids,
+        0,
+    );
+    let mut out = RegistryStatusSummary {
+        global_live_count: snap.global.live_count,
+        global_waiting_count: snap.global.waiting_count,
+        ..Default::default()
+    };
+    for (pid, p) in snap.projects {
+        if p.live_count > 0 {
+            out.project_live_counts.insert(pid.clone(), p.live_count);
         }
-        if t.is_design_member() {
-            continue;
+        if p.waiting_count > 0 {
+            out.project_waiting_counts.insert(pid, p.waiting_count);
         }
-        let is_live = is_live_task_status(t.status);
-        let is_wait = is_attention_task_status(t.status);
-        let (proj_id, agent_key) = attribute_task_scope(t, known_project_ids, known_agent_keys);
-        let role = ha_types::ConsoleAgentRole::from_agent_key(&agent_key);
-        let is_explicit_or_ceo = matches!(
-            role,
-            ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
-        );
-        let is_actively_reasoning = active_task_ids.contains(&t.task_id);
-        let delegated_explicit_not_reasoning = is_explicit_or_ceo
-            && parents_with_open_child.contains(t.task_id.as_str())
-            && !is_actively_reasoning;
-
-        let counts_as_live = is_live && !delegated_explicit_not_reasoning;
-
-        if is_actively_reasoning {
-            *out.agent_reasoning_counts.entry(agent_key.clone()).or_insert(0) += 1;
+    }
+    for (akey, a) in snap.agents {
+        if a.live_count > 0 {
+            out.agent_live_counts.insert(akey.clone(), a.live_count);
         }
-        if counts_as_live {
-            out.global_live_count += 1;
-            *out.project_live_counts.entry(proj_id.clone()).or_insert(0) += 1;
-            *out.agent_live_counts.entry(agent_key.clone()).or_insert(0) += 1;
+        if a.reasoning_count > 0 {
+            out.agent_reasoning_counts
+                .insert(akey.clone(), a.reasoning_count);
         }
-        let is_human_wait = is_wait
-            && t.pending_approval
-                .as_ref()
-                .map(|a| a.requires_human)
-                .unwrap_or(false);
-        if is_human_wait {
-            out.global_waiting_count += 1;
-            *out.project_waiting_counts.entry(proj_id).or_insert(0) += 1;
-            *out.agent_waiting_counts.entry(agent_key).or_insert(0) += 1;
+        if a.waiting_count > 0 {
+            out.agent_waiting_counts.insert(akey, a.waiting_count);
         }
     }
     out

@@ -702,14 +702,6 @@ impl KernelRuntime {
             "收到新 Ticket {ticket_id} [{kind}]：{title}（发起人：{from_agent_key}）\n{description}"
         );
         let _ = self.send_agent_comm(from_agent_key, &assignee, &format!("新 Ticket {ticket_id}"), &notice);
-        // Table-driven Session Chat Purity: internal ticket dispatch stays in comm.send + Ticket tab,
-        // NEVER polluting the human-facing Explicit/CEO Session chat.
-        if ha_operators::fsm::evaluate_session_chat_visibility(
-            ha_operators::fsm::SessionChatSource::InternalTicketDispatchNotice,
-        ) == ha_operators::fsm::CrossObjectVerdict::Allow
-        {
-            self.append_chat("system", &notice, Some(&assignee), from_task_id, &[]);
-        }
         self.broadcast_update("ticket.created", json!({ "ticket": rec }));
         Ok(rec)
     }

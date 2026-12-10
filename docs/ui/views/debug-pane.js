@@ -23,6 +23,7 @@ import {
 } from '../operators/shell-tool.js';
 import { renderCheckpoint3LayerItem } from '../components/win-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
+import { resolveDebugStatusClass, resolveDebugStatusLabel } from '../operators/op-table.js';
 import { isTaskCreated } from '../operators/op-table.js';
 import { isTaskLive } from '../operators/op-table.js';
 
@@ -73,12 +74,7 @@ function roleLabelForAgent(a) {
 }
 
 function statusDotClass(status) {
-  if (status === 'running') return 'running';
-  if (status === 'queued' || status === 'created') return 'queued';
-  if (status === 'waiting' || status === 'blocked' || status === 'ready_for_review') return 'waiting';
-  if (status === 'succeeded') return 'ok';
-  if (status === 'failed') return 'fail';
-  return 'stopped';
+  return resolveDebugStatusClass(status);
 }
 
 function collectAllStaticProjects() {
@@ -223,15 +219,7 @@ function buildCallChainPaneHtml(centerTaskId, activeAgentKey) {
     }));
   };
 
-  const shortStatus = (st) => {
-    if (st === 'running') return '运行';
-    if (st === 'queued' || st === 'created') return '排队';
-    if (st === 'waiting' || st === 'blocked') return '待审';
-    if (st === 'succeeded') return '完成';
-    if (st === 'failed') return '失败';
-    if (st === 'stopped') return '已停';
-    return st || '';
-  };
+  const shortStatus = (st) => resolveDebugStatusLabel(st);
 
   const renderRegTaskRow = (tk, opts = {}) => {
     const isCurrent = Boolean(opts.isCurrent);

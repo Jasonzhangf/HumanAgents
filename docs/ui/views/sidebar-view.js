@@ -20,6 +20,7 @@ import {
   isTaskWaitingOrBlocked,
   isTaskSucceeded,
   isTaskStopped,
+  resolveSidebarChildStatusLabel,
 } from '../operators/op-table.js';
 
 export function taskBelongsToProject(t, p, isGlobal) {
@@ -144,19 +145,18 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
             : (isAuditor ? liveAuditorTasks : agentStatus.activeTasks);
           const liveRtCount = (isImplicit || isAuditor) ? liveAgentTasks.length : agentStatus.liveCount;
           const isAct = state.viewMode === 'agent' && state.activePanel !== 'board' && state.agentKey === a.key && (!(isImplicit || isAuditor) || !state.selectedTaskId);
-          const rtStatus = isAuditor && liveAuditorTasks.length > 0 ? 'busy' : agentStatus.runtimeStatus;
-          const statusLabel = (isAuditor && liveAuditorTasks.length > 0)
-            ? `忙碌 (${liveAuditorTasks.length})`
-            : agentStatus.shortLabel;
+          // Strict Inference-Only Busy Law: consume authoritative status directly from status-selector
+          // without local role-specific busy overrides.
+          const rtStatus = agentStatus.runtimeStatus;
+          const statusLabel = agentStatus.shortLabel;
           // Implicit Orchestrator and Project Auditor render concurrent runtime / audit branches under their row.
           const nestedRts = (isImplicit && liveAgentTasks.length > 0)
             ? `<div class="implicit-rt-list">${liveAgentTasks.map((rt) => {
                 const rtAct = state.viewMode === 'agent' && state.agentKey === a.key && state.selectedTaskId === rt.taskId;
                 const isRunning = isTaskRunning(rt);
-                const isQueued = isTaskQueued(rt);
                 const isWaiting = isTaskWaitingOrBlocked(rt);
                 const dotCls = isRunning ? 'rt-dot live' : (isWaiting ? 'rt-dot waiting' : 'rt-dot queued');
-                const rtStatusText = isRunning ? '忙碌' : (isQueued ? '排队中' : (isTaskWaiting(rt) ? '待审批' : '受阻待审'));
+                const rtStatusText = resolveSidebarChildStatusLabel(rt);
                 const briefRaw = String(rt.checkpoint?.summary || rt.directive || '').replace(/\s+/g, ' ').trim();
                 const briefText = briefRaw.length > 26 ? `${briefRaw.slice(0, 26)}…` : briefRaw;
                 const roleTag = rt.subagentRole ? `[${rt.subagentRole}] ` : '';
@@ -442,14 +442,10 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
       ...(Array.isArray(snap?.workspaces) ? snap.workspaces.flatMap((w) => w.projects || []) : []),
     ].flatMap((p) => p.agents || []);
     const snapLiveCount = snapAgents.reduce((acc, a) => {
-      const cnt = Number(a?.liveTaskCount || 0);
       const st = String(a?.runtimeStatus || '').toLowerCase();
-      return acc + (cnt > 0 ? cnt : ((st === 'running' || st === 'busy') ? 1 : 0));
+      return acc + (st === 'busy' ? Math.max(1, Number(a?.liveTaskCount || 1)) : 0);
     }, 0);
-    const snapWaitCount = snapAgents.filter((a) => {
-      const st = String(a?.runtimeStatus || '').toLowerCase();
-      return st === 'waiting' || st === 'blocked';
-    }).length;
+    const snapWaitCount = snapAgents.filter((a) => isTaskWaitingOrBlocked(a?.runtimeStatus)).length;
     const remoteLiveCount = Math.max(Number(n.liveTasks || 0), snapLiveCount);
     const remoteWaitingCount = Math.max(Number(n.waitingTasks || 0), snapWaitCount);
 
@@ -485,31 +481,20 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
           if (!isTaskLive(t)) return false;
           return t.agentKey === agentKey;
         });
-        const formatRemoteAgentBadge = (a, agentTasks) => {
-          const runCnt = agentTasks.filter((t) => isTaskRunning(t)).length;
-          const qCnt = agentTasks.filter((t) => isTaskQueued(t)).length;
-          const waitCnt = agentTasks.filter((t) => isTaskWaitingOrBlocked(t)).length;
-          if (agentTasks.length > 0) {
-            if (runCnt > 0) return { cls: 'busy', label: (runCnt + qCnt) > 1 ? `忙碌 (${runCnt}/${runCnt + qCnt})` : '忙碌' };
-            if (qCnt > 0) return { cls: 'busy', label: `排队 (${qCnt})` };
-            if (waitCnt > 0) return { cls: 'waiting', label: `待审 (${waitCnt})` };
-          }
-          const liveCnt = Number(a?.liveTaskCount || 0);
+        const formatRemoteAgentBadge = (a) => {
           const rawStatus = String(a?.runtimeStatus || (a?.live ? 'idle' : 'offline')).toLowerCase();
-          if (liveCnt > 0 || rawStatus === 'running' || rawStatus === 'busy') {
-            return { cls: 'busy', label: liveCnt > 1 ? `忙碌 (${liveCnt})` : '忙碌' };
-          }
-          if (rawStatus === 'waiting' || rawStatus === 'blocked') {
-            return { cls: 'waiting', label: '待审' };
-          }
-          if (rawStatus === 'offline') {
-            return { cls: 'offline', label: '离线' };
-          }
-          return { cls: 'idle', label: '空闲' };
+          const REMOTE_AGENT_BADGE_TABLE = {
+            busy:    { cls: 'busy',    label: '忙碌' },
+            waiting: { cls: 'waiting', label: '待审' },
+            blocked: { cls: 'waiting', label: '待审' },
+            offline: { cls: 'offline', label: '离线' },
+            idle:    { cls: 'idle',    label: '空闲' },
+          };
+          return REMOTE_AGENT_BADGE_TABLE[rawStatus] || REMOTE_AGENT_BADGE_TABLE.idle;
         };
         const renderRemoteAgentWithTasks = (a, projId, scopeType) => {
           const agentTasks = liveTasksForRemoteAgent(a.key);
-          const badge = formatRemoteAgentBadge(a, agentTasks);
+          const badge = formatRemoteAgentBadge(a);
           const toggleKey = `${n.nodeId}::${a.key}`;
           const hasChildren = agentTasks.length > 0;
           const isAgentExp = hasChildren && !state.collapsedRemoteAgents.has(toggleKey);
@@ -520,10 +505,9 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
             ? `<div class="implicit-rt-list">${agentTasks.map((rt) => {
                 const rtAct = isActiveNode && state.agentKey === a.key && state.selectedTaskId === rt.taskId;
                 const isRunning = isTaskRunning(rt);
-                const isQueued = isTaskQueued(rt);
                 const isWaiting = isTaskWaitingOrBlocked(rt);
                 const dotCls = isRunning ? 'rt-dot live' : (isWaiting ? 'rt-dot waiting' : 'rt-dot queued');
-                const rtStatusText = isRunning ? '忙碌' : (isQueued ? '排队中' : (isTaskWaiting(rt) ? '待审批' : '受阻待审'));
+                const rtStatusText = resolveSidebarChildStatusLabel(rt);
                 const roleTag = rt.subagentRole ? `[${rt.subagentRole}] ` : '';
                 const titleText = String(rt.title || rt.taskId);
                 return `<div class="implicit-rt-row-wrap">

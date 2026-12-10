@@ -15,6 +15,7 @@ import {
   isTaskSucceeded,
   isTaskWaitingOrBlocked,
   isTaskFailed,
+  resolveTaskPriorityHint,
 } from '../operators/op-table.js';
 
 function cleanOneLine(raw, maxLen = 110) {
@@ -29,8 +30,9 @@ function cleanOneLine(raw, maxLen = 110) {
 
 function classifyBugSeverity(text, status = '') {
   const s = String(text || '');
-  if (/\bP0\b|严重|致命|阻断|crash|panic|死锁|阻塞/i.test(s) || status === 'blocked') return 'P0';
-  if (/\bP1\b|失败|异常|error|bug|回归/i.test(s) || status === 'failed') return 'P1';
+  const statusHint = resolveTaskPriorityHint(status);
+  if (/\bP0\b|严重|致命|阻断|crash|panic|死锁|阻塞/i.test(s) || statusHint === 'P0') return 'P0';
+  if (/\bP1\b|失败|异常|error|bug|回归/i.test(s) || statusHint === 'P1') return 'P1';
   return 'P2';
 }
 

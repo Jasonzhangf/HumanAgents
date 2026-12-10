@@ -12,7 +12,7 @@
 //! (`Agents <-> Tasks (DAG) <-> Tickets <-> Priority Inbox`) onto the fresh runtime instance.
 
 use crate::KernelRuntime;
-use ha_types::{AgentRuntimeStatus, InboxItemStatus, TaskStage, TicketStatus};
+use ha_types::{InboxItemStatus, TaskStage, TicketStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -110,11 +110,9 @@ impl KernelRuntime {
                     keys.push(agent.key.clone());
                     let cnt = live_count_by_agent.get(&agent.key).copied().unwrap_or(0);
                     agent.live_task_count = cnt;
-                    agent.runtime_status = if cnt > 0 {
-                        Some(AgentRuntimeStatus::Busy)
-                    } else {
-                        Some(AgentRuntimeStatus::Idle)
-                    };
+                    agent.runtime_status = Some(
+                        ha_operators::status_projection_op::derive_agent_runtime_status(true, cnt),
+                    );
                     proj_live += cnt;
                 }
                 proj.live_task_count = proj_live;
