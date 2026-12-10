@@ -569,7 +569,8 @@ impl KernelRuntime {
                             } else {
                                 // Passive Framework Invariant: NEVER auto-convert an unclosed plain-text
                                 // turn into a synthetic human approval (`ask.user` / fabricated options).
-                                if !text.trim().is_empty()
+                                let cleaned_text = Self::strip_zero_width_and_trim(&text);
+                                if !cleaned_text.is_empty()
                                     && matches!(
                                         ConsoleAgentRole::from_agent_key(&holder),
                                         ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
@@ -577,16 +578,16 @@ impl KernelRuntime {
                                 {
                                     self.append_chat(
                                         "assistant",
-                                        text.trim(),
+                                        &cleaned_text,
                                         Some(&holder),
                                         Some(task_id),
                                         &[],
                                     );
                                 }
-                                let fail_msg = if !text.trim().is_empty() {
+                                let fail_msg = if !cleaned_text.is_empty() {
                                     format!(
                                         "显式 Agent 连续未调用合法收口工具（task.close / ask.user / task.create / task.handoff），框架拒绝自动转换为人类审批，任务显式失败：{}",
-                                        text.trim().chars().take(240).collect::<String>()
+                                        cleaned_text.chars().take(240).collect::<String>()
                                     )
                                 } else {
                                     "显式 Agent 连续未调用合法收口工具且无输出，框架拒绝自动转换为人类审批，任务显式失败。"
@@ -714,14 +715,15 @@ impl KernelRuntime {
                             // natural-language text alongside tool calls (e.g. acknowledging the
                             // user's request and stating the plan before executing), publish it
                             // to the Session chat immediately so the user never waits in silence.
+                            let cleaned_text = Self::strip_zero_width_and_trim(&text);
                             if matches!(
                                 ConsoleAgentRole::from_agent_key(&holder),
                                 ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
-                            ) && !text.trim().is_empty()
+                            ) && !cleaned_text.is_empty()
                             {
                                 self.append_chat(
                                     "assistant",
-                                    text.trim(),
+                                    &cleaned_text,
                                     Some(&holder),
                                     Some(task_id),
                                     &[],

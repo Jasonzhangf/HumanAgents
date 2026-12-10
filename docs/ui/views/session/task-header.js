@@ -180,7 +180,7 @@ export function renderNavBreadcrumbBar() {
     ).join('');
   } else {
     const parts = [];
-    if (explicitSibling && (isImplicit || state.selectedTaskId)) {
+    if (explicitSibling && (isImplicit || (state.selectedTaskId && (agent?.key !== explicitSibling.key || ancestors.length > 0)))) {
       parts.push(`<button type="button" class="nav-crumb" data-select-agent="${esc(explicitSibling.key)}" data-proj-id="${esc(state.projId || '')}" data-scope-type="${esc(state.scopeType || 'workspace')}">${esc(explicitSibling.name)}</button>`);
     }
     if (agent && state.selectedTaskId && agent.key !== explicitSibling?.key) {

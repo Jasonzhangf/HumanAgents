@@ -411,7 +411,8 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const subtasksHtml = renderSubtasksHtml(subtasks);
   const planChecklistHtml = renderPlanChecklistHtml(t.planSteps, isLiveTask, t.status);
   const isFocus = state.selectedTaskId === t.taskId ? ' selected-focus' : '';
-  const canEnterDirect = state.selectedTaskId !== t.taskId;
+  const canEnterDirect = state.selectedTaskId !== t.taskId
+    && !(opts.allowUserAction && t.agentKey && t.agentKey === state.agentKey && !t.parentTaskId);
 
   const renderCompactBranchChips = () => {
     if (subtasks.length === 0) return '';

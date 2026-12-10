@@ -1086,6 +1086,13 @@ impl KernelRuntime {
         self.config.data_root.join("chat").join(format!("{safe}.jsonl"))
     }
 
+    pub(crate) fn strip_zero_width_and_trim(content: &str) -> String {
+        content
+            .replace(['\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}', '\u{FEFF}'], "")
+            .trim()
+            .to_string()
+    }
+
     pub fn append_chat(
         &self,
         role: &str,
@@ -1094,9 +1101,18 @@ impl KernelRuntime {
         task_id: Option<&str>,
         images: &[ImageAttachment],
     ) {
+        let cleaned = Self::strip_zero_width_and_trim(content);
+        if role == "assistant" && images.is_empty() && cleaned.is_empty() {
+            return;
+        }
+        let persisted_content = if role == "assistant" {
+            cleaned.as_str()
+        } else {
+            content
+        };
         let mut m = BTreeMap::new();
         m.insert("role".into(), Value::String(role.to_string()));
-        m.insert("content".into(), Value::String(content.to_string()));
+        m.insert("content".into(), Value::String(persisted_content.to_string()));
         if let Some(tid) = task_id {
             m.insert("taskId".into(), Value::String(tid.to_string()));
         }
@@ -1292,5 +1308,32 @@ impl KernelRuntime {
             &st.active,
             tasks_version,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    #[tokio::test]
+    async fn append_chat_skips_zero_width_only_assistant_replies() {
+        let dir = std::env::temp_dir().join(format!("ha-proj-zw-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        rt.append_chat("assistant", "\u{200B}\u{200C}\u{FEFF} ", Some("p1:explicit"), Some("t1"), &[]);
+        assert!(rt.read_chat_history(Some("p1:explicit")).is_empty());
+
+        rt.append_chat("assistant", "\u{200B}实际回复内容\u{200B}", Some("p1:explicit"), Some("t1"), &[]);
+        let history = rt.read_chat_history(Some("p1:explicit"));
+        assert_eq!(history.len(), 1);
+        assert_eq!(
+            history[0].data.get("content").and_then(|v| v.as_str()),
+            Some("实际回复内容")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

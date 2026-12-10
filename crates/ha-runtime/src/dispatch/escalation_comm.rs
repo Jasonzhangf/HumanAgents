@@ -342,13 +342,38 @@ impl KernelRuntime {
                             .append(&self.store.journal_path(&existing_tid), "task.input", inp);
                         dispatched_task_id = Some(existing_tid);
                     } else {
+                        let sender_role = ha_types::ConsoleAgentRole::from_agent_key(holder);
+                        let is_ephemeral_audit_sender = matches!(
+                            sender_role,
+                            ha_types::ConsoleAgentRole::Memory
+                                | ha_types::ConsoleAgentRole::Auditor
+                                | ha_types::ConsoleAgentRole::Patrol
+                        );
+                        // Ephemeral background roles (Memory/Auditor/Patrol/Reviewer) close at the
+                        // end of their turn and do not supervise long-running execution children;
+                        // detach parent_task_id and assign creator_id to Explicit so the child is
+                        // never orphaned and reports back to Explicit on completion.
+                        let (parent_tid, eff_creator) = if is_ephemeral_audit_sender {
+                            let explicit_creator = target_proj
+                                .as_deref()
+                                .map(|pid| {
+                                    ha_types::agent_key_for_project(
+                                        pid,
+                                        ha_types::ConsoleAgentRole::Explicit,
+                                    )
+                                })
+                                .unwrap_or_else(|| holder.to_string());
+                            (None, explicit_creator)
+                        } else {
+                            (Some(task_id.to_string()), holder.to_string())
+                        };
                         match self.create_task(
                             TaskCreateInput {
                                 title,
                                 directive,
                                 project_id: target_proj,
-                                parent_task_id: Some(task_id.to_string()),
-                                creator_id: Some(holder.to_string()),
+                                parent_task_id: parent_tid,
+                                creator_id: Some(eff_creator),
                                 initial_owner: Some(eff_owner.clone()),
                                 agent_key: Some(eff_owner),
                                 workspace_cwd: target_cwd,
@@ -709,6 +734,60 @@ mod tests {
             rt.get_task(&tid).unwrap().snapshot.status,
             ha_types::TaskStatus::Blocked
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn memory_auto_fix_detaches_parent_task_so_child_never_orphans() {
+        let dir = std::env::temp_dir().join(format!("ha-mem-autofix-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let mem_task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "[记忆审计:t0]".into(),
+                    directive: "审计".into(),
+                    project_id: Some("p1".into()),
+                    agent_key: Some("p1:memory".into()),
+                    initial_owner: Some("p1:memory".into()),
+                    task_category: Some(ha_types::TaskCategory::MemoryAudit),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let mem_tid = mem_task.snapshot.task_id.clone();
+
+        let mut args = std::collections::BTreeMap::new();
+        args.insert("to".into(), json!("p1:explicit"));
+        args.insert("subject".into(), json!("巡检异常修复"));
+        args.insert("body".into(), json!("发现脚本漂移"));
+        args.insert("autoFix".into(), json!(true));
+        let call = ToolCall {
+            call_id: "c-mem-autofix".into(),
+            name: "comm.send".into(),
+            arguments: args,
+        };
+        let res = rt
+            .handle_escalation_comm_tool(
+                &mem_tid,
+                &mem_task.snapshot,
+                "p1:memory",
+                &call,
+            )
+            .await
+            .expect("comm.send is handled");
+        assert!(res.ok, "comm.send failed: {}", res.output);
+        let receipt: serde_json::Value = serde_json::from_str(&res.output).unwrap();
+        let spawned_tid = receipt["autoFixTaskId"].as_str().unwrap();
+        let spawned = rt.get_task(spawned_tid).unwrap().snapshot;
+        assert_eq!(spawned.parent_task_id, None, "Memory-spawned autoFix must not set Memory as parent_task_id");
+        assert_eq!(spawned.creator_id.as_deref(), Some("p1:explicit"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

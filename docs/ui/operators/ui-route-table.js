@@ -255,7 +255,7 @@ export const UI_SESSION_SURFACE_TABLE = Object.freeze({
   user_facing_session: Object.freeze({
     showMessages: true,
     showTaskCardsInTimeline: false,
-    showRunningTaskCardsInLiveZone: false,
+    showRunningTaskCardsInLiveZone: true,
     showHumanApprovalCards: true,
     showBoardJumpBar: true,
     showTopTaskPillBar: false,

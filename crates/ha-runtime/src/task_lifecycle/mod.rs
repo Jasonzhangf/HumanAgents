@@ -62,7 +62,13 @@ impl Drop for ActiveTaskGuard {
                     ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
                 );
                 let still_active = st.active.iter().any(|aid| {
-                    st.tasks.get(aid).and_then(|t| t.agent_key.as_deref()) == Some(ak.as_str())
+                    st.tasks
+                        .get(aid)
+                        .map(|t| {
+                            t.agent_key.as_deref() == Some(ak.as_str())
+                                || t.current_owner.as_deref() == Some(ak.as_str())
+                        })
+                        .unwrap_or(false)
                 });
                 let has_queued = st.queued_prompts.iter().any(|q| q.agent_key == ak);
                 if is_user_facing && !still_active && has_queued && !requeued {

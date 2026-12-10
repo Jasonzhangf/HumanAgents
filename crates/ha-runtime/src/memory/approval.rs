@@ -521,6 +521,7 @@ impl KernelRuntime {
             })
             .collect();
         let mut by_scope: BTreeMap<&'static str, Vec<Value>> = BTreeMap::new();
+        let mut items_json: Vec<Value> = Vec::with_capacity(items.len());
         for item in &items {
             let key = match item.scope {
                 MemoryTargetScope::UserPreference => "用户喜好与偏好",
@@ -535,16 +536,13 @@ impl KernelRuntime {
                         json!(ha_operators::fsm::enabled_memory_approval_operations(item)),
                     );
                 }
+                items_json.push(v.clone());
                 by_scope.entry(key).or_default().push(v);
             }
         }
         let grouped: Vec<Value> = by_scope
             .into_iter()
             .map(|(group, entries)| json!({ "group": group, "items": entries }))
-            .collect();
-        let items_json: Vec<Value> = items
-            .into_iter()
-            .filter_map(|m| serde_json::to_value(m).ok())
             .collect();
         json!({ "items": items_json, "grouped": grouped })
     }

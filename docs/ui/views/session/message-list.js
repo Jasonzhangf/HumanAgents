@@ -72,6 +72,21 @@ const INTERNAL_AGENT_SYSTEM_PREFIXES = [
   '[下游请示已路由至',
 ];
 
+export function stripZeroWidth(text) {
+  return String(text || '').replace(/[\u200B-\u200D\u2060\uFEFF]/g, '');
+}
+
+export function isBlankVisualMessage(m) {
+  if (!m || !m.data) return true;
+  if (m.data.eventCard && typeof m.data.eventCard === 'object') return false;
+  if (Array.isArray(m.data.images) && m.data.images.length > 0) return false;
+  const role = m.data.role || 'system';
+  if (role === 'assistant' || role === 'user') {
+    return !stripZeroWidth(m.data.content).trim();
+  }
+  return false;
+}
+
 export function isInternalAgentSystemMessage(m) {
   if (!m || m.data?.role !== 'system') return false;
   if (m.data?.eventCard) return false;
@@ -201,18 +216,18 @@ export function buildTaskJournalStreamView(focusedTask, entries = []) {
   const openFolds = state.liveStreamOpenFolds;
   const rows = [];
   for (const e of entries) {
-    if (e.kind === 'model.reasoning' && String(e.data?.text || '').trim()) {
-      const reasonText = String(e.data.text).trim();
+    if (e.kind === 'model.reasoning' && stripZeroWidth(e.data?.text).trim()) {
+      const reasonText = stripZeroWidth(e.data.text).trim();
       const preview = reasonText.replace(/\s+/g, ' ').slice(0, 76);
       const fKey = `jreason:${String(e.seq)}`;
       rows.push(`<details class="live-stream-reasoning" data-fold-key="${esc(fKey)}"${openFolds.has(fKey) ? ' open' : ''}>
         <summary><span class="live-reasoning-tag">思考</span><span class="live-reasoning-preview">${esc(preview)}${reasonText.length > 76 ? '…' : ''}</span></summary>
         <div class="live-reasoning-body md-body">${renderMarkdown(reasonText)}</div>
       </details>`);
-    } else if (e.kind === 'model.text' && String(e.data?.text || '').trim()) {
+    } else if (e.kind === 'model.text' && stripZeroWidth(e.data?.text).trim()) {
       const mtSummary = formatModelTimingSummary(e.data?.modelTiming);
       const mtHtml = mtSummary ? `<div class="live-stream-text-meta">${esc(mtSummary)}</div>` : '';
-      rows.push(`<div class="live-stream-text">${mtHtml}<div class="md-body">${renderMarkdown(String(e.data.text))}</div></div>`);
+      rows.push(`<div class="live-stream-text">${mtHtml}<div class="md-body">${renderMarkdown(stripZeroWidth(e.data.text))}</div></div>`);
     } else if (e.kind === 'tool.call') {
       const cid = e.data?.callId;
       const resEntry = cid ? resultByCallId.get(cid) : null;
@@ -369,7 +384,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
         ...nonDesignTasks.filter((t) => isLiveStatus(t.status)),
         ...nonDesignTasks.filter((t) => !isLiveStatus(t.status)).slice(0, 40),
       ];
-  const baseMessages = state.messages.filter((m) => !isInternalAgentSystemMessage(m));
+  const baseMessages = state.messages.filter((m) => !isInternalAgentSystemMessage(m) && !isBlankVisualMessage(m));
   const visibleMessages = focusedTask
     ? baseMessages.filter((m) => !m.data?.taskId || m.data.taskId === focusedTask.taskId)
     : baseMessages;
@@ -606,16 +621,20 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       <div class="archive-search-results" data-archive-results="session"></div>`
     : '';
   if (!state.focusedJournalHtmlByTask) state.focusedJournalHtmlByTask = new Map();
-  const isFocusedRunning = Boolean(focusedTask && isTaskLive(focusedTask) && !isTaskCreated(focusedTask));
+  const liveJournalTask = focusedTask
+    || (isUserFacingAgent
+      ? (ownRunningTasks.find((t) => isTaskLive(t) && !isTaskCreated(t)) || ownRunningTasks[0] || null)
+      : null);
+  const isFocusedRunning = Boolean(liveJournalTask && isTaskLive(liveJournalTask) && !isTaskCreated(liveJournalTask));
   if (!state.liveStreamScrollByTask) state.liveStreamScrollByTask = new Map();
   if (!state.liveStreamOpenFolds) state.liveStreamOpenFolds = new Set();
   // Use a stable shell signature in itemsHtml so live journal updates never trigger full
   // chatFeedEl.innerHTML replacement (which would reset .live-stream-list scrollTop to 0).
   // When a live task finishes, keep its reflowed journal stream open if the user was viewing it.
-  const jstreamKey = focusedTask ? `jstream:${focusedTask.taskId}` : '';
+  const jstreamKey = liveJournalTask ? `jstream:${liveJournalTask.taskId}` : '';
   const shouldOpenStream = Boolean(forceOpenJournal || isFocusedRunning || (jstreamKey && state.liveStreamOpenFolds.has(jstreamKey)) || (focusedTask && isTaskSucceeded(focusedTask)));
-  const focusedJournalPlaceholder = focusedTask
-    ? `<details class="task-live-stream" id="focused-task-journal-stream" data-journal-task="${esc(focusedTask.taskId)}" data-fold-key="${esc(jstreamKey)}"${shouldOpenStream ? ' open' : ''}><summary class="live-stream-head"><span>${isFocusedRunning ? '执行过程（实时）' : '执行过程（已收拢回流）'}</span><span class="muted live-stream-meta">加载中…</span></summary><div class="live-stream-list"></div></details>`
+  const focusedJournalPlaceholder = liveJournalTask
+    ? `<details class="task-live-stream" id="focused-task-journal-stream" data-journal-task="${esc(liveJournalTask.taskId)}" data-fold-key="${esc(jstreamKey)}"${shouldOpenStream ? ' open' : ''}><summary class="live-stream-head"><span>${isFocusedRunning ? '执行过程（实时）' : '执行过程（已收拢回流）'}</span><span class="muted live-stream-meta">加载中…</span></summary><div class="live-stream-list"></div></details>`
     : '';
   const itemsHtml = navBarHtml + implicitRtBarHtml + archiveBarHtml + timelineParts.join('') + liveZoneHtml + focusedJournalPlaceholder;
   const chatFocus = captureWaitingInputFocus(chatFeedEl);
@@ -754,28 +773,28 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       }
     });
   }
-  if (focusedTask) {
+  if (liveJournalTask) {
     const restoredContainer = document.getElementById('focused-task-journal-stream');
-    const cached = state.focusedJournalHtmlByTask.get(focusedTask.taskId);
+    const cached = state.focusedJournalHtmlByTask.get(liveJournalTask.taskId);
     if (restoredContainer && cached && restoredContainer.innerHTML !== cached) {
       restoredContainer.innerHTML = cached;
       const listEl = restoredContainer.querySelector('.live-stream-list');
       if (listEl) {
-        bindStreamScroll(listEl, focusedTask.taskId);
-        const saved = state.liveStreamScrollByTask.get(focusedTask.taskId);
+        bindStreamScroll(listEl, liveJournalTask.taskId);
+        const saved = state.liveStreamScrollByTask.get(liveJournalTask.taskId);
         if (saved && saved.top > 0) listEl.scrollTop = saved.top;
       }
     }
   }
-  if (focusedTask) {
-    const targetTid = focusedTask.taskId;
+  if (liveJournalTask) {
+    const targetTid = liveJournalTask.taskId;
     void apiClient.getTaskJournal(targetTid).then((res) => {
       const container = document.getElementById('focused-task-journal-stream');
       if (!container || container.getAttribute('data-journal-task') !== targetTid) return;
       const entries = Array.isArray(res?.entries) ? res.entries : [];
       if (!state.liveStreamOpenFolds) state.liveStreamOpenFolds = new Set();
       const openFolds = state.liveStreamOpenFolds;
-      const { rowsHtml, metaText } = buildTaskJournalStreamView(focusedTask, entries);
+      const { rowsHtml, metaText } = buildTaskJournalStreamView(liveJournalTask, entries);
       const existingList = container.querySelector('.live-stream-list');
       const existingMeta = container.querySelector('.live-stream-meta');
       if (existingList && container.dataset.lastRowsHtml === rowsHtml) {

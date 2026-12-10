@@ -42,9 +42,12 @@ function scopeLabel(scope) {
 }
 
 export function normalizePendingMemoryGroups(data, projectId = null) {
-  const rawItems = Array.isArray(data?.items)
-    ? data.items
-    : (Array.isArray(data?.grouped) ? data.grouped.flatMap((g) => (Array.isArray(g.items) ? g.items : [])) : []);
+  const groupedItems = Array.isArray(data?.grouped)
+    ? data.grouped.flatMap((g) => (Array.isArray(g.items) ? g.items : []))
+    : [];
+  const rawItems = groupedItems.length > 0
+    ? groupedItems
+    : (Array.isArray(data?.items) ? data.items : []);
 
   const filtered = projectId
     ? rawItems.filter((item) => item?.projectId === projectId && item?.scope === 'project_memory')
