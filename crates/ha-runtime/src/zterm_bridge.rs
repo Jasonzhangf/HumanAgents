@@ -486,7 +486,7 @@ impl KernelRuntime {
                     }
                 }
                 if !project_id.is_empty() && self.project_exists(project_id) {
-                    let _ = self.create_structured_ticket_full(
+                    let _ = self.create_structured_ticket_with_wakeup_opt(
                         project_id,
                         kind,
                         title,
@@ -496,6 +496,7 @@ impl KernelRuntime {
                         None,
                         &[],
                         Some(remote_origin),
+                        false,
                     );
                 }
             }

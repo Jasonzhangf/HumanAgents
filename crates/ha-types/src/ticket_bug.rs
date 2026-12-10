@@ -11,6 +11,12 @@ pub enum TicketStatus {
     Rejected,
 }
 
+impl TicketStatus {
+    pub fn is_terminal(&self) -> bool {
+        matches!(self, Self::Resolved | Self::Rejected)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BugKind {

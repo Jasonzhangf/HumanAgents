@@ -226,15 +226,8 @@ impl KernelRuntime {
         from_agent_key: &str,
         from_task_id: Option<&str>,
     ) -> Result<TicketRecord, KernelError> {
-        self.create_structured_ticket_with_bugs(
-            target_proj,
-            kind,
-            title,
-            description,
-            requested_assignee,
-            from_agent_key,
-            from_task_id,
-            &[],
+        self.create_structured_ticket_with_wakeup_opt(
+            target_proj, kind, title, description, requested_assignee, from_agent_key, from_task_id, &[], None, false,
         )
     }
 
@@ -250,16 +243,8 @@ impl KernelRuntime {
         from_task_id: Option<&str>,
         bug_ids: &[String],
     ) -> Result<TicketRecord, KernelError> {
-        self.create_structured_ticket_full(
-            target_proj,
-            kind,
-            title,
-            description,
-            requested_assignee,
-            from_agent_key,
-            from_task_id,
-            bug_ids,
-            None,
+        self.create_structured_ticket_with_wakeup_opt(
+            target_proj, kind, title, description, requested_assignee, from_agent_key, from_task_id, bug_ids, None, false,
         )
     }
 
@@ -355,14 +340,7 @@ impl KernelRuntime {
                             live_exp_projs.insert(pid.clone());
                         }
                     }
-                } else if matches!(
-                    eff,
-                    TaskStatus::Running
-                        | TaskStatus::Queued
-                        | TaskStatus::Waiting
-                        | TaskStatus::Blocked
-                        | TaskStatus::ReadyForReview
-                ) {
+                } else if eff.is_in_flight() {
                     live_ded.insert(t.task_id.clone());
                 }
             }
@@ -372,10 +350,7 @@ impl KernelRuntime {
         let mut in_flight = std::collections::HashSet::<String>::new();
         // Pass 1: direct dedicated-task or active-triage tickets (strict memory truth)
         for t in tickets {
-            if !matches!(
-                t.status,
-                TicketStatus::Open | TicketStatus::Triaged | TicketStatus::InProgress
-            ) {
+            if t.status.is_terminal() {
                 continue;
             }
             match t.linked_task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -405,33 +380,6 @@ impl KernelRuntime {
         in_flight
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn create_structured_ticket_full(
-        self: &Arc<Self>,
-        target_proj: &str,
-        kind: &str,
-        title: &str,
-        description: &str,
-        requested_assignee: Option<&str>,
-        from_agent_key: &str,
-        from_task_id: Option<&str>,
-        bug_ids: &[String],
-        remote_origin: Option<ha_types::RemoteTicketOrigin>,
-    ) -> Result<TicketRecord, KernelError> {
-        self.create_structured_ticket_with_wakeup_opt(
-            target_proj,
-            kind,
-            title,
-            description,
-            requested_assignee,
-            from_agent_key,
-            from_task_id,
-            bug_ids,
-            remote_origin,
-            false,
-        )
-    }
-
     /// Finds an existing persistent non-terminal Ticket (`Open` | `Triaged` | `InProgress`)
     /// in `project_id` that is already tracking `bug_id` (case-insensitive).
     /// Enforces the Single-Active-Ticket-Per-Bug invariant so restarts or repeated dispatches
@@ -447,12 +395,7 @@ impl KernelRuntime {
         }
         self.list_structured_tickets(Some(project_id))
             .into_iter()
-            .find(|t| {
-                matches!(
-                    t.status,
-                    TicketStatus::Open | TicketStatus::Triaged | TicketStatus::InProgress
-                ) && t.bug_ids.iter().any(|b| b.eq_ignore_ascii_case(needle))
-            })
+            .find(|t| !t.status.is_terminal() && t.bug_ids.iter().any(|b| b.eq_ignore_ascii_case(needle)))
     }
 
     /// Creates a structured Ticket; when `suppress_explicit_wakeup` is `true` (used by batch
@@ -535,10 +478,7 @@ impl KernelRuntime {
                     }
                 }
                 if let Some(existing_bug) = self.get_bug(&normalized_bug_ids[0]) {
-                    if matches!(
-                        existing_bug.status,
-                        ha_types::BugStatus::Open | ha_types::BugStatus::Reopened
-                    ) {
+                    if ha_operators::fsm::is_bug_op_enabled(existing_bug.status, ha_operators::fsm::BugOp::StartProgress) {
                         let _ = self.update_bug(
                             &existing_bug.bug_id,
                             Some(ha_types::BugStatus::InProgress),
@@ -582,14 +522,11 @@ impl KernelRuntime {
         }
         let norm_tkt_title = title.trim().to_lowercase();
         if !norm_tkt_title.is_empty() {
-            if let Some(existing) = self.list_structured_tickets(Some(target_proj)).into_iter().find(|t| {
-                matches!(
-                    t.status,
-                    ha_types::TicketStatus::Open
-                        | ha_types::TicketStatus::Triaged
-                        | ha_types::TicketStatus::InProgress
-                ) && t.title.trim().to_lowercase() == norm_tkt_title
-            }) {
+            if let Some(existing) = self
+                .list_structured_tickets(Some(target_proj))
+                .into_iter()
+                .find(|t| !t.status.is_terminal() && t.title.trim().to_lowercase() == norm_tkt_title)
+            {
                 return Err(KernelError::Invalid(format!(
                     "防重复派发拦截：项目「{target_proj}」已存在相同标题的在途 Ticket（{}：「{}」）。一个任务严禁派发两次，请复用并推进现有 Ticket。",
                     existing.ticket_id, existing.title

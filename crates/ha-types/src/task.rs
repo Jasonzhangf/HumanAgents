@@ -90,6 +90,13 @@ impl TaskStatus {
                 | Self::ReadyForReview
         )
     }
+
+    pub fn is_in_flight(self) -> bool {
+        matches!(
+            self,
+            Self::Queued | Self::Running | Self::Waiting | Self::Blocked | Self::ReadyForReview
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

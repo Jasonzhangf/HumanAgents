@@ -152,7 +152,7 @@ impl KernelRuntime {
                 &format!("remote:{}", dispatch.issuer_node_id),
                 ha_types::ConsoleAgentRole::Ceo,
             );
-            self.create_structured_ticket_full(
+            self.create_structured_ticket_with_wakeup_opt(
                 &dispatch.project_id,
                 "task",
                 &dispatch.title,
@@ -166,6 +166,7 @@ impl KernelRuntime {
                     from_agent_key: remote_from.clone(),
                     origin_ticket_id: dispatch.ticket_id.clone(),
                 }),
+                false,
             )
             .ok()
             .map(|t| t.ticket_id)
