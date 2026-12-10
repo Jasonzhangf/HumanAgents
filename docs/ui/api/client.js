@@ -380,12 +380,16 @@ export const apiClient = {
   deleteProject: (projId) => del(`/api/projects/${encodeURIComponent(projId)}`),
   getProjectOverview: (projId) => requestJson(`/api/projects/${encodeURIComponent(projId)}/overview`),
   setProjectConcurrency: (projId, payload) => post(`/api/projects/${encodeURIComponent(projId)}/concurrency`, payload),
-  getChatHistory: async (agentKey) => {
+  getChatHistory: async (agentKey, opts = {}) => {
+    const activeTasksOnly = opts.activeTasksOnly !== false;
+    const taskLimit = Number.isFinite(Number(opts.taskLimit)) ? Number(opts.taskLimit) : 60;
     const baseKey = activeRouteBaseUrl || getDaemonBaseUrl() || 'local';
     const cacheKey = `${baseKey}::${agentKey || '_default'}`;
     const cached = loadPersistedChatCache(cacheKey);
     const params = new URLSearchParams();
     if (agentKey) params.set('agentKey', agentKey);
+    if (activeTasksOnly) params.set('activeTasksOnly', 'true');
+    if (taskLimit > 0) params.set('taskLimit', String(taskLimit));
     if (cached && cached.latestSeq > 0 && cached.msgMap.size > 0) {
       params.set('sinceSeq', String(cached.latestSeq));
     }
@@ -413,21 +417,55 @@ export const apiClient = {
     return { messages: ordered, tasks: nextTasks, incremental: Boolean(data?.incremental) };
   },
   getLiveness: () => requestJson('/api/liveness'),
-  getTasks: async () => {
+  getTasks: async (opts = {}) => {
+    const statusGroup = opts.statusGroup || 'active';
+    const projectId = opts.projectId || '';
+    const limit = Number.isFinite(Number(opts.limit)) ? Number(opts.limit) : (statusGroup === 'all' ? null : 150);
+    const offset = Number.isFinite(Number(opts.offset)) ? Number(opts.offset) : 0;
+    const sinceVersion = Number.isFinite(Number(opts.sinceVersion)) ? Number(opts.sinceVersion) : null;
+    const params = new URLSearchParams();
+    if (projectId) params.set('projectId', projectId);
+    if (statusGroup && statusGroup !== 'all') params.set('statusGroup', statusGroup);
+    if (limit !== null && limit > 0) params.set('limit', String(limit));
+    if (offset > 0) params.set('offset', String(offset));
+    if (sinceVersion !== null && offset === 0) params.set('sinceVersion', String(sinceVersion));
+    const qs = params.toString() ? `?${params.toString()}` : '';
     const baseKey = activeRouteBaseUrl || getDaemonBaseUrl() || 'local';
-    const cached = tasksEtagCache.get(baseKey);
+    const sliceKey = `${baseKey}::${projectId || '*'}::${statusGroup}::${limit ?? 'all'}::${offset}`;
+    const cached = tasksEtagCache.get(sliceKey);
     try {
-      const { notModified, etag, data } = await fetchWithEtag('/api/tasks', cached?.etag || '');
+      const { notModified, etag, data } = await fetchWithEtag(`/api/tasks${qs}`, cached?.etag || '');
       if (notModified && cached) {
-        return { tasks: cached.tasks, unchanged: true };
+        return {
+          tasks: cached.tasks,
+          total: cached.total,
+          hasMore: cached.hasMore,
+          tasksVersion: cached.tasksVersion,
+          unchanged: true,
+        };
+      }
+      if (data?.unchanged && cached) {
+        return {
+          tasks: cached.tasks,
+          total: cached.total,
+          hasMore: cached.hasMore,
+          tasksVersion: Number(data.tasksVersion || cached.tasksVersion || 0),
+          unchanged: true,
+        };
       }
       const tasks = Array.isArray(data?.tasks) ? data.tasks : [];
-      tasksEtagCache.set(baseKey, { etag, tasks });
-      return { tasks };
+      const total = Number.isFinite(Number(data?.total)) ? Number(data.total) : tasks.length;
+      const hasMore = Boolean(data?.hasMore);
+      const tasksVersion = Number(data?.tasksVersion || 0);
+      tasksEtagCache.set(sliceKey, { etag, tasks, total, hasMore, tasksVersion });
+      return { tasks, total, hasMore, tasksVersion };
     } catch {
-      return cached ? { tasks: cached.tasks } : { tasks: [] };
+      return cached
+        ? { tasks: cached.tasks, total: cached.total, hasMore: cached.hasMore, tasksVersion: cached.tasksVersion }
+        : { tasks: [], total: 0, hasMore: false, tasksVersion: 0 };
     }
   },
+  getTaskCompact: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}?view=compact`),
   getApprovals: (agentKey) => requestJson(
     agentKey ? `/api/approvals?agentKey=${encodeURIComponent(agentKey)}` : '/api/approvals',
   ).catch(() => ({ approvals: [] })),
@@ -435,7 +473,14 @@ export const apiClient = {
   auditApprovalTask: (taskId) => post(`/api/tasks/${encodeURIComponent(taskId)}/approval/audit`),
   dispatchAuditorBatch: ({ projectId, workspaceCwd, items }) => post('/api/auditor/dispatch', { projectId, workspaceCwd, items }),
   resolveApprovalInbox: (items, actor = 'human') => post('/api/approvals/inbox/resolve', { items, actor }),
-  getAgentState: (agentKey) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/state`),
+  getAgentState: (agentKey, opts = {}) => {
+    const params = new URLSearchParams();
+    if (Number.isFinite(Number(opts.completedLimit))) {
+      params.set('completedLimit', String(Number(opts.completedLimit)));
+    }
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    return requestJson(`/api/agents/${encodeURIComponent(agentKey)}/state${qs}`);
+  },
   getAgentDebugContext: (agentKey, taskId, reqIndex = null) => {
     const params = new URLSearchParams();
     if (taskId) params.set('taskId', taskId);

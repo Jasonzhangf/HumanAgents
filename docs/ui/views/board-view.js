@@ -41,6 +41,7 @@ export function renderBoardView(renderArgs) {
     currentAddr = '',
     designs = [],
     proj = null,
+    completedSliceMeta = null,
     openPanel,
     closePanel,
   } = renderArgs;
@@ -408,9 +409,18 @@ export function renderBoardView(renderArgs) {
     : '';
 
   const completedSectionNum = hasDesigns ? '三' : '二';
+  const sliceTotal = Math.max(allCompletedPool.length, Number(completedSliceMeta?.total || 0));
+  const hasMoreCompletedSlice = Boolean(completedSliceMeta?.hasMore) || sliceTotal > allCompletedPool.length;
+  const loadMoreCompletedHtml = hasMoreCompletedSlice
+    ? `<div class="board-slice-loader-row">
+        <button type="button" class="subtle-btn" data-board-load-more-completed="1" data-offset="${allCompletedPool.length}" data-project-id="${esc(completedSliceMeta?.projectId || '')}">
+          加载更多历史已完成（已加载 ${allCompletedPool.length} / 共 ${sliceTotal}）
+        </button>
+      </div>`
+    : '';
   const completedZoneHtml = `
     <section class="board-zone board-zone-completed" aria-label="已完成区">
-      <div class="debug-section-title" style="margin-top:14px;">${completedSectionNum}、已完成区（按时间分块 · 独立 Review 入口 · 共 ${allCompletedPool.length}）</div>
+      <div class="debug-section-title" style="margin-top:14px;">${completedSectionNum}、已完成区（按时间分块 · 独立 Review 入口 · 已加载 ${allCompletedPool.length}${sliceTotal > allCompletedPool.length ? ` / 共 ${sliceTotal}` : ''}）</div>
       ${renderCompletedBlockHtml({
         blockKey: 'today',
         title: '今日已完成',
@@ -433,6 +443,7 @@ export function renderBoardView(renderArgs) {
         emptyText: '7 日前暂无已完成任务',
         includeArchiveSearch: true,
       })}
+      ${loadMoreCompletedHtml}
     </section>
   `;
 
@@ -643,7 +654,51 @@ export function renderBoardView(renderArgs) {
 
   if (targetContentEl.dataset.boardEntryBound !== '1') {
     targetContentEl.dataset.boardEntryBound = '1';
-    targetContentEl.addEventListener('click', (ev) => {
+    targetContentEl.addEventListener('click', async (ev) => {
+      const loadMoreBtn = ev.target?.closest?.('[data-board-load-more-completed]');
+      if (loadMoreBtn) {
+        ev.preventDefault();
+        if (loadMoreBtn.disabled) return;
+        const offset = Number(loadMoreBtn.getAttribute('data-offset') || 0);
+        const sliceProjId = loadMoreBtn.getAttribute('data-project-id') || '';
+        loadMoreBtn.disabled = true;
+        loadMoreBtn.textContent = '正在加载下一分片…';
+        try {
+          const res = await apiClient.getTasks({
+            projectId: sliceProjId,
+            statusGroup: 'completed',
+            offset,
+            limit: 40,
+          });
+          const incoming = Array.isArray(res?.tasks) ? res.tasks : [];
+          if (incoming.length > 0) {
+            const merged = new Map();
+            for (const t of Array.isArray(state.allTasks) ? state.allTasks : []) {
+              if (t?.taskId) merged.set(t.taskId, t);
+            }
+            for (const t of incoming) {
+              if (t?.taskId) merged.set(t.taskId, t);
+            }
+            state.allTasks = Array.from(merged.values());
+          }
+          const latestArgs = targetContentEl._lastBoardRenderArgs;
+          if (latestArgs) {
+            delete targetContentEl.dataset.lastBoardHtml;
+            renderBoardView({
+              ...latestArgs,
+              completedSliceMeta: {
+                projectId: sliceProjId,
+                total: Number(res?.total || (offset + incoming.length)),
+                hasMore: Boolean(res?.hasMore),
+              },
+            });
+          }
+        } catch {
+          loadMoreBtn.disabled = false;
+          loadMoreBtn.textContent = '加载失败，点击重试';
+        }
+        return;
+      }
       const enterSessBtn = ev.target?.closest?.('[data-enter-explicit-session]');
       if (enterSessBtn) {
         ev.preventDefault();
@@ -665,6 +720,7 @@ export function renderBoardView(renderArgs) {
       }
     });
   }
+  targetContentEl._lastBoardRenderArgs = renderArgs;
   targetContentEl._boardOpenPanel = openPanel;
   targetContentEl._boardClosePanel = closePanel;
 

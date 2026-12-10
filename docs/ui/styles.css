@@ -4872,3 +4872,29 @@ body.is-col-resizing { cursor: col-resize !important; user-select: none !importa
 .task-pure-plan-badge { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--surface-2); color: var(--muted); }
 .task-pure-plan-item.is-done .task-pure-plan-badge { background: rgba(34, 197, 94, 0.16); color: #4ade80; }
 .task-pure-plan-item.is-in_progress .task-pure-plan-badge { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; }
+.session-board-jump-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  margin-top: 8px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--divider);
+  font-size: 12.5px;
+}
+.session-board-jump-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  font-weight: 500;
+}
+.board-slice-loader-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 10px 0 4px;
+}

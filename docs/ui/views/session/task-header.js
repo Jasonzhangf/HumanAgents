@@ -23,6 +23,7 @@ import { captureFoldState, restoreFoldState } from '../../operators/fold-state.j
 import { captureScrollState, restoreScrollState } from '../../operators/scroll-preserve.js';
 import { captureWaitingInputFocus, restoreWaitingInputFocus } from './composer-bar.js';
 import { isTaskActiveRun } from '../../operators/op-table.js';
+import { resolveSessionSurface } from '../../operators/ui-route-table.js';
 
 export function currentNavLabel() {
   if (state.viewMode === 'global-dashboard') return '全局 Dashboard';
@@ -501,6 +502,17 @@ export function collectUserFacingScopedTasks(agent, proj, excludeIds = new Set()
 export function renderTaskPills(taskPillBarEl) {
   if (!taskPillBarEl) return;
   const { proj, agent } = findCurrentSelection();
+  const surface = resolveSessionSurface({
+    agentRole: agent?.role,
+    hasFocusedTask: Boolean(state.selectedTaskId),
+  });
+  if (!surface.showTopTaskPillBar) {
+    if (taskPillBarEl.dataset.lastPillHtml !== '') {
+      taskPillBarEl.dataset.lastPillHtml = '';
+      taskPillBarEl.innerHTML = '';
+    }
+    return;
+  }
   const isImplicitView = Boolean(agent && agent.role === 'implicit');
   const isUserFacingAgent = Boolean(agent && (agent.role === 'explicit' || agent.role === 'ceo'));
   const isLiveStatus = isLiveSessionStatus;

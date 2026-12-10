@@ -1570,18 +1570,48 @@ export async function openPanel(kind, taskId, els) {
   const { proj } = findCurrentSelection();
   const isBoardKind = kind === 'board';
   const designQueryProjId = agent.role === 'ceo' ? '' : (proj?.id || state.projId || '');
-  const [agentState, designsRes] = await Promise.all([
-    apiClient.getAgentState(agent.key),
+  const [agentState, designsRes, ceoCompletedSlice] = await Promise.all([
+    apiClient.getAgentState(agent.key, isBoardKind ? { completedLimit: 30 } : {}),
     isBoardKind
       ? apiClient.listDesigns(designQueryProjId).catch(() => ({ designs: [] }))
       : Promise.resolve(null),
+    isBoardKind && agent.role === 'ceo'
+      ? apiClient.getTasks({ statusGroup: 'completed', limit: 30, offset: 0 }).catch(() => null)
+      : Promise.resolve(null),
   ]);
+  if (isBoardKind) {
+    const extraTasks = [
+      ...(Array.isArray(agentState?.tasks) ? agentState.tasks : []),
+      ...(Array.isArray(ceoCompletedSlice?.tasks) ? ceoCompletedSlice.tasks : []),
+    ];
+    if (extraTasks.length > 0) {
+      const merged = new Map();
+      for (const t of Array.isArray(state.allTasks) ? state.allTasks : []) {
+        if (t?.taskId) merged.set(t.taskId, t);
+      }
+      for (const t of extraTasks) {
+        if (t?.taskId) merged.set(t.taskId, t);
+      }
+      state.allTasks = Array.from(merged.values());
+    }
+  }
   const currentAddr = resolveAgentAddress(agent.key, state);
   const sessionHeader = `<div class="sub-card"><strong>当前寻址</strong><span class="agent-addr-pill">${esc(currentAddr)}</span></div>`;
   if (isBoardKind) {
     const designs = Array.isArray(designsRes?.designs) ? designsRes.designs : [];
     if (!state.designsByProject) state.designsByProject = new Map();
     state.designsByProject.set(designQueryProjId || 'global', designs);
+    const completedSliceMeta = agent.role === 'ceo'
+      ? {
+          total: Number(ceoCompletedSlice?.total || 0),
+          hasMore: Boolean(ceoCompletedSlice?.hasMore),
+          projectId: '',
+        }
+      : {
+          total: Number(agentState?.completedTotal || 0),
+          hasMore: Boolean(agentState?.hasMoreCompleted),
+          projectId: designQueryProjId,
+        };
     renderBoardView({
       targetTitleEl,
       targetContentEl,
@@ -1591,6 +1621,7 @@ export async function openPanel(kind, taskId, els) {
       currentAddr,
       designs,
       proj,
+      completedSliceMeta,
       openPanel: (k, t) => openPanel(k, t, els),
       closePanel: () => closePanel(els),
     });

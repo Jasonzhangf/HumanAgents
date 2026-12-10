@@ -509,4 +509,67 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
     assert!(coup_body["mermaid"]
         .as_str()
         .is_some_and(|m| m.contains("flowchart TD") && m.contains("Board")));
+
+    // =========================================================================
+    // Table 8: Sliced, Compact & Versioned Task APIs (Mobile First-Paint + Delta)
+    // =========================================================================
+    let slice_body: Value = client
+        .get(format!("{}/api/tasks?statusGroup=active&limit=10", srv.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let cur_ver = slice_body["tasksVersion"].as_u64().unwrap_or(0);
+    assert!(cur_ver > 0, "tasksVersion must be positive: {slice_body}");
+    assert!(slice_body["tasks"].is_array());
+    assert!(slice_body["total"].is_u64());
+    assert!(slice_body["hasMore"].is_boolean());
+
+    // Passing matching sinceVersion must short-circuit with unchanged: true
+    let delta_body: Value = client
+        .get(format!(
+            "{}/api/tasks?statusGroup=active&limit=10&sinceVersion={cur_ver}",
+            srv.base
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(delta_body["unchanged"], true);
+    assert_eq!(delta_body["tasksVersion"], cur_ver);
+
+    // Compact single-task endpoint must omit journal/trace arrays
+    let compact_body: Value = client
+        .get(format!("{}/api/tasks/{tid}?view=compact", srv.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(compact_body["task"]["taskId"], tid);
+    assert!(compact_body.get("journal").is_none());
+    assert!(compact_body.get("trace").is_none());
+    assert_eq!(compact_body["tasksVersion"], cur_ver);
+
+    // Agent state with completedLimit must return completedTotal & hasMoreCompleted
+    let agent_state_body: Value = client
+        .get(format!(
+            "{}/api/agents/{}/state?completedLimit=1",
+            srv.base,
+            ha_types::DEFAULT_CEO_AGENT_KEY
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(agent_state_body["completedTotal"].is_u64());
+    assert!(agent_state_body["hasMoreCompleted"].is_boolean());
+    assert_eq!(agent_state_body["tasksVersion"], cur_ver);
 }

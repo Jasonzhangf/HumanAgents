@@ -246,3 +246,118 @@ export function resolveImplicitSessionFocus(agent, stateTasks = [], allTasks = [
     forceOpenJournal: Boolean(focusedTask),
   };
 }
+
+/**
+ * @table:ui_session_surface
+ * Single-owner surface contract separating Session (pure conversation) from Board (all task cards).
+ */
+export const UI_SESSION_SURFACE_TABLE = Object.freeze({
+  user_facing_session: Object.freeze({
+    showMessages: true,
+    showTaskCardsInTimeline: false,
+    showRunningTaskCardsInLiveZone: false,
+    showHumanApprovalCards: true,
+    showBoardJumpBar: true,
+    showTopTaskPillBar: false,
+  }),
+  focused_task_session: Object.freeze({
+    showMessages: true,
+    showTaskCardsInTimeline: true,
+    showRunningTaskCardsInLiveZone: false,
+    showHumanApprovalCards: true,
+    showBoardJumpBar: false,
+    showTopTaskPillBar: true,
+  }),
+  implicit_overview_session: Object.freeze({
+    showMessages: true,
+    showTaskCardsInTimeline: false,
+    showRunningTaskCardsInLiveZone: false,
+    showHumanApprovalCards: true,
+    showBoardJumpBar: true,
+    showTopTaskPillBar: true,
+  }),
+});
+
+/**
+ * Resolve the exact rendering policy for a Session view from `UI_SESSION_SURFACE_TABLE`.
+ */
+export function resolveSessionSurface({ agentRole = '', hasFocusedTask = false } = {}) {
+  if (hasFocusedTask) return UI_SESSION_SURFACE_TABLE.focused_task_session;
+  if (agentRole === 'ceo' || agentRole === 'explicit') {
+    return UI_SESSION_SURFACE_TABLE.user_facing_session;
+  }
+  return UI_SESSION_SURFACE_TABLE.implicit_overview_session;
+}
+
+/**
+ * @table:ui_module_load
+ * Modular, sliced first-paint loading policy per active view/panel.
+ * Prevents mobile/remote cold-start from blocking on full 1,500+ task history payloads.
+ */
+export const UI_MODULE_LOAD_TABLE = Object.freeze({
+  session: Object.freeze({
+    fetchChatHistory: true,
+    taskStatusGroup: 'active',
+    taskLimit: 120,
+    includeCompletedSlice: false,
+  }),
+  board: Object.freeze({
+    fetchChatHistory: false,
+    taskStatusGroup: 'active',
+    taskLimit: 150,
+    includeCompletedSlice: true,
+    completedSliceLimit: 30,
+  }),
+  overview: Object.freeze({
+    fetchChatHistory: false,
+    taskStatusGroup: 'active',
+    taskLimit: 150,
+    includeCompletedSlice: false,
+  }),
+  tab_panel: Object.freeze({
+    fetchChatHistory: false,
+    taskStatusGroup: 'active',
+    taskLimit: 120,
+    includeCompletedSlice: false,
+  }),
+});
+
+export function resolveActiveModuleLoadSpec({ viewMode = 'agent', activePanel = null } = {}) {
+  if (OVERVIEW_VIEW_MODES.includes(viewMode)) return UI_MODULE_LOAD_TABLE.overview;
+  if (activePanel === 'board') return UI_MODULE_LOAD_TABLE.board;
+  if (activePanel && TAB_PANEL_KINDS.includes(activePanel)) return UI_MODULE_LOAD_TABLE.tab_panel;
+  return UI_MODULE_LOAD_TABLE.session;
+}
+
+/**
+ * @table:ui_sse_delta
+ * Incremental SSE refresh routing table: maps backend event kinds to minimal delta updates
+ * so live updates patch only the changed task / active slice instead of re-downloading all tasks.
+ */
+export const SSE_DELTA_ACTION_TABLE = Object.freeze({
+  'task.created': 'patch_task',
+  'task.updated': 'patch_task',
+  'task.queued': 'patch_task',
+  'task.started': 'patch_task',
+  'task.closed': 'patch_task',
+  'task.reopened': 'patch_task',
+  'task.stopped': 'patch_task',
+  'task.failed': 'patch_task',
+  'task.succeeded': 'patch_task',
+  'task.state_anomaly': 'patch_task',
+  checkpoint: 'patch_task',
+  'turn.ended': 'patch_task',
+  'timer.fired': 'patch_task',
+  'approval.created': 'patch_task',
+  'approval.resolved': 'patch_task',
+  'ticket.created': 'refresh_active_module',
+  'ticket.updated': 'refresh_active_module',
+  'ticket.resolved': 'refresh_active_module',
+  'ticket.rejected': 'refresh_active_module',
+  'policy_table.updated': 'refresh_active_module',
+  'policy_table.reset': 'refresh_active_module',
+});
+
+export function resolveSseDeltaAction(eventKind) {
+  return SSE_DELTA_ACTION_TABLE[String(eventKind || '')] || null;
+}

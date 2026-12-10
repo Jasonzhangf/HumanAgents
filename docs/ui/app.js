@@ -13,7 +13,11 @@ import {
   setActiveRouteBaseUrl,
 } from './api/client.js';
 import { configureRemoteAuthModal } from './operators/remote-auth-guard.js';
-import { resolveUiViewShell } from './operators/ui-route-table.js';
+import {
+  resolveUiViewShell,
+  resolveActiveModuleLoadSpec,
+  resolveSseDeltaAction,
+} from './operators/ui-route-table.js';
 import { createNodePool } from './api/node-pool.js';
 import { state, findCurrentSelection } from './state/store.js';
 import { formatElapsed } from './operators/checkpoint-view.js';
@@ -234,6 +238,157 @@ function renderView() {
 let refreshInFlight = false;
 let refreshQueued = false;
 let sseRefreshTimer = null;
+let sseDeltaTimer = null;
+let sseDeltaInFlight = false;
+const pendingSseTaskIds = new Set();
+let pendingSseNeedsActiveSlice = false;
+let pendingSseNeedsActiveModule = false;
+
+function isCompletedOrArchivedLane(t) {
+  if (!t) return false;
+  if (t.archived) return true;
+  const lane = String(t.boardLane || '').toLowerCase();
+  if (lane === 'completed' || lane === 'archived') return true;
+  const st = String(t.status || '').toLowerCase();
+  return st === 'succeeded' || st === 'failed' || st === 'stopped' || st === 'cancelled' || st === 'closed';
+}
+
+function mergeActiveTaskSlice(prevAllTasks, freshActiveTasks) {
+  const byId = new Map();
+  for (const t of Array.isArray(freshActiveTasks) ? freshActiveTasks : []) {
+    if (t?.taskId) byId.set(t.taskId, t);
+  }
+  // Preserve already-loaded completed tasks (e.g. Board slices) so refreshing active tasks
+  // never wipes lazy-loaded completed history, while dropping stale active entries that finished.
+  for (const old of Array.isArray(prevAllTasks) ? prevAllTasks : []) {
+    if (!old?.taskId || byId.has(old.taskId)) continue;
+    if (isCompletedOrArchivedLane(old)) {
+      byId.set(old.taskId, old);
+    }
+  }
+  return Array.from(byId.values());
+}
+
+function upsertCompactTasksInState(compactTasks) {
+  if (!Array.isArray(compactTasks) || compactTasks.length === 0) return false;
+  const allMap = new Map();
+  for (const t of Array.isArray(state.allTasks) ? state.allTasks : []) {
+    if (t?.taskId) allMap.set(t.taskId, t);
+  }
+  const curTasksMap = new Map();
+  for (const t of Array.isArray(state.tasks) ? state.tasks : []) {
+    if (t?.taskId) curTasksMap.set(t.taskId, t);
+  }
+  for (const tk of compactTasks) {
+    if (!tk?.taskId) continue;
+    allMap.set(tk.taskId, tk);
+    if (
+      curTasksMap.has(tk.taskId)
+      || (state.agentKey && (tk.agentKey === state.agentKey || tk.currentOwner === state.agentKey))
+      || (state.projId && tk.projectId === state.projId)
+    ) {
+      curTasksMap.set(tk.taskId, tk);
+    }
+  }
+  state.allTasks = Array.from(allMap.values());
+  state.tasks = Array.from(curTasksMap.values());
+  return true;
+}
+
+function scheduleSseDeltaFlush(delayMs = 350) {
+  if (sseDeltaTimer) return;
+  sseDeltaTimer = setTimeout(() => {
+    sseDeltaTimer = null;
+    if (isGlobalBackgroundRefreshPaused()) {
+      onGlobalEditingIdle(() => scheduleSseDeltaFlush(250));
+      return;
+    }
+    void flushSseDelta();
+  }, delayMs);
+}
+
+async function flushSseDelta() {
+  if (sseDeltaInFlight || refreshInFlight) {
+    scheduleSseDeltaFlush(350);
+    return;
+  }
+  const taskIds = Array.from(pendingSseTaskIds);
+  const needsActiveSlice = pendingSseNeedsActiveSlice || taskIds.length > 6;
+  const needsActiveModule = pendingSseNeedsActiveModule;
+  pendingSseTaskIds.clear();
+  pendingSseNeedsActiveSlice = false;
+  pendingSseNeedsActiveModule = false;
+  if (taskIds.length === 0 && !needsActiveSlice && !needsActiveModule) return;
+
+  sseDeltaInFlight = true;
+  const deltaEpoch = Number(state.navEpoch || 0);
+  const deltaAgentKey = state.agentKey;
+  try {
+    let changed = false;
+    if (!needsActiveSlice && taskIds.length > 0) {
+      const results = await Promise.all(
+        taskIds.map((tid) => apiClient.getTaskCompact(tid).catch(() => null)),
+      );
+      if (Number(state.navEpoch || 0) !== deltaEpoch) return;
+      const patched = [];
+      for (const r of results) {
+        if (r?.task?.taskId) patched.push(r.task);
+        if (Number(r?.tasksVersion || 0) > Number(state.tasksVersion || 0)) {
+          state.tasksVersion = Number(r.tasksVersion);
+        }
+      }
+      if (patched.length > 0) {
+        upsertCompactTasksInState(patched);
+        changed = true;
+      }
+    } else if (needsActiveSlice) {
+      const sliceRes = await apiClient.getTasks({
+        statusGroup: 'active',
+        limit: 150,
+        sinceVersion: state.tasksVersion || null,
+      });
+      if (Number(state.navEpoch || 0) !== deltaEpoch) return;
+      if (Number(sliceRes?.tasksVersion || 0) > 0) {
+        state.tasksVersion = Number(sliceRes.tasksVersion);
+      }
+      if (!sliceRes?.unchanged) {
+        state.allTasks = mergeActiveTaskSlice(state.allTasks, sliceRes.tasks || []);
+        changed = true;
+      }
+    }
+
+    const loadSpec = resolveActiveModuleLoadSpec({
+      viewMode: state.viewMode,
+      activePanel: state.activePanel,
+    });
+    if (loadSpec.fetchChatHistory && deltaAgentKey) {
+      const chatRes = await apiClient.getChatHistory(deltaAgentKey, {
+        activeTasksOnly: true,
+        taskLimit: 60,
+      }).catch(() => null);
+      if (Number(state.navEpoch || 0) !== deltaEpoch || state.agentKey !== deltaAgentKey) return;
+      if (chatRes && !chatRes.unchanged) {
+        state.messages = chatRes.messages || [];
+        state.tasks = chatRes.tasks || [];
+        changed = true;
+      }
+    }
+
+    if (changed || needsActiveModule) {
+      setPendingUpdateHint(false);
+      renderSidebar(els.globalProjListEl, els.workspaceTreeEl);
+      renderView();
+      if (state.viewMode === 'agent' && state.activePanel && (needsActiveModule || state.activePanel === 'board')) {
+        await lazyOpenPanel(state.activePanel, state.selectedTaskId, els);
+      }
+    }
+  } finally {
+    sseDeltaInFlight = false;
+    if (pendingSseTaskIds.size > 0 || pendingSseNeedsActiveSlice || pendingSseNeedsActiveModule) {
+      scheduleSseDeltaFlush(350);
+    }
+  }
+}
 
 function scheduleBackgroundRefresh(delayMs = 500) {
   if (sseRefreshTimer) return;
@@ -246,11 +401,11 @@ function scheduleBackgroundRefresh(delayMs = 500) {
       onGlobalEditingIdle(() => scheduleBackgroundRefresh(250));
       return;
     }
-    void refreshAll();
+    void refreshAll({ includeBackgroundShards: false });
   }, delayMs);
 }
 
-async function refreshAll() {
+async function refreshAll({ includeBackgroundShards = true } = {}) {
   if (refreshInFlight) {
     refreshQueued = true;
     return;
@@ -293,22 +448,37 @@ async function refreshAll() {
     if (!state.agentKey && sel.agent) state.agentKey = sel.agent.key;
     if (!state.projId && sel.proj) state.projId = sel.proj.id;
 
-    // Stage 1 (Critical First-Paint Shard): fetch ONLY chat + tasks + liveness so mobile paints immediately
+    // Stage 1 (Critical First-Paint Slice, table-driven via UI_MODULE_LOAD_TABLE):
+    // Fetch ONLY active tasks slice + liveness (+ current chat if viewing Session) so mobile paints immediately
+    // without downloading 1,500+ historical completed tasks.
     const fetchedAgentKey = state.agentKey;
-    const [chatRes, liveRes, allTasksRes] = await Promise.all([
-      apiClient.getChatHistory(fetchedAgentKey),
+    const loadSpec = resolveActiveModuleLoadSpec({
+      viewMode: state.viewMode,
+      activePanel: state.activePanel,
+    });
+    const [chatRes, liveRes, activeTasksRes] = await Promise.all([
+      loadSpec.fetchChatHistory
+        ? apiClient.getChatHistory(fetchedAgentKey, { activeTasksOnly: true, taskLimit: 60 })
+        : Promise.resolve(null),
       apiClient.getLiveness(),
-      apiClient.getTasks(),
+      apiClient.getTasks({
+        statusGroup: loadSpec.taskStatusGroup,
+        limit: loadSpec.taskLimit,
+      }),
     ]);
     // Discard stale in-flight response if the user switched project/agent while fetching
     if (Number(state.navEpoch || 0) !== refreshStartEpoch || state.agentKey !== fetchedAgentKey) {
       refreshQueued = true;
       return;
     }
+    const nextTasksVersion = Number(activeTasksRes?.tasksVersion || state.tasksVersion || 0);
+    const nextAllTasks = activeTasksRes?.unchanged && Array.isArray(state.allTasks) && state.allTasks.length > 0
+      ? state.allTasks
+      : mergeActiveTaskSlice(state.allTasks, Array.isArray(activeTasksRes?.tasks) ? activeTasksRes.tasks : []);
     Object.assign(state, {
-      messages: chatRes.messages || [],
-      tasks: chatRes.tasks || [],
-      allTasks: Array.isArray(allTasksRes.tasks) ? allTasksRes.tasks : [],
+      ...(chatRes ? { messages: chatRes.messages || [], tasks: chatRes.tasks || [] } : {}),
+      allTasks: nextAllTasks,
+      tasksVersion: nextTasksVersion,
       liveness: liveRes,
       runtimeMode: liveRes.mode || 'turbo',
     });
@@ -342,6 +512,11 @@ async function refreshAll() {
     renderView();
     if (state.viewMode === 'agent' && state.activePanel) {
       await lazyOpenPanel(state.activePanel, state.selectedTaskId, els);
+    }
+
+    if (!includeBackgroundShards) {
+      setPendingUpdateHint(false);
+      return;
     }
 
     // Stage 2 (Deferred Background Shards): load provider status, 119KB memory badges, and remote cluster nodes
@@ -462,7 +637,7 @@ async function refreshRemoteNodeSnapshot(nodeId, { forceLoading = false } = {}) 
   try {
     const [wsRes, tasksRes] = await Promise.all([
       nodePool.requestNode(id, '/api/workspaces'),
-      nodePool.requestNode(id, '/api/tasks').catch(() => ({ tasks: [] })),
+      nodePool.requestNode(id, '/api/tasks?statusGroup=active&limit=120').catch(() => ({ tasks: [] })),
     ]);
     state.remoteNodeSnapshots[id] = {
       globalProjects: wsRes?.globalProjects || [],
@@ -528,35 +703,11 @@ manualRefreshBtn?.addEventListener('click', async () => {
 });
 
 const sse = apiClient.openEventStream('/api/events');
-// @table:events object=UiSseRefresh module=ui_app
-// Declarative table of backend state-transition SSE events that must trigger a debounced
-// background refresh so finished/transitioned tasks never appear stuck in "忙碌/执行中".
-const SSE_AUTO_REFRESH_EVENT_KINDS = Object.freeze(new Set([
-  'task.created',
-  'task.updated',
-  'task.queued',
-  'task.started',
-  'task.closed',
-  'task.reopened',
-  'task.stopped',
-  'task.failed',
-  'task.succeeded',
-  'task.state_anomaly',
-  'checkpoint',
-  'turn.ended',
-  'approval.created',
-  'approval.resolved',
-  'ticket.created',
-  'ticket.updated',
-  'ticket.resolved',
-  'ticket.rejected',
-  'timer.fired',
-  'policy_table.updated',
-  'policy_table.reset',
-]));
-
 sse.addEventListener('snapshot', () => {
-  if (!document.hidden) scheduleBackgroundRefresh(400);
+  if (!document.hidden) {
+    pendingSseNeedsActiveSlice = true;
+    scheduleSseDeltaFlush(400);
+  }
 });
 sse.addEventListener('update', (ev) => {
   if (!document.hidden) setPendingUpdateHint(true);
@@ -564,8 +715,18 @@ sse.addEventListener('update', (ev) => {
   try {
     const parsed = JSON.parse(ev.data);
     const kind = String(parsed?.kind || '');
-    if (!document.hidden && SSE_AUTO_REFRESH_EVENT_KINDS.has(kind)) {
-      scheduleBackgroundRefresh(600);
+    const deltaAction = resolveSseDeltaAction(kind);
+    if (!document.hidden && deltaAction) {
+      if (deltaAction === 'patch_task') {
+        const tid = String(parsed?.data?.taskId || parsed?.taskId || '').trim();
+        if (tid) pendingSseTaskIds.add(tid);
+        else pendingSseNeedsActiveSlice = true;
+        scheduleSseDeltaFlush(350);
+      } else if (deltaAction === 'refresh_active_module') {
+        pendingSseNeedsActiveSlice = true;
+        pendingSseNeedsActiveModule = true;
+        scheduleSseDeltaFlush(450);
+      }
     }
     if (kind === 'providers.updated') {
       window.dispatchEvent(new CustomEvent('ha:providers-updated', { detail: parsed?.data || {} }));
