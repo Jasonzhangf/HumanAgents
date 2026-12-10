@@ -49,11 +49,11 @@ impl KernelRuntime {
         Ok(())
     }
 
-    /// Single-owner task wakeup helper for timers, ticket callbacks, and internal wakeups.
+    /// Single-owner task wakeup helper executed strictly by walking `TASK_WAKEUP_DAG`.
     ///
-    /// If the target task is in a terminal status (`Succeeded | Stopped | Failed`) while not
-    /// archived/closed, transitions it through `TaskFSM` (`task.reopened`) before appending
-    /// `task.input` and enqueuing, preventing silent `Succeeded -> Enqueue` rejections.
+    /// CheckWakeable -> (NotWakeable -> FinalizeWakeup
+    ///                  | NeedsReopen -> ReopenTerminal -> AppendInputAndRefresh -> EnqueueOrActive -> FinalizeWakeup
+    ///                  | AlreadyLive -> AppendInputAndRefresh -> EnqueueOrActive -> FinalizeWakeup).
     pub(crate) fn wake_task_with_input(
         self: &Arc<Self>,
         task_id: &str,
@@ -61,45 +61,85 @@ impl KernelRuntime {
         reopen_reason: &str,
         progress_note: Option<&str>,
     ) -> Result<bool, KernelError> {
-        let (needs_reopen, is_closed_or_missing, is_active) = {
-            let st = self.read_state();
-            match st.tasks.get(task_id) {
-                None => (false, true, false),
-                Some(t) => (
-                    t.status.is_terminal(),
-                    t.archived || t.stage == Some(TaskStage::Closed),
-                    st.active.contains(task_id),
-                ),
+        struct WakeDagErr(KernelError);
+        impl From<String> for WakeDagErr {
+            fn from(s: String) -> Self {
+                Self(KernelError::Invalid(s))
             }
+        }
+        impl From<KernelError> for WakeDagErr {
+            fn from(e: KernelError) -> Self {
+                Self(e)
+            }
+        }
+        struct WakeCtx {
+            is_active: bool,
+            woke: bool,
+        }
+        let mut ctx = WakeCtx {
+            is_active: false,
+            woke: false,
         };
-        if is_closed_or_missing {
-            return Ok(false);
-        }
         let jpath = self.store.journal_path(task_id);
-        if needs_reopen {
-            let mut reopen_data = BTreeMap::new();
-            reopen_data.insert("reason".into(), Value::String(reopen_reason.to_string()));
-            self.store.append(&jpath, "task.reopened", reopen_data)?;
-        }
-        let mut inp = BTreeMap::new();
-        inp.insert("text".into(), Value::String(input_text.to_string()));
-        self.store.append(&jpath, "task.input", inp)?;
-        if let Some(note) = progress_note {
-            let mut upd = BTreeMap::new();
-            upd.insert("progressNote".into(), Value::String(note.to_string()));
-            let _ = self.store.append(&jpath, "task.updated", upd);
-        }
-        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.write_state().tasks.insert(task_id.to_string(), rebuilt);
-        }
-        if is_active {
-            return Ok(true);
-        }
-        let enqueued = self.enqueue_without_drain(task_id)?;
-        if enqueued {
-            self.drain_queue();
-        }
-        Ok(enqueued)
+        ha_operators::fsm::execute_dag_sync(
+            &ha_operators::fsm::TASK_WAKEUP_DAG,
+            &mut ctx,
+            |node, ctx| -> Result<Option<ha_operators::fsm::TaskWakeupBranch>, WakeDagErr> {
+                match node {
+                    ha_operators::fsm::TaskWakeupNode::CheckWakeable => {
+                        let st = self.read_state();
+                        let Some(t) = st.tasks.get(task_id) else {
+                            return Ok(Some(ha_operators::fsm::TaskWakeupBranch::NotWakeable));
+                        };
+                        if t.archived || t.stage == Some(TaskStage::Closed) {
+                            return Ok(Some(ha_operators::fsm::TaskWakeupBranch::NotWakeable));
+                        }
+                        ctx.is_active = st.active.contains(task_id);
+                        if t.status.is_terminal() {
+                            Ok(Some(ha_operators::fsm::TaskWakeupBranch::NeedsReopen))
+                        } else {
+                            Ok(Some(ha_operators::fsm::TaskWakeupBranch::AlreadyLive))
+                        }
+                    }
+                    ha_operators::fsm::TaskWakeupNode::ReopenTerminal => {
+                        let mut reopen_data = BTreeMap::new();
+                        reopen_data
+                            .insert("reason".into(), Value::String(reopen_reason.to_string()));
+                        self.store.append(&jpath, "task.reopened", reopen_data)?;
+                        Ok(Some(ha_operators::fsm::TaskWakeupBranch::Next))
+                    }
+                    ha_operators::fsm::TaskWakeupNode::AppendInputAndRefresh => {
+                        let mut inp = BTreeMap::new();
+                        inp.insert("text".into(), Value::String(input_text.to_string()));
+                        self.store.append(&jpath, "task.input", inp)?;
+                        if let Some(note) = progress_note {
+                            let mut upd = BTreeMap::new();
+                            upd.insert("progressNote".into(), Value::String(note.to_string()));
+                            let _ = self.store.append(&jpath, "task.updated", upd);
+                        }
+                        if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+                            self.write_state().tasks.insert(task_id.to_string(), rebuilt);
+                        }
+                        Ok(Some(ha_operators::fsm::TaskWakeupBranch::Next))
+                    }
+                    ha_operators::fsm::TaskWakeupNode::EnqueueOrActive => {
+                        if ctx.is_active {
+                            ctx.woke = true;
+                        } else {
+                            let enqueued = self.enqueue_without_drain(task_id)?;
+                            if enqueued {
+                                self.drain_queue();
+                            }
+                            ctx.woke = enqueued;
+                        }
+                        Ok(Some(ha_operators::fsm::TaskWakeupBranch::Next))
+                    }
+                    ha_operators::fsm::TaskWakeupNode::FinalizeWakeup => Ok(None),
+                }
+            },
+        )
+        .map_err(|e| e.0)?;
+        Ok(ctx.woke)
     }
 
     fn collect_live_descendants(&self, root_ids: &[String]) -> Vec<String> {

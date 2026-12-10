@@ -195,6 +195,100 @@ pub const TASK_CREATE_DISPATCH_DAG: DagTable<TaskCreateNode, TaskCreateBranch> =
     ],
 };
 
+// ---------------------------------------------------------------------------
+// 2b. Executable DAG Table: Task Wakeup (`TASK_WAKEUP_DAG`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskWakeupNode {
+    CheckWakeable,
+    ReopenTerminal,
+    AppendInputAndRefresh,
+    EnqueueOrActive,
+    FinalizeWakeup,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskWakeupBranch {
+    NotWakeable,
+    NeedsReopen,
+    AlreadyLive,
+    Next,
+}
+
+/// @table:dag object=TaskWakeup module=task_lifecycle
+pub const TASK_WAKEUP_DAG: DagTable<TaskWakeupNode, TaskWakeupBranch> = DagTable {
+    id: "task_wakeup",
+    title: "定时/票据回调任务唤醒可执行 DAG（防 Succeeded 静默卡死）",
+    entry: TaskWakeupNode::CheckWakeable,
+    exit: TaskWakeupNode::FinalizeWakeup,
+    nodes: &[
+        DagNodeMeta::new(
+            TaskWakeupNode::CheckWakeable,
+            "check_wakeable",
+            "检查归档/关闭与终态（区分活态与需 Reopen 终态）",
+        ),
+        DagNodeMeta::new(
+            TaskWakeupNode::ReopenTerminal,
+            "reopen_terminal",
+            "按 TaskFSM 追加 task.reopened 解除终态",
+        ),
+        DagNodeMeta::new(
+            TaskWakeupNode::AppendInputAndRefresh,
+            "append_input_and_refresh",
+            "追加 task.input / progressNote 并刷新快照",
+        ),
+        DagNodeMeta::new(
+            TaskWakeupNode::EnqueueOrActive,
+            "enqueue_or_active",
+            "经 TaskOp::Enqueue 入队并触发调度",
+        ),
+        DagNodeMeta::new(
+            TaskWakeupNode::FinalizeWakeup,
+            "finalize_wakeup",
+            "返回唤醒结果（单出口）",
+        ),
+    ],
+    edges: &[
+        DagEdge::new(
+            TaskWakeupNode::CheckWakeable,
+            TaskWakeupBranch::NotWakeable,
+            TaskWakeupNode::FinalizeWakeup,
+            "已归档或已关闭不唤醒",
+        ),
+        DagEdge::new(
+            TaskWakeupNode::CheckWakeable,
+            TaskWakeupBranch::NeedsReopen,
+            TaskWakeupNode::ReopenTerminal,
+            "终态需先 Reopen",
+        ),
+        DagEdge::new(
+            TaskWakeupNode::CheckWakeable,
+            TaskWakeupBranch::AlreadyLive,
+            TaskWakeupNode::AppendInputAndRefresh,
+            "活态直接注入输入",
+        ),
+        DagEdge::new(
+            TaskWakeupNode::ReopenTerminal,
+            TaskWakeupBranch::Next,
+            TaskWakeupNode::AppendInputAndRefresh,
+            "Reopen 完成",
+        ),
+        DagEdge::new(
+            TaskWakeupNode::AppendInputAndRefresh,
+            TaskWakeupBranch::Next,
+            TaskWakeupNode::EnqueueOrActive,
+            "快照已更新",
+        ),
+        DagEdge::new(
+            TaskWakeupNode::EnqueueOrActive,
+            TaskWakeupBranch::Next,
+            TaskWakeupNode::FinalizeWakeup,
+            "入队或已运行收敛",
+        ),
+    ],
+};
+
 /// Exports all live executable DAG tables (JSON + Mermaid) directly from the compiled tables.
 pub fn export_runtime_dag_tables_json() -> Value {
     json!({
@@ -203,6 +297,7 @@ pub fn export_runtime_dag_tables_json() -> Value {
         "tables": [
             export_dag_json(&TOOL_EXEC_GATE_DAG),
             export_dag_json(&TASK_CREATE_DISPATCH_DAG),
+            export_dag_json(&TASK_WAKEUP_DAG),
         ]
     })
 }
@@ -540,9 +635,10 @@ mod tests {
         validate_dag_table(&TOOL_EXEC_GATE_DAG).expect("TOOL_EXEC_GATE_DAG must be valid SESE");
         validate_dag_table(&TASK_CREATE_DISPATCH_DAG)
             .expect("TASK_CREATE_DISPATCH_DAG must be valid SESE");
+        validate_dag_table(&TASK_WAKEUP_DAG).expect("TASK_WAKEUP_DAG must be valid SESE");
 
         let exported = export_runtime_dag_tables_json();
-        assert_eq!(exported["tables"].as_array().map(|a| a.len()), Some(2));
+        assert_eq!(exported["tables"].as_array().map(|a| a.len()), Some(3));
     }
 
     #[test]

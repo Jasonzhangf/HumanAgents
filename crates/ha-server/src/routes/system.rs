@@ -81,7 +81,7 @@ pub async fn put_system_policy_table(
     }
 }
 
-/// Dynamically updates and persists a single project's runtime permission policy override.
+/// Dynamically updates a single project's ephemeral in-memory runtime permission policy override.
 pub async fn put_project_policy_table(
     State(st): State<AppState>,
     AxumPath(project_id): AxumPath<String>,
@@ -104,6 +104,25 @@ pub async fn put_project_policy_table(
         )
             .into_response(),
     }
+}
+
+/// Resets all ephemeral in-memory runtime policy overrides back to the immutable compiled baseline.
+pub async fn delete_system_policy_table(State(st): State<AppState>) -> Json<Value> {
+    let reset = st
+        .runtime
+        .reset_runtime_policy_overrides(Some("runtime_api"));
+    Json(ha_operators::fsm::export_effective_policy_table_json(&reset))
+}
+
+/// Returns the immutable Memory-Agent audit trail of runtime policy table overrides.
+pub async fn get_system_policy_audit(State(st): State<AppState>) -> Json<Value> {
+    let items = st.runtime.list_policy_mutation_audits(200);
+    Json(json!({
+        "ok": true,
+        "ephemeralPolicyModel": true,
+        "count": items.len(),
+        "items": items,
+    }))
 }
 
 #[derive(Deserialize)]

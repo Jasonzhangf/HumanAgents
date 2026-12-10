@@ -141,7 +141,13 @@ pub fn build_router_with_options(
         .route("/api/system/dag-tables", get(routes::api::get_system_dag_tables))
         .route(
             "/api/system/policy-table",
-            get(routes::api::get_system_policy_table).put(routes::api::put_system_policy_table),
+            get(routes::api::get_system_policy_table)
+                .put(routes::api::put_system_policy_table)
+                .delete(routes::api::delete_system_policy_table),
+        )
+        .route(
+            "/api/system/policy-audit",
+            get(routes::api::get_system_policy_audit),
         )
         .route(
             "/api/projects/{project_id}/policy-table",

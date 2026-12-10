@@ -121,7 +121,8 @@ pub use runtime_policy_dag::{
     resolve_effective_write_scope_extends_sandbox_for_project, validate_project_policy_override,
     validate_runtime_policy_override, ApprovalRouteOverrideRule, PolicyMutationScope,
     ProjectPolicyOverride, RuntimePolicyTableOverride, TaskCreateBranch, TaskCreateNode,
-    ToolExecGateBranch, ToolExecGateNode, TASK_CREATE_DISPATCH_DAG, TOOL_EXEC_GATE_DAG,
+    TaskWakeupBranch, TaskWakeupNode, ToolExecGateBranch, ToolExecGateNode,
+    TASK_CREATE_DISPATCH_DAG, TASK_WAKEUP_DAG, TOOL_EXEC_GATE_DAG,
 };
 pub use table_engine::{
     table_enabled_operations, table_evaluate_transition, table_is_op_enabled,

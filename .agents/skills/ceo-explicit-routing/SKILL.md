@@ -51,6 +51,6 @@ description: CEO 与显式 Agent 的接单、已注册项目核查、远端/本�
 
 权限与工具门禁由可执行 DAG 表（`TOOL_EXEC_GATE_DAG`）与动态权限策略表（`RuntimePolicyTableOverride` + 项目 `allowed-paths.json`）唯一驱动，操作人的 Scope 严格决定可管理的权限边界：
 
-1. **CEO（`global:ceo`，`FullGlobalAndProject`）**：拥有最高动态调权能力，可通过 `policy.manage(action="inspect"|"update_policy"|"add_allowed_path"|"remove_allowed_path", scope="global"|"project", projectId=...)` 动态查看和调整**全局策略表**以及**任意项目**的访问路径与沙盒/审批策略，修改后即时生效且持久化，无需重启。
+1. **CEO（`global:ceo`，`FullGlobalAndProject`）**：拥有最高动态调权能力，可通过 `policy.manage(action="inspect"|"update_policy"|"add_allowed_path"|"remove_allowed_path", scope="global"|"project", projectId=...)` 动态查看和调整**全局策略表**以及**任意项目**的访问路径与沙盒/审批策略，修改后即时生效且**仅在当前进程内存生效，重启自动恢复编译基线**（防止任何运行时改表永久毒化项目）。
 2. **项目显式 Agent（`<projectId>:explicit`，`ProjectLocal`）**：仅可管理**本项目**的访问权限——当本项目执行者需要访问关联 worktree 或项目外特定目录时，直接调用 `policy.manage(action="add_allowed_path"|"remove_allowed_path"|"update_policy", scope="project", ...)` 动态放行或收紧，无需向 CEO 或人类层层请示；任何试图修改 `scope="global"` 或其他项目 `projectId` 的调用都会被内核 Fail-Closed 拒绝。
-3. **不可绕过安全底线**：无论全局还是项目级动态改表，均严禁将 `DestructiveCapability`（批量删除/高危命令护栏）覆写为免审批，且严禁将 `~/.humanagent` 运行时根目录加入可写白名单。
+3. **防毒化与记忆 Agent 审计复盘闭环**：默认编译基线（静态权限表与可执行 DAG 连线）不可被运行时修改；所有动态 `update_policy` 覆写均为内存临时态（重启自动清空回退基线），且每次变更自动写入 `memory-audit/policy-mutations.jsonl` 并入队给对应**记忆 Agent**（`GET /api/system/policy-audit`）做变更与后果复盘；`DestructiveCapability` 与 `~/.humanagent` 运行时根目录永不可绕过。

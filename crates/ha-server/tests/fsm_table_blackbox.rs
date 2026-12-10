@@ -365,6 +365,12 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
                 .as_str()
                 .is_some_and(|m| m.contains("persist_and_register_worktree"))
     }));
+    assert!(dag_tables.iter().any(|t| {
+        t["id"] == "task_wakeup"
+            && t["mermaid"]
+                .as_str()
+                .is_some_and(|m| m.contains("reopen_terminal"))
+    }));
 
     // Dynamically modify runtime permission policy table without restart
     let put_ok = client
@@ -439,5 +445,47 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
     assert_eq!(
         put_proj_body["runtimeOverrides"]["projectOverrides"]["mac-wechat-auto"]["roleSandboxUnrestricted"]["implicit"],
         true
+    );
+
+    // Anti-poisoning: runtime overrides must NEVER persist active policy-table.json on disk,
+    // and every mutation must be recorded in the Memory-Agent audit trail.
+    assert!(
+        !srv.dir.join("policy-table.json").exists(),
+        "ephemeral runtime policy overrides must never persist active policy-table.json across restarts"
+    );
+    let audit_body: Value = client
+        .get(format!("{}/api/system/policy-audit", srv.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(audit_body["ok"], true);
+    assert_eq!(audit_body["ephemeralPolicyModel"], true);
+    assert!(
+        audit_body["count"].as_u64().unwrap_or(0) >= 2,
+        "global + project mutations must be recorded in policy-audit: {audit_body}"
+    );
+
+    // DELETE /api/system/policy-table resets ephemeral overrides back to compiled baseline
+    let del_res = client
+        .delete(format!("{}/api/system/policy-table", srv.base))
+        .send()
+        .await
+        .expect("DELETE /api/system/policy-table");
+    assert_eq!(del_res.status(), StatusCode::OK);
+    let del_body: Value = del_res.json().await.unwrap();
+    assert!(
+        del_body["runtimeOverrides"]["roleSandboxUnrestricted"]
+            .as_object()
+            .is_some_and(|m| m.is_empty()),
+        "DELETE must clear ephemeral global overrides"
+    );
+    assert!(
+        del_body["runtimeOverrides"]["projectOverrides"]
+            .as_object()
+            .is_some_and(|m| m.is_empty()),
+        "DELETE must clear ephemeral project overrides"
     );
 }
