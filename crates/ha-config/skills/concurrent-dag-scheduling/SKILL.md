@@ -8,10 +8,9 @@ description: HumanAgent 并发 DAG 拆解、瓶颈优先与任务完结/Checklis
 ## 一、拆解前必查与算子化五层拆解
 1. 调用 `scope.status` 读取当前项目的 `highConcurrency`、`projectMaxConcurrency`、`availableSlots` 与 `dagSummary`（当前瓶颈、受阻节点、写域延迟）。
 2. 先对目标做 DAG 依赖分析：标明每个子任务的 `dependsOn`（前置节点）与 `writeScope`（写入文件/目录；只读任务传空 `[]`）。
-3. 复杂开发、重构或 Debug 必须先派独立只读 `planner` 按「算子化五层拆解」（详见内置 Skill `fsm-operator-architecture`）产出文件级蓝图，再派 `worker` 机械执行并经 `reviewer` 双门禁验收：
-   - 新功能/重构五层：定 Object 与唯一 owner → 定零 IO 状态机算子（状态迁移 + 唯一 `enabled_operations` 使能表，非法先于 IO 拒绝） → 定单一职责行为算子（不私藏跨状态分支） → 薄骨架与配置接线（统一 `finalize` 单出口） → 明确待物理删除的野生状态判断与冗余包装清单。
-   - Debug 四层二分定位：Object 折叠快照 → 状态机算子（`enabled_operations` / 转移裁决） → 行为算子 → 薄骨架 `finalize` 与配置，直击首次偏离层，严禁下游补症状或静默兜底。
-   - 验收必须同时包含纯算子单测与真实公开入口黑盒验证；`reviewer` 对双写状态判断、非零副作用拒绝、漏走 `finalize` 或缺黑盒证据一律 `verdict="rejected"` 打回。
+3. 复杂开发、重构或 Debug 遵循「低成本探索落盘 → Planner 规划 → 并行 Worker 执行并清理 → Reviewer 验收」闭环（详见 `fsm-operator-architecture`）：
+   - 先派便宜的只读探索 `worker`（`taskKind="search"`）收集 Object/DAG/Ontology/状态表线索并落盘至 `<worktree>/.ha-scratch/explore-<slug>.md`；再交由 `planner` 读取线索按「每项目标配唯一 `table_engine`、先画图再填静态 `const TRANSITIONS` 表、Debug 优先查状态表」输出文件级机械蓝图，避免浪费昂贵的 Planner 模型做海量搜索。
+   - 执行 `worker` 按蓝图在互不重叠 `writeScope` 并发落地、跑通纯查表单测与真实入口黑盒验证，并在提交前清理 `.ha-scratch/` 临时文件；`reviewer` 对手写状态机/双写判断、未授权 fallback、漏走 `finalize` 或缺黑盒证据一律 `verdict="rejected"` 打回。
 
 ## 二、四类场景的并发拆解策略
 1. 只读调研 / 审计 / 检索：按模块、目录或审计维度拆成多个 `writeScope=[]` 的并发子任务，尽量拉满可用槽位。
