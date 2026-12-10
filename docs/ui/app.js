@@ -13,7 +13,15 @@ import {
   setActiveRouteBaseUrl,
 } from './api/client.js';
 import { configureRemoteAuthModal } from './operators/remote-auth-guard.js';
-import { resolveUiViewShell } from './operators/ui-route-table.js';
+import {
+  resolveUiViewShell,
+  resolveActiveModuleLoadSpec,
+  resolveSseDeltaAction,
+} from './operators/ui-route-table.js';
+import {
+  commitUiStateDelta,
+  createSingleExitRenderer,
+} from './operators/ui-state-dag.js';
 import { createNodePool } from './api/node-pool.js';
 import { state, findCurrentSelection } from './state/store.js';
 import { formatElapsed } from './operators/checkpoint-view.js';
@@ -25,7 +33,11 @@ import { registerDomEvents } from './dom-events.js';
 import { installMobileSelectSheet } from './components/mobile-select-sheet.js';
 import { isGlobalBackgroundRefreshPaused, onGlobalEditingIdle } from './operators/render-guard.js';
 import { initOtaUpdater } from './operators/ota-updater.js';
-import { isTaskActiveRun, isTaskWaitingOrBlocked } from './operators/op-table.js';
+import {
+  isTaskActiveRun,
+  isTaskWaitingOrBlocked,
+  hydrateUiSchemaFromBackend,
+} from './operators/op-table.js';
 
 // On-demand lazy chunk loader: secondary views, inspector panels, debug pane, and modals
 // are fetched only when opened, keeping initial mobile cold-start minimal.
@@ -48,6 +60,9 @@ const lazyOpenSettingsModal = async (...args) => (await loadChunk('./components/
 const lazyOpenVaultModal = async (...args) => (await loadChunk('./components/vault-modal.js')).openVaultModal(...args);
 
 window.__HA_APP_BOOTED__ = true;
+void apiClient.getUiSchema().then((schema) => {
+  if (schema?.ok) hydrateUiSchemaFromBackend(schema);
+});
 installMobileSelectSheet();
 initOtaUpdater({ buttonEl: document.getElementById('ota-restart-update-btn') });
 const $ = (id) => document.getElementById(id);
@@ -200,7 +215,12 @@ function renderView() {
       ? `${scopeLabel} · Board`
       : `${scopeLabel} / ${agent.name}`;
     els.headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
-    const statusSnap = computeStatusSnapshot(state.allTasks, state.globalProjects, state.workspaces);
+    const statusSnap = computeStatusSnapshot(
+      state.allTasks,
+      state.globalProjects,
+      state.workspaces,
+      state.authoritativeProjection,
+    );
     const agentStatus = selectAgentStatus(statusSnap, agent);
     els.livenessBadgeEl.textContent = `Runtime：${agentStatus.headerLabel} · 巡检：${agent.patrol?.intervalMinutes ?? 20} 分钟`;
     if (roBar && !isUserInputAllowed) {
@@ -234,6 +254,119 @@ function renderView() {
 let refreshInFlight = false;
 let refreshQueued = false;
 let sseRefreshTimer = null;
+let sseDeltaTimer = null;
+let sseDeltaInFlight = false;
+const pendingSseTaskIds = new Set();
+let pendingSseNeedsActiveSlice = false;
+let pendingSseNeedsActiveModule = false;
+
+function scheduleSseDeltaFlush(delayMs = 350) {
+  if (sseDeltaTimer) return;
+  sseDeltaTimer = setTimeout(() => {
+    sseDeltaTimer = null;
+    if (isGlobalBackgroundRefreshPaused()) {
+      onGlobalEditingIdle(() => scheduleSseDeltaFlush(250));
+      return;
+    }
+    void flushSseDelta();
+  }, delayMs);
+}
+
+const appRenderer = createSingleExitRenderer({
+  renderSidebar: () => renderSidebar(els.globalProjListEl, els.workspaceTreeEl),
+  renderMain: () => renderView(),
+  renderPanel: async () => {
+    if (state.viewMode === 'agent' && state.activePanel) {
+      await lazyOpenPanel(state.activePanel, state.selectedTaskId, els);
+    }
+  },
+});
+
+async function flushSseDelta() {
+  if (sseDeltaInFlight || refreshInFlight) {
+    scheduleSseDeltaFlush(350);
+    return;
+  }
+  const taskIds = Array.from(pendingSseTaskIds);
+  const needsActiveSlice = pendingSseNeedsActiveSlice || taskIds.length > 6;
+  const needsActiveModule = pendingSseNeedsActiveModule;
+  pendingSseTaskIds.clear();
+  pendingSseNeedsActiveSlice = false;
+  pendingSseNeedsActiveModule = false;
+  if (taskIds.length === 0 && !needsActiveSlice && !needsActiveModule) return;
+
+  sseDeltaInFlight = true;
+  const deltaEpoch = Number(state.navEpoch || 0);
+  const deltaAgentKey = state.agentKey;
+  const dirty = new Set();
+  try {
+    if (!needsActiveSlice && taskIds.length > 0) {
+      const [results, snapRes] = await Promise.all([
+        Promise.all(taskIds.map((tid) => apiClient.getTaskCompact(tid).catch(() => null))),
+        apiClient.getStateSnapshot({ sinceVersion: state.tasksVersion || null, activeLimit: 150 }),
+      ]);
+      if (Number(state.navEpoch || 0) !== deltaEpoch) return;
+      const patched = [];
+      let maxVer = Number(state.tasksVersion || 0);
+      for (const r of results) {
+        if (r?.task?.taskId) patched.push(r.task);
+        if (Number(r?.tasksVersion || 0) > maxVer) maxVer = Number(r.tasksVersion);
+      }
+      if (patched.length > 0 || (snapRes?.ok && !snapRes.unchanged)) {
+        const res = commitUiStateDelta(state, 'task_patch', {
+          tasks: patched,
+          projection: snapRes?.projection || null,
+          tasksVersion: Math.max(maxVer, Number(snapRes?.tasksVersion || 0)),
+        });
+        for (const r of res.dirtyRegions) dirty.add(r);
+      }
+    } else if (needsActiveSlice) {
+      const snapRes = await apiClient.getStateSnapshot({
+        sinceVersion: state.tasksVersion || null,
+        activeLimit: 150,
+      });
+      if (Number(state.navEpoch || 0) !== deltaEpoch) return;
+      if (snapRes?.ok && !snapRes.unchanged) {
+        const res = commitUiStateDelta(state, 'state_snapshot', {
+          activeTasks: snapRes.activeTasks || [],
+          projection: snapRes.projection || null,
+          tasksVersion: Number(snapRes.tasksVersion || 0),
+        });
+        for (const r of res.dirtyRegions) dirty.add(r);
+      }
+    }
+
+    const loadSpec = resolveActiveModuleLoadSpec({
+      viewMode: state.viewMode,
+      activePanel: state.activePanel,
+    });
+    if (loadSpec.fetchChatHistory && deltaAgentKey) {
+      const chatRes = await apiClient.getChatHistory(deltaAgentKey, {
+        activeTasksOnly: true,
+        taskLimit: 60,
+      }).catch(() => null);
+      if (Number(state.navEpoch || 0) !== deltaEpoch || state.agentKey !== deltaAgentKey) return;
+      if (chatRes && !chatRes.unchanged) {
+        const res = commitUiStateDelta(state, 'chat_delta', {
+          messages: chatRes.messages || [],
+          tasks: chatRes.tasks || [],
+        });
+        for (const r of res.dirtyRegions) dirty.add(r);
+      }
+    }
+
+    if (needsActiveModule) dirty.add('panel');
+    if (dirty.size > 0) {
+      setPendingUpdateHint(false);
+      await appRenderer.schedule(dirty, { immediate: true });
+    }
+  } finally {
+    sseDeltaInFlight = false;
+    if (pendingSseTaskIds.size > 0 || pendingSseNeedsActiveSlice || pendingSseNeedsActiveModule) {
+      scheduleSseDeltaFlush(350);
+    }
+  }
+}
 
 function scheduleBackgroundRefresh(delayMs = 500) {
   if (sseRefreshTimer) return;
@@ -246,11 +379,11 @@ function scheduleBackgroundRefresh(delayMs = 500) {
       onGlobalEditingIdle(() => scheduleBackgroundRefresh(250));
       return;
     }
-    void refreshAll();
+    void refreshAll({ includeBackgroundShards: false });
   }, delayMs);
 }
 
-async function refreshAll() {
+async function refreshAll({ includeBackgroundShards = true } = {}) {
   if (refreshInFlight) {
     refreshQueued = true;
     return;
@@ -271,8 +404,10 @@ async function refreshAll() {
         throw err;
       }
     }
-    state.globalProjects = wsRes.globalProjects || [];
-    state.workspaces = wsRes.workspaces || [];
+    commitUiStateDelta(state, 'workspaces_sync', {
+      globalProjects: wsRes.globalProjects || [],
+      workspaces: wsRes.workspaces || [],
+    });
     if (!state.activeNodeId) {
       state.localGlobalProjects = state.globalProjects;
       state.localWorkspaces = state.workspaces;
@@ -293,25 +428,45 @@ async function refreshAll() {
     if (!state.agentKey && sel.agent) state.agentKey = sel.agent.key;
     if (!state.projId && sel.proj) state.projId = sel.proj.id;
 
-    // Stage 1 (Critical First-Paint Shard): fetch ONLY chat + tasks + liveness so mobile paints immediately
+    // Stage 1 (Critical First-Paint Slice, table-driven via UI_MODULE_LOAD_TABLE):
+    // Fetch ONLY active tasks slice + liveness (+ current chat if viewing Session) so mobile paints immediately
+    // without downloading 1,500+ historical completed tasks.
     const fetchedAgentKey = state.agentKey;
-    const [chatRes, liveRes, allTasksRes] = await Promise.all([
-      apiClient.getChatHistory(fetchedAgentKey),
+    const loadSpec = resolveActiveModuleLoadSpec({
+      viewMode: state.viewMode,
+      activePanel: state.activePanel,
+    });
+    const [chatRes, liveRes, snapRes] = await Promise.all([
+      loadSpec.fetchChatHistory
+        ? apiClient.getChatHistory(fetchedAgentKey, { activeTasksOnly: true, taskLimit: 60 })
+        : Promise.resolve(null),
       apiClient.getLiveness(),
-      apiClient.getTasks(),
+      apiClient.getStateSnapshot({ activeLimit: loadSpec.taskLimit }),
     ]);
     // Discard stale in-flight response if the user switched project/agent while fetching
     if (Number(state.navEpoch || 0) !== refreshStartEpoch || state.agentKey !== fetchedAgentKey) {
       refreshQueued = true;
       return;
     }
-    Object.assign(state, {
-      messages: chatRes.messages || [],
-      tasks: chatRes.tasks || [],
-      allTasks: Array.isArray(allTasksRes.tasks) ? allTasksRes.tasks : [],
+    if (!snapRes?.ok) {
+      throw new Error('后端状态投影接口 /api/state/snapshot 不可用');
+    }
+    commitUiStateDelta(state, 'liveness_sync', {
       liveness: liveRes,
-      runtimeMode: liveRes.mode || 'turbo',
+      projection: snapRes.projection || liveRes?.projection || null,
+      tasksVersion: Number(snapRes.tasksVersion || liveRes?.tasksVersion || 0),
     });
+    commitUiStateDelta(state, 'state_snapshot', {
+      activeTasks: Array.isArray(snapRes.activeTasks) ? snapRes.activeTasks : [],
+      projection: snapRes.projection || liveRes?.projection || null,
+      tasksVersion: Number(snapRes.tasksVersion || liveRes?.tasksVersion || 0),
+    });
+    if (chatRes) {
+      commitUiStateDelta(state, 'chat_delta', {
+        messages: chatRes.messages || [],
+        tasks: chatRes.tasks || [],
+      });
+    }
     if (state.activeNodeId) {
       state.remoteNodeSnapshots[state.activeNodeId] = {
         globalProjects: state.globalProjects,
@@ -338,10 +493,11 @@ async function refreshAll() {
         }
       } catch { /* ignore storage errors */ }
     }
-    renderSidebar(els.globalProjListEl, els.workspaceTreeEl);
-    renderView();
-    if (state.viewMode === 'agent' && state.activePanel) {
-      await lazyOpenPanel(state.activePanel, state.selectedTaskId, els);
+    await appRenderer.schedule(['sidebar', 'main', 'panel'], { immediate: true });
+
+    if (!includeBackgroundShards) {
+      setPendingUpdateHint(false);
+      return;
     }
 
     // Stage 2 (Deferred Background Shards): load provider status, 119KB memory badges, and remote cluster nodes
@@ -393,7 +549,7 @@ async function refreshAll() {
         changed = true;
       }
       if (changed) {
-        renderSidebar(els.globalProjListEl, els.workspaceTreeEl);
+        void appRenderer.schedule(['sidebar']);
       }
     });
 
@@ -411,13 +567,13 @@ async function refreshAll() {
         if (item?.scope !== 'project_memory' || !item?.projectId || item.projectId === defaultGlobalProjId) globalMemCount += 1;
         else memByProj.set(item.projectId, (memByProj.get(item.projectId) || 0) + 1);
       }
-      Object.assign(state, {
+      commitUiStateDelta(state, 'background_meta', {
         clusterNodes: Array.isArray(clusterNodes) ? clusterNodes : [],
         pendingMemoryTotal: globalMemCount,
         pendingMemoryByProject: memByProj,
       });
       setPendingUpdateHint(false);
-      renderSidebar(els.globalProjListEl, els.workspaceTreeEl);
+      void appRenderer.schedule(['sidebar']);
       if (state.expandedRemoteNodes?.size > 0) {
         for (const nid of state.expandedRemoteNodes) {
           if (!state.remoteNodeSnapshots?.[nid]) {
@@ -457,12 +613,12 @@ async function refreshRemoteNodeSnapshot(nodeId, { forceLoading = false } = {}) 
   const hasPrevData = Boolean(prev && (Array.isArray(prev.workspaces) || Array.isArray(prev.globalProjects)));
   if (forceLoading || !hasPrevData) {
     state.remoteNodeSnapshots[id] = { loading: true };
-    renderSidebar(els.globalProjListEl, els.workspaceTreeEl);
+    void appRenderer.schedule(['sidebar']);
   }
   try {
     const [wsRes, tasksRes] = await Promise.all([
       nodePool.requestNode(id, '/api/workspaces'),
-      nodePool.requestNode(id, '/api/tasks').catch(() => ({ tasks: [] })),
+      nodePool.requestNode(id, '/api/tasks?statusGroup=active&limit=120').catch(() => ({ tasks: [] })),
     ]);
     state.remoteNodeSnapshots[id] = {
       globalProjects: wsRes?.globalProjects || [],
@@ -479,7 +635,7 @@ async function refreshRemoteNodeSnapshot(nodeId, { forceLoading = false } = {}) 
     }
   } finally {
     remoteSnapshotInFlight.delete(id);
-    renderSidebar(els.globalProjListEl, els.workspaceTreeEl);
+    void appRenderer.schedule(['sidebar']);
   }
 }
 
@@ -498,8 +654,8 @@ registerDomEvents({
   nodePool,
   refreshAll,
   refreshRemoteNodeSnapshot,
-  renderView,
-  renderSidebar: () => renderSidebar(els.globalProjListEl, els.workspaceTreeEl),
+  renderView: () => { void appRenderer.schedule(['main'], { immediate: true }); },
+  renderSidebar: () => { void appRenderer.schedule(['sidebar'], { immediate: true }); },
   renderChat: (agent) => renderChat(agent, { chatFeedEl: els.chatFeedEl, activeTasksEl: els.activeTasksEl }),
   renderTaskPills: () => renderTaskPills(els.taskPillBarEl),
   openPanel: (kind, taskId) => lazyOpenPanel(kind, taskId, els),
@@ -528,35 +684,11 @@ manualRefreshBtn?.addEventListener('click', async () => {
 });
 
 const sse = apiClient.openEventStream('/api/events');
-// @table:events object=UiSseRefresh module=ui_app
-// Declarative table of backend state-transition SSE events that must trigger a debounced
-// background refresh so finished/transitioned tasks never appear stuck in "忙碌/执行中".
-const SSE_AUTO_REFRESH_EVENT_KINDS = Object.freeze(new Set([
-  'task.created',
-  'task.updated',
-  'task.queued',
-  'task.started',
-  'task.closed',
-  'task.reopened',
-  'task.stopped',
-  'task.failed',
-  'task.succeeded',
-  'task.state_anomaly',
-  'checkpoint',
-  'turn.ended',
-  'approval.created',
-  'approval.resolved',
-  'ticket.created',
-  'ticket.updated',
-  'ticket.resolved',
-  'ticket.rejected',
-  'timer.fired',
-  'policy_table.updated',
-  'policy_table.reset',
-]));
-
 sse.addEventListener('snapshot', () => {
-  if (!document.hidden) scheduleBackgroundRefresh(400);
+  if (!document.hidden) {
+    pendingSseNeedsActiveSlice = true;
+    scheduleSseDeltaFlush(400);
+  }
 });
 sse.addEventListener('update', (ev) => {
   if (!document.hidden) setPendingUpdateHint(true);
@@ -564,8 +696,18 @@ sse.addEventListener('update', (ev) => {
   try {
     const parsed = JSON.parse(ev.data);
     const kind = String(parsed?.kind || '');
-    if (!document.hidden && SSE_AUTO_REFRESH_EVENT_KINDS.has(kind)) {
-      scheduleBackgroundRefresh(600);
+    const deltaAction = resolveSseDeltaAction(kind);
+    if (!document.hidden && deltaAction) {
+      if (deltaAction === 'patch_task') {
+        const tid = String(parsed?.data?.taskId || parsed?.taskId || '').trim();
+        if (tid) pendingSseTaskIds.add(tid);
+        else pendingSseNeedsActiveSlice = true;
+        scheduleSseDeltaFlush(350);
+      } else if (deltaAction === 'refresh_active_module') {
+        pendingSseNeedsActiveSlice = true;
+        pendingSseNeedsActiveModule = true;
+        scheduleSseDeltaFlush(450);
+      }
     }
     if (kind === 'providers.updated') {
       window.dispatchEvent(new CustomEvent('ha:providers-updated', { detail: parsed?.data || {} }));

@@ -297,7 +297,12 @@ impl KernelRuntime {
                         let model = model_opt
                             .or_else(|| entry.model.clone().filter(|s| !s.trim().is_empty()))
                             .or_else(|| entry.models.first().cloned())
-                            .unwrap_or_else(|| "gpt-5.4".to_string());
+                            .ok_or_else(|| {
+                                format!(
+                                    "Codex OAuth provider '{}' 未配置默认模型（model / models 为空），拒绝回退到硬编码模型。",
+                                    entry.id
+                                )
+                            })?;
                         let base_url = entry
                             .base_url
                             .clone()
@@ -523,7 +528,12 @@ impl KernelRuntime {
             let model = chosen_model
                 .or_else(|| entry.model.clone().filter(|s| !s.trim().is_empty()))
                 .or_else(|| entry.models.first().cloned())
-                .unwrap_or_else(|| "gpt-5.4".to_string());
+                .ok_or_else(|| {
+                    format!(
+                        "Codex OAuth provider '{}' 未配置默认模型（model / models 为空），拒绝回退到硬编码模型。",
+                        entry.id
+                    )
+                })?;
             let base_url = entry
                 .base_url
                 .clone()
@@ -673,6 +683,7 @@ impl KernelRuntime {
                 task_id,
                 holder,
                 creator_id: snap.creator_id.as_deref(),
+                dispatch_purpose: snap.dispatch_purpose.as_ref().map(|dp| dp.kind),
                 subagent_role: snap.subagent_role,
                 parent_task_id: snap.parent_task_id.as_deref(),
                 parent_is_live,

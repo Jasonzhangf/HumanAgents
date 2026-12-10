@@ -6,6 +6,7 @@
 import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 import { esc } from '../operators/task-tree.js';
+import { resolveHealthReportMeta } from '../operators/op-table.js';
 
 const STATS_TIMEZONE_OPTIONS = [
   ['Asia/Shanghai', '北京时间 (UTC+8)'],
@@ -227,8 +228,9 @@ function renderCacheAnomalyPanel(anomalies, cardStyle) {
   const active = Array.isArray(report.activeAlerts) ? report.activeAlerts : [];
   const suppressed = Array.isArray(report.suppressedItems) ? report.suppressedItems : [];
   const patterns = Array.isArray(report.knownPatterns) ? report.knownPatterns : [];
-  const isCrit = report.status === 'critical';
-  const isWarn = report.status === 'warning';
+  const healthMeta = resolveHealthReportMeta(report);
+  const isCrit = healthMeta.critical;
+  const isWarn = healthMeta.warning;
   const borderColor = isCrit
     ? 'rgba(248,113,113,0.5)'
     : isWarn
@@ -602,9 +604,9 @@ export async function renderUsageStatsView(containerEl) {
         <strong style="font-size:22px;color:#c4b5fd;">${esc(fmtNum(s.avgTokensPerCall))}</strong>
         <span class="muted" style="font-size:11px;">精确均值 ${esc(fmtExact(s.avgTokensPerCall))}</span>
       </div>
-      <div style="${kpiStyle}${data?.cacheAnomalies?.status === 'critical' ? 'border-color:rgba(248,113,113,0.55);' : data?.cacheAnomalies?.status === 'warning' ? 'border-color:rgba(251,191,36,0.5);' : ''}">
+      <div style="${kpiStyle}${resolveHealthReportMeta(data?.cacheAnomalies).borderStyle}">
         <span class="muted" style="font-size:11.5px;">缓存命中率</span>
-        <strong style="font-size:22px;color:${data?.cacheAnomalies?.status === 'critical' ? '#f87171' : data?.cacheAnomalies?.status === 'warning' ? '#fbbf24' : '#4ade80'};">${esc(fmtPct(s.cacheHitRate))}</strong>
+        <strong style="font-size:22px;color:${resolveHealthReportMeta(data?.cacheAnomalies).color};">${esc(fmtPct(s.cacheHitRate))}</strong>
         <span class="muted" style="font-size:11px;">命中 ${esc(fmtNum(s.cachedInputTokens))} Token${(data?.cacheAnomalies?.activeAlerts?.length || 0) > 0 ? ` · ${data.cacheAnomalies.activeAlerts.length} 项异常` : ''}</span>
       </div>
       <div style="${kpiStyle}">

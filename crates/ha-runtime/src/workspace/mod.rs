@@ -12,6 +12,19 @@ use ha_types::{
 
 mod registry;
 mod sync;
+
+#[derive(Debug, Clone)]
+pub struct EffectivePermissionView {
+    pub sandbox_mode: ha_types::SandboxMode,
+    pub turbo_outside_workspace_write_allowed: bool,
+    pub role_sandbox_unrestricted: bool,
+    pub write_scope_extends_sandbox: bool,
+    pub primary_path: Option<String>,
+    pub registered_allowed_paths: Vec<String>,
+    pub linked_git_worktrees: Vec<String>,
+    pub effective_allowed_paths: Vec<String>,
+    pub effective_sandbox: ha_types::SandboxConfig,
+}
 pub(crate) use registry::{
     load_or_init_workspaces, load_queued_prompts, load_runtime_settings, write_file_atomic,
 };

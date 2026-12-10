@@ -22,7 +22,16 @@ import {
 import { captureFoldState, restoreFoldState } from '../../operators/fold-state.js';
 import { captureScrollState, restoreScrollState } from '../../operators/scroll-preserve.js';
 import { captureWaitingInputFocus, restoreWaitingInputFocus } from './composer-bar.js';
-import { isTaskActiveRun } from '../../operators/op-table.js';
+import {
+  isTaskActiveRun,
+  isTaskRunning,
+  isTaskWaitingOrBlocked,
+  isTaskQueued,
+  isTaskSucceeded,
+  isTaskBlocked,
+  isTaskFailed,
+} from '../../operators/op-table.js';
+import { resolveSessionSurface } from '../../operators/ui-route-table.js';
 
 export function currentNavLabel() {
   if (state.viewMode === 'global-dashboard') return '全局 Dashboard';
@@ -420,15 +429,9 @@ export function resolveMessageChannelMeta(m, role) {
   return { side: 'left', channel: '系统', actor: selfLabel, isBugCenter: false };
 }
 
-export const LIVE_SESSION_STATUSES = ['created', 'queued', 'running', 'waiting', 'blocked'];
-
-export function isLiveSessionTaskStatus(status) {
-  return LIVE_SESSION_STATUSES.includes(status);
-}
-
 function isMemoryAgentTask(t) {
   if (!t) return false;
-  if (t.creatorId === 'framework-memory-auditor' || t.agentRole === 'memory') return true;
+  if (t.taskCategory === 'memory_audit' || t.dispatchPurpose?.kind === 'memory_audit' || t.agentRole === 'memory') return true;
   const key = t.agentKey;
   if (!key) return false;
   for (const p of (state.globalProjects || [])) {
@@ -452,7 +455,12 @@ export function collectUserFacingScopedTasks(agent, proj, excludeIds = new Set()
   if (!isUserFacing) {
     return { relayedApprovals: [], delegatedLiveTasks: [], allScopedTasks: [] };
   }
-  const snap = computeStatusSnapshot(state.allTasks, state.globalProjects, state.workspaces);
+  const snap = computeStatusSnapshot(
+    state.allTasks,
+    state.globalProjects,
+    state.workspaces,
+    state.authoritativeProjection,
+  );
   const agentActive = snap.agentActiveTasks.get(agent.key) || [];
   const projectScoped = proj?.id ? (snap.projectTasks.get(proj.id) || []) : [];
 
@@ -477,7 +485,7 @@ export function collectUserFacingScopedTasks(agent, proj, excludeIds = new Set()
   };
   for (const t of projectScoped) pushDelegated(t);
   for (const t of state.allTasks || []) {
-    if (t && !t.archived && t.creatorId === agent.key && isLiveSessionTaskStatus(t.status)) {
+    if (t && !t.archived && t.creatorId === agent.key && isLiveSessionStatus(t.status)) {
       pushDelegated(t);
     }
   }
@@ -501,6 +509,17 @@ export function collectUserFacingScopedTasks(agent, proj, excludeIds = new Set()
 export function renderTaskPills(taskPillBarEl) {
   if (!taskPillBarEl) return;
   const { proj, agent } = findCurrentSelection();
+  const surface = resolveSessionSurface({
+    agentRole: agent?.role,
+    hasFocusedTask: Boolean(state.selectedTaskId),
+  });
+  if (!surface.showTopTaskPillBar) {
+    if (taskPillBarEl.dataset.lastPillHtml !== '') {
+      taskPillBarEl.dataset.lastPillHtml = '';
+      taskPillBarEl.innerHTML = '';
+    }
+    return;
+  }
   const isImplicitView = Boolean(agent && agent.role === 'implicit');
   const isUserFacingAgent = Boolean(agent && (agent.role === 'explicit' || agent.role === 'ceo'));
   const isLiveStatus = isLiveSessionStatus;
@@ -584,6 +603,31 @@ export function renderTaskPills(taskPillBarEl) {
     return;
   }
 
+  const isCompactSpace = typeof window !== 'undefined' && (window.innerWidth <= 1120 || window.innerHeight <= 820);
+  if (isCompactSpace && visibleRoots.length > 1 && !state.taskPillBarExpanded && !state.openPillTaskId) {
+    let runningCnt = 0;
+    let queuedCnt = 0;
+    let blockedCnt = 0;
+    for (const root of visibleRoots) {
+      if (isTaskRunning(root)) runningCnt += 1;
+      else if (isTaskWaitingOrBlocked(root)) blockedCnt += 1;
+      else queuedCnt += 1;
+    }
+    const parts = [];
+    if (runningCnt > 0) parts.push(`执行中 ${runningCnt}`);
+    if (queuedCnt > 0) parts.push(`排队 ${queuedCnt}`);
+    if (blockedCnt > 0) parts.push(`待协调 ${blockedCnt}`);
+    const summaryHtml = `<button type="button" class="task-pill task-pill-summary-btn" data-pill-bar-toggle="1" title="点击展开全部 ${visibleRoots.length} 条在途任务（会自动收起其他占空间面板）"><span class="pulse-dot"></span><span>在途任务 (${visibleRoots.length})</span><span class="muted">${esc(parts.join(' · '))}</span><span class="task-pill-caret">展开 ▾</span></button>`;
+    if (taskPillBarEl.dataset.lastPillHtml === summaryHtml) return;
+    taskPillBarEl.dataset.lastPillHtml = summaryHtml;
+    taskPillBarEl.innerHTML = summaryHtml;
+    return;
+  }
+
+  const collapseToggleHtml = (isCompactSpace && visibleRoots.length > 1)
+    ? `<button type="button" class="task-pill task-pill-collapse-btn" data-pill-bar-toggle="1" title="收起任务胶囊，留出更多正文阅读空间">收起 ▴</button>`
+    : '';
+
   const allTaskList = Array.from(allById.values());
   const pillsHtml = visibleRoots.map((root) => {
     const descendants = collectDescendants(root.taskId);
@@ -594,7 +638,7 @@ export function renderTaskPills(taskPillBarEl) {
     const dot = hasRunning
       ? '<span class="pulse-dot"></span>'
       : (hasBlocked ? '<span class="step-dot fail"></span>' : '<span class="step-dot"></span>');
-    const activeTimerAnchor = root.status === 'running'
+    const activeTimerAnchor = isTaskRunning(root)
       ? root.createdAt
       : (liveDescendants[0]?.task?.updatedAt || liveDescendants[0]?.task?.createdAt || root.updatedAt || root.createdAt);
     const timer = hasRunning
@@ -612,9 +656,9 @@ export function renderTaskPills(taskPillBarEl) {
       ? `<span class="task-pill-badge">${liveDescendants.length > 0 && liveDescendants.length < descendants.length ? `${liveDescendants.length}/${descendants.length}` : descendants.length} 子任务</span>`
       : '';
     const caret = `<span class="task-pill-caret">${isOpen ? '▴' : '▾'}</span>`;
-    const hasRunningDescendant = liveDescendants.some((d) => d.task.status === 'running');
+    const hasRunningDescendant = liveDescendants.some((d) => isTaskRunning(d.task));
     const pillStageText = hasRunning
-      ? (root.status === 'queued' && !hasRunningDescendant
+      ? (isTaskQueued(root) && !hasRunningDescendant
         ? '排队待执行'
         : (treeStatus.executionPhase?.label || '执行中'))
       : (treeStatus.effectiveStatus === 'blocked'
@@ -634,11 +678,11 @@ export function renderTaskPills(taskPillBarEl) {
   let popoverHtml = '';
   if (openTask) {
     const descendants = collectDescendants(openTask.taskId);
-    const renderStatusDot = (t) => (t.status === 'running'
+    const renderStatusDot = (t) => (isTaskRunning(t)
       ? '<span class="pulse-dot"></span>'
-      : (t.status === 'completed'
+      : (isTaskSucceeded(t)
         ? '<span class="step-dot done"></span>'
-        : ((t.status === 'blocked' || t.status === 'failed')
+        : ((isTaskBlocked(t) || isTaskFailed(t))
           ? '<span class="step-dot fail"></span>'
           : '<span class="step-dot"></span>')));
     const parentOwner = formatOwnerLabel(openTask.currentOwner || openTask.agentKey);
@@ -662,7 +706,7 @@ export function renderTaskPills(taskPillBarEl) {
             ${descendants.map(({ task: child, depth }) => {
               const cOwner = formatOwnerLabel(child.currentOwner || child.agentKey);
               const cRole = child.subagentRole || cOwner;
-              const cTimer = child.status === 'running'
+              const cTimer = isTaskRunning(child)
                 ? `<span class="live-timer" data-started-at="${esc(child.createdAt)}">${formatElapsed(child.createdAt)}</span>`
                 : '';
               const cLastAct = isTaskActiveRun(child)
@@ -693,7 +737,7 @@ export function renderTaskPills(taskPillBarEl) {
     </div>`;
   }
 
-  const nextPillHtml = pillsHtml + popoverHtml;
+  const nextPillHtml = collapseToggleHtml + pillsHtml + popoverHtml;
   if (taskPillBarEl.dataset.lastPillHtml === nextPillHtml) {
     return;
   }

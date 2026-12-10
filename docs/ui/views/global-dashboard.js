@@ -7,6 +7,7 @@ import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 import { esc } from '../operators/task-tree.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
+import { resolveRemoteDispatchMeta } from '../operators/op-table.js';
 import {
   computeStatusSnapshot,
   selectProjectStatus,
@@ -37,7 +38,12 @@ export async function renderGlobalDashboardView(containerEl) {
   const allTasks = Array.isArray(dashRes.tasks) ? dashRes.tasks : state.allTasks;
 
   // Single authoritative status projection (100% consistent with sidebar and backend)
-  const snap = computeStatusSnapshot(allTasks, state.globalProjects, state.workspaces);
+  const snap = computeStatusSnapshot(
+    allTasks,
+    state.globalProjects,
+    state.workspaces,
+    state.authoritativeProjection,
+  );
   const inboxTickets = Array.isArray(inboxRes?.tickets) ? inboxRes.tickets : [];
   const totalWaitingTickets = Number(inboxRes?.totalTickets || inboxTickets.length || 0);
   const totalWaitingItems = Number(inboxRes?.totalItems || snap.globalWaitingCount || 0);
@@ -84,13 +90,13 @@ export async function renderGlobalDashboardView(containerEl) {
           </div>`;
         }),
         ...remoteTickets.slice(0, 4).map((rt) => {
-          const stText = rt.status === 'completed' ? '已完成' : (rt.status === 'blocked' ? '受阻' : (rt.status === 'accepted' ? '执行中' : '已派发'));
+          const rtMeta = resolveRemoteDispatchMeta(rt);
           return `<div class="dash-row">
             <div class="dash-row-main">
               <span class="dash-row-title">跨机单 · ${esc(rt.title || rt.ticketId)}</span>
               <span class="dash-row-sub">目标 ${esc(rt.targetNodeId)} · ${esc(rt.blockReason || rt.summary || rt.directive || '')}</span>
             </div>
-            <span class="dash-pill ${rt.status === 'blocked' ? 'warn' : 'muted'}">${esc(stText)}</span>
+            <span class="dash-pill ${rtMeta.pillCls}">${esc(rtMeta.label)}</span>
           </div>`;
         }),
       ].join('')

@@ -12,7 +12,15 @@ import {
   selectAgentStatus,
   selectProjectStatus,
 } from '../operators/status-selector.js';
-import { isTaskLive, isTaskQueued } from '../operators/op-table.js';
+import {
+  isTaskLive,
+  isTaskQueued,
+  isTaskRunning,
+  isTaskWaiting,
+  isTaskWaitingOrBlocked,
+  isTaskSucceeded,
+  isTaskStopped,
+} from '../operators/op-table.js';
 
 export function taskBelongsToProject(t, p, isGlobal) {
   if (isGlobal) {
@@ -50,7 +58,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
   const isPinned = !isGlobal && pinnedSet.has(pinKey);
   const isHistorySel = state.viewMode === 'history' && ((isGlobal && state.historyScope?.kind === 'ceo') || (!isGlobal && state.historyScope?.kind === 'project' && state.historyScope?.projId === p.id));
   const isMemSel = state.viewMode === 'memory-approvals' && ((isGlobal && state.memoryApprovalProjId === null) || (!isGlobal && state.memoryApprovalProjId === p.id));
-  const snap = statusSnap || computeStatusSnapshot(state.allTasks, state.globalProjects, state.workspaces);
+  const snap = statusSnap || computeStatusSnapshot(state.allTasks, state.globalProjects, state.workspaces, state.authoritativeProjection);
   const projStatus = selectProjectStatus(snap, p.id);
   const projLiveCount = projStatus.liveCount;
   const projWaitingCount = projStatus.waitingCount;
@@ -136,21 +144,19 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
             : (isAuditor ? liveAuditorTasks : agentStatus.activeTasks);
           const liveRtCount = (isImplicit || isAuditor) ? liveAgentTasks.length : agentStatus.liveCount;
           const isAct = state.viewMode === 'agent' && state.activePanel !== 'board' && state.agentKey === a.key && (!(isImplicit || isAuditor) || !state.selectedTaskId);
-          const rtStatus = (isImplicit && liveAgentTasks.length === 0 && agentStatus.runtimeStatus === 'busy')
-            ? 'online'
-            : (isAuditor && liveAuditorTasks.length > 0 ? 'busy' : agentStatus.runtimeStatus);
-          const statusLabel = (isImplicit && liveAgentTasks.length === 0 && agentStatus.runtimeStatus === 'busy')
-            ? '空闲'
-            : ((isImplicit || isAuditor) && liveAgentTasks.length > 0 ? `忙碌 (${liveAgentTasks.length})` : agentStatus.shortLabel);
+          const rtStatus = isAuditor && liveAuditorTasks.length > 0 ? 'busy' : agentStatus.runtimeStatus;
+          const statusLabel = (isAuditor && liveAuditorTasks.length > 0)
+            ? `忙碌 (${liveAuditorTasks.length})`
+            : agentStatus.shortLabel;
           // Implicit Orchestrator and Project Auditor render concurrent runtime / audit branches under their row.
           const nestedRts = (isImplicit && liveAgentTasks.length > 0)
             ? `<div class="implicit-rt-list">${liveAgentTasks.map((rt) => {
                 const rtAct = state.viewMode === 'agent' && state.agentKey === a.key && state.selectedTaskId === rt.taskId;
-                const isRunning = rt.status === 'running';
-                const isQueued = rt.status === 'queued';
-                const isWaiting = rt.status === 'waiting' || rt.status === 'blocked';
+                const isRunning = isTaskRunning(rt);
+                const isQueued = isTaskQueued(rt);
+                const isWaiting = isTaskWaitingOrBlocked(rt);
                 const dotCls = isRunning ? 'rt-dot live' : (isWaiting ? 'rt-dot waiting' : 'rt-dot queued');
-                const rtStatusText = isRunning ? '忙碌' : (isQueued ? '排队中' : (rt.status === 'waiting' ? '待审批' : '受阻待审'));
+                const rtStatusText = isRunning ? '忙碌' : (isQueued ? '排队中' : (isTaskWaiting(rt) ? '待审批' : '受阻待审'));
                 const briefRaw = String(rt.checkpoint?.summary || rt.directive || '').replace(/\s+/g, ' ').trim();
                 const briefText = briefRaw.length > 26 ? `${briefRaw.slice(0, 26)}…` : briefRaw;
                 const roleTag = rt.subagentRole ? `[${rt.subagentRole}] ` : '';
@@ -168,11 +174,11 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
               }).join('')}</div>`
             : ((isAuditor && (liveAuditorTasks.length > 0 || recentAuditorTasks.length > 0))
               ? `<div class="implicit-rt-list">${[...liveAuditorTasks, ...recentAuditorTasks].map((rt) => {
-                  const isRun = rt.status === 'running';
+                  const isRun = isTaskRunning(rt);
                   const isQueue = isTaskQueued(rt);
                   const rtAct = state.viewMode === 'agent' && state.selectedTaskId === rt.taskId;
                   const dotCls = isRun ? 'rt-dot live' : (isQueue ? 'rt-dot queued' : 'rt-dot');
-                  const stText = isRun ? '运行中' : (isQueue ? '排队中' : (rt.status === 'succeeded' ? '已完成' : '已结束'));
+                  const stText = isRun ? '运行中' : (isQueue ? '排队中' : (isTaskSucceeded(rt) ? '已完成' : '已结束'));
                   const cleanTitle = String(rt.title || rt.taskId)
                     .replace(/^\[(深度审计|记忆独立审计|记忆核对)\]\s*/, '')
                     .trim();
@@ -224,11 +230,11 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
             if (liveList.length === 0 && recentDone.length === 0) return '';
             const visible = [...liveList, ...recentDone];
             const rowsHtml = visible.map((rt) => {
-              const isRun = rt.status === 'running';
+              const isRun = isTaskRunning(rt);
               const isQueue = isTaskQueued(rt);
               const rtAct = state.viewMode === 'agent' && state.selectedTaskId === rt.taskId;
               const dotCls = isRun ? 'rt-dot live' : (isQueue ? 'rt-dot queued' : 'rt-dot');
-              const stText = isRun ? '运行中' : (isQueue ? '排队中' : (rt.status === 'succeeded' ? '已完成' : '已结束'));
+              const stText = isRun ? '运行中' : (isQueue ? '排队中' : (isTaskSucceeded(rt) ? '已完成' : '已结束'));
               const cleanTitle = String(rt.title || rt.taskId)
                 .replace(/^\[(深度审计|记忆独立审计|记忆核对)\]\s*/, '')
                 .trim();
@@ -276,7 +282,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
 }
 
 export function renderSidebar(globalProjListEl, workspaceTreeEl) {
-  const statusSnap = computeStatusSnapshot(state.allTasks, state.globalProjects, state.workspaces);
+  const statusSnap = computeStatusSnapshot(state.allTasks, state.globalProjects, state.workspaces, state.authoritativeProjection);
   const globalLiveCount = statusSnap.globalLiveCount;
   const remoteNodes = (Array.isArray(state.clusterNodes) ? state.clusterNodes : [])
     .filter((n) => !n.isSelf && (n.hasHumanAgent === true || Boolean(n.daemonVersion)));
@@ -352,7 +358,7 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
   const globalStoppedCount = (Array.isArray(state.tasks) ? state.tasks : [])
     .filter((t) => {
       const s = t?.snapshot || {};
-      return !s.archived && s.stage !== 'closed' && s.status === 'stopped';
+      return !s.archived && s.stage !== 'closed' && isTaskStopped(s);
     }).length;
   const brakePanel = (activeProjectCount > 0 || globalLiveCount > 0 || globalStoppedCount > 0)
     ? `
@@ -480,9 +486,9 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
           return t.agentKey === agentKey;
         });
         const formatRemoteAgentBadge = (a, agentTasks) => {
-          const runCnt = agentTasks.filter((t) => t.status === 'running').length;
-          const qCnt = agentTasks.filter((t) => t.status === 'queued' || t.status === 'created').length;
-          const waitCnt = agentTasks.filter((t) => t.status === 'waiting' || t.status === 'blocked').length;
+          const runCnt = agentTasks.filter((t) => isTaskRunning(t)).length;
+          const qCnt = agentTasks.filter((t) => isTaskQueued(t)).length;
+          const waitCnt = agentTasks.filter((t) => isTaskWaitingOrBlocked(t)).length;
           if (agentTasks.length > 0) {
             if (runCnt > 0) return { cls: 'busy', label: (runCnt + qCnt) > 1 ? `忙碌 (${runCnt}/${runCnt + qCnt})` : '忙碌' };
             if (qCnt > 0) return { cls: 'busy', label: `排队 (${qCnt})` };
@@ -513,11 +519,11 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
           const nestedHtml = isAgentExp
             ? `<div class="implicit-rt-list">${agentTasks.map((rt) => {
                 const rtAct = isActiveNode && state.agentKey === a.key && state.selectedTaskId === rt.taskId;
-                const isRunning = rt.status === 'running';
-                const isQueued = rt.status === 'queued' || rt.status === 'created';
-                const isWaiting = rt.status === 'waiting' || rt.status === 'blocked';
+                const isRunning = isTaskRunning(rt);
+                const isQueued = isTaskQueued(rt);
+                const isWaiting = isTaskWaitingOrBlocked(rt);
                 const dotCls = isRunning ? 'rt-dot live' : (isWaiting ? 'rt-dot waiting' : 'rt-dot queued');
-                const rtStatusText = isRunning ? '忙碌' : (isQueued ? '排队中' : (rt.status === 'waiting' ? '待审批' : '受阻待审'));
+                const rtStatusText = isRunning ? '忙碌' : (isQueued ? '排队中' : (isTaskWaiting(rt) ? '待审批' : '受阻待审'));
                 const roleTag = rt.subagentRole ? `[${rt.subagentRole}] ` : '';
                 const titleText = String(rt.title || rt.taskId);
                 return `<div class="implicit-rt-row-wrap">

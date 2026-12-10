@@ -109,14 +109,16 @@ const TASK_TRANSITIONS: &[TransitionRule<TaskLifecycleState, TaskOp>] = &[
     TransitionRule::new(TaskLifecycleState::ClosedOther, TaskOp::Archive, TaskLifecycleState::Archived),
     TransitionRule::new(TaskLifecycleState::ClosedOther, TaskOp::Audit, TaskLifecycleState::ClosedOther),
 
-    // Failed (stage != Closed, status == Failed): Reopen, Archive, Audit
+    // Failed (stage != Closed, status == Failed): Reopen, Close, Archive, Audit
     TransitionRule::new(TaskLifecycleState::Failed, TaskOp::Reopen, TaskLifecycleState::Queued),
+    TransitionRule::new(TaskLifecycleState::Failed, TaskOp::Close, TaskLifecycleState::ClosedSucceeded),
     TransitionRule::new(TaskLifecycleState::Failed, TaskOp::Archive, TaskLifecycleState::Archived),
     TransitionRule::new(TaskLifecycleState::Failed, TaskOp::Audit, TaskLifecycleState::Failed),
 
-    // Stopped (stage != Closed, status == Stopped): Reopen, Steer, Archive, Audit, Enqueue (no Resume per BUG-0025)
+    // Stopped (stage != Closed, status == Stopped): Reopen, Steer, Close, Archive, Audit, Enqueue (no Resume per BUG-0025)
     TransitionRule::new(TaskLifecycleState::Stopped, TaskOp::Reopen, TaskLifecycleState::Queued),
     TransitionRule::new(TaskLifecycleState::Stopped, TaskOp::Steer, TaskLifecycleState::Queued),
+    TransitionRule::new(TaskLifecycleState::Stopped, TaskOp::Close, TaskLifecycleState::ClosedSucceeded),
     TransitionRule::new(TaskLifecycleState::Stopped, TaskOp::Archive, TaskLifecycleState::Archived),
     TransitionRule::new(TaskLifecycleState::Stopped, TaskOp::Audit, TaskLifecycleState::Stopped),
     TransitionRule::new(TaskLifecycleState::Stopped, TaskOp::Enqueue, TaskLifecycleState::Queued),
@@ -125,6 +127,7 @@ const TASK_TRANSITIONS: &[TransitionRule<TaskLifecycleState, TaskOp>] = &[
     TransitionRule::new(TaskLifecycleState::Created, TaskOp::Stop, TaskLifecycleState::ClosedStopped),
     TransitionRule::new(TaskLifecycleState::Created, TaskOp::Resume, TaskLifecycleState::Queued),
     TransitionRule::new(TaskLifecycleState::Created, TaskOp::Steer, TaskLifecycleState::Queued),
+    TransitionRule::new(TaskLifecycleState::Created, TaskOp::Close, TaskLifecycleState::ClosedSucceeded),
     TransitionRule::new(TaskLifecycleState::Created, TaskOp::InspectStall, TaskLifecycleState::Created),
     TransitionRule::new(TaskLifecycleState::Created, TaskOp::Enqueue, TaskLifecycleState::Queued),
     TransitionRule::new(TaskLifecycleState::Created, TaskOp::StartExecution, TaskLifecycleState::Running),
@@ -136,6 +139,7 @@ const TASK_TRANSITIONS: &[TransitionRule<TaskLifecycleState, TaskOp>] = &[
     TransitionRule::new(TaskLifecycleState::Queued, TaskOp::Stop, TaskLifecycleState::ClosedStopped),
     TransitionRule::new(TaskLifecycleState::Queued, TaskOp::Resume, TaskLifecycleState::Queued),
     TransitionRule::new(TaskLifecycleState::Queued, TaskOp::Steer, TaskLifecycleState::Queued),
+    TransitionRule::new(TaskLifecycleState::Queued, TaskOp::Close, TaskLifecycleState::ClosedSucceeded),
     TransitionRule::new(TaskLifecycleState::Queued, TaskOp::InspectStall, TaskLifecycleState::Queued),
     TransitionRule::new(TaskLifecycleState::Queued, TaskOp::Enqueue, TaskLifecycleState::Queued),
     TransitionRule::new(TaskLifecycleState::Queued, TaskOp::StartExecution, TaskLifecycleState::Running),
@@ -304,6 +308,24 @@ pub fn effective_execution_holder(snap: &TaskSnapshot) -> &str {
         .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY)
 }
 
+/// Authoritative runtime scheduling slot for `drain_queue` Single-Runtime serialization.
+/// Always prefers `agent_key` (the actual executing runtime) over `current_owner` (handoff/review
+/// responsibility) so a running `:implicit` worker task whose `current_owner` was handed back to
+/// `:explicit` NEVER steals the `:explicit` Single-Runtime lock and deadlocks queued `:explicit` tasks.
+pub fn effective_runtime_slot(snap: &TaskSnapshot) -> &str {
+    snap.agent_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "user")
+        .or_else(|| {
+            snap.current_owner
+                .as_deref()
+                .map(str::trim)
+                .filter(|o| !o.is_empty() && *o != "user")
+        })
+        .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY)
+}
+
 /// Pure isolated operation-enablement table for `Task`, driven by `table_engine` + context guards.
 /// Single source of truth for backend `task.inspect.availableActions`, API `availableOperations`,
 /// and frontend UI action buttons (`task-card.js`, `board-view.js`, `inspector-panels.js`).
@@ -329,7 +351,20 @@ pub fn enabled_task_operations(
                 ));
             }
             TaskOp::Close if entry.enabled => {
-                if ctx.is_agent_issued {
+                let owner_is_manager = snap.current_owner.as_deref().is_some_and(|o| {
+                    matches!(
+                        ConsoleAgentRole::from_agent_key(o),
+                        ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
+                    )
+                });
+                let caller_is_manager = matches!(
+                    ctx.caller_role,
+                    Some(ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo)
+                );
+                if caller_is_manager {
+                    // Explicit Agent & CEO hold unconditional close authority across all states
+                    // in their scope.
+                } else if ctx.is_agent_issued && !owner_is_manager {
                     *entry = EnabledOp::deny(
                         TaskOp::Close,
                         "由上级 Agent 派发的任务应交回派发者验收关闭",
@@ -556,6 +591,43 @@ mod tests {
             ..Default::default()
         };
         assert!(!is_task_op_enabled(&enabled_task_operations(&rfr, &with_kids), TaskOp::Close));
+
+        // Explicit & CEO have unconditional Close authority across non-closed states even when
+        // agent-issued or owning an orphaned subtask.
+        let explicit_ctx = TaskOpContext {
+            is_agent_issued: true,
+            has_live_subtasks: true,
+            caller_role: Some(ConsoleAgentRole::Explicit),
+            ..Default::default()
+        };
+        for (st, sg) in [
+            (TaskStatus::Created, None),
+            (TaskStatus::Queued, Some(TaskStage::Executing)),
+            (TaskStatus::Running, Some(TaskStage::Executing)),
+            (TaskStatus::Waiting, Some(TaskStage::WaitingUser)),
+            (TaskStatus::Blocked, Some(TaskStage::BlockedEscalated)),
+            (TaskStatus::ReadyForReview, Some(TaskStage::ReadyForReview)),
+            (TaskStatus::Stopped, Some(TaskStage::Executing)),
+            (TaskStatus::Failed, Some(TaskStage::Executing)),
+        ] {
+            let s = mk_snap(st, sg);
+            assert!(
+                is_task_op_enabled(&enabled_task_operations(&s, &explicit_ctx), TaskOp::Close),
+                "Explicit must be able to close task in state ({st:?}, {sg:?})"
+            );
+        }
+        let mut orphan_for_explicit = mk_snap(TaskStatus::ReadyForReview, Some(TaskStage::ReadyForReview));
+        orphan_for_explicit.current_owner = Some("proj-1:explicit".into());
+        assert!(is_task_op_enabled(
+            &enabled_task_operations(
+                &orphan_for_explicit,
+                &TaskOpContext {
+                    is_agent_issued: true,
+                    ..Default::default()
+                },
+            ),
+            TaskOp::Close
+        ));
 
         // Archived task -> only Unarchive enabled
         let mut arch = mk_snap(TaskStatus::Succeeded, Some(TaskStage::Closed));

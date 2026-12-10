@@ -321,7 +321,6 @@ impl KernelRuntime {
             self.collect_ontology_and_ingested_rules(clean_pid.as_deref());
         let run_id = format!("mrec-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
         let scope_tag = clean_pid.as_deref().unwrap_or("global");
-        let creator_tag = format!("framework-memory-reconciler:{run_id}:{scope_tag}");
 
         let directive = format!(
             "[记忆核对 · Ontology 与现状一致性核查]\n\
@@ -357,11 +356,7 @@ impl KernelRuntime {
             }
         );
 
-        let reviewer_key = if effective_pid == DEFAULT_GLOBAL_PROJECT_ID {
-            "global:reviewer".to_string()
-        } else {
-            format!("{effective_pid}:reviewer")
-        };
+        let reviewer_key = ha_types::reviewer_agent_for_project(&effective_pid);
         let created = self.create_task(
             crate::TaskCreateInput {
                 title: format!("[记忆核对] Ontology 与现状核查（{scope_tag}）"),
@@ -370,7 +365,11 @@ impl KernelRuntime {
                 project_id: Some(effective_pid.clone()),
                 agent_key: Some(reviewer_key.clone()),
                 initial_owner: Some(reviewer_key),
-                creator_id: Some(creator_tag),
+                dispatch_purpose: Some(ha_types::DispatchPurpose {
+                    kind: ha_types::DispatchPurposeKind::MemoryReconcile,
+                    source_task_id: None,
+                    target_id: Some(format!("{run_id}:{scope_tag}")),
+                }),
                 subagent_role: Some(ha_types::SubagentRole::Reviewer),
                 task_kind: Some(ha_types::TaskKind::Search),
                 write_scope: Vec::new(),
@@ -409,17 +408,19 @@ impl KernelRuntime {
         }))
     }
 
-    /// Callback invoked when a `framework-memory-reconciler:<run_id>:<scope>` Reviewer task finishes.
+    /// Callback invoked when a `MemoryReconcile` Reviewer task finishes.
     pub(crate) fn complete_memory_reconcile(
         &self,
         snap: &ha_types::TaskSnapshot,
         outcome: &str,
         summary_note: &str,
     ) -> bool {
-        let Some(creator) = snap.creator_id.as_deref() else {
-            return false;
-        };
-        let Some(rest) = creator.strip_prefix("framework-memory-reconciler:") else {
+        let Some(rest) = snap
+            .dispatch_purpose
+            .as_ref()
+            .filter(|d| d.kind == ha_types::DispatchPurposeKind::MemoryReconcile)
+            .and_then(|d| d.target_id.as_deref())
+        else {
             return false;
         };
         let mut parts = rest.splitn(2, ':');

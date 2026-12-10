@@ -7,33 +7,39 @@
  * and a root task pill NEVER displays "已完成" while any descendant is still running/queued.
  */
 
+import {
+  isTaskActiveRun,
+  isTaskLive,
+  isTaskTerminal,
+  isTaskWaitingOrBlocked,
+} from './op-table.js';
+
 const DEFAULT_GLOBAL_PROJECT_ID = ['gp', 'mvp'].join('-');
 const DEFAULT_CEO_AGENT_KEY = [DEFAULT_GLOBAL_PROJECT_ID, 'ceo'].join(':');
 const DEFAULT_GLOBAL_IMPLICIT_KEY = [DEFAULT_GLOBAL_PROJECT_ID, 'implicit'].join(':');
 
 export function isLiveTaskStatus(status) {
-  return status === 'running' || status === 'queued';
+  return isTaskActiveRun(status) && status !== 'created';
 }
 
 export function isActiveRunningStatus(status) {
-  return status === 'created' || status === 'queued' || status === 'running';
+  return isTaskActiveRun(status);
 }
 
 export function isLiveSessionStatus(status) {
-  return status === 'created' || status === 'queued' || status === 'running' || status === 'waiting' || status === 'blocked';
+  return isTaskLive(status);
 }
 
 /**
  * Single authoritative frontend predicate for Design Mode panelist tasks.
- * Consumes backend typed `taskCategory === 'design_member'` with legacy `design:` fallback.
+ * Consumes backend typed `taskCategory === 'design_member'` (zero string-prefix fallback).
  */
 export function isDesignMemberTask(t) {
-  if (!t) return false;
-  return t.taskCategory === 'design_member' || String(t.agentKey || '').startsWith('design:');
+  return Boolean(t && t.taskCategory === 'design_member');
 }
 
 export function isAttentionTaskStatus(status) {
-  return status === 'waiting' || status === 'blocked';
+  return isTaskWaitingOrBlocked(status);
 }
 
 /**
@@ -124,125 +130,91 @@ function roleFromAgentKey(agentKey) {
 
 function isTerminalTaskStatus(task) {
   if (task?.isTerminal === true) return true;
-  const st = String(task?.status || '').toLowerCase();
-  return st === 'succeeded' || st === 'failed' || st === 'stopped' || st === 'cancelled' || st === 'closed';
+  return isTaskTerminal(task);
 }
 
 /**
  * Computes the single authoritative status snapshot for the entire UI.
+ * When `authoritativeProjection` (from backend `GET /api/state/snapshot` or `GET /api/liveness`)
+ * is provided, consumes the backend's single-exit projection directly with ZERO client-side
+ * re-aggregation drift; only falls back to local computation if talking to an older daemon.
  */
-export function computeStatusSnapshot(allTasks = [], globalProjects = [], workspaces = []) {
-  const { knownProjects, knownAgents } = collectKnownScopes(globalProjects, workspaces);
-  const projectLive = new Map();
-  const projectWaiting = new Map();
-  const projectTasks = new Map();
-  const agentLive = new Map();
-  const agentWaiting = new Map();
-  const agentActiveTasks = new Map();
-  let globalLiveCount = 0;
-  let globalWaitingCount = 0;
-
-  const parentsWithOpenChild = new Set();
-  for (const t of allTasks || []) {
-    if (!t || t.archived || isTerminalTaskStatus(t)) continue;
-    if (t.parentTaskId) {
-      parentsWithOpenChild.add(t.parentTaskId);
+export function computeStatusSnapshot(
+  allTasks = [],
+  globalProjects = [],
+  workspaces = [],
+  authoritativeProjection = null,
+) {
+  if (
+    authoritativeProjection
+    && typeof authoritativeProjection === 'object'
+    && authoritativeProjection.global
+    && authoritativeProjection.projects
+    && authoritativeProjection.agents
+  ) {
+    const taskById = new Map();
+    const projectTasks = new Map();
+    const { knownProjects, knownAgents } = collectKnownScopes(globalProjects, workspaces);
+    for (const t of allTasks || []) {
+      if (!t?.taskId || t.archived || isDesignMemberTask(t)) continue;
+      taskById.set(t.taskId, t);
+      const { projectId } = attributeTaskScope(t, knownProjects, knownAgents);
+      if (!projectTasks.has(projectId)) projectTasks.set(projectId, []);
+      projectTasks.get(projectId).push(t);
     }
+    const projectLive = new Map();
+    const projectWaiting = new Map();
+    for (const [pid, pInfo] of Object.entries(authoritativeProjection.projects)) {
+      projectLive.set(pid, Number(pInfo?.liveCount || 0));
+      projectWaiting.set(pid, Number(pInfo?.waitingCount || 0));
+    }
+    const agentLive = new Map();
+    const agentWaiting = new Map();
+    const agentActiveTasks = new Map();
+    for (const [akey, aInfo] of Object.entries(authoritativeProjection.agents)) {
+      agentLive.set(akey, Number(aInfo?.liveCount || 0));
+      agentWaiting.set(akey, Number(aInfo?.waitingCount || 0));
+      const ids = Array.isArray(aInfo?.activeTaskIds) ? aInfo.activeTaskIds : [];
+      agentActiveTasks.set(
+        akey,
+        ids.map((id) => taskById.get(id)).filter(Boolean),
+      );
+    }
+    return {
+      globalLiveCount: Number(authoritativeProjection.global.liveCount || 0),
+      activeProjectCount: Number(authoritativeProjection.global.activeProjectCount || 0),
+      globalWaitingCount: Number(authoritativeProjection.global.waitingCount || 0),
+      projectLive,
+      projectWaiting,
+      projectTasks,
+      agentLive,
+      agentWaiting,
+      agentActiveTasks,
+      fromBackendProjection: true,
+    };
   }
 
+  // Fail-Closed / Zero Client Fallback: when backend `authoritativeProjection` is not yet
+  // hydrated, return an empty zero-count snapshot instead of running divergent client-side math.
+  const projectTasks = new Map();
+  const { knownProjects, knownAgents } = collectKnownScopes(globalProjects, workspaces);
   for (const t of allTasks || []) {
-    if (!t || t.archived) continue;
-    if (isDesignMemberTask(t)) continue;
-    const { projectId, agentKey } = attributeTaskScope(t, knownProjects, knownAgents);
+    if (!t || t.archived || isDesignMemberTask(t)) continue;
+    const { projectId } = attributeTaskScope(t, knownProjects, knownAgents);
     if (!projectTasks.has(projectId)) projectTasks.set(projectId, []);
     projectTasks.get(projectId).push(t);
-
-    if (isTerminalTaskStatus(t)) continue;
-
-    const live = isLiveTaskStatus(t.status);
-    const wait = isAttentionTaskStatus(t.status);
-    const role = roleFromAgentKey(agentKey);
-    const isExplicitOrCeo = role === 'explicit' || role === 'ceo';
-    const isWorkerOrPatrol = role === 'implicit' || role === 'patrol' || role === 'memory';
-    const isReasoning = Boolean(t.activeLease) || t.runtimeStatus === 'busy';
-    const waitingOnTimer = Boolean(t.waitingOnTimer) && !isReasoning;
-    const delegatedExplicitNotReasoning = isExplicitOrCeo && parentsWithOpenChild.has(t.taskId) && !isReasoning;
-    // Busy strictly means actively executing inference (request / response / tool execution).
-    // Tasks parked waiting on a built-in timer are NOT busy.
-    const countsAsLive = waitingOnTimer
-      ? false
-      : (isWorkerOrPatrol ? (live || isReasoning) : (live && !delegatedExplicitNotReasoning));
-
-    if (countsAsLive) {
-      globalLiveCount += 1;
-      projectLive.set(projectId, (projectLive.get(projectId) || 0) + 1);
-      agentLive.set(agentKey, (agentLive.get(agentKey) || 0) + 1);
-      if (!agentActiveTasks.has(agentKey)) agentActiveTasks.set(agentKey, []);
-      agentActiveTasks.get(agentKey).push(t);
-    }
-    const isHumanWait = isHumanApprovalRequired(t);
-    if (isHumanWait) {
-      // Strict User-Interaction Boundary: non-explicit agents (Implicit / Memory) NEVER
-      // flash or interact directly with the user. Route all waiting/approval attention to
-      // the root user-facing Explicit / CEO agent (`pendingApproval.originInitiator` or project Explicit/CEO).
-      const rawOrigin = String(t?.pendingApproval?.originInitiator || t?.proxyAgent || '').trim();
-      let attnAgent = agentKey;
-      if (rawOrigin && knownAgents.has(rawOrigin)) {
-        attnAgent = rawOrigin;
-      }
-      const attnProjRaw = projectIdFromAgentKey(attnAgent) || projectId;
-      const attnProj = knownProjects.has(attnProjRaw) ? attnProjRaw : projectId;
-      const attnRole = roleFromAgentKey(attnAgent);
-      if (attnRole !== 'ceo' && attnRole !== 'explicit') {
-        const expCandidate = [attnProj, 'explicit'].join(':');
-        const ceoCandidate = [attnProj, 'ceo'].join(':');
-        if (knownAgents.has(expCandidate)) attnAgent = expCandidate;
-        else if (knownAgents.has(ceoCandidate)) attnAgent = ceoCandidate;
-        else attnAgent = DEFAULT_CEO_AGENT_KEY;
-      }
-      const finalAttnProj = knownProjects.has(projectIdFromAgentKey(attnAgent))
-        ? projectIdFromAgentKey(attnAgent)
-        : attnProj;
-      globalWaitingCount += 1;
-      projectWaiting.set(finalAttnProj, (projectWaiting.get(finalAttnProj) || 0) + 1);
-      agentWaiting.set(attnAgent, (agentWaiting.get(attnAgent) || 0) + 1);
-      if (!agentActiveTasks.has(attnAgent)) agentActiveTasks.set(attnAgent, []);
-      if (!agentActiveTasks.get(attnAgent).includes(t)) {
-        agentActiveTasks.get(attnAgent).push(t);
-      }
-    }
   }
-
-  const activeProjectIds = new Set();
-  for (const [pid, cnt] of projectLive.entries()) {
-    if (cnt > 0) activeProjectIds.add(pid);
-  }
-  // Also include any project whose Explicit, Implicit, Patrol, or Memory agent reports
-  // runtimeStatus === 'busy' so sidebar badges and top active-project count always agree.
-  for (const p of globalProjects || []) {
-    if (p?.id && (p.agents || []).some((a) => a?.runtimeStatus === 'busy')) {
-      activeProjectIds.add(p.id);
-    }
-  }
-  for (const w of workspaces || []) {
-    for (const p of w?.projects || []) {
-      if (p?.id && (p.agents || []).some((a) => a?.runtimeStatus === 'busy')) {
-        activeProjectIds.add(p.id);
-      }
-    }
-  }
-  const activeProjectCount = activeProjectIds.size;
-
   return {
-    globalLiveCount,
-    activeProjectCount,
-    globalWaitingCount,
-    projectLive,
-    projectWaiting,
+    globalLiveCount: 0,
+    activeProjectCount: 0,
+    globalWaitingCount: 0,
+    projectLive: new Map(),
+    projectWaiting: new Map(),
     projectTasks,
-    agentLive,
-    agentWaiting,
-    agentActiveTasks,
+    agentLive: new Map(),
+    agentWaiting: new Map(),
+    agentActiveTasks: new Map(),
+    fromBackendProjection: false,
   };
 }
 

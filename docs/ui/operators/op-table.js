@@ -295,3 +295,221 @@ export function resolvePlanStepStatus(rawStatus, isTerminalTask, terminalSucceed
   }
   return raw;
 }
+
+// @table:protocols object=DesignStatus module=ui_op_table
+export const DESIGN_STATUS_META = Object.freeze({
+  running:          { running: true,  waitingHuman: false, active: true,  cls: 'is-running', dot: '<span class="pulse-dot"></span>',       label: 'Design 运行中',  btnText: '查看进度 →' },
+  paused_for_human: { running: false, waitingHuman: true,  active: true,  cls: 'is-waiting', dot: '<span class="step-dot"></span>',        label: '等待人类介入',   btnText: '介入讨论 →' },
+  ready:            { running: false, waitingHuman: true,  active: true,  cls: 'is-ready',   dot: '<span class="step-dot"></span>',        label: '已建群 · 待启动', btnText: '进入 Design →' },
+  approved:         { running: false, waitingHuman: false, active: false, cls: 'is-done',    dot: '<span class="step-dot ok"></span>',     label: '已完成 · 已定稿', btnText: '查看方案 →' },
+  completed:        { running: false, waitingHuman: false, active: false, cls: 'is-done',    dot: '<span class="step-dot"></span>',        label: '已结束',         btnText: '查看方案 →' },
+  failed:           { running: false, waitingHuman: false, active: false, cls: 'is-failed',  dot: '<span class="step-dot fail"></span>',   label: '已失败停机',     btnText: '查看详情 →' },
+  stopped:          { running: false, waitingHuman: false, active: false, cls: 'is-done',    dot: '<span class="step-dot"></span>',        label: '已停止',         btnText: '查看方案 →' },
+  rejected:         { running: false, waitingHuman: false, active: false, cls: 'is-failed',  dot: '<span class="step-dot fail"></span>',   label: '已驳回',         btnText: '查看详情 →' },
+  cancelled:        { running: false, waitingHuman: false, active: false, cls: 'is-done',    dot: '<span class="step-dot"></span>',        label: '已取消',         btnText: '查看方案 →' },
+  closed:           { running: false, waitingHuman: false, active: false, cls: 'is-done',    dot: '<span class="step-dot"></span>',        label: '已关闭',         btnText: '查看方案 →' },
+});
+
+// @table:ui object=Memory kind=memory_status_meta module=ui
+export const MEMORY_STATUS_META = Object.freeze({
+  pending:  { pending: true,  approved: false, rejected: false, label: '待审批', badgeCls: 'is-waiting' },
+  revising: { pending: true,  approved: false, rejected: false, label: '修订中', badgeCls: 'is-waiting' },
+  approved: { pending: false, approved: true,  rejected: false, label: '已通过', badgeCls: 'is-done' },
+  rejected: { pending: false, approved: false, rejected: true,  label: '已驳回', badgeCls: 'is-failed' },
+});
+
+const liveSchemaTables = {
+  hydrated: false,
+  taskStatuses: { ...TASK_STATUS_META },
+  bugStatuses: { ...BUG_STATUS_META },
+  ticketStatuses: { ...TICKET_STATUS_META },
+  designStatuses: { ...DESIGN_STATUS_META },
+  memoryStatuses: { ...MEMORY_STATUS_META },
+  sliceContracts: {},
+};
+
+/**
+ * Hydrate frontend status tables directly from backend `GET /api/system/ui-schema`
+ * so backend FSM definitions remain the single source of truth.
+ */
+export function hydrateUiSchemaFromBackend(schema) {
+  if (!schema || typeof schema !== 'object') return false;
+  const mergeMap = (target, incoming) => {
+    if (!incoming || typeof incoming !== 'object') return;
+    for (const [k, v] of Object.entries(incoming)) {
+      if (v && typeof v === 'object') {
+        target[k] = { ...(target[k] || {}), ...v };
+      }
+    }
+  };
+  mergeMap(liveSchemaTables.taskStatuses, schema.taskStatuses);
+  mergeMap(liveSchemaTables.bugStatuses, schema.bugStatuses);
+  mergeMap(liveSchemaTables.ticketStatuses, schema.ticketStatuses);
+  mergeMap(liveSchemaTables.designStatuses, schema.designStatuses);
+  mergeMap(liveSchemaTables.memoryStatuses, schema.memoryStatuses);
+  if (schema.sliceContracts && typeof schema.sliceContracts === 'object') {
+    liveSchemaTables.sliceContracts = { ...schema.sliceContracts };
+  }
+  liveSchemaTables.hydrated = true;
+  return true;
+}
+
+export function getHydratedUiSchema() {
+  return liveSchemaTables;
+}
+
+export function isTaskStatus(taskOrStatus, expected) {
+  return statusOf(taskOrStatus) === expected;
+}
+
+export function isTaskRunning(taskOrStatus) {
+  return statusOf(taskOrStatus) === 'running';
+}
+
+export function isTaskCreated(taskOrStatus) {
+  return statusOf(taskOrStatus) === 'created';
+}
+
+export function isTaskBlocked(taskOrStatus) {
+  return statusOf(taskOrStatus) === 'blocked';
+}
+
+export function isTaskWaiting(taskOrStatus) {
+  return statusOf(taskOrStatus) === 'waiting';
+}
+
+export function isTaskReadyForReview(taskOrStatus) {
+  return statusOf(taskOrStatus) === 'ready_for_review';
+}
+
+export function isTaskSucceeded(taskOrStatus) {
+  const st = statusOf(taskOrStatus);
+  return st === 'succeeded' || st === 'completed';
+}
+
+export function isTaskFailed(taskOrStatus) {
+  return statusOf(taskOrStatus) === 'failed';
+}
+
+export function isTaskStopped(taskOrStatus) {
+  return statusOf(taskOrStatus) === 'stopped';
+}
+
+export function isTaskTerminal(taskOrStatus) {
+  return Boolean(liveSchemaTables.taskStatuses[statusOf(taskOrStatus)]?.terminal);
+}
+
+export function resolveDesignStatusDisplay(designOrStatus) {
+  const st = statusOf(designOrStatus);
+  const entry = liveSchemaTables.designStatuses[st] || DESIGN_STATUS_META[st];
+  if (entry) return entry;
+  return {
+    running: false,
+    waitingHuman: false,
+    active: false,
+    cls: 'is-done',
+    dot: '<span class="step-dot"></span>',
+    label: st ? `已结束 (${st})` : '已结束',
+    btnText: '查看方案 →',
+  };
+}
+
+export function isDesignRunning(designOrStatus) {
+  const st = statusOf(designOrStatus);
+  return Boolean((liveSchemaTables.designStatuses[st] || DESIGN_STATUS_META[st])?.running);
+}
+
+export function isDesignWaitingHuman(designOrStatus) {
+  const st = statusOf(designOrStatus);
+  return Boolean((liveSchemaTables.designStatuses[st] || DESIGN_STATUS_META[st])?.waitingHuman);
+}
+
+export function isDesignActive(designOrStatus) {
+  const st = statusOf(designOrStatus);
+  return Boolean((liveSchemaTables.designStatuses[st] || DESIGN_STATUS_META[st])?.active);
+}
+
+export function isDesignStatus(designOrStatus, expected) {
+  return statusOf(designOrStatus) === expected;
+}
+
+export function resolveMemoryStatusMeta(itemOrStatus) {
+  const st = statusOf(itemOrStatus);
+  return liveSchemaTables.memoryStatuses[st] || MEMORY_STATUS_META[st] || {
+    pending: false,
+    approved: false,
+    rejected: false,
+    label: st || '未知',
+    badgeCls: 'is-waiting',
+  };
+}
+
+export function isMemoryPending(itemOrStatus) {
+  return Boolean(resolveMemoryStatusMeta(itemOrStatus).pending);
+}
+
+export function isMemoryApproved(itemOrStatus) {
+  return Boolean(resolveMemoryStatusMeta(itemOrStatus).approved);
+}
+
+export function isMemoryRejected(itemOrStatus) {
+  return Boolean(resolveMemoryStatusMeta(itemOrStatus).rejected);
+}
+
+export function isBugInProgress(bugOrStatus) {
+  return statusOf(bugOrStatus) === 'in_progress';
+}
+
+// @table:ui object=SystemPermission kind=permission_status_meta module=ui
+export const SYSTEM_PERMISSION_STATUS_META = Object.freeze({
+  granted:     { granted: true,  label: '已授权' },
+  unavailable: { granted: false, label: '未就绪' },
+  denied:      { granted: false, label: '未授权' },
+  missing:     { granted: false, label: '未授权' },
+});
+
+export function resolveSystemPermissionMeta(itemOrStatus) {
+  const st = statusOf(itemOrStatus);
+  return SYSTEM_PERMISSION_STATUS_META[st] || { granted: false, label: '未授权' };
+}
+
+export function isSystemPermissionGranted(itemOrStatus) {
+  return Boolean(resolveSystemPermissionMeta(itemOrStatus).granted);
+}
+
+// @table:ui object=RemoteDispatch kind=remote_dispatch_status_meta module=ui
+export const REMOTE_DISPATCH_STATUS_META = Object.freeze({
+  completed: { label: '已完成', pillCls: 'muted' },
+  blocked:   { label: '受阻',   pillCls: 'warn'  },
+  accepted:  { label: '执行中', pillCls: 'muted' },
+});
+
+export function resolveRemoteDispatchMeta(itemOrStatus) {
+  const st = statusOf(itemOrStatus);
+  return REMOTE_DISPATCH_STATUS_META[st] || { label: '已派发', pillCls: 'muted' };
+}
+
+// @table:ui object=QrSession kind=qr_session_status_meta module=ui
+export const QR_SESSION_STATUS_META = Object.freeze({
+  waiting_scan: { waitingScan: true,  polling: true,  scanned: false, failed: false },
+  starting:     { waitingScan: false, polling: true,  scanned: false, failed: false },
+  scanned:      { waitingScan: false, polling: false, scanned: true,  failed: false },
+  error:        { waitingScan: false, polling: false, scanned: false, failed: true  },
+});
+
+export function resolveQrSessionMeta(qrOrStatus) {
+  const st = statusOf(qrOrStatus);
+  return QR_SESSION_STATUS_META[st] || { waitingScan: false, polling: false, scanned: false, failed: false };
+}
+
+// @table:ui object=HealthReport kind=health_report_status_meta module=ui
+export const HEALTH_REPORT_STATUS_META = Object.freeze({
+  critical: { critical: true,  warning: false, borderStyle: 'border-color:rgba(248,113,113,0.55);', color: '#f87171' },
+  warning:  { critical: false, warning: true,  borderStyle: 'border-color:rgba(251,191,36,0.5);',   color: '#fbbf24' },
+  ok:       { critical: false, warning: false, borderStyle: '',                                      color: '#4ade80' },
+});
+
+export function resolveHealthReportMeta(reportOrStatus) {
+  const st = statusOf(reportOrStatus);
+  return HEALTH_REPORT_STATUS_META[st] || HEALTH_REPORT_STATUS_META.ok;
+}

@@ -249,28 +249,189 @@ pub async fn get_dispatch_logs(
 
 pub async fn liveness(State(st): State<AppState>) -> Json<Value> {
     let mut v = st.runtime.runtime_status();
+    let projection = st.runtime.authoritative_status_projection();
     if let Some(obj) = v.as_object_mut() {
         obj.remove("tasks");
+        obj.insert("tasksVersion".into(), json!(projection.tasks_version));
+        obj.insert("projection".into(), json!(projection));
     }
     Json(v)
+}
+
+#[derive(Deserialize, Default)]
+pub struct StateSnapshotQuery {
+    #[serde(rename = "sinceVersion")]
+    since_version: Option<u64>,
+    #[serde(rename = "activeLimit")]
+    active_limit: Option<usize>,
+}
+
+/// Single-exit authoritative UI state endpoint (`GET /api/state/snapshot`).
+/// Returns the backend-computed status projection (`global`, `projects`, `agents`) plus the
+/// bounded active task slice and `tasksVersion`, short-circuiting with `unchanged: true` when
+/// `sinceVersion` matches.
+pub async fn get_state_snapshot(
+    State(st): State<AppState>,
+    Query(q): Query<StateSnapshotQuery>,
+) -> Json<Value> {
+    let tasks_version = st.runtime.tasks_version();
+    if q.since_version == Some(tasks_version) {
+        return Json(json!({
+            "ok": true,
+            "unchanged": true,
+            "tasksVersion": tasks_version,
+        }));
+    }
+    let rt = std::sync::Arc::clone(&st.runtime);
+    let active_limit = q.active_limit.unwrap_or(150).clamp(1, 500);
+    let body = tokio::task::spawn_blocking(move || {
+        use ha_operators::fsm::board_fsm_op::{classify_board_lane, BoardLane};
+        let projection = rt.authoritative_status_projection();
+        let active_tasks: Vec<Value> = rt
+            .list_tasks(None)
+            .into_iter()
+            .filter(|pt| {
+                !matches!(
+                    classify_board_lane(&pt.snapshot),
+                    BoardLane::Completed | BoardLane::Archived
+                )
+            })
+            .take(active_limit)
+            .map(compact_projected_task)
+            .collect();
+        json!({
+            "ok": true,
+            "unchanged": false,
+            "tasksVersion": projection.tasks_version,
+            "projection": projection,
+            "activeTasks": active_tasks,
+        })
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "ok": false, "error": "state snapshot failed" }));
+    Json(body)
 }
 
 pub async fn auth_session() -> Json<Value> {
     Json(json!({ "authenticated": true, "local": true }))
 }
 
-pub async fn runtime_status(State(st): State<AppState>) -> Json<Value> {
+#[derive(Deserialize, Default)]
+pub struct RuntimeStatusQuery {
+    #[serde(rename = "includeTasks")]
+    include_tasks: Option<bool>,
+    #[serde(rename = "statusGroup")]
+    status_group: Option<String>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+}
+
+pub async fn runtime_status(
+    State(st): State<AppState>,
+    Query(q): Query<RuntimeStatusQuery>,
+) -> Json<Value> {
+    use ha_operators::fsm::board_fsm_op::{classify_board_lane, BoardLane};
     let mut v = st.runtime.runtime_status();
+    let include_tasks = q.include_tasks.unwrap_or(true);
+    let tasks_version = st.runtime.tasks_version();
     if let Some(obj) = v.as_object_mut() {
-        let compact: Vec<Value> = st
-            .runtime
-            .list_tasks(None)
-            .into_iter()
-            .map(compact_projected_task)
-            .collect();
-        obj.insert("tasks".into(), Value::Array(compact));
+        obj.insert("tasksVersion".into(), json!(tasks_version));
+        if include_tasks {
+            let group = q.status_group.as_deref().map(|s| s.trim().to_ascii_lowercase());
+            let offset = q.offset.unwrap_or(0);
+            let filtered: Vec<_> = st
+                .runtime
+                .list_tasks(None)
+                .into_iter()
+                .filter(|pt| match group.as_deref() {
+                    Some("active") => !matches!(
+                        classify_board_lane(&pt.snapshot),
+                        BoardLane::Completed | BoardLane::Archived
+                    ),
+                    Some("completed") => {
+                        matches!(classify_board_lane(&pt.snapshot), BoardLane::Completed)
+                    }
+                    _ => true,
+                })
+                .collect();
+            let total = filtered.len();
+            let iter = filtered.into_iter().skip(offset);
+            let compact: Vec<Value> = match q.limit {
+                Some(lim) => iter.take(lim).map(compact_projected_task).collect(),
+                None => iter.map(compact_projected_task).collect(),
+            };
+            let has_more = offset.saturating_add(compact.len()) < total;
+            obj.insert("tasks".into(), Value::Array(compact));
+            obj.insert("tasksTotal".into(), json!(total));
+            obj.insert("tasksHasMore".into(), json!(has_more));
+        } else {
+            obj.remove("tasks");
+        }
     }
     Json(v)
+}
+
+/// Single-source backend UI projection schema (`GET /api/system/ui-schema`).
+/// Exports status metadata and slice contracts directly from backend FSM definitions
+/// so frontend `op-table.js` hydrates from one authoritative source instead of drifting.
+pub async fn get_system_ui_schema() -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "schemaVersion": 1,
+        "taskStatuses": {
+            "running":          { "label": "运行中", "cardCls": "live", "activeRun": true,  "queued": false, "live": true,  "liveOrReview": true,  "waitingOrBlocked": false, "reopenable": false, "terminal": false },
+            "queued":           { "label": "排队中", "cardCls": "live", "activeRun": true,  "queued": true,  "live": true,  "liveOrReview": true,  "waitingOrBlocked": false, "reopenable": false, "terminal": false },
+            "created":          { "label": "已创建", "cardCls": "live", "activeRun": true,  "queued": true,  "live": true,  "liveOrReview": true,  "waitingOrBlocked": false, "reopenable": false, "terminal": false },
+            "waiting":          { "label": "等待确认", "cardCls": "idle", "activeRun": false, "queued": false, "live": true,  "liveOrReview": true,  "waitingOrBlocked": true,  "reopenable": false, "terminal": false },
+            "blocked":          { "label": "已阻塞", "cardCls": "fail", "activeRun": false, "queued": false, "live": true,  "liveOrReview": true,  "waitingOrBlocked": true,  "reopenable": false, "terminal": false },
+            "ready_for_review": { "label": "✓ 已交回待验收", "cardCls": "idle", "activeRun": false, "queued": false, "live": false, "liveOrReview": true,  "waitingOrBlocked": false, "reopenable": false, "terminal": false },
+            "succeeded":        { "label": "✓ 已完成", "cardCls": "done", "activeRun": false, "queued": false, "live": false, "liveOrReview": false, "waitingOrBlocked": false, "reopenable": false, "terminal": true  },
+            "failed":           { "label": "✕ 已失败", "cardCls": "fail", "activeRun": false, "queued": false, "live": false, "liveOrReview": false, "waitingOrBlocked": false, "reopenable": true,  "terminal": true  },
+            "stopped":          { "label": "■ 已停止", "cardCls": "idle", "activeRun": false, "queued": false, "live": false, "liveOrReview": false, "waitingOrBlocked": false, "reopenable": true,  "terminal": true  }
+        },
+        "bugStatuses": {
+            "open":        { "pending": true,  "closed": false, "dispatchable": true  },
+            "reopened":    { "pending": true,  "closed": false, "dispatchable": true  },
+            "in_progress": { "pending": false, "closed": false, "dispatchable": false },
+            "resolved":    { "pending": false, "closed": true,  "dispatchable": false },
+            "closed":      { "pending": false, "closed": true,  "dispatchable": false }
+        },
+        "ticketStatuses": {
+            "open":        { "done": false, "failed": false, "cardCls": "live" },
+            "triaged":     { "done": false, "failed": false, "cardCls": "idle" },
+            "in_progress": { "done": false, "failed": false, "cardCls": "live" },
+            "blocked":     { "done": false, "failed": true,  "cardCls": "fail" },
+            "failed":      { "done": false, "failed": true,  "cardCls": "fail" },
+            "rejected":    { "done": true,  "failed": true,  "cardCls": "fail" },
+            "resolved":    { "done": true,  "failed": false, "cardCls": "done" },
+            "closed":      { "done": true,  "failed": false, "cardCls": "done" },
+            "succeeded":   { "done": true,  "failed": false, "cardCls": "done" }
+        },
+        "designStatuses": {
+            "running":          { "running": true,  "waitingHuman": false, "active": true,  "cls": "is-running", "label": "Design 运行中", "btnText": "查看进度 →" },
+            "paused_for_human": { "running": false, "waitingHuman": true,  "active": true,  "cls": "is-waiting", "label": "等待人类介入",  "btnText": "介入讨论 →" },
+            "ready":            { "running": false, "waitingHuman": true,  "active": true,  "cls": "is-ready",   "label": "已建群 · 待启动", "btnText": "进入 Design →" },
+            "approved":         { "running": false, "waitingHuman": false, "active": false, "cls": "is-done",    "label": "已完成 · 已定稿", "btnText": "查看方案 →" },
+            "completed":        { "running": false, "waitingHuman": false, "active": false, "cls": "is-done",    "label": "已结束",          "btnText": "查看方案 →" },
+            "failed":           { "running": false, "waitingHuman": false, "active": false, "cls": "is-failed",  "label": "已失败停机",      "btnText": "查看详情 →" },
+            "stopped":          { "running": false, "waitingHuman": false, "active": false, "cls": "is-done",    "label": "已停止",          "btnText": "查看方案 →" },
+            "rejected":         { "running": false, "waitingHuman": false, "active": false, "cls": "is-failed",  "label": "已驳回",          "btnText": "查看详情 →" },
+            "cancelled":        { "running": false, "waitingHuman": false, "active": false, "cls": "is-done",    "label": "已取消",          "btnText": "查看方案 →" },
+            "closed":           { "running": false, "waitingHuman": false, "active": false, "cls": "is-done",    "label": "已关闭",          "btnText": "查看方案 →" }
+        },
+        "memoryStatuses": {
+            "pending":   { "pending": true,  "approved": false, "rejected": false, "label": "待审批" },
+            "approved":  { "pending": false, "approved": true,  "rejected": false, "label": "已通过" },
+            "rejected":  { "pending": false, "approved": false, "rejected": true,  "label": "已驳回" },
+            "revising":  { "pending": true,  "approved": false, "rejected": false, "label": "修订中" }
+        },
+        "sliceContracts": {
+            "tasks":     { "endpoint": "/api/tasks", "defaultStatusGroup": "active", "defaultLimit": 150, "compactSingle": "/api/tasks/{id}?view=compact" },
+            "bugs":      { "endpoint": "/api/bugs", "defaultStatusGroup": "all", "defaultLimit": 40 },
+            "dashboard": { "endpoint": "/api/dashboard", "defaultStatusGroup": "active", "defaultLimit": 150 },
+            "runtimeStatus": { "endpoint": "/api/runtime/status?includeTasks=false" }
+        }
+    }))
 }
 
 pub async fn get_workspaces(State(st): State<AppState>) -> Json<Value> {
@@ -769,17 +930,23 @@ pub async fn get_agent_paths(
     State(st): State<AppState>,
     AxumPath(key): AxumPath<String>,
 ) -> Json<Value> {
-    let pid = ha_types::project_id_from_agent_key(&key);
-    let primary_path = if !pid.is_empty() && !ha_types::is_global_project(pid) {
-        st.runtime.find_project_cwd(pid)
-    } else {
-        None
-    };
-    let paths = st.runtime.list_agent_allowed_paths(&key);
+    let view = st.runtime.resolve_effective_permission_view(
+        Some(&key),
+        None,
+        None,
+        None,
+        false,
+        &[],
+        &[],
+    );
     Json(json!({
         "ok": true,
-        "primaryPath": primary_path,
-        "allowedPaths": paths,
+        "primaryPath": view.primary_path,
+        "allowedPaths": view.registered_allowed_paths,
+        "linkedGitWorktrees": view.linked_git_worktrees,
+        "effectiveAllowedPaths": view.effective_allowed_paths,
+        "sandboxMode": view.sandbox_mode,
+        "turboOutsideWorkspaceWriteAllowed": view.turbo_outside_workspace_write_allowed,
     }))
 }
 

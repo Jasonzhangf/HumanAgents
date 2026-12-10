@@ -595,13 +595,13 @@ impl KernelRuntime {
         // immediately transition the leaf Reviewer task to `Closed` so it can NEVER dangle in
         // `ReadyForReview` and trigger repeated watchdog/patrol wakeups or duplicate deliveries.
         let is_reviewer_subagent = snap.subagent_role == Some(ha_types::SubagentRole::Reviewer);
+        // Never put a failed child task into `BlockedEscalated` without a `PendingApproval`
+        // (which created orphan zombie `blocked` cards with no approver). Return it cleanly as
+        // `ReadyForReview` so the creator adjudicates rework/re-dispatch or close.
         let target_stage = if is_reviewer_subagent {
             TaskStage::Closed
         } else {
-            match outcome {
-                "failed" => TaskStage::BlockedEscalated,
-                _ => TaskStage::ReadyForReview,
-            }
+            TaskStage::ReadyForReview
         };
         let reason = match outcome {
             "failed" if is_reviewer_subagent => "reviewer_rejected_return_to_parent",

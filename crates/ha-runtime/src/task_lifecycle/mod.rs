@@ -127,7 +127,7 @@ impl KernelRuntime {
                                 t.status == TaskStatus::Running
                                     && !is_control_plane_role(
                                         ha_types::ConsoleAgentRole::from_agent_key(
-                                            ha_operators::fsm::effective_execution_holder(t),
+                                            ha_operators::fsm::effective_runtime_slot(t),
                                         ),
                                     )
                             })
@@ -205,8 +205,10 @@ impl KernelRuntime {
                         // Strict Single-Runtime Law: CEO, Project Explicit, and Memory agents MUST
                         // run at most 1 active runtime at a time (FIFO serialized). ONLY Implicit
                         // orchestration agents (`:implicit`) may run concurrent runtimes.
-                        // Both scheduler and runner share `fsm::effective_execution_holder(snap)`.
-                        let eff_holder = ha_operators::fsm::effective_execution_holder(snap);
+                        // Use `effective_runtime_slot` (`agent_key` first) so a running `:implicit`
+                        // worker whose `current_owner` was handed back to `:explicit` NEVER steals
+                        // the `:explicit` Single-Runtime slot and deadlocks other `:explicit` tasks.
+                        let eff_holder = ha_operators::fsm::effective_runtime_slot(snap);
                         let eff_role = ha_types::ConsoleAgentRole::from_agent_key(eff_holder);
                         let is_independent_subagent = snap.subagent_role.is_some();
                         let is_control_plane =
@@ -222,7 +224,7 @@ impl KernelRuntime {
                                 st.tasks
                                     .get(aid)
                                     .map(|at| {
-                                        ha_operators::fsm::effective_execution_holder(at)
+                                        ha_operators::fsm::effective_runtime_slot(at)
                                             == eff_holder
                                     })
                                     .unwrap_or(false)

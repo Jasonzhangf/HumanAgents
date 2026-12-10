@@ -10,7 +10,12 @@ import { state } from '../state/store.js';
 import { esc, formatTimelineTime } from '../operators/task-tree.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
 import { createStickyScrollController } from '../operators/chat-scroll.js';
-import { renderOpButtons } from '../operators/op-table.js';
+import {
+  renderOpButtons,
+  isDesignRunning,
+  isDesignStatus,
+  isTaskStatus,
+} from '../operators/op-table.js';
 
 function isLongMarkdown(text, maxChars = 360, maxLines = 7) {
   const s = String(text || '').trim();
@@ -203,7 +208,7 @@ function renderGroupChatFeed(session, expandedKeys) {
   const items = [];
 
   for (const round of rounds) {
-    const isLiveRound = session.status === 'running' && round.round === session.currentRound;
+    const isLiveRound = isDesignRunning(session) && round.round === session.currentRound;
     const activeHolder = isLiveRound ? (session.activeTicketHolderId || null) : null;
     const sinceIso = session.updatedAt || round.startedAt;
 
@@ -214,7 +219,7 @@ function renderGroupChatFeed(session, expandedKeys) {
     `);
 
     // 1) Author message bubble (or live authoring thinking bubble)
-    const authorTid = round.authorTaskId || (isLiveRound && round.status === 'authoring' ? session.activeTaskId : null);
+    const authorTid = round.authorTaskId || (isLiveRound && isTaskStatus(round, 'authoring') ? session.activeTaskId : null);
     const authorSummary = round.revisionSummary || round.draftMarkdown || '';
     if (authorSummary) {
       const diffBadge = (round.diffAdded || round.diffRemoved)
@@ -249,7 +254,7 @@ function renderGroupChatFeed(session, expandedKeys) {
           </div>
         </div>
       `);
-    } else if (round.status === 'authoring' && isLiveRound) {
+    } else if (isTaskStatus(round, 'authoring') && isLiveRound) {
       items.push(`
         <div class="design-chat-msg is-author">
           <button type="button" class="design-chat-avatar is-author is-thinking-avatar" ${authorTid ? `data-open-trace="${esc(authorTid)}"` : ''} data-trace-round="${round.round}" data-trace-pid="${esc(round.authorId)}" title="点击查看 ${esc(round.authorName)} 实时推理与工具调用过程">${ICON_AUTHOR}</button>
@@ -357,7 +362,7 @@ function renderGroupChatFeed(session, expandedKeys) {
     }
 
     // 3) Live active reviewer thinking bubble + queued waiting hint
-    if (round.status === 'reviewing' && isLiveRound) {
+    if (isTaskStatus(round, 'reviewing') && isLiveRound) {
       const reviewedIds = new Set((round.reviews || []).map((r) => r.reviewerId));
       const pendingReviewers = participants.filter((p) => p.id !== round.authorId && !reviewedIds.has(p.id));
       for (const p of pendingReviewers) {
@@ -425,7 +430,7 @@ function renderGroupChatFeed(session, expandedKeys) {
   }
 
   if (items.length === 0) {
-    return session.status === 'ready'
+    return isDesignStatus(session, 'ready')
       ? '<div class="design-loading-hint">群聊已建好，尚未启动推理。你可以先调整模型或发送指导，确认后点击「开始第 1 轮」。</div>'
       : '<div class="design-loading-hint">正在等待首位成员输出…</div>';
   }
@@ -534,8 +539,8 @@ function renderApprovedResultView(session, expandedKeys) {
 function renderSessionDetail(session, providers, editingModels, expandedKeys) {
   const activeHolder = session.activeTicketHolderId || null;
   const hasAnyDraft = (session.rounds || []).some((r) => r.draftMarkdown && r.draftMarkdown.trim());
-  const completedRounds = (session.rounds || []).filter((r) => r.status === 'completed').length;
-  const canEditModels = session.status !== 'running' && session.status !== 'approved';
+  const completedRounds = (session.rounds || []).filter((r) => isTaskStatus(r, 'completed')).length;
+  const canEditModels = !isDesignRunning(session) && !isDesignStatus(session, 'approved');
   const convMap = session.participantConversations || {};
 
   const latestRound = (session.rounds || []).length > 0
@@ -551,7 +556,7 @@ function renderSessionDetail(session, providers, editingModels, expandedKeys) {
 
   const membersHtml = (session.participants || []).map((p) => {
     const isAuthor = p.id === currentAuthorId;
-    const isHolding = session.status === 'running' && activeHolder === p.id;
+    const isHolding = isDesignRunning(session) && activeHolder === p.id;
     const revEntry = !isAuthor ? latestReviewsById.get(p.id) : null;
     const roleIcon = isAuthor ? ICON_AUTHOR : ICON_REVIEWER;
     const hasConv = Boolean(convMap[p.id]);
@@ -608,13 +613,13 @@ function renderSessionDetail(session, providers, editingModels, expandedKeys) {
     `
     : '';
 
-  const isApproved = session.status === 'approved';
+  const isApproved = isDesignStatus(session, 'approved');
   const finalCardHtml = isApproved
     ? renderApprovedResultView(session, expandedKeys)
     : '';
 
   let controlBarHtml = '';
-  if (session.status === 'ready') {
+  if (isDesignStatus(session, 'ready')) {
     controlBarHtml = `
       <div class="design-ready-bar">
         <div class="design-pause-info">群聊已建好，当前无成员在推理。确认成员与模型后点击启动，将推理权交给首位成员开始第 1 轮。</div>
@@ -628,7 +633,7 @@ function renderSessionDetail(session, providers, editingModels, expandedKeys) {
         </div>
       </div>
     `;
-  } else if (session.status === 'running') {
+  } else if (isDesignRunning(session)) {
     controlBarHtml = `
       <div class="design-running-bar">
         <div class="design-pause-info">单步串行执行中：仅当前持有推理权的成员在推理，点击任意成员头像可随时查看其推理过程。</div>
@@ -637,7 +642,7 @@ function renderSessionDetail(session, providers, editingModels, expandedKeys) {
         </div>
       </div>
     `;
-  } else if (session.status === 'failed') {
+  } else if (isDesignStatus(session, 'failed')) {
     controlBarHtml = `
       <div class="design-failed-bar">
         <div class="design-pause-info">已触发失败保护自动停机（已完成 ${completedRounds} 轮）。可切换模型后重试当前轮，或删除会话。</div>
@@ -649,7 +654,7 @@ function renderSessionDetail(session, providers, editingModels, expandedKeys) {
         </div>
       </div>
     `;
-  } else if (session.status === 'paused_for_human' || session.status === 'stopped') {
+  } else if (isDesignStatus(session, 'paused_for_human') || isDesignStatus(session, 'stopped')) {
     controlBarHtml = `
       <div class="design-pause-bar">
         <div class="design-pause-info">会话已暂停（已完成 ${completedRounds} 轮）。可更换成员模型或补充指导后再继续讨论。</div>
@@ -693,7 +698,7 @@ function renderSessionDetail(session, providers, editingModels, expandedKeys) {
       <div class="design-members-bar">${membersHtml}</div>
       ${modelEditorHtml}
       ${session.statusMessage
-        ? `<div class="design-status-banner${session.status === 'failed' ? ' is-error' : ''}">${esc(session.statusMessage)}</div>`
+        ? `<div class="design-status-banner${isDesignStatus(session, 'failed') ? ' is-error' : ''}">${esc(session.statusMessage)}</div>`
         : ''}
       <details class="design-goal-box"${(session.rounds || []).length === 0 ? ' open' : ''}>
         <summary>原始设计目标</summary>
@@ -946,7 +951,7 @@ export async function renderDesignView(container, proj, navHooks = {}) {
       activeSession
       && activeSession.designId === lastRenderedDesignId
       && lastRenderedStatus !== 'approved'
-      && activeSession.status === 'approved',
+      && isDesignStatus(activeSession, 'approved'),
     );
     lastRenderedDesignId = activeSession?.designId || null;
     lastRenderedStatus = activeSession?.status || null;
@@ -1242,7 +1247,7 @@ export async function renderDesignView(container, proj, navHooks = {}) {
         const round = trigger.dataset.traceRound ? Number(trigger.dataset.traceRound) : null;
         // Prefer standard Kernel Task trace when available for this participant
         const latestTaskId = (() => {
-          if (activeSession.status === 'running' && activeSession.activeTicketHolderId === pid && activeSession.activeTaskId) {
+          if (isDesignRunning(activeSession) && activeSession.activeTicketHolderId === pid && activeSession.activeTaskId) {
             return activeSession.activeTaskId;
           }
           for (const r of (activeSession.rounds || []).slice().reverse()) {
@@ -1391,7 +1396,7 @@ export async function renderDesignView(container, proj, navHooks = {}) {
         const inputEl = container.querySelector('#design-interject-input');
         const text = inputEl?.value?.trim() || '';
         if (!text) return;
-        if (activeSession.status === 'approved') {
+        if (isDesignStatus(activeSession, 'approved')) {
           await apiClient.continueDesign(activeSession.designId, 6, text);
         } else {
           await apiClient.interjectDesign(activeSession.designId, text);

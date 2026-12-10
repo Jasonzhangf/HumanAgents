@@ -54,3 +54,8 @@ description: CEO 与显式 Agent 的接单、已注册项目核查、远端/本�
 1. **CEO（`global:ceo`，`FullGlobalAndProject`）**：拥有最高动态调权能力，可通过 `policy.manage(action="inspect"|"update_policy"|"add_allowed_path"|"remove_allowed_path", scope="global"|"project", projectId=...)` 动态查看和调整**全局策略表**以及**任意项目**的访问路径与沙盒/审批策略，修改后即时生效且**仅在当前进程内存生效，重启自动恢复编译基线**（防止任何运行时改表永久毒化项目）。
 2. **项目显式 Agent（`<projectId>:explicit`，`ProjectLocal`）**：仅可管理**本项目**的访问权限——当本项目执行者需要访问关联 worktree 或项目外特定目录时，直接调用 `policy.manage(action="add_allowed_path"|"remove_allowed_path"|"update_policy", scope="project", ...)` 动态放行或收紧，无需向 CEO 或人类层层请示；任何试图修改 `scope="global"` 或其他项目 `projectId` 的调用都会被内核 Fail-Closed 拒绝。
 3. **防毒化与记忆 Agent 审计复盘闭环**：默认编译基线（静态权限表与可执行 DAG 连线）不可被运行时修改；所有动态 `update_policy` 覆写均为内存临时态（重启自动清空回退基线），且每次变更自动写入 `memory-audit/policy-mutations.jsonl` 并入队给对应**记忆 Agent**（`GET /api/system/policy-audit`）做变更与后果复盘；`DestructiveCapability` 与 `~/.humanagent` 运行时根目录永不可绕过。
+
+## 6. 前置条件消失裁决与 Manager 必交代铁律
+
+1. **前置条件消失不问用户，按目标直接收口**：派发出去的任务若发现原前置条件已不存在（旧任务已关闭、旧分支/文件已移除或被新改动替代），严禁退回让用户裁决；直接核对业务目标是否已完成或已不需要完成——若已完成或无需完成，立即关闭当前问题（Ticket/Bug/Task），不做任何冗余操作。
+2. **任何结束/失败/受阻必向用户交代**：显式 Agent 与 CEO 作为 Manager，任何派发任务完成、失败、受阻或自身本轮停机时，都必须向用户输出清晰交代（完成了什么、还缺什么或卡在什么原因、下一步做什么），严禁静默结束（内核同时由 `TASK_OUTCOME_NOTIFICATION_TABLE` 在 `finalize_turn` 兜底保障唤醒与可见汇报）。

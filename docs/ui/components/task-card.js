@@ -23,10 +23,24 @@ import {
   renderCheckpoint3LayerItem,
 } from './win-tree.js';
 import { renderDiffLines } from './changes-modal.js';
-import { isTaskActiveRun, isTaskLive, isTaskReopenable } from '../operators/op-table.js';
+import {
+  TASK_STATUS_META,
+  resolveStatusMeta,
+  isTaskActiveRun,
+  isTaskLive,
+  isTaskReopenable,
+  isTaskRunning,
+  isTaskQueued,
+  isTaskWaiting,
+  isTaskBlocked,
+  isTaskWaitingOrBlocked,
+  isTaskReadyForReview,
+  isTaskSucceeded,
+  isTaskFailed,
+  isTaskStatus,
+} from '../operators/op-table.js';
 import { formatDurationMs } from '../operators/shell-tool.js';
 import { isHumanApprovalRequired, resolveExecutionPhase } from '../operators/status-selector.js';
-import { TASK_STATUS_META, resolveStatusMeta } from '../operators/op-table.js';
 import {
   isTaskOpEnabled,
   renderLastActivitySpanHtml,
@@ -38,9 +52,9 @@ export function renderStepItem(s) {
   if (s.action === 'model.text') {
     return `<div class="step-narrative md-body">${renderMarkdown(s.title || '')}</div>`;
   }
-  const dot = s.status === 'running'
+  const dot = isTaskRunning(s)
     ? '<span class="pulse-dot"></span>'
-    : (s.status === 'failed' ? '<span class="step-dot fail"></span>' : '<span class="step-dot ok"></span>');
+    : (isTaskFailed(s) ? '<span class="step-dot fail"></span>' : '<span class="step-dot ok"></span>');
   const catIcon = s.category === 'write'
     ? '✎'
     : s.category === 'search'
@@ -48,10 +62,10 @@ export function renderStepItem(s) {
       : s.category === 'read'
         ? '📄'
         : '›';
-  const stepCls = s.status === 'failed'
+  const stepCls = isTaskFailed(s)
     ? 'failed'
-    : (s.category === 'write' && s.status === 'done' ? 'write-ok' : s.status);
-  const timeHtml = s.status === 'running'
+    : (s.category === 'write' && isTaskStatus(s, 'done') ? 'write-ok' : s.status);
+  const timeHtml = isTaskRunning(s)
     ? `<span class="live-timer" data-started-at="${esc(s.ts)}">${formatElapsed(s.ts)}</span>`
     : (typeof s.durationMs === 'number' ? `<span>${esc(formatDurationMs(s.durationMs))}</span>` : '');
   const labelText = s.action && s.action !== s.title ? `${s.title} · ${s.action}` : s.title;
@@ -123,7 +137,7 @@ export function renderTaskConclusion(t, checkpoints, steps) {
     .filter((p) => p && p !== 'rust-execution' && p !== 'rust-fake-provider');
   const stepNames = (Array.isArray(steps) ? steps : [])
     .filter((s) => s.title && s.title !== '发出请求等待响应')
-    .map((s) => (s.status === 'failed' ? `${s.title}(失败)` : s.title));
+    .map((s) => (isTaskFailed(s) ? `${s.title}(失败)` : s.title));
   const doneText = processes.length > 0
     ? processes.join(' → ')
     : (stepNames.length > 0
@@ -143,9 +157,9 @@ export function renderTaskConclusion(t, checkpoints, steps) {
     t.checkpoint?.compressed?.recommendation,
     t.blockerDiagnosis?.guidance,
   ].find((v) => typeof v === 'string' && v.trim());
-  const defaultNext = t.status === 'failed' || t.status === 'stopped'
+  const defaultNext = isTaskReopenable(t)
     ? '建议核查失败/停止原因后点击「继续执行」，或直接输入新指令调整方案。'
-    : (t.status === 'ready_for_review'
+    : (isTaskReadyForReview(t)
       ? '待显式 Agent / CEO 复核证据后正式验收关闭；如有补充要求可直接发送消息。'
       : '本轮交付已落盘并生成检查点，可直接下达下一步任务或展开下方检查点核对细节。');
   const nextStepText = explicitNext || defaultNext;
@@ -236,16 +250,17 @@ export function renderSubtasksHtml(subtasks) {
 export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const expandLatestSummary = Boolean(opts.expandLatestSummary);
   const isRunning = isTaskActiveRun(t);
-  const isActivelyRunning = t.status === 'running';
-  const borderClass = t.status === 'succeeded' ? 'succeeded' : (t.status === 'failed' || t.status === 'blocked') ? 'failed' : (isActivelyRunning ? 'active-run' : '');
+  const isActivelyRunning = isTaskRunning(t);
+  const statusMeta = resolveStatusMeta(t.status, TASK_STATUS_META);
+  const borderClass = statusMeta.borderClass || '';
   const retryHtml = t.retryCount > 0 ? `<div class="task-meta">已自动退避重试 ${t.retryCount} 次</div>` : '';
+  const isErrorState = isTaskBlocked(t) || isTaskFailed(t);
   const rawReason = t.error?.message
     || t.blockerDiagnosis?.diagnosis
     || t.checkpoint?.recoveryState?.lastError
-    || (t.status === 'blocked' || t.status === 'failed' ? t.checkpoint?.summary : '');
+    || (isErrorState ? t.checkpoint?.summary : '');
   const normalizedReason = normalizeText(rawReason);
   const guidance = t.blockerDiagnosis?.guidance ? ` · ${t.blockerDiagnosis.guidance}` : '';
-  const isErrorState = t.status === 'blocked' || t.status === 'failed';
   const errHtml = isErrorState
     ? `<div class="task-error">${esc(normalizedReason || '任务受阻，请点击「轨迹」查看详情')}${esc(guidance)}</div>`
     : '';
@@ -253,7 +268,8 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const checkpoints = Array.isArray(t.checkpoints) && t.checkpoints.length > 0
     ? t.checkpoints
     : (t.checkpoint && t.checkpoint.outcome !== 'rollback' ? [t.checkpoint] : []);
-  const showLiveSteps = steps.length > 0 && (isRunning || t.status === 'waiting');
+  const isWaitingTask = isTaskWaiting(t);
+  const showLiveSteps = steps.length > 0 && (isRunning || isWaitingTask);
   const stepsHtml = showLiveSteps
     ? `<div class="task-steps">${steps.map((s) => renderStepItem(s)).join('')}</div>`
     : (steps.length > 0
@@ -263,9 +279,9 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
         </details>`
       : '');
   const hasCkpts = checkpoints.length > 0;
-  const conclusionHtml = (!isRunning && t.status !== 'waiting') ? renderTaskConclusion(t, checkpoints, steps) : '';
-  const editedFilesHtml = (!isRunning && t.status !== 'waiting') ? renderEditedFilesCard(checkpoints) : '';
-  const ckptTreeHtml = (!isRunning && t.status !== 'waiting') ? renderCheckpointTree(t, expandLatestSummary) : '';
+  const conclusionHtml = (!isRunning && !isWaitingTask) ? renderTaskConclusion(t, checkpoints, steps) : '';
+  const editedFilesHtml = (!isRunning && !isWaitingTask) ? renderEditedFilesCard(checkpoints) : '';
+  const ckptTreeHtml = (!isRunning && !isWaitingTask) ? renderCheckpointTree(t, expandLatestSummary) : '';
   const ownerMetaHtml = t.progressNote
     ? `<div class="task-meta">${esc(t.progressNote.slice(0, 80))}</div>`
     : '';
@@ -297,16 +313,16 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const approval = t.pendingApproval || null;
   const requiresHumanAction = isHumanApprovalRequired(t);
   const isPureProviderError = Boolean(t.error && !approval && !t.waitingQuestion && !t.pendingAsk);
-  const isBlockedOrWaiting = t.status === 'blocked' || t.status === 'waiting';
-  const showApprovalCard = !isPureProviderError && isBlockedOrWaiting && (t.status === 'blocked' || (approval && approval.kind === 'permission'));
+  const isBlockedOrWaiting = isTaskWaitingOrBlocked(t);
+  const showApprovalCard = !isPureProviderError && isBlockedOrWaiting && (isTaskBlocked(t) || (approval && approval.kind === 'permission'));
   const relayOwnerLabel = approval?.currentApprover && approval.currentApprover !== 'human'
     ? formatOwnerLabel(approval.currentApprover)
     : (approval?.originInitiator
       ? formatOwnerLabel(approval.originInitiator)
       : (t.proxyAgent ? formatOwnerLabel(t.proxyAgent) : '显式 Agent'));
   const audit = t.auditAdvice || null;
-  const auditRunning = audit && audit.status === 'running';
-  const auditFailed = audit && audit.status === 'failed';
+  const auditRunning = Boolean(audit && isTaskRunning(audit));
+  const auditFailed = Boolean(audit && isTaskFailed(audit));
   const auditDone = audit && !auditRunning && !auditFailed && Boolean(String(audit.advice || '').trim());
   const taskAuditHtml = auditRunning
     ? `<div class="muted" style="margin:6px 0;padding:8px 10px;border-radius:8px;border:1px solid rgba(56,189,248,0.35);background:rgba(56,189,248,0.08);font-size:12px;">🔍 独立 Reviewer 正在核查代码与事实并生成裁决建议，请稍候...</div>`
@@ -341,7 +357,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
           <div class="approval-head"><strong>内部协调中（无需人工审批）· 由 ${esc(relayOwnerLabel)} 自动处理</strong></div>
         </div>`)
     : '';
-  const referencedDocs = (showApprovalCard || t.status === 'waiting')
+  const referencedDocs = (showApprovalCard || isWaitingTask)
     ? extractDocPaths([
         approval?.reason,
         t.waitingQuestion,
@@ -359,7 +375,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
       </div>`
     : '';
   const waitingQuestionRaw = t.waitingQuestion || t.pendingAsk?.question || '';
-  const waitingHtml = t.status === 'waiting'
+  const waitingHtml = isWaitingTask
     ? (allowUserAction && requiresHumanAction
       ? `<div class="task-waiting" data-approval-task="${esc(t.taskId)}">
           <div class="ask-question-label">${isMultiSelect ? '请确认（可多选，亦可补充自定义输入）' : '请确认'}</div>
@@ -386,11 +402,10 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const isAgentIssued = Boolean(t.parentTaskId) || Boolean(t.creatorId && t.creatorId !== 'user');
   // Consume backend FSM `availableOperations` as the single source of truth for action buttons.
   const canStop = isTaskOpEnabled(t, 'stop', isTaskLive(t));
-  const canResume = !isRunning && isTaskOpEnabled(t, 'resume', t.status === 'blocked');
-  const canReopen = isTaskOpEnabled(t, 'reopen', isTaskReopenable(t)) && t.status !== 'succeeded';
-  const canUserClose = isTaskOpEnabled(t, 'close', t.status === 'ready_for_review' && !isAgentIssued && !hasLiveSubtasks);
+  const canResume = !isRunning && isTaskOpEnabled(t, 'resume', isTaskBlocked(t));
+  const canReopen = isTaskOpEnabled(t, 'reopen', isTaskReopenable(t)) && !isTaskSucceeded(t);
+  const canUserClose = isTaskOpEnabled(t, 'close', isTaskReadyForReview(t) && !isAgentIssued && !hasLiveSubtasks);
   const canArchive = isTaskOpEnabled(t, 'archive', !isLiveTask);
-  const statusMeta = resolveStatusMeta(t.status, TASK_STATUS_META, { dot: '', borderClass: '', terminalLabel: '■ 已停止' });
   const stageDot = isRunning ? '<span class="pulse-dot"></span>' : (statusMeta.dot === '<span class="step-dot"></span>' ? '' : statusMeta.dot);
   const stageTimer = isRunning ? `<span class="live-timer" data-started-at="${esc(t.createdAt)}">${formatElapsed(t.createdAt)}</span>` : '';
   const subtasksHtml = renderSubtasksHtml(subtasks);
@@ -459,9 +474,9 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   // Codex-Style Compact Live Turn: when actively running or queued (and not waiting for human approval),
   // collapse by default into 1 clean icon + short goal title + running shimmer animation + clickable branch pill.
   // Clicking expands the full plan/subtasks/steps details.
-  if (isRunning && !showApprovalCard && t.status !== 'waiting') {
+  if (isRunning && !showApprovalCard && !isWaitingTask) {
     const execPhase = resolveExecutionPhase(t, state.allTasks || state.tasks || []);
-    const liveStageText = t.status === 'queued'
+    const liveStageText = isTaskQueued(t)
       ? '排队待执行'
       : (execPhase.phase !== 'executing' ? execPhase.label : (t.semanticStage || execPhase.label));
     const liveIcon = isActivelyRunning
@@ -580,7 +595,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
       ${editedFilesHtml}
       ${stepsHtml}
       ${ckptTreeHtml}
-      ${t.output && !isRunning && t.status !== 'waiting' && !hasSpokenConclusion && !conclusionHtml && !hasCkpts ? `<div class="task-output"><div class="md-body">${renderMarkdown(t.output)}</div></div>` : ''}
+      ${t.output && !isRunning && !isWaitingTask && !hasSpokenConclusion && !conclusionHtml && !hasCkpts ? `<div class="task-output"><div class="md-body">${renderMarkdown(t.output)}</div></div>` : ''}
       ${!showApprovalCard ? errHtml : ''}
       ${approvalCardHtml}
       ${waitingHtml}

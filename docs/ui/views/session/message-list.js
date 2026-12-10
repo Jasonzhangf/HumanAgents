@@ -17,8 +17,17 @@ import { captureFoldState, restoreFoldState } from '../../operators/fold-state.j
 import { captureScrollState, restoreScrollState } from '../../operators/scroll-preserve.js';
 import { createStickyScrollController } from '../../operators/chat-scroll.js';
 import { deferIfEditing } from '../../operators/render-guard.js';
-import { isTaskLive } from '../../operators/op-table.js';
-import { resolveImplicitSessionFocus } from '../../operators/ui-route-table.js';
+import {
+  isTaskLive,
+  isTaskQueued,
+  isTaskRunning,
+  isTaskCreated,
+  isTaskSucceeded,
+  isDesignRunning,
+  isDesignWaitingHuman,
+  resolveDesignStatusDisplay,
+} from '../../operators/op-table.js';
+import { resolveImplicitSessionFocus, resolveSessionSurface } from '../../operators/ui-route-table.js';
 
 let _sessionScrollCtrl = null;
 function getSessionScrollController() {
@@ -295,9 +304,9 @@ export function buildTaskJournalStreamView(focusedTask, entries = []) {
   const modelHint = liveModel
     ? `模型：${liveModel}${liveProv && liveProv !== 'default' ? ` (${liveProv})` : ''}`
     : (liveProv ? `Provider：${liveProv}` : '');
-  const emptyFallback = focusedTask?.status === 'queued'
+  const emptyFallback = isTaskQueued(focusedTask)
     ? `<div class="muted" style="font-size:11.5px;">排队待执行${focusedTask.updatedAt ? `（已等待 ${esc(formatElapsed(focusedTask.updatedAt))}）` : ''}${modelHint ? ` · ${esc(modelHint)}` : ''}</div>`
-    : (focusedTask?.status === 'running'
+    : (isTaskRunning(focusedTask)
       ? `<div class="muted" style="font-size:11.5px;">等待模型与工具响应中…${modelHint ? `（${esc(modelHint)} · 调用 ${liveCalls} 次 · Token ${esc(fmtTok(liveTok))}${liveCacheStr ? ` · 缓存 ${esc(liveCacheStr)}` : ''}）` : ''}</div>`
       : '<div class="muted" style="font-size:11.5px;">暂无执行记录</div>');
   const rowsHtml = rows.slice(-60).join('') || emptyFallback;
@@ -455,8 +464,13 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     const ts = Date.parse(m.ts || '') || 0;
     return ts > acc ? ts : acc;
   }, 0);
+  const surface = resolveSessionSurface({
+    agentRole: agent?.role,
+    hasFocusedTask: Boolean(focusedTask),
+  });
   const useUnifiedLiveZone = Boolean(isUserFacingAgent && !focusedTask);
-  const timelineLiveTasks = useUnifiedLiveZone ? [] : liveTasks;
+  const timelineStableTasks = surface.showTaskCardsInTimeline ? stableTasks : [];
+  const timelineLiveTasks = surface.showTaskCardsInTimeline && !useUnifiedLiveZone ? liveTasks : [];
   const timeline = [
     ...visibleMessages.map((m, idx) => {
       const sortMs = Date.parse(m.ts || '') || 0;
@@ -464,7 +478,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       return { kind: 'message', role, sortMs, order: idx, html: renderMessageHtml(m) };
     }),
     ...syntheticCallerItems.map((it) => ({ ...it, role: 'user' })),
-    ...stableTasks.map((t, idx) => ({
+    ...timelineStableTasks.map((t, idx) => ({
       kind: 'task',
       role: 'task',
       // Reflow completed task cards smoothly at their completion/update moment (just before
@@ -479,7 +493,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       kind: 'task',
       role: 'task',
       sortMs: Math.max(latestTimelineMsgMs + 1, Date.parse(t.updatedAt || t.createdAt || '') || Date.now()),
-      order: stableTasks.length + idx,
+      order: timelineStableTasks.length + idx,
       html: `<div class="live-timeline-card"><div class="live-zone-head"><span class="pulse-dot"></span><span>${esc(isHumanApprovalRequired(t) ? '待审批' : '进行中')}</span></div>${renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: true, allowUserAction: isUserFacingAgent })}</div>`,
     })),
   ].sort((a, b) => {
@@ -533,38 +547,54 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const unifiedRunning = [...ownRunningTasks, ...delegatedLiveTasks];
   const cachedDesigns = state.designsByProject?.get?.(agent?.role === 'ceo' ? 'global' : (proj?.id || state.projId || '')) || [];
   const runningDesigns = !focusedTask
-    ? cachedDesigns.filter((d) => d && (d.status === 'running' || d.status === 'paused_for_human'))
+    ? cachedDesigns.filter((d) => d && (isDesignRunning(d) || isDesignWaitingHuman(d)))
     : [];
-  const hasLiveWork = unifiedApprovals.length > 0 || unifiedRunning.length > 0 || runningDesigns.length > 0 || Boolean(pendingHtml);
-  const relayedBodyHtml = unifiedApprovals
-    .map((t) => renderTaskCardHtml(t, false, { expandLatestSummary: true, allowUserAction: true }))
-    .join('');
-  const delegatedBodyHtml = unifiedRunning
-    .map((t) => renderTaskCardHtml(t, false, { expandLatestSummary: true, allowUserAction: true }))
-    .join('');
-  const liveDesignsHtml = runningDesigns.map((d) => {
-    const title = String(d.title || d.goal || d.designId || '未命名设计').replace(/\s+/g, ' ').trim();
-    const shortTitle = title.length > 52 ? `${title.slice(0, 52)}…` : title;
-    const stLabel = d.status === 'paused_for_human' ? '等待介入' : 'Design 运行中';
-    return `<div class="session-live-design-row">
+  const waitingCount = unifiedApprovals.length;
+  const runningCount = unifiedRunning.length + runningDesigns.length;
+  const relayedBodyHtml = surface.showHumanApprovalCards
+    ? unifiedApprovals
+        .map((t) => renderTaskCardHtml(t, false, { expandLatestSummary: true, allowUserAction: true }))
+        .join('')
+    : '';
+  const delegatedBodyHtml = surface.showRunningTaskCardsInLiveZone
+    ? unifiedRunning
+        .map((t) => renderTaskCardHtml(t, false, { expandLatestSummary: true, allowUserAction: true }))
+        .join('')
+    : '';
+  const liveDesignsHtml = surface.showRunningTaskCardsInLiveZone
+    ? runningDesigns.map((d) => {
+        const title = String(d.title || d.goal || d.designId || '未命名设计').replace(/\s+/g, ' ').trim();
+        const shortTitle = title.length > 52 ? `${title.slice(0, 52)}…` : title;
+        const stLabel = resolveDesignStatusDisplay(d).label;
+        return `<div class="session-live-design-row">
       <span class="session-live-design-main"><span class="pulse-dot"></span><span class="board-role-pill">Design</span><strong title="${esc(title)}">${esc(shortTitle)}</strong><span class="muted">${esc(stLabel)}</span></span>
       <button type="button" class="subtle-btn" data-open-design-from-session="${esc(d.designId)}">进入 Design →</button>
     </div>`;
-  }).join('');
+      }).join('')
+    : '';
+  const boardJumpParts = [];
+  if (runningCount > 0) boardJumpParts.push(`运行中 ${runningCount}`);
+  if (waitingCount > 0) boardJumpParts.push(`待审批 ${waitingCount}`);
+  const boardJumpBarHtml = (surface.showBoardJumpBar && boardJumpParts.length > 0)
+    ? `<div class="session-board-jump-bar" aria-label="任务看板入口">
+        <span class="session-board-jump-main">
+          <span class="pulse-dot"></span>
+          <span>Board · ${esc(boardJumpParts.join(' · '))}</span>
+        </span>
+        <button type="button" class="subtle-btn" data-open-panel="board">查看任务看板 →</button>
+      </div>`
+    : '';
   const liveBodyHtml = relayedBodyHtml + delegatedBodyHtml + liveDesignsHtml + pendingHtml;
-  const waitingCount = unifiedApprovals.length;
-  const runningCount = unifiedRunning.length + runningDesigns.length;
-  const liveZoneTitle = waitingCount > 0 && runningCount > 0
-    ? `正在运行 ${runningCount} · 待审批 ${waitingCount}（点击进入对应会话）`
-    : (waitingCount > 0
-      ? `待审批 ${waitingCount}`
-      : (runningCount > 0 ? `正在运行 ${runningCount}（点击进入对应会话）` : '执行中'));
-  const liveZoneHtml = hasLiveWork
-    ? `<section class="live-zone" aria-label="正在运行的任务入口">
+  const hasLiveCardContent = Boolean(liveBodyHtml.trim());
+  const liveZoneTitle = waitingCount > 0
+    ? `待审批 ${waitingCount}`
+    : (runningCount > 0 ? `正在运行 ${runningCount}` : '执行中');
+  const liveZoneHtml = boardJumpBarHtml + (hasLiveCardContent
+    ? `<section class="live-zone" aria-label="会话待处理项">
         <div class="live-zone-head"><span class="pulse-dot"></span><span>${esc(liveZoneTitle)}</span></div>
         ${liveBodyHtml}
       </section>`
-    : '';
+    : '');
   const archiveBarHtml = !focusedTask
     ? `<div class="history-tier-head" style="margin-bottom:6px;">
         <span></span>
@@ -576,14 +606,14 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       <div class="archive-search-results" data-archive-results="session"></div>`
     : '';
   if (!state.focusedJournalHtmlByTask) state.focusedJournalHtmlByTask = new Map();
-  const isFocusedRunning = Boolean(focusedTask && isTaskLive(focusedTask) && focusedTask.status !== 'created');
+  const isFocusedRunning = Boolean(focusedTask && isTaskLive(focusedTask) && !isTaskCreated(focusedTask));
   if (!state.liveStreamScrollByTask) state.liveStreamScrollByTask = new Map();
   if (!state.liveStreamOpenFolds) state.liveStreamOpenFolds = new Set();
   // Use a stable shell signature in itemsHtml so live journal updates never trigger full
   // chatFeedEl.innerHTML replacement (which would reset .live-stream-list scrollTop to 0).
   // When a live task finishes, keep its reflowed journal stream open if the user was viewing it.
   const jstreamKey = focusedTask ? `jstream:${focusedTask.taskId}` : '';
-  const shouldOpenStream = Boolean(forceOpenJournal || isFocusedRunning || (jstreamKey && state.liveStreamOpenFolds.has(jstreamKey)) || (focusedTask && focusedTask.status === 'succeeded'));
+  const shouldOpenStream = Boolean(forceOpenJournal || isFocusedRunning || (jstreamKey && state.liveStreamOpenFolds.has(jstreamKey)) || (focusedTask && isTaskSucceeded(focusedTask)));
   const focusedJournalPlaceholder = focusedTask
     ? `<details class="task-live-stream" id="focused-task-journal-stream" data-journal-task="${esc(focusedTask.taskId)}" data-fold-key="${esc(jstreamKey)}"${shouldOpenStream ? ' open' : ''}><summary class="live-stream-head"><span>${isFocusedRunning ? '执行过程（实时）' : '执行过程（已收拢回流）'}</span><span class="muted live-stream-meta">加载中…</span></summary><div class="live-stream-list"></div></details>`
     : '';

@@ -4,7 +4,7 @@
  */
 
 import { apiClient } from '../api/client.js';
-import { MAIN_TAB_PANELS, state, findCurrentSelection } from '../state/store.js';
+import { MAIN_TAB_PANELS, state, findCurrentSelection, enforceExclusiveSpacePanel } from '../state/store.js';
 import {
   esc,
   formatOwnerLabel,
@@ -17,12 +17,15 @@ import {
 } from '../operators/task-tree.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
 import { deferIfEditing } from '../operators/render-guard.js';
+import { commitUiStateDelta } from '../operators/ui-state-dag.js';
 import {
   isBugClosed,
   isBugDispatchable,
+  isBugInProgress,
   isBugPending,
   isTaskActiveRun,
   isTaskLive,
+  isTaskSucceeded,
   isTicketDone,
   isTicketFailed,
   renderOpButtons,
@@ -225,6 +228,7 @@ export async function openPanel(kind, taskId, els) {
     for (const b of document.querySelectorAll('.tool-tab')) b.classList.toggle('active', b.dataset.panel === kind);
     syncHeaderTitleForActivePanel();
   } else {
+    enforceExclusiveSpacePanel('sidePanel');
     sidePanelEl.classList.remove('hidden');
     debugPaneEl?.classList.add('hidden');
   }
@@ -1216,7 +1220,7 @@ export async function openPanel(kind, taskId, els) {
       ? '<div class="msg system">当前范围暂无匹配的 Bug / Feature 记录。</div>'
       : `${batchBarHtml}<div class="bug-ledger-list">${sortedLedgerBugs.map((b) => {
           const isClosed = isBugClosed(b);
-          const isInProgress = b.status === 'in_progress';
+          const isInProgress = isBugInProgress(b);
           const sev = resolveBugSeverity(b);
           const sevBadge = `<span class="bug-sev-pill is-${esc(sev)}">${esc(sev.toUpperCase())}</span>`;
           const kindBadge = b.kind === 'feature'
@@ -1243,7 +1247,7 @@ export async function openPanel(kind, taskId, els) {
           );
           const latestAudit = bugAuditTasks[0] || null;
           const auditRunning = latestAudit && isTaskActiveRun(latestAudit);
-          const auditDone = latestAudit && latestAudit.status === 'succeeded';
+          const auditDone = Boolean(latestAudit && isTaskSucceeded(latestAudit));
           const auditSummary = String(latestAudit?.checkpoint?.summary || latestAudit?.resultSummary || '').trim();
           const auditPanelHtml = auditRunning
             ? `<div class="muted" style="margin-top:6px;padding:7px 9px;border-radius:7px;border:1px solid rgba(56,189,248,0.35);background:rgba(56,189,248,0.08);font-size:11.5px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
@@ -1569,18 +1573,41 @@ export async function openPanel(kind, taskId, els) {
   const { proj } = findCurrentSelection();
   const isBoardKind = kind === 'board';
   const designQueryProjId = agent.role === 'ceo' ? '' : (proj?.id || state.projId || '');
-  const [agentState, designsRes] = await Promise.all([
-    apiClient.getAgentState(agent.key),
+  const [agentState, designsRes, ceoCompletedSlice] = await Promise.all([
+    apiClient.getAgentState(agent.key, isBoardKind ? { completedLimit: 30 } : {}),
     isBoardKind
       ? apiClient.listDesigns(designQueryProjId).catch(() => ({ designs: [] }))
       : Promise.resolve(null),
+    isBoardKind && agent.role === 'ceo'
+      ? apiClient.getTasks({ statusGroup: 'completed', limit: 30, offset: 0 }).catch(() => null)
+      : Promise.resolve(null),
   ]);
+  if (isBoardKind) {
+    const extraTasks = [
+      ...(Array.isArray(agentState?.tasks) ? agentState.tasks : []),
+      ...(Array.isArray(ceoCompletedSlice?.tasks) ? ceoCompletedSlice.tasks : []),
+    ];
+    if (extraTasks.length > 0) {
+      commitUiStateDelta(state, 'task_patch', { tasks: extraTasks });
+    }
+  }
   const currentAddr = resolveAgentAddress(agent.key, state);
   const sessionHeader = `<div class="sub-card"><strong>当前寻址</strong><span class="agent-addr-pill">${esc(currentAddr)}</span></div>`;
   if (isBoardKind) {
     const designs = Array.isArray(designsRes?.designs) ? designsRes.designs : [];
     if (!state.designsByProject) state.designsByProject = new Map();
     state.designsByProject.set(designQueryProjId || 'global', designs);
+    const completedSliceMeta = agent.role === 'ceo'
+      ? {
+          total: Number(ceoCompletedSlice?.total || 0),
+          hasMore: Boolean(ceoCompletedSlice?.hasMore),
+          projectId: '',
+        }
+      : {
+          total: Number(agentState?.completedTotal || 0),
+          hasMore: Boolean(agentState?.hasMoreCompleted),
+          projectId: designQueryProjId,
+        };
     renderBoardView({
       targetTitleEl,
       targetContentEl,
@@ -1590,6 +1617,7 @@ export async function openPanel(kind, taskId, els) {
       currentAddr,
       designs,
       proj,
+      completedSliceMeta,
       openPanel: (k, t) => openPanel(k, t, els),
       closePanel: () => closePanel(els),
     });

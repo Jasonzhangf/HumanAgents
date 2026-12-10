@@ -102,10 +102,40 @@ mod tests {
                 );
             }
         }
+        // Approval-triad closure gate: every role that can approve (`approval.approve`) MUST also
+        // expose `approval.reject` and `approval.escalate` so no approver can ever get stuck
+        // missing a required decision tool.
+        for role in [
+            ConsoleAgentRole::Ceo,
+            ConsoleAgentRole::Explicit,
+            ConsoleAgentRole::Implicit,
+            ConsoleAgentRole::Patrol,
+            ConsoleAgentRole::Memory,
+        ] {
+            let tools = default_allowed_tools(role);
+            if tools.contains(&"approval.approve") {
+                for req in ["approval.reject", "approval.escalate"] {
+                    assert!(
+                        tools.contains(&req),
+                        "role {role:?} has `approval.approve` but is missing `{req}` (approval tool closure violated)"
+                    );
+                }
+            }
+        }
         // Explicit and CEO: full tools (guided by prompt, not withheld by tool allowlist) + ask.user
         for role in [ConsoleAgentRole::Explicit, ConsoleAgentRole::Ceo] {
             let tools = default_allowed_tools(role);
-            for required in ["ask.user", "read_file", "write_file", "edit_file", "exec_command"] {
+            for required in [
+                "ask.user",
+                "approval.approve",
+                "approval.reject",
+                "approval.escalate",
+                "policy.manage",
+                "read_file",
+                "write_file",
+                "edit_file",
+                "exec_command",
+            ] {
                 assert!(
                     tools.contains(&required),
                     "{role:?} must expose `{required}`"

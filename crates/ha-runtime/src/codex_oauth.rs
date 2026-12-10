@@ -575,8 +575,9 @@ impl KernelRuntime {
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .or_else(|| stored_entry.as_ref().and_then(|e| e.models.first().map(String::as_str)))
-                .unwrap_or("gpt-5.4")
+                .or_else(|| stored_entry.as_ref().and_then(|e| e.model.as_deref()).map(str::trim).filter(|s| !s.is_empty()))
+                .or_else(|| stored_entry.as_ref().and_then(|e| e.models.first().map(String::as_str)).map(str::trim).filter(|s| !s.is_empty()))
+                .ok_or_else(|| KernelError::Invalid("探针验证缺少 model 配置（未传入 model 且 provider 未配置默认模型），拒绝回退到硬编码模型。".into()))?
                 .to_string();
             let base_url = req
                 .base_url

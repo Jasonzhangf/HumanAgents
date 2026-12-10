@@ -8,6 +8,14 @@ import { state } from '../state/store.js';
 import { esc, formatOwnerLabel, buildTaskHierarchy, computeProjectStats } from '../operators/task-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { isHumanApprovalRequired } from '../operators/status-selector.js';
+import {
+  isTaskActiveRun,
+  isTaskLiveOrReview,
+  isTaskReopenable,
+  isTaskSucceeded,
+  isTaskWaitingOrBlocked,
+  isTaskFailed,
+} from '../operators/op-table.js';
 
 function cleanOneLine(raw, maxLen = 110) {
   const firstLine = String(raw || '')
@@ -25,9 +33,6 @@ function classifyBugSeverity(text, status = '') {
   if (/\bP1\b|失败|异常|error|bug|回归/i.test(s) || status === 'failed') return 'P1';
   return 'P2';
 }
-
-const ACTIVE_TASK_STATUSES = new Set(['running', 'queued', 'created', 'waiting', 'blocked', 'ready_for_review']);
-const FAILED_TASK_STATUSES = new Set(['failed', 'stopped']);
 
 function parseTaskTimeMs(iso) {
   const ms = Date.parse(String(iso || ''));
@@ -93,7 +98,7 @@ export async function renderProjectOverview(containerEl, proj) {
     || '';
 
   const resolveTaskEntryAgent = (tk) => {
-    if (tk.status === 'waiting' || tk.status === 'blocked') {
+    if (isTaskWaitingOrBlocked(tk)) {
       return tk.pendingApproval?.originInitiator || tk.proxyAgent || defaultExplicitKey || tk.agentKey || '';
     }
     return tk.agentKey || defaultExplicitKey || '';
@@ -102,14 +107,14 @@ export async function renderProjectOverview(containerEl, proj) {
   const overviewWindow = containerEl.dataset.overviewWindow === '7d' ? '7d' : 'today';
   const windowLabel = overviewWindow === '7d' ? '近 7 天' : '今日';
   const windowTasks = filterTasksByWindow(tasks, overviewWindow);
-  const workingTasks = windowTasks.filter((tk) => ACTIVE_TASK_STATUSES.has(tk.status));
-  const doneTasks = windowTasks.filter((tk) => tk.status === 'succeeded');
-  const failedTasks = windowTasks.filter((tk) => FAILED_TASK_STATUSES.has(tk.status));
+  const workingTasks = windowTasks.filter((tk) => isTaskLiveOrReview(tk));
+  const doneTasks = windowTasks.filter((tk) => isTaskSucceeded(tk));
+  const failedTasks = windowTasks.filter((tk) => isTaskReopenable(tk));
 
   const renderWindowTaskRow = (tk) => {
     const targetAgent = resolveTaskEntryAgent(tk);
-    const isWait = tk.status === 'waiting' || tk.status === 'blocked';
-    const isFail = FAILED_TASK_STATUSES.has(tk.status);
+    const isWait = isTaskWaitingOrBlocked(tk);
+    const isFail = isTaskReopenable(tk);
     const timeText = formatWindowTime(tk.updatedAt || tk.createdAt, overviewWindow === 'today');
     const detailLine = cleanOneLine(
       (isWait ? (tk.pendingApproval?.reason || tk.waitingQuestion || tk.blockerDiagnosis?.diagnosis) : '')
@@ -178,7 +183,7 @@ export async function renderProjectOverview(containerEl, proj) {
     .filter((t) => isHumanApprovalRequired(t))
     .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
   const firstAttention = attentionTasks[0] || null;
-  const firstRunning = tasks.find((t) => !t.archived && (t.status === 'running' || t.status === 'queued')) || null;
+  const firstRunning = tasks.find((t) => !t.archived && isTaskActiveRun(t)) || null;
 
   const attentionBannerHtml = attentionTasks.length > 0
     ? `
@@ -221,8 +226,8 @@ export async function renderProjectOverview(containerEl, proj) {
     nextSeen.add(tk.taskId);
     const kids = childrenByParent.get(tk.taskId) || [];
     const targetAgent = resolveTaskEntryAgent(tk);
-    const isWait = tk.status === 'waiting' || tk.status === 'blocked';
-    const blockerText = isWait || tk.status === 'failed'
+    const isWait = isTaskWaitingOrBlocked(tk);
+    const blockerText = isWait || isTaskFailed(tk)
       ? cleanOneLine(tk.pendingApproval?.reason || tk.blockerDiagnosis?.diagnosis || tk.error?.message || tk.waitingQuestion || '', 120)
       : '';
     const indentPx = Math.min(depth, 3) * 18;

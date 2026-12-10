@@ -49,10 +49,28 @@ pub async fn sse_events(
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 pub struct ListTasksQuery {
     #[serde(rename = "projectId")]
     project_id: Option<String>,
+    #[serde(rename = "statusGroup")]
+    status_group: Option<String>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+    #[serde(rename = "sinceVersion")]
+    since_version: Option<u64>,
+}
+
+fn task_matches_status_group(snap: &ha_types::TaskSnapshot, group: Option<&str>) -> bool {
+    use ha_operators::fsm::board_fsm_op::{classify_board_lane, BoardLane};
+    match group.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("active") => !matches!(
+            classify_board_lane(snap),
+            BoardLane::Completed | BoardLane::Archived
+        ),
+        Some("completed") => matches!(classify_board_lane(snap), BoardLane::Completed),
+        _ => true,
+    }
 }
 
 fn hash_tasks_fingerprint(tasks: &[ha_runtime::ProjectedTask], hasher: &mut DefaultHasher) {
@@ -110,21 +128,64 @@ pub async fn list_tasks(
     headers: HeaderMap,
     Query(q): Query<ListTasksQuery>,
 ) -> Response {
-    let etag = st.runtime.tasks_etag(q.project_id.as_deref());
+    let tasks_version = st.runtime.tasks_version();
+    let offset = q.offset.unwrap_or(0);
+    if let Some(since_ver) = q.since_version {
+        if since_ver == tasks_version && offset == 0 {
+            return Json(json!({
+                "unchanged": true,
+                "tasksVersion": tasks_version,
+            }))
+            .into_response();
+        }
+    }
+    let has_slice_params = q.status_group.is_some() || q.limit.is_some() || q.offset.is_some();
+    let etag = if has_slice_params {
+        let mut hasher = DefaultHasher::new();
+        q.project_id.hash(&mut hasher);
+        q.status_group.hash(&mut hasher);
+        q.limit.hash(&mut hasher);
+        offset.hash(&mut hasher);
+        tasks_version.hash(&mut hasher);
+        format!("\"tasks-slice-{:016x}\"", hasher.finish())
+    } else {
+        st.runtime.tasks_etag(q.project_id.as_deref())
+    };
     if etag_matches(&headers, &etag) {
         return not_modified_with_etag(&etag);
     }
     let rt = std::sync::Arc::clone(&st.runtime);
     let pid = q.project_id;
-    let tasks: Vec<Value> = tokio::task::spawn_blocking(move || {
-        rt.list_tasks(pid.as_deref())
+    let status_group = q.status_group;
+    let limit = q.limit;
+    let (tasks, total, has_more): (Vec<Value>, usize, bool) = tokio::task::spawn_blocking(move || {
+        let filtered: Vec<ha_runtime::ProjectedTask> = rt
+            .list_tasks(pid.as_deref())
             .into_iter()
-            .map(compact_projected_task)
-            .collect()
+            .filter(|pt| task_matches_status_group(&pt.snapshot, status_group.as_deref()))
+            .collect();
+        let total = filtered.len();
+        let iter = filtered.into_iter().skip(offset);
+        let sliced: Vec<Value> = match limit {
+            Some(lim) => iter.take(lim).map(compact_projected_task).collect(),
+            None => iter.map(compact_projected_task).collect(),
+        };
+        let has_more = offset.saturating_add(sliced.len()) < total;
+        (sliced, total, has_more)
     })
     .await
     .unwrap_or_default();
-    json_with_etag(json!({ "tasks": tasks }), &etag)
+    json_with_etag(
+        json!({
+            "tasks": tasks,
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "hasMore": has_more,
+            "tasksVersion": tasks_version,
+        }),
+        &etag,
+    )
 }
 
 #[derive(Deserialize)]
@@ -186,9 +247,26 @@ fn inbound_create_error_response(err: KernelError) -> Response {
     (status, Json(json!({ "error": err.to_string() }))).into_response()
 }
 
-pub async fn get_task(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
+#[derive(Deserialize, Default)]
+pub struct GetTaskQuery {
+    view: Option<String>,
+}
+
+pub async fn get_task(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<GetTaskQuery>,
+) -> Response {
     let rt = std::sync::Arc::clone(&st.runtime);
+    let compact_only = q.view.as_deref() == Some("compact");
     let res = tokio::task::spawn_blocking(move || {
+        if compact_only {
+            let t = rt.get_task(&id)?;
+            return Some(json!({
+                "task": compact_projected_task(t),
+                "tasksVersion": rt.tasks_version(),
+            }));
+        }
         let t = rt.get_task_full(&id)?;
         let journal = rt.read_task_journal_tail(&id, 200);
         let trace = rt.read_task_trace_tail(&id, 200);
@@ -222,14 +300,39 @@ pub async fn get_trace(State(st): State<AppState>, AxumPath(id): AxumPath<String
     Json(json!({ "taskId": id, "trace": entries, "entries": entries }))
 }
 
-pub async fn get_agent_state(State(st): State<AppState>, AxumPath(key): AxumPath<String>) -> Json<Value> {
+#[derive(Deserialize, Default)]
+pub struct AgentStateQuery {
+    #[serde(rename = "completedLimit")]
+    completed_limit: Option<usize>,
+}
+
+pub async fn get_agent_state(
+    State(st): State<AppState>,
+    AxumPath(key): AxumPath<String>,
+    Query(q): Query<AgentStateQuery>,
+) -> Json<Value> {
     let proj_id = ha_types::project_id_from_agent_key(&key);
     let pid_opt = if proj_id.is_empty() { None } else { Some(proj_id) };
     let unified = st.runtime.unified_state_snapshot(&key, pid_opt);
-    let tasks: Vec<Value> = st
-        .runtime
-        .list_tasks_for_agent(Some(&key))
+    let all_agent_tasks = st.runtime.list_tasks_for_agent(Some(&key));
+    let mut active_tasks = Vec::new();
+    let mut completed_tasks = Vec::new();
+    for pt in all_agent_tasks {
+        if task_matches_status_group(&pt.snapshot, Some("completed")) {
+            completed_tasks.push(pt);
+        } else {
+            active_tasks.push(pt);
+        }
+    }
+    let completed_total = completed_tasks.len();
+    let sliced_completed: Vec<_> = match q.completed_limit {
+        Some(lim) => completed_tasks.into_iter().take(lim).collect(),
+        None => completed_tasks,
+    };
+    let has_more_completed = sliced_completed.len() < completed_total;
+    let tasks: Vec<Value> = active_tasks
         .into_iter()
+        .chain(sliced_completed)
         .map(compact_projected_task)
         .collect();
     let approvals: Vec<Value> = st
@@ -238,14 +341,29 @@ pub async fn get_agent_state(State(st): State<AppState>, AxumPath(key): AxumPath
         .into_iter()
         .map(compact_projected_task)
         .collect();
+    let perm_view = st.runtime.resolve_effective_permission_view(
+        Some(&key),
+        None,
+        None,
+        None,
+        false,
+        &[],
+        &[],
+    );
     Json(json!({
         "agentKey": key,
         "board": unified.get("board").cloned().unwrap_or_else(|| json!({})),
         "tickets": unified.get("tickets").cloned().unwrap_or_else(|| json!([])),
         "scope": unified.get("scope").cloned().unwrap_or_else(|| json!({})),
         "inbox": st.runtime.list_agent_inbox(&key),
-        "allowedPaths": st.runtime.list_agent_allowed_paths(&key),
+        "allowedPaths": perm_view.registered_allowed_paths,
+        "linkedGitWorktrees": perm_view.linked_git_worktrees,
+        "effectiveAllowedPaths": perm_view.effective_allowed_paths,
+        "sandboxMode": perm_view.sandbox_mode,
         "tasks": tasks,
+        "completedTotal": completed_total,
+        "hasMoreCompleted": has_more_completed,
+        "tasksVersion": st.runtime.tasks_version(),
         "approvals": approvals,
     }))
 }
@@ -779,6 +897,10 @@ pub struct ChatHistoryQuery {
     agent_key: Option<String>,
     #[serde(rename = "sinceSeq")]
     since_seq: Option<u64>,
+    #[serde(rename = "activeTasksOnly")]
+    active_tasks_only: Option<bool>,
+    #[serde(rename = "taskLimit")]
+    task_limit: Option<usize>,
 }
 
 pub async fn get_chat_history(
@@ -787,7 +909,13 @@ pub async fn get_chat_history(
     Query(q): Query<ChatHistoryQuery>,
 ) -> Response {
     let raw_msgs = st.runtime.read_chat_history(q.agent_key.as_deref());
-    let raw_tasks = st.runtime.list_tasks_for_agent(q.agent_key.as_deref());
+    let mut raw_tasks = st.runtime.list_tasks_for_agent(q.agent_key.as_deref());
+    if q.active_tasks_only.unwrap_or(false) {
+        raw_tasks.retain(|pt| task_matches_status_group(&pt.snapshot, Some("active")));
+    }
+    if let Some(lim) = q.task_limit {
+        raw_tasks.truncate(lim);
+    }
     let latest_seq = raw_msgs.last().map(|m| m.seq).unwrap_or(0);
     let first_seq = raw_msgs.first().map(|m| m.seq).unwrap_or(0);
     let mut hasher = DefaultHasher::new();

@@ -102,7 +102,9 @@ impl KernelRuntime {
                 ha_types::ConsoleAgentRole::from_agent_key(k) == ha_types::ConsoleAgentRole::Memory
             })
             .unwrap_or(false)
-            || snap.creator_id.as_deref() == Some("framework-memory-auditor");
+            || snap.dispatch_purpose.as_ref().is_some_and(|dp| {
+                ha_operators::fsm::lookup_dispatch_purpose_policy(dp.kind).is_memory_background
+            });
         if is_mem {
             return false;
         }
@@ -416,7 +418,7 @@ impl KernelRuntime {
             .workspace_cwd
             .clone()
             .or_else(|| self.find_project_cwd(&pid));
-        let reviewer_key = format!("{pid}:reviewer");
+        let reviewer_key = ha_types::reviewer_agent_for_project(&pid);
         let reason = snap
             .pending_approval
             .as_ref()
@@ -435,7 +437,6 @@ impl KernelRuntime {
                     .join("\n")
             })
             .unwrap_or_default();
-        let creator_tag = format!("framework-approval-reviewer:{task_id}");
         let directive = format!(
             "[审批收件箱独立审计 · 只读 Reviewer]\n\
             你是当前项目（{pid}）的独立只读 Reviewer。用户即将对下面这条待审批事项做裁决，请快速核实事实并给出清晰、可直接发回执行方的建议：\n\
@@ -462,7 +463,11 @@ impl KernelRuntime {
                 project_id: Some(pid.clone()),
                 agent_key: Some(reviewer_key.clone()),
                 initial_owner: Some(reviewer_key),
-                creator_id: Some(creator_tag),
+                dispatch_purpose: Some(ha_types::DispatchPurpose {
+                    kind: ha_types::DispatchPurposeKind::ApprovalReview,
+                    source_task_id: Some(task_id.to_string()),
+                    target_id: Some(task_id.to_string()),
+                }),
                 subagent_role: Some(ha_types::SubagentRole::Reviewer),
                 task_kind: Some(ha_types::TaskKind::Search),
                 write_scope: Vec::new(),
@@ -498,17 +503,24 @@ impl KernelRuntime {
         }))
     }
 
-    /// Callback invoked when a `framework-approval-reviewer:<taskId>` Reviewer finishes.
+    /// Callback invoked when an `ApprovalReview` Reviewer finishes.
     pub(crate) fn complete_approval_independent_audit(
         &self,
         snap: &TaskSnapshot,
         outcome: &str,
         summary_note: &str,
     ) -> bool {
-        let Some(creator) = snap.creator_id.as_deref() else {
-            return false;
-        };
-        let Some(target_tid) = creator.strip_prefix("framework-approval-reviewer:") else {
+        let Some(target_tid) = snap
+            .dispatch_purpose
+            .as_ref()
+            .filter(|d| d.kind == ha_types::DispatchPurposeKind::ApprovalReview)
+            .and_then(|d| {
+                d.target_id
+                    .as_deref()
+                    .or(d.source_task_id.as_deref())
+                    .filter(|s| !s.is_empty())
+            })
+        else {
             return false;
         };
         let raw = summary_note.trim();

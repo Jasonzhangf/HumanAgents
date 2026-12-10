@@ -112,6 +112,7 @@ pub fn build_router_with_options(
         .route("/api/qqbot/send", post(routes::api::post_qqbot_send))
         .route("/api/qqbot/inbound", post(routes::api::post_qqbot_inbound))
         .route("/api/liveness", get(routes::api::liveness))
+        .route("/api/state/snapshot", get(routes::api::get_state_snapshot))
         .route("/api/auth/session", get(routes::api::auth_session))
         .route("/api/runtime/status", get(routes::api::runtime_status))
         .route("/api/providers", get(routes::api::get_providers).post(routes::api::post_provider))
@@ -140,6 +141,7 @@ pub fn build_router_with_options(
         .route("/api/system/approval-matrix", get(routes::api::get_system_approval_matrix))
         .route("/api/system/dag-tables", get(routes::api::get_system_dag_tables))
         .route("/api/system/coupling-table", get(routes::api::get_system_coupling_table))
+        .route("/api/system/ui-schema", get(routes::api::get_system_ui_schema))
         .route(
             "/api/system/policy-table",
             get(routes::api::get_system_policy_table)

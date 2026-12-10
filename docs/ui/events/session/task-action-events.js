@@ -4,7 +4,7 @@
  */
 
 import { apiClient } from '../../api/client.js';
-import { state, findCurrentSelection, resolveProjectAgentKey } from '../../state/store.js';
+import { state, findCurrentSelection, resolveProjectAgentKey, enforceExclusiveSpacePanel } from '../../state/store.js';
 import { esc } from '../../operators/task-tree.js';
 import { renderMarkdown } from '../../operators/checkpoint-view.js';
 import { renderToolDiffHtml, renderTimingDetailPopoverHtml } from '../../operators/shell-tool.js';
@@ -580,10 +580,27 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       await submitWaitingAnswer(tid, askOptBtn.getAttribute('data-ask-opt'));
       return;
     }
+    const pillBarToggleBtn = e.target.closest('button[data-pill-bar-toggle]');
+    if (pillBarToggleBtn) {
+      const nextExpanded = !state.taskPillBarExpanded;
+      if (nextExpanded) {
+        enforceExclusiveSpacePanel('pillBar');
+      } else {
+        state.openPillTaskId = null;
+      }
+      state.taskPillBarExpanded = nextExpanded;
+      renderTaskPills();
+      return;
+    }
     const pillBtn = e.target.closest('button[data-pill-task]');
     if (pillBtn) {
       const tid = pillBtn.getAttribute('data-pill-task');
-      state.openPillTaskId = state.openPillTaskId === tid ? null : tid;
+      const nextOpen = state.openPillTaskId === tid ? null : tid;
+      if (nextOpen) {
+        enforceExclusiveSpacePanel('pillPopover');
+        state.taskPillBarExpanded = true;
+      }
+      state.openPillTaskId = nextOpen;
       renderTaskPills();
       return;
     }

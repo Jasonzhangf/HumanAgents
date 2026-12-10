@@ -18,6 +18,7 @@ pub mod circuit_fsm_op;
 pub mod cluster_lease_fsm_op;
 pub mod dag_engine;
 pub mod design_fsm_op;
+pub mod dispatch_policy_op;
 pub mod edge_state_fsm_op;
 pub mod error_fsm_op;
 pub mod inbox_fsm_op;
@@ -42,10 +43,12 @@ pub use approval_policy_op::{
     authorize_approval_resolution, export_approval_authority_matrix_json,
     export_approval_authority_matrix_markdown, is_external_inbound_role_allowed,
     is_role_workspace_sandbox_unrestricted, lookup_approval_policy, lookup_role_scope_and_tool,
-    resolve_escalation_route, resolve_role_profile_id, should_extend_sandbox_with_write_scope,
-    ApprovalPolicyRule, ApprovalResolutionDirective, ApprovalResolutionRule, ApprovalRouteTarget,
-    ApprovalTrigger, ExecutionScopeKind, RoleProfileId, RoleScopeAndToolRule, ToolConfigAuthority,
-    APPROVAL_AUTHORITY_TABLE, APPROVAL_RESOLUTION_TABLE, ROLE_SCOPE_AND_TOOL_TABLE,
+    resolve_escalation_route, resolve_next_approval_escalation, resolve_role_profile_id,
+    should_extend_sandbox_with_write_scope, ApprovalEscalationStepRule, ApprovalPolicyRule,
+    ApprovalResolutionDirective, ApprovalResolutionRule, ApprovalRouteTarget, ApprovalTrigger,
+    ExecutionScopeKind, ResolvedApprovalEscalation, RoleProfileId, RoleScopeAndToolRule,
+    ToolConfigAuthority, APPROVAL_AUTHORITY_TABLE, APPROVAL_ESCALATION_STEP_TABLE,
+    APPROVAL_RESOLUTION_TABLE, ROLE_SCOPE_AND_TOOL_TABLE,
 };
 pub use board_fsm_op::{classify_board_lane, BoardLane};
 pub use boot_fsm_op::{
@@ -64,6 +67,13 @@ pub use cluster_lease_fsm_op::{
 pub use design_fsm_op::{
     enabled_design_operations, enabled_design_round_operations, evaluate_design_round_transition,
     evaluate_design_transition, DesignOp, DesignRoundOp,
+};
+pub use dispatch_policy_op::{
+    dispatch_next_action_hint, lookup_dispatch_purpose_policy, lookup_subagent_role_dispatch,
+    lookup_task_kind_dispatch, resolve_gate_tier_task_kind, DispatchPurposePolicyRow,
+    DispatchResponseRow, GateTierAliasRow, SubagentRoleDispatchRow, TaskKindDispatchRow,
+    DISPATCH_PURPOSE_POLICY_TABLE, DISPATCH_RESPONSE_TABLE, GATE_TIER_ALIAS_TABLE,
+    SUBAGENT_ROLE_DISPATCH_TABLE, TASK_KIND_DISPATCH_TABLE,
 };
 pub use edge_state_fsm_op::{
     enabled_browser_arbitrator_ops, enabled_gateway_lifecycle_ops, enabled_patrol_event_ops,
@@ -94,10 +104,12 @@ pub use memory_reconcile_fsm_op::{
 };
 pub use object_coupling_table::{
     evaluate_backend_auto_close_table, evaluate_preserve_ticket_close_table,
-    evaluate_turn_end_conservation_table, export_cross_object_coupling_table_json,
-    BackendAutoCloseFacts, CrossObjectExitAction, CrossObjectVerdict, ObjectRelationRule,
-    PreserveTicketCloseFacts, PreserveTicketRule, TurnEndConservationFacts,
-    TurnEndConservationRule, OBJECT_RELATION_TABLE, PRESERVE_TICKET_CLOSE_TABLE,
+    evaluate_task_outcome_notification_table, evaluate_turn_end_conservation_table,
+    export_cross_object_coupling_table_json, BackendAutoCloseFacts, CrossObjectExitAction,
+    CrossObjectVerdict, ObjectRelationRule, PreserveTicketCloseFacts, PreserveTicketRule,
+    TaskOutcomeNotifyAction, TaskOutcomeNotifyFacts, TaskOutcomeNotifyRule,
+    TaskOutcomeStatusBucket, TurnEndConservationFacts, TurnEndConservationRule,
+    OBJECT_RELATION_TABLE, PRESERVE_TICKET_CLOSE_TABLE, TASK_OUTCOME_NOTIFICATION_TABLE,
     TURN_END_CONSERVATION_TABLE,
 };
 pub use patrol_fsm_op::{
@@ -138,9 +150,9 @@ pub use table_engine::{
     validate_transition_table, TransitionRule,
 };
 pub use task_fsm_op::{
-    classify_task_lifecycle_state, effective_execution_holder, enabled_task_operations,
-    evaluate_task_stage_update, evaluate_task_transition, is_task_op_enabled, TaskLifecycleState,
-    TaskOp, TaskOpContext, TaskTransitionPlan,
+    classify_task_lifecycle_state, effective_execution_holder, effective_runtime_slot,
+    enabled_task_operations, evaluate_task_stage_update, evaluate_task_transition,
+    is_task_op_enabled, TaskLifecycleState, TaskOp, TaskOpContext, TaskTransitionPlan,
 };
 pub use ticket_fsm_op::{
     apply_ticket_journal_entry, classify_ticket_dispatch_kind, default_task_kind_for_ticket,

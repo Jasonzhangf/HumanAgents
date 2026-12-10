@@ -310,7 +310,16 @@ export const apiClient = {
   rollbackDaemon: (restart = true) => post('/api/daemon/rollback', { restart: Boolean(restart) }),
   rescueNode: (nodeId, action, deviceId = null) => post(`/api/nodes/${encodeURIComponent(nodeId)}/rescue`, { action, ...(deviceId ? { deviceId } : {}) }),
   acpCall: (method, params = {}) => defaultNode.acpCall(method, params),
-  getRuntimeStatus: () => requestJson('/api/runtime/status'),
+  getUiSchema: () => requestJson('/api/system/ui-schema').catch(() => null),
+  getRuntimeStatus: () => requestJson('/api/runtime/status?includeTasks=false'),
+  getDashboard: ({ statusGroup = 'active', limit = 150, offset = 0 } = {}) => {
+    const qs = new URLSearchParams();
+    if (statusGroup) qs.set('statusGroup', statusGroup);
+    if (Number.isFinite(Number(limit)) && Number(limit) > 0) qs.set('limit', String(Number(limit)));
+    if (Number.isFinite(Number(offset)) && Number(offset) > 0) qs.set('offset', String(Number(offset)));
+    const q = qs.toString();
+    return requestJson(q ? `/api/dashboard?${q}` : '/api/dashboard');
+  },
   getStartupGate: () => requestJson('/api/runtime/startup-gate').catch(() => null),
   resolveStartupGate: (allowInference) => {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -380,12 +389,16 @@ export const apiClient = {
   deleteProject: (projId) => del(`/api/projects/${encodeURIComponent(projId)}`),
   getProjectOverview: (projId) => requestJson(`/api/projects/${encodeURIComponent(projId)}/overview`),
   setProjectConcurrency: (projId, payload) => post(`/api/projects/${encodeURIComponent(projId)}/concurrency`, payload),
-  getChatHistory: async (agentKey) => {
+  getChatHistory: async (agentKey, opts = {}) => {
+    const activeTasksOnly = opts.activeTasksOnly !== false;
+    const taskLimit = Number.isFinite(Number(opts.taskLimit)) ? Number(opts.taskLimit) : 60;
     const baseKey = activeRouteBaseUrl || getDaemonBaseUrl() || 'local';
     const cacheKey = `${baseKey}::${agentKey || '_default'}`;
     const cached = loadPersistedChatCache(cacheKey);
     const params = new URLSearchParams();
     if (agentKey) params.set('agentKey', agentKey);
+    if (activeTasksOnly) params.set('activeTasksOnly', 'true');
+    if (taskLimit > 0) params.set('taskLimit', String(taskLimit));
     if (cached && cached.latestSeq > 0 && cached.msgMap.size > 0) {
       params.set('sinceSeq', String(cached.latestSeq));
     }
@@ -413,21 +426,66 @@ export const apiClient = {
     return { messages: ordered, tasks: nextTasks, incremental: Boolean(data?.incremental) };
   },
   getLiveness: () => requestJson('/api/liveness'),
-  getTasks: async () => {
+  getStateSnapshot: ({ sinceVersion = null, activeLimit = 150 } = {}) => {
+    const params = new URLSearchParams();
+    if (Number.isFinite(Number(sinceVersion)) && Number(sinceVersion) > 0) {
+      params.set('sinceVersion', String(Number(sinceVersion)));
+    }
+    if (Number.isFinite(Number(activeLimit)) && Number(activeLimit) > 0) {
+      params.set('activeLimit', String(Number(activeLimit)));
+    }
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    return requestJson(`/api/state/snapshot${qs}`).catch(() => null);
+  },
+  getTasks: async (opts = {}) => {
+    const statusGroup = opts.statusGroup || 'active';
+    const projectId = opts.projectId || '';
+    const limit = Number.isFinite(Number(opts.limit)) ? Number(opts.limit) : (statusGroup === 'all' ? null : 150);
+    const offset = Number.isFinite(Number(opts.offset)) ? Number(opts.offset) : 0;
+    const sinceVersion = Number.isFinite(Number(opts.sinceVersion)) ? Number(opts.sinceVersion) : null;
+    const params = new URLSearchParams();
+    if (projectId) params.set('projectId', projectId);
+    if (statusGroup && statusGroup !== 'all') params.set('statusGroup', statusGroup);
+    if (limit !== null && limit > 0) params.set('limit', String(limit));
+    if (offset > 0) params.set('offset', String(offset));
+    if (sinceVersion !== null && offset === 0) params.set('sinceVersion', String(sinceVersion));
+    const qs = params.toString() ? `?${params.toString()}` : '';
     const baseKey = activeRouteBaseUrl || getDaemonBaseUrl() || 'local';
-    const cached = tasksEtagCache.get(baseKey);
+    const sliceKey = `${baseKey}::${projectId || '*'}::${statusGroup}::${limit ?? 'all'}::${offset}`;
+    const cached = tasksEtagCache.get(sliceKey);
     try {
-      const { notModified, etag, data } = await fetchWithEtag('/api/tasks', cached?.etag || '');
+      const { notModified, etag, data } = await fetchWithEtag(`/api/tasks${qs}`, cached?.etag || '');
       if (notModified && cached) {
-        return { tasks: cached.tasks, unchanged: true };
+        return {
+          tasks: cached.tasks,
+          total: cached.total,
+          hasMore: cached.hasMore,
+          tasksVersion: cached.tasksVersion,
+          unchanged: true,
+        };
+      }
+      if (data?.unchanged && cached) {
+        return {
+          tasks: cached.tasks,
+          total: cached.total,
+          hasMore: cached.hasMore,
+          tasksVersion: Number(data.tasksVersion || cached.tasksVersion || 0),
+          unchanged: true,
+        };
       }
       const tasks = Array.isArray(data?.tasks) ? data.tasks : [];
-      tasksEtagCache.set(baseKey, { etag, tasks });
-      return { tasks };
+      const total = Number.isFinite(Number(data?.total)) ? Number(data.total) : tasks.length;
+      const hasMore = Boolean(data?.hasMore);
+      const tasksVersion = Number(data?.tasksVersion || 0);
+      tasksEtagCache.set(sliceKey, { etag, tasks, total, hasMore, tasksVersion });
+      return { tasks, total, hasMore, tasksVersion };
     } catch {
-      return cached ? { tasks: cached.tasks } : { tasks: [] };
+      return cached
+        ? { tasks: cached.tasks, total: cached.total, hasMore: cached.hasMore, tasksVersion: cached.tasksVersion }
+        : { tasks: [], total: 0, hasMore: false, tasksVersion: 0 };
     }
   },
+  getTaskCompact: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}?view=compact`),
   getApprovals: (agentKey) => requestJson(
     agentKey ? `/api/approvals?agentKey=${encodeURIComponent(agentKey)}` : '/api/approvals',
   ).catch(() => ({ approvals: [] })),
@@ -435,7 +493,14 @@ export const apiClient = {
   auditApprovalTask: (taskId) => post(`/api/tasks/${encodeURIComponent(taskId)}/approval/audit`),
   dispatchAuditorBatch: ({ projectId, workspaceCwd, items }) => post('/api/auditor/dispatch', { projectId, workspaceCwd, items }),
   resolveApprovalInbox: (items, actor = 'human') => post('/api/approvals/inbox/resolve', { items, actor }),
-  getAgentState: (agentKey) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/state`),
+  getAgentState: (agentKey, opts = {}) => {
+    const params = new URLSearchParams();
+    if (Number.isFinite(Number(opts.completedLimit))) {
+      params.set('completedLimit', String(Number(opts.completedLimit)));
+    }
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    return requestJson(`/api/agents/${encodeURIComponent(agentKey)}/state${qs}`);
+  },
   getAgentDebugContext: (agentKey, taskId, reqIndex = null) => {
     const params = new URLSearchParams();
     if (taskId) params.set('taskId', taskId);
@@ -472,13 +537,16 @@ export const apiClient = {
   ).catch(() => ({ ok: false, latestRun: null, openCount: 0, conflicts: [] })),
   runMemoryReconcile: (projectId) => post('/api/memory/reconcile/run', projectId ? { projectId } : {}),
   resolveMemoryReconcileConflict: (id, action, note = '') => post(`/api/memory/reconcile/${encodeURIComponent(id)}/resolve`, { action, note }),
-  listBugs: ({ projectId = '', q = '', kind = '', includeClosed = true } = {}) => {
+  listBugs: ({ projectId = '', q = '', kind = '', includeClosed = true, statusGroup = '', limit = 40, offset = 0 } = {}) => {
     const qs = new URLSearchParams();
     if (projectId) qs.set('projectId', projectId);
     if (q) qs.set('q', q);
     if (kind) qs.set('kind', kind);
     qs.set('includeClosed', includeClosed ? 'true' : 'false');
-    return requestJson(`/api/bugs?${qs.toString()}`).catch((err) => ({ ok: false, error: err?.message || 'failed', count: 0, bugs: [] }));
+    if (statusGroup) qs.set('statusGroup', statusGroup);
+    if (Number.isFinite(Number(limit)) && Number(limit) > 0) qs.set('limit', String(Number(limit)));
+    if (Number.isFinite(Number(offset)) && Number(offset) > 0) qs.set('offset', String(Number(offset)));
+    return requestJson(`/api/bugs?${qs.toString()}`).catch((err) => ({ ok: false, error: err?.message || 'failed', count: 0, total: 0, hasMore: false, bugs: [] }));
   },
   createBug: (payload) => post('/api/bugs', payload || {}),
   reopenBug: (id, reason, evidence = '') => execOp('bug', id, 'reopen', { reason, evidence }),

@@ -194,6 +194,11 @@ pub fn agent_key_for_project(project_id: &str, role: ConsoleAgentRole) -> String
     }
 }
 
+/// Canonical `<projectId>:reviewer` agent key helper (single source of truth).
+pub fn reviewer_agent_for_project(project_id: &str) -> String {
+    format!("{}:reviewer", canonical_project_id(project_id))
+}
+
 pub fn default_patrol_agent_for_project(project_id: &str) -> String {
     format!("{}:patrol", canonical_project_id(project_id))
 }

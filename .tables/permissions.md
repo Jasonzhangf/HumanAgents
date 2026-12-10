@@ -1,8 +1,8 @@
 ---
 module: permissions
 mode: manual
-updated_at: 2026-12-10T04:06:17Z
-verified_commit: 1d98a7643
+updated_at: 2026-12-10T12:17:08Z
+verified_commit: 9122cca81
 source_paths:
   - crates/ha-config/src/tools.rs
   - crates/ha-operators/src/fsm/approval_policy_op.rs
@@ -59,6 +59,7 @@ source_paths:
 | all_agents | agent | comm.send | allow | explicit_coalesce_only | crates/ha-config/src/tools.rs:8 |
 | explicit | agent | qqbot.send | allow | configured_channel_only | crates/ha-config/src/tools.rs:74 |
 | all_agents | agent | scope.status | allow | readonly_query | crates/ha-config/src/tools.rs:8 |
+| explicit | agent | policy.manage | allow | explicit_or_ceo_policy | crates/ha-config/src/tools.rs:74 |
 | all_agents | agent | board.read | allow | readonly_query | crates/ha-config/src/tools.rs:8 |
 | all_agents | agent | session.list | allow | readonly_query | crates/ha-config/src/tools.rs:8 |
 | all_agents | agent | checkpoint.search | allow | readonly_query | crates/ha-config/src/tools.rs:8 |
@@ -82,3 +83,24 @@ source_paths:
 | explicit | agent | vault.request_credential | allow | explicit_only | crates/ha-config/src/tools.rs:74 |
 | external_acp | acp | task.create | allow | explicit_only_target_gate | crates/ha-runtime/src/task_lifecycle/create.rs:1 |
 | memory | agent | filesystem.write | deny | memory_root_only | crates/ha-config/src/tools.rs:236 |
+| human | http_ui | task.resume | allow | paused_or_resumable_only | crates/ha-server/src/routes/resource_op.rs:321 |
+| human | http_ui | task.reopen | allow | terminal_task_only | crates/ha-server/src/routes/resource_op.rs:322 |
+| human | http_ui | task.close | allow | actor_required | crates/ha-server/src/routes/resource_op.rs:323 |
+| human | http_ui | task.unarchive | allow | archived_task_only | crates/ha-server/src/routes/resource_op.rs:325 |
+| human | http_ui | task.remove | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:326 |
+| human | http_ui | task.inspect_stall | allow | target_required | crates/ha-server/src/routes/resource_op.rs:327 |
+| human | http_ui | task.audit | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:328 |
+| human | http_ui | task.audit_rework | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:329 |
+| human | http_ui | bug.reopen | allow | reason_required | crates/ha-server/src/routes/resource_op.rs:330 |
+| human | http_ui | bug.review | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:331 |
+| human | http_ui | bug.update | allow | status_valid_only | crates/ha-server/src/routes/resource_op.rs:332 |
+| human | http_ui | design.stop | allow | design_fsm_gate | crates/ha-server/src/routes/resource_op.rs:333 |
+| human | http_ui | design.finalize | allow | design_fsm_gate | crates/ha-server/src/routes/resource_op.rs:334 |
+| human | http_ui | design.continue | allow | design_fsm_gate | crates/ha-server/src/routes/resource_op.rs:335 |
+| human | http_ui | design.interject | allow | design_fsm_gate | crates/ha-server/src/routes/resource_op.rs:336 |
+| human | http_ui | design.delete | allow | design_fsm_gate | crates/ha-server/src/routes/resource_op.rs:337 |
+| human | http_ui | design.deliver_ticket | allow | design_fsm_gate | crates/ha-server/src/routes/resource_op.rs:338 |
+| human | http_ui | design.deliver_bug | allow | kind_required | crates/ha-server/src/routes/resource_op.rs:339 |
+| human | http_ui | memory.remove | allow | human_only_law | crates/ha-server/src/routes/resource_op.rs:341 |
+| human | http_ui | patrol.trigger | allow | patrol_fsm_gate | crates/ha-server/src/routes/resource_op.rs:342 |
+| human | http_ui | patrol.delete | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:343 |

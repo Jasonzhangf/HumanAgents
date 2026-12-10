@@ -328,6 +328,187 @@ pub fn evaluate_backend_auto_close_table(facts: BackendAutoCloseFacts) -> CrossO
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskOutcomeStatusBucket {
+    Live,
+    SucceededOrClosed,
+    Failed,
+    Blocked,
+    Stopped,
+}
+
+impl TaskOutcomeStatusBucket {
+    pub fn classify(status: ha_types::TaskStatus, is_closed: bool) -> Self {
+        if is_closed {
+            return match status {
+                ha_types::TaskStatus::Failed => Self::Failed,
+                ha_types::TaskStatus::Stopped => Self::Stopped,
+                _ => Self::SucceededOrClosed,
+            };
+        }
+        match status {
+            ha_types::TaskStatus::Succeeded | ha_types::TaskStatus::ReadyForReview => {
+                Self::SucceededOrClosed
+            }
+            ha_types::TaskStatus::Failed => Self::Failed,
+            ha_types::TaskStatus::Blocked => Self::Blocked,
+            ha_types::TaskStatus::Stopped => Self::Stopped,
+            ha_types::TaskStatus::Created
+            | ha_types::TaskStatus::Queued
+            | ha_types::TaskStatus::Running
+            | ha_types::TaskStatus::Waiting => Self::Live,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskOutcomeNotifyAction {
+    None,
+    /// Wake the delegating Explicit/CEO parent immediately via `TASK_WAKEUP_DAG`
+    /// so it synthesizes the delegated outcome and accounts to the user.
+    WakeParentToReport,
+    /// Post a visible user-facing accounting summary into the Explicit/CEO chat feed
+    /// whenever the user-facing agent stops due to finish, error, block, or stop.
+    ReportDirectlyToUser,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskOutcomeNotifyFacts {
+    pub is_user_facing_role: bool,
+    pub is_delegated_child: bool,
+    pub is_background_internal: bool,
+    pub status_bucket: TaskOutcomeStatusBucket,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskOutcomeNotifyRule {
+    pub is_user_facing_role: Option<bool>,
+    pub is_delegated_child: Option<bool>,
+    pub is_background_internal: Option<bool>,
+    pub status_bucket: Option<TaskOutcomeStatusBucket>,
+    pub action: TaskOutcomeNotifyAction,
+    pub rationale: &'static str,
+}
+
+/// @table:decisions object=TaskOutcomeNotification module=cross_object_lifecycle
+/// Single authoritative table guaranteeing every delegated or user-facing task outcome
+/// (`Succeeded`, `Failed`, `Blocked`, `Stopped`) produces an explicit accounting to the user.
+pub const TASK_OUTCOME_NOTIFICATION_TABLE: &[TaskOutcomeNotifyRule] = &[
+    // Background internal roles (Memory, DesignMember) never spam user chat directly.
+    TaskOutcomeNotifyRule {
+        is_user_facing_role: None,
+        is_delegated_child: None,
+        is_background_internal: Some(true),
+        status_bucket: None,
+        action: TaskOutcomeNotifyAction::None,
+        rationale: "后台内部角色（Memory / DesignMember）走独立审批与会审通道，不直接打扰用户会话",
+    },
+    // Live / waiting tasks are still in progress; do not trigger terminal accounting yet.
+    TaskOutcomeNotifyRule {
+        is_user_facing_role: None,
+        is_delegated_child: None,
+        is_background_internal: Some(false),
+        status_bucket: Some(TaskOutcomeStatusBucket::Live),
+        action: TaskOutcomeNotifyAction::None,
+        rationale: "任务仍在运行或等待人类回复中，暂不触发结束交代",
+    },
+    // Delegated child task (`:implicit` / worker / reviewer / auditor) finishing, failing,
+    // blocking, or stopping MUST immediately wake its delegating Explicit/CEO parent.
+    TaskOutcomeNotifyRule {
+        is_user_facing_role: Some(false),
+        is_delegated_child: Some(true),
+        is_background_internal: Some(false),
+        status_bucket: Some(TaskOutcomeStatusBucket::SucceededOrClosed),
+        action: TaskOutcomeNotifyAction::WakeParentToReport,
+        rationale: "派发任务完成时立即唤醒发起方显式/CEO 汇总结果并向用户交代",
+    },
+    TaskOutcomeNotifyRule {
+        is_user_facing_role: Some(false),
+        is_delegated_child: Some(true),
+        is_background_internal: Some(false),
+        status_bucket: Some(TaskOutcomeStatusBucket::Failed),
+        action: TaskOutcomeNotifyAction::WakeParentToReport,
+        rationale: "派发任务出错失败时立即唤醒发起方显式/CEO 处置并向用户说明失败原因",
+    },
+    TaskOutcomeNotifyRule {
+        is_user_facing_role: Some(false),
+        is_delegated_child: Some(true),
+        is_background_internal: Some(false),
+        status_bucket: Some(TaskOutcomeStatusBucket::Blocked),
+        action: TaskOutcomeNotifyAction::WakeParentToReport,
+        rationale: "派发任务受阻卡住时立即唤醒发起方显式/CEO 裁决或向用户交代阻塞原因",
+    },
+    TaskOutcomeNotifyRule {
+        is_user_facing_role: Some(false),
+        is_delegated_child: Some(true),
+        is_background_internal: Some(false),
+        status_bucket: Some(TaskOutcomeStatusBucket::Stopped),
+        action: TaskOutcomeNotifyAction::WakeParentToReport,
+        rationale: "派发任务被中止时立即唤醒发起方显式/CEO 确认后续并向用户交代",
+    },
+    // Non-delegated non-user-facing background tasks have no user-facing delegator to wake.
+    TaskOutcomeNotifyRule {
+        is_user_facing_role: Some(false),
+        is_delegated_child: Some(false),
+        is_background_internal: Some(false),
+        status_bucket: None,
+        action: TaskOutcomeNotifyAction::None,
+        rationale: "无显式发起方的自驱后台任务不直接向用户会话输出",
+    },
+    // User-facing Explicit/CEO task ending in finish/error/block/stop MUST account to the user.
+    TaskOutcomeNotifyRule {
+        is_user_facing_role: Some(true),
+        is_delegated_child: None,
+        is_background_internal: Some(false),
+        status_bucket: Some(TaskOutcomeStatusBucket::SucceededOrClosed),
+        action: TaskOutcomeNotifyAction::ReportDirectlyToUser,
+        rationale: "显式/CEO 完成任务后必须在对话流留下清晰的用户可读结案交代",
+    },
+    TaskOutcomeNotifyRule {
+        is_user_facing_role: Some(true),
+        is_delegated_child: None,
+        is_background_internal: Some(false),
+        status_bucket: Some(TaskOutcomeStatusBucket::Failed),
+        action: TaskOutcomeNotifyAction::ReportDirectlyToUser,
+        rationale: "显式/CEO 因错误停机时必须立刻向用户总结失败原因与当前状态",
+    },
+    TaskOutcomeNotifyRule {
+        is_user_facing_role: Some(true),
+        is_delegated_child: None,
+        is_background_internal: Some(false),
+        status_bucket: Some(TaskOutcomeStatusBucket::Blocked),
+        action: TaskOutcomeNotifyAction::ReportDirectlyToUser,
+        rationale: "显式/CEO 因阻塞停机时必须立刻向用户总结卡点与所需动作",
+    },
+    TaskOutcomeNotifyRule {
+        is_user_facing_role: Some(true),
+        is_delegated_child: None,
+        is_background_internal: Some(false),
+        status_bucket: Some(TaskOutcomeStatusBucket::Stopped),
+        action: TaskOutcomeNotifyAction::ReportDirectlyToUser,
+        rationale: "显式/CEO 被停止时必须向用户说明已停止及当前进展",
+    },
+];
+
+/// Evaluates the required notification action on turn exit strictly from `TASK_OUTCOME_NOTIFICATION_TABLE`.
+pub fn evaluate_task_outcome_notification_table(
+    facts: TaskOutcomeNotifyFacts,
+) -> TaskOutcomeNotifyAction {
+    TASK_OUTCOME_NOTIFICATION_TABLE
+        .iter()
+        .find(|r| {
+            matches_opt(r.is_user_facing_role, facts.is_user_facing_role)
+                && matches_opt(r.is_delegated_child, facts.is_delegated_child)
+                && matches_opt(r.is_background_internal, facts.is_background_internal)
+                && r.status_bucket
+                    .map_or(true, |expected| expected == facts.status_bucket)
+        })
+        .map(|r| r.action)
+        .unwrap_or(TaskOutcomeNotifyAction::None)
+}
+
 /// Exports the full Cross-Object Lifecycle Coupling Table + Mermaid ER diagram for live API audit.
 pub fn export_cross_object_coupling_table_json() -> Value {
     let preserve_rows: Vec<Value> = PRESERVE_TICKET_CLOSE_TABLE
@@ -379,6 +560,19 @@ pub fn export_cross_object_coupling_table_json() -> Value {
             })
         })
         .collect();
+    let outcome_notify_rows: Vec<Value> = TASK_OUTCOME_NOTIFICATION_TABLE
+        .iter()
+        .map(|r| {
+            json!({
+                "isUserFacingRole": r.is_user_facing_role,
+                "isDelegatedChild": r.is_delegated_child,
+                "isBackgroundInternal": r.is_background_internal,
+                "statusBucket": r.status_bucket,
+                "action": r.action,
+                "rationale": r.rationale,
+            })
+        })
+        .collect();
     let mermaid = "flowchart TD\n  Bug[\"Bug / Feature 档案\"] -->|\"1 -> 0..N 拆解承接\"| Ticket[\"Ticket 协作工单\"]\n  Ticket -->|\"1 -> 0..N 派发执行\"| Task[\"Task 执行实例\"]\n  Task -->|\"N -> 1 纯查表投影\"| Board[\"Board 泳道视图（只读）\"]\n  Task -->|\"单向收敛 reconcile\"| Ticket\n  Ticket -->|\"无活跃票才可结案\"| Bug\n  Ticket -->|\"退出执行权守恒\"| Task\n";
     json!({
         "ok": true,
@@ -386,6 +580,7 @@ pub fn export_cross_object_coupling_table_json() -> Value {
         "preserveTicketCloseRules": preserve_rows,
         "turnEndConservationRules": turn_end_rows,
         "backendAutoCloseRules": backend_close_rows,
+        "taskOutcomeNotificationRules": outcome_notify_rows,
         "mermaid": mermaid,
     })
 }
@@ -495,6 +690,43 @@ mod tests {
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn task_outcome_notification_table_covers_every_role_and_status_combination() {
+        for is_user_facing_role in [false, true] {
+            for is_delegated_child in [false, true] {
+                for is_background_internal in [false, true] {
+                    for status_bucket in [
+                        TaskOutcomeStatusBucket::Live,
+                        TaskOutcomeStatusBucket::SucceededOrClosed,
+                        TaskOutcomeStatusBucket::Failed,
+                        TaskOutcomeStatusBucket::Blocked,
+                        TaskOutcomeStatusBucket::Stopped,
+                    ] {
+                        let facts = TaskOutcomeNotifyFacts {
+                            is_user_facing_role,
+                            is_delegated_child,
+                            is_background_internal,
+                            status_bucket,
+                        };
+                        let action = evaluate_task_outcome_notification_table(facts);
+                        let expected = if is_background_internal
+                            || status_bucket == TaskOutcomeStatusBucket::Live
+                        {
+                            TaskOutcomeNotifyAction::None
+                        } else if is_user_facing_role {
+                            TaskOutcomeNotifyAction::ReportDirectlyToUser
+                        } else if is_delegated_child {
+                            TaskOutcomeNotifyAction::WakeParentToReport
+                        } else {
+                            TaskOutcomeNotifyAction::None
+                        };
+                        assert_eq!(action, expected, "mismatch for {facts:?}");
                     }
                 }
             }

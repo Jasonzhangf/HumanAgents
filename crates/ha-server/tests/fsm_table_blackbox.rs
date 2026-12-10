@@ -509,4 +509,184 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
     assert!(coup_body["mermaid"]
         .as_str()
         .is_some_and(|m| m.contains("flowchart TD") && m.contains("Board")));
+
+    // =========================================================================
+    // Table 8: Sliced, Compact & Versioned Task APIs (Mobile First-Paint + Delta)
+    // =========================================================================
+    let slice_body: Value = client
+        .get(format!("{}/api/tasks?statusGroup=active&limit=10", srv.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let cur_ver = slice_body["tasksVersion"].as_u64().unwrap_or(0);
+    assert!(cur_ver > 0, "tasksVersion must be positive: {slice_body}");
+    assert!(slice_body["tasks"].is_array());
+    assert!(slice_body["total"].is_u64());
+    assert!(slice_body["hasMore"].is_boolean());
+
+    // Passing matching sinceVersion must short-circuit with unchanged: true
+    let delta_body: Value = client
+        .get(format!(
+            "{}/api/tasks?statusGroup=active&limit=10&sinceVersion={cur_ver}",
+            srv.base
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(delta_body["unchanged"], true);
+    assert_eq!(delta_body["tasksVersion"], cur_ver);
+
+    // Compact single-task endpoint must omit journal/trace arrays
+    let compact_body: Value = client
+        .get(format!("{}/api/tasks/{tid}?view=compact", srv.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(compact_body["task"]["taskId"], tid);
+    assert!(compact_body.get("journal").is_none());
+    assert!(compact_body.get("trace").is_none());
+    assert_eq!(compact_body["tasksVersion"], cur_ver);
+
+    // Agent state with completedLimit must return completedTotal & hasMoreCompleted
+    let agent_state_body: Value = client
+        .get(format!(
+            "{}/api/agents/{}/state?completedLimit=1",
+            srv.base,
+            ha_types::DEFAULT_CEO_AGENT_KEY
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(agent_state_body["completedTotal"].is_u64());
+    assert!(agent_state_body["hasMoreCompleted"].is_boolean());
+    assert_eq!(agent_state_body["tasksVersion"], cur_ver);
+
+    // =========================================================================
+    // Table 9: Single-Source UI Schema + Sliced /api/bugs & /api/dashboard
+    // =========================================================================
+    let ui_schema: Value = client
+        .get(format!("{}/api/system/ui-schema", srv.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ui_schema["ok"], true);
+    assert!(ui_schema["taskStatuses"]["running"]["activeRun"] == true);
+    assert!(ui_schema["designStatuses"]["running"]["running"] == true);
+    assert!(ui_schema["bugStatuses"]["open"]["dispatchable"] == true);
+
+    let bugs_slice: Value = client
+        .get(format!("{}/api/bugs?limit=1&offset=0", srv.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(bugs_slice["ok"], true);
+    assert!(bugs_slice["total"].is_u64());
+    assert!(bugs_slice["hasMore"].is_boolean());
+    assert!(bugs_slice["bugs"].as_array().is_some_and(|a| a.len() <= 1));
+
+    let dash_slice: Value = client
+        .get(format!(
+            "{}/api/dashboard?statusGroup=active&limit=10",
+            srv.base
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(dash_slice["tasks"].is_array());
+    assert!(dash_slice["tasksTotal"].is_u64());
+    assert!(dash_slice["tasksHasMore"].is_boolean());
+
+    let rt_no_tasks: Value = client
+        .get(format!("{}/api/runtime/status?includeTasks=false", srv.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(rt_no_tasks.get("tasks").is_none());
+
+    // Approval matrix must also export escalationStepRules (table-driven escalation steps)
+    let mat2: Value = client
+        .get(format!("{}/api/system/approval-matrix", srv.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        mat2["escalationStepRules"]
+            .as_array()
+            .is_some_and(|a| a.len() == 4),
+        "escalationStepRules must be exported in /api/system/approval-matrix: {mat2}"
+    );
+
+    // =========================================================================
+    // Table 10: Single-Exit Authoritative State Snapshot (`GET /api/state/snapshot`)
+    // =========================================================================
+    let snap_body: Value = client
+        .get(format!("{}/api/state/snapshot?activeLimit=20", srv.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(snap_body["ok"], true);
+    assert_eq!(snap_body["unchanged"], false);
+    let snap_ver = snap_body["tasksVersion"].as_u64().unwrap_or(0);
+    assert!(snap_ver > 0);
+    assert!(snap_body["projection"]["global"]["liveCount"].is_u64());
+    assert!(snap_body["projection"]["projects"].is_object());
+    assert!(snap_body["projection"]["agents"].is_object());
+    assert!(snap_body["activeTasks"].is_array());
+
+    // Matching sinceVersion must short-circuit with unchanged: true
+    let snap_unchanged: Value = client
+        .get(format!(
+            "{}/api/state/snapshot?sinceVersion={snap_ver}",
+            srv.base
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(snap_unchanged["ok"], true);
+    assert_eq!(snap_unchanged["unchanged"], true);
+    assert_eq!(snap_unchanged["tasksVersion"], snap_ver);
+
+    // GET /api/liveness must embed the same single-exit projection
+    let live_body: Value = client
+        .get(format!("{}/api/liveness", srv.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(live_body["projection"]["tasksVersion"], snap_ver);
 }

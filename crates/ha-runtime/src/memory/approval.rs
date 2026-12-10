@@ -319,7 +319,11 @@ impl KernelRuntime {
                     directive: audit_directive,
                     project_id: Some(proj_id),
                     parent_task_id: None,
-                    creator_id: Some("framework-memory-auditor".into()),
+                    dispatch_purpose: Some(ha_types::DispatchPurpose {
+                        kind: ha_types::DispatchPurposeKind::MemoryAudit,
+                        source_task_id: Some(closed.task_id.clone()),
+                        target_id: Some(closed.task_id.clone()),
+                    }),
                     initial_owner: Some(memory_agent_key.clone()),
                     agent_key: Some(memory_agent_key.clone()),
                     task_category: Some(ha_types::TaskCategory::MemoryAudit),
@@ -659,11 +663,7 @@ impl KernelRuntime {
             .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID)
             .to_string();
         let cwd = self.find_project_cwd(&pid);
-        let reviewer_key = if pid == DEFAULT_GLOBAL_PROJECT_ID {
-            "global:reviewer".to_string()
-        } else {
-            format!("{pid}:reviewer")
-        };
+        let reviewer_key = ha_types::reviewer_agent_for_project(&pid);
         let scope_label = match entry.scope {
             MemoryTargetScope::UserPreference => "用户偏好 (user_preference)",
             MemoryTargetScope::GlobalMemory => "全局记忆 (global_memory)",
@@ -671,7 +671,6 @@ impl KernelRuntime {
             MemoryTargetScope::ErpSkill => "ERP 流程与 Skill 优化 (erp_skill)",
         };
         let auto_flag = if auto_reject { "auto" } else { "manual" };
-        let creator_tag = format!("framework-memory-reviewer:{id}:{auto_flag}");
         let directive = format!(
             "[记忆提案独立审计 · 只读 Reviewer]\n\
             你是独立的只读 Reviewer，请核查下面这条待审批记忆提案（与项目显式 Agent / 隐式编排无关，严禁改代码或操作任何工单）：\n\
@@ -700,7 +699,11 @@ impl KernelRuntime {
                 project_id: Some(pid.clone()),
                 agent_key: Some(reviewer_key.clone()),
                 initial_owner: Some(reviewer_key),
-                creator_id: Some(creator_tag),
+                dispatch_purpose: Some(ha_types::DispatchPurpose {
+                    kind: ha_types::DispatchPurposeKind::MemoryReview,
+                    source_task_id: None,
+                    target_id: Some(format!("{id}:{auto_flag}")),
+                }),
                 subagent_role: Some(ha_types::SubagentRole::Reviewer),
                 task_kind: Some(ha_types::TaskKind::Search),
                 task_category: Some(ha_types::TaskCategory::MemoryAudit),
@@ -733,7 +736,7 @@ impl KernelRuntime {
         })))
     }
 
-    /// Callback invoked when a `framework-memory-reviewer:<mem_id>:<auto|manual>` Reviewer task finishes.
+    /// Callback invoked when a `MemoryReview` Reviewer task finishes.
     /// Returns `true` if `snap` was a memory independent review task (handled & self-closed).
     pub(crate) fn complete_memory_independent_review(
         &self,
@@ -741,10 +744,12 @@ impl KernelRuntime {
         outcome: &str,
         summary_note: &str,
     ) -> bool {
-        let Some(creator) = snap.creator_id.as_deref() else {
-            return false;
-        };
-        let Some(rest) = creator.strip_prefix("framework-memory-reviewer:") else {
+        let Some(rest) = snap
+            .dispatch_purpose
+            .as_ref()
+            .filter(|d| d.kind == ha_types::DispatchPurposeKind::MemoryReview)
+            .and_then(|d| d.target_id.as_deref())
+        else {
             return false;
         };
         let mut parts = rest.splitn(2, ':');
