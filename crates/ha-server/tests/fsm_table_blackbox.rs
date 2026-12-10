@@ -689,4 +689,23 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
         .await
         .unwrap();
     assert_eq!(live_body["projection"]["tasksVersion"], snap_ver);
+
+    // Table 11: Memory Gate + Explicit P0 Priority + Bug-Ticket Conservation in /api/system/coupling-table
+    let coup2: Value = client
+        .get(format!("{}/api/system/coupling-table", srv.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(coup2["memoryCurationTriggerRules"]
+        .as_array()
+        .is_some_and(|a| a.len() == 2));
+    assert!(coup2["explicitPriorityRules"]
+        .as_array()
+        .is_some_and(|a| a.len() == 3));
+    assert!(coup2["bugTicketConservationRules"]
+        .as_array()
+        .is_some_and(|a| a.len() == 4));
 }

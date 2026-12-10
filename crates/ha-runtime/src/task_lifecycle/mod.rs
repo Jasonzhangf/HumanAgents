@@ -238,11 +238,12 @@ impl KernelRuntime {
                         // scale freely up to the global concurrency limit.
                         let _ = snap.project_id.as_deref();
                         let base_score = ha_operators::dag_sched_op::bottleneck_score(tid, &st.tasks);
-                        let score = if is_control_plane {
-                            base_score.saturating_add(100_000)
-                        } else {
-                            base_score
-                        };
+                        let is_direct_user_input = snap.creator_id.as_deref() == Some("user");
+                        let priority_bonus = ha_operators::fsm::resolve_explicit_queue_priority_bonus(
+                            is_control_plane,
+                            is_direct_user_input,
+                        );
+                        let score = base_score.saturating_add(priority_bonus);
                         if best.map(|(_, s)| score > s).unwrap_or(true) {
                             best = Some((idx, score));
                         }

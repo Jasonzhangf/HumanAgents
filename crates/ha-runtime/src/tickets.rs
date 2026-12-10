@@ -922,6 +922,37 @@ impl KernelRuntime {
                 },
             )
             .map_err(KernelError::Invalid)?;
+            // Bug-Ticket Conservation Gate (`BUG_TICKET_CONSERVATION_TABLE`):
+            // When closing a Ticket linked to an unresolved Bug, refuse closing the LAST active
+            // Ticket if the resolution explicitly indicates non-resolution (planning/progress only)
+            // without opening a successor active Ticket for that Bug.
+            if !existing.bug_ids.is_empty() && actor != "system:reconcile" {
+                let proj_bugs = self.list_bugs(Some(&existing.project_id), None, true);
+                let has_unresolved_linked_bug = existing.bug_ids.iter().any(|bid| {
+                    proj_bugs.iter().any(|b| {
+                        b.bug_id.eq_ignore_ascii_case(bid)
+                            && !matches!(
+                                b.status,
+                                ha_types::BugStatus::Resolved | ha_types::BugStatus::Closed
+                            )
+                    })
+                });
+                let lower_res = trimmed_res.to_lowercase();
+                let explicitly_not_resolved = lower_res.contains("仅规划")
+                    || lower_res.contains("不是修复交付")
+                    || lower_res.contains("未修复")
+                    || lower_res.contains("未解决")
+                    || lower_res.contains("不关闭业务修复")
+                    || lower_res.contains("仅汇报进度");
+                ha_operators::fsm::evaluate_bug_ticket_conservation(
+                    ha_operators::fsm::BugTicketConservationFacts {
+                        has_unresolved_linked_bug,
+                        resolves_bug_with_delivery: !explicitly_not_resolved,
+                        has_other_active_ticket_for_bug: has_other_active_ticket,
+                    },
+                )
+                .map_err(KernelError::Invalid)?;
+            }
         }
         let kind = if rejected {
             "ticket.rejected"

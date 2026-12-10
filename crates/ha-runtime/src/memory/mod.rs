@@ -770,7 +770,7 @@ mod tests {
         let mem_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Memory);
 
         // 1) Simulate a closed root task that hit an ERP gate rejection during execution
-        let root_task = rt
+        let mut root_task = rt
             .create_task(
                 crate::TaskCreateInput {
                     title: "修复导出超时".into(),
@@ -785,6 +785,8 @@ mod tests {
                 CreateTrustLevel::Internal,
             )
             .unwrap();
+        root_task.snapshot.stage = Some(ha_types::TaskStage::Closed);
+        root_task.snapshot.output = "已根因修复导出超时并完成交付".into();
         let mut tool_err = BTreeMap::new();
         tool_err.insert("name".into(), Value::String("ticket.create".into()));
         tool_err.insert("ok".into(), Value::Bool(false));
