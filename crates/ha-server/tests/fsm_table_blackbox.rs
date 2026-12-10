@@ -315,4 +315,25 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
     .await;
     assert_eq!(rec_code, StatusCode::OK, "recovering Unknown bug via reopen must succeed: {rec_body}");
     assert_eq!(rec_body["bug"]["status"], "reopened");
+
+    // =========================================================================
+    // Table 5: Code-Generated Single-Source-of-Truth Approval Authority Matrix
+    // =========================================================================
+    let mat_res = client
+        .get(format!("{}/api/system/approval-matrix", srv.base))
+        .send()
+        .await
+        .expect("GET /api/system/approval-matrix");
+    let mat_code = mat_res.status();
+    let mat_body: Value = mat_res.json().await.unwrap_or(Value::Null);
+    assert_eq!(mat_code, StatusCode::OK, "GET /api/system/approval-matrix must succeed: {mat_body}");
+    assert_eq!(mat_body["ok"], true);
+    assert!(
+        mat_body["authorityRules"].as_array().is_some_and(|a| !a.is_empty()),
+        "authorityRules must be non-empty"
+    );
+    assert!(
+        mat_body["resolutionRules"].as_array().is_some_and(|a| !a.is_empty()),
+        "resolutionRules must be non-empty"
+    );
 }

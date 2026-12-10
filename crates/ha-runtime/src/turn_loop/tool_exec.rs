@@ -226,13 +226,9 @@ impl KernelRuntime {
         let save_success_logs = self.save_success_logs_enabled();
         let mut effective_sandbox = self.config.sandbox.clone();
         effective_sandbox.safety_guard = self.get_safety_guard();
-        // Explicit, CEO, and Memory are NEVER restricted by workspace path sandbox checks
-        // (destructive-command `safety_guard` stays enforced; Explicit/CEO are guided by prompt
-        // to delegate hands-on coding to `<project>:implicit` rather than blocked by sandbox).
-        if matches!(
-            role,
-            ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo | ConsoleAgentRole::Memory
-        ) {
+        // Workspace path sandbox exemption is driven strictly by `APPROVAL_AUTHORITY_TABLE`
+        // (destructive-command `safety_guard` always remains enforced).
+        if ha_operators::fsm::is_role_workspace_sandbox_unrestricted(role) {
             effective_sandbox.mode = ha_types::SandboxMode::Unrestricted;
         }
         for p in &snap.approved_extra_paths {

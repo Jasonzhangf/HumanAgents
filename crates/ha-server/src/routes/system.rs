@@ -30,6 +30,11 @@ pub async fn get_daemon_permissions(State(st): State<AppState>) -> Json<Value> {
     Json(res)
 }
 
+/// Live code-generated single-source-of-truth approval, sandbox, and review authority matrix.
+pub async fn get_system_approval_matrix() -> Json<Value> {
+    Json(ha_operators::fsm::export_approval_authority_matrix_json())
+}
+
 #[derive(Deserialize)]
 pub struct ActivatePermissionReq {
     pub id: String,

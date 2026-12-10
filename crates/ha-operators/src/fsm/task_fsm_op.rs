@@ -147,6 +147,7 @@ const TASK_TRANSITIONS: &[TransitionRule<TaskLifecycleState, TaskOp>] = &[
     TransitionRule::new(TaskLifecycleState::Running, TaskOp::Stop, TaskLifecycleState::ClosedStopped),
     TransitionRule::new(TaskLifecycleState::Running, TaskOp::Resume, TaskLifecycleState::Queued),
     TransitionRule::new(TaskLifecycleState::Running, TaskOp::Steer, TaskLifecycleState::Queued),
+    TransitionRule::new(TaskLifecycleState::Running, TaskOp::Close, TaskLifecycleState::ClosedSucceeded),
     TransitionRule::new(TaskLifecycleState::Running, TaskOp::InspectStall, TaskLifecycleState::Running),
     TransitionRule::new(TaskLifecycleState::Running, TaskOp::Enqueue, TaskLifecycleState::Queued),
     TransitionRule::new(TaskLifecycleState::Running, TaskOp::StartExecution, TaskLifecycleState::Running),
@@ -158,6 +159,7 @@ const TASK_TRANSITIONS: &[TransitionRule<TaskLifecycleState, TaskOp>] = &[
     TransitionRule::new(TaskLifecycleState::Waiting, TaskOp::Stop, TaskLifecycleState::ClosedStopped),
     TransitionRule::new(TaskLifecycleState::Waiting, TaskOp::Resume, TaskLifecycleState::Queued),
     TransitionRule::new(TaskLifecycleState::Waiting, TaskOp::Steer, TaskLifecycleState::Queued),
+    TransitionRule::new(TaskLifecycleState::Waiting, TaskOp::Close, TaskLifecycleState::ClosedSucceeded),
     TransitionRule::new(TaskLifecycleState::Waiting, TaskOp::Enqueue, TaskLifecycleState::Queued),
     TransitionRule::new(TaskLifecycleState::Waiting, TaskOp::AskUser, TaskLifecycleState::Waiting),
     TransitionRule::new(TaskLifecycleState::Waiting, TaskOp::AskAgent, TaskLifecycleState::Blocked),
@@ -170,6 +172,7 @@ const TASK_TRANSITIONS: &[TransitionRule<TaskLifecycleState, TaskOp>] = &[
     TransitionRule::new(TaskLifecycleState::Blocked, TaskOp::Stop, TaskLifecycleState::ClosedStopped),
     TransitionRule::new(TaskLifecycleState::Blocked, TaskOp::Resume, TaskLifecycleState::Queued),
     TransitionRule::new(TaskLifecycleState::Blocked, TaskOp::Steer, TaskLifecycleState::Queued),
+    TransitionRule::new(TaskLifecycleState::Blocked, TaskOp::Close, TaskLifecycleState::ClosedSucceeded),
     TransitionRule::new(TaskLifecycleState::Blocked, TaskOp::Enqueue, TaskLifecycleState::Queued),
     TransitionRule::new(TaskLifecycleState::Blocked, TaskOp::AskUser, TaskLifecycleState::Waiting),
     TransitionRule::new(TaskLifecycleState::Blocked, TaskOp::AskAgent, TaskLifecycleState::Blocked),
@@ -261,7 +264,7 @@ fn task_table_deny_reason(state: TaskLifecycleState, op: TaskOp) -> &'static str
         (Archived | ClosedSucceeded | ClosedStopped | ClosedOther | Failed | Stopped, TaskOp::Close) => {
             "任务已关闭或已归档"
         }
-        (_, TaskOp::Close) => "仅待验收（ready_for_review）状态支持直接验收关闭",
+        (_, TaskOp::Close) => "仅运行中/待验收/等待/阻塞状态支持直接验收关闭",
         (_, TaskOp::Archive) => "仅已结束或已关闭任务可归档",
         (_, TaskOp::InspectStall) => "仅运行中/排队态可派发卡滞检查",
         (_, TaskOp::Audit) => "仅已结束任务可发起独立 Review",
@@ -374,15 +377,14 @@ pub fn enabled_task_operations(
             }
             TaskOp::AskUser if entry.enabled => {
                 if let Some(role) = ctx.caller_role {
-                    if !matches!(
+                    let (route, _) = super::approval_policy_op::resolve_escalation_route(
                         role,
-                        ConsoleAgentRole::Explicit
-                            | ConsoleAgentRole::Ceo
-                            | ConsoleAgentRole::Auditor
-                    ) {
+                        super::approval_policy_op::ApprovalTrigger::AskUser,
+                    );
+                    if route == super::approval_policy_op::ApprovalRouteTarget::Forbidden {
                         *entry = EnabledOp::deny(
                             TaskOp::AskUser,
-                            "角色边界红线：非显式 Agent（隐式/记忆 Agent）禁止调用 ask.user 直接向用户提问；请调用 ask.agent(question, options) 向派发 Ticket 的上游 Agent 提问或申请审批。",
+                            "角色边界红线：非显式 Agent（隐式/记忆/审计 Agent）禁止调用 ask.user 直接向用户提问；请调用 ask.agent(question, options) 向派发 Ticket 的上游 Agent 提问或申请审批。",
                         );
                     } else if role == ConsoleAgentRole::Explicit
                         && (snap.is_system_diagnostic()
@@ -399,23 +401,22 @@ pub fn enabled_task_operations(
                 }
             }
             TaskOp::ApproveApproval | TaskOp::RejectApproval if entry.enabled => {
-                let internal_only = snap
-                    .pending_approval
-                    .as_ref()
-                    .filter(|ap| !ap.requires_human && ap.current_approver != "human");
-                if ctx
-                    .approval_channel
-                    .is_some_and(|ch| ch.is_human_authority())
+                if let (Some(ch), Some(ap)) = (ctx.approval_channel, snap.pending_approval.as_ref())
                 {
-                    if let Some(ap) = internal_only {
-                        let req_label = ha_types::display_name_for_agent_key(&ap.requested_by);
-                        let app_label = ha_types::display_name_for_agent_key(&ap.current_approver);
-                        *entry = EnabledOp::deny(
-                            entry.op,
-                            format!(
-                                "该申请属于 Agent 内部审批（{req_label} → {app_label}），不向用户开放审批权限，正由上游显式 Agent 自主处理。"
-                            ),
-                        );
+                    let decision = if entry.op == TaskOp::RejectApproval {
+                        "reject"
+                    } else {
+                        "approve"
+                    };
+                    if let Err(reason) = super::approval_policy_op::authorize_approval_resolution(
+                        ch,
+                        decision,
+                        ap.requires_human,
+                        &ap.current_approver,
+                        &ap.requested_by,
+                        ap.blocked_capability,
+                    ) {
+                        *entry = EnabledOp::deny(entry.op, reason);
                     }
                 }
             }

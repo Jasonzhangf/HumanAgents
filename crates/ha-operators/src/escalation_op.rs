@@ -76,35 +76,37 @@ pub fn build_escalation_chain_for_origin(
     push_uniq("human".to_string());
 
     let requester_role = ConsoleAgentRole::from_agent_key(requested_by);
-    let is_explicit_or_ceo = matches!(
+    let (route_target, requires_human) = crate::fsm::resolve_escalation_route(
         requester_role,
-        ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
-    );
-    let (current_approver, requires_human) = if is_explicit_or_ceo {
-        // Explicit / CEO are human-facing orchestrators: their escalations (`ask.user` or
-        // `permission.request`) route directly to `"human"`, NEVER bounced onto `global:ceo`
-        // or back onto themselves.
-        ("human".to_string(), true)
-    } else {
-        // Project-local Implicit/Memory requesters MUST route first to their OWN project's
-        // Explicit Manager (never to a foreign project's origin initiator that lacks authority
-        // over this workspace). Only global-scoped requesters fall back to origin / CEO.
-        let requester_proj = project_id
-            .filter(|p| !p.trim().is_empty() && !is_global_project(p))
-            .or_else(|| {
-                let p = ha_types::project_id_from_agent_key(requested_by);
-                (!p.is_empty() && !is_global_project(p)).then_some(p)
-            });
-        let manager_target = if let Some(proj) = requester_proj {
-            default_explicit_agent_for_project(proj)
-        } else if ConsoleAgentRole::from_agent_key(origin) == ConsoleAgentRole::Explicit
-            || origin == DEFAULT_CEO_AGENT_KEY
-        {
-            origin.to_string()
+        if matches!(requester_role, ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo) {
+            crate::fsm::ApprovalTrigger::AskUser
         } else {
-            DEFAULT_CEO_AGENT_KEY.to_string()
-        };
-        (manager_target, false)
+            crate::fsm::ApprovalTrigger::AskAgent
+        },
+    );
+    let current_approver = match route_target {
+        crate::fsm::ApprovalRouteTarget::Human => "human".to_string(),
+        crate::fsm::ApprovalRouteTarget::GlobalCeo => DEFAULT_CEO_AGENT_KEY.to_string(),
+        _ => {
+            // Project-local Implicit/Memory/Patrol requesters route first to their OWN project's
+            // Explicit Manager (never to a foreign project's origin initiator that lacks authority
+            // over this workspace). Only global-scoped requesters fall back to origin / CEO.
+            let requester_proj = project_id
+                .filter(|p| !p.trim().is_empty() && !is_global_project(p))
+                .or_else(|| {
+                    let p = ha_types::project_id_from_agent_key(requested_by);
+                    (!p.is_empty() && !is_global_project(p)).then_some(p)
+                });
+            if let Some(proj) = requester_proj {
+                default_explicit_agent_for_project(proj)
+            } else if ConsoleAgentRole::from_agent_key(origin) == ConsoleAgentRole::Explicit
+                || origin == DEFAULT_CEO_AGENT_KEY
+            {
+                origin.to_string()
+            } else {
+                DEFAULT_CEO_AGENT_KEY.to_string()
+            }
+        }
     };
     (chain, current_approver, requires_human)
 }

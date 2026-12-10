@@ -10,6 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod approval_policy_op;
 pub mod board_fsm_op;
 pub mod boot_fsm_op;
 pub mod bug_fsm_op;
@@ -34,6 +35,13 @@ pub mod ticket_holder_watchdog_op;
 pub mod turn_fsm_op;
 pub mod turn_tool_policy_op;
 
+pub use approval_policy_op::{
+    authorize_approval_resolution, export_approval_authority_matrix_json,
+    export_approval_authority_matrix_markdown, is_role_workspace_sandbox_unrestricted,
+    lookup_approval_policy, resolve_escalation_route, ApprovalPolicyRule,
+    ApprovalResolutionRule, ApprovalRouteTarget, ApprovalTrigger, APPROVAL_AUTHORITY_TABLE,
+    APPROVAL_RESOLUTION_TABLE,
+};
 pub use board_fsm_op::{classify_board_lane, BoardLane};
 pub use boot_fsm_op::{
     resolve_boot_recovery_plan, BootRecoveryPlan, BootResumeTask, BootWakeHolder, HolderWakeupItem,

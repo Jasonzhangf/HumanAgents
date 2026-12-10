@@ -137,6 +137,7 @@ pub fn build_router_with_options(
         .route("/api/stats/errors", get(routes::api::get_error_samples))
         .route("/api/stats/dispatch", get(routes::api::get_dispatch_logs))
         .route("/api/system/metrics", get(routes::api::get_system_metrics))
+        .route("/api/system/approval-matrix", get(routes::api::get_system_approval_matrix))
         .route("/api/system/power-mode", axum::routing::put(routes::api::put_system_power_mode))
         .route("/api/runtime/mode", post(routes::api::set_runtime_mode))
         .route("/api/runtime/logging", post(routes::api::set_runtime_logging))
