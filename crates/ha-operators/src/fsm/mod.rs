@@ -23,6 +23,7 @@ pub mod error_fsm_op;
 pub mod inbox_fsm_op;
 pub mod memory_approval_fsm_op;
 pub mod memory_reconcile_fsm_op;
+pub mod object_coupling_table;
 pub mod patrol_fsm_op;
 pub mod pause_fsm_op;
 pub mod plan_step_fsm_op;
@@ -90,6 +91,12 @@ pub use memory_reconcile_fsm_op::{
     evaluate_memory_conflict_transition, evaluate_memory_reconcile_run_transition,
     parse_memory_conflict_op, MemoryConflictOp, MemoryConflictState, MemoryReconcileRunOp,
     MemoryReconcileRunState,
+};
+pub use object_coupling_table::{
+    evaluate_backend_auto_close_table, evaluate_preserve_ticket_close_table,
+    export_cross_object_coupling_table_json, BackendAutoCloseFacts, CrossObjectExitAction,
+    CrossObjectVerdict, ObjectRelationRule, PreserveTicketCloseFacts, PreserveTicketRule,
+    OBJECT_RELATION_TABLE, PRESERVE_TICKET_CLOSE_TABLE,
 };
 pub use patrol_fsm_op::{
     enabled_patrol_operations, evaluate_patrol_trigger, PatrolOp, PatrolStateView,

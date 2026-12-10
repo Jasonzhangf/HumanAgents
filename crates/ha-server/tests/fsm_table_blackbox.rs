@@ -488,4 +488,25 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
             .is_some_and(|m| m.is_empty()),
         "DELETE must clear ephemeral project overrides"
     );
+
+    // Cross-Object Lifecycle Coupling Table (`GET /api/system/coupling-table`)
+    let coup_body: Value = client
+        .get(format!("{}/api/system/coupling-table", srv.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(coup_body["ok"], true);
+    assert_eq!(coup_body["relations"].as_array().map(|a| a.len()), Some(3));
+    assert_eq!(
+        coup_body["preserveTicketCloseRules"]
+            .as_array()
+            .map(|a| a.len()),
+        Some(4)
+    );
+    assert!(coup_body["mermaid"]
+        .as_str()
+        .is_some_and(|m| m.contains("flowchart TD") && m.contains("Board")));
 }

@@ -53,9 +53,18 @@ impl KernelRuntime {
                                 | ha_types::TicketStatus::InProgress
                         ) && (bound_tid.map(|b| b == t.ticket_id).unwrap_or(true))
                     });
-                    if let Err(msg) =
-                        ha_operators::fsm::validate_preserve_ticket_close(true, has_active_ticket)
-                    {
+                    let is_self_top_level = tid == task_id
+                        && target_snap
+                            .as_ref()
+                            .is_some_and(|s| s.parent_task_id.is_none() && s.subagent_role.is_none());
+                    let has_inflight_delegations = self.has_inflight_delegations(tid);
+                    if let Err(msg) = ha_operators::fsm::evaluate_preserve_ticket_close_table(
+                        ha_operators::fsm::PreserveTicketCloseFacts {
+                            is_self_top_level,
+                            has_active_ticket,
+                            has_inflight_delegations,
+                        },
+                    ) {
                         return Some(err(msg));
                     }
                 }
@@ -419,23 +428,28 @@ impl KernelRuntime {
                     || snap.subagent_role.is_some();
                 let has_inflight = self.has_inflight_delegations(task_id);
                 if !should_rollback && !is_design_agent {
+                    let all_proj_tickets = self.list_structured_tickets(snap.project_id.as_deref());
                     let bound_tid = snap.ticket_id.as_deref().filter(|s| !s.trim().is_empty());
-                    let bound_active = bound_tid.map_or(false, |btid| {
-                        self.list_structured_tickets(snap.project_id.as_deref())
-                            .iter()
-                            .any(|t| {
-                                t.ticket_id == btid
-                                    && matches!(
-                                        t.status,
-                                        ha_types::TicketStatus::Open
-                                            | ha_types::TicketStatus::Triaged
-                                            | ha_types::TicketStatus::InProgress
-                                    )
-                            })
+                    let active_holder_ticket = all_proj_tickets.iter().find(|t| {
+                        matches!(
+                            t.status,
+                            ha_types::TicketStatus::Open
+                                | ha_types::TicketStatus::Triaged
+                                | ha_types::TicketStatus::InProgress
+                        ) && (bound_tid.map_or(false, |btid| t.ticket_id == btid)
+                            || (bound_tid.is_none()
+                                && t.assignee_agent_key == holder
+                                && t.linked_task_id
+                                    .as_deref()
+                                    .map(|s| s.trim().is_empty())
+                                    .unwrap_or(true)))
                     });
+                    let effective_tid = bound_tid
+                        .or_else(|| active_holder_ticket.map(|t| t.ticket_id.as_str()));
+                    let bound_active = active_holder_ticket.is_some();
                     if let Err(msg) = ha_operators::fsm::validate_turn_end_bound_ticket_conservation(
                         &outcome,
-                        bound_tid,
+                        effective_tid,
                         bound_active,
                         has_inflight,
                         has_parent_task,

@@ -139,6 +139,7 @@ pub fn build_router_with_options(
         .route("/api/system/metrics", get(routes::api::get_system_metrics))
         .route("/api/system/approval-matrix", get(routes::api::get_system_approval_matrix))
         .route("/api/system/dag-tables", get(routes::api::get_system_dag_tables))
+        .route("/api/system/coupling-table", get(routes::api::get_system_coupling_table))
         .route(
             "/api/system/policy-table",
             get(routes::api::get_system_policy_table)

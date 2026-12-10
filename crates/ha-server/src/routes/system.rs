@@ -48,6 +48,11 @@ pub async fn get_system_dag_tables() -> Json<Value> {
     Json(ha_operators::fsm::export_runtime_dag_tables_json())
 }
 
+/// Live Cross-Object Lifecycle Coupling Table (`Bug <-> Ticket <-> Task <-> Board`).
+pub async fn get_system_coupling_table() -> Json<Value> {
+    Json(ha_operators::fsm::export_cross_object_coupling_table_json())
+}
+
 /// Effective permission & approval policy table (compiled baseline + live runtime overrides).
 pub async fn get_system_policy_table(State(st): State<AppState>) -> Json<Value> {
     let overrides = st.runtime.get_runtime_policy_overrides();

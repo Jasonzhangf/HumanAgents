@@ -146,10 +146,13 @@ impl KernelRuntime {
                             &holder,
                             has_live_children,
                         ) {
-                            let is_sub_or_implicit = latest_snap.parent_task_id.is_some()
-                                || ConsoleAgentRole::from_agent_key(&holder)
-                                    == ConsoleAgentRole::Implicit;
-                            if is_sub_or_implicit {
+                            let close_verdict = ha_operators::fsm::evaluate_backend_auto_close_table(
+                                ha_operators::fsm::BackendAutoCloseFacts {
+                                    role: ConsoleAgentRole::from_agent_key(&holder),
+                                    has_parent_task: latest_snap.parent_task_id.is_some(),
+                                },
+                            );
+                            if close_verdict == ha_operators::fsm::CrossObjectVerdict::ReturnToCreator {
                                 let _ = self.return_ownership_to_creator(
                                     task_id,
                                     &latest_snap,
