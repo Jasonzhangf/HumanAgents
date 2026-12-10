@@ -1,8 +1,8 @@
 ---
 module: permissions
 mode: manual
-updated_at: 2026-12-10T12:24:01Z
-verified_commit: 1404f9357
+updated_at: 2026-12-10T13:17:18Z
+verified_commit: a2d966ad3
 source_paths:
   - crates/ha-config/src/tools.rs
   - crates/ha-operators/src/fsm/approval_policy_op.rs

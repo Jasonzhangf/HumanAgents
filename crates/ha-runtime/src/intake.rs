@@ -368,13 +368,21 @@ impl KernelRuntime {
                     project_id,
                     ..
                 } => {
-                    return self.route_to_project_explicit(
-                        eff_agent,
-                        &project_id,
-                        text,
-                        images,
-                        chosen_provider,
-                    );
+                    // Project Explicit Isolation: ONLY Global CEO may route cross-project.
+                    // A project-local Explicit Agent MUST handle/dispatch user requests strictly
+                    // within its own project and NEVER hijack into another project.
+                    let is_ceo = ha_types::ConsoleAgentRole::from_agent_key(eff_agent)
+                        == ha_types::ConsoleAgentRole::Ceo;
+                    if is_ceo && eff_project_id.as_deref() != Some(project_id.as_str()) {
+                        return self.route_to_project_explicit(
+                            eff_agent,
+                            &project_id,
+                            text,
+                            images,
+                            chosen_provider,
+                        );
+                    }
+                    // Non-CEO Explicit or same-project target: dispatch locally on `eff_agent`.
                 }
                 ExplicitIntakeDecision::RouteTask {
                     task_id: target_tid,
@@ -546,6 +554,9 @@ impl KernelRuntime {
     }
 
     pub fn build_intake_context_reference(&self, agent_key: &str) -> String {
+        let is_ceo = ha_types::ConsoleAgentRole::from_agent_key(agent_key)
+            == ha_types::ConsoleAgentRole::Ceo;
+        let own_proj = ha_types::project_id_from_agent_key(agent_key);
         let reg = self.list_workspaces();
         let proj_lines: Vec<String> = reg
             .workspaces
@@ -557,12 +568,15 @@ impl KernelRuntime {
                     .filter(|m| !m.trim().is_empty())
                     .map(|m| format!(" machine={m}"))
                     .unwrap_or_default();
-                w.projects.iter().map(move |p| {
-                    format!(
-                        "- workspace={} projectId={} name={} cwd={}{}",
-                        w.name, p.id, p.name, p.cwd, machine_tag
-                    )
-                })
+                w.projects
+                    .iter()
+                    .filter(move |p| is_ceo || p.id == own_proj)
+                    .map(move |p| {
+                        format!(
+                            "- workspace={} projectId={} name={} cwd={}{}",
+                            w.name, p.id, p.name, p.cwd, machine_tag
+                        )
+                    })
             })
             .collect();
         let recent_chat_lines: Vec<String> = self
@@ -595,7 +609,7 @@ impl KernelRuntime {
             })
             .collect();
         let task_lines: Vec<String> = self
-            .list_tasks(None)
+            .list_tasks(if is_ceo { None } else { Some(own_proj) })
             .into_iter()
             .take(12)
             .enumerate()
@@ -651,10 +665,11 @@ impl KernelRuntime {
     ) -> ha_operators::intake_op::IntakeParseResult {
         let is_ceo = ha_types::ConsoleAgentRole::from_agent_key(agent_key)
             == ha_types::ConsoleAgentRole::Ceo;
+        let own_proj = ha_types::project_id_from_agent_key(agent_key);
         let role_routing_rule = if is_ceo {
-            "- CEO ROUTING DISCIPLINE: You are the Global Control Center Node CEO (`global:ceo`, a central coordination hub, NOT a concrete code project). Your job is to route project-scoped work to that project's Explicit Agent via `route_project`, NOT to execute project work on `global:implicit`. Check Available Projects, Recent Conversation, and Historical Tasks (especially their `projectId`). If the user's request targets, continues, reviews, commits, or follows up on work belonging to ANY registered project -> return {\"kind\":\"route_project\",\"projectId\":\"<id>\",\"directive\":\"...\",\"sessionTitle\":\"...\"}. Only use `dispatch` (which runs on `global:implicit`) for genuinely global or multi-project coordination that does not belong to a single registered project."
+            "- CEO ROUTING DISCIPLINE: You are the Global Control Center Node CEO (`global:ceo`, a central coordination hub, NOT a concrete code project). Your job is to route project-scoped work to that project's Explicit Agent via `route_project`, NOT to execute project work on `global:implicit`. Check Available Projects, Recent Conversation, and Historical Tasks (especially their `projectId`). If the user's request targets, continues, reviews, commits, or follows up on work belonging to ANY registered project -> return {\"kind\":\"route_project\",\"projectId\":\"<id>\",\"directive\":\"...\",\"sessionTitle\":\"...\"}. Only use `dispatch` (which runs on `global:implicit`) for genuinely global or multi-project coordination that does not belong to a single registered project.".to_string()
         } else {
-            "- If request semantically refers to another registered workspace/project below -> {\"kind\":\"route_project\",\"projectId\":\"<id>\",\"directive\":\"...\",\"sessionTitle\":\"...\"}"
+            format!("- PROJECT EXPLICIT ISOLATION: You are strictly scoped to project '{own_proj}'. NEVER emit `route_project` or redirect user requests to any other project; ALWAYS handle or dispatch strictly within your own project.")
         };
         let static_sys = format!(
             "You are the Two-Tier Intake Router of HumanAgent ({agent_key}). Reply with JSON ONLY (no markdown fences, NEVER emit <tool_call>). ALWAYS include \"sessionTitle\": \"<4-14字简短中文会话/项目名>\" summarizing the current conversation/checkpoint topic.\n\
@@ -897,6 +912,56 @@ mod tests {
             res_targeted["decision"]["taskId"].as_str(),
             Some(t1.snapshot.task_id.as_str())
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn project_explicit_intake_context_is_strictly_isolated_from_foreign_projects() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-intake-isolation-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws_a = dir.join("cat-fire-hoops");
+        let ws_b = dir.join("mac-wechat-auto");
+        std::fs::create_dir_all(&ws_a).unwrap();
+        std::fs::create_dir_all(&ws_b).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.join("data")),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let w1 = rt.create_workspace("cat-fire-hoops", ws_a.to_str().unwrap());
+        let w2 = rt.create_workspace("mac-wechat-auto", ws_b.to_str().unwrap());
+        let p_a = w1.projects[0].id.clone();
+        let p_b = w2.projects[0].id.clone();
+        let exp_a = ha_types::agent_key_for_project(&p_a, ha_types::ConsoleAgentRole::Explicit);
+        let exp_b = ha_types::agent_key_for_project(&p_b, ha_types::ConsoleAgentRole::Explicit);
+
+        rt.create_task(
+            TaskCreateInput {
+                title: "foreign-mac-wechat-task".into(),
+                directive: "deliver mac-wechat-auto".into(),
+                project_id: Some(p_b.clone()),
+                agent_key: Some(exp_b),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+
+        let ctx_a = rt.build_intake_context_reference(&exp_a);
+        assert!(ctx_a.contains(&p_a), "own project must be present");
+        assert!(!ctx_a.contains(&p_b), "foreign project must NOT leak into Explicit intake context");
+        assert!(
+            !ctx_a.contains("foreign-mac-wechat-task"),
+            "foreign project tasks must NOT leak into Explicit intake context"
+        );
+
+        let ctx_ceo = rt.build_intake_context_reference(DEFAULT_CEO_AGENT_KEY);
+        assert!(ctx_ceo.contains(&p_a) && ctx_ceo.contains(&p_b));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
