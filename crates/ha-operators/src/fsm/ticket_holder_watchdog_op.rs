@@ -48,13 +48,13 @@ pub struct TicketHolderWatchdogFacts {
     pub secs_since_last_wake: Option<i64>,
 }
 
-const ALL_WATCHDOG_OPS: &[TicketHolderWatchdogOp] = &[
+pub(crate) const ALL_WATCHDOG_OPS: &[TicketHolderWatchdogOp] = &[
     TicketHolderWatchdogOp::WakeHolder,
     TicketHolderWatchdogOp::ReportProviderErrorToCeo,
     TicketHolderWatchdogOp::ReportUnknownState,
 ];
 
-const WATCHDOG_TRANSITIONS: &[TransitionRule<TicketHolderWatchdogState, TicketHolderWatchdogOp>] = &[
+pub(crate) const WATCHDOG_TRANSITIONS: &[TransitionRule<TicketHolderWatchdogState, TicketHolderWatchdogOp>] = &[
     TransitionRule::new(
         TicketHolderWatchdogState::IdleUnattended,
         TicketHolderWatchdogOp::WakeHolder,

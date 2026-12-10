@@ -20,7 +20,7 @@ pub enum PatrolStatus {
     Enabled,
 }
 
-const ALL_PATROL_OPS: &[PatrolOp] = &[
+pub(crate) const ALL_PATROL_OPS: &[PatrolOp] = &[
     PatrolOp::Enable,
     PatrolOp::Disable,
     PatrolOp::Trigger,
@@ -28,7 +28,7 @@ const ALL_PATROL_OPS: &[PatrolOp] = &[
     PatrolOp::Delete,
 ];
 
-const PATROL_TRANSITIONS: &[TransitionRule<PatrolStatus, PatrolOp>] = &[
+pub(crate) const PATROL_TRANSITIONS: &[TransitionRule<PatrolStatus, PatrolOp>] = &[
     TransitionRule::new(PatrolStatus::Disabled, PatrolOp::Enable, PatrolStatus::Enabled),
     TransitionRule::new(PatrolStatus::Enabled, PatrolOp::Disable, PatrolStatus::Disabled),
     TransitionRule::new(PatrolStatus::Enabled, PatrolOp::Trigger, PatrolStatus::Enabled),

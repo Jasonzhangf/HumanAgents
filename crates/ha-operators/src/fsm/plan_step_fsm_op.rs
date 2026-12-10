@@ -15,7 +15,7 @@ pub enum PlanStepOp {
     Remove,
 }
 
-const ALL_PLAN_STEP_OPS: &[PlanStepOp] = &[
+pub(crate) const ALL_PLAN_STEP_OPS: &[PlanStepOp] = &[
     PlanStepOp::Start,
     PlanStepOp::Edit,
     PlanStepOp::Complete,
@@ -23,7 +23,7 @@ const ALL_PLAN_STEP_OPS: &[PlanStepOp] = &[
     PlanStepOp::Remove,
 ];
 
-const PLAN_STEP_TRANSITIONS: &[TransitionRule<PlanStepStatus, PlanStepOp>] = &[
+pub(crate) const PLAN_STEP_TRANSITIONS: &[TransitionRule<PlanStepStatus, PlanStepOp>] = &[
     TransitionRule::new(PlanStepStatus::Pending, PlanStepOp::Start, PlanStepStatus::InProgress),
     TransitionRule::new(PlanStepStatus::Edited, PlanStepOp::Start, PlanStepStatus::InProgress),
     TransitionRule::new(PlanStepStatus::Pending, PlanStepOp::Edit, PlanStepStatus::Edited),

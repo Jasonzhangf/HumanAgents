@@ -16,7 +16,7 @@ pub enum BugOp {
     Audit,
 }
 
-const ALL_BUG_OPS: &[BugOp] = &[
+pub(crate) const ALL_BUG_OPS: &[BugOp] = &[
     BugOp::DispatchTicket,
     BugOp::StartProgress,
     BugOp::Resolve,
@@ -25,7 +25,7 @@ const ALL_BUG_OPS: &[BugOp] = &[
     BugOp::Audit,
 ];
 
-const BUG_TRANSITIONS: &[TransitionRule<BugStatus, BugOp>] = &[
+pub(crate) const BUG_TRANSITIONS: &[TransitionRule<BugStatus, BugOp>] = &[
     // DispatchTicket allowed in non-closed-like states
     TransitionRule::new(BugStatus::Open, BugOp::DispatchTicket, BugStatus::Open),
     TransitionRule::new(BugStatus::InProgress, BugOp::DispatchTicket, BugStatus::InProgress),

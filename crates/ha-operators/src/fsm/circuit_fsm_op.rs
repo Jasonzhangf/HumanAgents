@@ -15,7 +15,7 @@ pub enum CircuitOp {
     ResetToUnknown,
 }
 
-const ALL_CIRCUIT_OPS: &[CircuitOp] = &[
+pub(crate) const ALL_CIRCUIT_OPS: &[CircuitOp] = &[
     CircuitOp::RouteRequest,
     CircuitOp::RecordSuccess,
     CircuitOp::RecordFailure,
@@ -23,7 +23,7 @@ const ALL_CIRCUIT_OPS: &[CircuitOp] = &[
     CircuitOp::ResetToUnknown,
 ];
 
-const CIRCUIT_TRANSITIONS: &[TransitionRule<CircuitState, CircuitOp>] = &[
+pub(crate) const CIRCUIT_TRANSITIONS: &[TransitionRule<CircuitState, CircuitOp>] = &[
     TransitionRule::new(CircuitState::Unknown, CircuitOp::RouteRequest, CircuitState::Unknown),
     TransitionRule::new(CircuitState::Healthy, CircuitOp::RouteRequest, CircuitState::Healthy),
     TransitionRule::new(CircuitState::Degraded, CircuitOp::RouteRequest, CircuitState::Degraded),

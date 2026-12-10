@@ -102,6 +102,95 @@ where
     Ok(())
 }
 
+/// Exhaustive whitebox matrix verifier for any table-driven FSM:
+/// 1. Validates table integrity (`validate_transition_table`: zero duplicate `(from, op)` keys, all states/ops registered).
+/// 2. Verifies EVERY `(state, op)` cell in the Cartesian product `all_states × all_ops`:
+///    - Legal cells (`table_is_op_enabled == true`) MUST report `enabled == true`.
+///    - Illegal cells (`table_is_op_enabled == false`) MUST report `enabled == false` with a non-empty refusal reason.
+#[cfg(test)]
+pub fn verify_fsm_table_matrix<S, Op, FEnabled>(
+    name: &str,
+    all_states: &[S],
+    all_ops: &[Op],
+    rules: &[TransitionRule<S, Op>],
+    enabled_fn: FEnabled,
+) where
+    S: Copy + Eq + std::fmt::Debug,
+    Op: Copy + Eq + std::fmt::Debug,
+    FEnabled: Fn(S) -> Vec<EnabledOp<Op>>,
+{
+    validate_transition_table(all_states, all_ops, rules)
+        .unwrap_or_else(|e| panic!("[{name}] table integrity failed: {e}"));
+    for &state in all_states {
+        let ops = enabled_fn(state);
+        assert_eq!(
+            ops.len(),
+            all_ops.len(),
+            "[{name}] state {:?} returned {} ops, expected {}",
+            state,
+            ops.len(),
+            all_ops.len()
+        );
+        for &op in all_ops {
+            let expected_enabled = table_is_op_enabled(state, op, rules);
+            let entry = ops
+                .iter()
+                .find(|o| o.op == op)
+                .unwrap_or_else(|| panic!("[{name}] state {:?} missing op {:?}", state, op));
+            assert_eq!(
+                entry.enabled, expected_enabled,
+                "[{name}] cell ({:?}, {:?}) enabled mismatch",
+                state, op
+            );
+            if !expected_enabled {
+                let reason = entry.reason.as_deref().unwrap_or("").trim();
+                assert!(
+                    !reason.is_empty(),
+                    "[{name}] denied cell ({:?}, {:?}) must provide an explicit refusal reason",
+                    state,
+                    op
+                );
+            }
+        }
+    }
+}
+
+/// Verifies that an explicit `Unknown` state is strictly Fail-Closed:
+/// ONLY `allowed_recovery_ops` are enabled; every other op is disabled with a non-empty refusal reason.
+#[cfg(test)]
+pub fn verify_unknown_state_fail_closed<S, Op, FEnabled>(
+    name: &str,
+    unknown_state: S,
+    allowed_recovery_ops: &[Op],
+    all_ops: &[Op],
+    enabled_fn: FEnabled,
+) where
+    S: Copy + Eq + std::fmt::Debug,
+    Op: Copy + Eq + std::fmt::Debug,
+    FEnabled: Fn(S) -> Vec<EnabledOp<Op>>,
+{
+    let ops = enabled_fn(unknown_state);
+    for &op in all_ops {
+        let expect_allowed = allowed_recovery_ops.contains(&op);
+        let entry = ops
+            .iter()
+            .find(|o| o.op == op)
+            .unwrap_or_else(|| panic!("[{name}] Unknown state missing op {:?}", op));
+        assert_eq!(
+            entry.enabled, expect_allowed,
+            "[{name}] Unknown state op {:?} expected enabled={}",
+            op, expect_allowed
+        );
+        if !expect_allowed {
+            assert!(
+                !entry.reason.as_deref().unwrap_or("").trim().is_empty(),
+                "[{name}] Unknown state denied op {:?} must have explicit refusal reason",
+                op
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

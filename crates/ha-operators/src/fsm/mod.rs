@@ -26,6 +26,8 @@ pub mod pause_fsm_op;
 pub mod plan_step_fsm_op;
 pub mod stall_watchdog_op;
 pub mod table_engine;
+#[cfg(test)]
+mod table_matrix_tests;
 pub mod task_fsm_op;
 pub mod ticket_fsm_op;
 pub mod ticket_holder_watchdog_op;

@@ -170,7 +170,7 @@ pub fn is_ticket_terminal(status: TicketStatus) -> bool {
     matches!(status, TicketStatus::Resolved | TicketStatus::Rejected)
 }
 
-const ALL_TICKET_OPS: &[TicketOp] = &[
+pub(crate) const ALL_TICKET_OPS: &[TicketOp] = &[
     TicketOp::Triage,
     TicketOp::StartProgress,
     TicketOp::DispatchTask,
@@ -178,7 +178,7 @@ const ALL_TICKET_OPS: &[TicketOp] = &[
     TicketOp::Reject,
 ];
 
-const TICKET_TRANSITIONS: &[TransitionRule<TicketStatus, TicketOp>] = &[
+pub(crate) const TICKET_TRANSITIONS: &[TransitionRule<TicketStatus, TicketOp>] = &[
     TransitionRule::new(TicketStatus::Open, TicketOp::Triage, TicketStatus::Triaged),
     TransitionRule::new(TicketStatus::Open, TicketOp::StartProgress, TicketStatus::InProgress),
     TransitionRule::new(TicketStatus::Triaged, TicketOp::StartProgress, TicketStatus::InProgress),

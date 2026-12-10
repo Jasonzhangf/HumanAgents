@@ -115,7 +115,7 @@ pub enum TurnErrorDecision {
     FailTerminal,
 }
 
-const ALL_TURN_OPS: &[TurnOp] = &[
+pub(crate) const ALL_TURN_OPS: &[TurnOp] = &[
     TurnOp::CompactContext,
     TurnOp::CallModel,
     TurnOp::ExecuteTools,
@@ -124,7 +124,7 @@ const ALL_TURN_OPS: &[TurnOp] = &[
     TurnOp::Finalize,
 ];
 
-const TURN_TRANSITIONS: &[TransitionRule<TurnLoopState, TurnOp>] = &[
+pub(crate) const TURN_TRANSITIONS: &[TransitionRule<TurnLoopState, TurnOp>] = &[
     TransitionRule::new(TurnLoopState::Preparing, TurnOp::CompactContext, TurnLoopState::Preparing),
     TransitionRule::new(TurnLoopState::CallingModel, TurnOp::CompactContext, TurnLoopState::CallingModel),
     TransitionRule::new(TurnLoopState::Preparing, TurnOp::CallModel, TurnLoopState::CallingModel),

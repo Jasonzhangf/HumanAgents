@@ -84,17 +84,19 @@ pub fn fold_bug_journal(
             "bug.reopened" => {
                 if let Some(bid) = str_f("bugId") {
                     if let Some(rec) = by_id.get_mut(&bid) {
-                        // State-machine law: only a terminal (Resolved/Closed) bug can transition
-                        // into Reopened and increment `reopen_count`. Duplicate `bug.reopened`
-                        // events on an already-active bug append evidence without inflating count.
-                        let was_closed_like = rec.status.is_closed_like();
-                        if was_closed_like {
+                        // State-machine law: consult the canonical BugFSM transition table
+                        // (Resolved, Closed, or Unknown can transition into Reopened and
+                        // increment `reopen_count`). Duplicate `bug.reopened` events on an
+                        // already-active bug append evidence without inflating count.
+                        let can_reopen =
+                            crate::fsm::is_bug_op_enabled(rec.status, crate::fsm::BugOp::Reopen);
+                        if can_reopen {
                             rec.status = BugStatus::Reopened;
                             rec.reopen_count = rec.reopen_count.saturating_add(1);
                             rec.resolution = None;
                         }
                         if let Some(reason) = str_f("reason").filter(|s| !s.trim().is_empty()) {
-                            let tag = if was_closed_like {
+                            let tag = if can_reopen {
                                 format!("[Reopen #{}] {}", rec.reopen_count, reason.trim())
                             } else {
                                 reason.trim().to_string()

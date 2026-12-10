@@ -105,7 +105,7 @@ pub struct TerminalEscalationPlan {
     pub parent_escalation_message: Option<String>,
 }
 
-const ALL_ERROR_OPS: &[ErrorOp] = &[
+pub(crate) const ALL_ERROR_OPS: &[ErrorOp] = &[
     ErrorOp::Retry,
     ErrorOp::Failover,
     ErrorOp::InjectToolBreakerNudge,
@@ -115,7 +115,7 @@ const ALL_ERROR_OPS: &[ErrorOp] = &[
     ErrorOp::FailTerminal,
 ];
 
-const ERROR_TRANSITIONS: &[TransitionRule<ErrorHandlingState, ErrorOp>] = &[
+pub(crate) const ERROR_TRANSITIONS: &[TransitionRule<ErrorHandlingState, ErrorOp>] = &[
     TransitionRule::new(ErrorHandlingState::Idle, ErrorOp::Retry, ErrorHandlingState::Retrying),
     TransitionRule::new(ErrorHandlingState::Retrying, ErrorOp::Retry, ErrorHandlingState::Retrying),
     TransitionRule::new(ErrorHandlingState::Idle, ErrorOp::Failover, ErrorHandlingState::FailingOver),

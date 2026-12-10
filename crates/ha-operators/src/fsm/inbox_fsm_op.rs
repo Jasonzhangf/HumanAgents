@@ -16,8 +16,8 @@ pub enum InboxOp {
     Dismiss,
 }
 
-const ALL_INBOX_OPS: &[InboxOp] = &[InboxOp::Claim, InboxOp::Release, InboxOp::Complete, InboxOp::Dismiss];
-const INBOX_TRANSITIONS: &[TransitionRule<InboxItemStatus, InboxOp>] = &[
+pub(crate) const ALL_INBOX_OPS: &[InboxOp] = &[InboxOp::Claim, InboxOp::Release, InboxOp::Complete, InboxOp::Dismiss];
+pub(crate) const INBOX_TRANSITIONS: &[TransitionRule<InboxItemStatus, InboxOp>] = &[
     TransitionRule::new(InboxItemStatus::Queued, InboxOp::Claim, InboxItemStatus::Claimed),
     TransitionRule::new(InboxItemStatus::Queued, InboxOp::Complete, InboxItemStatus::Done),
     TransitionRule::new(InboxItemStatus::Queued, InboxOp::Dismiss, InboxItemStatus::Dismissed),

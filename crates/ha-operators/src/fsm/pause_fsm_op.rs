@@ -18,8 +18,8 @@ pub enum PauseOp {
     Resume,
 }
 
-const ALL_PAUSE_OPS: &[PauseOp] = &[PauseOp::Pause, PauseOp::Resume];
-const PAUSE_TRANSITIONS: &[TransitionRule<PauseStatus, PauseOp>] = &[
+pub(crate) const ALL_PAUSE_OPS: &[PauseOp] = &[PauseOp::Pause, PauseOp::Resume];
+pub(crate) const PAUSE_TRANSITIONS: &[TransitionRule<PauseStatus, PauseOp>] = &[
     TransitionRule::new(PauseStatus::Active, PauseOp::Pause, PauseStatus::Paused),
     TransitionRule::new(PauseStatus::Paused, PauseOp::Resume, PauseStatus::Active),
 ];

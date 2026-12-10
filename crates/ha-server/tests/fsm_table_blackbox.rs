@@ -1,0 +1,318 @@
+//! Real-HTTP Blackbox Table-Driven FSM Acceptance Suite.
+//!
+//! Spins up a real `ha-server` Axum HTTP router (`build_router`) backed by a real `KernelRuntime`
+//! and temporary `data_root`, executing declarative transition tables strictly through the public
+//! HTTP surface (`POST /api/op/{resource}/{id}`, `GET /api/bugs`, `GET /api/tasks/{id}`):
+//! 1. Task lifecycle & illegal-edge zero-side-effect matrix
+//! 2. Bug lifecycle, strict field validation, & availableOperations projection matrix
+//! 3. Unknown resource / unknown op Fail-Closed matrix
+//! 4. Persisted corrupted/unknown journal status recovery blackbox (`BugStatus::Unknown` -> `reopen`)
+
+use axum::http::StatusCode;
+use ha_config::{resolve_kernel_config, ConfigOverrides};
+use ha_operators::task_ops::TaskCreateInput;
+use ha_runtime::{CreateTrustLevel, KernelRuntime};
+use ha_server::build_router;
+use serde_json::{json, Value};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+struct TestServer {
+    base: String,
+    rt: Arc<KernelRuntime>,
+    dir: PathBuf,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        self.handle.abort();
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+async fn boot_real_server() -> TestServer {
+    let dir = std::env::temp_dir().join(format!("ha-fsm-bb-{}", uuid::Uuid::new_v4().simple()));
+    let ui_dir = dir.join("ui");
+    fs::create_dir_all(&ui_dir).unwrap();
+    fs::write(ui_dir.join("index.html"), "<!doctype html><title>HA</title>").unwrap();
+
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, true);
+    let app = build_router(Arc::clone(&rt), ui_dir);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    TestServer {
+        base: format!("http://{addr}"),
+        rt,
+        dir,
+        handle,
+    }
+}
+
+struct OpStep<'a> {
+    label: &'a str,
+    resource: &'a str,
+    op: &'a str,
+    payload: Value,
+    expect_http: StatusCode,
+}
+
+async fn exec_op(
+    client: &reqwest::Client,
+    base: &str,
+    resource: &str,
+    id: &str,
+    op: &str,
+    mut payload: Value,
+) -> (StatusCode, Value) {
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("op".into(), json!(op));
+    }
+    let resp = client
+        .post(format!("{base}/api/op/{resource}/{id}"))
+        .json(&payload)
+        .send()
+        .await
+        .unwrap();
+    let status = resp.status();
+    let body: Value = resp.json().await.unwrap_or(json!({}));
+    (status, body)
+}
+
+#[tokio::test]
+async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown() {
+    let srv = boot_real_server().await;
+    let client = reqwest::Client::new();
+
+    // ---- Table 1: Task Lifecycle Matrix via POST /api/op/task/{id} ----
+    let task = srv
+        .rt
+        .create_task(
+            TaskCreateInput {
+                title: "Blackbox FSM Task".into(),
+                directive: "Run table test".into(),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let tid = task.snapshot.task_id.clone();
+
+    let task_table = [
+        OpStep {
+            label: "illegal reopen on live Created task",
+            resource: "task",
+            op: "reopen",
+            payload: json!({}),
+            expect_http: StatusCode::BAD_REQUEST,
+        },
+        OpStep {
+            label: "legal stop on live task",
+            resource: "task",
+            op: "stop",
+            payload: json!({ "reason": "blackbox-stop" }),
+            expect_http: StatusCode::OK,
+        },
+        OpStep {
+            label: "illegal resume on Stopped task (zero side effects)",
+            resource: "task",
+            op: "resume",
+            payload: json!({}),
+            expect_http: StatusCode::BAD_REQUEST,
+        },
+        OpStep {
+            label: "legal archive on Stopped task",
+            resource: "task",
+            op: "archive",
+            payload: json!({}),
+            expect_http: StatusCode::OK,
+        },
+        OpStep {
+            label: "legal unarchive on archived task",
+            resource: "task",
+            op: "unarchive",
+            payload: json!({}),
+            expect_http: StatusCode::OK,
+        },
+        OpStep {
+            label: "legal reopen on Stopped task",
+            resource: "task",
+            op: "reopen",
+            payload: json!({}),
+            expect_http: StatusCode::OK,
+        },
+        OpStep {
+            label: "reject task/close missing required actor",
+            resource: "task",
+            op: "close",
+            payload: json!({ "note": "missing actor" }),
+            expect_http: StatusCode::BAD_REQUEST,
+        },
+        OpStep {
+            label: "legal task/close with explicit actor",
+            resource: "task",
+            op: "close",
+            payload: json!({ "actor": "user", "note": "closed cleanly" }),
+            expect_http: StatusCode::OK,
+        },
+    ];
+
+    for step in &task_table {
+        let (code, body) = exec_op(&client, &srv.base, step.resource, &tid, step.op, step.payload.clone()).await;
+        assert_eq!(
+            code, step.expect_http,
+            "Task table step `{}` failed: status={code}, body={body}",
+            step.label
+        );
+    }
+
+    // ---- Table 2: Bug Lifecycle + Strict Validation Matrix via POST /api/op/bug/{id} ----
+    let bug = srv
+        .rt
+        .create_bug(
+            None,
+            ha_types::BugKind::Bug,
+            "Blackbox FSM Bug",
+            "Repro steps",
+            Some("p1"),
+            Some("test"),
+            vec![],
+            vec![],
+            "user",
+        )
+        .unwrap();
+    let bid = bug.bug_id.clone();
+
+    let bug_table = [
+        OpStep {
+            label: "reject bug/reopen missing required reason",
+            resource: "bug",
+            op: "reopen",
+            payload: json!({}),
+            expect_http: StatusCode::BAD_REQUEST,
+        },
+        OpStep {
+            label: "reject bug/update with unknown status string",
+            resource: "bug",
+            op: "update",
+            payload: json!({ "status": "bogus_status_v99" }),
+            expect_http: StatusCode::BAD_REQUEST,
+        },
+        OpStep {
+            label: "legal bug/update Open -> Resolved",
+            resource: "bug",
+            op: "update",
+            payload: json!({ "status": "resolved", "resolution": "fixed in blackbox" }),
+            expect_http: StatusCode::OK,
+        },
+        OpStep {
+            label: "legal bug/reopen Resolved -> Reopened with explicit reason",
+            resource: "bug",
+            op: "reopen",
+            payload: json!({ "reason": "regression verified" }),
+            expect_http: StatusCode::OK,
+        },
+    ];
+
+    for step in &bug_table {
+        let (code, body) = exec_op(&client, &srv.base, step.resource, &bid, step.op, step.payload.clone()).await;
+        assert_eq!(
+            code, step.expect_http,
+            "Bug table step `{}` failed: status={code}, body={body}",
+            step.label
+        );
+        if step.op == "update" && step.expect_http == StatusCode::OK {
+            let ops = body["bug"]["availableOperations"].as_array().expect("availableOperations projected");
+            assert!(ops.iter().any(|o| o["op"] == "reopen" && o["enabled"] == true));
+            assert!(ops.iter().any(|o| o["op"] == "dispatch_ticket" && o["enabled"] == false));
+        }
+        if step.op == "reopen" && step.expect_http == StatusCode::OK {
+            assert_eq!(body["bug"]["status"], "reopened");
+            assert!(body["bug"]["resolution"].is_null());
+            assert_eq!(body["bug"]["reopenCount"], 1);
+        }
+    }
+
+    // ---- Table 3: Unknown Resource / Unknown Op Fail-Closed Matrix ----
+    for (res, id, op) in [
+        ("unknown_resource", "id-1", "stop"),
+        ("task", tid.as_str(), "nonexistent_op"),
+        ("bug", bid.as_str(), ""),
+        ("design", "d-1", "deliver_bug"),
+    ] {
+        let (code, body) = exec_op(&client, &srv.base, res, id, op, json!({})).await;
+        assert_eq!(
+            code,
+            StatusCode::BAD_REQUEST,
+            "Unknown/invalid ({res}, {op}) must fail closed with 400, got {code}: {body}"
+        );
+    }
+
+    // ---- Table 4: Persisted Corrupted/Unknown Bug Status Recovery Blackbox ----
+    let bugs_journal = srv.dir.join("bugs.jsonl");
+    let mut corrupt_data = std::collections::BTreeMap::new();
+    for (k, v) in [
+        ("bugId", json!("BUG-CORRUPT-001")),
+        ("projectId", json!("global")),
+        ("kind", json!("bug")),
+        ("title", json!("Corrupted Status Record")),
+        ("description", json!("Persisted unknown status from future version")),
+        ("status", json!("corrupted_future_v99")),
+        ("source", json!("test")),
+        ("reopenCount", json!(0)),
+        ("createdBy", json!("test")),
+        ("createdAt", json!("2026-12-09T00:00:00Z")),
+        ("updatedAt", json!("2026-12-09T00:00:00Z")),
+    ] {
+        corrupt_data.insert(k.to_string(), v);
+    }
+    srv.rt
+        .store
+        .append(&bugs_journal, "bug.created", corrupt_data)
+        .unwrap();
+
+    let list_resp: Value = client
+        .get(format!("{}/api/bugs?includeClosed=true", srv.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let corrupt_bug = list_resp["bugs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["bugId"] == "BUG-CORRUPT-001")
+        .expect("corrupted unknown status bug must NOT be silently dropped");
+    assert_eq!(corrupt_bug["status"], "unknown");
+    let c_ops = corrupt_bug["availableOperations"].as_array().unwrap();
+    assert!(c_ops.iter().any(|o| o["op"] == "dispatch_ticket" && o["enabled"] == false));
+    assert!(c_ops.iter().any(|o| o["op"] == "resolve" && o["enabled"] == false));
+    assert!(c_ops.iter().any(|o| o["op"] == "reopen" && o["enabled"] == true));
+    assert!(c_ops.iter().any(|o| o["op"] == "close" && o["enabled"] == true));
+
+    // Recover the Unknown bug cleanly via POST /api/op/bug/BUG-CORRUPT-001
+    let (rec_code, rec_body) = exec_op(
+        &client,
+        &srv.base,
+        "bug",
+        "BUG-CORRUPT-001",
+        "reopen",
+        json!({ "reason": "recover unknown status" }),
+    )
+    .await;
+    assert_eq!(rec_code, StatusCode::OK, "recovering Unknown bug via reopen must succeed: {rec_body}");
+    assert_eq!(rec_body["bug"]["status"], "reopened");
+}

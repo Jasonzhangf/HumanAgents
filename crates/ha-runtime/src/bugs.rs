@@ -275,7 +275,7 @@ impl KernelRuntime {
         let Some(existing) = self.get_bug(bug_id) else {
             return Err(KernelError::Invalid(format!("bug not found: {bug_id}")));
         };
-        if !existing.status.is_closed_like() {
+        if !ha_operators::fsm::is_bug_op_enabled(existing.status, ha_operators::fsm::BugOp::Reopen) {
             return self.update_bug(&existing.bug_id, None, Some(reason), evidence, None, None, updated_by);
         }
         let mut data = BTreeMap::new();
