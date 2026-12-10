@@ -416,6 +416,7 @@ async function refreshAll() {
         pendingMemoryTotal: globalMemCount,
         pendingMemoryByProject: memByProj,
       });
+      setPendingUpdateHint(false);
       renderSidebar(els.globalProjListEl, els.workspaceTreeEl);
       if (state.expandedRemoteNodes?.size > 0) {
         for (const nid of state.expandedRemoteNodes) {
@@ -527,21 +528,52 @@ manualRefreshBtn?.addEventListener('click', async () => {
 });
 
 const sse = apiClient.openEventStream('/api/events');
-// Never auto-refresh or wipe the user's current DOM/folds/scroll in the background;
-// only surface a non-intrusive indicator on the manual Refresh button.
-sse.addEventListener('snapshot', () => { setPendingUpdateHint(true); });
+// @table:events object=UiSseRefresh module=ui_app
+// Declarative table of backend state-transition SSE events that must trigger a debounced
+// background refresh so finished/transitioned tasks never appear stuck in "忙碌/执行中".
+const SSE_AUTO_REFRESH_EVENT_KINDS = Object.freeze(new Set([
+  'task.created',
+  'task.updated',
+  'task.queued',
+  'task.started',
+  'task.closed',
+  'task.reopened',
+  'task.stopped',
+  'task.failed',
+  'task.succeeded',
+  'task.state_anomaly',
+  'checkpoint',
+  'turn.ended',
+  'approval.created',
+  'approval.resolved',
+  'ticket.created',
+  'ticket.updated',
+  'ticket.resolved',
+  'ticket.rejected',
+  'timer.fired',
+  'policy_table.updated',
+  'policy_table.reset',
+]));
+
+sse.addEventListener('snapshot', () => {
+  if (!document.hidden) scheduleBackgroundRefresh(400);
+});
 sse.addEventListener('update', (ev) => {
   if (!document.hidden) setPendingUpdateHint(true);
   if (!ev?.data) return;
   try {
     const parsed = JSON.parse(ev.data);
-    if (parsed?.kind === 'providers.updated') {
+    const kind = String(parsed?.kind || '');
+    if (!document.hidden && SSE_AUTO_REFRESH_EVENT_KINDS.has(kind)) {
+      scheduleBackgroundRefresh(600);
+    }
+    if (kind === 'providers.updated') {
       window.dispatchEvent(new CustomEvent('ha:providers-updated', { detail: parsed?.data || {} }));
     }
-    if (parsed?.kind === 'daemon.update_ready') {
+    if (kind === 'daemon.update_ready') {
       window.dispatchEvent(new CustomEvent('ha:daemon-update-ready', { detail: parsed?.data || {} }));
     }
-    if (parsed?.kind === 'vault.credential_required' && parsed?.data) {
+    if (kind === 'vault.credential_required' && parsed?.data) {
       const payload = parsed.data;
       void lazyOpenVaultModal({
         deviceKey: payload.deviceKey || '',
