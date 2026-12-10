@@ -586,7 +586,7 @@ impl KernelRuntime {
 
         let mut wake_grouped_by_holder: std::collections::BTreeMap<
             String,
-            (String, Vec<ha_types::TicketRecord>),
+            (String, Vec<(ha_types::TicketRecord, String)>),
         > = std::collections::BTreeMap::new();
         let mut report_provider_hits: Vec<(ha_types::TicketRecord, String, ProviderErrHit)> =
             Vec::new();
@@ -722,19 +722,16 @@ impl KernelRuntime {
 
             match ha_operators::fsm::evaluate_ticket_holder_watchdog(&facts) {
                 Some(ha_operators::fsm::TicketHolderWatchdogOp::WakeHolder) => {
-                    let wake_key = format!("orphan_ticket:{}", tkt.ticket_id);
-                    self.write_state().patrol_woken_parents.insert(
-                        wake_key,
-                        ha_operators::fsm::format_holder_wake_marker(
-                            wake_count.saturating_add(1),
-                            now_secs,
-                        ),
+                    // Commit the already-decided wake marker only after inbox persistence.
+                    let next_marker = ha_operators::fsm::format_holder_wake_marker(
+                        wake_count.saturating_add(1),
+                        now_secs,
                     );
                     wake_grouped_by_holder
                         .entry(holder)
                         .or_insert_with(|| (tkt.project_id.clone(), Vec::new()))
                         .1
-                        .push(tkt);
+                        .push((tkt, next_marker));
                 }
                 Some(ha_operators::fsm::TicketHolderWatchdogOp::ReportProviderErrorToCeo) => {
                     let hit = provider_err_hit.expect("guaranteed by FSM facts");
@@ -759,7 +756,7 @@ impl KernelRuntime {
         for (holder, (proj_id, tkts)) in wake_grouped_by_holder {
             let list_block = tkts
                 .iter()
-                .map(|t| {
+                .map(|(t, _)| {
                     format!(
                         "- {} [{:?}]：{}（指派：{}）",
                         t.ticket_id, t.status, t.title, t.assignee_agent_key
@@ -772,7 +769,7 @@ impl KernelRuntime {
                 tkts.len(),
                 list_block
             );
-            let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+            if let Err(e) = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
                 target_agent_key: holder.clone(),
                 project_id: Some(proj_id.clone()),
                 category: ha_types::InboxCategory::Watchdog,
@@ -782,8 +779,27 @@ impl KernelRuntime {
                 source: "framework-monitor".into(),
                 dedupe_key: Some(format!("orphan_tickets:{holder}")),
                 ref_task_id: None,
-                ref_ticket_id: tkts.first().map(|t| t.ticket_id.clone()),
-            });
+                ref_ticket_id: tkts.first().map(|(t, _)| t.ticket_id.clone()),
+            }) {
+                let ticket_ids = tkts
+                    .iter()
+                    .map(|(t, _)| t.ticket_id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                eprintln!(
+                    "[ha-runtime] inspect_task_anomalies orphan ticket inbox enqueue failed for holder={holder} project={proj_id} tickets={ticket_ids}: {e}"
+                );
+                continue;
+            }
+            {
+                let mut st = self.write_state();
+                for (t, next_marker) in &tkts {
+                    st.patrol_woken_parents.insert(
+                        format!("orphan_ticket:{}", t.ticket_id),
+                        next_marker.clone(),
+                    );
+                }
+            }
             if self.wake_idle_ticket_holder(
                 &holder,
                 Some(&proj_id),
@@ -792,7 +808,7 @@ impl KernelRuntime {
             ) {
                 enqueued_holder_wake = true;
             }
-            for t in tkts {
+            for (t, _) in tkts {
                 woken_orphan_tickets.push(t.ticket_id);
             }
         }

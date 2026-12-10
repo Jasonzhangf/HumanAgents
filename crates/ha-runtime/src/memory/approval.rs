@@ -78,7 +78,9 @@ impl KernelRuntime {
     /// abstractions, reusable methods, and architecture rules proposed by the Memory Agent belong
     /// in the approval queue.
     pub fn run_daily_midnight_consolidation(&self) -> Option<MemoryEntry> {
-        let _ = self.record_periodic_host_resource_summary("midnight_consolidation");
+        // The Option is prompt text, not a persistence receipt; system_metrics.rs records the
+        // real archive failures, so this entry point only requests the sample archive.
+        self.record_periodic_host_resource_summary("midnight_consolidation");
         None
     }
 
@@ -100,8 +102,15 @@ impl KernelRuntime {
                     .map(|target| (target - now).num_seconds().max(60) as u64)
                     .unwrap_or(86_400);
                 tokio::time::sleep(std::time::Duration::from_secs(wait_secs)).await;
-                let _ = rt.run_daily_backup();
-                let _ = rt.run_daily_midnight_consolidation();
+                if let Err(e) = rt.run_daily_backup() {
+                    eprintln!(
+                        "[ha-runtime] midnight run_daily_backup failed for {}: {e}",
+                        rt.config.data_root.display()
+                    );
+                }
+                // Currently always returns None and only triggers the resource recording above;
+                // it never proposes memory automatically.
+                rt.run_daily_midnight_consolidation();
             }
         });
     }
@@ -189,22 +198,22 @@ impl KernelRuntime {
         self: &std::sync::Arc<Self>,
         closed: &ha_types::TaskSnapshot,
         outcome: &str,
-    ) -> Option<String> {
+    ) -> Result<Option<String>, crate::KernelError> {
         if outcome != "succeeded" {
-            return None;
+            return Ok(None);
         }
         if closed.parent_task_id.is_some() {
-            return None;
+            return Ok(None);
         }
         if closed.creator_id.as_deref() != Some("user") {
-            return None;
+            return Ok(None);
         }
         // Only major/root tasks enqueue into Memory Agent's inbox; skip small subagent child tasks.
         if closed.parent_task_id.is_some() || closed.subagent_role.is_some() {
-            return None;
+            return Ok(None);
         }
         if closed.skips_memory_curation() {
-            return None;
+            return Ok(None);
         }
         let marker = format!("[记忆审计:{}]", closed.task_id);
         {
@@ -214,7 +223,7 @@ impl KernelRuntime {
                 .values()
                 .any(|t| !t.archived && t.title.starts_with(&marker))
             {
-                return None;
+                return Ok(None);
             }
         }
         let proj_id = closed
@@ -271,7 +280,7 @@ impl KernelRuntime {
             closed.title, closed.task_id, outcome, summary, erp_friction_block, user_signal_block, host_resource_block, memory_agent_key
         );
         // Always enqueue into Memory Agent's Priority Inbox (`Memory` / `P2`) first.
-        let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+        self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
             target_agent_key: memory_agent_key.clone(),
             project_id: Some(proj_id.clone()),
             category: ha_types::InboxCategory::Memory,
@@ -282,7 +291,7 @@ impl KernelRuntime {
             dedupe_key: Some(format!("memory_task:{}", closed.task_id)),
             ref_task_id: Some(closed.task_id.clone()),
             ref_ticket_id: closed.ticket_id.clone(),
-        });
+        })?;
         // Memory Agent is strictly SINGLE-CONCURRENCY: if it is already running/queued,
         // keep the new item queued in its inbox so Memory Agent sees multiple items together
         // and decides whether to batch or process sequentially without spawning concurrent tasks.
@@ -301,7 +310,7 @@ impl KernelRuntime {
             })
         };
         if memory_busy {
-            return None;
+            return Ok(None);
         }
         let created = self
             .create_task(
@@ -319,9 +328,8 @@ impl KernelRuntime {
                 },
                 true,
             CreateTrustLevel::Internal,
-            )
-            .ok()?;
-        Some(created.snapshot.task_id)
+            )?;
+        Ok(Some(created.snapshot.task_id))
     }
 
     /// Post-task Layer 1 stream memory recorder:
@@ -558,7 +566,11 @@ impl KernelRuntime {
         let Some(entry) = target else {
             return Ok(None);
         };
-        let _ = self.resolve_pending_memory(id, false);
+        if !self.resolve_pending_memory(id, false) {
+            return Err(crate::KernelError::Invalid(format!(
+                "failed to remove pending memory {id} before revision"
+            )));
+        }
         let pid = entry
             .get("projectId")
             .and_then(|v| v.as_str())
@@ -802,9 +814,17 @@ impl KernelRuntime {
         close_map.insert("outcome".into(), Value::String(outcome.to_string()));
         close_map.insert("summary".into(), Value::String(trimmed.to_string()));
         close_map.insert("closedBy".into(), Value::String("framework-memory-reviewer".into()));
-        let _ = self
+        // `true` means the dedicated reviewer callback was recognized and consumed, not that
+        // this audit journal write succeeded; the original append error stays visible.
+        if let Err(e) = self
             .store
-            .append(&self.store.journal_path(&snap.task_id), "task.closed", close_map);
+            .append(&self.store.journal_path(&snap.task_id), "task.closed", close_map)
+        {
+            eprintln!(
+                "[ha-runtime] complete_memory_independent_review task.closed failed for {}: {e}",
+                snap.task_id
+            );
+        }
         true
     }
 
@@ -986,7 +1006,9 @@ impl KernelRuntime {
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(debounce_secs)).await;
             if rt.rejection_reflection_gen.load(Ordering::SeqCst) == gen {
-                let _ = rt.trigger_rejection_habit_reflection();
+                // The background timer does not consume the task ID; the curation owner records
+                // real enqueue and watermark failures.
+                rt.trigger_rejection_habit_reflection();
             }
         });
     }
