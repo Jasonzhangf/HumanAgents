@@ -485,13 +485,11 @@ impl KernelRuntime {
             m.insert("approval".into(), v);
         }
 
-        let event_kind = if !requires_human {
-            "task.blocked"
+        let kind_event = ha_operators::fsm::lookup_approval_kind_event(kind.clone());
+        let event_kind = if requires_human {
+            kind_event.event_kind_on_human
         } else {
-            match kind {
-                ApprovalKind::Permission => "task.blocked",
-                ApprovalKind::Feedback => "task.waiting",
-            }
+            kind_event.event_kind_on_agent
         };
         self.store
             .append(&self.store.journal_path(task_id), event_kind, m)?;

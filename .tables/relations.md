@@ -1,8 +1,8 @@
 ---
 module: relations
 mode: manual
-updated_at: 2026-12-10T13:25:26Z
-verified_commit: 03ac1318d
+updated_at: 2026-12-10T13:36:44Z
+verified_commit: b70b98fdc
 source_paths:
   - crates/ha-runtime/src/bugs.rs
   - crates/ha-runtime/src/tickets.rs

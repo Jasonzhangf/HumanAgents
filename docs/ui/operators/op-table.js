@@ -323,6 +323,34 @@ export const PLAN_STEP_STATUS_META = Object.freeze({
   failed:      { openOnTerminal: false, icon: '<span class="plan-icon failed" aria-label="失败">!</span>', badge: '' },
 });
 
+// @table:ui object=Approval kind=approval_item_meta module=ui
+export const APPROVAL_ITEM_META = Object.freeze({
+  permission: { category: 'permission', label: '权限申请' },
+  decision:   { category: 'decision',   label: '方案裁决' },
+  task:       { category: 'task',       label: '任务确认' },
+});
+
+export function classifyApprovalItemKind(item) {
+  if (!item) return 'task';
+  if (APPROVAL_ITEM_META[item.kind]) return APPROVAL_ITEM_META[item.kind].category;
+  const opts = Array.isArray(item.options) ? item.options.filter((o) => String(o || '').trim()) : [];
+  return opts.length > 0 ? APPROVAL_ITEM_META.decision.category : APPROVAL_ITEM_META.task.category;
+}
+
+// @table:ui object=RoleScope kind=role_visibility_meta module=ui
+export const ROLE_VISIBILITY_META = Object.freeze({
+  ceo:      { canSeeForeignProjects: true,  canRouteCrossProject: true,  crossProjectCoordPolicy: 'unrestricted' },
+  explicit: { canSeeForeignProjects: false, canRouteCrossProject: false, crossProjectCoordPolicy: 'resource_conflict_or_explicit_user_request_only' },
+  implicit: { canSeeForeignProjects: false, canRouteCrossProject: false, crossProjectCoordPolicy: 'forbidden' },
+  memory:   { canSeeForeignProjects: false, canRouteCrossProject: false, crossProjectCoordPolicy: 'forbidden' },
+  patrol:   { canSeeForeignProjects: false, canRouteCrossProject: false, crossProjectCoordPolicy: 'forbidden' },
+  auditor:  { canSeeForeignProjects: false, canRouteCrossProject: false, crossProjectCoordPolicy: 'forbidden' },
+});
+
+export function lookupRoleVisibilityMeta(role) {
+  return ROLE_VISIBILITY_META[String(role || '').toLowerCase()] || ROLE_VISIBILITY_META.implicit;
+}
+
 export function isTaskActiveRun(taskOrStatus) {
   return Boolean(TASK_STATUS_META[statusOf(taskOrStatus)]?.activeRun);
 }

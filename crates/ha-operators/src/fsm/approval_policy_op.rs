@@ -880,6 +880,35 @@ pub fn lookup_scope_visibility(role: ConsoleAgentRole) -> &'static ScopeVisibili
         .expect("SCOPE_VISIBILITY_TABLE must cover all ConsoleAgentRole variants")
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalKindEventRow {
+    pub kind: ha_types::ApprovalKind,
+    pub event_kind_on_human: &'static str,
+    pub event_kind_on_agent: &'static str,
+}
+
+// @table:decisions module=approval_policy
+pub const APPROVAL_KIND_EVENT_TABLE: &[ApprovalKindEventRow] = &[
+    ApprovalKindEventRow {
+        kind: ha_types::ApprovalKind::Permission,
+        event_kind_on_human: "task.blocked",
+        event_kind_on_agent: "task.blocked",
+    },
+    ApprovalKindEventRow {
+        kind: ha_types::ApprovalKind::Feedback,
+        event_kind_on_human: "task.waiting",
+        event_kind_on_agent: "task.blocked",
+    },
+];
+
+pub fn lookup_approval_kind_event(kind: ha_types::ApprovalKind) -> &'static ApprovalKindEventRow {
+    APPROVAL_KIND_EVENT_TABLE
+        .iter()
+        .find(|r| r.kind == kind)
+        .expect("APPROVAL_KIND_EVENT_TABLE must cover all ApprovalKind variants")
+}
+
 /// Generates a human-readable Markdown table directly from `APPROVAL_AUTHORITY_TABLE`
 /// and `APPROVAL_RESOLUTION_TABLE`.
 pub fn export_approval_authority_matrix_markdown() -> String {

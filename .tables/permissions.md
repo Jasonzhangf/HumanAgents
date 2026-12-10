@@ -1,8 +1,8 @@
 ---
 module: permissions
 mode: manual
-updated_at: 2026-12-10T13:25:26Z
-verified_commit: 03ac1318d
+updated_at: 2026-12-10T13:36:44Z
+verified_commit: b70b98fdc
 source_paths:
   - crates/ha-config/src/tools.rs
   - crates/ha-operators/src/fsm/approval_policy_op.rs
@@ -57,6 +57,7 @@ source_paths:
 | auditor | agent | ask.agent | deny | readonly_auditor_isolation | crates/ha-operators/src/fsm/turn_tool_policy_op.rs:68 |
 | all_agents | agent | comm.inbox | allow | readonly_query | crates/ha-config/src/tools.rs:8 |
 | all_agents | agent | comm.send | allow | explicit_coalesce_only | crates/ha-config/src/tools.rs:8 |
+| explicit | agent | user.reply | allow | same_channel_reply | crates/ha-config/src/tools.rs:74 |
 | explicit | agent | qqbot.send | allow | configured_channel_only | crates/ha-config/src/tools.rs:74 |
 | all_agents | agent | scope.status | allow | readonly_query | crates/ha-config/src/tools.rs:8 |
 | explicit | agent | policy.manage | allow | explicit_or_ceo_policy | crates/ha-config/src/tools.rs:74 |
