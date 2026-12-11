@@ -5,6 +5,39 @@ use std::fs;
 use std::path::Path;
 
 use super::parse_toml::{parse_simple_toml, serialize_simple_toml};
+use super::SUBAGENT_ROLE_KEYS;
+
+// @table:config object=ProviderKindCanonical module=persist
+const PROVIDER_KIND_CANONICAL_TABLE: &[(&[&str], &str)] = &[
+    (&["codex-oauth", "codex"], "codex-oauth"),
+    (&["agy"], "agy"),
+    (&["http", "rcc"], "http"),
+];
+
+// @table:config object=ProviderOptStrField module=persist
+const PROVIDER_OPT_STR_FIELD_TABLE: &[(&str, fn(&ProviderPoolEntry) -> Option<&str>)] = &[
+    ("label", |e| e.label.as_deref()),
+    ("profile", |e| e.profile.as_deref()),
+    ("model", |e| e.model.as_deref()),
+    ("effort", |e| e.effort.as_deref()),
+    ("promptMode", |e| e.prompt_mode.as_deref()),
+];
+
+// @table:config object=SubagentOptStrField module=persist
+const SUBAGENT_OPT_STR_FIELD_TABLE: &[(&str, fn(&SubagentDefaultConfig) -> Option<&str>)] = &[
+    ("provider", |c| c.provider.as_deref()),
+    ("model", |c| c.model.as_deref()),
+    ("effort", |c| c.effort.as_deref()),
+    ("fallbackProvider", |c| c.fallback_provider.as_deref()),
+    ("fallbackModel", |c| c.fallback_model.as_deref()),
+    ("failoverStrategy", |c| c.failover_strategy.as_deref()),
+];
+
+fn insert_non_empty_str(map: &mut serde_json::Map<String, Value>, key: &str, raw: Option<&str>) {
+    if let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) {
+        map.insert(key.to_string(), Value::String(s.to_string()));
+    }
+}
 
 fn write_config_toml_atomic(
     data_root: &Path,
@@ -38,22 +71,20 @@ pub fn upsert_provider_in_config_toml(
     entry: &ProviderPoolEntry,
 ) -> Result<ProviderPoolEntry, String> {
     let clean_id = sanitize_provider_id(&entry.id)?;
-    let kind = match entry.kind.trim().to_ascii_lowercase().as_str() {
-        "codex-oauth" | "codex" => "codex-oauth".to_string(),
-        "agy" => "agy".to_string(),
-        "http" | "rcc" => "http".to_string(),
-        other => {
-            return Err(format!(
-                "unsupported provider kind: {other} (expected http|codex-oauth|agy)"
-            ))
-        }
-    };
+    let raw_kind = entry.kind.trim().to_ascii_lowercase();
+    let kind = PROVIDER_KIND_CANONICAL_TABLE
+        .iter()
+        .find_map(|(aliases, canon)| aliases.contains(&raw_kind.as_str()).then(|| (*canon).to_string()))
+        .ok_or_else(|| {
+            format!(
+                "unsupported provider kind: {raw_kind} (expected http|codex-oauth|agy)"
+            )
+        })?;
     let mut root = fs::read_to_string(data_root.join("config.toml"))
         .map(|raw| parse_simple_toml(&raw))
         .unwrap_or_default();
 
     let sec_key = format!("providers.{clean_id}");
-    // Preserve existing apiKey if caller omitted apiKey while editing an existing HTTP entry
     let existing_api_key = root
         .get(&sec_key)
         .and_then(|v| v.as_object())
@@ -72,14 +103,6 @@ pub fn upsert_provider_in_config_toml(
     let mut sec = serde_json::Map::new();
     sec.insert("kind".into(), Value::String(kind.clone()));
     sec.insert("enabled".into(), Value::Bool(entry.enabled));
-    if let Some(ref lbl) = entry
-        .label
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        sec.insert("label".into(), Value::String((*lbl).to_string()));
-    }
     if kind == "codex-oauth" {
         let proto = entry
             .protocol
@@ -87,86 +110,38 @@ pub fn upsert_provider_in_config_toml(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("codex-responses");
-        sec.insert("protocol".into(), Value::String(proto.to_string()));
         let url = entry
             .base_url
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("https://chatgpt.com/backend-api");
+        sec.insert("protocol".into(), Value::String(proto.to_string()));
         sec.insert("baseUrl".into(), Value::String(url.to_string()));
     } else {
-        if let Some(ref proto) = entry
-            .protocol
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            sec.insert("protocol".into(), Value::String((*proto).to_string()));
-        }
-        if let Some(ref url) = entry
-            .base_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            sec.insert("baseUrl".into(), Value::String((*url).to_string()));
-        }
+        insert_non_empty_str(&mut sec, "protocol", entry.protocol.as_deref());
+        insert_non_empty_str(&mut sec, "baseUrl", entry.base_url.as_deref());
     }
-    if let Some(ref key) = final_api_key {
-        sec.insert("apiKey".into(), Value::String(key.clone()));
+    insert_non_empty_str(&mut sec, "apiKey", final_api_key.as_deref());
+    for &(toml_key, getter) in PROVIDER_OPT_STR_FIELD_TABLE {
+        insert_non_empty_str(&mut sec, toml_key, getter(entry));
     }
-    if let Some(ref prof) = entry
-        .profile
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        sec.insert("profile".into(), Value::String((*prof).to_string()));
-    }
-    if let Some(ref model) = entry
-        .model
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        sec.insert("model".into(), Value::String((*model).to_string()));
-    }
-    let clean_models: Vec<String> = entry
+    let clean_models: Vec<Value> = entry
         .models
         .iter()
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
+        .map(|s| Value::String(s.to_string()))
         .collect();
     if !clean_models.is_empty() {
-        sec.insert(
-            "models".into(),
-            Value::Array(clean_models.iter().cloned().map(Value::String).collect()),
-        );
+        sec.insert("models".into(), Value::Array(clean_models));
     }
     if !entry.headers.is_empty() {
         if let Ok(hj) = serde_json::to_string(&entry.headers) {
             sec.insert("headersJson".into(), Value::String(hj));
         }
     }
-    if let Some(ref effort) = entry
-        .effort
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        sec.insert("effort".into(), Value::String((*effort).to_string()));
-    }
-    if let Some(ref pm) = entry
-        .prompt_mode
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        sec.insert("promptMode".into(), Value::String((*pm).to_string()));
-    }
-    if let Some(ref csp) = entry
+    if let Some(csp) = entry
         .custom_system_prompt
         .as_deref()
         .map(str::trim)
@@ -222,100 +197,35 @@ pub fn update_provider_defaults_in_config_toml(
             .entry("provider".to_string())
             .or_insert_with(|| Value::Object(serde_json::Map::new()));
         if let Value::Object(map) = entry {
-            if let Some(dp) = default_provider {
-                let trimmed = dp.trim();
-                if trimmed.is_empty() {
-                    map.remove("defaultProvider");
-                } else {
-                    map.insert("defaultProvider".into(), Value::String(trimmed.to_string()));
-                }
-            }
-            if let Some(dm) = default_model {
-                let trimmed = dm.trim();
-                if trimmed.is_empty() {
-                    map.remove("defaultModel");
-                } else {
-                    map.insert("defaultModel".into(), Value::String(trimmed.to_string()));
+            for (key, opt_val) in [("defaultProvider", default_provider), ("defaultModel", default_model)] {
+                if let Some(raw) = opt_val {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        map.remove(key);
+                    } else {
+                        map.insert(key.into(), Value::String(trimmed.to_string()));
+                    }
                 }
             }
         }
     }
 
-    for role in [
-        "worker",
-        "planner",
-        "reviewer",
-        "task_review",
-        "memory_review",
-        "auditor",
-        "ceo",
-        "explicit",
-        "implicit",
-        "memory",
-        "patrol",
-    ] {
+    for &role in SUBAGENT_ROLE_KEYS {
         let sec_key = format!("subagents.{role}");
         if let Some(cfg) = subagent_defaults.get(role) {
             let mut map = serde_json::Map::new();
-            if let Some(ref p) = cfg
-                .provider
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                map.insert("provider".into(), Value::String((*p).to_string()));
+            for &(toml_key, getter) in SUBAGENT_OPT_STR_FIELD_TABLE {
+                insert_non_empty_str(&mut map, toml_key, getter(cfg));
             }
-            if let Some(ref m) = cfg
-                .model
-                .as_deref()
-                .map(str::trim)
+            let arr: Vec<Value> = cfg
+                .fallback_providers
+                .iter()
+                .map(|s| s.trim())
                 .filter(|s| !s.is_empty())
-            {
-                map.insert("model".into(), Value::String((*m).to_string()));
-            }
-            if let Some(ref eff) = cfg
-                .effort
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                map.insert("effort".into(), Value::String((*eff).to_string()));
-            }
-            if let Some(ref fp) = cfg
-                .fallback_provider
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                map.insert("fallbackProvider".into(), Value::String((*fp).to_string()));
-            }
-            if let Some(ref fm) = cfg
-                .fallback_model
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                map.insert("fallbackModel".into(), Value::String((*fm).to_string()));
-            }
-            if !cfg.fallback_providers.is_empty() {
-                let arr: Vec<Value> = cfg
-                    .fallback_providers
-                    .iter()
-                    .map(|s| s.trim())
-                    .filter(|s| !s.is_empty())
-                    .map(|s| Value::String(s.to_string()))
-                    .collect();
-                if !arr.is_empty() {
-                    map.insert("fallbackProviders".into(), Value::Array(arr));
-                }
-            }
-            if let Some(ref fs) = cfg
-                .failover_strategy
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                map.insert("failoverStrategy".into(), Value::String((*fs).to_string()));
+                .map(|s| Value::String(s.to_string()))
+                .collect();
+            if !arr.is_empty() {
+                map.insert("fallbackProviders".into(), Value::Array(arr));
             }
             if map.is_empty() {
                 root.remove(&sec_key);

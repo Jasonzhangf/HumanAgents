@@ -339,6 +339,38 @@ test('gate_ui_architecture_and_semantics: UI is layered into api/state/operators
   const payload = shellTool.formatParsedShellPayload(rRg.parsed, rRg.rawCommand);
   assert.ok(payload.includes('工具: rg'));
   assert.ok(!payload.includes('exec_command'));
+
+  // Cross-language zero-drift parity gate: shell-tool.js vs Rust shell_semantic.rs
+  const rustShellSrc = stripRustTests(
+    fs.readFileSync(path.join(ROOT, 'crates/ha-operators/src/tool_ops/shell_semantic.rs'), 'utf8'),
+  );
+  const parseStrList = (raw) => [...raw.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  const readRustConstList = (constName) => {
+    const m = rustShellSrc.match(new RegExp(`const\\s+${constName}\\s*:\\s*&\\[&str\\]\\s*=\\s*&\\[([\\s\\S]*?)\\];`));
+    assert.ok(m, `shell_semantic.rs must define ${constName}`);
+    return parseStrList(m[1]);
+  };
+  const namedFlagLists = {
+    NPM_FAMILY_FLAGS: readRustConstList('NPM_FAMILY_FLAGS'),
+    KUBE_DOCKER_FLAGS: readRustConstList('KUBE_DOCKER_FLAGS'),
+  };
+  const subCliBlock = rustShellSrc.match(/SHELL_SUBCOMMAND_CLI_TABLE[\s\S]*?=\s*&\[([\s\S]*?)\n\];/);
+  assert.ok(subCliBlock, 'shell_semantic.rs must define SHELL_SUBCOMMAND_CLI_TABLE');
+  const rustSubClis = [];
+  const rustPreFlags = {};
+  for (const m of subCliBlock[1].matchAll(/cli_spec\(\s*"([^"]+)"\s*,\s*(&\[[^\]]*\]|[A-Z0-9_]+)\s*,/g)) {
+    const cli = m[1];
+    const flagExpr = m[2].trim();
+    rustSubClis.push(cli);
+    const flags = flagExpr.startsWith('&[') ? parseStrList(flagExpr) : (namedFlagLists[flagExpr] || []);
+    if (flags.length > 0) rustPreFlags[cli] = flags;
+  }
+  assert.deepEqual(shellTool.getShellGrammarSnapshot(), {
+    wrapperTools: readRustConstList('SHELL_WRAPPER_TOOLS'),
+    setupBuiltins: readRustConstList('SHELL_SETUP_BUILTINS'),
+    subcommandClis: rustSubClis,
+    preSubcommandValueFlags: rustPreFlags,
+  });
 });
 
 test('gate_ci_single_truth: legacy TS dual-write packages are ablated and package.json routes test/ci to Rust + UI gates', () => {

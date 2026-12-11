@@ -5,6 +5,27 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::parse_toml::{canonical_provider_id, get_bool, get_str, get_usize};
+use super::SUBAGENT_ROLE_KEYS;
+
+// @table:config object=BuiltinRccSeed module=provider_pool
+const BUILTIN_RCC_SEED_TABLE: &[(&str, &str, &str)] = &[
+    ("rcc-anthropic", "RCC Anthropic", "anthropic"),
+    ("rcc-responses", "RCC Responses", "responses"),
+];
+
+// @table:config object=BuiltinAgySeed module=provider_pool
+const BUILTIN_AGY_SEED_TABLE: &[(&str, &str, &str)] = &[
+    ("agy-humanagent", "AGY · 深度客制化提示词", "humanagent"),
+    ("agy-native", "AGY · 原生默认模式", "native"),
+];
+
+const AGY_DEFAULT_MODELS: &[&str] = &[
+    "gemini-4-neon-medium",
+    "gemini-4-neon-high",
+    "gemini-4-carbon-medium",
+    "claude-opus-5-5-medium",
+    "claude-sonnet-5-5-medium",
+];
 
 pub(super) fn load_provider_sections(
     toml: &BTreeMap<String, Value>,
@@ -45,26 +66,14 @@ pub(super) fn load_provider_sections(
                 "http".to_string()
             };
             let enabled = get_bool(sec, "enabled").unwrap_or(true);
-            let resolved_protocol =
-                get_str(sec, "protocol")
-                    .map(ToString::to_string)
-                    .or_else(|| {
-                        if kind == "codex-oauth" {
-                            Some("codex-responses".to_string())
-                        } else {
-                            None
-                        }
-                    });
-            let resolved_base_url =
-                get_str(sec, "baseUrl")
-                    .map(ToString::to_string)
-                    .or_else(|| {
-                        if kind == "codex-oauth" {
-                            Some("https://chatgpt.com/backend-api".to_string())
-                        } else {
-                            None
-                        }
-                    });
+            let resolved_protocol = get_str(sec, "protocol")
+                .map(ToString::to_string)
+                .or_else(|| (kind == "codex-oauth").then(|| "codex-responses".to_string()));
+            let resolved_base_url = get_str(sec, "baseUrl")
+                .map(ToString::to_string)
+                .or_else(|| {
+                    (kind == "codex-oauth").then(|| "https://chatgpt.com/backend-api".to_string())
+                });
             let parsed_models: Vec<String> = match sec.get("models") {
                 Some(Value::Array(arr)) => arr
                     .iter()
@@ -93,29 +102,32 @@ pub(super) fn load_provider_sections(
                 })
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
-            let pool_entry = ProviderPoolEntry {
-                id: pid.to_string(),
-                kind: kind.clone(),
-                label: get_str(sec, "label").map(ToString::to_string),
-                enabled,
-                protocol: resolved_protocol,
-                base_url: resolved_base_url,
-                api_key: get_str(sec, "apiKey").map(ToString::to_string),
-                profile: get_str(sec, "profile").map(ToString::to_string),
-                model: get_str(sec, "model").map(ToString::to_string),
-                models: parsed_models,
-                headers: parsed_headers.clone(),
-                effort: get_str(sec, "effort").map(ToString::to_string),
-                prompt_mode: get_str(sec, "promptMode")
-                    .or_else(|| get_str(sec, "prompt_mode"))
-                    .map(ToString::to_string),
-                custom_system_prompt: parsed_custom_prompt,
-                timeout_ms: sec
-                    .get("timeoutMs")
-                    .and_then(|v| v.as_u64())
-                    .filter(|&t| t > 0),
-            };
-            provider_pool.insert(pid.to_string(), pool_entry);
+            let sec_timeout = sec
+                .get("timeoutMs")
+                .and_then(|v| v.as_u64())
+                .filter(|&t| t > 0);
+            provider_pool.insert(
+                pid.to_string(),
+                ProviderPoolEntry {
+                    id: pid.to_string(),
+                    kind: kind.clone(),
+                    label: get_str(sec, "label").map(ToString::to_string),
+                    enabled,
+                    protocol: resolved_protocol,
+                    base_url: resolved_base_url,
+                    api_key: get_str(sec, "apiKey").map(ToString::to_string),
+                    profile: get_str(sec, "profile").map(ToString::to_string),
+                    model: get_str(sec, "model").map(ToString::to_string),
+                    models: parsed_models,
+                    headers: parsed_headers.clone(),
+                    effort: get_str(sec, "effort").map(ToString::to_string),
+                    prompt_mode: get_str(sec, "promptMode")
+                        .or_else(|| get_str(sec, "prompt_mode"))
+                        .map(ToString::to_string),
+                    custom_system_prompt: parsed_custom_prompt,
+                    timeout_ms: sec_timeout,
+                },
+            );
 
             if kind == "http" {
                 let p_proto = match get_str(sec, "protocol") {
@@ -128,35 +140,17 @@ pub(super) fn load_provider_sections(
                     pid.to_string(),
                     ModelEndpointConfig {
                         protocol: p_proto,
-                        base_url: get_str(sec, "baseUrl").unwrap_or(&rcc_base_url).to_string(),
+                        base_url: get_str(sec, "baseUrl").unwrap_or(rcc_base_url).to_string(),
                         api_key: get_str(sec, "apiKey").map(ToString::to_string),
-                        model: get_str(sec, "model").unwrap_or(&model).to_string(),
-                        timeout_ms: Some(
-                            sec.get("timeoutMs")
-                                .and_then(|v| v.as_u64())
-                                .filter(|&t| t > 0)
-                                .unwrap_or(timeout_ms),
-                        ),
+                        model: get_str(sec, "model").unwrap_or(model).to_string(),
+                        timeout_ms: Some(sec_timeout.unwrap_or(timeout_ms)),
                         extra_headers: parsed_headers,
                         reasoning_effort: get_str(sec, "effort").map(ToString::to_string),
                     },
                 );
             }
         } else if let Some(s_role) = sec_name.strip_prefix("subagents.").map(str::trim) {
-            if matches!(
-                s_role,
-                "planner"
-                    | "reviewer"
-                    | "task_review"
-                    | "memory_review"
-                    | "worker"
-                    | "auditor"
-                    | "ceo"
-                    | "explicit"
-                    | "implicit"
-                    | "memory"
-                    | "patrol"
-            ) {
+            if SUBAGENT_ROLE_KEYS.contains(&s_role) {
                 let fallback_providers = sec
                     .get("fallbackProviders")
                     .or_else(|| sec.get("fallback_providers"))
@@ -223,53 +217,41 @@ pub(super) fn hydrate_providers(
     named_providers: BTreeMap<String, ModelEndpointConfig>,
     home: &Path,
 ) -> BTreeMap<String, ModelEndpointConfig> {
-    // Hydrate `default_endpoint` from the configured `default_provider_id` in `provider_pool`
-    // (or `rcc-responses` if explicitly configured in `[providers.*]`), so remote nodes that
-    // configure Tailscale RCC under `[providers.rcc-responses]` never fall back to 127.0.0.1:4444.
     let preferred_pool_entry = default_provider_id
         .as_deref()
         .map(canonical_provider_id)
         .and_then(|pid| provider_pool.get(pid))
         .or_else(|| provider_pool.get("rcc-responses"));
-    if let Some(entry) = preferred_pool_entry {
-        if entry.enabled && entry.kind == "http" {
-            if let Some(ref bu) = entry.base_url {
-                if !bu.trim().is_empty() {
-                    default_endpoint.base_url = bu.trim().to_string();
-                }
-            }
-            if let Some(dm) = default_model_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    entry
-                        .model
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                })
-            {
-                default_endpoint.model = dm.to_string();
-            }
-            if let Some(ref proto) = entry.protocol {
-                if proto.eq_ignore_ascii_case("anthropic") {
-                    default_endpoint.protocol = ProviderProtocol::Anthropic;
-                } else if proto.eq_ignore_ascii_case("responses") {
-                    default_endpoint.protocol = ProviderProtocol::Responses;
-                }
-            }
-            if entry.api_key.is_some() {
-                default_endpoint.api_key = entry.api_key.clone();
-            }
-            if entry.timeout_ms.is_some() {
-                default_endpoint.timeout_ms = entry.timeout_ms;
-            }
-            if !entry.headers.is_empty() {
-                default_endpoint.extra_headers = entry.headers.clone();
+    if let Some(entry) = preferred_pool_entry.filter(|e| e.enabled && e.kind == "http") {
+        if let Some(bu) = entry.base_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            default_endpoint.base_url = bu.to_string();
+        }
+        if let Some(dm) = default_model_id
+            .as_deref()
+            .or(entry.model.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            default_endpoint.model = dm.to_string();
+        }
+        if let Some(ref proto) = entry.protocol {
+            if proto.eq_ignore_ascii_case("anthropic") {
+                default_endpoint.protocol = ProviderProtocol::Anthropic;
+            } else if proto.eq_ignore_ascii_case("responses") {
+                default_endpoint.protocol = ProviderProtocol::Responses;
             }
         }
+        if entry.api_key.is_some() {
+            default_endpoint.api_key = entry.api_key.clone();
+        }
+        if entry.timeout_ms.is_some() {
+            default_endpoint.timeout_ms = entry.timeout_ms;
+        }
+        if !entry.headers.is_empty() {
+            default_endpoint.extra_headers = entry.headers.clone();
+        }
     }
+
     let rcc_anthropic_ep = ModelEndpointConfig {
         protocol: ProviderProtocol::Anthropic,
         ..default_endpoint.clone()
@@ -278,121 +260,72 @@ pub(super) fn hydrate_providers(
         protocol: ProviderProtocol::Responses,
         ..default_endpoint.clone()
     };
-    let mut providers = BTreeMap::new();
-    providers.insert("default".to_string(), default_endpoint.clone());
-    providers.insert("rcc-anthropic".to_string(), rcc_anthropic_ep.clone());
-    providers.insert("rcc-responses".to_string(), rcc_responses_ep.clone());
-    // Legacy aliases for backwards-compatible task snapshots / config lookups
-    providers.insert("anthropic".to_string(), rcc_anthropic_ep);
-    providers.insert("rcc".to_string(), rcc_responses_ep);
-    for (k, v) in named_providers {
-        providers.insert(k, v);
-    }
+    let mut providers = BTreeMap::from([
+        ("default".to_string(), default_endpoint.clone()),
+        ("rcc-anthropic".to_string(), rcc_anthropic_ep.clone()),
+        ("rcc-responses".to_string(), rcc_responses_ep.clone()),
+        ("anthropic".to_string(), rcc_anthropic_ep),
+        ("rcc".to_string(), rcc_responses_ep),
+    ]);
+    providers.extend(named_providers);
 
-    // Only seed built-in RCC entries into provider_pool when an explicit RCC base_url was configured
-    // via config.toml or environment variable — NEVER inject hardcoded localhost fallback addresses.
     if !default_endpoint.base_url.trim().is_empty() {
-        let seeded_models = if default_endpoint.model.trim().is_empty() {
-            Vec::new()
-        } else {
-            vec![default_endpoint.model.clone()]
-        };
-        let seeded_model = if default_endpoint.model.trim().is_empty() {
-            None
-        } else {
-            Some(default_endpoint.model.clone())
-        };
-        provider_pool
-            .entry("rcc-anthropic".to_string())
-            .or_insert_with(|| ProviderPoolEntry {
-                id: "rcc-anthropic".into(),
-                kind: "http".into(),
-                label: Some("RCC Anthropic".into()),
-                enabled: true,
-                protocol: Some("anthropic".into()),
-                base_url: Some(default_endpoint.base_url.clone()),
-                api_key: None,
-                profile: None,
-                model: seeded_model.clone(),
-                models: seeded_models.clone(),
-                headers: BTreeMap::new(),
-                effort: None,
-                prompt_mode: None,
-                custom_system_prompt: None,
-                timeout_ms: default_endpoint.timeout_ms,
-            });
-        provider_pool
-            .entry("rcc-responses".to_string())
-            .or_insert_with(|| ProviderPoolEntry {
-                id: "rcc-responses".into(),
-                kind: "http".into(),
-                label: Some("RCC Responses".into()),
-                enabled: true,
-                protocol: Some("responses".into()),
-                base_url: Some(default_endpoint.base_url.clone()),
-                api_key: None,
-                profile: None,
-                model: seeded_model,
-                models: seeded_models,
-                headers: BTreeMap::new(),
-                effort: None,
-                prompt_mode: None,
-                custom_system_prompt: None,
-                timeout_ms: default_endpoint.timeout_ms,
-            });
+        let seeded_model = (!default_endpoint.model.trim().is_empty())
+            .then(|| default_endpoint.model.clone());
+        let seeded_models: Vec<String> = seeded_model.iter().cloned().collect();
+        for &(id, label, proto) in BUILTIN_RCC_SEED_TABLE {
+            provider_pool
+                .entry(id.to_string())
+                .or_insert_with(|| ProviderPoolEntry {
+                    id: id.into(),
+                    kind: "http".into(),
+                    label: Some(label.into()),
+                    enabled: true,
+                    protocol: Some(proto.into()),
+                    base_url: Some(default_endpoint.base_url.clone()),
+                    api_key: None,
+                    profile: None,
+                    model: seeded_model.clone(),
+                    models: seeded_models.clone(),
+                    headers: BTreeMap::new(),
+                    effort: None,
+                    prompt_mode: None,
+                    custom_system_prompt: None,
+                    timeout_ms: default_endpoint.timeout_ms,
+                });
+        }
     }
 
-    // Auto-seed coexisting built-in AGY entries (both deeply-customized HumanAgent prompt mode
-    // and AGY native prompt mode) whenever local `agy` CLI is installed, unless already defined.
-    let local_agy_present = home.join(".local").join("bin").join("agy").is_file()
-        || Path::new("/opt/homebrew/bin/agy").is_file()
-        || Path::new("/usr/local/bin/agy").is_file();
+    let local_agy_present = [
+        home.join(".local").join("bin").join("agy"),
+        Path::new("/opt/homebrew/bin/agy").to_path_buf(),
+        Path::new("/usr/local/bin/agy").to_path_buf(),
+    ]
+    .iter()
+    .any(|p| p.is_file());
     if local_agy_present {
-        let agy_default_models = vec![
-            "gemini-4-neon-medium".to_string(),
-            "gemini-4-neon-high".to_string(),
-            "gemini-4-carbon-medium".to_string(),
-            "claude-opus-5-5-medium".to_string(),
-            "claude-sonnet-5-5-medium".to_string(),
-        ];
-        provider_pool
-            .entry("agy-humanagent".to_string())
-            .or_insert_with(|| ProviderPoolEntry {
-                id: "agy-humanagent".into(),
-                kind: "agy".into(),
-                label: Some("AGY · 深度客制化提示词".into()),
-                enabled: true,
-                protocol: None,
-                base_url: None,
-                api_key: None,
-                profile: None,
-                model: Some("gemini-4-neon-medium".into()),
-                models: agy_default_models.clone(),
-                headers: BTreeMap::new(),
-                effort: Some("medium".into()),
-                prompt_mode: Some("humanagent".into()),
-                custom_system_prompt: None,
-                timeout_ms: None,
-            });
-        provider_pool
-            .entry("agy-native".to_string())
-            .or_insert_with(|| ProviderPoolEntry {
-                id: "agy-native".into(),
-                kind: "agy".into(),
-                label: Some("AGY · 原生默认模式".into()),
-                enabled: true,
-                protocol: None,
-                base_url: None,
-                api_key: None,
-                profile: None,
-                model: Some("gemini-4-neon-medium".into()),
-                models: agy_default_models,
-                headers: BTreeMap::new(),
-                effort: Some("medium".into()),
-                prompt_mode: Some("native".into()),
-                custom_system_prompt: None,
-                timeout_ms: None,
-            });
+        let agy_models: Vec<String> = AGY_DEFAULT_MODELS.iter().map(|s| (*s).to_string()).collect();
+        for &(id, label, prompt_mode) in BUILTIN_AGY_SEED_TABLE {
+            provider_pool
+                .entry(id.to_string())
+                .or_insert_with(|| ProviderPoolEntry {
+                    id: id.into(),
+                    kind: "agy".into(),
+                    label: Some(label.into()),
+                    enabled: true,
+                    protocol: None,
+                    base_url: None,
+                    api_key: None,
+                    profile: None,
+                    model: Some(AGY_DEFAULT_MODELS[0].into()),
+                    models: agy_models.clone(),
+                    headers: BTreeMap::new(),
+                    effort: Some("medium".into()),
+                    prompt_mode: Some(prompt_mode.into()),
+                    custom_system_prompt: None,
+                    timeout_ms: None,
+                });
+        }
     }
     providers
 }

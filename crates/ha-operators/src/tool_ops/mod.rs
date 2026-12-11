@@ -16,7 +16,11 @@ pub use fs_sandbox::{
 pub use readonly_plan::{is_readonly_safe_shell_command, plan_readonly_exec, ReadonlyExecPlan};
 pub use registry::{core_tool_definitions, core_tool_definitions_for_role, is_permission_block_error, is_pure_readonly_tool};
 pub use safety_guard::{detect_dangerous_file_write, detect_dangerous_shell_command, detect_dangerous_shell_command_with_config, validate_safety_guard_config};
-pub use shell_semantic::{classify_shell_tool_category, is_shell_wrapper_tool, parse_shell_command, parse_shell_tool_call};
+pub use shell_semantic::{
+    classify_shell_tool_category, export_shell_grammar_schema_json, is_shell_wrapper_tool,
+    parse_shell_command, parse_shell_tool_call, SHELL_SETUP_BUILTINS, SHELL_SUBCOMMAND_CLI_TABLE,
+    SHELL_WRAPPER_TOOLS,
+};
 use shell_semantic::{classify_tool_category, fail_result, fail_result_with_capability};
 use std::{fs, path::Path, time::Duration};
 use tokio::{process::Command, sync::watch};
@@ -34,6 +38,43 @@ fn arg_usize(call: &ToolCall, key: &str) -> Option<usize> {
     call.arguments.get(key).and_then(|v| v.as_u64()).and_then(|n| usize::try_from(n).ok())
 }
 pub const DEFAULT_SHELL_TIMEOUT_MS: u64 = 180_000;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IncludeTextFlag {
+    Never,
+    Always,
+    WhenTrue,
+    UnlessFalse,
+}
+
+struct CodeIntelCliSpec {
+    tool: &'static str,
+    subcmd: &'static str,
+    primary_flag: Option<(&'static str, &'static [&'static str])>,
+    str_flags: &'static [(&'static str, &'static str)],
+    num_flags: &'static [(&'static str, &'static str)],
+    include_text: IncludeTextFlag,
+}
+
+const fn ci_spec(
+    tool: &'static str,
+    subcmd: &'static str,
+    primary_flag: Option<(&'static str, &'static [&'static str])>,
+    str_flags: &'static [(&'static str, &'static str)],
+    num_flags: &'static [(&'static str, &'static str)],
+    include_text: IncludeTextFlag,
+) -> CodeIntelCliSpec {
+    CodeIntelCliSpec { tool, subcmd, primary_flag, str_flags, num_flags, include_text }
+}
+
+// @table:operators object=CodeIntelCliSpec module=tool_ops
+const CODE_INTEL_CLI_SPEC_TABLE: &[CodeIntelCliSpec] = &[
+    ci_spec("code.search", "search", Some(("--query", &["query", "pattern"])), &[("--scope", "scope")], &[("--limit", "limit")], IncludeTextFlag::Always),
+    ci_spec("code.symbols", "symbols", None, &[("--scope", "scope"), ("--language", "language"), ("--symbol", "symbol"), ("--file", "file")], &[("--limit", "limit")], IncludeTextFlag::WhenTrue),
+    ci_spec("code.calls", "calls", Some(("--entry-symbol", &["entrySymbol", "symbol"])), &[("--entry-file", "entryFile"), ("--direction", "direction"), ("--scope", "scope")], &[("--max-depth", "maxDepth"), ("--limit", "limit")], IncludeTextFlag::Never),
+    ci_spec("code.value_flow", "value-flow", Some(("--anchor-symbol", &["anchorSymbol", "symbol"])), &[("--anchor-file", "anchorFile"), ("--direction", "direction"), ("--scope", "scope")], &[("--limit", "limit")], IncludeTextFlag::Never),
+    ci_spec("code.query", "query", Some(("--symbol", &["symbol", "query"])), &[("--scope", "scope"), ("--file", "file")], &[("--max-depth", "maxDepth"), ("--limit", "limit")], IncludeTextFlag::UnlessFalse),
+];
 
 fn kill_process_group(pid: Option<u32>) {
     #[cfg(unix)]
@@ -311,67 +352,35 @@ pub async fn run_tool_operator_with_cancel(
             }
             }
         }
-        "code.search" | "code.symbols" | "code.calls" | "code.value_flow" | "code.query" => {
+        _ if CODE_INTEL_CLI_SPEC_TABLE.iter().any(|s| s.tool == name) => {
+            let spec = CODE_INTEL_CLI_SPEC_TABLE.iter().find(|s| s.tool == name).unwrap();
             let repo = fs::canonicalize(ctx.workspace_root)
                 .unwrap_or_else(|_| ctx.workspace_root.to_path_buf())
                 .display()
                 .to_string();
-            let mut cli_args: Vec<String> = Vec::new();
-            match name {
-                "code.search" => {
-                    cli_args.extend(["search".into(), "--repo".into(), repo]);
-                    let q = arg_str(call, "query").or_else(|| arg_str(call, "pattern")).unwrap_or("");
-                    cli_args.extend(["--query".into(), q.into(), "--include-text".into()]);
-                    if let Some(s) = arg_str(call, "scope") {
-                        cli_args.extend(["--scope".into(), s.into()]);
-                    }
-                    if let Some(lim) = arg_usize(call, "limit") {
-                        cli_args.extend(["--limit".into(), lim.to_string()]);
-                    }
+            let mut cli_args: Vec<String> = vec![spec.subcmd.into(), "--repo".into(), repo];
+            if let Some((flag, keys)) = spec.primary_flag {
+                let val = keys.iter().find_map(|k| arg_str(call, k)).unwrap_or("");
+                cli_args.extend([flag.into(), val.into()]);
+            }
+            for &(flag, key) in spec.str_flags {
+                if let Some(v) = arg_str(call, key) {
+                    cli_args.extend([flag.into(), v.into()]);
                 }
-                "code.symbols" => {
-                    cli_args.extend(["symbols".into(), "--repo".into(), repo]);
-                    if let Some(s) = arg_str(call, "scope") { cli_args.extend(["--scope".into(), s.into()]); }
-                    if let Some(l) = arg_str(call, "language") { cli_args.extend(["--language".into(), l.into()]); }
-                    if let Some(sym) = arg_str(call, "symbol") { cli_args.extend(["--symbol".into(), sym.into()]); }
-                    if let Some(f) = arg_str(call, "file") { cli_args.extend(["--file".into(), f.into()]); }
-                    if call.arguments.get("includeText").and_then(|v| v.as_bool()) == Some(true) {
-                        cli_args.push("--include-text".into());
-                    }
-                    if let Some(lim) = arg_usize(call, "limit") { cli_args.extend(["--limit".into(), lim.to_string()]); }
+            }
+            for &(flag, key) in spec.num_flags {
+                if let Some(n) = arg_usize(call, key) {
+                    cli_args.extend([flag.into(), n.to_string()]);
                 }
-                "code.calls" => {
-                    cli_args.extend(["calls".into(), "--repo".into(), repo]);
-                    let sym = arg_str(call, "entrySymbol").or_else(|| arg_str(call, "symbol")).unwrap_or("");
-                    cli_args.extend(["--entry-symbol".into(), sym.into()]);
-                    if let Some(f) = arg_str(call, "entryFile") { cli_args.extend(["--entry-file".into(), f.into()]); }
-                    if let Some(d) = arg_str(call, "direction") { cli_args.extend(["--direction".into(), d.into()]); }
-                    if let Some(md) = arg_usize(call, "maxDepth") { cli_args.extend(["--max-depth".into(), md.to_string()]); }
-                    if let Some(s) = arg_str(call, "scope") { cli_args.extend(["--scope".into(), s.into()]); }
-                    if let Some(lim) = arg_usize(call, "limit") { cli_args.extend(["--limit".into(), lim.to_string()]); }
-                }
-                "code.value_flow" => {
-                    cli_args.extend(["value-flow".into(), "--repo".into(), repo]);
-                    let sym = arg_str(call, "anchorSymbol").or_else(|| arg_str(call, "symbol")).unwrap_or("");
-                    cli_args.extend(["--anchor-symbol".into(), sym.into()]);
-                    if let Some(f) = arg_str(call, "anchorFile") { cli_args.extend(["--anchor-file".into(), f.into()]); }
-                    if let Some(d) = arg_str(call, "direction") { cli_args.extend(["--direction".into(), d.into()]); }
-                    if let Some(s) = arg_str(call, "scope") { cli_args.extend(["--scope".into(), s.into()]); }
-                    if let Some(lim) = arg_usize(call, "limit") { cli_args.extend(["--limit".into(), lim.to_string()]); }
-                }
-                "code.query" => {
-                    cli_args.extend(["query".into(), "--repo".into(), repo]);
-                    let sym = arg_str(call, "symbol").or_else(|| arg_str(call, "query")).unwrap_or("");
-                    cli_args.extend(["--symbol".into(), sym.into()]);
-                    if let Some(s) = arg_str(call, "scope") { cli_args.extend(["--scope".into(), s.into()]); }
-                    if let Some(f) = arg_str(call, "file") { cli_args.extend(["--file".into(), f.into()]); }
-                    if let Some(md) = arg_usize(call, "maxDepth") { cli_args.extend(["--max-depth".into(), md.to_string()]); }
-                    if call.arguments.get("includeText").and_then(|v| v.as_bool()) != Some(false) {
-                        cli_args.push("--include-text".into());
-                    }
-                    if let Some(lim) = arg_usize(call, "limit") { cli_args.extend(["--limit".into(), lim.to_string()]); }
-                }
-                _ => unreachable!(),
+            }
+            let inc = call.arguments.get("includeText").and_then(|v| v.as_bool());
+            if matches!(
+                (spec.include_text, inc),
+                (IncludeTextFlag::Always, _)
+                    | (IncludeTextFlag::WhenTrue, Some(true))
+                    | (IncludeTextFlag::UnlessFalse, None | Some(true))
+            ) {
+                cli_args.push("--include-text".into());
             }
             let logs_root_owned = ctx.logs_root.map(|p| p.to_path_buf());
             let task_id_owned = ctx.task_id.to_string();

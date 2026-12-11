@@ -2,12 +2,173 @@ use std::path::Path;
 use super::arg_str;
 use super::safety_guard::strip_heredoc_bodies;
 use ha_types::{ParsedShellTool, ToolCall, ToolResult, ToolSemantic};
+use serde_json::{json, Value};
+
+// @table:operators object=ShellWrapperTools module=shell_semantic
+pub const SHELL_WRAPPER_TOOLS: &[&str] = &[
+    "exec_command",
+    "shell",
+    "run_command",
+    "bash",
+    "sh",
+    "zsh",
+    "exec",
+];
+
+// @table:operators object=ShellSetupBuiltins module=shell_semantic
+pub const SHELL_SETUP_BUILTINS: &[&str] = &[
+    "cd", "pushd", "popd", "export", "unset", "set", "source", ".", "true", ":", "umask",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellUnwrapMode {
+    SingleTokenPrefix,
+    SingleFlagPrefix { value_flag: &'static str },
+    FlagPrefix {
+        value_flags: &'static [&'static str],
+        allow_env_assign: bool,
+        extra_positional: usize,
+    },
+    InnerShellScript,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShellUnwrapRule {
+    pub tools: &'static [&'static str],
+    pub mode: ShellUnwrapMode,
+}
+
+const fn unwrap_rule(tools: &'static [&'static str], mode: ShellUnwrapMode) -> ShellUnwrapRule {
+    ShellUnwrapRule { tools, mode }
+}
+
+// @table:operators object=ShellUnwrapRule module=shell_semantic
+pub const SHELL_UNWRAP_RULE_TABLE: &[ShellUnwrapRule] = &[
+    unwrap_rule(&["env"], ShellUnwrapMode::FlagPrefix { value_flags: &["-u", "-C", "-S"], allow_env_assign: true, extra_positional: 0 }),
+    unwrap_rule(&["sudo"], ShellUnwrapMode::FlagPrefix { value_flags: &["-u", "-g", "-p", "-C"], allow_env_assign: true, extra_positional: 0 }),
+    unwrap_rule(&["time", "nohup", "command", "exec"], ShellUnwrapMode::SingleTokenPrefix),
+    unwrap_rule(&["nice"], ShellUnwrapMode::SingleFlagPrefix { value_flag: "-n" }),
+    unwrap_rule(&["timeout"], ShellUnwrapMode::FlagPrefix { value_flags: &["-k", "-s", "--signal", "--kill-after"], allow_env_assign: false, extra_positional: 1 }),
+    unwrap_rule(&["bash", "sh", "zsh"], ShellUnwrapMode::InnerShellScript),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShellSubcommandCliSpec {
+    pub cli: &'static str,
+    pub pre_value_flags: &'static [&'static str],
+    pub allow_plus_toolchain: bool,
+}
+
+const fn cli_spec(
+    cli: &'static str,
+    pre_value_flags: &'static [&'static str],
+    allow_plus_toolchain: bool,
+) -> ShellSubcommandCliSpec {
+    ShellSubcommandCliSpec {
+        cli,
+        pre_value_flags,
+        allow_plus_toolchain,
+    }
+}
+
+const NPM_FAMILY_FLAGS: &[&str] = &["--dir", "-C", "--prefix", "--filter", "-F"];
+const KUBE_DOCKER_FLAGS: &[&str] = &["-H", "--context", "-n", "--namespace", "-f", "--kubeconfig"];
+
+// @table:operators object=ShellSubcommandCli module=shell_semantic
+pub const SHELL_SUBCOMMAND_CLI_TABLE: &[ShellSubcommandCliSpec] = &[
+    cli_spec("git", &["-C", "-c", "--git-dir", "--work-tree", "--namespace"], false),
+    cli_spec("cargo", &["--manifest-path", "-C", "--config", "-Z"], true),
+    cli_spec("npm", NPM_FAMILY_FLAGS, false),
+    cli_spec("pnpm", NPM_FAMILY_FLAGS, false),
+    cli_spec("yarn", NPM_FAMILY_FLAGS, false),
+    cli_spec("npx", &[], false),
+    cli_spec("uv", &[], false),
+    cli_spec("pip", &[], false),
+    cli_spec("pip3", &[], false),
+    cli_spec("docker", KUBE_DOCKER_FLAGS, false),
+    cli_spec("kubectl", KUBE_DOCKER_FLAGS, false),
+    cli_spec("gh", &[], false),
+    cli_spec("brew", &[], false),
+    cli_spec("tmux", &["-S", "-L", "-f"], false),
+    cli_spec("collab", &[], false),
+    cli_spec("zterm", &[], false),
+    cli_spec("rustup", &[], false),
+    cli_spec("go", &[], false),
+    cli_spec("dotnet", &[], false),
+    cli_spec("aws", &[], false),
+    cli_spec("gcloud", &[], false),
+    cli_spec("systemctl", &[], false),
+    cli_spec("launchctl", &[], false),
+];
+
+// @table:operators object=ShellToolCategory module=shell_semantic
+pub const SHELL_TOOL_CATEGORY_TABLE: &[(&str, &[&str])] = &[
+    (
+        "search",
+        &["rg", "grep", "egrep", "fgrep", "ag", "ack", "fd", "find", "locate"],
+    ),
+    (
+        "read",
+        &[
+            "cat", "head", "tail", "less", "more", "ls", "ll", "tree", "stat", "file", "wc",
+            "pwd", "which", "ps", "env", "printenv", "uname", "whoami", "date", "du", "df", "sed",
+        ],
+    ),
+    (
+        "write",
+        &["mkdir", "touch", "cp", "mv", "rm", "chmod", "chown", "ln", "tee"],
+    ),
+];
+
+// @table:operators object=GitSubcommandCategory module=shell_semantic
+pub const GIT_SUBCOMMAND_CATEGORY_TABLE: &[(&str, &[&str])] = &[
+    (
+        "read",
+        &[
+            "status", "log", "diff", "show", "branch", "rev-parse", "ls-files", "ls-tree",
+            "grep", "worktree", "describe", "tag", "remote",
+        ],
+    ),
+    (
+        "write",
+        &[
+            "add", "commit", "checkout", "switch", "merge", "rebase", "push", "pull", "reset",
+            "revert", "cherry-pick", "stash", "fetch",
+        ],
+    ),
+];
+
+// @table:operators object=NativeToolCategory module=shell_semantic
+pub const NATIVE_TOOL_CATEGORY_TABLE: &[(&str, &[&str])] = &[
+    ("read", &["read_file", "file.read"]),
+    ("write", &["write_file", "edit_file", "file.write", "file.edit"]),
+    (
+        "search",
+        &["code.search", "code.symbols", "code.calls", "code.value_flow", "code.query"],
+    ),
+    ("command", &["exec_command", "shell"]),
+];
+
+/// Exports the single-source shell grammar tables for `GET /api/system/ui-schema` and parity gates.
+pub fn export_shell_grammar_schema_json() -> Value {
+    let mut pre_value_flags = serde_json::Map::new();
+    let mut subcommand_clis = Vec::with_capacity(SHELL_SUBCOMMAND_CLI_TABLE.len());
+    for row in SHELL_SUBCOMMAND_CLI_TABLE {
+        subcommand_clis.push(row.cli);
+        if !row.pre_value_flags.is_empty() {
+            pre_value_flags.insert(row.cli.to_string(), json!(row.pre_value_flags));
+        }
+    }
+    json!({
+        "wrapperTools": SHELL_WRAPPER_TOOLS,
+        "setupBuiltins": SHELL_SETUP_BUILTINS,
+        "subcommandClis": subcommand_clis,
+        "preSubcommandValueFlags": pre_value_flags,
+    })
+}
 
 pub fn is_shell_wrapper_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "exec_command" | "shell" | "run_command" | "bash" | "sh" | "zsh" | "exec"
-    )
+    SHELL_WRAPPER_TOOLS.contains(&name)
 }
 
 fn is_env_assignment(tok: &str) -> bool {
@@ -21,16 +182,11 @@ fn is_env_assignment(tok: &str) -> bool {
 }
 
 pub(super) fn split_shell_segments(cmd: &str) -> Vec<String> {
-    // Delegates to the link-carrying segmenter so the display path and the ReadOnly admission path
-    // cannot drift apart; the operator is simply dropped for display.
     split_shell_segments_with_links(cmd)
         .map(|segs| segs.into_iter().map(|seg| seg.text).collect())
         .unwrap_or_default()
 }
 
-/// One shell segment plus the operator that joins it to the previous one. `;` / `&&` / `||` / `|`
-/// are not interchangeable, so a consumer that executes the command list (ReadOnly admission) must
-/// receive the operator instead of only the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ShellLink {
     Start,
@@ -46,16 +202,14 @@ pub(crate) struct ParsedSegment {
     pub link: ShellLink,
 }
 
-/// Splits a command list into `(link, text)` pairs, mirroring `split_shell_segments` exactly and
-/// additionally reporting the joining operator. Returns `None` when the list cannot be reproduced
-/// faithfully (unterminated quote, missing operand next to an operator, background `&`).
+/// Splits a command list into `(link, text)` pairs, reporting the joining operator and returning
+/// `None` when the list cannot be reproduced faithfully.
 pub(crate) fn split_shell_segments_with_links(cmd: &str) -> Option<Vec<ParsedSegment>> {
     let mut segments: Vec<ParsedSegment> = Vec::new();
     let mut cur = String::new();
     let mut chars = cmd.chars().peekable();
     let mut in_single = false;
     let mut in_double = false;
-    // `&` directly after `>` / `<` is descriptor duplication (`2>&1`), not a background job.
     let mut after_redirection = false;
     let mut pending: Option<ShellLink> = None;
     let boundary = |segments: &mut Vec<ParsedSegment>,
@@ -65,8 +219,6 @@ pub(crate) fn split_shell_segments_with_links(cmd: &str) -> Option<Vec<ParsedSeg
         let text = cur.trim().to_string();
         cur.clear();
         if text.is_empty() {
-            // No operand on this side of an operator; the caller rejects if that leaves a dangling
-            // operator (handled by the trailing check below and by the operator arms).
             return Some(());
         }
         segments.push(ParsedSegment {
@@ -128,7 +280,6 @@ pub(crate) fn split_shell_segments_with_links(cmd: &str) -> Option<Vec<ParsedSeg
                 let had_operand = !cur.trim().is_empty();
                 boundary(&mut segments, &mut cur, &mut pending)?;
                 if !had_operand && pending.is_some() {
-                    // `; ;`
                     return None;
                 }
                 pending = Some(ShellLink::Seq);
@@ -138,17 +289,14 @@ pub(crate) fn split_shell_segments_with_links(cmd: &str) -> Option<Vec<ParsedSeg
                 if chars.peek() == Some(&'&') {
                     chars.next();
                     if pending.is_some() && cur.trim().is_empty() {
-                        // `; &&`
                         return None;
                     }
                     boundary(&mut segments, &mut cur, &mut pending)?;
                     pending = Some(ShellLink::And);
                     after_redirection = false;
                 } else if after_redirection {
-                    // `2>&1`: descriptor duplication, part of this segment.
                     cur.push(ch);
                 } else {
-                    // A background `&` has no admitted shape.
                     return None;
                 }
             }
@@ -160,7 +308,6 @@ pub(crate) fn split_shell_segments_with_links(cmd: &str) -> Option<Vec<ParsedSeg
                     ShellLink::Pipe
                 };
                 if pending.is_some() && cur.trim().is_empty() {
-                    // `; |` / `|| |`
                     return None;
                 }
                 boundary(&mut segments, &mut cur, &mut pending)?;
@@ -181,14 +328,12 @@ pub(crate) fn split_shell_segments_with_links(cmd: &str) -> Option<Vec<ParsedSeg
         return None;
     }
     if !cur.trim().is_empty() {
-        let text = cur.trim().to_string();
         segments.push(ParsedSegment {
-            text,
+            text: cur.trim().to_string(),
             link: pending.take().unwrap_or(ShellLink::Seq),
         });
     }
     if pending.is_some() {
-        // Trailing operator (`git status &&`): missing operand.
         return None;
     }
     Some(segments)
@@ -245,9 +390,7 @@ pub(super) fn tokenize_shell_segment(seg: &str) -> Vec<String> {
                     has_token = false;
                 }
             }
-            '#' if !has_token => {
-                break;
-            }
+            '#' if !has_token => break,
             _ => {
                 cur.push(ch);
                 has_token = true;
@@ -258,7 +401,6 @@ pub(super) fn tokenize_shell_segment(seg: &str) -> Vec<String> {
         tokens.push(cur);
     }
 
-    // Strip shell redirections like `2>&1`, `>/dev/null`, `> out.txt`, `< in.txt`.
     let mut cleaned = Vec::with_capacity(tokens.len());
     let mut skip_next = false;
     for tok in tokens {
@@ -309,53 +451,23 @@ fn unwrap_shell_tokens(mut tokens: Vec<String>, depth: usize) -> Vec<String> {
             return tokens;
         };
         let base = tool_basename(first);
-        match base.as_str() {
-            "env" => {
-                let mut i = 1;
-                while i < tokens.len() {
-                    let t = &tokens[i];
-                    if t == "-u" || t == "-C" || t == "-S" {
-                        i += 2;
-                    } else if t.starts_with('-') || is_env_assignment(t) {
-                        i += 1;
-                    } else {
-                        break;
-                    }
-                }
-                if i < tokens.len() {
-                    tokens.drain(0..i);
-                    continue;
-                }
-                return tokens;
-            }
-            "sudo" => {
-                let mut i = 1;
-                while i < tokens.len() {
-                    let t = &tokens[i];
-                    if t == "-u" || t == "-g" || t == "-p" || t == "-C" {
-                        i += 2;
-                    } else if t.starts_with('-') || is_env_assignment(t) {
-                        i += 1;
-                    } else {
-                        break;
-                    }
-                }
-                if i < tokens.len() {
-                    tokens.drain(0..i);
-                    continue;
-                }
-                return tokens;
-            }
-            "time" | "nohup" | "command" | "exec" => {
+        let Some(rule) = SHELL_UNWRAP_RULE_TABLE
+            .iter()
+            .find(|r| r.tools.contains(&base.as_str()))
+        else {
+            return tokens;
+        };
+        match rule.mode {
+            ShellUnwrapMode::SingleTokenPrefix => {
                 if tokens.len() > 1 {
                     tokens.remove(0);
                     continue;
                 }
                 return tokens;
             }
-            "nice" => {
+            ShellUnwrapMode::SingleFlagPrefix { value_flag } => {
                 let mut i = 1;
-                if i < tokens.len() && tokens[i] == "-n" {
+                if i < tokens.len() && tokens[i] == value_flag {
                     i += 2;
                 } else if i < tokens.len() && tokens[i].starts_with('-') {
                     i += 1;
@@ -366,23 +478,30 @@ fn unwrap_shell_tokens(mut tokens: Vec<String>, depth: usize) -> Vec<String> {
                 }
                 return tokens;
             }
-            "timeout" => {
+            ShellUnwrapMode::FlagPrefix {
+                value_flags,
+                allow_env_assign,
+                extra_positional,
+            } => {
                 let mut i = 1;
-                while i < tokens.len() && tokens[i].starts_with('-') {
-                    if matches!(tokens[i].as_str(), "-k" | "-s" | "--signal" | "--kill-after") {
+                while i < tokens.len() {
+                    let t = tokens[i].as_str();
+                    if value_flags.contains(&t) {
                         i += 2;
-                    } else {
+                    } else if t.starts_with('-') || (allow_env_assign && is_env_assignment(t)) {
                         i += 1;
+                    } else {
+                        break;
                     }
                 }
-                if i + 1 < tokens.len() {
-                    // skip duration token
-                    tokens.drain(0..=i);
+                let cut = i + extra_positional;
+                if cut < tokens.len() {
+                    tokens.drain(0..cut);
                     continue;
                 }
                 return tokens;
             }
-            "bash" | "sh" | "zsh" => {
+            ShellUnwrapMode::InnerShellScript => {
                 let mut i = 1;
                 let mut has_c = false;
                 while i < tokens.len() && tokens[i].starts_with('-') {
@@ -390,7 +509,7 @@ fn unwrap_shell_tokens(mut tokens: Vec<String>, depth: usize) -> Vec<String> {
                     if f == "-c"
                         || f == "-lc"
                         || f == "-cl"
-                        || (f.starts_with('-') && !f.starts_with("--") && f.contains('c'))
+                        || (!f.starts_with("--") && f.contains('c'))
                     {
                         has_c = true;
                         i += 1;
@@ -399,24 +518,19 @@ fn unwrap_shell_tokens(mut tokens: Vec<String>, depth: usize) -> Vec<String> {
                     i += 1;
                 }
                 if has_c && i < tokens.len() {
-                    let inner = tokens[i].clone();
-                    let inner_segs = split_shell_segments(&strip_heredoc_bodies(&inner));
+                    let inner_segs = split_shell_segments(&strip_heredoc_bodies(&tokens[i]));
                     if let Some(inner_toks) = pick_primary_segment_tokens(&inner_segs, depth + 1) {
                         return inner_toks;
                     }
                 }
                 return tokens;
             }
-            _ => return tokens,
         }
     }
 }
 
 pub(super) fn is_setup_builtin(tool: &str) -> bool {
-    matches!(
-        tool,
-        "cd" | "pushd" | "popd" | "export" | "unset" | "set" | "source" | "." | "true" | ":" | "umask"
-    )
+    SHELL_SETUP_BUILTINS.contains(&tool)
 }
 
 fn pick_primary_segment_tokens(segments: &[String], depth: usize) -> Option<Vec<String>> {
@@ -437,46 +551,6 @@ fn pick_primary_segment_tokens(segments: &[String], depth: usize) -> Option<Vec<
     fallback
 }
 
-fn is_subcommand_cli(tool: &str) -> bool {
-    matches!(
-        tool,
-        "git"
-            | "cargo"
-            | "npm"
-            | "pnpm"
-            | "yarn"
-            | "npx"
-            | "uv"
-            | "pip"
-            | "pip3"
-            | "docker"
-            | "kubectl"
-            | "gh"
-            | "brew"
-            | "tmux"
-            | "collab"
-            | "zterm"
-            | "rustup"
-            | "go"
-            | "dotnet"
-            | "aws"
-            | "gcloud"
-            | "systemctl"
-            | "launchctl"
-    )
-}
-
-fn pre_subcommand_flag_takes_value(tool: &str, flag: &str) -> bool {
-    match tool {
-        "git" => matches!(flag, "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace"),
-        "cargo" => matches!(flag, "--manifest-path" | "-C" | "--config" | "-Z"),
-        "pnpm" | "npm" | "yarn" => matches!(flag, "--dir" | "-C" | "--prefix" | "--filter" | "-F"),
-        "docker" | "kubectl" => matches!(flag, "-H" | "--context" | "-n" | "--namespace" | "-f" | "--kubeconfig"),
-        "tmux" => matches!(flag, "-S" | "-L" | "-f"),
-        _ => false,
-    }
-}
-
 pub(super) fn parse_segment_into_shell_tool(tokens: &[String]) -> Option<ParsedShellTool> {
     let first = tokens.first()?;
     let tool = tool_basename(first);
@@ -490,12 +564,15 @@ pub(super) fn parse_segment_into_shell_tool(tokens: &[String]) -> Option<ParsedS
     let mut args: Vec<String> = Vec::new();
     let mut preview_parts: Vec<String> = Vec::new();
 
-    if is_subcommand_cli(&tool) {
+    if let Some(spec) = SHELL_SUBCOMMAND_CLI_TABLE
+        .iter()
+        .find(|s| s.cli == tool.as_str())
+    {
         let mut i = 0;
         while i < rest.len() {
             let tok = &rest[i];
             if subcommand.is_none() {
-                if tool == "cargo" && tok.starts_with('+') {
+                if spec.allow_plus_toolchain && tok.starts_with('+') {
                     flags.push(tok.clone());
                     preview_parts.push(tok.clone());
                     i += 1;
@@ -504,7 +581,7 @@ pub(super) fn parse_segment_into_shell_tool(tokens: &[String]) -> Option<ParsedS
                 if tok.starts_with('-') {
                     flags.push(tok.clone());
                     preview_parts.push(tok.clone());
-                    if pre_subcommand_flag_takes_value(&tool, tok) && i + 1 < rest.len() {
+                    if spec.pre_value_flags.contains(&tok.as_str()) && i + 1 < rest.len() {
                         i += 1;
                         args.push(rest[i].clone());
                         preview_parts.push(rest[i].clone());
@@ -543,12 +620,11 @@ pub(super) fn parse_segment_into_shell_tool(tokens: &[String]) -> Option<ParsedS
         None
     } else {
         let joined = preview_parts.join(" ");
-        let truncated: String = if joined.chars().count() > 120 {
+        Some(if joined.chars().count() > 120 {
             format!("{}…", joined.chars().take(120).collect::<String>())
         } else {
             joined
-        };
-        Some(truncated)
+        })
     };
     let display_command = match &args_preview {
         Some(prev) => format!("{display_name} {prev}"),
@@ -612,56 +688,58 @@ pub fn parse_shell_tool_call(call: &ToolCall) -> Option<ParsedShellTool> {
 }
 
 pub fn classify_shell_tool_category(parsed: &ParsedShellTool) -> &'static str {
-    match parsed.tool.as_str() {
-        "rg" | "grep" | "egrep" | "fgrep" | "ag" | "ack" | "fd" | "find" | "locate" => "search",
-        "cat" | "head" | "tail" | "less" | "more" | "ls" | "ll" | "tree" | "stat" | "file"
-        | "wc" | "pwd" | "which" | "ps" | "env" | "printenv" | "uname" | "whoami" | "date"
-        | "du" | "df" | "sed" => "read",
-        "mkdir" | "touch" | "cp" | "mv" | "rm" | "chmod" | "chown" | "ln" | "tee" => "write",
-        "git" => match parsed.subcommand.as_deref() {
-            Some(
-                "status" | "log" | "diff" | "show" | "branch" | "rev-parse" | "ls-files"
-                | "ls-tree" | "grep" | "worktree" | "describe" | "tag" | "remote",
-            ) => "read",
-            Some(
-                "add" | "commit" | "checkout" | "switch" | "merge" | "rebase" | "push" | "pull"
-                | "reset" | "revert" | "cherry-pick" | "stash" | "fetch",
-            ) => "write",
-            _ => "command",
-        },
-        _ => "command",
+    if parsed.tool == "git" {
+        if let Some(sub) = parsed.subcommand.as_deref() {
+            for (cat, subs) in GIT_SUBCOMMAND_CATEGORY_TABLE {
+                if subs.contains(&sub) {
+                    return cat;
+                }
+            }
+        }
+        return "command";
     }
+    for (cat, tools) in SHELL_TOOL_CATEGORY_TABLE {
+        if tools.contains(&parsed.tool.as_str()) {
+            return cat;
+        }
+    }
+    "command"
 }
 
 pub(super) fn classify_tool_category(name: &str) -> &'static str {
-    match name {
-        "read_file" | "file.read" => "read",
-        "write_file" | "edit_file" | "file.write" | "file.edit" => "write",
-        "code.search" | "code.symbols" | "code.calls" | "code.value_flow" | "code.query" => "search",
-        "exec_command" | "shell" => "command",
-        _ => "control",
+    for (cat, names) in NATIVE_TOOL_CATEGORY_TABLE {
+        if names.contains(&name) {
+            return cat;
+        }
     }
+    "control"
 }
 
 pub(super) fn fail_result(call: &ToolCall, msg: &str) -> ToolResult {
     fail_result_with_capability(call, &super::ShellGuardRejection::plain(msg.to_string()))
 }
 
-/// Builds a failed `ToolResult` from a sandbox rejection, carrying the refused capability (if any)
-/// as a structured field so routing layers never re-parse refusal prose.
 pub(super) fn fail_result_with_capability(
     call: &ToolCall,
     rejection: &super::ShellGuardRejection,
 ) -> ToolResult {
     let msg = rejection.message.as_str();
     let lower = msg.to_ascii_lowercase();
-    let permission_blocked = lower.starts_with("sandbox:")
-        || lower.starts_with("safety guard")
-        || lower.starts_with("turbo safety guard")
-        || lower.contains("outside workspace")
-        || lower.contains("escapes workspace")
-        || lower.contains("permission denied (os error 13)")
-        || lower.contains("eacces");
+    let permission_blocked = [
+        "sandbox:",
+        "safety guard",
+        "turbo safety guard",
+    ]
+    .iter()
+    .any(|p| lower.starts_with(p))
+        || [
+            "outside workspace",
+            "escapes workspace",
+            "permission denied (os error 13)",
+            "eacces",
+        ]
+        .iter()
+        .any(|p| lower.contains(p));
     let parsed_shell = parse_shell_tool_call(call);
     let (category, title, action) = if let Some(ref sh) = parsed_shell {
         (
@@ -741,6 +819,10 @@ mod tests {
         assert_eq!(p4.subcommand.as_deref(), Some("run"));
         assert_eq!(p4.args, vec!["test:rust"]);
         assert_eq!(p4.display_name, "pnpm run");
+
+        let schema = export_shell_grammar_schema_json();
+        assert_eq!(schema["wrapperTools"].as_array().unwrap().len(), 7);
+        assert_eq!(schema["subcommandClis"].as_array().unwrap().len(), 23);
     }
 
     #[tokio::test]
@@ -774,7 +856,6 @@ mod tests {
         assert_eq!(sem.shell_tool.as_ref().unwrap().tool, "echo");
         assert_eq!(sem.shell_tool.as_ref().unwrap().args, vec!["hello-world"]);
 
-        // Failure case (read-only sandbox) must also surface the underlying tool, not exec_command
         let ro_sb = SandboxConfig {
             mode: SandboxMode::ReadOnly,
             ..SandboxConfig::default()

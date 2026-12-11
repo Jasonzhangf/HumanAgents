@@ -57,41 +57,48 @@ const READONLY_GIT_DIFF_OPTIONS: &[&str] = &["--no-ext-diff", "--no-textconv"];
 /// and `required` decides whether a missing converter is fatal.
 const READONLY_FILTER_ENUM_PATTERN: &str = r"^filter\..*\.(clean|smudge|process|required)$";
 
-/// Unconditional object readers. Exact-shape subcommands are handled by the exact-shape tables
-/// below. The display classifier derives these names from its own table; it never controls
-/// admission.
-const READONLY_GIT_SUBCOMMANDS: &[&str] = &[
-    "rev-parse",
-    "cat-file",
-    "ls-tree",
-    "log",
-    "describe",
-    "var",
-    "name-rev",
-    "merge-base",
-    "for-each-ref",
-    "count-objects",
-    "shortlog",
+const READONLY_GIT_GREP_SHAPE_FLAGS: &[&str] = &[
+    "-i", "--ignore-case", "-n", "--line-number", "-w", "--word-regexp", "-E",
+    "--extended-regexp", "-F", "--fixed-strings", "-I", "--no-textconv", "--no-color", "-z",
+    "--null", "--all-match",
 ];
 
-/// Flags that only shape the match output and never change *what* is searched.
-const READONLY_GIT_GREP_SHAPE_FLAGS: &[&str] = &[
-    "-i",
-    "--ignore-case",
-    "-n",
-    "--line-number",
-    "-w",
-    "--word-regexp",
-    "-E",
-    "--extended-regexp",
-    "-F",
-    "--fixed-strings",
-    "-I",
-    "--no-textconv",
-    "--no-color",
-    "-z",
-    "--null",
-    "--all-match",
+const GIT_REEXEC_LONG_FLAGS: &[&str] = &[
+    "--ext-diff", "--textconv", "--filters", "--output", "--config", "--config-env", "--git-dir",
+    "--work-tree", "--namespace", "--exec-path", "--submodule", "--recurse-submodules",
+    "--upload-pack", "--open-files-in-pager",
+];
+const GIT_REEXEC_SHORT_PREFIXES: &[&str] = &["-c", "-C", "-o"];
+
+const READONLY_DIFF_EXACT_FLAGS: &[&str] = &[
+    "--stat", "--numstat", "--shortstat", "--name-only", "--name-status", "--raw", "-p", "--patch",
+    "-s", "--no-patch", "--summary", "--check", "--exit-code", "--quiet", "--binary",
+    "--full-index", "--no-ext-diff", "--no-textconv", "--no-color", "--color", "--no-renames",
+    "--minimal", "--patience", "--histogram", "--ignore-space-at-eol", "--ignore-cr-at-eol",
+    "--ignore-blank-lines", "-w", "-b", "-R", "-z",
+];
+const READONLY_DIFF_VALUE_PREFIXES: &[&str] = &[
+    "--stat=", "--unified=", "--color=", "--diff-algorithm=", "--src-prefix=", "--dst-prefix=",
+    "--relative=",
+];
+
+// @table:operators object=ReadonlyForbiddenWrapper module=readonly_plan
+const READONLY_FORBIDDEN_WRAPPERS: &[&str] = &[
+    "env", "sudo", "time", "nohup", "command", "exec", "nice", "timeout", "bash", "sh", "zsh",
+    "dash", "ksh", "fish", "xargs",
+];
+
+// @table:operators object=ReadonlyForbiddenToolFlag module=readonly_plan
+const TOOL_FORBIDDEN_FLAG_TABLE: &[(&[&str], &[&str])] = &[
+    (
+        &["find"],
+        &[
+            "-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf",
+            "-fls",
+        ],
+    ),
+    (&["rg"], &["--pre", "--pre-glob", "--hostname-bin"]),
+    (&["grep", "egrep", "fgrep"], &["-f", "--file"]),
 ];
 
 /// ReadOnly executable plan: the literal argv segments that will be spawned, the working directory
@@ -419,80 +426,22 @@ fn git_revision_endpoints(arg: &str) -> Option<usize> {
     git_is_revision_endpoint(arg).then_some(1)
 }
 
-/// Flags that reopen execution, configuration or output surfaces. Git accepts abbreviated long
-/// options and attached short values, so those spellings are refused by the same owner too.
 fn git_reexec_flag(flag: &str) -> bool {
-    const LONG_FLAGS: &[&str] = &[
-        "--ext-diff",
-        "--textconv",
-        "--filters",
-        "--output",
-        "--config",
-        "--config-env",
-        "--git-dir",
-        "--work-tree",
-        "--namespace",
-        "--exec-path",
-        "--submodule",
-        "--recurse-submodules",
-        "--upload-pack",
-        "--open-files-in-pager",
-    ];
     let name = flag.split('=').next().unwrap_or(flag);
-    (name.starts_with("--") && name.len() > 2 && LONG_FLAGS.iter().any(|f| f.starts_with(name)))
-        || ["-c", "-C", "-o"].iter().any(|f| name.starts_with(f))
+    (name.starts_with("--")
+        && name.len() > 2
+        && GIT_REEXEC_LONG_FLAGS.iter().any(|f| f.starts_with(name)))
+        || GIT_REEXEC_SHORT_PREFIXES.iter().any(|f| name.starts_with(f))
 }
 
-/// Only options with no separate value can be skipped while counting revisions. Unknown options
-/// fail closed, rather than counting an option's payload as a second comparison endpoint.
 fn readonly_diff_flag(flag: &str) -> bool {
-    matches!(
-        flag,
-        "--stat"
-            | "--numstat"
-            | "--shortstat"
-            | "--name-only"
-            | "--name-status"
-            | "--raw"
-            | "-p"
-            | "--patch"
-            | "-s"
-            | "--no-patch"
-            | "--summary"
-            | "--check"
-            | "--exit-code"
-            | "--quiet"
-            | "--binary"
-            | "--full-index"
-            | "--no-ext-diff"
-            | "--no-textconv"
-            | "--no-color"
-            | "--color"
-            | "--no-renames"
-            | "--minimal"
-            | "--patience"
-            | "--histogram"
-            | "--ignore-space-at-eol"
-            | "--ignore-cr-at-eol"
-            | "--ignore-blank-lines"
-            | "-w"
-            | "-b"
-            | "-R"
-            | "-z"
-    ) || flag
-        .strip_prefix("-U")
-        .is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
-        || [
-            "--stat=",
-            "--unified=",
-            "--color=",
-            "--diff-algorithm=",
-            "--src-prefix=",
-            "--dst-prefix=",
-            "--relative=",
-        ]
-        .iter()
-        .any(|prefix| flag.starts_with(prefix))
+    READONLY_DIFF_EXACT_FLAGS.contains(&flag)
+        || flag
+            .strip_prefix("-U")
+            .is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+        || READONLY_DIFF_VALUE_PREFIXES
+            .iter()
+            .any(|prefix| flag.starts_with(prefix))
 }
 
 /// Return the number of explicit revision arguments for an object/index comparison. Appending
@@ -640,9 +589,99 @@ fn readonly_git_grep_argv_ok(rest: &[String]) -> bool {
     matches!(pos, GrepPos::Done | GrepPos::Pathspec(true))
 }
 
-/// Subcommands whose same-name write form is reachable through flags/arguments: only an exact
-/// read-only argv shape is admitted, and free arguments are refused.
-fn readonly_git_subcommand_argv_ok(sub: &str, rest: &[String]) -> bool {
+#[derive(Clone, Copy)]
+enum GitArgvRule {
+    Unconditional,
+    ExactFlagsOnly {
+        allow_empty: bool,
+        flags: &'static [&'static str],
+    },
+    FlagShape {
+        exact_flags: &'static [&'static str],
+        prefix_flags: &'static [&'static str],
+        req_val_flags: &'static [&'static str],
+        opt_val_flags: &'static [&'static str],
+        allow_dash_n_digits: bool,
+        required_free_args: &'static [&'static str],
+    },
+    Custom(fn(&[String]) -> bool),
+}
+
+struct GitReadonlySubcommandSpec {
+    sub: &'static str,
+    inject_diff_opts: bool,
+    append_double_dash: bool,
+    neutralize_worktree_filters: bool,
+    rule: GitArgvRule,
+}
+
+const fn git_uncond(sub: &'static str, inject_diff_opts: bool) -> GitReadonlySubcommandSpec {
+    GitReadonlySubcommandSpec { sub, inject_diff_opts, append_double_dash: false, neutralize_worktree_filters: false, rule: GitArgvRule::Unconditional }
+}
+
+const fn git_exact(sub: &'static str, allow_empty: bool, flags: &'static [&'static str]) -> GitReadonlySubcommandSpec {
+    GitReadonlySubcommandSpec { sub, inject_diff_opts: false, append_double_dash: false, neutralize_worktree_filters: false, rule: GitArgvRule::ExactFlagsOnly { allow_empty, flags } }
+}
+
+const fn git_custom(sub: &'static str, inject_diff_opts: bool, append_double_dash: bool, neutralize_worktree_filters: bool, check: fn(&[String]) -> bool) -> GitReadonlySubcommandSpec {
+    GitReadonlySubcommandSpec { sub, inject_diff_opts, append_double_dash, neutralize_worktree_filters, rule: GitArgvRule::Custom(check) }
+}
+
+const fn git_shape(
+    sub: &'static str,
+    exact_flags: &'static [&'static str],
+    prefix_flags: &'static [&'static str],
+    req_val_flags: &'static [&'static str],
+    opt_val_flags: &'static [&'static str],
+    allow_dash_n_digits: bool,
+    required_free_args: &'static [&'static str],
+) -> GitReadonlySubcommandSpec {
+    GitReadonlySubcommandSpec {
+        sub, inject_diff_opts: false, append_double_dash: false, neutralize_worktree_filters: false,
+        rule: GitArgvRule::FlagShape { exact_flags, prefix_flags, req_val_flags, opt_val_flags, allow_dash_n_digits, required_free_args },
+    }
+}
+
+fn is_readonly_git_diff_ok(rest: &[String]) -> bool { readonly_diff_shape(rest).is_some() }
+fn is_readonly_git_diff_index_ok(rest: &[String]) -> bool { matches!(readonly_diff_revisions(rest), Some((true, revs)) if revs == [1]) }
+fn is_readonly_git_show_ok(rest: &[String]) -> bool {
+    rest.iter().take_while(|a| a.as_str() != "--").any(|a| !a.starts_with('-') && git_revision_endpoints(a).is_some())
+}
+
+// @table:operators object=GitReadonlySubcommand module=readonly_plan
+const GIT_READONLY_SUBCOMMAND_TABLE: &[GitReadonlySubcommandSpec] = &[
+    git_uncond("rev-parse", false),
+    git_uncond("cat-file", false),
+    git_uncond("ls-tree", false),
+    git_uncond("log", true),
+    git_uncond("describe", false),
+    git_uncond("var", false),
+    git_uncond("name-rev", false),
+    git_uncond("merge-base", false),
+    git_uncond("for-each-ref", false),
+    git_uncond("count-objects", false),
+    git_uncond("shortlog", false),
+    git_custom("grep", false, true, false, readonly_git_grep_argv_ok),
+    git_custom("diff", true, true, true, is_readonly_git_diff_ok),
+    git_custom("diff-index", true, true, false, is_readonly_git_diff_index_ok),
+    git_custom("show", true, false, false, is_readonly_git_show_ok),
+    git_exact("status", true, &["--porcelain", "--short", "-s"]),
+    git_exact("ls-files", false, &["--modified", "-m"]),
+    git_exact("remote", true, &["-v", "--verbose"]),
+    git_shape("branch", &["-a", "-r", "-v", "-vv", "-l", "--list", "--show-current"], &["--sort=", "--format=", "--abbrev"], &["--contains", "--no-contains"], &["--merged", "--no-merged"], false, &[]),
+    git_shape("tag", &["-l", "--list", "--merged", "--no-merged"], &["--sort=", "--format="], &["--contains", "--no-contains", "--points-at"], &[], true, &[]),
+    git_shape("worktree", &["--porcelain"], &[], &[], &[], false, &["list"]),
+];
+
+fn eval_git_flag_shape(
+    rest: &[String],
+    exact_flags: &[&str],
+    prefix_flags: &[&str],
+    req_val_flags: &[&str],
+    opt_val_flags: &[&str],
+    allow_dash_n_digits: bool,
+    required_free_args: &[&str],
+) -> bool {
     let mut i = 0;
     while i < rest.len() {
         let tok = rest[i].as_str();
@@ -650,158 +689,96 @@ fn readonly_git_subcommand_argv_ok(sub: &str, rest: &[String]) -> bool {
             i += 1;
             continue;
         }
-        if git_reexec_flag(tok) {
-            return false;
-        }
-        let ok = match sub {
-            "branch" => match tok {
-                "-a" | "-r" | "-v" | "-vv" | "-l" | "--list" | "--show-current" => true,
-                _ if tok.starts_with("--sort=")
-                    || tok.starts_with("--format=")
-                    || tok.starts_with("--abbrev") =>
-                {
-                    true
-                }
-                "--contains" | "--no-contains" => {
-                    let has_rev = rest.get(i + 1).is_some_and(|v| !v.starts_with('-'));
-                    if has_rev {
-                        i += 1;
-                    }
-                    has_rev
-                }
-                "--merged" | "--no-merged" => {
-                    if rest.get(i + 1).is_some_and(|v| !v.starts_with('-')) {
-                        i += 1;
-                    }
-                    true
-                }
-                _ => false,
-            },
-            "tag" => match tok {
-                _ if tok.starts_with("--sort=") || tok.starts_with("--format=") => true,
-                "-l" | "--list" | "--merged" | "--no-merged" => true,
-                // Rev-payload forms consume the following free argument, so step over it.
-                "--contains" | "--no-contains" | "--points-at" => {
-                    let has_rev = rest.get(i + 1).is_some_and(|v| !v.starts_with('-'));
-                    if has_rev {
-                        i += 1;
-                    }
-                    has_rev
-                }
-                _ if tok.starts_with("-n") => {
-                    tok.len() == 2 || tok[2..].chars().all(|c| c.is_ascii_digit())
-                }
-                _ => false,
-            },
-            "remote" => matches!(tok, "-v" | "--verbose"),
-            "worktree" => tok == "--porcelain",
-            _ => false,
+        let ok = if exact_flags.contains(&tok)
+            || prefix_flags.iter().any(|p| tok.starts_with(p))
+            || (allow_dash_n_digits
+                && tok.starts_with("-n")
+                && (tok.len() == 2 || tok[2..].chars().all(|c| c.is_ascii_digit())))
+        {
+            true
+        } else if req_val_flags.contains(&tok) {
+            let has_rev = rest.get(i + 1).is_some_and(|v| !v.starts_with('-'));
+            if has_rev {
+                i += 1;
+            }
+            has_rev
+        } else if opt_val_flags.contains(&tok) {
+            if rest.get(i + 1).is_some_and(|v| !v.starts_with('-')) {
+                i += 1;
+            }
+            true
+        } else {
+            false
         };
         if !ok {
             return false;
         }
         i += 1;
     }
-    // Free arguments. `remote` takes none: `git remote show <name>` inspects `refs/remotes`, and
-    // `git remote show <url>` performs a network probe, so neither is a read-only side-effect-free
-    // form. Without arguments `git remote` / `git remote -v` only list configured names/URLs.
-    let free: Vec<&String> = rest.iter().filter(|t| !t.starts_with('-')).collect();
-    match sub {
-        "remote" => free.is_empty(),
-        "worktree" => matches!(free.as_slice(), [only] if only.as_str() == "list"),
-        _ => free.is_empty(),
-    }
+    let free: Vec<&str> = rest
+        .iter()
+        .map(String::as_str)
+        .filter(|t| !t.starts_with('-'))
+        .collect();
+    free == required_free_args
 }
 
-/// Exact-form Git admission for one `git <sub> <rest>` argv. The final ruling requires a named
-/// object for `show`, refuses `stash`/`diff-files`/`diff-index HEAD`, admits `diff-index` only with
-/// an explicit cached endpoint, and admits the worktree-diff family only because the built argv
-/// pins each configured driver (see `readonly_git_filter_overrides`).
-fn is_readonly_git_segment(sub: &str, rest: &[String]) -> bool {
-    if rest.iter().any(|a| git_reexec_flag(a)) {
-        return false;
+/// Evaluates & builds the exact admitted Git argv in one pass against `GIT_READONLY_SUBCOMMAND_TABLE`.
+fn build_admitted_readonly_git_argv(tokens: &[String], cwd: &Path) -> Option<Vec<String>> {
+    let sub = tokens.get(1)?.as_str();
+    if sub.starts_with('-') {
+        return None;
     }
-    match sub {
-        // `show` is deliberately absent from the unconditional table: it is admitted only with a
-        // named object below, so bare `git show` (implicit HEAD) never rides along.
-        _ if READONLY_GIT_SUBCOMMANDS.contains(&sub) => true,
-        // `grep` keeps its own exact shape: see `readonly_git_grep_argv_ok`.
-        "grep" => readonly_git_grep_argv_ok(rest),
-        // `diff` is admitted per *shape*: object comparisons never touch the working tree, while a
-        // working-tree comparison is admitted only because the executor pins every repository filter
-        // driver on the same argv (see `readonly_git_filter_overrides`).
-        "diff" => readonly_diff_shape(rest).is_some(),
-        "diff-index" => {
-            matches!(readonly_diff_revisions(rest), Some((true, revs)) if revs == [1])
-        }
-        // `show` needs a named object: bare `git show` would re-run HEAD's textconv/filter path
-        // with no revision the caller declared, so it stays out of the admitted grammar.
-        "show" => rest
-            .iter()
-            .take_while(|a| a.as_str() != "--")
-            .any(|a| !a.starts_with('-') && git_revision_endpoints(a).is_some()),
-        // A clean filter only runs when a *working-tree blob* is handed to it to produce
-        // index/object content. `status` refreshes the index cache and `ls-files --modified`
-        // compares cached stat data, so neither releases a worktree blob to a repository program.
-        // The token sets are per-subcommand and never shared: `-s` means `--short` under `status`
-        // but `--stage` under `ls-files`, and the latter emits index entry mode/object IDs rather
-        // than cached stat data, so it must not ride along with the stat-only selectors.
-        "status" => {
-            if rest.is_empty() {
-                return true;
-            }
-            rest.iter()
-                .all(|a| matches!(a.as_str(), "--porcelain" | "--short" | "-s"))
-        }
-        "ls-files" => {
-            // `ls-files` always needs one of the stat-only selectors below; a bare listing also
-            // returns deleted entries, and `-s`/`--stage` read index objects instead of stat data.
-            if rest.is_empty() {
-                return false;
-            }
-            rest.iter()
-                .all(|a| matches!(a.as_str(), "--modified" | "-m"))
-        }
-        _ => false,
-    }
-}
-
-/// One verdict for a `git <sub> <rest>` argv. Same-name write forms keep their exact-shape rules.
-fn is_git_subcommand_admitted(sub: &str, rest: &[String]) -> bool {
-    if rest.iter().any(|a| git_reexec_flag(a)) {
-        return false;
-    }
-    if matches!(sub, "branch" | "tag" | "remote" | "worktree") {
-        return readonly_git_subcommand_argv_ok(sub, rest);
-    }
-    is_readonly_git_segment(sub, rest)
-}
-
-/// Build the final argv once, during admission. The executor spawns exactly this plan, including the
-/// filter-driver overrides computed here, so admission and execution cannot diverge. A trailing
-/// revision separator prevents Git from treating purported object names as worktree pathspecs.
-fn readonly_git_argv(tokens: &[String], cwd: &Path) -> Option<Vec<String>> {
-    let sub = tokens.get(1)?;
     let rest = tokens.get(2..).unwrap_or(&[]);
+    if rest.iter().any(|a| git_reexec_flag(a)) {
+        return None;
+    }
+    let spec = GIT_READONLY_SUBCOMMAND_TABLE
+        .iter()
+        .find(|row| row.sub == sub)?;
+    let admitted = match spec.rule {
+        GitArgvRule::Unconditional => true,
+        GitArgvRule::ExactFlagsOnly { allow_empty, flags } => {
+            if rest.is_empty() {
+                allow_empty
+            } else {
+                rest.iter().all(|a| flags.contains(&a.as_str()))
+            }
+        }
+        GitArgvRule::FlagShape {
+            exact_flags,
+            prefix_flags,
+            req_val_flags,
+            opt_val_flags,
+            allow_dash_n_digits,
+            required_free_args,
+        } => eval_git_flag_shape(
+            rest,
+            exact_flags,
+            prefix_flags,
+            req_val_flags,
+            opt_val_flags,
+            allow_dash_n_digits,
+            required_free_args,
+        ),
+        GitArgvRule::Custom(check) => check(rest),
+    };
+    if !admitted {
+        return None;
+    }
+
     let mut argv = vec![tokens[0].clone()];
     argv.extend(READONLY_GIT_PREFIX.iter().map(|s| (*s).to_string()));
-    // A working-tree comparison releases a worktree blob to whatever program the repository's
-    // `.gitattributes` names, so every configured driver is pinned to `cat` on this same argv. An
-    // unreadable enumeration refuses the segment instead of running a diff that could execute it.
-    if sub == "diff" && readonly_diff_shape(rest)? == ReadonlyDiffShape::Worktree {
+    if spec.neutralize_worktree_filters && readonly_diff_shape(rest)? == ReadonlyDiffShape::Worktree {
         let drivers = readonly_git_filter_drivers(cwd)?;
         argv.extend(readonly_git_filter_overrides(&drivers));
     }
-    argv.push(sub.clone());
-    if matches!(sub.as_str(), "diff" | "diff-index" | "log" | "show") {
+    argv.push(sub.to_string());
+    if spec.inject_diff_opts {
         argv.extend(READONLY_GIT_DIFF_OPTIONS.iter().map(|s| (*s).to_string()));
     }
     argv.extend_from_slice(rest);
-    // `grep` shares diff's ambiguity: its second free argument is accepted as a tree or as a
-    // worktree path, so a same-named file would silently turn an object read into a worktree read.
-    // An appended separator forces object resolution; an unresolvable name then fails in Git
-    // instead of reading the working tree. A user-supplied `--` already terminates the list.
-    if matches!(sub.as_str(), "diff" | "diff-index" | "grep") && !rest.iter().any(|t| t == "--") {
+    if spec.append_double_dash && !rest.iter().any(|t| t == "--") {
         argv.push("--".to_string());
     }
     Some(argv)
@@ -811,72 +788,24 @@ fn readonly_git_argv(tokens: &[String], cwd: &Path) -> Option<Vec<String>> {
 // Non-git grammar
 // ---------------------------------------------------------------------------------------------
 
-/// Wrapper / prefix programs whose inner command cannot be admitted verbatim: unwrapping keeps only
-/// the primary inner segment, so a multi-segment inner script would bypass per-segment checks.
 fn is_readonly_forbidden_wrapper(base: &str) -> bool {
-    matches!(
-        base,
-        "env"
-            | "sudo"
-            | "time"
-            | "nohup"
-            | "command"
-            | "exec"
-            | "nice"
-            | "timeout"
-            | "bash"
-            | "sh"
-            | "zsh"
-            | "dash"
-            | "ksh"
-            | "fish"
-            | "xargs"
-    )
+    READONLY_FORBIDDEN_WRAPPERS.contains(&base)
 }
 
-/// Flags that turn an otherwise read-only search tool into an arbitrary-program runner or a
-/// write-side effect. Checked on the literal argv of `find` / `rg` / `grep`.
 fn is_readonly_forbidden_tool_flag(base: &str, tok: &str) -> bool {
     let flag = tok.split('=').next().unwrap_or(tok);
-    match base {
-        "find" => matches!(
-            flag,
-            "-exec"
-                | "-execdir"
-                | "-ok"
-                | "-okdir"
-                | "-delete"
-                | "-fprint"
-                | "-fprint0"
-                | "-fprintf"
-                | "-fls"
-        ),
-        "rg" => matches!(flag, "--pre" | "--pre-glob" | "--hostname-bin"),
-        "grep" | "egrep" | "fgrep" => matches!(flag, "-f" | "--file"),
-        _ => false,
-    }
+    TOOL_FORBIDDEN_FLAG_TABLE
+        .iter()
+        .any(|(tools, flags)| tools.contains(&base) && flags.contains(&flag))
 }
 
-/// Positive argv whitelist for one plan segment. `tokens` are already literal (no expansion, no
-/// redirection, no wrapper). The display classifier (`classify_shell_tool_category`) is the single
-/// classification truth source for non-git commands; git then goes through the exact-shape tables
-/// above, which only *narrow* what the classifier calls `read`.
 fn readonly_segment_argv(tokens: &[String], repo_root: &Path) -> Option<Vec<String>> {
     let base = tool_basename(tokens.first()?);
     if is_setup_builtin(&base) || base == "source" || base == "." {
         return None;
     }
     if base == "git" {
-        if tokens.get(1).is_some_and(|t| t.starts_with('-')) {
-            // Pre-subcommand flags are refused: the executor owns that position for its own pins.
-            return None;
-        }
-        let sub = tokens.get(1)?;
-        let rest = tokens.get(2..).unwrap_or(&[]);
-        if !is_git_subcommand_admitted(sub, rest) {
-            return None;
-        }
-        return readonly_git_argv(tokens, repo_root);
+        return build_admitted_readonly_git_argv(tokens, repo_root);
     }
     let parsed = parse_segment_into_shell_tool(tokens)?;
     if !matches!(classify_shell_tool_category(&parsed), "read" | "search") {

@@ -1,71 +1,68 @@
 /**
  * Operator layer: sole owner of shell/tool display normalization and inspection markup.
- * Exports parsing, diff, read, timing, duration, and tool display projection helpers.
+ * Driven by declarative grammar & tool display tables hydrated from `/api/system/ui-schema`
+ * (`shellGrammar`) and verified 1:1 against Rust `shell_semantic.rs` in `arch-gates`.
  */
 
-const SHELL_WRAPPER_TOOLS = new Set([
-  'exec_command',
-  'shell',
-  'run_command',
-  'bash',
-  'sh',
-  'zsh',
-  'exec',
-]);
-
-const SETUP_BUILTINS = new Set([
-  'cd',
-  'pushd',
-  'popd',
-  'export',
-  'unset',
-  'set',
-  'source',
-  '.',
-  'true',
-  ':',
-  'umask',
-]);
-
-const SUBCOMMAND_CLIS = new Set([
-  'git',
-  'cargo',
-  'npm',
-  'pnpm',
-  'yarn',
-  'npx',
-  'uv',
-  'pip',
-  'pip3',
-  'docker',
-  'kubectl',
-  'gh',
-  'brew',
-  'tmux',
-  'collab',
-  'zterm',
-  'rustup',
-  'go',
-  'dotnet',
-  'aws',
-  'gcloud',
-  'systemctl',
-  'launchctl',
-]);
-
-const PRE_SUBCOMMAND_VALUE_FLAGS = {
-  git: new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace']),
-  cargo: new Set(['--manifest-path', '-C', '--config', '-Z']),
-  pnpm: new Set(['--dir', '-C', '--prefix', '--filter', '-F']),
-  npm: new Set(['--dir', '-C', '--prefix', '--filter', '-F']),
-  yarn: new Set(['--dir', '-C', '--prefix', '--filter', '-F']),
-  docker: new Set(['-H', '--context', '-n', '--namespace', '-f', '--kubeconfig']),
-  kubectl: new Set(['-H', '--context', '-n', '--namespace', '-f', '--kubeconfig']),
-  tmux: new Set(['-S', '-L', '-f']),
+const liveShellGrammar = {
+  wrapperTools: new Set(['exec_command', 'shell', 'run_command', 'bash', 'sh', 'zsh', 'exec']),
+  setupBuiltins: new Set(['cd', 'pushd', 'popd', 'export', 'unset', 'set', 'source', '.', 'true', ':', 'umask']),
+  subcommandClis: new Set([
+    'git', 'cargo', 'npm', 'pnpm', 'yarn', 'npx', 'uv', 'pip', 'pip3', 'docker', 'kubectl', 'gh',
+    'brew', 'tmux', 'collab', 'zterm', 'rustup', 'go', 'dotnet', 'aws', 'gcloud', 'systemctl', 'launchctl',
+  ]),
+  preValueFlags: {
+    git: new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace']),
+    cargo: new Set(['--manifest-path', '-C', '--config', '-Z']),
+    npm: new Set(['--dir', '-C', '--prefix', '--filter', '-F']),
+    pnpm: new Set(['--dir', '-C', '--prefix', '--filter', '-F']),
+    yarn: new Set(['--dir', '-C', '--prefix', '--filter', '-F']),
+    docker: new Set(['-H', '--context', '-n', '--namespace', '-f', '--kubeconfig']),
+    kubectl: new Set(['-H', '--context', '-n', '--namespace', '-f', '--kubeconfig']),
+    tmux: new Set(['-S', '-L', '-f']),
+  },
 };
 
+export function hydrateShellGrammarFromSchema(grammar) {
+  if (!grammar || typeof grammar !== 'object') return false;
+  if (Array.isArray(grammar.wrapperTools)) liveShellGrammar.wrapperTools = new Set(grammar.wrapperTools);
+  if (Array.isArray(grammar.setupBuiltins)) liveShellGrammar.setupBuiltins = new Set(grammar.setupBuiltins);
+  if (Array.isArray(grammar.subcommandClis)) liveShellGrammar.subcommandClis = new Set(grammar.subcommandClis);
+  if (grammar.preSubcommandValueFlags && typeof grammar.preSubcommandValueFlags === 'object') {
+    const nextFlags = {};
+    for (const [cli, arr] of Object.entries(grammar.preSubcommandValueFlags)) {
+      if (Array.isArray(arr)) nextFlags[cli] = new Set(arr);
+    }
+    liveShellGrammar.preValueFlags = nextFlags;
+  }
+  return true;
+}
+
+export function getShellGrammarSnapshot() {
+  const preSubcommandValueFlags = {};
+  for (const [cli, set] of Object.entries(liveShellGrammar.preValueFlags)) {
+    preSubcommandValueFlags[cli] = [...set];
+  }
+  return {
+    wrapperTools: [...liveShellGrammar.wrapperTools],
+    setupBuiltins: [...liveShellGrammar.setupBuiltins],
+    subcommandClis: [...liveShellGrammar.subcommandClis],
+    preSubcommandValueFlags,
+  };
+}
+
+// @table:ui object=ShellUnwrapRule kind=shell_unwrap_rule_table module=ui_shell_tool
+const SHELL_UNWRAP_RULE_TABLE = Object.freeze([
+  { tools: new Set(['env']), mode: 'flagPrefix', valueFlags: new Set(['-u', '-C', '-S']), allowEnv: true, extraPos: 0 },
+  { tools: new Set(['sudo']), mode: 'flagPrefix', valueFlags: new Set(['-u', '-g', '-p', '-C']), allowEnv: true, extraPos: 0 },
+  { tools: new Set(['time', 'nohup', 'command', 'exec']), mode: 'singleToken' },
+  { tools: new Set(['nice']), mode: 'singleFlag', valueFlag: '-n' },
+  { tools: new Set(['timeout']), mode: 'flagPrefix', valueFlags: new Set(['-k', '-s', '--signal', '--kill-after']), allowEnv: false, extraPos: 1 },
+  { tools: new Set(['bash', 'sh', 'zsh']), mode: 'innerShell' },
+]);
+
 export function isShellWrapperTool(name) {
-  return SHELL_WRAPPER_TOOLS.has(String(name || '').trim());
+  return liveShellGrammar.wrapperTools.has(String(name || '').trim());
 }
 
 function stripHeredocBodies(cmd) {
@@ -86,8 +83,7 @@ function stripHeredocBodies(cmd) {
 
 function isEnvAssignment(tok) {
   const eq = tok.indexOf('=');
-  if (eq <= 0) return false;
-  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(tok.slice(0, eq));
+  return eq > 0 && /^[A-Za-z_][A-Za-z0-9_]*$/.test(tok.slice(0, eq));
 }
 
 function toolBasename(raw) {
@@ -106,19 +102,15 @@ function splitShellSegments(cmd) {
     if (inSingle) {
       if (ch === "'") inSingle = false;
       cur += ch;
-      continue;
-    }
-    if (inDouble) {
+    } else if (inDouble) {
       if (ch === '\\' && i + 1 < cmd.length) {
         cur += ch + cmd[i + 1];
         i += 1;
-        continue;
+      } else {
+        if (ch === '"') inDouble = false;
+        cur += ch;
       }
-      if (ch === '"') inDouble = false;
-      cur += ch;
-      continue;
-    }
-    if (ch === '\\' && i + 1 < cmd.length) {
+    } else if (ch === '\\' && i + 1 < cmd.length) {
       cur += ch + cmd[i + 1];
       i += 1;
     } else if (ch === "'") {
@@ -127,20 +119,11 @@ function splitShellSegments(cmd) {
     } else if (ch === '"') {
       inDouble = true;
       cur += ch;
-    } else if (ch === ';' || ch === '\n') {
+    } else if (ch === ';' || ch === '\n' || (ch === '&' && cmd[i + 1] === '&') || ch === '|') {
       const s = cur.trim();
       if (s) segments.push(s);
       cur = '';
-    } else if (ch === '&' && cmd[i + 1] === '&') {
-      const s = cur.trim();
-      if (s) segments.push(s);
-      cur = '';
-      i += 1;
-    } else if (ch === '|') {
-      const s = cur.trim();
-      if (s) segments.push(s);
-      cur = '';
-      if (cmd[i + 1] === '|') i += 1;
+      if ((ch === '&' && cmd[i + 1] === '&') || (ch === '|' && cmd[i + 1] === '|')) i += 1;
     } else {
       cur += ch;
     }
@@ -162,21 +145,14 @@ function tokenizeShellSegment(seg) {
       if (ch === "'") inSingle = false;
       else cur += ch;
       hasToken = true;
-      continue;
-    }
-    if (inDouble) {
+    } else if (inDouble) {
       if (ch === '\\' && i + 1 < seg.length) {
         cur += seg[i + 1];
         i += 1;
-      } else if (ch === '"') {
-        inDouble = false;
-      } else {
-        cur += ch;
-      }
+      } else if (ch === '"') inDouble = false;
+      else cur += ch;
       hasToken = true;
-      continue;
-    }
-    if (ch === '\\' && i + 1 < seg.length) {
+    } else if (ch === '\\' && i + 1 < seg.length) {
       cur += seg[i + 1];
       i += 1;
       hasToken = true;
@@ -204,14 +180,8 @@ function tokenizeShellSegment(seg) {
   const cleaned = [];
   let skipNext = false;
   for (const tok of tokens) {
-    if (skipNext) {
-      skipNext = false;
-      continue;
-    }
-    if (['>', '>>', '<', '1>', '2>', '2>>', '&>', '&>>'].includes(tok)) {
-      skipNext = true;
-      continue;
-    }
+    if (skipNext) { skipNext = false; continue; }
+    if (['>', '>>', '<', '1>', '2>', '2>>', '&>', '&>>'].includes(tok)) { skipNext = true; continue; }
     if (/^(?:[12&]?>|<)/.test(tok)) continue;
     cleaned.push(tok);
   }
@@ -225,70 +195,43 @@ function unwrapShellTokens(inputTokens, depth = 0) {
     while (tokens.length > 0 && isEnvAssignment(tokens[0])) tokens.shift();
     if (tokens.length === 0) return tokens;
     const base = toolBasename(tokens[0]);
-    if (base === 'env' || base === 'sudo') {
-      const valueFlags = base === 'env'
-        ? new Set(['-u', '-C', '-S'])
-        : new Set(['-u', '-g', '-p', '-C']);
+    const rule = SHELL_UNWRAP_RULE_TABLE.find((r) => r.tools.has(base));
+    if (!rule) return tokens;
+    if (rule.mode === 'singleToken') {
+      if (tokens.length > 1) { tokens.shift(); continue; }
+      return tokens;
+    }
+    if (rule.mode === 'singleFlag') {
+      const i = tokens[1] === rule.valueFlag ? 3 : (tokens[1]?.startsWith('-') ? 2 : 1);
+      if (i < tokens.length) { tokens.splice(0, i); continue; }
+      return tokens;
+    }
+    if (rule.mode === 'flagPrefix') {
       let i = 1;
       while (i < tokens.length) {
         const t = tokens[i];
-        if (valueFlags.has(t)) i += 2;
-        else if (t.startsWith('-') || isEnvAssignment(t)) i += 1;
+        if (rule.valueFlags.has(t)) i += 2;
+        else if (t.startsWith('-') || (rule.allowEnv && isEnvAssignment(t))) i += 1;
         else break;
       }
-      if (i < tokens.length) {
-        tokens.splice(0, i);
-        continue;
-      }
+      const cut = i + rule.extraPos;
+      if (cut < tokens.length) { tokens.splice(0, cut); continue; }
       return tokens;
     }
-    if (base === 'time' || base === 'nohup' || base === 'command' || base === 'exec') {
-      if (tokens.length > 1) {
-        tokens.shift();
-        continue;
-      }
-      return tokens;
-    }
-    if (base === 'nice') {
-      let i = 1;
-      if (tokens[i] === '-n') i += 2;
-      else if (tokens[i]?.startsWith('-')) i += 1;
-      if (i < tokens.length) {
-        tokens.splice(0, i);
-        continue;
-      }
-      return tokens;
-    }
-    if (base === 'timeout') {
-      let i = 1;
-      while (i < tokens.length && tokens[i].startsWith('-')) {
-        if (['-k', '-s', '--signal', '--kill-after'].includes(tokens[i])) i += 2;
-        else i += 1;
-      }
-      if (i + 1 < tokens.length) {
-        tokens.splice(0, i + 1);
-        continue;
-      }
-      return tokens;
-    }
-    if (base === 'bash' || base === 'sh' || base === 'zsh') {
-      let i = 1;
-      let hasC = false;
-      while (i < tokens.length && tokens[i].startsWith('-')) {
-        const f = tokens[i];
-        if (f === '-c' || f === '-lc' || f === '-cl' || (!f.startsWith('--') && f.includes('c'))) {
-          hasC = true;
-          i += 1;
-          break;
-        }
+    let i = 1;
+    let hasC = false;
+    while (i < tokens.length && tokens[i].startsWith('-')) {
+      const f = tokens[i];
+      if (f === '-c' || f === '-lc' || f === '-cl' || (!f.startsWith('--') && f.includes('c'))) {
+        hasC = true;
         i += 1;
+        break;
       }
-      if (hasC && i < tokens.length) {
-        const innerSegs = splitShellSegments(stripHeredocBodies(tokens[i]));
-        const innerToks = pickPrimarySegmentTokens(innerSegs, depth + 1);
-        if (innerToks && innerToks.length > 0) return innerToks;
-      }
-      return tokens;
+      i += 1;
+    }
+    if (hasC && i < tokens.length) {
+      const innerToks = pickPrimarySegmentTokens(splitShellSegments(stripHeredocBodies(tokens[i])), depth + 1);
+      if (innerToks && innerToks.length > 0) return innerToks;
     }
     return tokens;
   }
@@ -301,8 +244,7 @@ function pickPrimarySegmentTokens(segments, depth = 0) {
     const toks = unwrapShellTokens(tokenizeShellSegment(seg), depth);
     if (toks.length === 0) continue;
     if (!fallback) fallback = toks;
-    const base = toolBasename(toks[0]);
-    if (!SETUP_BUILTINS.has(base)) return toks;
+    if (!liveShellGrammar.setupBuiltins.has(toolBasename(toks[0]))) return toks;
   }
   return fallback;
 }
@@ -317,8 +259,8 @@ function parseSegmentIntoShellTool(tokens) {
   const args = [];
   const previewParts = [];
 
-  if (SUBCOMMAND_CLIS.has(tool)) {
-    const valFlags = PRE_SUBCOMMAND_VALUE_FLAGS[tool] || new Set();
+  if (liveShellGrammar.subcommandClis.has(tool)) {
+    const valFlags = liveShellGrammar.preValueFlags[tool] || new Set();
     for (let i = 0; i < rest.length; i += 1) {
       const tok = rest[i];
       if (subcommand === null) {
@@ -340,57 +282,39 @@ function parseSegmentIntoShellTool(tokens) {
         subcommand = tok;
         continue;
       }
-      if (tok.startsWith('-')) flags.push(tok);
-      else args.push(tok);
+      (tok.startsWith('-') ? flags : args).push(tok);
       previewParts.push(tok);
     }
   } else {
     for (const tok of rest) {
-      if (tok.startsWith('-')) flags.push(tok);
-      else args.push(tok);
+      (tok.startsWith('-') ? flags : args).push(tok);
       previewParts.push(tok);
     }
   }
 
   const displayName = subcommand ? `${tool} ${subcommand}` : tool;
-  let argsPreview = null;
-  if (previewParts.length > 0) {
-    const joined = previewParts.join(' ');
-    argsPreview = joined.length > 120 ? `${joined.slice(0, 120)}…` : joined;
-  }
+  const joined = previewParts.join(' ');
+  const argsPreview = previewParts.length > 0 ? (joined.length > 120 ? `${joined.slice(0, 120)}…` : joined) : null;
   const displayCommand = argsPreview ? `${displayName} ${argsPreview}` : displayName;
-  return {
-    tool,
-    subcommand,
-    flags,
-    args,
-    displayName,
-    argsPreview,
-    displayCommand,
-    chain: [],
-  };
+  return { tool, subcommand, flags, args, displayName, argsPreview, displayCommand, chain: [] };
 }
 
 export function parseShellCommand(rawCmd) {
   const text = String(rawCmd || '').trim();
   if (!text) return null;
   const segments = splitShellSegments(stripHeredocBodies(text));
-  const primaryTokens = pickPrimarySegmentTokens(segments, 0);
-  const parsed = parseSegmentIntoShellTool(primaryTokens);
+  const parsed = parseSegmentIntoShellTool(pickPrimarySegmentTokens(segments, 0));
   if (!parsed) return null;
 
   const chain = [];
   const chainCommands = [];
   for (const seg of segments) {
     const toks = unwrapShellTokens(tokenizeShellSegment(seg), 0);
-    if (toks.length === 0) continue;
-    const base = toolBasename(toks[0]);
-    if (!SETUP_BUILTINS.has(base)) {
-      const segParsed = parseSegmentIntoShellTool(toks);
-      if (segParsed) {
-        chain.push(segParsed.displayName);
-        chainCommands.push(segParsed.displayCommand);
-      }
+    if (toks.length === 0 || liveShellGrammar.setupBuiltins.has(toolBasename(toks[0]))) continue;
+    const segParsed = parseSegmentIntoShellTool(toks);
+    if (segParsed) {
+      chain.push(segParsed.displayName);
+      chainCommands.push(segParsed.displayCommand);
     }
   }
   if (chain.length > 1) {
@@ -404,95 +328,11 @@ export function parseShellCommand(rawCmd) {
   return parsed;
 }
 
-function compactPath(p) {
-  const s = String(p || '').trim();
-  if (!s) return '';
-  const parts = s.split('/').filter(Boolean);
-  if (parts.length <= 3) return s;
-  return `…/${parts.slice(-3).join('/')}`;
-}
-
-function summarizeNonShellArgs(rawName, argsObj) {
-  if (!argsObj || typeof argsObj !== 'object') return '';
-  const name = String(rawName || '').toLowerCase();
-  const pickStr = (...keys) => {
-    for (const k of keys) {
-      const v = argsObj[k];
-      if (typeof v === 'string' && v.trim()) return v.trim();
-    }
-    return '';
-  };
-  const pickNum = (...keys) => {
-    for (const k of keys) {
-      const v = argsObj[k];
-      if (typeof v === 'number' && Number.isFinite(v)) return v;
-    }
-    return null;
-  };
-
-  // File read / edit / write tools: always surface target file path + line range
-  if (
-    name === 'read_file' || name === 'file.read'
-    || name === 'edit_file' || name === 'file.edit'
-    || name === 'write_file' || name === 'file.write'
-  ) {
-    const fp = compactPath(pickStr('path', 'Path', 'file', 'filePath', 'file_path', 'targetFile', 'TargetFile'));
-    const startLine = pickNum('startLine', 'StartLine', 'start_line', 'offset');
-    const endLine = pickNum('endLine', 'EndLine', 'end_line');
-    const range = startLine !== null
-      ? (endLine !== null ? ` (L${startLine}-${endLine})` : ` (L${startLine}+)`)
-      : '';
-    if (fp) return `${fp}${range}`;
-  }
-
-  // Code intelligence & search tools: always surface symbol/query/pattern + scope/file
-  if (
-    name.startsWith('code.')
-    || name === 'grep_search' || name === 'find_by_name' || name === 'list_dir'
-  ) {
-    const parts = [];
-    const sym = pickStr('symbol', 'query', 'pattern', 'Query', 'Pattern', 'name', 'target');
-    const fp = compactPath(pickStr('path', 'Path', 'file', 'dir', 'SearchPath', 'SearchDirectory', 'DirectoryPath', 'scope'));
-    const kind = pickStr('kind', 'mode', 'subcommand');
-    if (kind) parts.push(kind);
-    if (sym) parts.push(`"${sym.slice(0, 48)}"`);
-    if (fp) parts.push(`in ${fp}`);
-    if (parts.length > 0) return parts.join(' ');
-  }
-
-  // Task / Ticket / Comm orchestration tools: surface role/kind/target/title
-  if (name.startsWith('task.') || name.startsWith('ticket.') || name.startsWith('comm.') || name === 'ask.user') {
-    const parts = [];
-    const role = pickStr('subagentRole');
-    const kind = pickStr('taskKind', 'kind');
-    const id = pickStr('taskId', 'ticketId', 'toAgentKey', 'projectId');
-    const title = pickStr('title', 'subject', 'question', 'outcome', 'status');
-    if (role) parts.push(role);
-    if (kind) parts.push(`[${kind}]`);
-    if (id) parts.push(id);
-    if (title) parts.push(title.slice(0, 48));
-    if (parts.length > 0) return parts.join(' · ');
-  }
-
-  // Generic concise parameter summary (skip huge text blobs)
-  const skip = new Set(['content', 'Content', 'target', 'Target', 'replacement', 'Replacement', 'edits', 'Edits', 'purpose', 'directive', 'summary', 'description']);
-  const pairs = [];
-  for (const [k, v] of Object.entries(argsObj)) {
-    if (skip.has(k) || v === null || v === undefined) continue;
-    if (typeof v === 'string' && v.trim()) {
-      const val = (k.toLowerCase().includes('path') || k.toLowerCase().includes('file'))
-        ? compactPath(v)
-        : v.trim().slice(0, 40);
-      pairs.push(`${k}=${val}`);
-    } else if (typeof v === 'number' || typeof v === 'boolean') {
-      pairs.push(`${k}=${v}`);
-    } else if (Array.isArray(v) && v.length > 0) {
-      const preview = v.slice(0, 3).map((x) => (typeof x === 'string' ? compactPath(x) : String(x))).join(',');
-      pairs.push(`${k}=[${preview}${v.length > 3 ? ',…' : ''}]`);
-    }
-    if (pairs.length >= 3) break;
-  }
-  return pairs.join(' ');
+export function shortenFilePath(rawPath) {
+  const p = String(rawPath || '').trim();
+  if (!p) return '';
+  const parts = p.split('/').filter(Boolean);
+  return parts.length <= 3 ? p : `…/${parts.slice(-3).join('/')}`;
 }
 
 function parseArgumentsObject(args) {
@@ -516,12 +356,12 @@ function escHtml(s) {
     .replace(/"/g, '&quot;');
 }
 
-export function shortenFilePath(rawPath) {
-  const p = String(rawPath || '').trim();
-  if (!p) return '';
-  const parts = p.split('/').filter(Boolean);
-  if (parts.length <= 3) return p;
-  return `…/${parts.slice(-3).join('/')}`;
+function pickStr(obj, ...keys) {
+  for (const k of keys) {
+    const v = obj[k];
+    if (typeof v === 'string' && v.trim()) return v.trim();
+  }
+  return '';
 }
 
 function synthesizeEditDiff(path, argsObj) {
@@ -533,12 +373,7 @@ function synthesizeEditDiff(path, argsObj) {
   const lines = [`--- ${path}`, `+++ ${path}`, `@@ -1,${oldLines.length} +1,${newLines.length} @@`];
   for (const l of oldLines) lines.push(`- ${l}`);
   for (const l of newLines) lines.push(`+ ${l}`);
-  return {
-    path,
-    added: newLines.length,
-    removed: oldLines.length,
-    diff: lines.join('\n'),
-  };
+  return { path, added: newLines.length, removed: oldLines.length, diff: lines.join('\n') };
 }
 
 function synthesizeWriteDiff(path, argsObj) {
@@ -548,60 +383,110 @@ function synthesizeWriteDiff(path, argsObj) {
   const preview = newLines.slice(0, 120);
   const lines = [`--- /dev/null`, `+++ ${path}`, `@@ -0,0 +1,${newLines.length} @@`];
   for (const l of preview) lines.push(`+ ${l}`);
-  if (newLines.length > preview.length) {
-    lines.push(`... (+${newLines.length - preview.length} more lines)`);
-  }
-  return {
-    path,
-    added: newLines.length,
-    removed: 0,
-    diff: lines.join('\n'),
-  };
+  if (newLines.length > preview.length) lines.push(`... (+${newLines.length - preview.length} more lines)`);
+  return { path, added: newLines.length, removed: 0, diff: lines.join('\n') };
 }
 
-const TOOL_LABELS = {
-  'file.read': '读取文件',
-  read_file: '读取文件',
-  view_file: '读取文件',
-  'file.write': '写入文件',
-  write_file: '写入文件',
-  'file.edit': '编辑文件',
-  edit_file: '编辑文件',
-  'code.search': '代码搜索',
-  grep_search: '代码搜索',
-  find_by_name: '文件查找',
-  list_dir: '列出目录',
-  search_web: '网络搜索',
-  'code.query': '代码查询',
-  'code.symbols': '符号检索',
-  'code.calls': '调用链',
-  'code.value_flow': '值流分析',
-  'task.create': '创建任务',
-  'task.inspect': '检查任务',
-  'task.close': '关闭任务',
-  'checkpoint.read': '读取检查点',
-  'plan.update': '更新计划',
-  'user.reply': '回复用户',
-  'ticket.create': '安排协作',
-  'ticket.update': '同步协作进展',
-  'ticket.resolve': '确认交付',
-  'comm.send': '同步消息',
-  'memory.propose_approval': '记忆提案',
-  'turn.end': '结束本轮',
-  'ask.user': '询问用户',
-};
+// @table:ui object=ToolLabels kind=tool_label_table module=ui_shell_tool
+const TOOL_LABELS = Object.freeze({
+  'file.read': '读取文件', read_file: '读取文件', view_file: '读取文件',
+  'file.write': '写入文件', write_file: '写入文件',
+  'file.edit': '编辑文件', edit_file: '编辑文件',
+  'code.search': '代码搜索', grep_search: '代码搜索', find_by_name: '文件查找', list_dir: '列出目录',
+  search_web: '网络搜索', 'code.query': '代码查询', 'code.symbols': '符号检索',
+  'code.calls': '调用链', 'code.value_flow': '值流分析',
+  'task.create': '创建任务', 'task.inspect': '检查任务', 'task.close': '关闭任务',
+  'checkpoint.read': '读取检查点', 'plan.update': '更新计划', 'user.reply': '回复用户',
+  'ticket.create': '安排协作', 'ticket.update': '同步协作进展', 'ticket.resolve': '确认交付',
+  'comm.send': '同步消息', 'memory.propose_approval': '记忆提案', 'turn.end': '结束本轮', 'ask.user': '询问用户',
+});
+
+const FILE_IO_KIND_TABLE = Object.freeze({
+  'file.read': 'read', read_file: 'read', view_file: 'read',
+  'file.edit': 'edit', edit_file: 'edit',
+  'file.write': 'write', write_file: 'write',
+});
+
+const GENERIC_SKIP_KEYS = new Set([
+  'content', 'Content', 'target', 'Target', 'replacement', 'Replacement',
+  'edits', 'Edits', 'purpose', 'directive', 'summary', 'description',
+]);
+
+// @table:ui object=NonShellToolDisplay kind=non_shell_display_table module=ui_shell_tool
+const NON_SHELL_TARGET_SUMMARY_TABLE = Object.freeze([
+  {
+    match: (n) => n.startsWith('code.') || ['grep_search', 'find_by_name', 'search_web', 'list_dir'].includes(n),
+    format: (a, sp) => {
+      const q = pickStr(a, 'pattern', 'Pattern', 'query', 'Query', 'symbol', 'name', 'entrySymbol', 'anchorSymbol');
+      return q && sp ? `${q} · ${sp}` : (q || sp);
+    },
+  },
+  {
+    match: (n) => n === 'task.create' || n === 'ticket.create',
+    format: (a) => [pickStr(a, 'subagentRole'), pickStr(a, 'taskKind', 'kind') ? `[${pickStr(a, 'taskKind', 'kind')}]` : '', pickStr(a, 'title')].filter(Boolean).join(' · '),
+  },
+  {
+    match: (n) => ['task.inspect', 'task.close', 'checkpoint.read'].includes(n),
+    format: (a) => pickStr(a, 'taskId', 'task_id'),
+  },
+  {
+    match: (n) => n === 'comm.send',
+    format: (a) => [pickStr(a, 'toAgentKey', 'to'), pickStr(a, 'subject')].filter(Boolean).join(' · '),
+  },
+  {
+    match: (n) => n === 'memory.propose_approval',
+    format: (a) => pickStr(a, 'title'),
+  },
+  {
+    match: (n) => n === 'plan.update',
+    format: (a) => pickStr(a, 'focus') || (Array.isArray(a.steps) && a.steps.length > 0 ? `共 ${a.steps.length} 个步骤` : '刷新步骤'),
+  },
+  {
+    match: (n) => n === 'user.reply',
+    format: (a) => {
+      const f = pickStr(a, 'focus');
+      const m = pickStr(a, 'message');
+      return f || (m.length > 36 ? `${m.slice(0, 36)}…` : m);
+    },
+  },
+  {
+    match: (n) => n === 'turn.end',
+    format: (a) => pickStr(a, 'outcome'),
+  },
+  {
+    match: (n) => n.startsWith('task.') || n.startsWith('ticket.') || n.startsWith('comm.') || n === 'ask.user',
+    format: (a) => [
+      pickStr(a, 'subagentRole'),
+      pickStr(a, 'taskKind', 'kind') ? `[${pickStr(a, 'taskKind', 'kind')}]` : '',
+      pickStr(a, 'taskId', 'ticketId', 'toAgentKey', 'projectId'),
+      pickStr(a, 'title', 'subject', 'question', 'outcome', 'status').slice(0, 48),
+    ].filter(Boolean).join(' · '),
+  },
+]);
+
+function summarizeGenericArgPairs(argsObj) {
+  const pairs = [];
+  for (const [k, v] of Object.entries(argsObj)) {
+    if (GENERIC_SKIP_KEYS.has(k) || v === null || v === undefined) continue;
+    if (typeof v === 'string' && v.trim()) {
+      const val = /path|file/i.test(k) ? shortenFilePath(v) : v.trim().slice(0, 40);
+      pairs.push(`${k}=${val}`);
+    } else if (typeof v === 'number' || typeof v === 'boolean') {
+      pairs.push(`${k}=${v}`);
+    } else if (Array.isArray(v) && v.length > 0) {
+      const preview = v.slice(0, 3).map((x) => (typeof x === 'string' ? shortenFilePath(x) : String(x))).join(',');
+      pairs.push(`${k}=[${preview}${v.length > 3 ? ',…' : ''}]`);
+    }
+    if (pairs.length >= 3) break;
+  }
+  return pairs.join(' ');
+}
 
 export function resolveToolDisplay(name, args, extra = {}) {
   const rawName = String(name || 'tool');
   const argsObj = parseArgumentsObject(args);
   if (isShellWrapperTool(rawName)) {
-    const rawCommand = String(
-      argsObj.command
-      || argsObj.cmd
-      || argsObj.CommandLine
-      || argsObj.commandLine
-      || '',
-    ).trim();
+    const rawCommand = pickStr(argsObj, 'command', 'cmd', 'CommandLine', 'commandLine');
     const reparsed = rawCommand ? parseShellCommand(rawCommand) : null;
     const parsed = (reparsed && Array.isArray(reparsed.chainCommands) && reparsed.chainCommands.length > 1)
       ? reparsed
@@ -610,7 +495,6 @@ export function resolveToolDisplay(name, args, extra = {}) {
       ? parsed.chain.join(' → ')
       : (parsed?.displayName || 'shell-command');
     const argsPreview = parsed?.argsPreview || reparsed?.argsPreview || '';
-    const displayCommand = parsed?.displayCommand || rawCommand || displayName;
     return {
       isShell: true,
       kind: 'shell',
@@ -618,32 +502,26 @@ export function resolveToolDisplay(name, args, extra = {}) {
       displayName,
       targetLabel: argsPreview,
       argsPreview,
-      displayCommand,
+      displayCommand: parsed?.displayCommand || rawCommand || displayName,
       rawCommand,
       filePath: '',
       fileChange: null,
       readInfo: null,
     };
   }
-  const label = TOOL_LABELS[rawName] || rawName;
-  const pathArg = String(
-    argsObj.path
-    || argsObj.Path
-    || argsObj.filePath
-    || argsObj.file_path
-    || argsObj.TargetFile
-    || argsObj.AbsolutePath
-    || argsObj.SearchPath
-    || argsObj.DirectoryPath
-    || extra?.fileChange?.path
-    || extra?.readInfo?.path
-    || '',
-  ).trim();
-  const shortPath = shortenFilePath(pathArg);
 
-  if (rawName === 'file.read' || rawName === 'read_file' || rawName === 'view_file') {
+  const label = TOOL_LABELS[rawName] || rawName;
+  const pathArg = pickStr(
+    argsObj,
+    'path', 'Path', 'filePath', 'file_path', 'TargetFile', 'AbsolutePath', 'SearchPath', 'DirectoryPath',
+  ) || String(extra?.fileChange?.path || extra?.readInfo?.path || '').trim();
+  const shortPath = shortenFilePath(pathArg);
+  const ioKind = FILE_IO_KIND_TABLE[rawName];
+
+  if (ioKind === 'read') {
     const startLine = argsObj.startLine ?? argsObj.StartLine ?? argsObj.start_line ?? argsObj.offset;
-    const endLine = argsObj.endLine ?? argsObj.EndLine ?? argsObj.end_line ?? (typeof startLine === 'number' && typeof argsObj.limit === 'number' ? startLine + argsObj.limit - 1 : undefined);
+    const endLine = argsObj.endLine ?? argsObj.EndLine ?? argsObj.end_line
+      ?? (typeof startLine === 'number' && typeof argsObj.limit === 'number' ? startLine + argsObj.limit - 1 : undefined);
     const rangeSuffix = typeof startLine === 'number'
       ? (typeof endLine === 'number' ? `:${startLine}-${endLine}` : `:${startLine}`)
       : '';
@@ -652,85 +530,26 @@ export function resolveToolDisplay(name, args, extra = {}) {
       ? { path: pathArg, lines: extra.output.split(/\r?\n/).length, bytes: extra.output.length }
       : null);
     return {
-      isShell: false,
-      kind: 'read',
-      parsed: null,
-      displayName: label,
-      targetLabel,
-      argsPreview: targetLabel,
-      displayCommand: targetLabel ? `${label} ${targetLabel}` : label,
-      rawCommand: '',
-      filePath: pathArg,
-      fileChange: null,
-      readInfo,
+      isShell: false, kind: 'read', parsed: null, displayName: label, targetLabel, argsPreview: targetLabel,
+      displayCommand: targetLabel ? `${label} ${targetLabel}` : label, rawCommand: '', filePath: pathArg, fileChange: null, readInfo,
     };
   }
 
-  if (rawName === 'file.edit' || rawName === 'edit_file' || rawName === 'file.write' || rawName === 'write_file') {
-    const isEdit = rawName === 'file.edit' || rawName === 'edit_file';
+  if (ioKind === 'edit' || ioKind === 'write') {
     const fc = extra?.fileChange
-      || (isEdit ? synthesizeEditDiff(pathArg || 'file', argsObj) : synthesizeWriteDiff(pathArg || 'file', argsObj));
+      || (ioKind === 'edit' ? synthesizeEditDiff(pathArg || 'file', argsObj) : synthesizeWriteDiff(pathArg || 'file', argsObj));
     return {
-      isShell: false,
-      kind: isEdit ? 'edit' : 'write',
-      parsed: null,
-      displayName: label,
-      targetLabel: shortPath,
-      argsPreview: shortPath,
-      displayCommand: shortPath ? `${label} ${shortPath}` : label,
-      rawCommand: '',
-      filePath: pathArg,
-      fileChange: fc,
-      readInfo: null,
+      isShell: false, kind: ioKind, parsed: null, displayName: label, targetLabel: shortPath, argsPreview: shortPath,
+      displayCommand: shortPath ? `${label} ${shortPath}` : label, rawCommand: '', filePath: pathArg, fileChange: fc, readInfo: null,
     };
   }
 
-  let targetLabel = '';
-  if (rawName.startsWith('code.') || rawName === 'grep_search' || rawName === 'find_by_name' || rawName === 'search_web') {
-    const q = String(argsObj.pattern || argsObj.Pattern || argsObj.query || argsObj.Query || argsObj.symbol || argsObj.name || '').trim();
-    targetLabel = q && shortPath ? `${q} · ${shortPath}` : (q || shortPath);
-  } else if (rawName === 'task.create' || rawName === 'ticket.create') {
-    const role = String(argsObj.subagentRole || '').trim();
-    const kind = String(argsObj.taskKind || argsObj.kind || '').trim();
-    const title = String(argsObj.title || '').trim();
-    targetLabel = [role, kind ? `[${kind}]` : '', title].filter(Boolean).join(' · ');
-  } else if (rawName === 'task.inspect' || rawName === 'task.close' || rawName === 'checkpoint.read') {
-    targetLabel = String(argsObj.taskId || argsObj.task_id || '').trim();
-  } else if (rawName === 'comm.send') {
-    const to = String(argsObj.toAgentKey || argsObj.to || '').trim();
-    const subj = String(argsObj.subject || '').trim();
-    targetLabel = to && subj ? `${to} · ${subj}` : (subj || to);
-  } else if (rawName === 'memory.propose_approval') {
-    targetLabel = String(argsObj.title || '').trim();
-  } else if (rawName === 'plan.update') {
-    const cnt = Array.isArray(argsObj.steps) ? argsObj.steps.length : 0;
-    const focus = String(argsObj.focus || '').trim();
-    targetLabel = focus || (cnt > 0 ? `共 ${cnt} 个步骤` : '刷新步骤');
-  } else if (rawName === 'user.reply') {
-    const focus = String(argsObj.focus || '').trim();
-    const msg = String(argsObj.message || '').trim();
-    targetLabel = focus || (msg.length > 36 ? `${msg.slice(0, 36)}…` : msg);
-  } else if (rawName === 'turn.end') {
-    targetLabel = String(argsObj.outcome || '').trim();
-  } else if (shortPath) {
-    targetLabel = shortPath;
-  }
-  if (!targetLabel) {
-    targetLabel = summarizeNonShellArgs(rawName, argsObj);
-  }
-
+  const rule = NON_SHELL_TARGET_SUMMARY_TABLE.find((r) => r.match(rawName));
+  const targetLabel = (rule ? rule.format(argsObj, shortPath) : '') || shortPath || summarizeGenericArgPairs(argsObj);
   return {
-    isShell: false,
-    kind: 'other',
-    parsed: null,
-    displayName: label,
-    targetLabel,
-    argsPreview: targetLabel,
-    displayCommand: targetLabel ? `${label} ${targetLabel}` : label,
-    rawCommand: '',
-    filePath: pathArg,
-    fileChange: extra?.fileChange || null,
-    readInfo: null,
+    isShell: false, kind: 'other', parsed: null, displayName: label, targetLabel, argsPreview: targetLabel,
+    displayCommand: targetLabel ? `${label} ${targetLabel}` : label, rawCommand: '', filePath: pathArg,
+    fileChange: extra?.fileChange || null, readInfo: null,
   };
 }
 
@@ -816,35 +635,28 @@ export function renderToolReadPreviewHtml(filePath, content, readInfo = null) {
   </div>`;
 }
 
+const PARSED_SHELL_PAYLOAD_ROW_TABLE = Object.freeze([
+  ['工具', (p) => p?.tool || ''],
+  ['子命令', (p) => (p?.tool && p.subcommand ? p.subcommand : '')],
+  ['选项', (p) => (p?.tool && Array.isArray(p.flags) && p.flags.length > 0 ? p.flags.join(' ') : '')],
+  ['参数', (p) => (p?.tool && Array.isArray(p.args) && p.args.length > 0 ? p.args.join(' ') : '')],
+  ['链式命令', (p) => (p?.tool && Array.isArray(p.chain) && p.chain.length > 1 ? p.chain.join(' → ') : '')],
+  ['命令', (_p, raw) => raw || ''],
+]);
+
 export function formatParsedShellPayload(parsed, rawCommand = '') {
   const lines = [];
-  if (parsed?.tool) {
-    lines.push(`工具: ${parsed.tool}`);
-    if (parsed.subcommand) lines.push(`子命令: ${parsed.subcommand}`);
-    if (Array.isArray(parsed.flags) && parsed.flags.length > 0) {
-      lines.push(`选项: ${parsed.flags.join(' ')}`);
-    }
-    if (Array.isArray(parsed.args) && parsed.args.length > 0) {
-      lines.push(`参数: ${parsed.args.join(' ')}`);
-    }
-    if (Array.isArray(parsed.chain) && parsed.chain.length > 1) {
-      lines.push(`链式命令: ${parsed.chain.join(' → ')}`);
-    }
+  for (const [label, read] of PARSED_SHELL_PAYLOAD_ROW_TABLE) {
+    const val = read(parsed, rawCommand);
+    if (val) lines.push(`${label}: ${val}`);
   }
-  if (rawCommand) lines.push(`命令: ${rawCommand}`);
   return lines.join('\n') || rawCommand || '(无参数)';
 }
 
-/**
- * Format duration in milliseconds:
- * - < 1000ms: integer ms (e.g. `420ms`)
- * - >= 1000ms: seconds with 1 decimal (e.g. `1.2s`, `24.8s`)
- */
 export function formatDurationMs(ms) {
   const n = Number(ms);
   if (!Number.isFinite(n) || n < 0) return '';
-  if (n < 1000) return `${Math.round(n)}ms`;
-  return `${(n / 1000).toFixed(1)}s`;
+  return n < 1000 ? `${Math.round(n)}ms` : `${(n / 1000).toFixed(1)}s`;
 }
 
 export function formatModelTimingSummary(timing) {
@@ -854,34 +666,28 @@ export function formatModelTimingSummary(timing) {
   const tps = typeof timing.tokensPerSec === 'number' && timing.tokensPerSec > 0
     ? `${timing.estimated ? '~' : ''}${Math.round(timing.tokensPerSec)}t/s`
     : '';
-  const cache = typeof timing.cacheHitRate === 'number'
-    ? `缓${Math.round(timing.cacheHitRate)}%`
-    : '';
-  const parts = [];
-  if (total && ttft) parts.push(`${total}/首${ttft}`);
-  else if (total) parts.push(total);
-  if (tps) parts.push(tps);
-  if (cache) parts.push(cache);
-  return parts.join('·');
+  const cache = typeof timing.cacheHitRate === 'number' ? `缓${Math.round(timing.cacheHitRate)}%` : '';
+  return [total && ttft ? `${total}/首${ttft}` : total, tps, cache].filter(Boolean).join('·');
 }
+
+const TIMING_DETAIL_ROW_TABLE = Object.freeze([
+  ['本地处理', (loc) => (loc !== null ? formatDurationMs(loc) : '')],
+  ['模型总耗时', (_l, mt) => (typeof mt?.durationMs === 'number' ? formatDurationMs(mt.durationMs) : '')],
+  ['首字耗时', (_l, mt) => (typeof mt?.ttftMs === 'number' ? formatDurationMs(mt.ttftMs) : '')],
+  ['生成速度', (_l, mt) => (typeof mt?.tokensPerSec === 'number' && mt.tokensPerSec > 0 ? `${mt.estimated ? '~' : ''}${mt.tokensPerSec.toFixed(1)} tok/s` : '')],
+  ['缓存命中率', (_l, mt) => (typeof mt?.cacheHitRate === 'number' ? `${mt.cacheHitRate.toFixed(1).replace(/\.0$/, '')}%` : '')],
+  ['输出 Token', (_l, mt) => (typeof mt?.outputTokens === 'number' && mt.outputTokens > 0 ? `${mt.estimated ? '~' : ''}${mt.outputTokens}` : '')],
+  ['模型', (_l, mt) => (mt?.model ? String(mt.model) : '')],
+]);
 
 export function renderTimingDetailPopoverHtml(payload) {
   const localMs = typeof payload?.localDurationMs === 'number' ? payload.localDurationMs : null;
   const mt = payload?.modelTiming || null;
   const rows = [];
-  if (localMs !== null) rows.push(['本地处理', formatDurationMs(localMs)]);
-  if (mt && typeof mt.durationMs === 'number') rows.push(['模型总耗时', formatDurationMs(mt.durationMs)]);
-  if (mt && typeof mt.ttftMs === 'number') rows.push(['首字耗时', formatDurationMs(mt.ttftMs)]);
-  if (mt && typeof mt.tokensPerSec === 'number' && mt.tokensPerSec > 0) {
-    rows.push(['生成速度', `${mt.estimated ? '~' : ''}${mt.tokensPerSec.toFixed(1)} tok/s`]);
+  for (const [k, read] of TIMING_DETAIL_ROW_TABLE) {
+    const v = read(localMs, mt);
+    if (v) rows.push([k, v]);
   }
-  if (mt && typeof mt.cacheHitRate === 'number') {
-    rows.push(['缓存命中率', `${mt.cacheHitRate.toFixed(1).replace(/\.0$/, '')}%`]);
-  }
-  if (mt && typeof mt.outputTokens === 'number' && mt.outputTokens > 0) {
-    rows.push(['输出 Token', `${mt.estimated ? '~' : ''}${mt.outputTokens}`]);
-  }
-  if (mt?.model) rows.push(['模型', String(mt.model)]);
   if (rows.length === 0) return '';
   return `<div class="timing-detail-card">
     <div class="timing-detail-head">
@@ -911,12 +717,13 @@ export function renderToolTimingBadgesHtml(localDurationMs, modelTiming, isPendi
     ? encodeURIComponent(JSON.stringify({ localDurationMs: hasLocal ? localDurationMs : null, modelTiming: modelTiming || null }))
     : '';
   const payloadAttr = payload ? ` data-timing-popover-payload="${escHtml(payload)}"` : '';
-  const tooltipParts = [];
-  if (hasLocal) tooltipParts.push(`本地 ${localStr}`);
-  if (totalStr) tooltipParts.push(`模型 ${totalStr}`);
-  if (ttftStr) tooltipParts.push(`首字 ${ttftStr}`);
-  if (tpsVal > 0) tooltipParts.push(`${modelTiming.estimated ? '~' : ''}${tpsVal.toFixed(1)} tok/s`);
-  if (hasCache) tooltipParts.push(`缓存 ${modelTiming.cacheHitRate}%`);
+  const tooltipParts = [
+    hasLocal ? `本地 ${localStr}` : '',
+    totalStr ? `模型 ${totalStr}` : '',
+    ttftStr ? `首字 ${ttftStr}` : '',
+    tpsVal > 0 ? `${modelTiming.estimated ? '~' : ''}${tpsVal.toFixed(1)} tok/s` : '',
+    hasCache ? `缓存 ${modelTiming.cacheHitRate}%` : '',
+  ].filter(Boolean);
   const titleAttr = tooltipParts.length > 0 ? ` title="${escHtml(tooltipParts.join(' · '))}"` : '';
 
   return `<span class="live-tool-timing"${payloadAttr}${titleAttr}>${

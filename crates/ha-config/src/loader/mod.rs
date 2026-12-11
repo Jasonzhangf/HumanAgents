@@ -1,7 +1,6 @@
 //! Resolves kernel configuration and maintains its local configuration layout.
-//! resolve_kernel_config combines defaults, files, environment, and explicit overrides.
-//! Parsing, persistence, and provider hydration use parse_toml, persist, and provider_pool.
-//! Produces schema and ha-types values; does not start the runtime or invoke providers.
+//! resolve_kernel_config combines defaults, files, environment, and explicit overrides
+//! through the declarative `KERNEL_SCALAR_CONFIG_TABLE`.
 use crate::schema::*;
 use crate::skills::{install_builtin_skills, user_home};
 use ha_types::{
@@ -11,7 +10,7 @@ use ha_types::{
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 mod parse_toml;
 mod persist;
@@ -20,8 +19,228 @@ mod provider_pool;
 pub use parse_toml::{canonical_provider_id, parse_simple_toml, serialize_simple_toml};
 pub use persist::*;
 
-use parse_toml::{expand_home_path, get_bool, get_str, get_usize};
+use parse_toml::expand_home_path;
 use provider_pool::{hydrate_providers, load_provider_sections};
+
+// @table:config object=SubagentRoleKeys module=loader
+pub const SUBAGENT_ROLE_KEYS: &[&str] = &[
+    "worker",
+    "planner",
+    "reviewer",
+    "task_review",
+    "memory_review",
+    "auditor",
+    "ceo",
+    "explicit",
+    "implicit",
+    "memory",
+    "patrol",
+];
+
+// @table:config object=SandboxModeParse module=loader
+const SANDBOX_MODE_TABLE: &[(&str, SandboxMode)] = &[
+    ("turbo", SandboxMode::Turbo),
+    ("re-auto", SandboxMode::ReAuto),
+    ("reauto", SandboxMode::ReAuto),
+    ("workspace-write", SandboxMode::WorkspaceWrite),
+    ("read-only", SandboxMode::ReadOnly),
+    ("unrestricted", SandboxMode::Unrestricted),
+];
+
+struct ScalarConfigState {
+    port: u16,
+    host: String,
+    headless: bool,
+    low_power: bool,
+    low_power_max_concurrency: Option<usize>,
+    low_power_memory_soft_limit_mb: Option<u64>,
+    low_power_cpu_soft_limit_pct: Option<f64>,
+    low_power_gpu_soft_limit_pct: Option<f64>,
+    provider_probe_enabled: bool,
+    provider_probe_interval_secs: u64,
+    global_fallback_providers: Vec<String>,
+    ceo_url: Option<String>,
+    advertise_url: Option<String>,
+    max_sessions_mb: u64,
+    max_sessions_mb_explicit: bool,
+    auto_archive_after_days: u64,
+    sessions_backup_dir: Option<PathBuf>,
+    playground_dir: PathBuf,
+    max_concurrent_tasks: usize,
+    context_window_tokens: usize,
+    default_project_high_concurrency: bool,
+    default_project_max_concurrency: usize,
+    sandbox: SandboxConfig,
+    provider_mode: String,
+    default_provider_id: Option<String>,
+    default_model_id: Option<String>,
+    rcc_base_url: String,
+    model: String,
+    protocol: ProviderProtocol,
+    timeout_ms: u64,
+}
+
+fn parse_env_bool_true(raw: &str) -> bool {
+    matches!(raw.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+}
+
+fn parse_env_bool_not_false(raw: &str) -> bool {
+    !matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "0" | "false" | "no" | "off"
+    )
+}
+
+fn val_as_str(v: &Value) -> Option<&str> {
+    v.as_str().map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn val_as_u64(v: &Value) -> Option<u64> {
+    v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+}
+
+fn val_as_usize(v: &Value) -> Option<usize> {
+    val_as_u64(v).and_then(|n| usize::try_from(n).ok())
+}
+
+fn val_as_f64(v: &Value) -> Option<f64> {
+    v.as_f64()
+        .or_else(|| v.as_u64().map(|u| u as f64))
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+}
+
+fn val_as_bool(v: &Value, default_true_mode: bool) -> Option<bool> {
+    v.as_bool().or_else(|| {
+        v.as_str().map(|s| {
+            if default_true_mode {
+                parse_env_bool_not_false(s)
+            } else {
+                parse_env_bool_true(s)
+            }
+        })
+    })
+}
+
+fn normalize_url_opt(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+struct ScalarConfigSpec {
+    env_keys: &'static [&'static str],
+    toml_sections: &'static [&'static str],
+    toml_keys: &'static [&'static str],
+    apply_val: fn(&mut ScalarConfigState, &Value, &Path),
+    apply_ov: fn(&mut ScalarConfigState, &ConfigOverrides),
+}
+
+const NO_OV: fn(&mut ScalarConfigState, &ConfigOverrides) = |_, _| {};
+
+const fn cfg_row(
+    env_keys: &'static [&'static str],
+    toml_sections: &'static [&'static str],
+    toml_keys: &'static [&'static str],
+    apply_val: fn(&mut ScalarConfigState, &Value, &Path),
+    apply_ov: fn(&mut ScalarConfigState, &ConfigOverrides),
+) -> ScalarConfigSpec {
+    ScalarConfigSpec { env_keys, toml_sections, toml_keys, apply_val, apply_ov }
+}
+
+// @table:config object=KernelScalarConfig module=loader
+const KERNEL_SCALAR_CONFIG_TABLE: &[ScalarConfigSpec] = &[
+    cfg_row(&[], &["serve", "server"], &["port"],
+        |s, v, _| if let Some(p) = val_as_u64(v).and_then(|n| u16::try_from(n).ok()) { s.port = p; },
+        |s, ov| if let Some(p) = ov.port { s.port = p; }),
+    cfg_row(&[], &["serve", "server"], &["host"],
+        |s, v, _| if let Some(h) = val_as_str(v) { s.host = h.to_string(); },
+        |s, ov| if let Some(ref h) = ov.host { s.host = h.clone(); }),
+    cfg_row(&["HUMANAGENT_HEADLESS"], &["serve", "server"], &["headless"],
+        |s, v, _| if let Some(b) = val_as_bool(v, false) { s.headless = b; },
+        |s, ov| if let Some(b) = ov.headless { s.headless = b; }),
+    cfg_row(&["HUMANAGENT_LOW_POWER"], &["serve", "server"], &["low_power", "lowPower"],
+        |s, v, _| if let Some(b) = val_as_bool(v, false) { s.low_power = b; }, NO_OV),
+    cfg_row(&[], &["power", "low_power"], &["enabled", "low_power"],
+        |s, v, _| if let Some(b) = val_as_bool(v, false) { s.low_power = b; },
+        |s, ov| if let Some(b) = ov.low_power { s.low_power = b; }),
+    cfg_row(&["HUMANAGENT_LOW_POWER_MAX_CONCURRENCY"], &["power", "low_power"],
+        &["max_concurrent_tasks", "maxConcurrentTasks", "max_concurrency"],
+        |s, v, _| if let Some(n) = val_as_usize(v).filter(|&n| n >= 1) { s.low_power_max_concurrency = Some(n); },
+        |s, ov| if let Some(n) = ov.low_power_max_concurrency { s.low_power_max_concurrency = Some(n); }),
+    cfg_row(&["HUMANAGENT_LOW_POWER_MEMORY_MB"], &["power", "low_power"],
+        &["memory_soft_limit_mb", "memorySoftLimitMb"],
+        |s, v, _| if let Some(n) = val_as_u64(v).filter(|&n| n >= 64) { s.low_power_memory_soft_limit_mb = Some(n); },
+        |s, ov| if let Some(n) = ov.low_power_memory_soft_limit_mb { s.low_power_memory_soft_limit_mb = Some(n); }),
+    cfg_row(&[], &["power", "low_power"], &["cpu_soft_limit_pct", "cpuSoftLimitPct"],
+        |s, v, _| if let Some(f) = val_as_f64(v) { s.low_power_cpu_soft_limit_pct = Some(f); }, NO_OV),
+    cfg_row(&[], &["power", "low_power"], &["gpu_soft_limit_pct", "gpuSoftLimitPct"],
+        |s, v, _| if let Some(f) = val_as_f64(v) { s.low_power_gpu_soft_limit_pct = Some(f); }, NO_OV),
+    cfg_row(&["HUMANAGENT_PROVIDER_PROBE"], &["provider_health", "providerHealth"], &["enabled"],
+        |s, v, _| if let Some(b) = val_as_bool(v, true) { s.provider_probe_enabled = b; }, NO_OV),
+    cfg_row(&["HUMANAGENT_PROVIDER_PROBE_INTERVAL_SECS"], &["provider_health", "providerHealth"],
+        &["interval_secs", "intervalSecs"],
+        |s, v, _| if let Some(n) = val_as_u64(v).filter(|&n| n >= 15) { s.provider_probe_interval_secs = n; }, NO_OV),
+    cfg_row(&[], &["provider_health", "providerHealth"], &["fallback_providers", "fallbackProviders"],
+        |s, v, _| if let Value::Array(arr) = v {
+            s.global_fallback_providers = arr.iter()
+                .filter_map(|x| x.as_str().map(str::trim).filter(|t| !t.is_empty()).map(ToString::to_string))
+                .collect();
+        }, NO_OV),
+    cfg_row(&["HUMANAGENT_CEO_URL"], &["cluster"], &["ceoUrl", "ceo_url"],
+        |s, v, _| if let Some(u) = val_as_str(v).and_then(normalize_url_opt) { s.ceo_url = Some(u); },
+        |s, ov| if let Some(ref u) = ov.ceo_url { s.ceo_url = normalize_url_opt(u); }),
+    cfg_row(&["HUMANAGENT_ADVERTISE_URL"], &["cluster"], &["advertiseUrl", "advertise_url"],
+        |s, v, _| if let Some(u) = val_as_str(v).and_then(normalize_url_opt) { s.advertise_url = Some(u); },
+        |s, ov| if let Some(ref u) = ov.advertise_url { s.advertise_url = normalize_url_opt(u); }),
+    cfg_row(&["HUMANAGENT_MAX_SESSIONS_MB"], &["storage", "retention"], &["max_sessions_mb", "maxSessionsMb"],
+        |s, v, _| if let Some(n) = val_as_u64(v) { s.max_sessions_mb = n; s.max_sessions_mb_explicit = true; },
+        |s, ov| if let Some(m) = ov.max_sessions_mb { s.max_sessions_mb = m; s.max_sessions_mb_explicit = true; }),
+    cfg_row(&["HUMANAGENT_AUTO_ARCHIVE_DAYS"], &["storage", "retention"], &["auto_archive_after_days", "autoArchiveAfterDays"],
+        |s, v, _| if let Some(n) = val_as_u64(v) { s.auto_archive_after_days = n; },
+        |s, ov| if let Some(d) = ov.auto_archive_after_days { s.auto_archive_after_days = d; }),
+    cfg_row(&["HUMANAGENT_SESSIONS_BACKUP_DIR"], &["storage", "retention"], &["sessions_backup_dir", "sessionsBackupDir"],
+        |s, v, home| if let Some(d) = val_as_str(v) { s.sessions_backup_dir = Some(expand_home_path(d, home)); },
+        |s, ov| if let Some(ref dir) = ov.sessions_backup_dir { s.sessions_backup_dir = Some(dir.clone()); }),
+    cfg_row(&["HUMANAGENT_PLAYGROUND_DIR", "HA_PLAYGROUND_DIR"], &["storage", "retention"], &["playground_dir", "playgroundDir"],
+        |s, v, home| if let Some(d) = val_as_str(v) { s.playground_dir = expand_home_path(d, home); },
+        |s, ov| if let Some(ref dir) = ov.playground_dir { s.playground_dir = dir.clone(); }),
+    cfg_row(&[], &["execution", ""], &["max_concurrency", "maxConcurrentTasks"],
+        |s, v, _| if let Some(n) = val_as_usize(v).filter(|&n| n >= 1) { s.max_concurrent_tasks = n; }, NO_OV),
+    cfg_row(&[], &["execution", ""], &["context_window_tokens", "contextWindowTokens"],
+        |s, v, _| if let Some(w) = val_as_usize(v).filter(|&w| w >= 16_384) { s.context_window_tokens = w; }, NO_OV),
+    cfg_row(&[], &["execution"], &["default_high_concurrency", "high_concurrency"],
+        |s, v, _| if let Some(b) = val_as_bool(v, false) { s.default_project_high_concurrency = b; }, NO_OV),
+    cfg_row(&[], &["execution"], &["default_project_max_concurrency", "project_max_concurrency"],
+        |s, v, _| if let Some(n) = val_as_usize(v).filter(|&n| n >= 1) { s.default_project_max_concurrency = n.min(s.max_concurrent_tasks); }, NO_OV),
+    cfg_row(&[], &["sandbox"], &["mode"],
+        |s, v, _| if let Some(m) = val_as_str(v) {
+            if let Some(&(_, mode)) = SANDBOX_MODE_TABLE.iter().find(|&&(k, _)| k == m) { s.sandbox.mode = mode; }
+        }, NO_OV),
+    cfg_row(&[], &["sandbox"], &["network"],
+        |s, v, _| if let Some(b) = val_as_bool(v, false) { s.sandbox.network = b; }, NO_OV),
+    cfg_row(&[], &["sandbox"], &["allowEnvKeys"],
+        |s, v, _| if let Some(keys) = val_as_str(v) {
+            s.sandbox.allow_env_keys = keys.split(',').map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).collect();
+        }, NO_OV),
+    cfg_row(&[], &["provider"], &["provider", "mode"],
+        |s, v, _| if let Some(m) = val_as_str(v).filter(|&m| m == "fake" || m == "rcc") { s.provider_mode = m.to_string(); },
+        |s, ov| if let Some(ref p) = ov.provider.as_ref().filter(|p| p.as_str() == "fake" || p.as_str() == "rcc") { s.provider_mode = (*p).clone(); }),
+    cfg_row(&[], &["provider"], &["defaultProvider", "default_provider"],
+        |s, v, _| if let Some(dp) = val_as_str(v) { s.default_provider_id = Some(dp.to_string()); }, NO_OV),
+    cfg_row(&[], &["provider"], &["defaultModel", "default_model"],
+        |s, v, _| if let Some(dm) = val_as_str(v) { s.default_model_id = Some(dm.to_string()); }, NO_OV),
+    cfg_row(&[], &["provider"], &["baseUrl"],
+        |s, v, _| if let Some(u) = val_as_str(v) { s.rcc_base_url = u.to_string(); },
+        |s, ov| if let Some(ref u) = ov.rcc_base_url { s.rcc_base_url = u.clone(); }),
+    cfg_row(&[], &["provider"], &["model"],
+        |s, v, _| if let Some(m) = val_as_str(v) { s.model = m.to_string(); },
+        |s, ov| if let Some(ref m) = ov.model { s.model = m.clone(); }),
+    cfg_row(&[], &["provider"], &["protocol"],
+        |s, v, _| if let Some(p) = val_as_str(v) {
+            s.protocol = if p == "anthropic" { ProviderProtocol::Anthropic } else { ProviderProtocol::Responses };
+        }, NO_OV),
+    cfg_row(&[], &["provider"], &["timeoutMs"],
+        |s, v, _| if let Some(t) = val_as_u64(v).filter(|&t| t > 0) { s.timeout_ms = t; }, NO_OV),
+];
 
 pub fn ensure_default_control_layout(data_root: &Path, session_root: &Path, logs_root: &Path) {
     for dir in [
@@ -54,6 +273,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
     let home = user_home();
     let data_root = ov
         .data_root
+        .clone()
         .or_else(|| {
             std::env::var("HUMANAGENT_HOME")
                 .ok()
@@ -65,342 +285,92 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
     let logs_root = data_root.join("logs");
     let mut plugin_manifest = data_root.join("plugins").join("manifest.json");
 
-    let mut port: u16 = 10086;
-    let mut host = "127.0.0.1".to_string();
-    let mut max_concurrent_tasks = DEFAULT_GLOBAL_MAX_CONCURRENCY;
-    let mut context_window_tokens = DEFAULT_CONTEXT_WINDOW_TOKENS;
-    let mut default_project_high_concurrency = DEFAULT_PROJECT_HIGH_CONCURRENCY;
-    let mut default_project_max_concurrency = DEFAULT_PROJECT_MAX_CONCURRENCY;
-    let mut project_concurrency = BTreeMap::<String, ProjectConcurrencyConfig>::new();
-    let mut sandbox = SandboxConfig::default();
-    let mut rcc_base_url = String::new();
-    let mut model = String::new();
-    let mut protocol = ProviderProtocol::Responses;
-    let mut timeout_ms: u64 = 120_000;
-    let mut provider_mode = "rcc".to_string();
-    let mut named_providers = BTreeMap::<String, ModelEndpointConfig>::new();
-    let mut provider_pool = BTreeMap::<String, ProviderPoolEntry>::new();
-    let mut default_provider_id: Option<String> = None;
-    let mut default_model_id: Option<String> = None;
-    let mut subagent_defaults = BTreeMap::<String, SubagentDefaultConfig>::new();
-    let mut headless = std::env::var("HUMANAGENT_HEADLESS")
-        .ok()
-        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-        .unwrap_or(false);
-    let mut low_power = std::env::var("HUMANAGENT_LOW_POWER")
-        .ok()
-        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-        .unwrap_or(false);
-    let mut low_power_max_concurrency: Option<usize> =
-        std::env::var("HUMANAGENT_LOW_POWER_MAX_CONCURRENCY")
-            .ok()
-            .and_then(|s| s.trim().parse::<usize>().ok())
-            .filter(|&n| n >= 1);
-    let mut low_power_memory_soft_limit_mb: Option<u64> =
-        std::env::var("HUMANAGENT_LOW_POWER_MEMORY_MB")
-            .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .filter(|&n| n >= 64);
-    let mut low_power_cpu_soft_limit_pct: Option<f64> = None;
-    let mut low_power_gpu_soft_limit_pct: Option<f64> = None;
-    let mut provider_probe_enabled = std::env::var("HUMANAGENT_PROVIDER_PROBE")
-        .ok()
-        .map(|v| {
-            !matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "0" | "false" | "no" | "off"
-            )
-        })
-        .unwrap_or(true);
-    let mut provider_probe_interval_secs: u64 =
-        std::env::var("HUMANAGENT_PROVIDER_PROBE_INTERVAL_SECS")
-            .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .filter(|&n| n >= 15)
-            .unwrap_or(120);
-    let mut global_fallback_providers: Vec<String> = Vec::new();
-    let mut ceo_url = std::env::var("HUMANAGENT_CEO_URL")
-        .ok()
-        .map(|s| s.trim().trim_end_matches('/').to_string())
-        .filter(|s| !s.is_empty());
-    let mut advertise_url = std::env::var("HUMANAGENT_ADVERTISE_URL")
-        .ok()
-        .map(|s| s.trim().trim_end_matches('/').to_string())
-        .filter(|s| !s.is_empty());
-    let env_max_sessions_mb = std::env::var("HUMANAGENT_MAX_SESSIONS_MB")
-        .ok()
-        .and_then(|s| s.trim().parse::<u64>().ok());
-    let mut max_sessions_mb_explicit = env_max_sessions_mb.is_some();
-    let mut max_sessions_mb = env_max_sessions_mb.unwrap_or(DEFAULT_MAX_SESSIONS_MB);
-    let mut auto_archive_after_days = std::env::var("HUMANAGENT_AUTO_ARCHIVE_DAYS")
-        .ok()
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .unwrap_or(DEFAULT_AUTO_ARCHIVE_AFTER_DAYS);
-    let mut sessions_backup_dir = std::env::var("HUMANAGENT_SESSIONS_BACKUP_DIR")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(|s| expand_home_path(&s, &home));
-    let mut playground_dir = std::env::var("HUMANAGENT_PLAYGROUND_DIR")
-        .or_else(|_| std::env::var("HA_PLAYGROUND_DIR"))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(|s| expand_home_path(&s, &home))
-        .unwrap_or_else(|| data_root.join("playground"));
+    let mut st = ScalarConfigState {
+        port: 10_086,
+        host: "127.0.0.1".to_string(),
+        headless: false,
+        low_power: false,
+        low_power_max_concurrency: None,
+        low_power_memory_soft_limit_mb: None,
+        low_power_cpu_soft_limit_pct: None,
+        low_power_gpu_soft_limit_pct: None,
+        provider_probe_enabled: true,
+        provider_probe_interval_secs: 120,
+        global_fallback_providers: Vec::new(),
+        ceo_url: None,
+        advertise_url: None,
+        max_sessions_mb: DEFAULT_MAX_SESSIONS_MB,
+        max_sessions_mb_explicit: false,
+        auto_archive_after_days: DEFAULT_AUTO_ARCHIVE_AFTER_DAYS,
+        sessions_backup_dir: None,
+        playground_dir: data_root.join("playground"),
+        max_concurrent_tasks: DEFAULT_GLOBAL_MAX_CONCURRENCY,
+        context_window_tokens: DEFAULT_CONTEXT_WINDOW_TOKENS,
+        default_project_high_concurrency: DEFAULT_PROJECT_HIGH_CONCURRENCY,
+        default_project_max_concurrency: DEFAULT_PROJECT_MAX_CONCURRENCY,
+        sandbox: SandboxConfig::default(),
+        provider_mode: "rcc".to_string(),
+        default_provider_id: None,
+        default_model_id: None,
+        rcc_base_url: String::new(),
+        model: String::new(),
+        protocol: ProviderProtocol::Responses,
+        timeout_ms: 120_000,
+    };
+
+    // Phase 1: Environment defaults via `KERNEL_SCALAR_CONFIG_TABLE`
+    for spec in KERNEL_SCALAR_CONFIG_TABLE {
+        if let Some(raw) = spec.env_keys.iter().find_map(|k| std::env::var(k).ok()) {
+            (spec.apply_val)(&mut st, &Value::String(raw), &home);
+        }
+    }
 
     if let Ok(raw) = fs::read_to_string(data_root.join("internal.toml")) {
         let internal = parse_simple_toml(&raw);
-        if let Some(s) = internal.get("agentCwd").and_then(|v| v.as_str()) {
-            agent_cwd = expand_home_path(s, &home);
-        }
-        if let Some(s) = internal.get("sessionRoot").and_then(|v| v.as_str()) {
-            session_root = expand_home_path(s, &home);
-        }
-        if let Some(s) = internal.get("pluginManifest").and_then(|v| v.as_str()) {
-            plugin_manifest = expand_home_path(s, &home);
+        for (key, slot) in [
+            ("agentCwd", &mut agent_cwd),
+            ("sessionRoot", &mut session_root),
+            ("pluginManifest", &mut plugin_manifest),
+        ] {
+            if let Some(s) = internal.get(key).and_then(|v| v.as_str()) {
+                *slot = expand_home_path(s, &home);
+            }
         }
     }
     ensure_default_control_layout(&data_root, &session_root, &logs_root);
 
+    let mut project_concurrency = BTreeMap::<String, ProjectConcurrencyConfig>::new();
+    let mut named_providers = BTreeMap::<String, ModelEndpointConfig>::new();
+    let mut provider_pool = BTreeMap::<String, ProviderPoolEntry>::new();
+    let mut subagent_defaults = BTreeMap::<String, SubagentDefaultConfig>::new();
+
+    // Phase 2: TOML sections via `KERNEL_SCALAR_CONFIG_TABLE`
     if let Ok(raw) = fs::read_to_string(data_root.join("config.toml")) {
         let toml = parse_simple_toml(&raw);
-        if let Some(Value::Object(serve)) = toml.get("serve").or_else(|| toml.get("server")) {
-            if let Some(p) = get_usize(serve, "port").and_then(|n| u16::try_from(n).ok()) {
-                port = p;
-            }
-            if let Some(h) = get_str(serve, "host") {
-                host = h.to_string();
-            }
-            if let Some(hl) = get_bool(serve, "headless") {
-                headless = hl;
-            }
-            if let Some(lp) = get_bool(serve, "low_power").or_else(|| get_bool(serve, "lowPower")) {
-                low_power = lp;
-            }
-        }
-        if let Some(Value::Object(power)) = toml.get("power").or_else(|| toml.get("low_power")) {
-            if let Some(lp) = get_bool(power, "enabled").or_else(|| get_bool(power, "low_power")) {
-                low_power = lp;
-            }
-            if let Some(n) = get_usize(power, "max_concurrent_tasks")
-                .or_else(|| get_usize(power, "maxConcurrentTasks"))
-                .or_else(|| get_usize(power, "max_concurrency"))
-            {
-                if n >= 1 {
-                    low_power_max_concurrency = Some(n);
-                }
-            }
-            if let Some(n) = get_usize(power, "memory_soft_limit_mb")
-                .or_else(|| get_usize(power, "memorySoftLimitMb"))
-            {
-                if n >= 64 {
-                    low_power_memory_soft_limit_mb = Some(n as u64);
-                }
-            }
-            if let Some(v) = power
-                .get("cpu_soft_limit_pct")
-                .or_else(|| power.get("cpuSoftLimitPct"))
-                .and_then(|x| x.as_f64().or_else(|| x.as_u64().map(|u| u as f64)))
-            {
-                low_power_cpu_soft_limit_pct = Some(v);
-            }
-            if let Some(v) = power
-                .get("gpu_soft_limit_pct")
-                .or_else(|| power.get("gpuSoftLimitPct"))
-                .and_then(|x| x.as_f64().or_else(|| x.as_u64().map(|u| u as f64)))
-            {
-                low_power_gpu_soft_limit_pct = Some(v);
-            }
-        }
-        if let Some(Value::Object(ph)) = toml
-            .get("provider_health")
-            .or_else(|| toml.get("providerHealth"))
-        {
-            if let Some(en) = get_bool(ph, "enabled") {
-                provider_probe_enabled = en;
-            }
-            if let Some(n) =
-                get_usize(ph, "interval_secs").or_else(|| get_usize(ph, "intervalSecs"))
-            {
-                if n >= 15 {
-                    provider_probe_interval_secs = n as u64;
-                }
-            }
-            if let Some(Value::Array(arr)) = ph
-                .get("fallback_providers")
-                .or_else(|| ph.get("fallbackProviders"))
-            {
-                global_fallback_providers = arr
-                    .iter()
-                    .filter_map(|v| {
-                        v.as_str()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(ToString::to_string)
-                    })
-                    .collect();
-            }
-        }
-        if let Some(Value::Object(cluster)) = toml.get("cluster") {
-            if let Some(u) = get_str(cluster, "ceoUrl").or_else(|| get_str(cluster, "ceo_url")) {
-                let trimmed = u.trim().trim_end_matches('/');
-                if !trimmed.is_empty() {
-                    ceo_url = Some(trimmed.to_string());
-                }
-            }
-            if let Some(u) =
-                get_str(cluster, "advertiseUrl").or_else(|| get_str(cluster, "advertise_url"))
-            {
-                let trimmed = u.trim().trim_end_matches('/');
-                if !trimmed.is_empty() {
-                    advertise_url = Some(trimmed.to_string());
-                }
-            }
-        }
-        if let Some(Value::Object(storage)) = toml.get("storage").or_else(|| toml.get("retention"))
-        {
-            if let Some(n) = get_usize(storage, "max_sessions_mb")
-                .or_else(|| get_usize(storage, "maxSessionsMb"))
-            {
-                max_sessions_mb = n as u64;
-                max_sessions_mb_explicit = true;
-            }
-            if let Some(n) = get_usize(storage, "auto_archive_after_days")
-                .or_else(|| get_usize(storage, "autoArchiveAfterDays"))
-            {
-                auto_archive_after_days = n as u64;
-            }
-            if let Some(raw_dir) = get_str(storage, "sessions_backup_dir")
-                .or_else(|| get_str(storage, "sessionsBackupDir"))
-            {
-                let trimmed = raw_dir.trim();
-                if !trimmed.is_empty() {
-                    sessions_backup_dir = Some(expand_home_path(trimmed, &home));
-                }
-            }
-            if let Some(raw_pg) = get_str(storage, "playground_dir")
-                .or_else(|| get_str(storage, "playgroundDir"))
-            {
-                let trimmed = raw_pg.trim();
-                if !trimmed.is_empty() {
-                    playground_dir = expand_home_path(trimmed, &home);
-                }
-            }
-        }
-        if let Some(Value::Object(exec)) = toml.get("execution") {
-            if let Some(n) =
-                get_usize(exec, "max_concurrency").or_else(|| get_usize(exec, "maxConcurrentTasks"))
-            {
-                if n >= 1 {
-                    max_concurrent_tasks = n;
-                }
-            }
-            if let Some(w) = get_usize(exec, "context_window_tokens")
-                .or_else(|| get_usize(exec, "contextWindowTokens"))
-            {
-                if w >= 16_384 {
-                    context_window_tokens = w;
-                }
-            }
-            if let Some(b) = get_bool(exec, "default_high_concurrency")
-                .or_else(|| get_bool(exec, "high_concurrency"))
-            {
-                default_project_high_concurrency = b;
-            }
-            if let Some(n) = get_usize(exec, "default_project_max_concurrency")
-                .or_else(|| get_usize(exec, "project_max_concurrency"))
-            {
-                if n >= 1 {
-                    default_project_max_concurrency = n.min(max_concurrent_tasks);
-                }
-            }
-        }
-        if let Some(n) = toml
-            .get("max_concurrency")
-            .and_then(|v| v.as_u64())
-            .and_then(|n| usize::try_from(n).ok())
-        {
-            if n >= 1 {
-                max_concurrent_tasks = n;
-            }
-        }
-        if let Some(w) = toml
-            .get("context_window_tokens")
-            .and_then(|v| v.as_u64())
-            .and_then(|n| usize::try_from(n).ok())
-        {
-            if w >= 16_384 {
-                context_window_tokens = w;
-            }
-        }
-        if let Some(Value::Object(sb)) = toml.get("sandbox") {
-            if let Some(m) = get_str(sb, "mode") {
-                sandbox.mode = match m {
-                    "turbo" => SandboxMode::Turbo,
-                    "re-auto" | "reauto" => SandboxMode::ReAuto,
-                    "workspace-write" => SandboxMode::WorkspaceWrite,
-                    "read-only" => SandboxMode::ReadOnly,
-                    "unrestricted" => SandboxMode::Unrestricted,
-                    _ => sandbox.mode,
-                };
-            }
-            if let Some(net) = get_bool(sb, "network") {
-                sandbox.network = net;
-            }
-            if let Some(keys) = get_str(sb, "allowEnvKeys") {
-                sandbox.allow_env_keys = keys
-                    .split(',')
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect();
-            }
-        }
-        if let Some(Value::Object(prov)) = toml.get("provider") {
-            if let Some(m) = get_str(prov, "provider").or_else(|| get_str(prov, "mode")) {
-                if m == "fake" || m == "rcc" {
-                    provider_mode = m.to_string();
-                }
-            }
-            if let Some(dp) =
-                get_str(prov, "defaultProvider").or_else(|| get_str(prov, "default_provider"))
-            {
-                default_provider_id = Some(dp.to_string());
-            }
-            if let Some(dm) =
-                get_str(prov, "defaultModel").or_else(|| get_str(prov, "default_model"))
-            {
-                default_model_id = Some(dm.to_string());
-            }
-            if let Some(u) = get_str(prov, "baseUrl") {
-                rcc_base_url = u.to_string();
-            }
-            if let Some(m) = get_str(prov, "model") {
-                model = m.to_string();
-            }
-            if let Some(p) = get_str(prov, "protocol") {
-                protocol = if p == "anthropic" {
-                    ProviderProtocol::Anthropic
-                } else {
-                    ProviderProtocol::Responses
-                };
-            }
-            if let Some(t) = prov.get("timeoutMs").and_then(|v| v.as_u64()) {
-                if t > 0 {
-                    timeout_ms = t;
+        for spec in KERNEL_SCALAR_CONFIG_TABLE {
+            for &sec_name in spec.toml_sections {
+                if sec_name.is_empty() {
+                    if let Some(val) = spec.toml_keys.iter().find_map(|&k| toml.get(k)) {
+                        (spec.apply_val)(&mut st, val, &home);
+                    }
+                } else if let Some(Value::Object(sec)) = toml.get(sec_name) {
+                    if let Some(val) = spec.toml_keys.iter().find_map(|&k| sec.get(k)) {
+                        (spec.apply_val)(&mut st, val, &home);
+                    }
+                    break;
                 }
             }
         }
 
         load_provider_sections(
             &toml,
-            protocol,
-            &rcc_base_url,
-            &model,
-            timeout_ms,
-            default_project_high_concurrency,
-            default_project_max_concurrency,
-            max_concurrent_tasks,
+            st.protocol,
+            &st.rcc_base_url,
+            &st.model,
+            st.timeout_ms,
+            st.default_project_high_concurrency,
+            st.default_project_max_concurrency,
+            st.max_concurrent_tasks,
             &mut named_providers,
             &mut provider_pool,
             &mut subagent_defaults,
@@ -412,84 +382,34 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
     if ov.model.is_none() && std::env::var("HUMANAGENT_MODEL").is_err() {
         if let Ok(raw) = fs::read_to_string(home.join(".rcc").join("config.json")) {
             if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&raw) {
-                if let Some(m) = obj
-                    .get("defaultModel")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    model = m.to_string();
+                if let Some(m) = obj.get("defaultModel").and_then(val_as_str) {
+                    st.model = m.to_string();
                 }
             }
         }
     }
 
-    if let Some(p) = ov.port {
-        port = p;
+    // Phase 3: Explicit CLI / caller `ConfigOverrides` via `KERNEL_SCALAR_CONFIG_TABLE`
+    for spec in KERNEL_SCALAR_CONFIG_TABLE {
+        (spec.apply_ov)(&mut st, &ov);
     }
-    if let Some(h) = ov.host {
-        host = h;
-    }
-    if let Some(hl) = ov.headless {
-        headless = hl;
-    }
-    if let Some(u) = ov.ceo_url {
-        let trimmed = u.trim().trim_end_matches('/').to_string();
-        ceo_url = if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed)
-        };
-    }
-    if let Some(u) = ov.advertise_url {
-        let trimmed = u.trim().trim_end_matches('/').to_string();
-        advertise_url = if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed)
-        };
-    }
-    if let Some(m) = ov.max_sessions_mb {
-        max_sessions_mb = m;
-        max_sessions_mb_explicit = true;
-    }
-    if !max_sessions_mb_explicit && (headless || low_power) {
-        max_sessions_mb = DEFAULT_HEADLESS_MAX_SESSIONS_MB;
-    }
-    if let Some(d) = ov.auto_archive_after_days {
-        auto_archive_after_days = d;
-    }
-    if let Some(dir) = ov.sessions_backup_dir {
-        sessions_backup_dir = Some(dir);
-    }
-    if let Some(dir) = ov.playground_dir {
-        playground_dir = dir;
-    }
-    if let Some(u) = ov.rcc_base_url {
-        rcc_base_url = u;
-    }
-    if let Some(m) = ov.model {
-        model = m;
-    }
-    if let Some(p) = ov.provider {
-        if p == "fake" || p == "rcc" {
-            provider_mode = p;
-        }
+    if !st.max_sessions_mb_explicit && (st.headless || st.low_power) {
+        st.max_sessions_mb = DEFAULT_HEADLESS_MAX_SESSIONS_MB;
     }
 
     let mut default_endpoint = ModelEndpointConfig {
-        protocol,
-        base_url: rcc_base_url,
+        protocol: st.protocol,
+        base_url: st.rcc_base_url,
         api_key: None,
-        model,
-        timeout_ms: Some(timeout_ms),
+        model: st.model,
+        timeout_ms: Some(st.timeout_ms),
         extra_headers: BTreeMap::new(),
         reasoning_effort: None,
     };
     let providers = hydrate_providers(
         &mut default_endpoint,
-        &default_provider_id,
-        &default_model_id,
+        &st.default_provider_id,
+        &st.default_model_id,
         &mut provider_pool,
         named_providers,
         &home,
@@ -537,49 +457,41 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         },
     );
 
-    if let Some(lp) = ov.low_power {
-        low_power = lp;
-    }
-    if let Some(mc) = ov.low_power_max_concurrency {
-        low_power_max_concurrency = Some(mc);
-    }
-    if let Some(mem) = ov.low_power_memory_soft_limit_mb {
-        low_power_memory_soft_limit_mb = Some(mem);
-    }
-
     KernelRuntimeConfig {
         data_root,
         agent_cwd,
         session_root,
         logs_root,
         plugin_manifest,
-        port,
-        host,
-        headless,
-        low_power,
-        low_power_max_concurrency,
-        low_power_memory_soft_limit_mb,
-        low_power_cpu_soft_limit_pct,
-        low_power_gpu_soft_limit_pct,
+        port: st.port,
+        host: st.host,
+        headless: st.headless,
+        low_power: st.low_power,
+        low_power_max_concurrency: st.low_power_max_concurrency,
+        low_power_memory_soft_limit_mb: st.low_power_memory_soft_limit_mb,
+        low_power_cpu_soft_limit_pct: st.low_power_cpu_soft_limit_pct,
+        low_power_gpu_soft_limit_pct: st.low_power_gpu_soft_limit_pct,
         cli_low_power_override: ov.low_power,
-        provider_probe_enabled,
-        provider_probe_interval_secs,
-        global_fallback_providers,
-        ceo_url,
-        advertise_url,
-        max_sessions_mb,
-        auto_archive_after_days,
-        sessions_backup_dir,
-        playground_dir,
-        max_concurrent_tasks,
-        context_window_tokens,
-        default_project_high_concurrency,
-        default_project_max_concurrency: default_project_max_concurrency.min(max_concurrent_tasks),
+        provider_probe_enabled: st.provider_probe_enabled,
+        provider_probe_interval_secs: st.provider_probe_interval_secs,
+        global_fallback_providers: st.global_fallback_providers,
+        ceo_url: st.ceo_url,
+        advertise_url: st.advertise_url,
+        max_sessions_mb: st.max_sessions_mb,
+        auto_archive_after_days: st.auto_archive_after_days,
+        sessions_backup_dir: st.sessions_backup_dir,
+        playground_dir: st.playground_dir,
+        max_concurrent_tasks: st.max_concurrent_tasks,
+        context_window_tokens: st.context_window_tokens,
+        default_project_high_concurrency: st.default_project_high_concurrency,
+        default_project_max_concurrency: st
+            .default_project_max_concurrency
+            .min(st.max_concurrent_tasks),
         project_concurrency,
-        sandbox,
-        provider_mode,
-        default_provider_id,
-        default_model_id,
+        sandbox: st.sandbox,
+        provider_mode: st.provider_mode,
+        default_provider_id: st.default_provider_id,
+        default_model_id: st.default_model_id,
         default_endpoint,
         endpoints,
         providers,

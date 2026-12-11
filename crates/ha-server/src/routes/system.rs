@@ -311,6 +311,7 @@ pub async fn get_system_ui_schema() -> Json<Value> {
         "resourceOperations": super::resource_op::export_resource_op_routes_json(),
         "resourceQueries": super::query_table::export_resource_query_routes_json(),
         "runtimeEvents": ha_config::export_runtime_events_json(),
+        "shellGrammar": ha_operators::tool_ops::export_shell_grammar_schema_json(),
         "sliceContracts": {
             "tasks":     { "endpoint": "/api/tasks", "defaultStatusGroup": "active", "defaultLimit": 150, "compactSingle": "/api/tasks/{id}?view=compact" },
             "bugs":      { "endpoint": "/api/bugs", "defaultStatusGroup": "all", "defaultLimit": 40 },

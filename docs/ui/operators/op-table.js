@@ -8,6 +8,8 @@
  *   — zero hand-written `['created', 'queued', ...].includes(...)` UI branching.
  */
 
+import { hydrateShellGrammarFromSchema } from './shell-tool.js';
+
 export function findOpEntry(entity, opName) {
   const ops = entity?.availableOperations;
   if (!Array.isArray(ops)) return null;
@@ -464,6 +466,9 @@ export function hydrateUiSchemaFromBackend(schema) {
   mergeMap(liveSchemaTables.memoryStatuses, schema.memoryStatuses);
   if (schema.sliceContracts && typeof schema.sliceContracts === 'object') {
     liveSchemaTables.sliceContracts = { ...schema.sliceContracts };
+  }
+  if (schema.shellGrammar) {
+    hydrateShellGrammarFromSchema(schema.shellGrammar);
   }
   liveSchemaTables.hydrated = true;
   return true;
