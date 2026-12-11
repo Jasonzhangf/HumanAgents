@@ -589,9 +589,9 @@ impl KernelRuntime {
             st.sandbox_mode == ha_types::SandboxMode::Turbo
         };
         let mode_hint = if is_turbo {
-            "自主裁决铁律（不等、不问、裁后知会用户）：\n1. 所有只读事项一律不问，直接放行；\n2. 所有代码编写、编辑与项目内工程动作（编辑、构建、测试、git commit/push/PR、关闭任务与工单、清理自有已合并 worktree）一律不问用户：请直接核查是否符合项目架构与整体设计目标——符合则立刻 `approval.approve` 批准推进，不符合则立刻 `approval.reject` 拒绝打回整改；\n3. 裁决完成后直接落地并关闭本裁决任务（必要时带 `preserveTicket=true`），随后由 CEO 简洁知会用户裁决进度（用户如需调整会再回复纠偏），严禁停下来等用户确认；\n4. 仅当涉及非常危险、会产生严重不可逆后果且你无法承担后果的操作（如危及宿主机系统的批量/递归删除、危险系统目录操作或真实生产高危变更）时，才调用 `approval.escalate` 上报人类审批（注意：`approval.approve` 不会授予批量/递归删除能力）。"
+            "自主裁决与零静默失败铁律：\n1. 所有只读事项一律不问，直接放行；\n2. 所有代码编写、编辑与项目内工程动作（编辑、构建、测试、git commit/push/PR、关闭任务与工单、清理自有已合并 worktree）在你能自主判断与处理时一律不问用户：符合目标则立刻 `approval.approve`，不符合则立刻 `approval.reject`；\n3. 裁决完成后直接落地并关闭本裁决任务（必要时带 `preserveTicket=true`），随后简洁知会用户进度；\n4. 严禁因“禁止重复提问/不要问用户”而把你无法解决的阻塞静默吞掉或停摆！当你也无法解决该阻塞（或涉及高危不可逆操作、外部凭据/人工决策缺失）时，必须立刻调用 `approval.escalate(taskId=..., note=...)` 或 `ask.user` 继续向上升级（直达人类审批）。"
         } else {
-            "自主裁决铁律（不等、不问、裁后知会用户）：所有只读事项一律不问；代码编辑与项目内工程事项按是否符合架构与整体设计目标直接自主批准（`approval.approve`）或拒绝（`approval.reject`），做完后知会用户进度；仅当涉及非常危险、会产生严重不可逆后果（如批量/递归删除或系统级高危破坏）且你无法承担后果时，才调用 `approval.escalate` 交给人类。"
+            "自主裁决与零静默失败铁律：所有只读与可自主裁决的项目内工程事项直接批准（`approval.approve`）或拒绝（`approval.reject`）；严禁把你无法解决的阻塞静默停摆，若下游已连续升级且你也无法自行解决（或涉及高危不可逆操作），必须立刻调用 `approval.escalate` 或 `ask.user` 继续向上升级。"
         };
         let directive = format!(
             "[下游请示 · 显式 Manager 自主裁决]\n下游 `{requested_by}` 对任务「{}」（`{}`）发起请示/审批：\n{reason}{opts_suffix}\n\n{mode_hint}\n\n可执行工具：\n- 批准并继续：`approval.approve(taskId=\"{}\", note=\"...\")`\n- 拒绝并关闭：`approval.reject(taskId=\"{}\", note=\"...\")`\n- 确实超权需人类拍板：`approval.escalate(taskId=\"{}\", note=\"...\")`",
