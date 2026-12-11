@@ -40,6 +40,7 @@ export function createRuntimeSyncController({
   let sseDeltaInFlight = false;
   let pendingSseNeedsActiveSlice = false;
   let pendingSseNeedsActiveModule = false;
+  let pendingSseNeedsChatQueue = false;
   const pendingSseTaskIds = new Set();
   const remoteSnapshotInFlight = new Set();
 
@@ -68,10 +69,12 @@ export function createRuntimeSyncController({
     const taskIds = Array.from(pendingSseTaskIds);
     const needsActiveSlice = pendingSseNeedsActiveSlice || taskIds.length > 6;
     const needsActiveModule = pendingSseNeedsActiveModule;
+    const needsChatQueue = pendingSseNeedsChatQueue;
     pendingSseTaskIds.clear();
     pendingSseNeedsActiveSlice = false;
     pendingSseNeedsActiveModule = false;
-    if (taskIds.length === 0 && !needsActiveSlice && !needsActiveModule) return;
+    pendingSseNeedsChatQueue = false;
+    if (taskIds.length === 0 && !needsActiveSlice && !needsActiveModule && !needsChatQueue) return;
 
     sseDeltaInFlight = true;
     const deltaEpoch = Number(state.navEpoch || 0);
@@ -124,6 +127,16 @@ export function createRuntimeSyncController({
         }
       }
 
+      if (needsChatQueue && deltaAgentKey) {
+        const queueRes = await apiClient.getChatQueue(deltaAgentKey).catch(() => null);
+        if (Number(state.navEpoch || 0) !== deltaEpoch || state.agentKey !== deltaAgentKey) return;
+        if (queueRes) {
+          state.queuedPrompts = Array.isArray(queueRes.items) ? queueRes.items : [];
+          if (queueRes.busyInputMode) state.busyInputMode = queueRes.busyInputMode;
+          dirty.add('main');
+        }
+      }
+
       if (needsActiveModule) dirty.add('panel');
       if (dirty.size > 0) {
         setPendingUpdateHint(false);
@@ -131,7 +144,7 @@ export function createRuntimeSyncController({
       }
     } finally {
       sseDeltaInFlight = false;
-      if (pendingSseTaskIds.size > 0 || pendingSseNeedsActiveSlice || pendingSseNeedsActiveModule) {
+      if (pendingSseTaskIds.size > 0 || pendingSseNeedsActiveSlice || pendingSseNeedsActiveModule || pendingSseNeedsChatQueue) {
         scheduleSseDeltaFlush(350);
       }
     }
@@ -222,8 +235,9 @@ export function createRuntimeSyncController({
 
       const fetchedAgentKey = state.agentKey;
       const loadSpec = resolveActiveModuleLoadSpec({ viewMode: state.viewMode, activePanel: state.activePanel });
-      const [chatRes, liveRes, snapRes] = await Promise.all([
+      const [chatRes, queueRes, liveRes, snapRes] = await Promise.all([
         loadSpec.fetchChatHistory ? apiClient.getChatHistory(fetchedAgentKey, { activeTasksOnly: true, taskLimit: 60 }) : Promise.resolve(null),
+        loadSpec.fetchChatHistory && fetchedAgentKey ? apiClient.getChatQueue(fetchedAgentKey).catch(() => null) : Promise.resolve(null),
         apiClient.getLiveness(),
         apiClient.getStateSnapshot({ activeLimit: loadSpec.taskLimit }),
       ]);
@@ -241,6 +255,10 @@ export function createRuntimeSyncController({
         tasksVersion,
       });
       if (chatRes) commitUiStateDelta(state, 'chat_delta', { messages: chatRes.messages || [], tasks: chatRes.tasks || [] });
+      if (queueRes) {
+        state.queuedPrompts = Array.isArray(queueRes.items) ? queueRes.items : [];
+        if (queueRes.busyInputMode) state.busyInputMode = queueRes.busyInputMode;
+      }
       if (state.activeNodeId) {
         state.remoteNodeSnapshots[state.activeNodeId] = {
           globalProjects: state.globalProjects,
@@ -389,6 +407,9 @@ export function createRuntimeSyncController({
             pendingSseNeedsActiveSlice = true;
             pendingSseNeedsActiveModule = true;
             scheduleSseDeltaFlush(450);
+          } else if (deltaAction === 'refresh_chat_queue') {
+            pendingSseNeedsChatQueue = true;
+            scheduleSseDeltaFlush(200);
           }
         }
         const customWinEvent = SSE_WINDOW_EVENT_TABLE[kind];

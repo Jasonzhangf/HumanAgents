@@ -542,11 +542,28 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     if (item.sortMs > 0) lastTimelineMs = item.sortMs;
     timelineParts.push(item.html);
   }
+  const isUserFacingSession = Boolean(agent && (agent.role === 'ceo' || agent.role === 'explicit' || agent.role === 'auditor'));
+  const agentQueuedItems = (!focusedTask && isUserFacingSession)
+    ? (state.queuedPrompts || []).filter((q) => !q.agentKey || q.agentKey === agent.key)
+    : [];
+  const queuedFeedHtml = agentQueuedItems.map((item, idx) => {
+    const imgs = Array.isArray(item.images) && item.images.length > 0
+      ? `<div class="msg-meta">附带 ${item.images.length} 张图片</div>`
+      : '';
+    return `<div class="msg user queued-msg" data-queued-msg-id="${esc(item.id)}">
+      <div class="msg-meta">待派发 #${idx + 1} · ${esc(fmtTime(item.createdAt || item.updatedAt))} · Agent 忙碌中，空槽后自动发送</div>
+      <div>${esc(item.text || '')}</div>
+      ${imgs}
+    </div>`;
+  }).join('');
   const alreadyPersisted = Boolean(
-    state.pendingText && state.messages.some(
-      (m) => m.data?.role === 'user'
-        && String(m.data?.content || '').trim() === state.pendingText.trim()
-        && Date.parse(m.ts || '') >= (state.pendingIntakeStartedAt - 5000),
+    state.pendingText && (
+      state.messages.some(
+        (m) => m.data?.role === 'user'
+          && String(m.data?.content || '').trim() === state.pendingText.trim()
+          && Date.parse(m.ts || '') >= (state.pendingIntakeStartedAt - 5000),
+      )
+      || agentQueuedItems.some((q) => String(q.text || '').trim() === state.pendingText.trim())
     ),
   );
   const pendingHtml = state.pendingIntakeStartedAt
@@ -608,7 +625,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
         <button type="button" class="subtle-btn" data-open-panel="board">查看任务看板 →</button>
       </div>`
     : '';
-  const liveBodyHtml = relayedBodyHtml + delegatedBodyHtml + liveDesignsHtml + pendingHtml;
+  const liveBodyHtml = relayedBodyHtml + delegatedBodyHtml + liveDesignsHtml;
   const hasLiveCardContent = Boolean(liveBodyHtml.trim());
   const liveZoneTitle = waitingCount > 0
     ? `待审批 ${waitingCount}`
@@ -651,7 +668,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const focusedJournalPlaceholder = liveJournalTask
     ? `<details class="task-live-stream" id="focused-task-journal-stream" data-journal-task="${esc(liveJournalTask.taskId)}" data-fold-key="${esc(jstreamKey)}"${shouldOpenStream ? ' open' : ''}><summary class="live-stream-head"><span>${isFocusedRunning ? '执行过程（实时）' : '执行过程（已收拢回流）'}</span><span class="muted live-stream-meta">加载中…</span><span class="live-stream-fold-hint" aria-hidden="true"></span></summary><div class="live-stream-list"></div></details>`
     : '';
-  const itemsHtml = navBarHtml + implicitRtBarHtml + archiveBarHtml + timelineParts.join('') + liveZoneHtml + focusedJournalPlaceholder;
+  const itemsHtml = navBarHtml + implicitRtBarHtml + archiveBarHtml + timelineParts.join('') + queuedFeedHtml + pendingHtml + liveZoneHtml + focusedJournalPlaceholder;
   const chatFocus = captureWaitingInputFocus(chatFeedEl);
   // Never destroy DOM under an actively focused input/textarea or active Chinese IME composition
   // inside chatFeedEl (prevents SSE re-renders from wiping user keystrokes or aborting IME).

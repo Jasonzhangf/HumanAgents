@@ -440,6 +440,7 @@ export const SSE_DELTA_ACTION_TABLE = Object.freeze({
   'ticket.rejected': 'refresh_active_module',
   'policy_table.updated': 'refresh_active_module',
   'policy_table.reset': 'refresh_active_module',
+  'chat.queue.updated': 'refresh_chat_queue',
 });
 
 export function resolveSseDeltaAction(eventKind) {

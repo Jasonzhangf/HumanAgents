@@ -2300,6 +2300,11 @@ details.task-live-stream[open] .live-stream-fold-hint::after { content: '收起 
   flex-direction: column;
   gap: 6px;
 }
+.msg.user.queued-msg {
+  border-style: dashed;
+  border-color: rgba(251, 191, 36, 0.45);
+  background: rgba(251, 191, 36, 0.08);
+}
 .composer-queue-bar {
   margin-top: 6px;
   border: 1px solid rgba(251, 191, 36, 0.35);

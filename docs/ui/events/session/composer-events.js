@@ -76,12 +76,24 @@ export function createComposerEvents(ctx) {
     chatInput.value = '';
     autoGrowChatInput();
     const { agent } = findCurrentSelection();
-    await runUiEffect('chat.send', {
-      input,
-      mode: 'steer',
-      ...(agent ? { agentKey: agent.key } : {}),
-      ...(state.selectedTaskId ? { taskId: state.selectedTaskId } : {}),
-    }, ctx);
+    if (!isUserFacingAgent(agent)) return;
+    state.pendingIntakeStartedAt = Date.now();
+    state.pendingText = input;
+    renderChat(agent);
+    try {
+      await runUiEffect('chat.send', {
+        input,
+        mode: 'steer',
+        agentKey: agent.key,
+        ...(state.selectedTaskId ? { taskId: state.selectedTaskId } : {}),
+      }, ctx);
+    } catch (err) {
+      state.messages.push({ data: { role: 'system', content: `Steer 请求失败：${err?.message || '未知错误'}` } });
+      renderChat(agent);
+    } finally {
+      state.pendingIntakeStartedAt = null;
+      state.pendingText = null;
+    }
   });
 
   const imageFileInput = document.getElementById('image-file-input');
@@ -353,7 +365,7 @@ export function createComposerEvents(ctx) {
         ? (state.tasks.find((t) => t.taskId === state.selectedTaskId) || state.allTasks.find((t) => t.taskId === state.selectedTaskId))
         : null;
       const isFocusedLive = Boolean(focusedLiveTask && focusedLiveTask.agentKey === agent.key && isTaskLive(focusedLiveTask));
-      await runUiEffect('chat.send', {
+      const sendRes = await runUiEffect('chat.send', {
         input,
         ...(imagesToSend.length > 0 ? { images: imagesToSend } : {}),
         agentKey: agent.key,
@@ -361,6 +373,14 @@ export function createComposerEvents(ctx) {
         ...(isFocusedLive ? { taskId: focusedLiveTask.taskId } : {}),
         ...(selectedProvider ? { providerId: selectedProvider } : {}),
       }, ctx);
+      if (sendRes?.queuedItem?.id) {
+        const list = Array.isArray(state.queuedPrompts) ? state.queuedPrompts.slice() : [];
+        if (!list.some((q) => q.id === sendRes.queuedItem.id)) {
+          list.push(sendRes.queuedItem);
+          state.queuedPrompts = list;
+        }
+        renderChat(agent);
+      }
     } catch (err) {
       if (imagesToSend.length > 0) { pendingImages = imagesToSend; renderPendingImages(); }
       state.messages.push({ data: { role: 'system', content: `请求失败：${err?.message || '未知错误'}` } });
