@@ -15,9 +15,9 @@ pub enum AgentRuntimeStatus {
 #[serde(rename_all = "snake_case")]
 pub enum BusyInputMode {
     /// Queue below the composer (editable, mergeable, cancellable, promotable to steer).
-    #[default]
     Queue,
     /// Immediately preempt & steer the active task with plan update.
+    #[default]
     Steer,
 }
 

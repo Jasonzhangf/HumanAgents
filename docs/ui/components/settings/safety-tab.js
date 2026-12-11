@@ -91,6 +91,7 @@ export function createSafetyTab(shared, { modal, renderModal, onChanged, closeSe
       apiClient.getProviders().catch(() => null),
     ]);
     const currentMode = state.runtimeMode || 'turbo';
+    const currentBusyInputMode = state.busyInputMode || rtStatus?.busyInputMode || 'steer';
     const currentPlayground = rtStatus?.playgroundDir || '';
     const bodyHtml = `
       <div class="muted" style="font-size:12px;">配置文件路径：${esc(provCfg?.configPath || '~/.humanagent/config.toml')}</div>
@@ -105,6 +106,13 @@ export function createSafetyTab(shared, { modal, renderModal, onChanged, closeSe
             <button type="button" class="subtle-btn ${currentMode === 'turbo' ? 'active-approve' : ''}" data-set-rt-mode="turbo">Turbo 自动</button>
             <button type="button" class="subtle-btn ${currentMode === 're-auto' ? 'active-approve' : ''}" data-set-rt-mode="re-auto">Re-Auto 安全审批</button>
             <button type="button" class="subtle-btn ${currentMode === 'workspace-write' ? 'active-approve' : ''}" data-set-rt-mode="workspace-write">工作区审批</button>
+          </span>
+        </div>
+        <div class="acct-machine-row">
+          <span>忙碌时默认输入模式</span>
+          <span style="display:inline-flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="subtle-btn ${currentBusyInputMode === 'steer' ? 'active-approve' : ''}" data-set-busy-input-mode="steer">直转 Steer（默认）</button>
+            <button type="button" class="subtle-btn ${currentBusyInputMode === 'queue' ? 'active-approve' : ''}" data-set-busy-input-mode="queue">排队等待 Queue</button>
           </span>
         </div>
         <div class="acct-machine-row" style="flex-direction:column;align-items:stretch;gap:6px;">
@@ -181,6 +189,16 @@ export function createSafetyTab(shared, { modal, renderModal, onChanged, closeSe
           if (!mode) return;
           await apiClient.setRuntimeMode(mode);
           state.runtimeMode = mode;
+          if (onChanged) await onChanged();
+          await renderModal(null);
+        });
+      });
+      modal.querySelectorAll('[data-set-busy-input-mode]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const mode = btn.getAttribute('data-set-busy-input-mode');
+          if (!mode) return;
+          await apiClient.setBusyInputMode(mode);
+          state.busyInputMode = mode;
           if (onChanged) await onChanged();
           await renderModal(null);
         });

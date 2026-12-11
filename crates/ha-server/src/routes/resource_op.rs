@@ -815,6 +815,12 @@ fn op_runtime_set_mode(st: &AppState, _: &str, body: &Value) -> Result<Value, St
     Ok(json!({ "ok": true, "sandboxMode": st.runtime.set_sandbox_mode(mode) }))
 }
 
+fn op_runtime_set_busy_input_mode(st: &AppState, _: &str, body: &Value) -> Result<Value, String> {
+    let raw = body.get("mode").ok_or_else(|| "missing `mode`".to_string())?;
+    let mode: ha_types::BusyInputMode = serde_json::from_value(raw.clone()).map_err(err_str)?;
+    Ok(json!({ "ok": true, "busyInputMode": st.runtime.set_busy_input_mode(mode) }))
+}
+
 fn op_runtime_resolve_startup_gate(st: &AppState, _: &str, body: &Value) -> Response {
     let allow_inference = body.get("allowInference").and_then(Value::as_bool).unwrap_or(false);
     let gate = st.runtime.resolve_startup_inference_gate(allow_inference);
@@ -978,6 +984,7 @@ pub static RESOURCE_OP_ROUTES: &[ResourceOpRouteRow] = &[
     op_row("stats.add_cache_pattern", "human_ui_only", SyncOk(op_stats_add_cache_pattern)),
     op_row("stats.remove_cache_pattern", "human_ui_only", SyncOk(op_stats_remove_cache_pattern)),
     op_row("runtime.set_mode", "human_ui_only", SyncOk(op_runtime_set_mode)),
+    op_row("runtime.set_busy_input_mode", "human_ui_only", SyncOk(op_runtime_set_busy_input_mode)),
     op_row("runtime.resolve_startup_gate", "human_ui_only", SyncResp(op_runtime_resolve_startup_gate)),
     op_row("runtime.stop_all", "human_ui_only", Async(op_runtime_stop_all)),
     op_row("runtime.resume_all", "human_ui_only", Async(op_runtime_resume_all)),

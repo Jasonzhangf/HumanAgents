@@ -32,7 +32,7 @@ export const state = {
   stickToBottom: true,
   pillStickToBottom: true,
   sandboxMode: 'turbo',
-  busyInputMode: 'queue',
+  busyInputMode: 'steer',
   queuedPrompts: [],
   editingQueueId: null,
   attachments: [],

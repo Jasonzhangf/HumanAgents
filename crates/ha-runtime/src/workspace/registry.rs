@@ -600,10 +600,10 @@ pub(crate) fn load_runtime_settings(
     let default_tz = ha_operators::stats_op::DEFAULT_STATS_TIMEZONE.to_string();
     let path = data_root.join("runtime-settings.json");
     let Ok(raw) = std::fs::read_to_string(&path) else {
-        return (None, std::collections::HashMap::new(), false, ha_types::BusyInputMode::Queue, default_tz);
+        return (None, std::collections::HashMap::new(), false, ha_types::BusyInputMode::Steer, default_tz);
     };
     let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return (None, std::collections::HashMap::new(), false, ha_types::BusyInputMode::Queue, default_tz);
+        return (None, std::collections::HashMap::new(), false, ha_types::BusyInputMode::Steer, default_tz);
     };
     let mode = val
         .get("sandboxMode")
@@ -619,7 +619,7 @@ pub(crate) fn load_runtime_settings(
     let busy_input_mode = val
         .get("busyInputMode")
         .and_then(|v| serde_json::from_value::<ha_types::BusyInputMode>(v.clone()).ok())
-        .unwrap_or(ha_types::BusyInputMode::Queue);
+        .unwrap_or(ha_types::BusyInputMode::Steer);
     let stats_timezone = val
         .get("statsTimezone")
         .and_then(|v| v.as_str())

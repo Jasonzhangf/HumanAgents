@@ -369,7 +369,7 @@ export function createComposerEvents(ctx) {
         input,
         ...(imagesToSend.length > 0 ? { images: imagesToSend } : {}),
         agentKey: agent.key,
-        mode: 'queue',
+        mode: state.busyInputMode === 'queue' ? 'queue' : 'steer',
         ...(isFocusedLive ? { taskId: focusedLiveTask.taskId } : {}),
         ...(selectedProvider ? { providerId: selectedProvider } : {}),
       }, ctx);

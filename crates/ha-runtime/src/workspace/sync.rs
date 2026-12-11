@@ -608,6 +608,16 @@ impl KernelRuntime {
             .busy_input_mode
     }
 
+    pub fn set_busy_input_mode(&self, busy_input_mode: ha_types::BusyInputMode) -> ha_types::BusyInputMode {
+        let (mode, overrides, save_logs, stats_tz) = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            st.busy_input_mode = busy_input_mode;
+            (st.sandbox_mode, st.project_overrides.clone(), st.save_success_logs, st.stats_timezone.clone())
+        };
+        save_runtime_settings(&self.config.data_root, mode, &overrides, save_logs, busy_input_mode, &stats_tz);
+        busy_input_mode
+    }
+
     pub fn stats_timezone(&self) -> String {
         self.state
             .read()

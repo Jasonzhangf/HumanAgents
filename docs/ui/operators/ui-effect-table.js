@@ -72,6 +72,11 @@ export const UI_EFFECT_TABLE = Object.freeze({
     swallowError: false,
     run: (p) => apiClient.setRuntimeMode(p.mode),
   }),
+  'runtime.set_busy_input_mode': Object.freeze({
+    post: 'refresh_all',
+    swallowError: false,
+    run: (p) => apiClient.setBusyInputMode(p.mode),
+  }),
 
   // --- Project Paths ---
   'agent.add_path': Object.freeze({

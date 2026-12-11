@@ -176,6 +176,7 @@ source_paths:
 | human | http_ui | stats.add_cache_pattern | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | stats.remove_cache_pattern | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | runtime.set_mode | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
+| human | http_ui | runtime.set_busy_input_mode | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | runtime.resolve_startup_gate | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | runtime.stop_all | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | runtime.resume_all | allow | human_ui_only | crates/ha-server/src/routes/resource_op.rs:1 |

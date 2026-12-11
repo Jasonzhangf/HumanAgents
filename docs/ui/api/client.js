@@ -316,6 +316,7 @@ const API_OP_METHOD_TABLE = [
   ['resumeAllReasoning', 'runtime', 'global', 'resume_all'],
   ['stopAgent', 'runtime', idArg, 'stop_agent', (agentKey, reason = 'agent-cascade-stop') => ({ agentKey, reason })],
   ['setRuntimeMode', 'runtime', 'global', 'set_mode', (mode) => ({ mode })],
+  ['setBusyInputMode', 'runtime', 'global', 'set_busy_input_mode', (mode) => ({ mode })],
   ['editChatQueueItem', 'chat_queue', idArg, 'edit', (_id, text) => ({ text })],
   ['deleteChatQueueItem', 'chat_queue', idArg, 'delete'],
   ['mergeChatQueueItems', 'chat_queue', (ak) => ak || 'global', 'merge', (agentKey, ids = [], text = null) => ({ agentKey, ids, ...(text ? { text } : {}) })],
