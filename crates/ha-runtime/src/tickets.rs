@@ -564,13 +564,32 @@ impl KernelRuntime {
             )));
         }
 
-        // Prevent cross-project meta-task recursion from nesting inside an active business ticket tree.
-        let effective_parent_ticket =
-            if is_cross_project && !caller_dispatch.can_forward_cross_project_parent_ticket {
-                None
-            } else {
-                inherited_parent_ticket
-            };
+        // Table-driven parent inheritance guard: NEVER inherit a terminal (`Resolved`/`Rejected`)
+        // or foreign-project `parentTicketId` from the caller's host task.
+        let parent_meta = inherited_parent_ticket.as_deref().and_then(|pt| {
+            self.list_structured_tickets(None)
+                .into_iter()
+                .find(|t| t.ticket_id == pt)
+        });
+        let effective_parent_ticket = match ha_operators::fsm::evaluate_ticket_parent_inheritance(
+            ha_operators::fsm::TicketParentInheritFacts {
+                has_inherited_parent: parent_meta.is_some(),
+                parent_is_active: parent_meta
+                    .as_ref()
+                    .map(|p| !p.status.is_terminal())
+                    .unwrap_or(false),
+                parent_same_target_project: parent_meta
+                    .as_ref()
+                    .map(|p| p.project_id == target_proj)
+                    .unwrap_or(false),
+                is_cross_project,
+                can_forward_cross_project_parent: caller_dispatch
+                    .can_forward_cross_project_parent_ticket,
+            },
+        ) {
+            ha_operators::fsm::TicketParentInheritAction::Inherit => inherited_parent_ticket,
+            ha_operators::fsm::TicketParentInheritAction::ClearToRoot => None,
+        };
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let ticket_id = match effective_parent_ticket.as_deref() {
             Some(pt) if !pt.trim().is_empty() => self.next_sub_ticket_id(pt),

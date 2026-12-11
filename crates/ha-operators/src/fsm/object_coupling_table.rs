@@ -1314,6 +1314,76 @@ mod tests {
         assert_eq!(legacy_untagged.source, "legacy_untagged");
         assert!(!legacy_untagged.is_human_origin);
     }
+
+    #[test]
+    fn ticket_parent_inheritance_table_clears_terminal_or_foreign_parent() {
+        assert_eq!(
+            evaluate_ticket_parent_inheritance(TicketParentInheritFacts {
+                has_inherited_parent: true,
+                parent_is_active: false,
+                parent_same_target_project: true,
+                is_cross_project: false,
+                can_forward_cross_project_parent: false,
+            }),
+            TicketParentInheritAction::ClearToRoot
+        );
+        assert_eq!(
+            evaluate_ticket_parent_inheritance(TicketParentInheritFacts {
+                has_inherited_parent: true,
+                parent_is_active: true,
+                parent_same_target_project: false,
+                is_cross_project: false,
+                can_forward_cross_project_parent: false,
+            }),
+            TicketParentInheritAction::ClearToRoot
+        );
+        assert_eq!(
+            evaluate_ticket_parent_inheritance(TicketParentInheritFacts {
+                has_inherited_parent: true,
+                parent_is_active: true,
+                parent_same_target_project: true,
+                is_cross_project: false,
+                can_forward_cross_project_parent: false,
+            }),
+            TicketParentInheritAction::Inherit
+        );
+    }
+
+    #[test]
+    fn task_ticket_reuse_table_rejects_closed_or_mismatched_candidates() {
+        assert_eq!(
+            evaluate_task_ticket_reuse(TaskTicketReuseFacts {
+                candidate_is_closed: true,
+                kind_mismatch: false,
+                parent_mismatch: false,
+            }),
+            TaskTicketReuseAction::SpawnFreshTask
+        );
+        assert_eq!(
+            evaluate_task_ticket_reuse(TaskTicketReuseFacts {
+                candidate_is_closed: false,
+                kind_mismatch: true,
+                parent_mismatch: false,
+            }),
+            TaskTicketReuseAction::SpawnFreshTask
+        );
+        assert_eq!(
+            evaluate_task_ticket_reuse(TaskTicketReuseFacts {
+                candidate_is_closed: false,
+                kind_mismatch: false,
+                parent_mismatch: true,
+            }),
+            TaskTicketReuseAction::SpawnFreshTask
+        );
+        assert_eq!(
+            evaluate_task_ticket_reuse(TaskTicketReuseFacts {
+                candidate_is_closed: false,
+                kind_mismatch: false,
+                parent_mismatch: false,
+            }),
+            TaskTicketReuseAction::ReuseExisting
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1457,4 +1527,112 @@ pub fn classify_task_input_source(
         .iter()
         .find(|row| row.source == fallback_key)
         .unwrap_or(&TASK_INPUT_SOURCE_TABLE[TASK_INPUT_SOURCE_TABLE.len() - 1])
+}
+
+// ---------------------------------------------------------------------------
+// Table 14: Ticket Parent Inheritance Guard (`TICKET_PARENT_INHERITANCE_TABLE`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TicketParentInheritFacts {
+    pub has_inherited_parent: bool,
+    pub parent_is_active: bool,
+    pub parent_same_target_project: bool,
+    pub is_cross_project: bool,
+    pub can_forward_cross_project_parent: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TicketParentInheritAction {
+    Inherit,
+    ClearToRoot,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketParentInheritRule {
+    pub condition: &'static str,
+    pub action: TicketParentInheritAction,
+    pub rationale: &'static str,
+}
+
+/// @table:decisions object=Ticket kind=parent_inheritance module=fsm
+/// Prevents `ticket.create` from inheriting a terminal (`Resolved`/`Rejected`) or foreign-project
+/// `parentTicketId` from the caller's host task.
+pub const TICKET_PARENT_INHERITANCE_TABLE: &[TicketParentInheritRule] = &[
+    TicketParentInheritRule {
+        condition: "has_parent && parent_is_active && same_target_project && (!cross_project || can_forward)",
+        action: TicketParentInheritAction::Inherit,
+        rationale: "仅当父 Ticket 仍未结案且属于同一目标项目时，才继承为子 Ticket",
+    },
+    TicketParentInheritRule {
+        condition: "!has_parent || !parent_is_active || !same_target_project || (cross_project && !can_forward)",
+        action: TicketParentInheritAction::ClearToRoot,
+        rationale: "已结案父票、异项目父票或无转发权限的跨项目调用一律清空 parentTicketId，按顶层根票创建",
+    },
+];
+
+pub fn evaluate_ticket_parent_inheritance(
+    facts: TicketParentInheritFacts,
+) -> TicketParentInheritAction {
+    if facts.has_inherited_parent
+        && facts.parent_is_active
+        && facts.parent_same_target_project
+        && (!facts.is_cross_project || facts.can_forward_cross_project_parent)
+    {
+        TicketParentInheritAction::Inherit
+    } else {
+        TicketParentInheritAction::ClearToRoot
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Table 15: Task Reuse Guard on `ticketId` (`TASK_TICKET_REUSE_TABLE`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskTicketReuseFacts {
+    pub candidate_is_closed: bool,
+    pub kind_mismatch: bool,
+    pub parent_mismatch: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskTicketReuseAction {
+    ReuseExisting,
+    SpawnFreshTask,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskTicketReuseRule {
+    pub condition: &'static str,
+    pub action: TaskTicketReuseAction,
+    pub rationale: &'static str,
+}
+
+/// @table:decisions object=Task kind=ticket_reuse module=fsm
+/// Prevents `task.create(ticketId=...)` from resurrecting a `Closed` task or one with a
+/// mismatched `taskKind` / `parentTaskId`, while preserving wake/reopen for paused (`!Closed`) tasks.
+pub const TASK_TICKET_REUSE_TABLE: &[TaskTicketReuseRule] = &[
+    TaskTicketReuseRule {
+        condition: "!closed && !kind_mismatch && !parent_mismatch",
+        action: TaskTicketReuseAction::ReuseExisting,
+        rationale: "仅当候选任务未关闭（含暂停待唤醒）且 taskKind/parentTaskId 一致时复用现有执行实例",
+    },
+    TaskTicketReuseRule {
+        condition: "closed || kind_mismatch || parent_mismatch",
+        action: TaskTicketReuseAction::SpawnFreshTask,
+        rationale: "已关闭（Closed）任务或 taskKind/父链失配的旧实例严禁复用，必须新建干净执行任务",
+    },
+];
+
+pub fn evaluate_task_ticket_reuse(facts: TaskTicketReuseFacts) -> TaskTicketReuseAction {
+    if !facts.candidate_is_closed && !facts.kind_mismatch && !facts.parent_mismatch {
+        TaskTicketReuseAction::ReuseExisting
+    } else {
+        TaskTicketReuseAction::SpawnFreshTask
+    }
 }

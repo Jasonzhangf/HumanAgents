@@ -411,6 +411,16 @@ impl KernelRuntime {
                                             .filter(|t| {
                                                 same_implicit(t)
                                                     && t.ticket_id.as_deref() == Some(tkt)
+                                                    && ha_operators::fsm::evaluate_task_ticket_reuse(
+                                                        ha_operators::fsm::TaskTicketReuseFacts {
+                                                            candidate_is_closed: t.stage
+                                                                == Some(TaskStage::Closed),
+                                                            kind_mismatch: inp.task_kind.is_some()
+                                                                && t.task_kind != inp.task_kind,
+                                                            parent_mismatch: t.parent_task_id
+                                                                != inp.parent_task_id,
+                                                        },
+                                                    ) == ha_operators::fsm::TaskTicketReuseAction::ReuseExisting
                                             })
                                             .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
                                     });
