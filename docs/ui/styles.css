@@ -3058,8 +3058,8 @@ details.task-live-stream[open] .live-stream-fold-hint::after { content: '收起 
 }
 
 /* Narrow Desktop & Mobile (<=960px): stack master-detail splits vertically to prevent crushed columns */
-/* Compact / split-screen desktop windows (width <= 1120px or short height <= 820px): maximize reading space for message body */
-@media (max-width: 1120px), (max-height: 820px) {
+/* Compact / split-screen desktop windows (760px–1120px or short height <= 820px): keep tabs single-row and maximize reading space */
+@media (min-width: 760px) and (max-width: 1120px), (min-width: 760px) and (max-height: 820px) {
   .sidebar {
     width: 228px;
     min-width: 210px;
