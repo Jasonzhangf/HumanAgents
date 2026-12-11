@@ -1394,7 +1394,7 @@ mod tests {
         let inbox_before = rt.list_approval_inbox();
         assert_eq!(inbox_before["totalItems"].as_u64().unwrap_or(99), 0);
 
-        // Only after Explicit/CEO explicitly calls `approval.escalate` does it require human approval.
+        // Step-by-step table-driven escalation: `p2:explicit` -> `global:ceo` -> `human`.
         let to_ceo = rt
             .resolve_task_approval(
                 &ceo_root.snapshot.task_id,

@@ -233,76 +233,124 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 format!("收到消息唤醒：{subject}")
             };
             let directive = if auto_fix {
-                format!("收到来自 {} 的自动修复请求，请核查并处理：\n{body}", ctx.holder)
+                format!(
+                    "收到来自 {} 的自动修复请求，请核查并按 Bug -> Ticket -> Task 表单流程处理：\n{body}",
+                    ctx.holder
+                )
             } else {
                 format!("[来自 {} · {subject}]\n{body}", ctx.holder)
             };
-            let existing_single_rt = if route_rule.coalesce_single_runtime {
-                ctx.rt
-                    .read_state()
-                    .tasks
-                    .values()
-                    .find(|t| {
-                        !t.archived
-                            && t.stage != Some(TaskStage::Closed)
-                            && matches!(
-                                t.status,
-                                ha_types::TaskStatus::Running
-                                    | ha_types::TaskStatus::Queued
-                                    | ha_types::TaskStatus::Created
-                            )
-                            && (t.current_owner.as_deref() == Some(eff_owner.as_str())
-                                || t.agent_key.as_deref() == Some(eff_owner.as_str()))
-                    })
-                    .map(|t| t.task_id.clone())
-            } else {
-                None
-            };
-            if let Some(existing_tid) = existing_single_rt {
-                let _ = ctx.rt.record_task_input(
-                    &existing_tid,
-                    &directive,
-                    "comm_send",
-                    None,
-                    &[],
-                    false,
-                );
-                dispatched_task_id = Some(existing_tid);
-            } else {
-                let sender_role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
-                let policy = ha_operators::fsm::evaluate_comm_send_parent_policy(sender_role);
-                let parent_tid = policy.attach_sender_as_parent.then(|| ctx.task_id.to_string());
-                let eff_creator = match policy.creator_mode {
-                    ha_operators::fsm::CommSendCreatorMode::Sender => ctx.holder.to_string(),
-                    ha_operators::fsm::CommSendCreatorMode::TargetProjectExplicit => target_proj
-                        .as_deref()
-                        .map(|pid| {
-                            ha_types::agent_key_for_project(
-                                pid,
-                                ha_types::ConsoleAgentRole::Explicit,
-                            )
+            let _ = ctx.rt.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+                target_agent_key: eff_owner.clone(),
+                project_id: target_proj.clone(),
+                category: ha_types::InboxCategory::Task,
+                priority: if auto_fix {
+                    ha_types::InboxPriority::P1
+                } else {
+                    ha_types::InboxPriority::P2
+                },
+                title: title.clone(),
+                summary: directive.chars().take(280).collect(),
+                source: ctx.holder.to_string(),
+                dedupe_key: Some(format!("comm:{}:{eff_owner}:{subject}", ctx.holder)),
+                ref_task_id: Some(ctx.task_id.to_string()),
+                ref_ticket_id: ctx.snap.ticket_id.clone(),
+            });
+            let target_paused = ctx.rt.is_restarting_freeze()
+                || ctx.rt.is_agent_paused(&eff_owner)
+                || target_proj
+                    .as_deref()
+                    .is_some_and(|pid| ctx.rt.is_project_paused(pid));
+            if !target_paused {
+                // Single-Runtime Explicit/CEO Coalescing driven by COMM_SEND_ROUTE_TABLE:
+                // Match ALL live/open control-plane statuses (including Waiting/Blocked on ask.user)
+                // so repeated `comm.send(wake/autoFix)` NEVER spawns duplicate runtimes.
+                let existing_single_rt = if route_rule.coalesce_single_runtime {
+                    ctx.rt
+                        .read_state()
+                        .tasks
+                        .values()
+                        .find(|t| {
+                            !t.archived
+                                && t.stage != Some(TaskStage::Closed)
+                                && matches!(
+                                    t.status,
+                                    ha_types::TaskStatus::Running
+                                        | ha_types::TaskStatus::Queued
+                                        | ha_types::TaskStatus::Created
+                                        | ha_types::TaskStatus::Waiting
+                                        | ha_types::TaskStatus::Blocked
+                                        | ha_types::TaskStatus::ReadyForReview
+                                )
+                                && (t.current_owner.as_deref() == Some(eff_owner.as_str())
+                                    || t.agent_key.as_deref() == Some(eff_owner.as_str()))
                         })
-                        .unwrap_or_else(|| ctx.holder.to_string()),
+                        .map(|t| (t.task_id.clone(), t.status))
+                } else {
+                    None
                 };
-                let t = ctx
-                    .rt
-                    .create_task(
-                        TaskCreateInput {
-                            title,
-                            directive,
-                            project_id: target_proj,
-                            parent_task_id: parent_tid,
-                            creator_id: Some(eff_creator),
-                            initial_owner: Some(eff_owner.clone()),
-                            agent_key: Some(eff_owner),
-                            workspace_cwd: target_cwd,
-                            ..Default::default()
-                        },
-                        true,
-                        CreateTrustLevel::Internal,
-                    )
-                    .map_err(|e| format!("消息已投递，但唤醒/派发失败：{e}"))?;
-                dispatched_task_id = Some(t.snapshot.task_id);
+                if let Some((existing_tid, existing_status)) = existing_single_rt {
+                    if !matches!(
+                        existing_status,
+                        ha_types::TaskStatus::Waiting | ha_types::TaskStatus::Blocked
+                    ) {
+                        let _ = ctx.rt.record_task_input(
+                            &existing_tid,
+                            &directive,
+                            "comm_send",
+                            None,
+                            &[],
+                            false,
+                        );
+                        if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(&existing_tid) {
+                            ctx.rt.write_state().tasks.insert(existing_tid.clone(), rebuilt);
+                        }
+                        if matches!(
+                            existing_status,
+                            ha_types::TaskStatus::Created | ha_types::TaskStatus::ReadyForReview
+                        ) {
+                            let _ = ctx.rt.enqueue(&existing_tid);
+                        }
+                    }
+                    dispatched_task_id = Some(existing_tid);
+                } else {
+                    let sender_role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
+                    let policy = ha_operators::fsm::evaluate_comm_send_parent_policy(sender_role);
+                    let parent_tid = policy
+                        .attach_sender_as_parent
+                        .then(|| ctx.task_id.to_string());
+                    let eff_creator = match policy.creator_mode {
+                        ha_operators::fsm::CommSendCreatorMode::Sender => ctx.holder.to_string(),
+                        ha_operators::fsm::CommSendCreatorMode::TargetProjectExplicit => target_proj
+                            .as_deref()
+                            .map(|pid| {
+                                ha_types::agent_key_for_project(
+                                    pid,
+                                    ha_types::ConsoleAgentRole::Explicit,
+                                )
+                            })
+                            .unwrap_or_else(|| ctx.holder.to_string()),
+                    };
+                    let t = ctx
+                        .rt
+                        .create_task(
+                            TaskCreateInput {
+                                title,
+                                directive,
+                                project_id: target_proj,
+                                parent_task_id: parent_tid,
+                                creator_id: Some(eff_creator),
+                                initial_owner: Some(eff_owner.clone()),
+                                agent_key: Some(eff_owner),
+                                workspace_cwd: target_cwd,
+                                ..Default::default()
+                            },
+                            true,
+                            CreateTrustLevel::Internal,
+                        )
+                        .map_err(|e| format!("消息已投递，但唤醒/派发失败：{e}"))?;
+                    dispatched_task_id = Some(t.snapshot.task_id);
+                }
             }
         }
         ok_json(json!({
@@ -574,6 +622,48 @@ mod tests {
         let spawned = rt.get_task(spawned_tid).unwrap().snapshot;
         assert_eq!(spawned.parent_task_id, None);
         assert_eq!(spawned.creator_id.as_deref(), Some("p1:explicit"));
+        assert_eq!(
+            spawned.agent_key.as_deref(),
+            Some("p1:explicit"),
+            "autoFix targeting Explicit must coalesce on Explicit control plane, never bypass to Implicit"
+        );
+
+        // Put Explicit into Waiting (`ask.user`) and fire repeated `comm.send(autoFix=true)`: must NOT
+        // spawn duplicate Explicit or Implicit tasks and must deduplicate the Priority Inbox item.
+        rt.escalate_task_blocked(
+            spawned_tid,
+            ha_types::ApprovalKind::Feedback,
+            "请用户确认下一步？",
+            "p1:explicit",
+        )
+        .unwrap();
+        for _ in 0..3 {
+            let r2 = rt
+                .handle_kernel_tool(&mem_tid, &mem_task.snapshot, "p1:memory", &call, &[])
+                .await
+                .unwrap();
+            assert!(r2.ok);
+            let rec2: serde_json::Value = serde_json::from_str(&r2.output).unwrap();
+            assert_eq!(rec2["autoFixTaskId"].as_str(), Some(spawned_tid));
+        }
+        let non_mem_tasks: Vec<_> = rt
+            .list_tasks(Some("p1"))
+            .into_iter()
+            .filter(|t| t.snapshot.agent_key.as_deref() != Some("p1:memory"))
+            .collect();
+        assert_eq!(
+            non_mem_tasks.len(),
+            1,
+            "repeated comm.send(autoFix=true) while Explicit is Waiting must spawn 0 duplicate tasks"
+        );
+        let inbox = rt.list_inbox_items(Some("p1:explicit"), None, true);
+        let matching_inbox = inbox
+            .iter()
+            .filter(|it| {
+                it.dedupe_key.as_deref() == Some("comm:p1:memory:p1:explicit:巡检异常修复")
+            })
+            .count();
+        assert_eq!(matching_inbox, 1, "Priority Inbox item must be deduplicated");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

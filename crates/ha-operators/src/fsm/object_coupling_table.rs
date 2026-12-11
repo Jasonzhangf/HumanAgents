@@ -57,20 +57,14 @@ pub const COMM_SEND_ROUTE_TABLE: &[CommSendRouteRule] = &[
         coalesce_single_runtime: true,
         error_code: None,
     },
+    // Control-plane targets (Explicit / CEO) ALWAYS coalesce into their single runtime +
+    // deduplicated Priority Inbox form item (even when legacy `autoFix=true` is passed),
+    // preventing unanchored background `:implicit` task storms bypassing `Bug -> Ticket -> Task`.
     CommSendRouteRule {
         is_cross_project: Some(false),
         target_external_inbound_allowed: None,
         target_is_control_plane: Some(true),
-        auto_fix: Some(true),
-        disposition: CommSendTargetDisposition::RouteToTargetImplicit,
-        coalesce_single_runtime: false,
-        error_code: None,
-    },
-    CommSendRouteRule {
-        is_cross_project: Some(false),
-        target_external_inbound_allowed: None,
-        target_is_control_plane: Some(true),
-        auto_fix: Some(false),
+        auto_fix: None,
         disposition: CommSendTargetDisposition::DeliverDirect,
         coalesce_single_runtime: true,
         error_code: None,
@@ -1282,8 +1276,8 @@ mod tests {
         assert!(cross_exp.coalesce_single_runtime);
 
         let auto_fix = evaluate_comm_send_route(false, ConsoleAgentRole::Explicit, true);
-        assert_eq!(auto_fix.disposition, CommSendTargetDisposition::RouteToTargetImplicit);
-        assert!(!auto_fix.coalesce_single_runtime);
+        assert_eq!(auto_fix.disposition, CommSendTargetDisposition::DeliverDirect);
+        assert!(auto_fix.coalesce_single_runtime);
 
         let local_exp = evaluate_comm_send_route(false, ConsoleAgentRole::Explicit, false);
         assert_eq!(local_exp.disposition, CommSendTargetDisposition::DeliverDirect);

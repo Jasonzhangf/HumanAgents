@@ -55,9 +55,7 @@ impl KernelRuntime {
         channel: ApprovalChannel,
     ) -> Result<ApprovalResolution, KernelError> {
         let snap = self
-            .state
-            .read()
-            .unwrap()
+            .read_state()
             .tasks
             .get(task_id)
             .cloned()
@@ -132,9 +130,7 @@ impl KernelRuntime {
             self.store
                 .append(&self.store.journal_path(task_id), "task.blocked", m)?;
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                self.state
-                    .write()
-                    .unwrap()
+                self.write_state()
                     .tasks
                     .insert(task_id.to_string(), rebuilt);
             }
@@ -299,9 +295,7 @@ impl KernelRuntime {
                 eprintln!("[approval.reject] task_close_op failed for {task_id}: {err}");
             }
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                self.state
-                    .write()
-                    .unwrap()
+                self.write_state()
                     .tasks
                     .insert(task_id.to_string(), rebuilt);
             }
@@ -500,9 +494,7 @@ impl KernelRuntime {
                     eprintln!("[approval.approve] task_close_op failed for {task_id}: {err}");
                 }
                 if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                    self.state
-                        .write()
-                        .unwrap()
+                    self.write_state()
                         .tasks
                         .insert(task_id.to_string(), rebuilt);
                 }
@@ -554,9 +546,7 @@ impl KernelRuntime {
             }
 
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                self.state
-                    .write()
-                    .unwrap()
+                self.write_state()
                     .tasks
                     .insert(task_id.to_string(), rebuilt);
             }

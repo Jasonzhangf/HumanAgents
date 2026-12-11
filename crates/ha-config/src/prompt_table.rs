@@ -243,6 +243,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         compiled_filename: "ceo.md",
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
+            PromptToolCategory::WorkspaceWrite,
             PromptToolCategory::HumanChannel,
             PromptToolCategory::AgentEscalation,
             PromptToolCategory::TicketBoardManage,
@@ -251,6 +252,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         item_ids: &[
             "core_identity",
             "tools_intel_read",
+            "tools_workspace_write",
             "user_relation_explicit_ceo",
             "ticket_manage_issuer",
             "board_triage_issuer",
@@ -265,6 +267,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         compiled_filename: "explicit.md",
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
+            PromptToolCategory::WorkspaceWrite,
             PromptToolCategory::HumanChannel,
             PromptToolCategory::AgentEscalation,
             PromptToolCategory::TicketBoardManage,
@@ -273,6 +276,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         item_ids: &[
             "core_identity",
             "tools_intel_read",
+            "tools_workspace_write",
             "user_relation_explicit_ceo",
             "ticket_manage_issuer",
             "board_triage_issuer",

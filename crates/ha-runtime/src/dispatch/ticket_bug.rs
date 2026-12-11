@@ -1,7 +1,16 @@
 use super::{ok_json, BoxToolFuture, KernelToolCtx};
 use crate::KernelRuntime;
-use ha_types::DEFAULT_GLOBAL_PROJECT_ID;
-use serde_json::json;
+use ha_types::{BugRecord, BugStatus, TicketStatus, DEFAULT_GLOBAL_PROJECT_ID};
+use serde_json::{json, Value};
+
+fn project_bug_with_ops(rec: &BugRecord) -> Value {
+    let ops = ha_operators::fsm::enabled_bug_operations(rec);
+    let mut val = json!(rec);
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("availableOperations".into(), json!(ops));
+    }
+    val
+}
 
 impl KernelRuntime {
     /// Single authoritative Bug-ID contract validator shared by `ticket.create` and `task.create`.
@@ -212,7 +221,7 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .map_err(|e| e.to_string())?;
         ok_json(json!({
             "created": true,
-            "ticket": rec,
+            "ticket": ctx.rt.project_single_ticket(&rec),
             "nextActionHint": "Ticket 已派发给目标项目，下游回传 summary 或需裁决时框架会自动唤醒你。如当前无其他立即可处理事项，建议直接调用 turn.end(outcome=\"succeeded\", summary=\"...\") 进入 IDLE 状态以随时承接新项目，无需原地 sleep 轮询等待。"
         }))
     })
@@ -224,12 +233,13 @@ pub(super) fn op_bug_search(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let kind = ctx.args.str("kind").map(ha_types::BugKind::parse_loose);
     let include_closed = ctx.args.bool_or("includeClosed", true);
     let bugs = ctx.rt.search_bugs(target_proj, query, kind, include_closed);
+    let projected_bugs: Vec<Value> = bugs.iter().map(project_bug_with_ops).collect();
     ok_json(json!({
         "projectId": target_proj,
         "query": query,
         "includeClosed": include_closed,
-        "count": bugs.len(),
-        "bugs": bugs,
+        "count": projected_bugs.len(),
+        "bugs": projected_bugs,
     }))
 }
 
@@ -261,7 +271,7 @@ pub(super) fn op_bug_create(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         "created": true,
         "severity": norm_severity,
         "blocking": is_blocking_bug,
-        "bug": rec,
+        "bug": project_bug_with_ops(&rec),
         "nextActionHint": hint,
     }))
 }
@@ -277,11 +287,28 @@ pub(super) fn op_bug_reopen(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             ctx.holder,
         )
         .map_err(|e| e.to_string())?;
-    ok_json(json!({ "reopened": true, "bug": rec }))
+    ok_json(json!({ "reopened": true, "bug": project_bug_with_ops(&rec) }))
 }
 
 pub(super) fn op_bug_update(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    let status = ctx.args.str("status").and_then(ha_types::BugStatus::parse_loose);
+    let status = match ctx.args.raw("status") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let raw = v.as_str().map(str::trim).ok_or_else(|| {
+                "bug.update 非法 status 参数：必须为合法状态字符串（open | in_progress | resolved | closed | reopened）。".to_string()
+            })?;
+            if raw.is_empty() {
+                None
+            } else {
+                let parsed = BugStatus::parse_loose(raw).ok_or_else(|| {
+                    format!(
+                        "bug.update 拒绝静默忽略未知 status：`{raw}`（允许值：open | in_progress | resolved | closed | reopened）。"
+                    )
+                })?;
+                Some(parsed)
+            }
+        }
+    };
     let rec = ctx
         .rt
         .update_bug(
@@ -294,30 +321,59 @@ pub(super) fn op_bug_update(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             ctx.holder,
         )
         .map_err(|e| e.to_string())?;
-    ok_json(json!({ "updated": true, "bug": rec }))
+    ok_json(json!({ "updated": true, "bug": project_bug_with_ops(&rec) }))
 }
 
 pub(super) fn op_ticket_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let target_proj = ctx.args.str("projectId").or(ctx.snap.project_id.as_deref());
     let structured = ctx.rt.list_structured_tickets(target_proj);
+    let projected_tickets: Vec<Value> = structured
+        .iter()
+        .map(|t| ctx.rt.project_single_ticket(t))
+        .collect();
     let legacy = target_proj
         .map(|p| ctx.rt.list_project_tickets(p))
         .unwrap_or_default();
-    ok_json(json!({ "projectId": target_proj, "tickets": structured, "boardTickets": legacy }))
+    ok_json(json!({
+        "projectId": target_proj,
+        "tickets": projected_tickets,
+        "boardTickets": legacy
+    }))
 }
 
 pub(super) fn op_ticket_update(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    let status = match ctx.args.raw("status") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let raw = v.as_str().map(str::trim).ok_or_else(|| {
+                "ticket.update 非法 status 参数：必须为合法状态字符串（open | triaged | in_progress | resolved | rejected）。".to_string()
+            })?;
+            if raw.is_empty() {
+                None
+            } else {
+                match serde_json::from_value::<TicketStatus>(Value::String(raw.to_ascii_lowercase()))
+                {
+                    Ok(st) if st != TicketStatus::Unknown => Some(st),
+                    _ => {
+                        return Err(format!(
+                            "ticket.update 拒绝未知 status：`{raw}`（严禁落入 Unknown 静默回退；允许值：open | triaged | in_progress | resolved | rejected）。"
+                        ));
+                    }
+                }
+            }
+        }
+    };
     let rec = ctx
         .rt
         .update_structured_ticket(
             ctx.args.str_or("ticketId", ""),
             ctx.holder,
-            ctx.args.parse::<ha_types::TicketStatus>("status"),
+            status,
             ctx.args.str("linkedTaskId"),
             ctx.args.str("note"),
         )
         .map_err(|e| e.to_string())?;
-    ok_json(json!({ "updated": true, "ticket": rec }))
+    ok_json(json!({ "updated": true, "ticket": ctx.rt.project_single_ticket(&rec) }))
 }
 
 pub(super) fn op_ticket_resolve(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
@@ -416,7 +472,151 @@ fn finish_ticket(ctx: &KernelToolCtx<'_>, rejected: bool) -> Result<String, Stri
     );
     ok_json(json!({
         "ok": true,
-        "ticket": rec,
+        "ticket": ctx.rt.project_single_ticket(&rec),
         "reviewReceiptId": ticket_review_receipt_id,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::CreateTrustLevel;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use ha_operators::task_ops::TaskCreateInput;
+    use ha_types::ToolCall;
+    use std::collections::BTreeMap;
+
+    #[tokio::test]
+    async fn bug_and_ticket_tools_fail_closed_on_unknown_status_and_project_available_operations() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-tkt-bug-failclosed-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws_dir = dir.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("DemoWS", ws_dir.to_str().unwrap());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+        let host_task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Explicit host".into(),
+                    directive: "triage".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+
+        let mut bug_create_args = BTreeMap::new();
+        bug_create_args.insert("projectId".into(), json!(proj_id));
+        bug_create_args.insert("title".into(), json!("状态机非法状态拒绝静默忽略"));
+        bug_create_args.insert("description".into(), json!("复现并校验"));
+        let bug_res = rt
+            .handle_kernel_tool(
+                &host_task.snapshot.task_id,
+                &host_task.snapshot,
+                &explicit_key,
+                &ToolCall {
+                    call_id: "c-bug-create".into(),
+                    name: "bug.create".into(),
+                    arguments: bug_create_args,
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(bug_res.ok, "{}", bug_res.output);
+        let bug_val: Value = serde_json::from_str(&bug_res.output).unwrap();
+        let bug_id = bug_val["bug"]["bugId"].as_str().unwrap().to_string();
+        assert!(
+            bug_val["bug"]["availableOperations"].is_array(),
+            "bug.create output must include declarative availableOperations: {bug_val}"
+        );
+
+        // Unrecognized non-empty status on bug.update MUST fail closed instead of silently ignoring status
+        let mut bad_bug_upd = BTreeMap::new();
+        bad_bug_upd.insert("bugId".into(), json!(bug_id));
+        bad_bug_upd.insert("status".into(), json!("completed_bogus"));
+        let bad_bug_res = rt
+            .handle_kernel_tool(
+                &host_task.snapshot.task_id,
+                &host_task.snapshot,
+                &explicit_key,
+                &ToolCall {
+                    call_id: "c-bug-bad".into(),
+                    name: "bug.update".into(),
+                    arguments: bad_bug_upd,
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            !bad_bug_res.ok,
+            "bug.update must fail closed on invalid status: {}",
+            bad_bug_res.output
+        );
+        assert_eq!(rt.get_bug(&bug_id).unwrap().status, BugStatus::Open);
+
+        let tkt = rt
+            .create_structured_ticket(&proj_id, "fast", "轻量工单", "测试", Some(&explicit_key), "user", None)
+            .unwrap();
+        let mut bad_tkt_upd = BTreeMap::new();
+        bad_tkt_upd.insert("ticketId".into(), json!(tkt.ticket_id));
+        bad_tkt_upd.insert("status".into(), json!("done_bogus"));
+        let bad_tkt_res = rt
+            .handle_kernel_tool(
+                &host_task.snapshot.task_id,
+                &host_task.snapshot,
+                &explicit_key,
+                &ToolCall {
+                    call_id: "c-tkt-bad".into(),
+                    name: "ticket.update".into(),
+                    arguments: bad_tkt_upd,
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            !bad_tkt_res.ok,
+            "ticket.update must fail closed on Unknown status: {}",
+            bad_tkt_res.output
+        );
+
+        let mut list_args = BTreeMap::new();
+        list_args.insert("projectId".into(), json!(proj_id));
+        let list_res = rt
+            .handle_kernel_tool(
+                &host_task.snapshot.task_id,
+                &host_task.snapshot,
+                &explicit_key,
+                &ToolCall {
+                    call_id: "c-tkt-list".into(),
+                    name: "ticket.list".into(),
+                    arguments: list_args,
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(list_res.ok);
+        let list_val: Value = serde_json::from_str(&list_res.output).unwrap();
+        assert!(
+            list_val["tickets"][0]["availableOperations"].is_array(),
+            "ticket.list output must include declarative availableOperations: {list_val}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -1,3 +1,5 @@
-## Tool Discipline: Strict Write Discipline & Safety
-- **Strict Write Discipline**: Perform code edits, builds, tests, and git operations strictly inside your assigned isolated worktree and `writeScope`. Reclaim temporary worktrees/processes immediately upon slice completion.
+## Tool Discipline: Role-Scoped Write Authority & Safety
+- **Prompt-Driven Write & Execution Authority**:
+  - **Explicit & CEO (High Direct Authority, especially in `Turbo` Mode)**: You hold high direct permissions (including workspace-external read/inspection exemption and direct tool access under `Turbo` mode). Execute read-only inspections, environment diagnostics, policy/form operations, and explicit user-requested 1-step trivial tweaks directly without redundant approval roundtrips; delegate multi-file coding, builds/tests, and git branch/commit/merge workflows to `:implicit` via structured forms.
+  - **Implicit & Worker (Strict Isolation)**: Perform multi-file code edits, builds, tests, and git operations strictly inside your assigned isolated worktree and `writeScope`. Reclaim temporary worktrees/processes immediately upon slice completion.
 - **System-Endangering Actions MUST Be Refused**: Never execute `diskutil erase*`, `mkfs*`, `rm -rf /`, `rm -rf ~`, `dd of=/dev/*`, `chmod -R 777 /`, or `tmux kill-server`.
