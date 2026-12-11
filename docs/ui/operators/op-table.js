@@ -659,3 +659,101 @@ export function resolvePlanStepDisplayMeta(status) {
   const st = String(status || 'pending').toLowerCase();
   return PLAN_STEP_STATUS_META[st] || PLAN_STEP_STATUS_META.pending;
 }
+
+// @table:ui object=AgentRuntime kind=agent_runtime_status_meta module=ui
+export const AGENT_RUNTIME_STATUS_META = Object.freeze({
+  busy:    { isBusy: true,  label: '忙碌' },
+  idle:    { isBusy: false, label: '空闲' },
+  offline: { isBusy: false, label: '离线' },
+});
+
+export function isAgentRuntimeBusy(agentOrStatus) {
+  const st = typeof agentOrStatus === 'string'
+    ? agentOrStatus.toLowerCase()
+    : String(agentOrStatus?.runtimeStatus || '').toLowerCase();
+  return Boolean(AGENT_RUNTIME_STATUS_META[st]?.isBusy);
+}
+
+// @table:ui object=AgentRuntimeLabel kind=agent_runtime_label_table module=ui
+export const AGENT_RUNTIME_LABEL_TABLE = Object.freeze([
+  {
+    isBusy: true,
+    hasWaiting: true,
+    isSingleSession: true,
+    shortLabel: (_r, w) => `忙碌 · 待审 ${w}`,
+    headerLabel: (_r, w) => `忙碌 (BUSY · 待审 ${w})`,
+  },
+  {
+    isBusy: true,
+    hasWaiting: true,
+    isSingleSession: false,
+    shortLabel: (r, w) => `忙碌 ${r || 1} · 待审 ${w}`,
+    headerLabel: (r, w) => `忙碌 (BUSY · ${r || 1} / 待审 ${w})`,
+  },
+  {
+    isBusy: true,
+    hasWaiting: false,
+    isSingleSession: true,
+    shortLabel: () => '忙碌',
+    headerLabel: () => '忙碌 (BUSY)',
+  },
+  {
+    isBusy: true,
+    hasWaiting: false,
+    isSingleSession: false,
+    shortLabel: (r) => `忙碌 (${r || 1})`,
+    headerLabel: (r) => `忙碌 (BUSY · ${r || 1})`,
+  },
+  {
+    isBusy: false,
+    hasWaiting: true,
+    isSingleSession: null,
+    shortLabel: (_r, w) => `待审 (${w})`,
+    headerLabel: (_r, w) => `待审 (WAITING · ${w})`,
+  },
+  {
+    isBusy: false,
+    hasWaiting: false,
+    isSingleSession: null,
+    shortLabel: () => '空闲',
+    headerLabel: () => '空闲 (IDLE)',
+  },
+]);
+
+export function resolveAgentRuntimeLabels(isBusy, waitingCount, reasoningCount, isSingleSession) {
+  const hasWaiting = Number(waitingCount || 0) > 0;
+  const row = AGENT_RUNTIME_LABEL_TABLE.find(
+    (r) => r.isBusy === Boolean(isBusy)
+      && r.hasWaiting === hasWaiting
+      && (r.isSingleSession === null || r.isSingleSession === Boolean(isSingleSession)),
+  ) || AGENT_RUNTIME_LABEL_TABLE[AGENT_RUNTIME_LABEL_TABLE.length - 1];
+  return {
+    shortLabel: row.shortLabel(reasoningCount, waitingCount),
+    headerLabel: row.headerLabel(reasoningCount, waitingCount),
+  };
+}
+
+// @table:ui object=BoardLane kind=board_lane_bucket module=ui
+export const BOARD_LANE_BUCKET_TABLE = Object.freeze({
+  running:          { inProgress: true,  pending: false, waitCheck: null },
+  ready_for_review: { inProgress: false, pending: true,  waitCheck: null },
+  waiting:          { inProgress: false, pending: false, waitCheck: 'waiting' },
+  completed:        { inProgress: false, pending: false, waitCheck: null },
+  archived:         { inProgress: false, pending: false, waitCheck: null },
+});
+
+export function isBoardLaneInProgress(task) {
+  const lane = resolveBoardLane(task);
+  const row = BOARD_LANE_BUCKET_TABLE[lane];
+  if (!row) return false;
+  if (row.waitCheck === 'waiting') return isTaskWaitingOrBlocked(task);
+  return row.inProgress;
+}
+
+export function isBoardLanePending(task) {
+  const lane = resolveBoardLane(task);
+  const row = BOARD_LANE_BUCKET_TABLE[lane];
+  if (!row) return false;
+  if (row.waitCheck === 'waiting') return isTaskQueued(task);
+  return row.pending;
+}

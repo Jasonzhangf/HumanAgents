@@ -523,29 +523,16 @@ impl KernelRuntime {
         } else {
             ha_types::display_name_for_agent_key(&current_approver)
         };
-        let notice = if !requires_human {
-            match kind {
-                ApprovalKind::Permission => format!(
-                    "[Agent 内部权限申请 · 非人工] {requester_label} → {approver_label}：任务「{}」({task_id}) 请求授权：{reason}{opts_suffix}",
-                    snap.title
-                ),
-                ApprovalKind::Feedback => format!(
-                    "[Agent 内部裁决 · 非人工] {requester_label} → {approver_label}：任务「{}」({task_id}) 请求确认：{reason}{opts_suffix}",
-                    snap.title
-                ),
-            }
-        } else {
-            match kind {
-                ApprovalKind::Permission => format!(
-                    "[需人类审批] {requester_label} → {approver_label}：任务「{}」({task_id}) 权限受阻待审批：{reason}{opts_suffix}",
-                    snap.title
-                ),
-                ApprovalKind::Feedback => format!(
-                    "[需人类确认] {requester_label} → {approver_label}：任务「{}」({task_id}) 等待确认：{reason}{opts_suffix}",
-                    snap.title
-                ),
-            }
-        };
+        let notice = ha_operators::escalation_op::format_approval_notice(
+            requires_human,
+            &kind,
+            &requester_label,
+            &approver_label,
+            &snap.title,
+            task_id,
+            reason,
+            &opts_suffix,
+        );
         if !requires_human {
             // Explicit-First Triage: route strictly to Explicit/CEO inbox & wakeup task —
             // never dump internal routing chatter into the human chat stream.
@@ -722,7 +709,7 @@ impl KernelRuntime {
                 let is_failed = st
                     .tasks
                     .get(dep_id)
-                    .map(|d| matches!(d.status, TaskStatus::Failed | TaskStatus::Stopped))
+                    .map(|d| ha_operators::status_projection_op::classify_task_status(d.status).is_abnormal_child_alert)
                     .unwrap_or(false);
                 if is_failed {
                     failed.push(dep_id.clone());

@@ -77,21 +77,13 @@ impl KernelRuntime {
     ) {
         let mut final_snap_for_notify: Option<TaskSnapshot> = None;
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+            let status_row = ha_operators::status_projection_op::classify_task_status(rebuilt.status);
             let ended_terminally = rebuilt.stage == Some(ha_types::TaskStage::Closed)
-                || matches!(
-                    rebuilt.status,
-                    ha_types::TaskStatus::Succeeded | ha_types::TaskStatus::Failed
-                );
-            let terminal_outcome = if rebuilt.stage == Some(ha_types::TaskStage::Closed)
-                || matches!(rebuilt.status, ha_types::TaskStatus::Succeeded)
-            {
+                || status_row.ended_terminally_by_status;
+            let terminal_outcome = if rebuilt.stage == Some(ha_types::TaskStage::Closed) {
                 Some("succeeded")
-            } else if matches!(rebuilt.status, ha_types::TaskStatus::Failed) {
-                Some("failed")
-            } else if matches!(rebuilt.status, ha_types::TaskStatus::Stopped) {
-                Some("stopped")
             } else {
-                None
+                status_row.terminal_outcome_str
             };
             let rebuilt_ckpt_count = rebuilt.checkpoints.len();
             let mut to_store = rebuilt;
@@ -160,7 +152,7 @@ impl KernelRuntime {
             return;
         }
         let role = ConsoleAgentRole::from_agent_key(holder);
-        let is_user_facing_role = matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit);
+        let is_user_facing_role = ha_operators::status_projection_op::is_user_facing_role(role);
         let is_background_internal = snap.is_design_member()
             || snap.task_category == ha_types::TaskCategory::MemoryAudit
             || matches!(role, ConsoleAgentRole::Memory);

@@ -8,6 +8,7 @@ pub struct RoleUsageProfileRow {
     pub agent_category: &'static str,
     pub default_work_role: &'static str,
     pub allow_subagent_override: bool,
+    pub is_user_facing: bool,
 }
 
 // @table:protocols object=RoleUsage module=stats
@@ -17,38 +18,53 @@ pub const ROLE_USAGE_PROFILE_TABLE: &[RoleUsageProfileRow] = &[
         agent_category: "ceo",
         default_work_role: "interaction",
         allow_subagent_override: true,
+        is_user_facing: true,
     },
     RoleUsageProfileRow {
         role: ConsoleAgentRole::Explicit,
         agent_category: "explicit",
         default_work_role: "interaction",
         allow_subagent_override: true,
+        is_user_facing: true,
     },
     RoleUsageProfileRow {
         role: ConsoleAgentRole::Implicit,
         agent_category: "implicit",
         default_work_role: "orchestration",
         allow_subagent_override: true,
+        is_user_facing: false,
     },
     RoleUsageProfileRow {
         role: ConsoleAgentRole::Memory,
         agent_category: "memory",
         default_work_role: "memory",
         allow_subagent_override: false,
+        is_user_facing: false,
     },
     RoleUsageProfileRow {
         role: ConsoleAgentRole::Patrol,
         agent_category: "patrol",
         default_work_role: "patrol",
         allow_subagent_override: true,
+        is_user_facing: false,
     },
     RoleUsageProfileRow {
         role: ConsoleAgentRole::Auditor,
         agent_category: "auditor",
         default_work_role: "auditor",
         allow_subagent_override: true,
+        is_user_facing: false,
     },
 ];
+
+/// Single authoritative table-driven lookup for whether a role is user-facing (`Ceo` or `Explicit`).
+pub fn is_user_facing_role(role: ConsoleAgentRole) -> bool {
+    ROLE_USAGE_PROFILE_TABLE
+        .iter()
+        .find(|row| row.role == role)
+        .expect("ROLE_USAGE_PROFILE_TABLE must cover every ConsoleAgentRole")
+        .is_user_facing
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubagentWorkRoleRow {

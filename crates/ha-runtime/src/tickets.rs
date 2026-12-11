@@ -1357,7 +1357,7 @@ impl KernelRuntime {
                             reconciled_tickets.push(t.ticket_id.clone());
                         }
                     }
-                    None if matches!(t.status, TicketStatus::InProgress | TicketStatus::Triaged) => {
+                    None if ha_operators::status_projection_op::classify_ticket_status(t.status).is_reconcilable_active => {
                         let existing_res = t.resolution.as_deref().map(str::trim).filter(|s| !s.is_empty());
                         let (rejected, summary) = match existing_res {
                             Some(res) => (false, res),
@@ -1388,7 +1388,7 @@ impl KernelRuntime {
                 if has_live_child {
                     continue;
                 }
-                if !children.is_empty() && matches!(t.status, TicketStatus::InProgress | TicketStatus::Triaged) {
+                if !children.is_empty() && ha_operators::status_projection_op::classify_ticket_status(t.status).is_reconcilable_active {
                     let all_children_terminal = children.iter().all(|c| {
                         ha_operators::fsm::is_ticket_terminal(c.status)
                             || c.linked_task_id

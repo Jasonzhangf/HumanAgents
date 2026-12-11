@@ -38,9 +38,8 @@ impl KernelRuntime {
                 .collect()
         };
         let origin = self.resolve_origin_initiator(snap);
-        if matches!(
+        if ha_operators::status_projection_op::is_user_facing_role(
             ConsoleAgentRole::from_agent_key(&origin),
-            ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
         ) && (registered_agents.is_empty() || registered_agents.contains(&origin))
         {
             return origin;
@@ -72,10 +71,8 @@ impl KernelRuntime {
                 .map(|p| {
                     !p.archived
                         && p.stage != Some(TaskStage::Closed)
-                        && !matches!(
-                            p.status,
-                            TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Stopped
-                        )
+                        && !ha_operators::status_projection_op::classify_task_status(p.status)
+                            .is_parent_terminal_for_review
                 })
                 .unwrap_or(false);
             (snap, live_parent)
@@ -759,14 +756,8 @@ impl KernelRuntime {
                     && !matches!(t.stage, Some(TaskStage::Closed | TaskStage::ReadyForReview))
                     && (st.active.contains(&t.task_id)
                         || st.queue.iter().any(|q| q == &t.task_id)
-                        || matches!(
-                            t.status,
-                            TaskStatus::Created
-                                | TaskStatus::Queued
-                                | TaskStatus::Running
-                                | TaskStatus::Waiting
-                                | TaskStatus::Blocked
-                        ))
+                        || ha_operators::status_projection_op::classify_task_status(t.status)
+                            .is_non_terminal_live_child)
             })
             .map(|t| t.task_id.clone())
             .collect();
@@ -786,10 +777,8 @@ impl KernelRuntime {
             .into_iter()
             .filter(|t| {
                 if t.from_task_id.as_deref() != Some(from_task_id)
-                    || !matches!(
-                        t.status,
-                        ha_types::TicketStatus::Open | ha_types::TicketStatus::InProgress
-                    )
+                    || !ha_operators::status_projection_op::classify_ticket_status(t.status)
+                        .is_live_outgoing
                 {
                     return false;
                 }
@@ -799,14 +788,10 @@ impl KernelRuntime {
                             && !matches!(child.stage, Some(TaskStage::Closed | TaskStage::ReadyForReview))
                             && (st.active.contains(ltid)
                                 || st.queue.iter().any(|q| q == ltid)
-                                || matches!(
+                                || ha_operators::status_projection_op::classify_task_status(
                                     child.status,
-                                    TaskStatus::Created
-                                        | TaskStatus::Queued
-                                        | TaskStatus::Running
-                                        | TaskStatus::Waiting
-                                        | TaskStatus::Blocked
-                                ));
+                                )
+                                .is_non_terminal_live_child);
                         if !still_live {
                             return false;
                         }

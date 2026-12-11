@@ -3,6 +3,62 @@ use ha_types::{
     ConsoleAgentRole, DEFAULT_CEO_AGENT_KEY,
 };
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalNoticeTemplateRow {
+    pub requires_human: bool,
+    pub kind: ApprovalKind,
+    pub prefix: &'static str,
+    pub action_verb: &'static str,
+}
+
+// @table:protocols object=ApprovalNoticeTemplate module=escalation
+pub const APPROVAL_NOTICE_TEMPLATE_TABLE: &[ApprovalNoticeTemplateRow] = &[
+    ApprovalNoticeTemplateRow {
+        requires_human: false,
+        kind: ApprovalKind::Permission,
+        prefix: "[Agent 内部权限申请 · 非人工]",
+        action_verb: "请求授权",
+    },
+    ApprovalNoticeTemplateRow {
+        requires_human: false,
+        kind: ApprovalKind::Feedback,
+        prefix: "[Agent 内部裁决 · 非人工]",
+        action_verb: "请求确认",
+    },
+    ApprovalNoticeTemplateRow {
+        requires_human: true,
+        kind: ApprovalKind::Permission,
+        prefix: "[需人类审批]",
+        action_verb: "权限受阻待审批",
+    },
+    ApprovalNoticeTemplateRow {
+        requires_human: true,
+        kind: ApprovalKind::Feedback,
+        prefix: "[需人类确认]",
+        action_verb: "等待确认",
+    },
+];
+
+pub fn format_approval_notice(
+    requires_human: bool,
+    kind: &ApprovalKind,
+    requester_label: &str,
+    approver_label: &str,
+    task_title: &str,
+    task_id: &str,
+    reason: &str,
+    opts_suffix: &str,
+) -> String {
+    let row = APPROVAL_NOTICE_TEMPLATE_TABLE
+        .iter()
+        .find(|r| r.requires_human == requires_human && &r.kind == kind)
+        .expect("APPROVAL_NOTICE_TEMPLATE_TABLE must cover all (requires_human, ApprovalKind) pairs");
+    format!(
+        "{} {requester_label} → {approver_label}：任务「{task_title}」({task_id}) {}：{reason}{opts_suffix}",
+        row.prefix, row.action_verb
+    )
+}
+
 /// Extracts the root `tkt-...` identifier from arbitrary text (stripping any `.1`/`.2` sub-ticket suffix).
 pub fn extract_ticket_id_from_text(text: &str) -> Option<String> {
     let bytes = text.as_bytes();

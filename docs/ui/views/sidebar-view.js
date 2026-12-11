@@ -13,6 +13,7 @@ import {
   selectProjectStatus,
 } from '../operators/status-selector.js';
 import {
+  isAgentRuntimeBusy,
   isTaskLive,
   isTaskQueued,
   isTaskRunning,
@@ -441,10 +442,10 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
       ...(Array.isArray(snap?.globalProjects) ? snap.globalProjects : []),
       ...(Array.isArray(snap?.workspaces) ? snap.workspaces.flatMap((w) => w.projects || []) : []),
     ].flatMap((p) => p.agents || []);
-    const snapLiveCount = snapAgents.reduce((acc, a) => {
-      const st = String(a?.runtimeStatus || '').toLowerCase();
-      return acc + (st === 'busy' ? Math.max(1, Number(a?.liveTaskCount || 1)) : 0);
-    }, 0);
+    const snapLiveCount = snapAgents.reduce(
+      (acc, a) => acc + (isAgentRuntimeBusy(a?.runtimeStatus) ? Math.max(1, Number(a?.liveTaskCount || 1)) : 0),
+      0,
+    );
     const snapWaitCount = snapAgents.filter((a) => isTaskWaitingOrBlocked(a?.runtimeStatus)).length;
     const remoteLiveCount = Math.max(Number(n.liveTasks || 0), snapLiveCount);
     const remoteWaitingCount = Math.max(Number(n.waitingTasks || 0), snapWaitCount);

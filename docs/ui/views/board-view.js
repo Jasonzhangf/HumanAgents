@@ -21,6 +21,8 @@ import { captureFoldState, restoreFoldState } from '../operators/fold-state.js';
 import { deferIfEditing } from '../operators/render-guard.js';
 import { commitUiStateDelta } from '../operators/ui-state-dag.js';
 import {
+  isBoardLaneInProgress,
+  isBoardLanePending,
   isDesignRunning,
   isDesignWaitingHuman,
   isDesignActive,
@@ -102,14 +104,8 @@ export function renderBoardView(renderArgs) {
     ? mergedTasks.filter((t) => t.taskId === state.selectedTaskId || t.parentTaskId === state.selectedTaskId)
     : mergedTasks;
   const { childrenByParent } = buildTaskHierarchy(scopedTasks);
-  const isInProgressBucket = (t) => {
-    const lane = resolveBoardLane(t);
-    return lane === 'running' || (lane === 'waiting' && isTaskWaitingOrBlocked(t));
-  };
-  const isPendingBucket = (t) => {
-    const lane = resolveBoardLane(t);
-    return lane === 'ready_for_review' || (lane === 'waiting' && isTaskQueued(t));
-  };
+  const isInProgressBucket = isBoardLaneInProgress;
+  const isPendingBucket = isBoardLanePending;
   const activeScoped = scopedTasks.filter((t) => {
     const lane = resolveBoardLane(t);
     return lane !== 'archived' && lane !== 'completed';

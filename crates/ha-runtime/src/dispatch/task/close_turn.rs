@@ -181,7 +181,7 @@ impl KernelRuntime {
                         // (e.g. closing an isolated verification/adjudication task without mutating the business Ticket).
                         if !preserve_ticket && s.subagent_role.is_none() {
                             if let Some(ref bound_tkt) = s.ticket_id {
-                                let is_rej = matches!(outcome, "failed" | "stopped");
+                                let is_rej = ha_operators::status_projection_op::is_rejected_outcome(outcome);
                                 let _ = self.resolve_or_reject_ticket(
                                     bound_tkt,
                                     holder,
@@ -651,7 +651,7 @@ impl KernelRuntime {
                         // for top-level ticket-bound tasks, route through `resolve_or_reject_ticket`
                         // so Bug propagation, SSE broadcast, and originator wakeup are never bypassed.
                         if let Some(ref bound_tkt) = snap.ticket_id {
-                            let is_rej = matches!(outcome.as_str(), "failed" | "stopped");
+                            let is_rej = ha_operators::status_projection_op::is_rejected_outcome(outcome.as_str());
                             if snap.subagent_role.is_none() {
                                 let _ = self.resolve_or_reject_ticket(
                                     bound_tkt,

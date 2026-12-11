@@ -8,10 +8,14 @@
  */
 
 import {
+  isAgentRuntimeBusy,
   isTaskActiveRun,
+  isTaskBlocked,
+  isTaskFailed,
   isTaskLive,
   isTaskTerminal,
   isTaskWaitingOrBlocked,
+  resolveAgentRuntimeLabels,
 } from './op-table.js';
 
 const DEFAULT_GLOBAL_PROJECT_ID = ['gp', 'mvp'].join('-');
@@ -246,19 +250,15 @@ export function selectAgentStatus(snap, agent) {
   // Strict Inference-Only Busy Law: an agent is busy ONLY when actively running inference.
   // Delegated/queued tasks on other agents NEVER mark this agent busy.
   const backendStatus = snap.agentRuntimeStatus?.get(key);
-  const runtimeStatus = backendStatus === 'busy' || reasoningCount > 0 ? 'busy' : 'idle';
-  const isBusy = runtimeStatus === 'busy';
+  const isBusy = isAgentRuntimeBusy(backendStatus) || reasoningCount > 0;
+  const runtimeStatus = isBusy ? 'busy' : 'idle';
   const isSingleSession = agent?.role === 'ceo' || agent?.role === 'explicit';
-  const shortLabel = isBusy && waitingCount > 0
-    ? (isSingleSession ? `忙碌 · 待审 ${waitingCount}` : `忙碌 ${reasoningCount || 1} · 待审 ${waitingCount}`)
-    : (isBusy
-      ? (isSingleSession ? '忙碌' : `忙碌 (${reasoningCount || 1})`)
-      : (waitingCount > 0 ? `待审 (${waitingCount})` : '空闲'));
-  const headerLabel = isBusy && waitingCount > 0
-    ? (isSingleSession ? `忙碌 (BUSY · 待审 ${waitingCount})` : `忙碌 (BUSY · ${reasoningCount || 1} / 待审 ${waitingCount})`)
-    : (isBusy
-      ? (isSingleSession ? '忙碌 (BUSY)' : `忙碌 (BUSY · ${reasoningCount || 1})`)
-      : (waitingCount > 0 ? `待审 (WAITING · ${waitingCount})` : '空闲 (IDLE)'));
+  const { shortLabel, headerLabel } = resolveAgentRuntimeLabels(
+    isBusy,
+    waitingCount,
+    reasoningCount,
+    isSingleSession,
+  );
   const activeTasks = (snap.agentActiveTasks.get(key) || []).slice().sort((x, y) => {
     const xb = isLiveTaskStatus(x.status) ? 0 : 1;
     const yb = isLiveTaskStatus(y.status) ? 0 : 1;
@@ -303,7 +303,7 @@ export function selectTaskTreeStatus(rootTask, allTasks = []) {
   const effectiveStatus = isLiveTaskStatus(rootTask.status) || liveChildren.length > 0
     ? 'running'
     : (isHumanApprovalRequired(rootTask) || waitingChildren.length > 0
-      ? (rootTask.status === 'blocked' || waitingChildren.some((d) => d.status === 'blocked') ? 'blocked' : 'waiting')
+      ? (isTaskBlocked(rootTask) || waitingChildren.some((d) => isTaskBlocked(d)) ? 'blocked' : 'waiting')
       : rootTask.status);
   const executionPhase = resolveExecutionPhase(rootTask, allTasks);
   return {
@@ -331,7 +331,7 @@ function isRejectedReviewerTask(task) {
   const role = String(task.subagentRole || '').toLowerCase();
   if (role !== 'reviewer' && role !== 'auditor') return false;
   if (hasRejectedReviewReceipt(task)) return true;
-  if (String(task.status || '').toLowerCase() === 'failed') return true;
+  if (isTaskFailed(task)) return true;
   const sum = String(task.checkpoint?.summary || task.output || '').toLowerCase();
   return sum.includes('verdict="rejected"') || sum.includes("verdict='rejected'") || sum.includes('必须返工') || sum.includes('打回重修');
 }

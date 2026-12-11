@@ -1,7 +1,8 @@
 use ha_types::{
     project_id_from_agent_key, AgentRuntimeStatus, SubagentRole, TaskSnapshot, TaskStage,
-    TaskStatus, DEFAULT_CEO_AGENT_KEY, DEFAULT_GLOBAL_PROJECT_ID,
+    TaskStatus, TicketStatus, DEFAULT_CEO_AGENT_KEY, DEFAULT_GLOBAL_PROJECT_ID,
 };
+pub use crate::stats_op::is_user_facing_role;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -56,6 +57,9 @@ pub struct TaskStatusClassificationRow {
     pub semantic_stage_zh: &'static str,
     pub is_live: bool,
     pub is_attention: bool,
+    pub is_non_terminal_live_child: bool,
+    pub ended_terminally_by_status: bool,
+    pub terminal_outcome_str: Option<&'static str>,
     pub is_orphan_live_candidate: bool,
     pub is_abnormal_child_alert: bool,
     pub abnormal_child_label_zh: Option<&'static str>,
@@ -73,6 +77,9 @@ pub const TASK_STATUS_CLASSIFICATION_TABLE: &[TaskStatusClassificationRow] = &[
         semantic_stage_zh: "已派发待执行",
         is_live: false,
         is_attention: false,
+        is_non_terminal_live_child: true,
+        ended_terminally_by_status: false,
+        terminal_outcome_str: None,
         is_orphan_live_candidate: false,
         is_abnormal_child_alert: false,
         abnormal_child_label_zh: None,
@@ -87,6 +94,9 @@ pub const TASK_STATUS_CLASSIFICATION_TABLE: &[TaskStatusClassificationRow] = &[
         semantic_stage_zh: "已派发待执行",
         is_live: true,
         is_attention: false,
+        is_non_terminal_live_child: true,
+        ended_terminally_by_status: false,
+        terminal_outcome_str: None,
         is_orphan_live_candidate: true,
         is_abnormal_child_alert: false,
         abnormal_child_label_zh: None,
@@ -101,6 +111,9 @@ pub const TASK_STATUS_CLASSIFICATION_TABLE: &[TaskStatusClassificationRow] = &[
         semantic_stage_zh: "执行中",
         is_live: true,
         is_attention: false,
+        is_non_terminal_live_child: true,
+        ended_terminally_by_status: false,
+        terminal_outcome_str: None,
         is_orphan_live_candidate: true,
         is_abnormal_child_alert: false,
         abnormal_child_label_zh: None,
@@ -115,6 +128,9 @@ pub const TASK_STATUS_CLASSIFICATION_TABLE: &[TaskStatusClassificationRow] = &[
         semantic_stage_zh: "等待补充信息",
         is_live: false,
         is_attention: true,
+        is_non_terminal_live_child: true,
+        ended_terminally_by_status: false,
+        terminal_outcome_str: None,
         is_orphan_live_candidate: false,
         is_abnormal_child_alert: false,
         abnormal_child_label_zh: None,
@@ -129,6 +145,9 @@ pub const TASK_STATUS_CLASSIFICATION_TABLE: &[TaskStatusClassificationRow] = &[
         semantic_stage_zh: "受阻待协调",
         is_live: false,
         is_attention: true,
+        is_non_terminal_live_child: true,
+        ended_terminally_by_status: false,
+        terminal_outcome_str: None,
         is_orphan_live_candidate: false,
         is_abnormal_child_alert: false,
         abnormal_child_label_zh: None,
@@ -143,6 +162,9 @@ pub const TASK_STATUS_CLASSIFICATION_TABLE: &[TaskStatusClassificationRow] = &[
         semantic_stage_zh: "已收拢停止",
         is_live: false,
         is_attention: false,
+        is_non_terminal_live_child: false,
+        ended_terminally_by_status: false,
+        terminal_outcome_str: Some("stopped"),
         is_orphan_live_candidate: false,
         is_abnormal_child_alert: true,
         abnormal_child_label_zh: Some("已停止"),
@@ -157,6 +179,9 @@ pub const TASK_STATUS_CLASSIFICATION_TABLE: &[TaskStatusClassificationRow] = &[
         semantic_stage_zh: "已完成",
         is_live: false,
         is_attention: false,
+        is_non_terminal_live_child: false,
+        ended_terminally_by_status: true,
+        terminal_outcome_str: Some("succeeded"),
         is_orphan_live_candidate: false,
         is_abnormal_child_alert: false,
         abnormal_child_label_zh: None,
@@ -171,6 +196,9 @@ pub const TASK_STATUS_CLASSIFICATION_TABLE: &[TaskStatusClassificationRow] = &[
         semantic_stage_zh: "执行失败",
         is_live: false,
         is_attention: false,
+        is_non_terminal_live_child: false,
+        ended_terminally_by_status: true,
+        terminal_outcome_str: Some("failed"),
         is_orphan_live_candidate: false,
         is_abnormal_child_alert: true,
         abnormal_child_label_zh: Some("已失败"),
@@ -185,6 +213,9 @@ pub const TASK_STATUS_CLASSIFICATION_TABLE: &[TaskStatusClassificationRow] = &[
         semantic_stage_zh: "待创建者验收",
         is_live: false,
         is_attention: false,
+        is_non_terminal_live_child: false,
+        ended_terminally_by_status: false,
+        terminal_outcome_str: None,
         is_orphan_live_candidate: false,
         is_abnormal_child_alert: false,
         abnormal_child_label_zh: None,
@@ -195,6 +226,85 @@ pub const TASK_STATUS_CLASSIFICATION_TABLE: &[TaskStatusClassificationRow] = &[
         is_provider_error_candidate: false,
     },
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TicketStatusClassificationRow {
+    pub status: TicketStatus,
+    pub is_terminal: bool,
+    pub is_live_outgoing: bool,
+    pub is_reconcilable_active: bool,
+}
+
+// @table:decisions object=TicketStatusClassification module=status-projection
+pub const TICKET_STATUS_CLASSIFICATION_TABLE: &[TicketStatusClassificationRow] = &[
+    TicketStatusClassificationRow {
+        status: TicketStatus::Open,
+        is_terminal: false,
+        is_live_outgoing: true,
+        is_reconcilable_active: false,
+    },
+    TicketStatusClassificationRow {
+        status: TicketStatus::Triaged,
+        is_terminal: false,
+        is_live_outgoing: false,
+        is_reconcilable_active: true,
+    },
+    TicketStatusClassificationRow {
+        status: TicketStatus::InProgress,
+        is_terminal: false,
+        is_live_outgoing: true,
+        is_reconcilable_active: true,
+    },
+    TicketStatusClassificationRow {
+        status: TicketStatus::Resolved,
+        is_terminal: true,
+        is_live_outgoing: false,
+        is_reconcilable_active: false,
+    },
+    TicketStatusClassificationRow {
+        status: TicketStatus::Rejected,
+        is_terminal: true,
+        is_live_outgoing: false,
+        is_reconcilable_active: false,
+    },
+];
+
+pub fn classify_ticket_status(status: TicketStatus) -> &'static TicketStatusClassificationRow {
+    TICKET_STATUS_CLASSIFICATION_TABLE
+        .iter()
+        .find(|row| row.status == status)
+        .expect("TICKET_STATUS_CLASSIFICATION_TABLE must cover every TicketStatus")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskOutcomeClassificationRow {
+    pub outcome: &'static str,
+    pub is_rejected: bool,
+}
+
+// @table:protocols object=TaskOutcome module=status-projection
+pub const TASK_OUTCOME_CLASSIFICATION_TABLE: &[TaskOutcomeClassificationRow] = &[
+    TaskOutcomeClassificationRow {
+        outcome: "succeeded",
+        is_rejected: false,
+    },
+    TaskOutcomeClassificationRow {
+        outcome: "failed",
+        is_rejected: true,
+    },
+    TaskOutcomeClassificationRow {
+        outcome: "stopped",
+        is_rejected: true,
+    },
+];
+
+pub fn is_rejected_outcome(outcome: &str) -> bool {
+    TASK_OUTCOME_CLASSIFICATION_TABLE
+        .iter()
+        .find(|row| row.outcome == outcome)
+        .map(|row| row.is_rejected)
+        .unwrap_or(false)
+}
 
 pub fn classify_task_status(status: TaskStatus) -> &'static TaskStatusClassificationRow {
     TASK_STATUS_CLASSIFICATION_TABLE

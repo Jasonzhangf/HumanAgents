@@ -405,7 +405,8 @@ impl KernelRuntime {
                 let is_legacy_grandfathered_ticket = referenced_ticket
                     .as_ref()
                     .map(|t| {
-                        !matches!(t.status, ha_types::TicketStatus::Resolved | ha_types::TicketStatus::Rejected)
+                        !ha_operators::status_projection_op::classify_ticket_status(t.status)
+                            .is_terminal
                             && t.kind.eq_ignore_ascii_case("task")
                             && t.bug_ids.is_empty()
                     })

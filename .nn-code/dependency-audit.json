@@ -1,0 +1,44 @@
+{
+  "forbid": [
+    {
+      "id": "ui-operators-no-views",
+      "from": "docs/ui/operators/",
+      "to": "docs/ui/views/"
+    },
+    {
+      "id": "ui-operators-no-components",
+      "from": "docs/ui/operators/",
+      "to": "docs/ui/components/"
+    },
+    {
+      "id": "ui-operators-no-events",
+      "from": "docs/ui/operators/",
+      "to": "docs/ui/events/"
+    },
+    {
+      "id": "ui-state-no-views",
+      "from": "docs/ui/state/",
+      "to": "docs/ui/views/"
+    },
+    {
+      "id": "ui-state-no-components",
+      "from": "docs/ui/state/",
+      "to": "docs/ui/components/"
+    },
+    {
+      "id": "ui-state-no-api",
+      "from": "docs/ui/state/",
+      "to": "docs/ui/api/"
+    },
+    {
+      "id": "ui-api-no-views",
+      "from": "docs/ui/api/",
+      "to": "docs/ui/views/"
+    },
+    {
+      "id": "ui-api-no-components",
+      "from": "docs/ui/api/",
+      "to": "docs/ui/components/"
+    }
+  ]
+}
