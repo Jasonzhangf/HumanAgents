@@ -64,7 +64,7 @@ pub const PROMPT_TOOL_CATEGORY_TABLE: &[ToolCategoryPromptLink] = &[
     },
     ToolCategoryPromptLink {
         category: PromptToolCategory::SubagentOrchestration,
-        tool_summary: "task.create(subagentRole=...), task.resume, task.steer, task.stop",
+        tool_summary: "task.create(subagentRole=...), task.inspect, task.update, task.resume, approval.approve, approval.reject",
         linked_items: &["ticket_execute_implicit", "board_monitor_implicit", "problem_implicit"],
     },
     ToolCategoryPromptLink {
@@ -456,3 +456,12 @@ pub const SKILL_ROLE_VARIANT_TABLE: &[SkillRoleVariantRule] = &[
         rel_path: "skills/internal-tools/implicit.md",
     },
 ];
+
+/// Pure table lookup returning the role-scoped `routed_skills` list declared in
+/// `PROMPT_ROLE_COMPOSITION_TABLE`.
+pub fn routed_skills_for_role(role_id: &str) -> Option<&'static [&'static str]> {
+    PROMPT_ROLE_COMPOSITION_TABLE
+        .iter()
+        .find(|r| r.role_id == role_id)
+        .map(|r| r.routed_skills)
+}

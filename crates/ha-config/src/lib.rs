@@ -386,4 +386,32 @@ model = "claude-sonnet-4-6"
         assert!(!after_del.provider_pool.contains_key("agy-flash"));
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn install_builtin_skills_persists_role_variants_and_tool_allowlists_align() {
+        let dir = std::env::temp_dir().join(format!("ha-skill-variants-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        install_builtin_skills(&dir);
+
+        assert!(dir.join("skills/internal-collaboration-ticket/SKILL.md").is_file());
+        assert!(dir.join("skills/internal-collaboration-ticket/explicit.md").is_file());
+        assert!(dir.join("skills/internal-collaboration-ticket/implicit.md").is_file());
+        assert!(dir.join("skills/internal-tools/explicit.md").is_file());
+        assert!(dir.join("skills/internal-tools/implicit.md").is_file());
+
+        // Role tool parity checks
+        let ceo_tools = default_allowed_tools(ha_types::ConsoleAgentRole::Ceo);
+        assert!(ceo_tools.contains(&"remote.exec") && ceo_tools.contains(&"node.upgrade"));
+        let imp_tools = default_allowed_tools(ha_types::ConsoleAgentRole::Implicit);
+        assert!(imp_tools.contains(&"permission.request") && !imp_tools.contains(&"task.close"));
+        let worker_tools = read_only_subagent_tools(SubagentRole::Worker).unwrap();
+        assert!(worker_tools.contains(&"permission.request"));
+        assert!(!worker_tools.contains(&"bug.create") && !worker_tools.contains(&"bug.update"));
+        assert_eq!(
+            routed_skills_for_agent(ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)),
+            Some(&["internal-tools"][..])
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

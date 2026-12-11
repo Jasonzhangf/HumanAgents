@@ -223,6 +223,11 @@ impl Default for SafetyGuardConfig {
 pub struct SandboxConfig {
     pub mode: SandboxMode,
     pub network: bool,
+    /// Role-scoped exemption from outside-workspace path prompts (e.g. Explicit, CEO, Memory, Auditor).
+    /// Preserves the active `SandboxMode` (`Turbo`, `ReAuto`, `WorkspaceWrite`, `ReadOnly`) so
+    /// `safety_guard` destructive-command rules, critical bulk-delete blocks, and `~/.ssh` locks stay active.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub workspace_path_prompt_exempt: bool,
     #[serde(default)]
     pub allow_env_keys: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -244,6 +249,7 @@ impl Default for SandboxConfig {
         Self {
             mode: SandboxMode::Turbo,
             network: true,
+            workspace_path_prompt_exempt: false,
             allow_env_keys: Vec::new(),
             extra_allowed_paths: Vec::new(),
             restricted_write_dirs: Vec::new(),

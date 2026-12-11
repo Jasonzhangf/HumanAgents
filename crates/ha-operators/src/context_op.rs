@@ -427,13 +427,24 @@ pub fn load_workspace_instructions(workspace_cwd: Option<&str>) -> String {
     sections.join("\n\n")
 }
 
-/// Pure frozen static system prompt composer following pi-style stability layering:
-///   1. Global cwd-independent instructions (`Global AGENTS.md` + global/humanagent Skills)
-///   2. Role-specific static prompt (`role_prompt`) — shared across different projects/worktrees
-///   3. Project/workspace-specific trailing block (`Project AGENTS.md` + workspace Skills)
-/// Keeping cwd-independent blocks ahead of project-specific blocks maximizes KV-cache prefix
-/// reuse across projects, worktrees, tasks, and turns.
+/// Pure frozen static system prompt composer following strict KV-cache prefix layering:
+///   1. Compile-time frozen `role_prompt` AT BYTE 0 (shared invariant prefix across roles & projects;
+///      zero host-disk churn can ever invalidate byte 0!)
+///   2. Global cwd-independent instructions (`Global AGENTS.md` + role-routed `Available Skills`)
+///   3. Project/workspace-specific trailing block (`Project AGENTS.md` + `Workspace Skills`)
 pub fn assemble_static_system_prompt(role_prompt: &str, workspace_cwd: Option<&str>) -> String {
+    assemble_static_system_prompt_with_skills(role_prompt, workspace_cwd, None)
+}
+
+/// Role-routed variant of [`assemble_static_system_prompt`]: filters built-in `"humanagent"` skills
+/// strictly to `routed_skills` declared in `PROMPT_ROLE_COMPOSITION_TABLE`, eliminating ~600-1000
+/// tokens of irrelevant skill descriptions per leaf Worker/Planner/Reviewer/Auditor call while
+/// keeping byte-0 prefix stability.
+pub fn assemble_static_system_prompt_with_skills(
+    role_prompt: &str,
+    workspace_cwd: Option<&str>,
+    routed_skills: Option<&[&str]>,
+) -> String {
     let bd = inspect_workspace_instructions(workspace_cwd);
     let mut global_parts: Vec<String> = Vec::new();
     let mut project_parts: Vec<String> = Vec::new();
@@ -451,6 +462,12 @@ pub fn assemble_static_system_prompt(role_prompt: &str, workspace_cwd: Option<&s
         .skills
         .iter()
         .filter(|s| s.scope != "workspace")
+        .filter(|s| match routed_skills {
+            Some(allowed) if s.scope == "humanagent" => {
+                allowed.iter().any(|name| *name == s.name.as_str())
+            }
+            _ => true,
+        })
         .map(|s| format!("- {}: {}", s.name, s.description))
         .collect();
     if !global_skills.is_empty() {
@@ -468,12 +485,12 @@ pub fn assemble_static_system_prompt(role_prompt: &str, workspace_cwd: Option<&s
     }
 
     let mut parts: Vec<String> = Vec::new();
-    if !global_parts.is_empty() {
-        parts.push(global_parts.join("\n\n"));
-    }
     let role_trimmed = role_prompt.trim();
     if !role_trimmed.is_empty() {
         parts.push(role_trimmed.to_string());
+    }
+    if !global_parts.is_empty() {
+        parts.push(global_parts.join("\n\n"));
     }
     if !project_parts.is_empty() {
         parts.push(project_parts.join("\n\n"));

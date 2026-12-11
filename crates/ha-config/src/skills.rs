@@ -58,10 +58,32 @@ pub fn merge_builtin_skill_preserving_approved_updates(
     format!("{base}\n")
 }
 
+pub fn builtin_skill_variant_content(rel_path: &str) -> Option<&'static str> {
+    match rel_path {
+        "skills/internal-collaboration-ticket/explicit.md" => {
+            Some(BUILTIN_SKILL_INTERNAL_COLLABORATION_TICKET_EXPLICIT)
+        }
+        "skills/internal-collaboration-ticket/implicit.md" => {
+            Some(BUILTIN_SKILL_INTERNAL_COLLABORATION_TICKET_IMPLICIT)
+        }
+        "skills/internal-tools/explicit.md" => Some(BUILTIN_SKILL_INTERNAL_TOOLS_EXPLICIT),
+        "skills/internal-tools/implicit.md" => Some(BUILTIN_SKILL_INTERNAL_TOOLS_IMPLICIT),
+        _ => None,
+    }
+}
+
 pub fn install_builtin_skills(data_root: &Path) {
     let builtin_skills = builtin_skill_entries();
     let home = user_home();
     let default_data_root = home.join(".humanagent");
+    let write_merged = |path: PathBuf, content: &str| {
+        let existing = fs::read_to_string(&path).ok();
+        let merged = merge_builtin_skill_preserving_approved_updates(content, existing.as_deref());
+        let needs_write = existing.as_deref().map(|cur| cur != merged).unwrap_or(true);
+        if needs_write {
+            let _ = fs::write(path, merged);
+        }
+    };
     for (name, content) in builtin_skills {
         let mut targets = vec![data_root.join("skills").join(name)];
         if data_root == default_data_root {
@@ -69,17 +91,48 @@ pub fn install_builtin_skills(data_root: &Path) {
         }
         for dir in targets {
             if fs::create_dir_all(&dir).is_ok() {
-                let skill_path = dir.join("SKILL.md");
-                let existing = fs::read_to_string(&skill_path).ok();
-                let merged =
-                    merge_builtin_skill_preserving_approved_updates(content, existing.as_deref());
-                let needs_write = existing.as_deref().map(|cur| cur != merged).unwrap_or(true);
-                if needs_write {
-                    let _ = fs::write(skill_path, merged);
-                }
+                write_merged(dir.join("SKILL.md"), content);
             }
         }
     }
+    for variant in crate::prompt_table::SKILL_ROLE_VARIANT_TABLE {
+        let Some(content) = builtin_skill_variant_content(variant.rel_path) else {
+            continue;
+        };
+        let Some(file_name) = Path::new(variant.rel_path).file_name() else {
+            continue;
+        };
+        let mut targets = vec![data_root.join("skills").join(variant.skill_name)];
+        if data_root == default_data_root {
+            targets.push(home.join(".agents").join("skills").join(variant.skill_name));
+        }
+        for dir in targets {
+            if fs::create_dir_all(&dir).is_ok() {
+                write_merged(dir.join(file_name), content);
+            }
+        }
+    }
+}
+
+pub fn routed_skills_for_agent(
+    role: ConsoleAgentRole,
+    subagent_role: Option<ha_types::SubagentRole>,
+) -> Option<&'static [&'static str]> {
+    let role_id = match subagent_role {
+        Some(ha_types::SubagentRole::Auditor) => "auditor",
+        Some(ha_types::SubagentRole::Planner) => "planner",
+        Some(ha_types::SubagentRole::Worker) => "worker",
+        Some(ha_types::SubagentRole::Reviewer) => "reviewer",
+        None => match role {
+            ConsoleAgentRole::Ceo => "ceo",
+            ConsoleAgentRole::Explicit => "explicit",
+            ConsoleAgentRole::Implicit => "implicit",
+            ConsoleAgentRole::Memory => "memory",
+            ConsoleAgentRole::Patrol => "patrol",
+            ConsoleAgentRole::Auditor => "auditor",
+        },
+    };
+    crate::prompt_table::routed_skills_for_role(role_id)
 }
 
 const COMPILED_PROMPT_CEO: &str =

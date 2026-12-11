@@ -551,9 +551,19 @@ pub(super) fn check_workspace_boundary(
             display_dirs
         ));
     }
+    if sandbox.mode == SandboxMode::ReadOnly {
+        return Err(format!(
+            "sandbox: path outside workspace (approval required): {}\nWritable roots: [(none — read-only mode)]. Read-only mode denies all writes.",
+            joined.display()
+        ));
+    }
     // Table-driven check: modes where `non_critical_paths_writable` is true (Turbo / Unrestricted)
-    // allow non-sensitive, non-protected writes directly without outside-workspace approval nags.
-    if crate::fsm::lookup_sandbox_mode_policy(sandbox.mode).non_critical_paths_writable {
+    // OR roles explicitly exempt from outside-workspace path prompts (Explicit / CEO / Memory)
+    // allow non-sensitive, non-protected writes directly without outside-workspace approval nags,
+    // while keeping `safety_guard`, critical bulk-delete guards, and `~/.ssh` protection enforced.
+    if crate::fsm::lookup_sandbox_mode_policy(sandbox.mode).non_critical_paths_writable
+        || sandbox.workspace_path_prompt_exempt
+    {
         return Ok(joined);
     }
     let roots = writable_roots(workspace_root, sandbox);
@@ -1481,5 +1491,41 @@ mod tests {
 
         let _ = fs::remove_dir_all(&ws);
         let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn explicit_agent_path_exemption_preserves_turbo_safety_guards_ssh_locks_and_readonly_mode() {
+        let ws = std::env::temp_dir().join(format!("ha-exp-turbo-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&ws).unwrap();
+
+        // Explicit/CEO in ReAuto or Turbo: exempt from outside-workspace path prompt,
+        // YET critical bulk delete and ~/.ssh credential locks stay strictly enforced!
+        let exp_reauto = SandboxConfig {
+            mode: SandboxMode::ReAuto,
+            workspace_path_prompt_exempt: true,
+            ..SandboxConfig::default()
+        };
+        assert!(check_workspace_boundary(&ws, "/opt/custom/out.txt", &exp_reauto, true).is_ok());
+        assert!(check_shell_command_workspace_paths("rm -rf /System/Library", &ws, &exp_reauto).is_err());
+        assert!(check_shell_command_workspace_paths("cat ~/.ssh/id_rsa", &ws, &exp_reauto).is_err());
+
+        let exp_turbo = SandboxConfig {
+            mode: SandboxMode::Turbo,
+            workspace_path_prompt_exempt: true,
+            ..SandboxConfig::default()
+        };
+        assert!(check_workspace_boundary(&ws, "/opt/custom/out.txt", &exp_turbo, true).is_ok());
+        assert!(check_shell_command_workspace_paths("rm -rf /System/Library", &ws, &exp_turbo).is_err());
+        assert!(check_shell_command_workspace_paths("echo x > ~/.ssh/authorized_keys", &ws, &exp_turbo).is_err());
+
+        // ReadOnly mode still blocks writes even for workspace_path_prompt_exempt roles
+        let exp_ro = SandboxConfig {
+            mode: SandboxMode::ReadOnly,
+            workspace_path_prompt_exempt: true,
+            ..SandboxConfig::default()
+        };
+        assert!(check_workspace_boundary(&ws, "/opt/custom/out.txt", &exp_ro, true).is_err());
+
+        let _ = fs::remove_dir_all(&ws);
     }
 }

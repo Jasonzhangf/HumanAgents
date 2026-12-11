@@ -444,8 +444,9 @@ impl KernelRuntime {
                 .map(|m| serde_json::to_string_pretty(m).unwrap_or_else(|_| m.to_string()))
                 .unwrap_or_else(|| "{}".to_string());
             task_title = format!("[巡检告警 · {sev}] {}", job.title);
+            let ceo_key = ha_types::DEFAULT_CEO_AGENT_KEY;
             directive = format!(
-                "[外部监控实时告警 Trigger]\n- 来源：{src}\n- 严重级别：{sev}\n- 告警摘要：{sum}\n- 现场指标快照：\n```json\n{metrics_block}\n```\n\n请立即按以下闭环执行：\n1. 聚焦当次告警与历史基线差异：核实当前真实状态与根因，明确对比之前是否新增/恶化/变化；系统资源危机在安全护栏内优先可逆止血；\n2. 严禁停留在观察，必须落实 Action Item：查重 `bug.search` → 新建/重开/更新 Bug 并经 `ticket.create(bugIds=[...])` 派发对应项目显式 Agent 修复闭环；\n3. 若为 P0/局势升级，立即通过 `ask.agent` 与 `comm.send` 通知全局 CEO（`gp-mvp:ceo`）；\n4. 若现场现象、阈值或情况发生变化，必须在本轮调用 `patrol.update` 修正巡检目标与检查项。\n\n---\n\n{directive}"
+                "[外部监控实时告警 Trigger]\n- 来源：{src}\n- 严重级别：{sev}\n- 告警摘要：{sum}\n- 现场指标快照：\n```json\n{metrics_block}\n```\n\n请立即按以下闭环执行：\n1. 聚焦当次告警与历史基线差异：核实当前真实状态与根因，明确对比之前是否新增/恶化/变化；系统资源危机在安全护栏内优先可逆止血；\n2. 严禁停留在观察，必须落实 Action Item：更新 `patrol.update(checkState, actionItems)` 记录并在需要工程修复时查重 `bug.search` → 登记 Bug 交项目显式 Agent；\n3. 若为 P0/局势升级，立即通过 `ask.agent` 与 `comm.send` 通知全局 CEO（`{ceo_key}`）；\n4. 若现场现象、阈值或情况发生变化，必须在本轮调用 `patrol.update` 修正巡检目标与检查项。\n\n---\n\n{directive}"
             );
         }
         let (patrol_provider, patrol_model) = {

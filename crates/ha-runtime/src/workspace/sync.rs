@@ -428,11 +428,8 @@ impl KernelRuntime {
             .unwrap_or_default();
 
         let mut effective_sandbox = self.config.sandbox.clone();
-        effective_sandbox.mode = if role_unrestricted {
-            ha_types::SandboxMode::Unrestricted
-        } else {
-            sandbox_mode
-        };
+        effective_sandbox.mode = sandbox_mode;
+        effective_sandbox.workspace_path_prompt_exempt = role_unrestricted;
         effective_sandbox.safety_guard = safety_guard;
 
         let push_unique = |target: &mut Vec<String>, raw: &str| {

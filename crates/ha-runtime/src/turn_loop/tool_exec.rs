@@ -255,13 +255,14 @@ impl KernelRuntime {
                             &snap.approved_extra_paths,
                         );
                         ctx.effective_sandbox = view.effective_sandbox;
-                        // Preserve explicit `role` override if caller passed a role differing from `snap.agent_key`.
+                        // Preserve explicit `role` override if caller passed a role differing from `snap.agent_key`,
+                        // without overriding `SandboxMode` to `Unrestricted` (keeps Turbo safety_guard & .ssh locks active).
                         if ha_operators::fsm::resolve_effective_role_sandbox_unrestricted_for_project(
                             role,
                             snap.project_id.as_deref(),
                             &self.get_runtime_policy_overrides(),
                         ) {
-                            ctx.effective_sandbox.mode = ha_types::SandboxMode::Unrestricted;
+                            ctx.effective_sandbox.workspace_path_prompt_exempt = true;
                         }
                         Ok(Some(ha_operators::fsm::ToolExecGateBranch::Next))
                     }

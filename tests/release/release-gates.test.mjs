@@ -19,12 +19,25 @@ test('release gate: Rust workspace crates and externalized prompts exist', () =>
     assert.equal(fs.existsSync(path.join(ROOT, rel)), true, `missing crate manifest: ${rel}`);
   }
 
-  const requiredPrompts = ['base.md', 'ceo.md', 'explicit.md', 'implicit.md', 'memory.md'];
-  for (const p of requiredPrompts) {
+  const requiredPromptItems = [
+    'core_identity.md',
+    'role_ceo.md',
+    'role_explicit.md',
+    'role_implicit.md',
+    'role_memory.md',
+  ];
+  for (const p of requiredPromptItems) {
     assert.equal(
-      fs.existsSync(path.join(ROOT, 'crates/ha-config/prompts', p)),
+      fs.existsSync(path.join(ROOT, 'crates/ha-config/prompts/items', p)),
       true,
-      `missing externalized prompt: crates/ha-config/prompts/${p}`,
+      `missing externalized prompt item: crates/ha-config/prompts/items/${p}`,
+    );
+  }
+  for (const legacyPrompt of ['base.md', 'ceo.md', 'explicit.md', 'implicit.md', 'memory.md']) {
+    assert.equal(
+      fs.existsSync(path.join(ROOT, 'crates/ha-config/prompts', legacyPrompt)),
+      false,
+      `legacy uncompiled top-level prompt must remain ablated: crates/ha-config/prompts/${legacyPrompt}`,
     );
   }
 });

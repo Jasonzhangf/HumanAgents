@@ -565,7 +565,7 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
         },
         ToolDefinition {
             name: "patrol.create".into(),
-            description: "Create and activate a persistent periodic Patrol Job. Every project can own periodic patrols (not only health checks, primarily for frequent external input polling such as emails, external APIs, webhooks, and recurring checks). Within a project, patrol refers to that project's own patrol (<projectId>:patrol); CEO MUST NEVER hardcode a specific project and should ask the user via ask.user when target project is unspecified (defaulting to CEO's own local global patrol gp-mvp if user does not pick a project). checkPrompt MUST include concrete action items specifying (1) what action to take for each condition encountered and (2) when to call patrol.update / plan.update. Set independentPatrolAgent=true to run on a dedicated parallel <projectId>:patrol runtime.".into(),
+            description: "Create and activate a persistent periodic Patrol Job. Every project can own periodic patrols (not only health checks, primarily for frequent external input polling such as emails, external APIs, webhooks, and recurring checks). Within a project, patrol refers to that project's own patrol (<projectId>:patrol); CEO MUST NEVER hardcode a specific project and should ask the user via ask.user when target project is unspecified (defaulting to CEO's own local global patrol `global` if user does not pick a project). checkPrompt MUST include concrete action items specifying (1) what action to take for each condition encountered and (2) when to call patrol.update / plan.update. Set independentPatrolAgent=true to run on a dedicated parallel <projectId>:patrol runtime.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -644,6 +644,19 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
                     }
                 },
                 "required": ["jobId"]
+            }),
+        },
+        ToolDefinition {
+            name: "patrol.silence".into(),
+            description: "Extend the persisted silence window for a patrol source/jobId (minimum 300s, extend-only) so repeated healthy/known alerts stay suppressed without spawning duplicate wakeups.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "sourceId": { "type": "string", "description": "Patrol source key or jobId to silence." },
+                    "durationSecs": { "type": "integer", "description": "Silence duration in seconds (>= 300)." },
+                    "reason": { "type": "string", "description": "Human-readable reason for extending silence." }
+                },
+                "required": ["sourceId"]
             }),
         },
         ToolDefinition {

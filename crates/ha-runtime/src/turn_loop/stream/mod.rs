@@ -257,12 +257,23 @@ impl KernelRuntime {
         self.note_task_live_endpoint(task_id, &resolved_provider_id, &endpoint.model);
         self.broadcast_update("task.updated", json!({ "taskId": task_id }));
 
+        // Stateless read-only subagents (Planner / Reviewer / Auditor) share a project+role
+        // `prompt_cache_key` so sequential & concurrent plans/reviews warm and hit the same
+        // upstream sticky KV-cache prefix; stateful execution tasks isolate by `task_id`.
+        let task_cache_scope = match snap.subagent_role {
+            Some(
+                ha_types::SubagentRole::Planner
+                | ha_types::SubagentRole::Reviewer
+                | ha_types::SubagentRole::Auditor,
+            ) => None,
+            _ => Some(task_id),
+        };
         let cache_key = Some(ha_operators::context_op::build_prompt_cache_key(
             snap.project_id.as_deref(),
             role,
             snap.subagent_role,
             "turn",
-            Some(task_id),
+            task_cache_scope,
         ));
         let session_id = Some(format!("ha-task-{task_id}"));
         let debug_path = self.agent_debug_trace_path(&holder);

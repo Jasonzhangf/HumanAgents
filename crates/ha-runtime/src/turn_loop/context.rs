@@ -33,7 +33,12 @@ impl KernelRuntime {
             Some(ha_types::SubagentRole::Reviewer) => ha_config::reviewer_system_prompt(),
             None => role_system_prompt(role),
         };
-        ha_operators::context_op::assemble_static_system_prompt(&role_prompt, workspace_cwd)
+        let routed_skills = ha_config::routed_skills_for_agent(role, subagent_role);
+        ha_operators::context_op::assemble_static_system_prompt_with_skills(
+            &role_prompt,
+            workspace_cwd,
+            routed_skills,
+        )
     }
 
     /// Read-only debug context projection produced by the exact same runtime assembly functions

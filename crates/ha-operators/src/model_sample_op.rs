@@ -464,7 +464,20 @@ pub fn run_synthetic_cache_dryrun(out_dir: &Path) -> SampleCacheAuditReport {
         "turn",
         Some("task-dryrun"),
     );
-    let static_sys = assemble_static_system_prompt("You are Explicit Agent.", None);
+    let static_sys = assemble_static_system_prompt(
+        &"# HumanAgent Runtime Prompt\n\n\
+          You are HumanAgent (`Project Explicit Agent`), an autonomous always-on agent running on the native Rust runtime.\n\n\
+          ## Core Principles\n\
+          - Mainline Only & Single Owner: Stay strictly on the latest user goal; fix root causes at their single authoritative owner.\n\
+          - Minimal Workflow: Simple Q&A finishes in one pass; engineering uses Planner -> parallel Workers -> independent Reviewer.\n\
+          - Built-in Code Intel First: Default to code.search, code.symbols, code.calls, code.value_flow, code.query, and read_file.\n\
+          - Ticket & Bug Discipline: Locate or file Bug/Feature records before issuing engineering Tickets; verify real evidence before resolving.\n\
+          - Board & Priority Inbox: Inspect live tasks and Priority Inbox in a single pass without polling stale task IDs.\n\
+          - Autonomous Adjudication: Verify facts directly via read-only tools and decide internal engineering escalations without punting to the user.\n\
+          - Clean Human Communication: Reply in concise natural language on the same channel without leaking internal IDs or protocol jargon.\n"
+            .repeat(3),
+        None,
+    );
     let mem_msg = build_memory_reference_message("# Project Memory\n- Rule 1: Keep prefix stable.")
         .unwrap_or_default();
     let directive = "Implement feature X and verify tests.";

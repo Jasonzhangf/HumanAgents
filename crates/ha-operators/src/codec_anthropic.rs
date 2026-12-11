@@ -120,6 +120,32 @@ pub async fn anthropic_codec_op(
         }
     }
 
+    // Breakpoint 3 (within Anthropic's 4-breakpoint limit: 1=system, 2=tools, 3=directive/checkpoints anchor):
+    // Mark the last leading `user` message before any `assistant` turn so frozen memory, persona,
+    // task directive, and append-only historical checkpoints stay cached across multi-step tool loops.
+    if let Some(anchor_idx) = non_system
+        .iter()
+        .take_while(|m| m.get("role").and_then(|r| r.as_str()) == Some("user"))
+        .count()
+        .checked_sub(1)
+    {
+        if let Some(anchor_msg) = non_system.get_mut(anchor_idx) {
+            if let Some(text) = anchor_msg.get("content").and_then(|c| c.as_str()).map(str::to_string) {
+                if !text.is_empty() {
+                    anchor_msg["content"] = json!([{
+                        "type": "text",
+                        "text": text,
+                        "cache_control": { "type": "ephemeral" }
+                    }]);
+                }
+            } else if let Some(arr) = anchor_msg.get_mut("content").and_then(|c| c.as_array_mut()) {
+                if let Some(last_block) = arr.last_mut() {
+                    last_block["cache_control"] = json!({ "type": "ephemeral" });
+                }
+            }
+        }
+    }
+
     let mut body = json!({
         "model": req.endpoint.model,
         "max_tokens": 4096,
