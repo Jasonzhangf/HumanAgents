@@ -254,23 +254,6 @@ pub async fn proxy_to_node(
     }
 }
 
-pub async fn get_daemon_releases(State(st): State<AppState>) -> Json<Value> {
-    let mut info = crate::daemon::list_daemon_releases(st.runtime.data_root());
-    if let Some(obj) = info.as_object_mut() {
-        obj.insert(
-            "lkgProgress".into(),
-            json!({
-                "uptimeSecs": st.runtime.uptime_secs(),
-                "targetUptimeSecs": ha_operators::ota_op::LKG_MIN_UPTIME_SECS,
-                "okRequests": st.runtime.successful_requests_count(),
-                "targetOkRequests": ha_operators::ota_op::LKG_MIN_OK_REQUESTS,
-                "maxBackups": ha_operators::ota_op::LKG_MAX_BACKUPS,
-            }),
-        );
-    }
-    Json(info)
-}
-
 fn sanitize_platform_seg(raw: &str) -> Option<String> {
     let clean = raw.trim().to_ascii_lowercase();
     if clean.is_empty()
@@ -489,7 +472,7 @@ pub async fn download_release_artifact(
 
 /// Client-side update check: probes local/upstream release artifact catalog for current `(os, arch)`
 /// and evaluates silent-update vs manual-consent policy.
-pub async fn get_daemon_update_check(State(st): State<AppState>) -> Json<Value> {
+async fn get_daemon_update_check(State(st): State<AppState>) -> Json<Value> {
     let policy = crate::daemon::detect_platform_update_policy();
     let releases = crate::daemon::list_daemon_releases(st.runtime.data_root());
     let current_version = releases

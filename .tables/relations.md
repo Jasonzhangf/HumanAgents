@@ -1,12 +1,8 @@
 ---
 module: relations
-mode: manual
-updated_at: 2026-12-11T04:28:00Z
-verified_commit: 59192f139
+mode: generated
 source_paths:
-  - crates/ha-runtime/src/bugs.rs
-  - crates/ha-runtime/src/tickets.rs
-  - crates/ha-runtime/src/task_lifecycle/
+  - crates/ha-config/src/ontology_table.rs
 ---
 # Global Object Relations
 

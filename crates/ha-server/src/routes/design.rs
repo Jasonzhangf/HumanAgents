@@ -3,15 +3,8 @@ use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use ha_types::DesignCreateInput;
 use serde::Deserialize;
 use serde_json::{json, Value};
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ListDesignsQuery {
-    pub project_id: Option<String>,
-}
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,57 +13,10 @@ pub struct DesignDocQuery {
     pub download: Option<String>,
 }
 
-fn enrich_design_json(session: &ha_types::DesignSession) -> Value {
+pub(super) fn enrich_design_json(session: &ha_types::DesignSession) -> Value {
     super::attach_available_ops(
         json!(session),
         ha_runtime::KernelRuntime::design_available_operations(session),
-    )
-}
-
-fn design_result<E: std::fmt::Display>(
-    res: Result<ha_types::DesignSession, E>,
-    ok_status: StatusCode,
-    err_status: StatusCode,
-) -> (StatusCode, Json<Value>) {
-    super::json_tuple_or_err(
-        res.map(|s| json!({ "ok": true, "design": enrich_design_json(&s) })),
-        ok_status,
-        err_status,
-    )
-}
-
-pub async fn list_designs(
-    State(state): State<AppState>,
-    Query(q): Query<ListDesignsQuery>,
-) -> Json<Value> {
-    let sessions: Vec<Value> = state
-        .runtime
-        .list_design_sessions(q.project_id.as_deref())
-        .iter()
-        .map(enrich_design_json)
-        .collect();
-    Json(json!({ "ok": true, "designs": sessions }))
-}
-
-pub async fn post_design(
-    State(state): State<AppState>,
-    Json(body): Json<DesignCreateInput>,
-) -> (StatusCode, Json<Value>) {
-    design_result(
-        state.runtime.create_design_session(body),
-        StatusCode::CREATED,
-        StatusCode::BAD_REQUEST,
-    )
-}
-
-pub async fn get_design(
-    State(state): State<AppState>,
-    Path(design_id): Path<String>,
-) -> (StatusCode, Json<Value>) {
-    design_result(
-        state.runtime.get_design_session(&design_id),
-        StatusCode::OK,
-        StatusCode::NOT_FOUND,
     )
 }
 

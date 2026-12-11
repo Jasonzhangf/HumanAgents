@@ -285,7 +285,6 @@ impl KernelRuntime {
                         st.tasks.insert(blocked_tid.clone(), rebuilt);
                     }
                 }
-                self.bump_tasks_version();
                 self.broadcast_update(
                     "task.updated",
                     json!({ "taskId": blocked_tid, "status": "failed", "reason": "upstream_dependency_failed" }),

@@ -1,6 +1,6 @@
 use crate::AppState;
 use ha_runtime::OrchestrationGateway;
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -396,35 +396,6 @@ pub async fn get_nodes_metrics(State(st): State<AppState>) -> Json<Value> {
         "selfNodeId": cluster.local_node_id,
         "nodes": out,
     }))
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PatchNodeBody {
-    #[serde(default)]
-    pub nickname: String,
-}
-
-/// Updates or clears the human-readable nickname for a machine node (persisted in `node-nicknames.json`).
-pub async fn patch_node(
-    State(st): State<AppState>,
-    AxumPath(node_id): AxumPath<String>,
-    Json(body): Json<PatchNodeBody>,
-) -> Response {
-    match st.runtime.set_node_nickname(&node_id, &body.nickname) {
-        Ok(nicknames) => Json(json!({
-            "ok": true,
-            "nodeId": node_id,
-            "nickname": nicknames.get(&node_id).cloned(),
-            "nicknames": nicknames,
-        }))
-        .into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": err })),
-        )
-            .into_response(),
-    }
 }
 
 fn collect_ui_bundle_files(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<Value>) {

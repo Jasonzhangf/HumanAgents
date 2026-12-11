@@ -1,6 +1,7 @@
 /**
  * API layer: sole owner of the daemon endpoint, token, and shared HTTP client configuration.
- * Exports apiClient plus base URL and node client helpers for all UI request paths.
+ * Routes domain mutations through `POST /api/op/{resource}/{id}` (`execOp`) and UI read views
+ * through `GET /api/query/{resource}/{view}` (`execQuery`).
  */
 
 import {
@@ -277,84 +278,74 @@ async function anchorRequestJson(url, options = {}) {
 
 const post = (url, body) => requestJson(url, body === undefined ? { method: 'POST' } : { method: 'POST', body: JSON.stringify(body) });
 const patch = (url, body) => requestJson(url, { method: 'PATCH', body: JSON.stringify(body) });
-const put = (url, body) => requestJson(url, { method: 'PUT', body: JSON.stringify(body) });
 const del = (url, body) => requestJson(url, body === undefined ? { method: 'DELETE' } : { method: 'DELETE', body: JSON.stringify(body) });
-const aPost = (url, body) => anchorRequestJson(url, body === undefined ? { method: 'POST' } : { method: 'POST', body: JSON.stringify(body) });
-const aPatch = (url, body) => anchorRequestJson(url, { method: 'PATCH', body: JSON.stringify(body) });
-const aPut = (url, body) => anchorRequestJson(url, { method: 'PUT', body: JSON.stringify(body) });
-const aDel = (url) => anchorRequestJson(url, { method: 'DELETE' });
 
-const execOp = (resource, id, op, params = {}) => post(
+function buildQueryPath(resource, view, params = {}) {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params || {})) {
+    if (v !== undefined && v !== null && String(v).trim() !== '') qs.set(k, String(v));
+  }
+  const q = qs.toString();
+  const base = `/api/query/${encodeURIComponent(resource)}/${encodeURIComponent(view)}`;
+  return q ? `${base}?${q}` : base;
+}
+
+const execOp = (resource, id, op, params = {}, options = {}) => requestJson(
   `/api/op/${encodeURIComponent(resource)}/${encodeURIComponent(id)}`,
-  { op, ...params },
+  { method: 'POST', body: JSON.stringify({ op, ...params }), ...options },
 );
+const anchorExecOp = (resource, id, op, params = {}) => anchorRequestJson(
+  `/api/op/${encodeURIComponent(resource)}/${encodeURIComponent(id)}`,
+  { method: 'POST', body: JSON.stringify({ op, ...params }) },
+);
+const execQuery = (resource, view, params = {}) => requestJson(buildQueryPath(resource, view, params));
+const anchorExecQuery = (resource, view, params = {}) => anchorRequestJson(buildQueryPath(resource, view, params));
 
 export const apiClient = {
   execOp,
+  execQuery,
   getHealth: () => requestJson('/api/health', { cache: 'no-store' }).catch(() => null),
   getDaemonMeta: () => requestJson('/api/meta').catch(() => null),
-  getNodes: () => anchorRequestJson('/api/nodes').catch(() => null),
-  updateNodeNickname: (nodeId, nickname) => aPatch(`/api/nodes/${encodeURIComponent(nodeId)}`, { nickname: String(nickname || '') }),
+  updateNodeNickname: (nodeId, nickname) => anchorExecOp('node', nodeId, 'update_nickname', { nickname: String(nickname || '') }),
   getAnchorWorkspaces: () => anchorRequestJson('/api/workspaces'),
-  getDaemonReleases: () => requestJson('/api/daemon/releases').catch(() => null),
-  checkDaemonUpdate: () => requestJson('/api/daemon/update/check').catch(() => null),
   getDaemonUpdateStatus: () => requestJson('/api/daemon/update/status').catch(() => null),
-  stageDaemonUpdate: (opts = {}) => post('/api/daemon/update/stage', opts),
   applyDaemonUpdateAndRestart: () => post('/api/daemon/update/apply-restart'),
-  pullDaemonUpdate: (opts = {}) => post('/api/daemon/update/pull', opts),
-  upgradeNode: (nodeId, opts = {}) => aPost(`/api/nodes/${encodeURIComponent(nodeId)}/upgrade`, opts),
-  upgradeAllNodes: (opts = {}) => aPost('/api/nodes/upgrade-all', opts),
-  execOnNode: (nodeId, payload) => aPost(`/api/nodes/${encodeURIComponent(nodeId)}/exec`, payload),
-  getSecurityVault: () => anchorRequestJson('/api/security/vault').catch(() => null),
-  saveSecurityVaultEntry: (deviceKey, payload) => aPut(`/api/security/vault/${encodeURIComponent(deviceKey)}`, payload),
-  deleteSecurityVaultEntry: (deviceKey) => aDel(`/api/security/vault/${encodeURIComponent(deviceKey)}`),
-  rollbackDaemon: (restart = true) => post('/api/daemon/rollback', { restart: Boolean(restart) }),
-  rescueNode: (nodeId, action, deviceId = null) => post(`/api/nodes/${encodeURIComponent(nodeId)}/rescue`, { action, ...(deviceId ? { deviceId } : {}) }),
+  getSecurityVault: () => anchorExecQuery('vault', 'list').catch(() => null),
+  saveSecurityVaultEntry: (deviceKey, payload) => anchorExecOp('vault', deviceKey, 'save', payload || {}),
+  deleteSecurityVaultEntry: (deviceKey) => anchorExecOp('vault', deviceKey, 'delete'),
   acpCall: (method, params = {}) => defaultNode.acpCall(method, params),
   getUiSchema: () => requestJson('/api/system/ui-schema').catch(() => null),
   getRuntimeStatus: () => requestJson('/api/runtime/status?includeTasks=false'),
-  setPlaygroundDir: (playgroundDir) => requestJson('/api/config/playground', {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ playgroundDir }),
-  }),
-  getDashboard: ({ statusGroup = 'active', limit = 150, offset = 0 } = {}) => {
-    const qs = new URLSearchParams();
-    if (statusGroup) qs.set('statusGroup', statusGroup);
-    if (Number.isFinite(Number(limit)) && Number(limit) > 0) qs.set('limit', String(Number(limit)));
-    if (Number.isFinite(Number(offset)) && Number(offset) > 0) qs.set('offset', String(Number(offset)));
-    const q = qs.toString();
-    return requestJson(q ? `/api/dashboard?${q}` : '/api/dashboard');
-  },
-  getStartupGate: () => requestJson('/api/runtime/startup-gate').catch(() => null),
+  setPlaygroundDir: (playgroundDir) => execOp('config', 'global', 'set_playground', { playgroundDir }),
+  getStartupGate: () => execQuery('runtime', 'startup_gate').catch(() => null),
   resolveStartupGate: (allowInference) => {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
-    return requestJson('/api/runtime/startup-gate/resolve', {
-      method: 'POST',
-      body: JSON.stringify({ allowInference: Boolean(allowInference) }),
-      ...(controller ? { signal: controller.signal } : {}),
-    }).finally(() => {
+    return execOp(
+      'runtime',
+      'global',
+      'resolve_startup_gate',
+      { allowInference: Boolean(allowInference) },
+      controller ? { signal: controller.signal } : {},
+    ).finally(() => {
       if (timer) clearTimeout(timer);
     });
   },
-  getClusterStatus: () => requestJson('/api/cluster/status').catch(() => null),
-  getDaemonPermissions: () => requestJson('/api/daemon/permissions').catch(() => null),
-  activateDaemonPermission: (id) => post('/api/daemon/permissions/activate', { id }),
-  completeDaemonPermissionsSetup: () => post('/api/daemon/permissions/complete'),
-  restartDaemon: () => post('/api/daemon/restart'),
+  getClusterStatus: () => execQuery('cluster', 'status').catch(() => null),
+  getDaemonPermissions: () => execQuery('daemon', 'permissions').catch(() => null),
+  activateDaemonPermission: (id) => execOp('daemon', id, 'permission_activate', { id }),
+  completeDaemonPermissionsSetup: () => execOp('daemon', 'local', 'permissions_complete'),
+  restartDaemon: () => execOp('daemon', 'local', 'restart'),
   getProviders: () => requestJson('/api/providers').catch(() => ({ pool: [], subagentDefaults: {} })),
   upsertProvider: (entry) => post('/api/providers', entry),
-  deleteProvider: (id) => del(`/api/providers/${encodeURIComponent(id)}`),
+  deleteProvider: (id) => execOp('provider', id, 'delete'),
   updateProviderDefaults: (payload) => post('/api/providers/defaults', payload),
-  startProviderOAuth: (id) => post(`/api/providers/${encodeURIComponent(id)}/oauth/start`),
-  importLocalCodexOAuth: (id) => post(`/api/providers/${encodeURIComponent(id)}/oauth/import-local`),
-  disconnectProviderOAuth: (id) => del(`/api/providers/${encodeURIComponent(id)}/oauth`),
-  discoverProviderModels: (payload) => post('/api/providers/discover-models', payload),
-  probeProvider: (payload) => post('/api/providers/probe', payload),
-  getProviderQuota: (id, refresh = false) => requestJson(
-    `/api/providers/${encodeURIComponent(id)}/quota${refresh ? '?refresh=1' : ''}`,
-  ),
+  startProviderOAuth: (id) => execOp('provider', id, 'oauth_start'),
+  importLocalCodexOAuth: (id) => execOp('provider', id, 'oauth_import_local'),
+  disconnectProviderOAuth: (id) => execOp('provider', id, 'oauth_disconnect'),
+  discoverProviderModels: (payload) => execOp('provider', 'pool', 'discover_models', payload || {}),
+  probeProvider: (payload) => execOp('provider', 'pool', 'probe', payload || {}),
+  getProviderQuota: (id, refresh = false) => execQuery('provider', 'quota', { id, ...(refresh ? { refresh: '1' } : {}) }),
   getUsageStats: (params = {}) => {
     const qs = new URLSearchParams();
     for (const [k, v] of Object.entries(params || {})) {
@@ -363,37 +354,29 @@ export const apiClient = {
     const q = qs.toString();
     return requestJson(q ? `/api/stats/usage?${q}` : '/api/stats/usage');
   },
-  addKnownCachePattern: (scope, targetKey, reason = '') => post('/api/stats/cache-known-patterns', { scope, targetKey, reason }),
-  removeKnownCachePattern: (id) => del(`/api/stats/cache-known-patterns/${encodeURIComponent(id)}`),
-  promoteClusterCeo: () => post('/api/cluster/promote'),
-  dispatchClusterTicket: (payload) => post('/api/cluster/ticket/dispatch', payload),
-  listDirs: (dirPath, opts = {}) => {
-    const qs = new URLSearchParams();
-    if (dirPath) qs.set('path', dirPath);
-    if (opts && opts.includeFiles) qs.set('includeFiles', 'true');
-    const q = qs.toString();
-    return requestJson(q ? `/api/fs/dirs?${q}` : '/api/fs/dirs');
-  },
-  getWorkspaces: () => requestJson('/api/workspaces'),
-  createWorkspace: (name, cwd, machineId = null, machineName = null) => requestJson('/api/workspaces', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      name,
-      cwd,
-      ...(machineId && machineId !== 'local' ? { machineId, machineName: machineName || machineId } : {}),
-    }),
+  addKnownCachePattern: (scope, targetKey, reason = '') => execOp('stats', 'cache', 'add_cache_pattern', { scope, targetKey, reason }),
+  removeKnownCachePattern: (id) => execOp('stats', id, 'remove_cache_pattern'),
+  promoteClusterCeo: () => execOp('cluster', 'local', 'promote'),
+  listDirs: (dirPath, opts = {}) => execQuery('fs', 'dirs', {
+    ...(dirPath ? { path: dirPath } : {}),
+    ...(opts && opts.includeFiles ? { includeFiles: 'true' } : {}),
   }),
-  getZTermStatus: () => requestJson('/api/zterm/status'),
-  getZTermMachines: () => requestJson('/api/zterm/machines'),
-  ztermLogin: (payload) => post('/api/zterm/login', payload),
-  ztermLogout: () => post('/api/zterm/logout'),
+  getWorkspaces: () => requestJson('/api/workspaces'),
+  createWorkspace: (name, cwd, machineId = null, machineName = null) => post('/api/workspaces', {
+    name,
+    cwd,
+    ...(machineId && machineId !== 'local' ? { machineId, machineName: machineName || machineId } : {}),
+  }),
+  getZTermStatus: () => execQuery('zterm', 'status'),
+  getZTermMachines: () => execQuery('zterm', 'machines'),
+  ztermLogin: (payload) => execOp('zterm', 'global', 'login', payload || {}),
+  ztermLogout: () => execOp('zterm', 'global', 'logout'),
   updateWorkspace: (wsId, payload) => patch(`/api/workspaces/${encodeURIComponent(wsId)}`, payload),
   deleteWorkspace: (wsId) => del(`/api/workspaces/${encodeURIComponent(wsId)}`),
   createProject: (wsId, name) => post(`/api/workspaces/${encodeURIComponent(wsId)}/projects`, { name }),
   updateProject: (projId, payload) => patch(`/api/projects/${encodeURIComponent(projId)}`, payload),
   deleteProject: (projId) => del(`/api/projects/${encodeURIComponent(projId)}`),
-  getProjectOverview: (projId) => requestJson(`/api/projects/${encodeURIComponent(projId)}/overview`),
+  getProjectOverview: (projId) => execQuery('project', 'overview', { id: projId }),
   setProjectConcurrency: (projId, payload) => execOp('project', projId, 'concurrency', payload || {}),
   getChatHistory: async (agentKey, opts = {}) => {
     const activeTasksOnly = opts.activeTasksOnly !== false;
@@ -492,13 +475,9 @@ export const apiClient = {
     }
   },
   getTaskCompact: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}?view=compact`),
-  getApprovals: (agentKey) => requestJson(
-    agentKey ? `/api/approvals?agentKey=${encodeURIComponent(agentKey)}` : '/api/approvals',
-  ).catch(() => ({ approvals: [] })),
   getApprovalInbox: () => requestJson('/api/approvals/inbox').catch(() => ({ totalTickets: 0, totalItems: 0, projects: [], tickets: [] })),
   auditApprovalTask: (taskId) => execOp('task', taskId, 'approval_audit'),
-  dispatchAuditorBatch: ({ projectId, workspaceCwd, items }) => post('/api/auditor/dispatch', { projectId, workspaceCwd, items }),
-  resolveApprovalInbox: (items, actor = 'human') => post('/api/approvals/inbox/resolve', { items, actor }),
+  resolveApprovalInbox: (items, actor = 'human') => execOp('approval_inbox', 'batch', 'resolve', { items, actor }),
   getAgentState: (agentKey, opts = {}) => {
     const params = new URLSearchParams();
     if (Number.isFinite(Number(opts.completedLimit))) {
@@ -511,13 +490,12 @@ export const apiClient = {
     const params = new URLSearchParams();
     if (taskId) params.set('taskId', taskId);
     if (reqIndex !== null && reqIndex !== undefined && Number.isInteger(Number(reqIndex))) {
-      params.set('reqIndex', String(reqIndex));
+      params.set('reqIndex', String(Number(reqIndex)));
     }
     const qs = params.toString() ? `?${params.toString()}` : '';
     return requestJson(`/api/agents/${encodeURIComponent(agentKey)}/debug-context${qs}`);
   },
   getTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}`),
-  getTaskTrace: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/trace`),
   getTaskJournal: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/journal`),
   requestRawJson: async (url, opts) => {
     const resolved = /^https?:\/\//i.test(String(url || '')) ? url : buildDaemonUrl(url);
@@ -532,17 +510,13 @@ export const apiClient = {
   getMemoryPending: (projectId) => requestJson(
     projectId ? `/api/memory/pending?projectId=${encodeURIComponent(projectId)}` : '/api/memory/pending',
   ).catch(() => ({ items: [], grouped: [] })),
-  getMemoryStored: (projectId) => requestJson(
-    projectId ? `/api/memory/stored?projectId=${encodeURIComponent(projectId)}` : '/api/memory/stored',
-  ).catch(() => ({ items: [], grouped: [], total: 0 })),
+  getMemoryStored: (projectId) => execQuery('memory', 'stored', projectId ? { projectId } : {}).catch(() => ({ items: [], grouped: [], total: 0 })),
   approveMemory: (id) => execOp('memory', id, 'approve'),
   removeMemory: (id) => execOp('memory', id, 'remove'),
   reviseMemory: (id, comment) => execOp('memory', id, 'revise', { comment }),
   reviewMemory: (id, autoReject = false) => execOp('memory', id, 'review', { autoReject: Boolean(autoReject) }),
-  getMemoryReconcile: (projectId) => requestJson(
-    projectId ? `/api/memory/reconcile?projectId=${encodeURIComponent(projectId)}` : '/api/memory/reconcile',
-  ).catch(() => ({ ok: false, latestRun: null, openCount: 0, conflicts: [] })),
-  runMemoryReconcile: (projectId) => post('/api/memory/reconcile/run', projectId ? { projectId } : {}),
+  getMemoryReconcile: (projectId) => execQuery('memory', 'reconcile', projectId ? { projectId } : {}).catch(() => ({ ok: false, latestRun: null, openCount: 0, conflicts: [] })),
+  runMemoryReconcile: (projectId) => execOp('memory', projectId || 'global', 'reconcile_run', projectId ? { projectId } : {}),
   resolveMemoryReconcileConflict: (id, action, note = '') => execOp('memory_conflict', id, 'resolve', { action, note }),
   listBugs: ({ projectId = '', q = '', kind = '', includeClosed = true, statusGroup = '', limit = 40, offset = 0 } = {}) => {
     const qs = new URLSearchParams();
@@ -559,36 +533,23 @@ export const apiClient = {
   reopenBug: (id, reason, evidence = '') => execOp('bug', id, 'reopen', { reason, evidence }),
   auditBug: (id, focus = '') => execOp('bug', id, 'audit', focus ? { focus } : {}),
   inspectStalledTask: (id, target = 'superior') => execOp('task', id, 'inspect_stall', { target }),
-  reviewProject: (projectId, focus = '') => execOp('project', projectId, 'review', focus ? { focus } : {}),
   updateBug: (id, payload) => execOp('bug', id, 'update', payload || {}),
   dispatchBugOp: (id) => execOp('bug', id, 'dispatch_ticket'),
-  dispatchBugs: (bugIds) => post('/api/bugs/dispatch', { bugIds: Array.isArray(bugIds) ? bugIds : [bugIds] }),
-  readFile: (path, cwd = '') => {
-    const qs = new URLSearchParams({ path });
-    if (cwd) qs.set('cwd', cwd);
-    return requestJson(`/api/files/read?${qs.toString()}`);
-  },
-  openFileInSystem: (path, cwd = '') => post('/api/files/open', { path, cwd }),
+  dispatchBugs: (bugIds) => execOp('bug', 'batch', 'dispatch_batch', { bugIds: Array.isArray(bugIds) ? bugIds : [bugIds] }),
+  readFile: (path, cwd = '') => execQuery('fs', 'read', { path, ...(cwd ? { cwd } : {}) }),
+  openFileInSystem: (path, cwd = '') => execOp('fs', 'local', 'open', { path, cwd }),
   flushMemoryRejectionReflection: () => post('/api/memory/rejection-reflection/flush').catch(() => null),
-  searchCheckpoints: (params) => {
-    const qs = new URLSearchParams(params);
-    return requestJson(`/api/checkpoints/search?${qs.toString()}`).catch(() => ({ checkpoints: [] }));
-  },
+  searchCheckpoints: (params) => execQuery('checkpoint', 'search', params || {}).catch(() => ({ checkpoints: [] })),
   editCheckpoint: (taskId, ckptId, payload) => execOp('task', taskId, 'checkpoint_edit', { ckptId, ...(payload || {}) }),
   removeCheckpoint: (taskId, ckptId) => execOp('task', taskId, 'checkpoint_remove', { ckptId }),
   archiveTask: (taskId) => execOp('task', taskId, 'archive'),
   auditTask: (taskId, focus = '') => execOp('task', taskId, 'audit', focus ? { focus } : {}),
-  batchReviewTasks: (taskIds, focus = '') => post('/api/tasks/batch-review', {
+  batchReviewTasks: (taskIds, focus = '') => execOp('task', 'batch', 'batch_review', {
     taskIds: Array.isArray(taskIds) ? taskIds : [taskIds],
     ...(focus ? { focus } : {}),
   }),
   auditTicket: (ticketId, focus = '') => execOp('ticket', ticketId, 'audit', focus ? { focus } : {}),
   triageTicket: (ticketId, note = '') => execOp('ticket', ticketId, 'triage', note ? { note } : {}),
-  startTicketProgress: (ticketId, linkedTaskId = '', note = '') => execOp('ticket', ticketId, 'start_progress', {
-    ...(linkedTaskId ? { linkedTaskId } : {}),
-    ...(note ? { note } : {}),
-  }),
-  updateTicket: (ticketId, payload = {}) => execOp('ticket', ticketId, 'update', payload || {}),
   resolveTicket: (ticketId, resolution) => execOp('ticket', ticketId, 'resolve', { resolution }),
   rejectTicket: (ticketId, reason) => execOp('ticket', ticketId, 'reject', { reason }),
   reworkFromAudit: (auditTaskId, note = '') => execOp('task', auditTaskId, 'audit_rework', note ? { note } : {}),
@@ -596,20 +557,16 @@ export const apiClient = {
   removeTask: (taskId) => execOp('task', taskId, 'remove'),
   closeTask: (taskId, actor = 'user', note = '') => execOp('task', taskId, 'close', { actor: actor || 'user', note }),
   stopTask: (taskId) => execOp('task', taskId, 'stop'),
-  stopAllReasoning: (reason = 'global-emergency-brake') => post('/api/runtime/stop-all', { reason }),
-  resumeAllReasoning: () => post('/api/runtime/resume-all'),
-  stopAgent: (agentKey, reason = 'agent-cascade-stop') => post('/api/runtime/stop-agent', { agentKey, reason }),
+  stopAllReasoning: (reason = 'global-emergency-brake') => execOp('runtime', 'global', 'stop_all', { reason }),
+  resumeAllReasoning: () => execOp('runtime', 'global', 'resume_all'),
+  stopAgent: (agentKey, reason = 'agent-cascade-stop') => execOp('runtime', agentKey, 'stop_agent', { agentKey, reason }),
   setProjectPaused: (projectId, paused) => execOp('project', projectId, 'pause', { paused: Boolean(paused) }),
   setAgentPaused: (agentKey, paused) => execOp('agent', agentKey, 'pause', { paused: Boolean(paused) }),
   resumeTask: (taskId) => execOp('task', taskId, 'resume'),
   reopenTask: (taskId) => execOp('task', taskId, 'reopen'),
   startTask: (taskId) => execOp('task', taskId, 'resume'),
-  getTaskDetail: (taskId, detailId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/detail/${encodeURIComponent(detailId)}`).catch(() => null),
-  searchArchivedTasks: (q, agentKey) => {
-    const qs = new URLSearchParams({ q: q || '' });
-    if (agentKey) qs.set('agentKey', agentKey);
-    return requestJson(`/api/tasks/archived?${qs.toString()}`).catch(() => ({ tasks: [] }));
-  },
+  getTaskDetail: (taskId, detailId) => execQuery('task', 'detail', { taskId, detailId }).catch(() => null),
+  searchArchivedTasks: (q, agentKey) => execQuery('task', 'archived', { q: q || '', ...(agentKey ? { agentKey } : {}) }).catch(() => ({ tasks: [] })),
   setAgentRuntime: (agentKey, live) => execOp('agent', agentKey, 'runtime', { live }),
   rerunSession: (agentKey, seq, input) => execOp('agent', agentKey, 'session_rerun', { seq, input }),
   removeSessionSeq: (agentKey, seq) => execOp('agent', agentKey, 'session_remove', { seq }),
@@ -622,33 +579,28 @@ export const apiClient = {
     'add_ticket',
     (payload && typeof payload === 'object') ? payload : { ticket: String(payload || '') },
   ),
-  sendComm: (agentKey, toAgentKey, subject, body) => post(`/api/agents/${encodeURIComponent(agentKey)}/comm`, { toAgentKey, subject, body }),
+  sendComm: (agentKey, toAgentKey, subject, body) => execOp('agent', agentKey, 'comm', { toAgentKey, subject, body }),
   addAllowedPath: (agentKey, path) => execOp('agent', agentKey, 'add_path', { path }),
-  setRuntimeMode: (mode) => post('/api/runtime/mode', { mode }),
+  setRuntimeMode: (mode) => execOp('runtime', 'global', 'set_mode', { mode }),
   sendChat: (payload) => post('/api/chat', payload),
-  setBusyInputMode: (mode) => post('/api/settings/busy-input-mode', { mode }),
-  getChatQueue: (agentKey) => requestJson(`/api/chat/queue${agentKey ? `?agentKey=${encodeURIComponent(agentKey)}` : ''}`),
-  editChatQueueItem: (id, text) => patch(`/api/chat/queue/${encodeURIComponent(id)}`, { text }),
-  deleteChatQueueItem: (id) => del(`/api/chat/queue/${encodeURIComponent(id)}`),
-  mergeChatQueueItems: (agentKey, ids = [], text = null) => post('/api/chat/queue/merge', { agentKey, ids, ...(text ? { text } : {}) }),
+  getChatQueue: (agentKey) => execQuery('chat', 'queue', agentKey ? { agentKey } : {}),
+  editChatQueueItem: (id, text) => execOp('chat_queue', id, 'edit', { text }),
+  deleteChatQueueItem: (id) => execOp('chat_queue', id, 'delete'),
+  mergeChatQueueItems: (agentKey, ids = [], text = null) => execOp('chat_queue', agentKey || 'global', 'merge', { agentKey, ids, ...(text ? { text } : {}) }),
   steerChatQueueItem: (id) => execOp('chat_queue', id, 'steer'),
-  listPatrolJobs: (projectId) => requestJson(`/api/patrol-jobs${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
-  createPatrolJob: (payload) => post('/api/patrol-jobs', payload),
-  updatePatrolJob: (id, payload) => patch(`/api/patrol-jobs/${encodeURIComponent(id)}`, payload),
+  listPatrolJobs: (projectId) => execQuery('patrol', 'jobs', projectId ? { projectId } : {}),
+  createPatrolJob: (payload) => execOp('patrol', 'new', 'create', payload || {}),
+  updatePatrolJob: (id, payload) => execOp('patrol', id, 'update', payload || {}),
   deletePatrolJob: (id) => execOp('patrol', id, 'delete'),
   triggerPatrolJob: (id) => execOp('patrol', id, 'trigger'),
-  getSafetyGuard: () => requestJson('/api/safety-guard'),
-  saveSafetyGuard: (cfg) => put('/api/safety-guard', cfg),
-  resetSafetyGuard: () => post('/api/safety-guard/reset'),
-  testSafetyGuard: (payload) => post('/api/safety-guard/test', payload),
-  getQqbotStatus: () => requestJson('/api/qqbot/status'),
-  startQqbotQr: () => post('/api/qqbot/qr/start'),
-  cancelQqbotQr: () => post('/api/qqbot/qr/cancel'),
-  generateQqbotPairCode: () => post('/api/qqbot/pair/code'),
-  startQqbotGateway: () => post('/api/qqbot/gateway/start'),
-  stopQqbotGateway: () => post('/api/qqbot/gateway/stop'),
-  selectQqbot: (appId) => post('/api/qqbot/bots/select', { appId }),
-  removeQqbot: (appId) => post('/api/qqbot/bots/remove', { appId }),
+  getQqbotStatus: () => execQuery('qqbot', 'status'),
+  startQqbotQr: () => execOp('qqbot', 'global', 'qr_start'),
+  cancelQqbotQr: () => execOp('qqbot', 'global', 'qr_cancel'),
+  generateQqbotPairCode: () => execOp('qqbot', 'global', 'pair_code'),
+  startQqbotGateway: () => execOp('qqbot', 'global', 'gateway_start'),
+  stopQqbotGateway: () => execOp('qqbot', 'global', 'gateway_stop'),
+  selectQqbot: (appId) => execOp('qqbot', appId, 'select_bot', { appId }),
+  removeQqbot: (appId) => execOp('qqbot', appId, 'remove_bot', { appId }),
   sendQqbotMessage: (payload) => post('/api/qqbot/send', payload || {}),
   getSystemMetrics: () => requestJson('/api/system/metrics'),
   updateSystemPowerMode: (cfg, nodeId = null, isSelf = true) => {
@@ -658,16 +610,16 @@ export const apiClient = {
       body: JSON.stringify(cfg),
     };
     if (nodeId && !isSelf) {
-      return anchorRequestJson(`/api/nodes/${encodeURIComponent(nodeId)}/proxy/api/system/power-mode`, opts);
+      const proxyBase = [getDaemonBaseUrl(), 'api', 'nodes', encodeURIComponent(nodeId), 'proxy'].join('/');
+      return createNodeClient(proxyBase, null).requestJson('/api/system/power-mode', opts);
     }
     return requestJson('/api/system/power-mode', opts);
   },
   getNodesMetrics: () => anchorRequestJson('/api/nodes/metrics'),
   getProvidersHealth: () => requestJson('/api/providers/health'),
-  probeProvidersHealth: (providerId = null) => post('/api/providers/health/probe', providerId ? { providerId } : {}),
-  listDesigns: (projectId = '') => requestJson(`/api/designs${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
-  createDesign: (payload) => post('/api/designs', payload),
-  getDesign: (designId) => requestJson(`/api/designs/${encodeURIComponent(designId)}`),
+  probeProvidersHealth: (providerId = null) => execOp('provider', providerId || 'all', 'health_probe', providerId ? { providerId } : {}),
+  listDesigns: (projectId = '') => execQuery('design', 'list', projectId ? { projectId } : {}),
+  createDesign: (payload) => execOp('design', 'new', 'create', payload || {}),
   deleteDesign: (designId) => execOp('design', designId, 'delete'),
   interjectDesign: (designId, content) => execOp('design', designId, 'interject', { content }),
   continueDesign: (designId, extraRounds = 3, guidance = '') => execOp('design', designId, 'continue', { extraRounds, guidance: guidance || null }),

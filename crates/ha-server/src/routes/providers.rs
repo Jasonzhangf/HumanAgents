@@ -1,9 +1,9 @@
 use crate::AppState;
-use axum::extract::{Path as AxumPath, Query, State};
-use axum::response::{IntoResponse, Response};
+use axum::extract::State;
+use axum::response::Response;
 use axum::Json;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 pub async fn get_providers(State(st): State<AppState>) -> Json<Value> {
     Json(st.runtime.get_provider_pool_config())
@@ -14,13 +14,6 @@ pub async fn post_provider(
     Json(entry): Json<ha_config::ProviderPoolEntry>,
 ) -> Response {
     super::json_ok_or_bad_request(st.runtime.upsert_provider_pool_entry(entry))
-}
-
-pub async fn delete_provider(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    super::json_ok_or_bad_request(st.runtime.delete_provider_pool_entry(&id))
 }
 
 #[derive(Deserialize)]
@@ -53,93 +46,7 @@ pub async fn post_provider_defaults(
     ))
 }
 
-pub async fn post_provider_discover_models(
-    State(st): State<AppState>,
-    Json(req): Json<ha_runtime::codex_oauth::ProviderDiscoverReq>,
-) -> Response {
-    super::json_ok_or_bad_request(st.runtime.discover_provider_models(&req).await)
-}
-
-pub async fn post_provider_probe(
-    State(st): State<AppState>,
-    Json(req): Json<ha_runtime::codex_oauth::ProviderProbeReq>,
-) -> Response {
-    super::json_ok_or_bad_request(st.runtime.probe_provider(&req).await)
-}
-
-pub async fn post_provider_oauth_start(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    super::json_ok_or_bad_request(st.runtime.start_codex_oauth_browser_login(&id).await)
-}
-
-pub async fn post_provider_oauth_import_local(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    super::json_ok_or_bad_request(st.runtime.import_local_codex_oauth(&id))
-}
-
-pub async fn delete_provider_oauth(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    super::json_ok_or_bad_request(st.runtime.disconnect_codex_oauth(&id))
-}
-
-#[derive(Deserialize, Default)]
-pub struct QuotaQuery {
-    #[serde(default)]
-    pub refresh: Option<String>,
-}
-
-pub async fn get_provider_quota(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    Query(q): Query<QuotaQuery>,
-) -> Response {
-    let force = matches!(q.refresh.as_deref(), Some("1") | Some("true") | Some("yes"));
-    super::json_ok_or_bad_request(st.runtime.get_provider_quota(&id, force).await)
-}
-
 pub async fn get_providers_health(State(st): State<AppState>) -> Json<Value> {
     Json(st.runtime.get_provider_health_report())
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProviderHealthProbeBody {
-    #[serde(default)]
-    provider_id: Option<String>,
-}
-
-pub async fn post_providers_health_probe(
-    State(st): State<AppState>,
-    body: Option<Json<ProviderHealthProbeBody>>,
-) -> Response {
-    let target = body
-        .and_then(|Json(b)| b.provider_id)
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    if let Some(pid) = target {
-        super::json_ok_or_bad_request(
-            st.runtime.probe_provider_health_now(&pid).await.map(|health| {
-                json!({
-                    "ok": true,
-                    "providerId": pid,
-                    "health": health,
-                    "report": st.runtime.get_provider_health_report(),
-                })
-            }),
-        )
-    } else {
-        let probed = st.runtime.probe_all_providers_health().await;
-        Json(json!({
-            "ok": true,
-            "probedCount": probed.len(),
-            "report": st.runtime.get_provider_health_report(),
-        }))
-        .into_response()
-    }
-}

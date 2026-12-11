@@ -18,26 +18,6 @@ use std::convert::Infallible;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 
-#[derive(Deserialize)]
-pub struct ScopeQuery {
-    #[serde(rename = "agentKey")]
-    agent_key: Option<String>,
-    #[serde(rename = "projectId")]
-    project_id: Option<String>,
-}
-
-pub async fn scope_status(State(st): State<AppState>, Query(q): Query<ScopeQuery>) -> Json<Value> {
-    let rt = std::sync::Arc::clone(&st.runtime);
-    let agent = q
-        .agent_key
-        .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
-    let pid = q.project_id;
-    let body = tokio::task::spawn_blocking(move || rt.scope_status(&agent, pid.as_deref()))
-        .await
-        .unwrap_or_else(|_| json!({ "ok": false, "error": "scope_status task failed" }));
-    Json(body)
-}
-
 pub async fn sse_events(
     State(st): State<AppState>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
@@ -295,11 +275,6 @@ pub async fn reopen_task(State(st): State<AppState>, AxumPath(id): AxumPath<Stri
     }
 }
 
-pub async fn get_trace(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
-    let entries = st.runtime.read_task_trace_tail(&id, 120);
-    Json(json!({ "taskId": id, "trace": entries, "entries": entries }))
-}
-
 #[derive(Deserialize, Default)]
 pub struct AgentStateQuery {
     #[serde(rename = "completedLimit")]
@@ -526,75 +501,6 @@ pub async fn get_agent_debug_context(
     }))
 }
 
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChatQueueQuery {
-    agent_key: Option<String>,
-}
-
-pub async fn get_chat_queue(
-    State(st): State<AppState>,
-    Query(q): Query<ChatQueueQuery>,
-) -> Json<Value> {
-    let items = st.runtime.list_queued_prompts(q.agent_key.as_deref());
-    Json(json!({
-        "ok": true,
-        "busyInputMode": st.runtime.busy_input_mode(),
-        "items": items
-    }))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EditQueuePromptBody {
-    text: String,
-}
-
-pub async fn patch_chat_queue_item(
-    State(st): State<AppState>,
-    axum::extract::Path(id): axum::extract::Path<String>,
-    Json(body): Json<EditQueuePromptBody>,
-) -> Response {
-    super::json_ok_or_bad_request(
-        st.runtime
-            .edit_queued_prompt(&id, &body.text)
-            .map(|item| json!({ "ok": true, "item": item })),
-    )
-}
-
-pub async fn delete_chat_queue_item(
-    State(st): State<AppState>,
-    axum::extract::Path(id): axum::extract::Path<String>,
-) -> Response {
-    super::json_ok_or_bad_request(
-        st.runtime
-            .delete_queued_prompt(&id)
-            .map(|removed| json!({ "ok": true, "removed": removed })),
-    )
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MergeQueuePromptsBody {
-    agent_key: String,
-    #[serde(default)]
-    ids: Vec<String>,
-    text: Option<String>,
-}
-
-pub async fn post_chat_queue_merge(
-    State(st): State<AppState>,
-    Json(body): Json<MergeQueuePromptsBody>,
-) -> Response {
-    super::json_ok_or_bad_request(
-        st.runtime
-            .merge_queued_prompts(&body.agent_key, &body.ids, body.text.as_deref())
-            .map(|item| json!({ "ok": true, "item": item })),
-    )
-}
-
-
 pub async fn post_task_kernel_tool(
     State(st): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -622,28 +528,6 @@ pub async fn post_task_kernel_tool(
     )
 }
 
-
-#[derive(Deserialize)]
-pub struct CommBody {
-    #[serde(rename = "toAgentKey")]
-    to_agent_key: String,
-    subject: Option<String>,
-    body: String,
-}
-
-pub async fn post_agent_comm(
-    State(st): State<AppState>,
-    AxumPath(key): AxumPath<String>,
-    Json(body): Json<CommBody>,
-) -> Response {
-    super::json_ok_or_bad_request(
-        st.runtime
-            .send_agent_comm(&key, &body.to_agent_key, body.subject.as_deref().unwrap_or("消息"), &body.body)
-            .map(|()| json!({ "ok": true })),
-    )
-}
-
-
 #[derive(Deserialize, Default)]
 pub struct CloseTaskBody {
     actor: Option<String>,
@@ -664,109 +548,6 @@ pub async fn post_task_close(
         st.runtime
             .close_task_by_actor(&id, &actor, b.note.as_deref())
             .map(|t| json!({ "ok": true, "task": compact_projected_task(t) })),
-    )
-}
-
-pub async fn get_task_detail(
-    State(st): State<AppState>,
-    AxumPath((id, detail_id)): AxumPath<(String, String)>,
-) -> Json<Value> {
-    Json(json!({ "detail": st.runtime.get_task_detail(&id, &detail_id) }))
-}
-
-#[derive(Deserialize)]
-pub struct ArchivedTasksQuery {
-    q: Option<String>,
-    #[serde(rename = "agentKey")]
-    agent_key: Option<String>,
-}
-
-pub async fn get_archived_tasks(
-    State(st): State<AppState>,
-    Query(query): Query<ArchivedTasksQuery>,
-) -> Json<Value> {
-    let tasks: Vec<Value> = st
-        .runtime
-        .search_archived_tasks(query.q.as_deref().unwrap_or(""), query.agent_key.as_deref())
-        .into_iter()
-        .map(compact_projected_task)
-        .collect();
-    Json(json!({ "tasks": tasks }))
-}
-
-#[derive(Deserialize)]
-pub struct SearchCheckpointsQuery {
-    #[serde(rename = "agentKey")]
-    agent_key: Option<String>,
-    q: Option<String>,
-    before: Option<String>,
-    #[serde(rename = "onDate")]
-    on_date: Option<String>,
-    sort: Option<String>,
-}
-
-pub async fn get_checkpoints_search(
-    State(st): State<AppState>,
-    Query(query): Query<SearchCheckpointsQuery>,
-) -> Json<Value> {
-    let sort_asc = query.sort.as_deref() == Some("asc");
-    let items = st.runtime.search_checkpoints(
-        query.agent_key.as_deref(),
-        query.q.as_deref(),
-        query.before.as_deref(),
-        query.on_date.as_deref(),
-        sort_asc,
-    );
-    Json(json!({ "count": items.len(), "checkpoints": items }))
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct PruneCheckpointsBody {
-    agent_key: Option<String>,
-    #[serde(default)]
-    checkpoint_ids: Vec<String>,
-    keyword: Option<String>,
-    before: Option<String>,
-    on_date: Option<String>,
-    #[serde(default)]
-    dry_run: bool,
-}
-
-pub async fn post_checkpoints_prune(
-    State(st): State<AppState>,
-    Json(body): Json<PruneCheckpointsBody>,
-) -> Json<Value> {
-    Json(st.runtime.prune_checkpoints(
-        body.agent_key.as_deref(),
-        &body.checkpoint_ids,
-        body.keyword.as_deref(),
-        body.before.as_deref(),
-        body.on_date.as_deref(),
-        body.dry_run,
-    ))
-}
-
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EscalateBody {
-    kind: Option<ha_types::ApprovalKind>,
-    reason: String,
-    requested_by: Option<String>,
-}
-
-pub async fn post_task_escalate(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    Json(body): Json<EscalateBody>,
-) -> Response {
-    let kind = body.kind.unwrap_or(ha_types::ApprovalKind::Permission);
-    let req_by = body.requested_by.as_deref().unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
-    super::json_ok_or_bad_request(
-        st.runtime
-            .escalate_task_blocked(&id, kind, &body.reason, req_by)
-            .map(|task| json!({ "ok": true, "task": task })),
     )
 }
 
@@ -859,71 +640,6 @@ pub struct AuditTaskBody {
     focus: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AuditorDispatchItem {
-    title: String,
-    directive: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AuditorDispatchBatchBody {
-    project_id: Option<String>,
-    workspace_cwd: Option<String>,
-    items: Vec<AuditorDispatchItem>,
-}
-
-pub async fn post_auditor_dispatch(
-    State(st): State<AppState>,
-    Json(body): Json<AuditorDispatchBatchBody>,
-) -> Response {
-    let pid = body
-        .project_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
-    let pairs: Vec<(String, String)> = body
-        .items
-        .into_iter()
-        .map(|it| (it.title, it.directive))
-        .collect();
-    match st
-        .runtime
-        .dispatch_auditor_batch(pid, body.workspace_cwd.as_deref(), &pairs)
-    {
-        Ok(tasks) => (
-            StatusCode::CREATED,
-            Json(json!({ "ok": true, "count": tasks.len(), "tasks": tasks })),
-        )
-            .into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": err.to_string() })),
-        )
-            .into_response(),
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BatchReviewTasksBody {
-    #[serde(default)]
-    pub task_ids: Vec<String>,
-    pub focus: Option<String>,
-}
-
-pub async fn post_batch_review_tasks(
-    State(st): State<AppState>,
-    Json(body): Json<BatchReviewTasksBody>,
-) -> Response {
-    super::json_created_or_bad_request(
-        st.runtime
-            .batch_review_completed_tasks(&body.task_ids, body.focus.as_deref()),
-    )
-}
-
 pub async fn post_task_audit(
     State(st): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -937,7 +653,6 @@ pub async fn post_task_audit(
             .map(|task| json!({ "ok": true, "task": task, "anchoredBugIds": anchored_bug_ids })),
     )
 }
-
 
 #[derive(Deserialize, Default)]
 pub struct StopBody {
@@ -966,36 +681,6 @@ pub async fn stop_task(
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StopAgentBody {
-    agent_key: String,
-    #[serde(default)]
-    reason: Option<String>,
-}
-
-pub async fn post_runtime_stop_all(
-    State(st): State<AppState>,
-    body: Option<Json<StopBody>>,
-) -> Response {
-    let reason = body
-        .and_then(|b| b.0.reason)
-        .unwrap_or_else(|| "global-emergency-brake".into());
-    Json(st.runtime.stop_all_reasoning(&reason).await).into_response()
-}
-
-pub async fn post_runtime_resume_all(State(st): State<AppState>) -> Response {
-    Json(st.runtime.resume_all_reasoning().await).into_response()
-}
-
-pub async fn post_runtime_stop_agent(
-    State(st): State<AppState>,
-    Json(body): Json<StopAgentBody>,
-) -> Response {
-    let reason = body.reason.unwrap_or_else(|| "agent-cascade-stop".into());
-    Json(st.runtime.stop_agent_cascade(&body.agent_key, &reason).await).into_response()
-}
-
-#[derive(Deserialize)]
 pub struct SteerBody {
     directive: String,
     #[serde(default)]
@@ -1010,21 +695,6 @@ pub async fn steer_task(
     match st.runtime.steer_task(&id, &body.directive, body.images).await {
         Ok(t) => Json(json!(t)).into_response(),
         Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
-    }
-}
-
-pub async fn get_checkpoints(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
-    match st.runtime.get_task(&id) {
-        Some(t) => {
-            let layers = st.runtime.read_checkpoint_index_layers(&id);
-            Json(json!({
-                "taskId": id,
-                "checkpoints": t.snapshot.checkpoints,
-                "indexLayers": layers,
-            }))
-            .into_response()
-        }
-        None => (StatusCode::NOT_FOUND, Json(json!({ "error": "unknown task" }))).into_response(),
     }
 }
 

@@ -169,7 +169,11 @@ impl KernelRuntime {
     }
 
     pub fn broadcast_update(&self, kind: &str, payload: Value) {
-        if kind.starts_with("task.") || kind.starts_with("approval") || kind.starts_with("timer") {
+        debug_assert!(
+            ha_config::lookup_runtime_event(kind).is_some(),
+            "unregistered runtime event `{kind}` missing from ha_config::RUNTIME_EVENTS_TABLE"
+        );
+        if ha_config::should_event_bump_tasks_version(kind) {
             self.bump_tasks_version();
         }
         let _ = self.event_tx.send(json!({ "kind": kind, "data": payload }));

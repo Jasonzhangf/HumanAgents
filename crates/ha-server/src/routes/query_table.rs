@@ -1,0 +1,379 @@
+//! Unified Declarative Read-Query Endpoint: `GET /api/query/{resource}/{view}`.
+//!
+//! Single HTTP query entry point for UI read views (`daemon`, `cluster`, `qqbot`, `provider`,
+//! `runtime`, `fs`, `project`, `memory`, `design`, `checkpoint`, `task`, `zterm`, `chat`,
+//! `patrol`, `vault`), driven by the static `RESOURCE_QUERY_ROUTES` table (`@table:routes`).
+
+use super::api::compact_projected_task;
+use crate::AppState;
+use ha_runtime::OrchestrationGateway;
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+
+type QueryFuture = Pin<Box<dyn Future<Output = Response> + Send>>;
+type ResourceQueryHandler = fn(AppState, BTreeMap<String, String>) -> QueryFuture;
+
+pub struct ResourceQueryRouteRow {
+    pub route: &'static str,
+    pub params: &'static [&'static str],
+    pub handler: ResourceQueryHandler,
+}
+
+const fn q_row(
+    route: &'static str,
+    params: &'static [&'static str],
+    handler: ResourceQueryHandler,
+) -> ResourceQueryRouteRow {
+    ResourceQueryRouteRow {
+        route,
+        params,
+        handler,
+    }
+}
+
+fn sync_json(f: impl FnOnce() -> Value) -> QueryFuture {
+    let val = f();
+    Box::pin(async move { Json(val).into_response() })
+}
+
+fn opt_q<'a>(q: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
+    q.get(key).map(String::as_str).map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn bool_q(q: &BTreeMap<String, String>, key: &str) -> bool {
+    matches!(opt_q(q, key), Some("1" | "true" | "yes"))
+}
+
+fn q_daemon_permissions(st: AppState, _q: BTreeMap<String, String>) -> QueryFuture {
+    Box::pin(async move {
+        let data_root = st.runtime.data_root().to_path_buf();
+        let res =
+            tokio::task::spawn_blocking(move || crate::daemon::probe_daemon_permissions(&data_root))
+                .await
+                .unwrap_or_else(|_| json!({ "ok": false }));
+        Json(res).into_response()
+    })
+}
+
+fn q_cluster_status(st: AppState, _q: BTreeMap<String, String>) -> QueryFuture {
+    sync_json(|| json!(st.runtime.cluster_status()))
+}
+
+fn q_qqbot_status(st: AppState, _q: BTreeMap<String, String>) -> QueryFuture {
+    Box::pin(async move { Json(st.runtime.qqbot_status().await).into_response() })
+}
+
+fn q_provider_quota(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
+    Box::pin(async move {
+        let Some(id) = opt_q(&q, "id").map(ToString::to_string) else {
+            return super::json_ok_or_bad_request::<&str>(Err("missing required `id` query param"));
+        };
+        let force = bool_q(&q, "refresh");
+        super::json_ok_or_bad_request(st.runtime.get_provider_quota(&id, force).await)
+    })
+}
+
+fn q_runtime_startup_gate(st: AppState, _q: BTreeMap<String, String>) -> QueryFuture {
+    sync_json(|| {
+        json!({
+            "ok": true,
+            "gate": st.runtime.get_startup_inference_gate(),
+        })
+    })
+}
+
+fn q_fs_dirs(_st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
+    sync_json(|| {
+        let fallback = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+        let requested = opt_q(&q, "path").unwrap_or(&fallback);
+        let include_files = bool_q(&q, "includeFiles");
+        let expanded = if let Some(rest) = requested.strip_prefix("~/") {
+            format!("{fallback}/{rest}")
+        } else if requested == "~" {
+            fallback.clone()
+        } else {
+            requested.to_string()
+        };
+        let cur = std::path::PathBuf::from(&expanded);
+        let exists = cur.is_dir();
+        let parent = cur.parent().map(|p| p.display().to_string());
+        let basename = ha_operators::intake_op::default_workspace_name_from_cwd(&expanded);
+        let mut dirs = Vec::new();
+        let mut files = Vec::new();
+        if exists {
+            if let Ok(rd) = std::fs::read_dir(&cur) {
+                for ent in rd.flatten() {
+                    let p = ent.path();
+                    let name = ent.file_name().to_string_lossy().to_string();
+                    if name.starts_with('.') {
+                        continue;
+                    }
+                    if p.is_dir() {
+                        dirs.push(json!({ "name": name, "path": p.display().to_string() }));
+                    } else if include_files && p.is_file() {
+                        let size_bytes = ent.metadata().map(|m| m.len()).unwrap_or(0);
+                        files.push(json!({
+                            "name": name,
+                            "path": p.display().to_string(),
+                            "sizeBytes": size_bytes,
+                        }));
+                    }
+                }
+            }
+            let by_name = |a: &Value, b: &Value| {
+                a["name"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .cmp(&b["name"].as_str().unwrap_or("").to_lowercase())
+            };
+            dirs.sort_by(by_name);
+            dirs.truncate(200);
+            if include_files {
+                files.sort_by(by_name);
+                files.truncate(200);
+            }
+        }
+        json!({
+            "current": cur.display().to_string(),
+            "parent": parent,
+            "basename": basename,
+            "exists": exists,
+            "dirs": dirs,
+            "files": files,
+        })
+    })
+}
+
+fn q_fs_read(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
+    sync_json(|| {
+        let raw_path = q.get("path").map(String::as_str).unwrap_or("");
+        let hint_cwd = opt_q(&q, "cwd");
+        let Some(resolved) = super::system::resolve_doc_path_in_workspaces(&st, raw_path, hint_cwd)
+        else {
+            return json!({ "ok": false, "error": format!("未找到文档：{raw_path}") });
+        };
+        match std::fs::read(&resolved) {
+            Ok(bytes) => {
+                const MAX_PREVIEW_BYTES: usize = 512 * 1024;
+                let truncated = bytes.len() > MAX_PREVIEW_BYTES;
+                let slice = if truncated { &bytes[..MAX_PREVIEW_BYTES] } else { &bytes[..] };
+                let content = String::from_utf8_lossy(slice).to_string();
+                let name = resolved
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| raw_path.to_string());
+                let ext = resolved
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                    .unwrap_or_default();
+                json!({
+                    "ok": true,
+                    "path": resolved.display().to_string(),
+                    "name": name,
+                    "isMarkdown": matches!(ext.as_str(), "md" | "markdown" | "mdx"),
+                    "truncated": truncated,
+                    "content": content,
+                })
+            }
+            Err(err) => json!({ "ok": false, "error": format!("读取文档失败：{err}") }),
+        }
+    })
+}
+
+fn q_project_overview(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
+    sync_json(|| {
+        let id = opt_q(&q, "id").unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
+        let explicit_key = ha_types::default_explicit_agent_for_project(id);
+        st.runtime.scope_status(&explicit_key, Some(id))
+    })
+}
+
+fn q_memory_stored(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
+    Box::pin(async move {
+        let rt = st.runtime.clone();
+        let pid = opt_q(&q, "projectId").map(ToString::to_string);
+        let res = tokio::task::spawn_blocking(move || rt.list_stored_memories(pid.as_deref()))
+            .await
+            .unwrap_or_else(|_| json!({ "ok": false, "total": 0, "items": [] }));
+        Json(res).into_response()
+    })
+}
+
+fn q_memory_reconcile(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
+    sync_json(|| st.runtime.list_memory_reconcile_state(opt_q(&q, "projectId")))
+}
+
+fn q_design_list(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
+    sync_json(|| {
+        let sessions: Vec<Value> = st
+            .runtime
+            .list_design_sessions(opt_q(&q, "projectId"))
+            .iter()
+            .map(super::design::enrich_design_json)
+            .collect();
+        json!({ "ok": true, "designs": sessions })
+    })
+}
+
+fn q_checkpoint_search(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
+    sync_json(|| {
+        let sort_asc = opt_q(&q, "sort") == Some("asc");
+        let items = st.runtime.search_checkpoints(
+            opt_q(&q, "agentKey"),
+            opt_q(&q, "q"),
+            opt_q(&q, "before"),
+            opt_q(&q, "onDate"),
+            sort_asc,
+        );
+        json!({ "count": items.len(), "checkpoints": items })
+    })
+}
+
+fn q_task_archived(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
+    sync_json(|| {
+        let tasks: Vec<Value> = st
+            .runtime
+            .search_archived_tasks(q.get("q").map(String::as_str).unwrap_or(""), opt_q(&q, "agentKey"))
+            .into_iter()
+            .map(compact_projected_task)
+            .collect();
+        json!({ "tasks": tasks })
+    })
+}
+
+fn q_task_detail(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
+    sync_json(|| {
+        let task_id = opt_q(&q, "taskId").unwrap_or("");
+        let detail_id = opt_q(&q, "detailId").unwrap_or("");
+        json!({ "detail": st.runtime.get_task_detail(task_id, detail_id) })
+    })
+}
+
+fn q_zterm_status(st: AppState, _q: BTreeMap<String, String>) -> QueryFuture {
+    Box::pin(async move { Json(st.runtime.zterm_status().await).into_response() })
+}
+
+fn q_zterm_machines(st: AppState, _q: BTreeMap<String, String>) -> QueryFuture {
+    Box::pin(async move { Json(st.runtime.zterm_list_machines().await).into_response() })
+}
+
+fn q_chat_queue(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
+    sync_json(|| {
+        let items = st.runtime.list_queued_prompts(opt_q(&q, "agentKey"));
+        json!({
+            "ok": true,
+            "busyInputMode": st.runtime.busy_input_mode(),
+            "items": items,
+        })
+    })
+}
+
+fn q_patrol_jobs(st: AppState, q: BTreeMap<String, String>) -> QueryFuture {
+    sync_json(|| {
+        let now_epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let jobs: Vec<Value> = st
+            .runtime
+            .list_patrol_jobs(opt_q(&q, "projectId"))
+            .into_iter()
+            .map(|job| {
+                let ops = ha_operators::fsm::enabled_patrol_operations(
+                    &ha_operators::fsm::PatrolStateView {
+                        enabled: job.enabled,
+                        silenced_until_epoch: None,
+                    },
+                    now_epoch,
+                );
+                super::attach_available_ops(json!(job), ops)
+            })
+            .collect();
+        json!({ "ok": true, "jobs": jobs })
+    })
+}
+
+fn q_vault_list(st: AppState, _q: BTreeMap<String, String>) -> QueryFuture {
+    sync_json(|| {
+        let store = ha_operators::vault_op::load_machine_vault(st.runtime.data_root());
+        let entries = ha_operators::vault_op::list_vault_entries_redacted(&store);
+        json!({
+            "ok": true,
+            "vaultPath": ha_operators::vault_op::vault_file_path(st.runtime.data_root()).display().to_string(),
+            "entries": entries,
+        })
+    })
+}
+
+// @table:routes protocol=http_resource_query module=http_api
+pub static RESOURCE_QUERY_ROUTES: &[ResourceQueryRouteRow] = &[
+    q_row("daemon.permissions", &[], q_daemon_permissions),
+    q_row("cluster.status", &[], q_cluster_status),
+    q_row("qqbot.status", &[], q_qqbot_status),
+    q_row("provider.quota", &["id", "refresh"], q_provider_quota),
+    q_row("runtime.startup_gate", &[], q_runtime_startup_gate),
+    q_row("fs.dirs", &["path", "includeFiles"], q_fs_dirs),
+    q_row("fs.read", &["path", "cwd"], q_fs_read),
+    q_row("project.overview", &["id"], q_project_overview),
+    q_row("memory.stored", &["projectId"], q_memory_stored),
+    q_row("memory.reconcile", &["projectId"], q_memory_reconcile),
+    q_row("design.list", &["projectId"], q_design_list),
+    q_row("checkpoint.search", &["agentKey", "q", "before", "onDate", "sort"], q_checkpoint_search),
+    q_row("task.archived", &["q", "agentKey"], q_task_archived),
+    q_row("task.detail", &["taskId", "detailId"], q_task_detail),
+    q_row("zterm.status", &[], q_zterm_status),
+    q_row("zterm.machines", &[], q_zterm_machines),
+    q_row("chat.queue", &["agentKey"], q_chat_queue),
+    q_row("patrol.jobs", &["projectId"], q_patrol_jobs),
+    q_row("vault.list", &[], q_vault_list),
+];
+
+pub fn export_resource_query_routes_json() -> Value {
+    Value::Array(
+        RESOURCE_QUERY_ROUTES
+            .iter()
+            .map(|r| json!({ "route": r.route, "params": r.params }))
+            .collect(),
+    )
+}
+
+pub async fn get_resource_query(
+    State(st): State<AppState>,
+    AxumPath((resource, view)): AxumPath<(String, String)>,
+    Query(params): Query<BTreeMap<String, String>>,
+) -> Response {
+    let route_key = format!("{resource}.{view}");
+    match RESOURCE_QUERY_ROUTES
+        .iter()
+        .find(|row| row.route == route_key.as_str())
+    {
+        Some(row) => (row.handler)(st, params).await,
+        None => super::json_ok_or_bad_request::<String>(Err(format!(
+            "unsupported resource query: {resource}/{view}"
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn resource_query_routes_are_unique() {
+        let mut seen = BTreeSet::new();
+        for row in RESOURCE_QUERY_ROUTES {
+            assert!(
+                seen.insert(row.route),
+                "duplicate route `{}` in RESOURCE_QUERY_ROUTES",
+                row.route
+            );
+        }
+    }
+}

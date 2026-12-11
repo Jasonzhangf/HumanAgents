@@ -1,0 +1,580 @@
+//! Single-source declarative Ontology, Event Bus, Resource Lease, and Config Schema tables.
+//!
+//! Drives runtime SSE event routing (`bumps_tasks_version`, `ui_delta_action`), `/api/system/ui-schema`
+//! introspection, and deterministic zero-drift generation of `.tables/{objects,relations,events,resources}.md`.
+
+use serde_json::{json, Value};
+
+#[derive(Debug, Clone, Copy)]
+pub struct OntologyObjectRow {
+    pub object: &'static str,
+    pub id_field: &'static str,
+    pub authority_store: &'static str,
+    pub derived_views: &'static str,
+    pub owner: &'static str,
+    pub stateful: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct OntologyRelationRow {
+    pub from: &'static str,
+    pub relation: &'static str,
+    pub to: &'static str,
+    pub cardinality: &'static str,
+    pub direction: &'static str,
+    pub cascade: &'static str,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct RuntimeEventRow {
+    pub event: &'static str,
+    pub mode: &'static str,
+    pub producer: &'static str,
+    pub consumer: &'static str,
+    pub target_op: &'static str,
+    pub coalesce: &'static str,
+    pub on_failure: &'static str,
+    pub bumps_tasks_version: bool,
+    pub ui_delta_action: Option<&'static str>,
+    pub source: &'static str,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct RuntimeResourceRow {
+    pub resource: &'static str,
+    pub owner: &'static str,
+    pub concurrency_rule: &'static str,
+    pub acquire_at: &'static str,
+    pub release_at: &'static str,
+    pub recovery: &'static str,
+    pub source: &'static str,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct RuntimeConfigKeyRow {
+    pub key: &'static str,
+    pub value_type: &'static str,
+    pub source_priority: &'static str,
+    pub default_val: &'static str,
+    pub hot_reload: bool,
+    pub sensitive: &'static str,
+    pub source: &'static str,
+}
+
+const fn obj(
+    object: &'static str,
+    id_field: &'static str,
+    authority_store: &'static str,
+    derived_views: &'static str,
+    owner: &'static str,
+    stateful: bool,
+) -> OntologyObjectRow {
+    OntologyObjectRow {
+        object,
+        id_field,
+        authority_store,
+        derived_views,
+        owner,
+        stateful,
+    }
+}
+
+const fn rel(
+    from: &'static str,
+    relation: &'static str,
+    to: &'static str,
+    cardinality: &'static str,
+    direction: &'static str,
+    cascade: &'static str,
+) -> OntologyRelationRow {
+    OntologyRelationRow {
+        from,
+        relation,
+        to,
+        cardinality,
+        direction,
+        cascade,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+const fn ev(
+    event: &'static str,
+    mode: &'static str,
+    producer: &'static str,
+    consumer: &'static str,
+    target_op: &'static str,
+    coalesce: &'static str,
+    on_failure: &'static str,
+    bumps_tasks_version: bool,
+    ui_delta_action: Option<&'static str>,
+    source: &'static str,
+) -> RuntimeEventRow {
+    RuntimeEventRow {
+        event,
+        mode,
+        producer,
+        consumer,
+        target_op,
+        coalesce,
+        on_failure,
+        bumps_tasks_version,
+        ui_delta_action,
+        source,
+    }
+}
+
+// @table:ontology_objects module=objects
+pub static ONTOLOGY_OBJECTS_TABLE: &[OntologyObjectRow] = &[
+    obj("Bug", "bugId", "~/.humanagent/bugs.jsonl", "ProjectedBug, Board, API /api/bugs (invalidate on bug.*)", "crates/ha-runtime/src/bugs.rs", true),
+    obj("Ticket", "ticketId", "~/.humanagent/tickets.jsonl", "AgentState.tickets, Board (invalidate on ticket.*)", "crates/ha-runtime/src/tickets.rs", true),
+    obj("Task", "taskId", "~/.humanagent/tasks/<id>/journal.jsonl", "RuntimeState.tasks, st.queue, st.active, tasks_version (invalidate on task.*)", "crates/ha-runtime/src/task_lifecycle", true),
+    obj("Turn", "turnId", "~/.humanagent/tasks/<id>/trace.jsonl", "live-turn-context.json, active_lease (finalize_turn releases st.active)", "crates/ha-runtime/src/turn_loop", true),
+    obj("Approval", "approvalId", "task journal pendingApproval", "/api/approvals/inbox, TaskSnapshot.pending_approval", "crates/ha-runtime/src/escalation", true),
+    obj("InboxItem", "itemId", "~/.humanagent/inbox.jsonl", "RuntimeState.agent_inbox (invalidate on inbox.*)", "crates/ha-runtime/src/inbox.rs", true),
+    obj("DesignSession", "designId", "~/.humanagent/designs/<id>.json", "GET /api/query/design/list, DesignRound view", "crates/ha-runtime/src/design.rs", true),
+    obj("MemoryEntry", "id", "~/.humanagent/memory/pending.jsonl & MEMORY.md", "/api/memory/pending, GET /api/query/memory/reconcile", "crates/ha-runtime/src/memory", true),
+    obj("PatrolEvent", "key", "~/.humanagent/patrol-event-pool.json", "patrol-silence.json, Priority Inbox", "crates/ha-runtime/src/patrol_pool.rs", true),
+    obj("Gateway", "instanceId", "~/.humanagent/qqbot/gateway-status.json", "GET /api/query/qqbot/status", "crates/ha-runtime/src/qqbot_native.rs", true),
+    obj("BrowserArbitrator", "sessionId", "RuntimeState.browser_bridge.sessions", "zterm input gate, /api/browser/nodes", "crates/ha-runtime/src/browser_bridge", true),
+    obj("Workspace", "projectId", "~/.humanagent/projects.json", "RuntimeState.projects, Agent scope", "crates/ha-runtime/src/workspace", false),
+];
+
+// @table:ontology_relations module=relations
+pub static ONTOLOGY_RELATIONS_TABLE: &[OntologyRelationRow] = &[
+    rel("Workspace", "scopes", "Bug", "1..*", "downward", "project_scoped_isolation"),
+    rel("Workspace", "scopes", "Ticket", "1..*", "downward", "project_scoped_isolation"),
+    rel("Bug", "dispatches", "Ticket", "1..*", "downward", "block_close_while_active_ticket"),
+    rel("Ticket", "binds", "Task", "1..*", "downward", "reconcile_on_task_terminal"),
+    rel("Task", "spawns", "Task", "0..*", "downward", "parent_close_requires_no_live_children"),
+    rel("Task", "executes", "Turn", "1..*", "downward", "finalize_turn_releases_active_lock"),
+    rel("Task", "requests", "Approval", "0..1", "upward", "approval_resolve_requeues_task"),
+    rel("PatrolEvent", "enqueues", "InboxItem", "0..*", "downward", "silence_window_and_diff_gate"),
+    rel("InboxItem", "wakes", "Task", "0..1", "downward", "claim_and_complete_with_task"),
+    rel("DesignSession", "produces", "Bug", "0..*", "downward", "explicit_convert_to_bug_only"),
+    rel("MemoryEntry", "reconciles", "Bug", "0..*", "downward", "human_adjudication_only"),
+];
+
+// @table:runtime_events module=events
+pub static RUNTIME_EVENTS_TABLE: &[RuntimeEventRow] = &[
+    ev("task.queued", "async_queue", "TaskLifecycle", "DagScheduler", "StartExecution", "queue_dedup", "keep_queued", true, Some("patch_task"), "crates/ha-runtime/src/task_lifecycle/mod.rs"),
+    ev("task.completed", "sync", "TurnLoop", "DagScheduler", "ReevaluateDeps", "none", "log_explicit", true, None, "crates/ha-runtime/src/task_lifecycle/mod.rs"),
+    ev("ticket.watchdog_tick", "timer", "PatrolTimer", "TicketHolderWatchdog", "WakeHolder", "cooldown_180s", "report_to_ceo", false, None, "crates/ha-runtime/src/patrol_timer_runtime/watchdog/anomaly_repair.rs"),
+    ev("patrol.event_ingested", "async_queue", "PatrolPool", "PatrolComparator", "EnqueueInbox", "fingerprint_diff", "persist_pool", false, None, "crates/ha-runtime/src/patrol_pool.rs"),
+    ev("system.boot_recovery", "boot", "KernelRuntime", "BootRecoveryPlanner", "ResumeOrWake", "once_per_boot", "mark_stopped", false, None, "crates/ha-runtime/src/lib.rs"),
+    ev("task.created", "sse", "TaskLifecycle", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/task_lifecycle/create.rs"),
+    ev("task.updated", "sse", "TaskLifecycle", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/task_lifecycle/transitions.rs"),
+    ev("task.started", "sse", "TurnLoop", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/turn_loop/mod.rs"),
+    ev("task.resumed", "sse", "TaskLifecycle", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/task_lifecycle/transitions.rs"),
+    ev("task.reopened", "sse", "TaskLifecycle", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/task_lifecycle/transitions.rs"),
+    ev("task.stopped", "sse", "TaskLifecycle", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/task_lifecycle/transitions.rs"),
+    ev("task.closed", "sse", "TaskArchive", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/task_archive.rs"),
+    ev("task.retry", "sse", "TurnStream", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, None, "crates/ha-runtime/src/turn_loop/stream/http_sse.rs"),
+    ev("task.escalation", "sse", "Escalation", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, None, "crates/ha-runtime/src/escalation/approval.rs"),
+    ev("task.stalled", "sse", "StallWatchdog", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, None, "crates/ha-runtime/src/patrol_timer_runtime/watchdog/stall_detect.rs"),
+    ev("task.stall_self_wake", "sse", "StallWatchdog", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, None, "crates/ha-runtime/src/patrol_timer_runtime/watchdog/stall_detect.rs"),
+    ev("task.state_anomaly", "sse", "AnomalyRepair", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/lib.rs"),
+    ev("task.child_abnormal", "sse", "AnomalyRepair", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, None, "crates/ha-runtime/src/patrol_timer_runtime/watchdog/anomaly_repair.rs"),
+    ev("task.review_wakeup", "sse", "AnomalyRepair", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, None, "crates/ha-runtime/src/patrol_timer_runtime/watchdog/anomaly_repair.rs"),
+    ev("approval.audit.started", "sse", "Escalation", "WebUI", "RefreshInbox", "tasks_version", "sse_reconnect", true, None, "crates/ha-runtime/src/escalation/mod.rs"),
+    ev("approval.audit.completed", "sse", "Escalation", "WebUI", "RefreshInbox", "tasks_version", "sse_reconnect", true, None, "crates/ha-runtime/src/escalation/mod.rs"),
+    ev("timer.fired", "sse", "PatrolTimer", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/patrol_timer_runtime/timers.rs"),
+    ev("model.text", "sse", "TurnStream", "WebUI", "AppendDelta", "none", "drop_on_lag", false, None, "crates/ha-runtime/src/agy_backend/mod.rs"),
+    ev("tool.started", "sse", "TurnToolExec", "WebUI", "ShowToolActivity", "none", "drop_on_lag", false, None, "crates/ha-runtime/src/agy_backend/mod.rs"),
+    ev("tool.completed", "sse", "TurnToolExec", "WebUI", "FinishToolActivity", "none", "drop_on_lag", false, None, "crates/ha-runtime/src/turn_loop/tool_exec.rs"),
+    ev("dag.reevaluated", "sse", "ReviewGate", "WebUI", "RefreshDag", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/review_gate.rs"),
+    ev("ticket.created", "sse", "TicketStore", "WebUI", "RefreshActiveModule", "none", "sse_reconnect", false, Some("refresh_active_module"), "crates/ha-runtime/src/tickets.rs"),
+    ev("ticket.updated", "sse", "TicketStore", "WebUI", "RefreshActiveModule", "none", "sse_reconnect", false, Some("refresh_active_module"), "crates/ha-runtime/src/tickets.rs"),
+    ev("bug.created", "sse", "BugStore", "WebUI", "RefreshBoard", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/bugs.rs"),
+    ev("bug.updated", "sse", "BugStore", "WebUI", "RefreshBoard", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/bugs.rs"),
+    ev("bug.reopened", "sse", "BugStore", "WebUI", "RefreshBoard", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/bugs.rs"),
+    ev("design.updated", "sse", "DesignRoom", "WebUI", "RefreshDesign", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/design.rs"),
+    ev("design.approved", "sse", "DesignRoom", "WebUI", "RefreshDesign", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/design.rs"),
+    ev("inbox.updated", "sse", "AgentInbox", "WebUI", "RefreshInbox", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/inbox.rs"),
+    ev("memory.reconcile.started", "sse", "MemoryReconciler", "WebUI", "RefreshMemory", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/memory/reconcile.rs"),
+    ev("memory.reconcile.completed", "sse", "MemoryReconciler", "WebUI", "RefreshMemory", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/memory/reconcile.rs"),
+    ev("memory.reconcile.resolved", "sse", "MemoryReconciler", "WebUI", "RefreshMemory", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/memory/reconcile.rs"),
+    ev("chat.message", "sse", "ChatProjection", "WebUI", "AppendChat", "seq", "sse_reconnect", false, None, "crates/ha-runtime/src/projection.rs"),
+    ev("chat.queue.updated", "sse", "WorkspaceSync", "WebUI", "RefreshChatQueue", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/workspace/sync.rs"),
+    ev("comm.message", "sse", "WorkspaceSync", "WebUI", "AppendComm", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/workspace/sync.rs"),
+    ev("workspace.updated", "sse", "WorkspaceSync", "WebUI", "RefreshWorkspaces", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/workspace/sync.rs"),
+    ev("workspaces.updated", "sse", "WorkspaceSync", "WebUI", "RefreshWorkspaces", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/workspace/sync.rs"),
+    ev("policy_table.updated", "sse", "PolicyGovernance", "WebUI", "RefreshActiveModule", "none", "sse_reconnect", false, Some("refresh_active_module"), "crates/ha-runtime/src/lib.rs"),
+    ev("policy_table.reset", "sse", "PolicyGovernance", "WebUI", "RefreshActiveModule", "none", "sse_reconnect", false, Some("refresh_active_module"), "crates/ha-runtime/src/lib.rs"),
+    ev("safety_guard.updated", "sse", "SafetyGuard", "WebUI", "RefreshSettings", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/lib.rs"),
+    ev("settings.updated", "sse", "WorkspaceSync", "WebUI", "RefreshSettings", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/workspace/sync.rs"),
+    ev("config.updated", "sse", "KernelRuntime", "WebUI", "RefreshSettings", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/lib.rs"),
+    ev("patrol.jobs_updated", "sse", "PatrolJobs", "WebUI", "RefreshPatrol", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/patrol_jobs.rs"),
+    ev("patrol.sources_updated", "sse", "PatrolPool", "WebUI", "RefreshPatrol", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/patrol_pool.rs"),
+    ev("patrol.silence_updated", "sse", "PatrolPool", "WebUI", "RefreshPatrol", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/patrol_pool.rs"),
+    ev("patrol.wakeup", "sse", "AnomalyRepair", "WebUI", "RefreshPatrol", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/patrol_timer_runtime/watchdog/anomaly_repair.rs"),
+    ev("providers.updated", "sse", "ProviderRouter", "WebUI", "RefreshProviders", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/provider_router.rs"),
+    ev("provider.health", "sse", "ProviderHealth", "WebUI", "RefreshProviders", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/provider_health.rs"),
+    ev("provider.error_reported", "sse", "ClusterSync", "WebUI", "NotifyProviderError", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/cluster/sync.rs"),
+    ev("cluster.updated", "sse", "ClusterSync", "WebUI", "RefreshCluster", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/cluster/sync.rs"),
+    ev("qqbot.inbound", "sse", "QqbotBridge", "WebUI", "RefreshGateway", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/qqbot.rs"),
+    ev("zterm.auth_changed", "sse", "ZtermBridge", "WebUI", "RefreshZterm", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/zterm_bridge.rs"),
+    ev("vault.credential_required", "sse", "RemoteMgmt", "WebUI", "OpenVaultModal", "device_key", "sse_reconnect", false, None, "crates/ha-runtime/src/dispatch/edge_tools.rs"),
+    ev("system.power_mode", "sse", "SystemMetrics", "WebUI", "RefreshPowerMode", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/system_metrics.rs"),
+    ev("runtime.pause_updated", "sse", "PauseControl", "WebUI", "RefreshPauseState", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/pause_control.rs"),
+    ev("runtime.agent_stopped", "sse", "TaskLifecycle", "WebUI", "RefreshAgentState", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/task_lifecycle/transitions.rs"),
+    ev("runtime.emergency_stop", "sse", "TaskLifecycle", "WebUI", "RefreshRuntime", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/task_lifecycle/transitions.rs"),
+    ev("runtime.resumed_all", "sse", "TaskLifecycle", "WebUI", "RefreshRuntime", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/task_lifecycle/transitions.rs"),
+    ev("runtime.startup_gate_updated", "sse", "KernelRuntime", "WebUI", "RefreshStartupGate", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/lib.rs"),
+    ev("runtime.storage_heavy_logs_pruning", "sse", "TaskArchive", "WebUI", "NotifyStoragePrune", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/task_archive.rs"),
+    ev("runtime.storage_backup_required", "sse", "TaskArchive", "WebUI", "NotifyStorageBackup", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/task_archive.rs"),
+    ev("daemon.freeze_complete", "sse", "PauseControl", "OtaUpgrader", "ProceedRestart", "once", "timeout_abort", false, None, "crates/ha-runtime/src/pause_control.rs"),
+    ev("daemon.update_ready", "sse", "NodeProxy", "WebUI", "ShowUpdateBanner", "version", "sse_reconnect", false, None, "crates/ha-server/src/node_proxy/sse_proxy.rs"),
+    ev("daemon.restarting", "sse", "NodeProxy", "WebUI", "AwaitReconnect", "once", "sse_reconnect", false, None, "crates/ha-server/src/node_proxy/sse_proxy.rs"),
+    ev("daemon.lkg_promoted", "sse", "DaemonMain", "WebUI", "RefreshReleaseState", "once", "log_only", false, None, "crates/ha-server/src/main.rs"),
+];
+
+// @table:runtime_resources module=resources
+pub static RUNTIME_RESOURCES_TABLE: &[RuntimeResourceRow] = &[
+    RuntimeResourceRow {
+        resource: "st.active",
+        owner: "Task",
+        concurrency_rule: "max_workers >= 2; explicit/ceo=1",
+        acquire_at: "drain_queue pop",
+        release_at: "ActiveTaskGuard drop / finalize_turn",
+        recovery: "boot clear stale lease",
+        source: "crates/ha-runtime/src/task_lifecycle/mod.rs",
+    },
+    RuntimeResourceRow {
+        resource: "st.abort_txs",
+        owner: "Turn",
+        concurrency_rule: "1 active cancel sender per taskId",
+        acquire_at: "run_task entry",
+        release_at: "finalize_turn / stop_task",
+        recovery: "drop on abort",
+        source: "crates/ha-runtime/src/turn_loop/finalize.rs",
+    },
+    RuntimeResourceRow {
+        resource: "writeScope",
+        owner: "Task",
+        concurrency_rule: "disjoint path mutex per workspace",
+        acquire_at: "drain_queue admission",
+        release_at: "task exit ActiveTaskGuard drop",
+        recovery: "reevaluate on terminal",
+        source: "crates/ha-runtime/src/task_lifecycle/mod.rs",
+    },
+    RuntimeResourceRow {
+        resource: "browser_session",
+        owner: "BrowserArbitrator",
+        concurrency_rule: "single in_flight_op_id per session",
+        acquire_at: "begin_agent_op",
+        release_at: "finish_agent_op / release_to_agent",
+        recovery: "unlock on idle",
+        source: "crates/ha-operators/src/browser_bridge_op.rs",
+    },
+];
+
+// @table:runtime_config_keys module=resources
+pub static RUNTIME_CONFIG_KEYS_TABLE: &[RuntimeConfigKeyRow] = &[
+    RuntimeConfigKeyRow {
+        key: "data_root",
+        value_type: "PathBuf",
+        source_priority: "override > env > ~/.humanagent",
+        default_val: "~/.humanagent",
+        hot_reload: false,
+        sensitive: "no",
+        source: "crates/ha-config/src/schema.rs",
+    },
+    RuntimeConfigKeyRow {
+        key: "max_concurrency",
+        value_type: "usize",
+        source_priority: "config.toml > default(min 2)",
+        default_val: "4",
+        hot_reload: true,
+        sensitive: "no",
+        source: "crates/ha-config/src/schema.rs",
+    },
+    RuntimeConfigKeyRow {
+        key: "context_window_tokens",
+        value_type: "usize",
+        source_priority: "config.toml > default",
+        default_val: "262144",
+        hot_reload: true,
+        sensitive: "no",
+        source: "crates/ha-config/src/schema.rs",
+    },
+    RuntimeConfigKeyRow {
+        key: "provider_pool",
+        value_type: "BTreeMap<String, ProviderPoolEntry>",
+        source_priority: "config.toml + oauth_store",
+        default_val: "empty",
+        hot_reload: true,
+        sensitive: "api_key / oauth_token",
+        source: "crates/ha-config/src/schema.rs",
+    },
+];
+
+#[inline]
+pub fn lookup_runtime_event(wire_name: &str) -> Option<&'static RuntimeEventRow> {
+    RUNTIME_EVENTS_TABLE.iter().find(|r| r.event == wire_name)
+}
+
+#[inline]
+pub fn should_event_bump_tasks_version(wire_name: &str) -> bool {
+    lookup_runtime_event(wire_name)
+        .map(|r| r.bumps_tasks_version)
+        .unwrap_or(false)
+}
+
+pub fn export_runtime_events_json() -> Value {
+    Value::Array(
+        RUNTIME_EVENTS_TABLE
+            .iter()
+            .map(|r| {
+                json!({
+                    "event": r.event,
+                    "mode": r.mode,
+                    "bumpsTasksVersion": r.bumps_tasks_version,
+                    "uiDeltaAction": r.ui_delta_action,
+                })
+            })
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
+
+    fn render_objects_markdown() -> String {
+        let mut out = String::from(
+            "---\n\
+             module: objects\n\
+             mode: generated\n\
+             source_paths:\n\
+             \x20 - crates/ha-config/src/ontology_table.rs\n\
+             ---\n\
+             # Global Objects & Authority Stores\n\n\
+             ## Objects\n\n\
+             | Object | IdField | AuthorityStore | DerivedViews | Owner | Stateful |\n\
+             | --- | --- | --- | --- | --- | --- |\n",
+        );
+        for r in ONTOLOGY_OBJECTS_TABLE {
+            out.push_str(&format!(
+                "| {} | {} | {} | {} | {} | {} |\n",
+                r.object,
+                r.id_field,
+                r.authority_store,
+                r.derived_views,
+                r.owner,
+                if r.stateful { "yes" } else { "no" }
+            ));
+        }
+        out
+    }
+
+    fn render_relations_markdown() -> String {
+        let mut out = String::from(
+            "---\n\
+             module: relations\n\
+             mode: generated\n\
+             source_paths:\n\
+             \x20 - crates/ha-config/src/ontology_table.rs\n\
+             ---\n\
+             # Global Object Relations\n\n\
+             ## Relations\n\n\
+             | From | Relation | To | Cardinality | Direction | Cascade |\n\
+             | --- | --- | --- | --- | --- | --- |\n",
+        );
+        for r in ONTOLOGY_RELATIONS_TABLE {
+            out.push_str(&format!(
+                "| {} | {} | {} | {} | {} | {} |\n",
+                r.from, r.relation, r.to, r.cardinality, r.direction, r.cascade
+            ));
+        }
+        out
+    }
+
+    fn render_events_markdown() -> String {
+        let mut out = String::from(
+            "---\n\
+             module: events\n\
+             mode: generated\n\
+             source_paths:\n\
+             \x20 - crates/ha-config/src/ontology_table.rs\n\
+             \x20 - crates/ha-runtime/src/projection.rs\n\
+             ---\n\
+             # Sync & Async Event Bus\n\n\
+             ## Events\n\n\
+             | Event | Mode | Producer | Consumer | TargetOp | Coalesce | OnFailure | BumpsTasksVersion | Source |\n\
+             | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
+        );
+        for r in RUNTIME_EVENTS_TABLE {
+            out.push_str(&format!(
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+                r.event,
+                r.mode,
+                r.producer,
+                r.consumer,
+                r.target_op,
+                r.coalesce,
+                r.on_failure,
+                if r.bumps_tasks_version { "yes" } else { "no" },
+                r.source
+            ));
+        }
+        out
+    }
+
+    fn render_resources_markdown() -> String {
+        let mut out = String::from(
+            "---\n\
+             module: resources\n\
+             mode: generated\n\
+             source_paths:\n\
+             \x20 - crates/ha-config/src/ontology_table.rs\n\
+             ---\n\
+             # Resources, Concurrency & Config\n\n\
+             ## Resources\n\n\
+             | Resource | Owner | ConcurrencyRule | AcquireAt | ReleaseAt | Recovery | Source |\n\
+             | --- | --- | --- | --- | --- | --- | --- |\n",
+        );
+        for r in RUNTIME_RESOURCES_TABLE {
+            out.push_str(&format!(
+                "| {} | {} | {} | {} | {} | {} | {} |\n",
+                r.resource,
+                r.owner,
+                r.concurrency_rule,
+                r.acquire_at,
+                r.release_at,
+                r.recovery,
+                r.source
+            ));
+        }
+        out.push_str(
+            "\n## Config\n\n\
+             | Key | Type | SourcePriority | Default | HotReload | Sensitive | Source |\n\
+             | --- | --- | --- | --- | --- | --- | --- |\n",
+        );
+        for c in RUNTIME_CONFIG_KEYS_TABLE {
+            out.push_str(&format!(
+                "| {} | {} | {} | {} | {} | {} | {} |\n",
+                c.key,
+                c.value_type,
+                c.source_priority,
+                c.default_val,
+                if c.hot_reload { "yes" } else { "no" },
+                c.sensitive,
+                c.source
+            ));
+        }
+        out
+    }
+
+    fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    collect_rs_files(&p, out);
+                } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
+                    out.push(p);
+                }
+            }
+        }
+    }
+
+    fn extract_called_first_str_arg<'a>(src: &'a str, fn_name: &str) -> Vec<&'a str> {
+        let mut found = Vec::new();
+        let needle = format!("{fn_name}(");
+        let mut rest = src;
+        while let Some(pos) = rest.find(&needle) {
+            rest = &rest[pos + needle.len()..];
+            let trimmed = rest.trim_start();
+            if let Some(after_quote) = trimmed.strip_prefix('"') {
+                if let Some(end_q) = after_quote.find('"') {
+                    found.push(&after_quote[..end_q]);
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn ontology_tables_have_existing_paths_event_coverage_and_zero_markdown_drift() {
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("workspace root")
+            .to_path_buf();
+
+        let mut obj_names = BTreeSet::new();
+        for r in ONTOLOGY_OBJECTS_TABLE {
+            assert!(obj_names.insert(r.object), "duplicate ontology object `{}`", r.object);
+            assert!(
+                repo_root.join(r.owner).exists(),
+                "ONTOLOGY_OBJECTS_TABLE `{}` owner path missing: {}",
+                r.object,
+                r.owner
+            );
+        }
+        for rel in ONTOLOGY_RELATIONS_TABLE {
+            assert!(obj_names.contains(rel.from), "relation from unknown object `{}`", rel.from);
+            assert!(obj_names.contains(rel.to), "relation to unknown object `{}`", rel.to);
+        }
+
+        let mut ev_names = BTreeSet::new();
+        for r in RUNTIME_EVENTS_TABLE {
+            assert!(ev_names.insert(r.event), "duplicate runtime event `{}`", r.event);
+            assert!(
+                repo_root.join(r.source).exists(),
+                "RUNTIME_EVENTS_TABLE `{}` source path missing: {}",
+                r.event,
+                r.source
+            );
+        }
+
+        let mut res_names = BTreeSet::new();
+        for r in RUNTIME_RESOURCES_TABLE {
+            assert!(res_names.insert(r.resource), "duplicate resource `{}`", r.resource);
+            assert!(repo_root.join(r.source).exists(), "resource source missing: {}", r.source);
+        }
+
+        let mut cfg_keys = BTreeSet::new();
+        for c in RUNTIME_CONFIG_KEYS_TABLE {
+            assert!(cfg_keys.insert(c.key), "duplicate config key `{}`", c.key);
+            assert!(repo_root.join(c.source).exists(), "config source missing: {}", c.source);
+        }
+
+        let mut rs_files = Vec::new();
+        collect_rs_files(&repo_root.join("crates/ha-runtime/src"), &mut rs_files);
+        collect_rs_files(&repo_root.join("crates/ha-server/src"), &mut rs_files);
+        for file in rs_files {
+            let content = std::fs::read_to_string(&file).expect("read rs file");
+            for fn_name in ["broadcast_update", "gateway_broadcast"] {
+                for ev_lit in extract_called_first_str_arg(&content, fn_name) {
+                    assert!(
+                        ev_names.contains(ev_lit),
+                        "unregistered runtime event `{ev_lit}` in {} (must be declared in RUNTIME_EVENTS_TABLE)",
+                        file.display()
+                    );
+                }
+            }
+        }
+
+        let sync = std::env::var("HA_SYNC_TABLES").as_deref() == Ok("1");
+        for (rel_path, expected) in [
+            (".tables/objects.md", render_objects_markdown()),
+            (".tables/relations.md", render_relations_markdown()),
+            (".tables/events.md", render_events_markdown()),
+            (".tables/resources.md", render_resources_markdown()),
+        ] {
+            let full = repo_root.join(rel_path);
+            if sync {
+                std::fs::write(&full, &expected).expect("sync .tables file");
+            }
+            let actual = std::fs::read_to_string(&full).expect("read .tables file");
+            assert_eq!(
+                actual, expected,
+                "`{rel_path}` drifted from `ha_config::ontology_table` (run with HA_SYNC_TABLES=1 to sync)"
+            );
+        }
+    }
+}

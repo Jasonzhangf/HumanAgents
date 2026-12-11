@@ -1,7 +1,6 @@
 //! Owns HTTP/SSE and static-UI route assembly around the kernel runtime.
-//! build_router_with_options is the shared assembly entry for UI and headless routers.
-//! Handler, ACP, authentication, daemon, and node-proxy modules supply server behavior.
-//! Adapts Axum transport to ha-runtime; domain lifecycle orchestration stays in the runtime.
+//! `POST /api/op/{resource}/{id}` and `GET /api/query/{resource}/{view}` provide unified
+//! table-driven command/query gateways alongside external/SSE/static protocol endpoints.
 pub mod acp;
 pub mod auth;
 pub mod cli_client;
@@ -11,12 +10,12 @@ pub mod node_proxy;
 mod routes;
 
 use axum::middleware;
-use axum::routing::{any, get, patch, post};
+use axum::routing::{any, get, patch, post, put};
 use axum::Router;
-use tower_http::compression::Predicate;
 use ha_runtime::KernelRuntime;
 use std::path::PathBuf;
 use std::sync::Arc;
+use tower_http::compression::Predicate;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -48,95 +47,51 @@ pub fn build_router_with_options(
         .route("/api/approvals/inbox", get(routes::api::get_approvals_inbox))
         .with_state(approval_inbox_query);
     let main_router = Router::new()
+        // Unified declarative Command & Query tables
+        .route("/api/op/{resource}/{id}", post(routes::api::post_resource_op))
+        .route("/api/query/{resource}/{view}", get(routes::api::get_resource_query))
+        // ACP, Node Proxy & OTA protocol endpoints
+        .route("/acp", post(acp::post_acp_rpc))
+        .route("/acp/events", get(acp::get_acp_events))
         .route("/api/meta", get(acp::get_meta))
         .route("/api/nodes", get(node_proxy::get_nodes))
         .route("/api/nodes/metrics", get(node_proxy::get_nodes_metrics))
-        .route("/api/nodes/{node_id}", patch(node_proxy::patch_node))
         .route("/api/nodes/{node_id}/proxy/{*rest}", any(node_proxy::proxy_to_node))
-        .route("/api/nodes/{node_id}/rescue", post(node_proxy::post_node_rescue))
         .route("/api/nodes/{node_id}/upgrade", post(node_proxy::post_node_upgrade))
-        .route("/api/nodes/{node_id}/exec", post(node_proxy::post_node_exec))
         .route("/api/nodes/upgrade-all", post(node_proxy::post_nodes_upgrade_all))
-        .route("/api/daemon/releases", get(node_proxy::get_daemon_releases))
         .route("/api/daemon/releases/artifacts", get(node_proxy::list_release_artifacts))
-        .route(
-            "/api/daemon/releases/artifacts/{os}/{arch}",
-            axum::routing::put(node_proxy::put_release_artifact),
-        )
-        .route(
-            "/api/daemon/releases/download/{os}/{arch}",
-            get(node_proxy::download_release_artifact),
-        )
+        .route("/api/daemon/releases/artifacts/{os}/{arch}", put(node_proxy::put_release_artifact))
+        .route("/api/daemon/releases/download/{os}/{arch}", get(node_proxy::download_release_artifact))
         .route("/api/daemon/releases/ui-bundle", get(node_proxy::get_ui_bundle))
-        .route("/api/daemon/update/check", get(node_proxy::get_daemon_update_check))
         .route("/api/daemon/update/status", get(node_proxy::get_daemon_update_status))
         .route("/api/daemon/update/stage", post(node_proxy::post_daemon_update_stage))
         .route("/api/daemon/update/notify", post(node_proxy::post_daemon_update_notify))
         .route("/api/daemon/update/apply-restart", post(node_proxy::post_daemon_update_apply_restart))
         .route("/api/daemon/update/pull", post(node_proxy::post_daemon_update_pull))
         .route("/api/daemon/upgrade", post(node_proxy::post_daemon_upgrade))
-        .route("/api/daemon/lkg/promote", post(node_proxy::post_daemon_lkg_promote))
-        .route("/api/daemon/rollback", post(node_proxy::post_daemon_rollback))
-        .route("/api/daemon/rollback/reverse", post(node_proxy::post_daemon_rollback_reverse))
-        .route("/api/security/vault", get(node_proxy::get_security_vault))
-        .route(
-            "/api/security/vault/{device_key}",
-            axum::routing::put(node_proxy::put_security_vault_entry)
-                .delete(node_proxy::delete_security_vault_entry),
-        )
-        .route("/api/storage/retention", get(routes::api::get_storage_retention))
-        .route("/api/storage/retention/run", post(routes::api::post_storage_retention_run))
-        .route("/acp", post(acp::post_acp_rpc))
-        .route("/acp/events", get(acp::get_acp_events))
-        .route("/api/health", get(routes::api::health))
-        .route("/api/daemon/permissions", get(routes::api::get_daemon_permissions))
-        .route("/api/daemon/permissions/activate", post(routes::api::post_daemon_permission_activate))
-        .route("/api/daemon/permissions/complete", post(routes::api::post_daemon_permissions_complete))
-        .route("/api/daemon/restart", post(routes::api::post_daemon_restart))
-        .route("/api/cluster/status", get(routes::api::get_cluster_status))
-        .route("/api/cluster/promote", post(routes::api::post_cluster_promote))
+        // Cluster, QQBot, Patrol & Browser external/canvas endpoints
         .route("/api/cluster/envelope", post(routes::api::post_cluster_envelope))
-        .route("/api/cluster/ticket/dispatch", post(routes::api::post_cluster_ticket_dispatch))
-        .route("/api/cluster/ticket/receive", post(routes::api::post_cluster_ticket_receive))
-        .route("/api/cluster/ticket/report", post(routes::api::post_cluster_ticket_report))
         .route("/api/cluster/provider-error", post(routes::api::post_cluster_provider_error))
-        .route("/api/qqbot/status", get(routes::api::get_qqbot_status))
-        .route("/api/qqbot/targets", get(routes::api::get_qqbot_targets))
-        .route("/api/qqbot/qr/start", post(routes::api::post_qqbot_qr_start))
-        .route("/api/qqbot/qr/cancel", post(routes::api::post_qqbot_qr_cancel))
-        .route("/api/qqbot/pair/code", post(routes::api::post_qqbot_pair_code))
-        .route("/api/qqbot/gateway/start", post(routes::api::post_qqbot_gateway_start))
-        .route("/api/qqbot/gateway/stop", post(routes::api::post_qqbot_gateway_stop))
-        .route("/api/qqbot/bots/select", post(routes::api::post_qqbot_select_bot))
-        .route("/api/qqbot/bots/remove", post(routes::api::post_qqbot_remove_bot))
         .route("/api/qqbot/send", post(routes::api::post_qqbot_send))
         .route("/api/qqbot/inbound", post(routes::api::post_qqbot_inbound))
+        .route("/api/patrol/{project_id}/receive", post(routes::api::post_patrol_project_receive))
+        .route("/api/patrol/events", get(routes::api::get_patrol_events).post(routes::api::post_patrol_event))
+        .route("/api/browser/nodes", get(routes::api::get_browser_nodes))
+        .route("/api/browser/op", post(routes::api::post_browser_op))
+        .route("/api/browser/frame", get(routes::api::get_browser_frame))
+        .route("/api/browser/input", post(routes::api::post_browser_input))
+        .route("/api/browser/takeover-intent", post(routes::api::post_browser_takeover_intent))
+        // System, Governance, Providers & Workspaces external/blackbox endpoints
+        .route("/api/health", get(routes::api::health))
         .route("/api/liveness", get(routes::api::liveness))
         .route("/api/state/snapshot", get(routes::api::get_state_snapshot))
-        .route("/api/auth/session", get(routes::api::auth_session))
         .route("/api/runtime/status", get(routes::api::runtime_status))
+        .route("/api/dashboard", get(routes::api::runtime_status))
+        .route("/api/events", get(routes::api::sse_events))
         .route("/api/providers", get(routes::api::get_providers).post(routes::api::post_provider))
         .route("/api/providers/defaults", post(routes::api::post_provider_defaults))
-        .route("/api/providers/discover-models", post(routes::api::post_provider_discover_models))
-        .route("/api/providers/probe", post(routes::api::post_provider_probe))
         .route("/api/providers/health", get(routes::api::get_providers_health))
-        .route("/api/providers/health/probe", post(routes::api::post_providers_health_probe))
-        .route("/api/providers/{id}", axum::routing::delete(routes::api::delete_provider))
-        .route("/api/providers/{id}/oauth/start", post(routes::api::post_provider_oauth_start))
-        .route("/api/providers/{id}/oauth/import-local", post(routes::api::post_provider_oauth_import_local))
-        .route("/api/providers/{id}/oauth", axum::routing::delete(routes::api::delete_provider_oauth))
-        .route("/api/providers/{id}/quota", get(routes::api::get_provider_quota))
         .route("/api/stats/usage", get(routes::api::get_usage_stats))
-        .route(
-            "/api/stats/cache-known-patterns",
-            post(routes::api::post_known_cache_pattern),
-        )
-        .route(
-            "/api/stats/cache-known-patterns/{id}",
-            axum::routing::delete(routes::api::delete_known_cache_pattern),
-        )
-        .route("/api/stats/errors", get(routes::api::get_error_samples))
-        .route("/api/stats/dispatch", get(routes::api::get_dispatch_logs))
         .route("/api/system/metrics", get(routes::api::get_system_metrics))
         .route("/api/system/approval-matrix", get(routes::api::get_system_approval_matrix))
         .route("/api/system/dag-tables", get(routes::api::get_system_dag_tables))
@@ -148,145 +103,39 @@ pub fn build_router_with_options(
                 .put(routes::api::put_system_policy_table)
                 .delete(routes::api::delete_system_policy_table),
         )
-        .route(
-            "/api/system/policy-audit",
-            get(routes::api::get_system_policy_audit),
-        )
-        .route(
-            "/api/projects/{project_id}/policy-table",
-            axum::routing::put(routes::api::put_project_policy_table),
-        )
-        .route("/api/system/power-mode", axum::routing::put(routes::api::put_system_power_mode))
-        .route("/api/runtime/mode", post(routes::api::set_runtime_mode))
-        .route("/api/runtime/logging", post(routes::api::set_runtime_logging))
-        .route(
-            "/api/runtime/startup-gate",
-            get(routes::api::get_startup_gate),
-        )
-        .route(
-            "/api/runtime/startup-gate/resolve",
-            post(routes::api::post_startup_gate_resolve),
-        )
-        .route("/api/runtime/pause-state", get(routes::api::get_pause_state))
-        .route("/api/dashboard", get(routes::api::runtime_status))
-        .route("/api/scope/status", get(routes::api::scope_status))
-        .route("/api/inbox", get(routes::api::get_agent_inbox))
-        .route("/api/inbox/claim", post(routes::api::post_agent_inbox_claim))
-        .route("/api/inbox/complete", post(routes::api::post_agent_inbox_complete))
-        .route("/api/events", get(routes::api::sse_events))
-        .route("/api/fs/dirs", get(routes::api::get_fs_dirs))
+        .route("/api/system/policy-audit", get(routes::api::get_system_policy_audit))
+        .route("/api/projects/{project_id}/policy-table", put(routes::api::put_project_policy_table))
+        .route("/api/system/power-mode", put(routes::api::put_system_power_mode))
+        .route("/api/safety-guard", get(routes::api::get_safety_guard).put(routes::api::put_safety_guard))
         .route("/api/workspaces", get(routes::api::get_workspaces).post(routes::api::post_workspace))
-        .route(
-            "/api/workspaces/{id}",
-            patch(routes::api::patch_workspace).delete(routes::api::delete_workspace),
-        )
+        .route("/api/workspaces/{id}", patch(routes::api::patch_workspace).delete(routes::api::delete_workspace))
         .route("/api/workspaces/{id}/projects", post(routes::api::post_workspace_project))
-        .route(
-            "/api/projects/{id}",
-            patch(routes::api::patch_project).delete(routes::api::delete_project),
-        )
-        .route("/api/projects/{id}/overview", get(routes::api::get_project_overview))
-        .route("/api/system/reconcile-states", post(routes::api::post_system_reconcile_states))
+        .route("/api/projects/{id}", patch(routes::api::patch_project).delete(routes::api::delete_project))
+        // Agents, Memory, Bugs, Designs & Tasks core contract endpoints
         .route("/api/agents/{key}/state", get(routes::api::get_agent_state))
         .route("/api/agents/{key}/debug-context", get(routes::api::get_agent_debug_context))
-        .route("/api/agents/{key}/comm", post(routes::api::post_agent_comm))
-        .route(
-            "/api/agents/{key}/paths",
-            get(routes::api::get_agent_paths).post(routes::api::post_agent_paths),
-        )
-        .route("/api/op/{resource}/{id}", post(routes::api::post_resource_op))
+        .route("/api/agents/{key}/paths", get(routes::api::get_agent_paths))
         .route("/api/memory/pending", get(routes::api::get_memory_pending))
-        .route("/api/memory/stored", get(routes::api::get_memory_stored))
-        .route("/api/memory/reconcile", get(routes::api::get_memory_reconcile))
-        .route("/api/memory/reconcile/run", post(routes::api::post_memory_reconcile_run))
+        .route("/api/memory/rejection-reflection/flush", post(routes::api::post_memory_rejection_reflection_flush))
         .route("/api/bugs", get(routes::api::get_bugs).post(routes::api::post_bug))
-        .route("/api/designs", get(routes::api::list_designs).post(routes::api::post_design))
-        .route("/api/designs/{design_id}", get(routes::api::get_design))
-        .route("/api/designs/{design_id}/document", get(routes::api::get_design_document))
-        .route("/api/bugs/dispatch", post(routes::api::post_bugs_dispatch))
         .route("/api/bugs/{id}/reopen", post(routes::api::post_bug_reopen))
         .route("/api/bugs/{id}/update", post(routes::api::post_bug_update))
-        .route("/api/files/read", get(routes::api::get_file_read))
-        .route("/api/files/open", post(routes::api::post_file_open))
-        .route(
-            "/api/memory/rejection-reflection/flush",
-            post(routes::api::post_memory_rejection_reflection_flush),
-        )
-        .route("/api/backups/daily", get(routes::api::get_daily_backups))
-        .route("/api/backups/daily/run", post(routes::api::post_daily_backup_run))
-        .route(
-            "/api/backups/daily/{date}/restore",
-            post(routes::api::post_daily_backup_restore),
-        )
-        .route("/api/approvals", get(routes::api::get_approvals))
-        .route(
-            "/api/tasks/{id}/approval/audit",
-            post(routes::api::post_approval_audit),
-        )
-        .route(
-            "/api/approvals/inbox/resolve",
-            post(routes::api::post_approvals_inbox_resolve),
-        )
-        .route("/api/checkpoints/search", get(routes::api::get_checkpoints_search))
-        .route("/api/checkpoints/prune", post(routes::api::post_checkpoints_prune))
+        .route("/api/designs/{design_id}/document", get(routes::api::get_design_document))
         .route("/api/tasks", get(routes::api::list_tasks).post(routes::api::create_task))
-        .route("/api/tasks/archived", get(routes::api::get_archived_tasks))
         .route("/api/tasks/{id}", get(routes::api::get_task))
         .route("/api/tasks/{id}/close", post(routes::api::post_task_close))
         .route("/api/tasks/{id}/kernel-tool", post(routes::api::post_task_kernel_tool))
-        .route("/api/tasks/{id}/detail/{detail_id}", get(routes::api::get_task_detail))
         .route("/api/tasks/{id}/approval", post(routes::api::post_task_approval))
-        .route("/api/tasks/{id}/escalate", post(routes::api::post_task_escalate))
-        .route("/api/auditor/dispatch", post(routes::api::post_auditor_dispatch))
-        .route("/api/tasks/batch-review", post(routes::api::post_batch_review_tasks))
+        .route("/api/tasks/{id}/approval/audit", post(routes::api::post_approval_audit))
         .route("/api/tasks/{id}/audit", post(routes::api::post_task_audit))
         .route("/api/tasks/{id}/stop", post(routes::api::stop_task))
-        .route("/api/runtime/stop-all", post(routes::api::post_runtime_stop_all))
-        .route("/api/runtime/resume-all", post(routes::api::post_runtime_resume_all))
-        .route("/api/runtime/stop-agent", post(routes::api::post_runtime_stop_agent))
-        .route("/api/zterm/status", get(routes::api::get_zterm_status))
-        .route("/api/zterm/machines", get(routes::api::get_zterm_machines))
-        .route("/api/web/routes", get(routes::api::get_web_routes))
-        .route("/api/web/search", post(routes::api::post_web_search))
-        .route("/api/web/fetch", post(routes::api::post_web_fetch))
-        .route("/api/web/cleanup", post(routes::api::post_web_cleanup))
-        .route("/api/zterm/login", post(routes::api::post_zterm_login))
-        .route("/api/patrol-jobs", get(routes::api::get_patrol_jobs).post(routes::api::post_patrol_job))
-        .route("/api/patrol-jobs/{id}", axum::routing::patch(routes::api::patch_patrol_job))
-        .route("/api/patrol-jobs/{id}/trigger", post(routes::api::post_patrol_job_trigger))
-        .route("/api/patrol/{project_id}/receive", post(routes::api::post_patrol_project_receive))
-        .route("/api/patrol/events", get(routes::api::get_patrol_events).post(routes::api::post_patrol_event))
-        .route("/api/patrol/comparator/run", post(routes::api::post_patrol_comparator_run))
-        .route("/api/patrol/sources", get(routes::api::get_patrol_sources).post(routes::api::post_patrol_source))
-        .route("/api/patrol/sources/{id}", axum::routing::delete(routes::api::delete_patrol_source))
-        .route("/api/patrol/silences", get(routes::api::get_patrol_silences).post(routes::api::post_patrol_silence))
-        .route("/api/safety-guard", get(routes::api::get_safety_guard).put(routes::api::put_safety_guard))
-        .route("/api/config/playground", get(routes::api::get_playground_config).put(routes::api::put_playground_config))
-        .route("/api/safety-guard/reset", post(routes::api::post_safety_guard_reset))
-        .route("/api/safety-guard/test", post(routes::api::post_safety_guard_test))
-        .route("/api/zterm/logout", post(routes::api::post_zterm_logout))
-        .route("/api/browser/nodes", get(routes::api::get_browser_nodes))
-        .route("/api/browser/sessions", get(routes::api::get_browser_sessions))
-        .route("/api/browser/op", post(routes::api::post_browser_op))
-        .route("/api/browser/frame", get(routes::api::get_browser_frame))
-        .route("/api/browser/input", post(routes::api::post_browser_input))
-        .route("/api/browser/takeover-intent", post(routes::api::post_browser_takeover_intent))
         .route("/api/tasks/{id}/resume", post(routes::api::resume_task))
         .route("/api/tasks/{id}/reopen", post(routes::api::reopen_task))
         .route("/api/tasks/{id}/steer", post(routes::api::steer_task))
-        .route("/api/tasks/{id}/checkpoints", get(routes::api::get_checkpoints))
         .route("/api/tasks/{id}/journal", get(routes::api::get_journal))
-        .route("/api/tasks/{id}/trace", get(routes::api::get_trace))
         .route("/api/chat", post(routes::api::post_chat))
         .route("/api/chat/history", get(routes::api::get_chat_history))
-        .route("/api/chat/queue", get(routes::api::get_chat_queue))
-        .route("/api/chat/queue/merge", post(routes::api::post_chat_queue_merge))
-        .route(
-            "/api/chat/queue/{id}",
-            axum::routing::patch(routes::api::patch_chat_queue_item)
-                .delete(routes::api::delete_chat_queue_item),
-        )
-        .route("/api/settings/busy-input-mode", post(routes::api::set_busy_input_mode))
+        // Static UI bundle
         .route("/", get(routes::ui::serve_index))
         .route("/app.js", get(routes::ui::serve_app_js))
         .route("/styles.css", get(routes::ui::serve_styles_css))
