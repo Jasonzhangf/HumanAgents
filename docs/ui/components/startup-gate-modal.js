@@ -1,14 +1,11 @@
 /**
- * Global startup restart-storm inference gate modal component.
- * Renders and resolves the single global pause/resume confirmation dialog via apiClient.
+ * Components layer: sole owner of the global restart-storm startup inference gate modal.
  */
 
-import { apiClient } from '../api/client.js';
-
-export function syncStartupGateModal(gate, { onResolved } = {}) {
+export function syncStartupGateModal(gate, { apiClient, refreshAll }) {
   const existing = document.getElementById('startup-gate-modal');
   if (!gate || !gate.paused) {
-    if (existing) existing.remove();
+    existing?.remove();
     return;
   }
   const reasonText = gate.reason
@@ -45,21 +42,18 @@ export function syncStartupGateModal(gate, { onResolved } = {}) {
     const pauseBtn = overlay.querySelector('button[data-startup-gate-choice="pause"]');
     const resumeBtn = overlay.querySelector('button[data-startup-gate-choice="resume"]');
     const errEl = overlay.querySelector('.startup-gate-err');
-    if (errEl) {
-      errEl.style.display = 'none';
-      errEl.textContent = '';
-    }
+    if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
     for (const b of overlay.querySelectorAll('button')) b.disabled = true;
     btn.textContent = allow ? '正在恢复推理...' : '保持空闲中...';
     try {
       await apiClient.resolveStartupGate(allow);
       overlay.remove();
-      onResolved?.();
+      void refreshAll();
     } catch (err) {
       const latest = await apiClient.getStartupGate().catch(() => null);
-      if (latest && latest.gate && !latest.gate.paused) {
+      if (latest?.gate && !latest.gate.paused) {
         overlay.remove();
-        onResolved?.();
+        void refreshAll();
         return;
       }
       if (pauseBtn) { pauseBtn.disabled = false; pauseBtn.textContent = '暂不推理（保持空闲）'; }

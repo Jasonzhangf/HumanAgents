@@ -515,13 +515,6 @@ impl KernelRuntime {
         entries
     }
 
-    pub fn read_checkpoint_index_layers(
-        &self,
-        task_id: &str,
-    ) -> Vec<ha_types::CheckpointIndexLayer> {
-        self.store.get_checkpoint_index_layers(task_id)
-    }
-
     pub(crate) fn file_stamp(path: &std::path::Path) -> Option<(u64, u128)> {
         let meta = std::fs::metadata(path).ok()?;
         let modified_nanos = meta
@@ -978,12 +971,6 @@ impl KernelRuntime {
             .safety_guard = cfg.clone();
         self.broadcast_update("safety_guard.updated", json!({ "enabled": cfg.enabled }));
         Ok(cfg)
-    }
-
-    pub fn reset_safety_guard(&self) -> ha_types::SafetyGuardConfig {
-        let def = ha_types::SafetyGuardConfig::default();
-        let _ = self.set_safety_guard(def.clone());
-        def
     }
 
     pub fn get_runtime_policy_overrides(&self) -> ha_operators::fsm::RuntimePolicyTableOverride {
@@ -1572,7 +1559,6 @@ mod tests {
                 .unwrap_or(false),
             "the forged approval must leave the request waiting on the real human layer"
         );
-
 
         // Human approval resolves it with an explicit "deletion not granted, stop retrying" directive.
         let after_human_approve = rt

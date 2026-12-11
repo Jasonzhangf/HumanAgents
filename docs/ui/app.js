@@ -1,22 +1,30 @@
 /**
- * App composition layer: sole owner of root DOM setup, view routing shell, and UI startup wiring.
- * No exports; boots the shared state, views, event coordinators, and node connection pool.
+ * App composition layer: thin table-driven root DOM wiring, view router, and runtime boot.
+ * Delegates view routing to OVERVIEW_VIEW_ROUTE_TABLE / UI_VIEW_SHELL_TABLE and sync to runtime-sync.js.
  */
 
-import { apiClient } from './api/client.js';
-import { resolveUiViewShell } from './operators/ui-route-table.js';
+import {
+  apiClient,
+  buildDaemonUrl,
+  getDaemonBaseUrl,
+  getDaemonToken,
+  setDaemonBaseUrl,
+  setDaemonToken,
+  setActiveRouteBaseUrl,
+} from './api/client.js';
+import { configureRemoteAuthModal } from './operators/remote-auth-guard.js';
+import { resolveUiViewShell, resolveOverviewViewRoute } from './operators/ui-route-table.js';
 import { createSingleExitRenderer } from './operators/ui-state-dag.js';
+import { createRuntimeSyncController } from './operators/runtime-sync.js';
 import { createNodePool } from './api/node-pool.js';
 import { state, findCurrentSelection } from './state/store.js';
-import { formatElapsed } from './operators/checkpoint-view.js';
-import { tickLiveActivityTimers } from './operators/task-activity.js';
 import { renderSidebar } from './views/sidebar-view.js';
 import { computeStatusSnapshot, selectAgentStatus } from './operators/status-selector.js';
 import { renderChat, renderTaskPills, syncProviderSelector } from './views/session-view.js';
 import { registerDomEvents } from './dom-events.js';
 import { installMobileSelectSheet } from './components/mobile-select-sheet.js';
+import { syncStartupGateModal } from './components/startup-gate-modal.js';
 import { initOtaUpdater } from './operators/ota-updater.js';
-import { createAppSyncCoordinator } from './operators/app-sync.js';
 import {
   isTaskActiveRun,
   isTaskWaiting,
@@ -30,17 +38,9 @@ function loadChunk(spec) {
 }
 const lazyOpenPanel = async (...args) => (await loadChunk('./views/inspector-panels.js')).openPanel(...args);
 const lazyClosePanel = async (...args) => (await loadChunk('./views/inspector-panels.js')).closePanel(...args);
-const lazyRenderTaskHistory = async (...args) => (await loadChunk('./views/task-history-view.js')).renderTaskHistoryView(...args);
-const lazyRenderProjectOverview = async (...args) => (await loadChunk('./views/project-overview.js')).renderProjectOverview(...args);
-const lazyRenderGlobalDashboard = async (...args) => (await loadChunk('./views/global-dashboard.js')).renderGlobalDashboardView(...args);
-const lazyRenderUsageStats = async (...args) => (await loadChunk('./views/stats-view.js')).renderUsageStatsView(...args);
-const lazyRenderRemoteMonitor = async (...args) => (await loadChunk('./views/remote-monitor-view.js')).renderRemoteMonitorView(...args);
-const lazyRenderMemoryApprovals = async (...args) => (await loadChunk('./views/memory-approvals.js')).renderMemoryApprovalsView(...args);
-const lazyRenderApprovalInbox = async (...args) => (await loadChunk('./views/approval-inbox.js')).renderApprovalInboxView(...args);
 const lazyRenderDebugPane = async (...args) => (await loadChunk('./views/debug-pane.js')).renderDebugPane(...args);
 const lazyOpenSettingsModal = async (...args) => (await loadChunk('./components/settings-modal.js')).openSettingsModal(...args);
 const lazyOpenVaultModal = async (...args) => (await loadChunk('./components/vault-modal.js')).openVaultModal(...args);
-const lazyRenderTaskView = async (el, taskId) => (await loadChunk('./views/task-view.js')).renderTaskView(el, taskId);
 
 window.__HA_APP_BOOTED__ = true;
 void apiClient.getUiSchema().then((schema) => {
@@ -69,8 +69,9 @@ Object.assign(state, {
 });
 const nodePool = createNodePool();
 
-function showOverviewShell(hideAgentControls = true) {
+function showOverviewShell(hideAgentControls = true, toggleBtnLabel = null) {
   els.toggleRuntimeBtn.classList.toggle('hidden', hideAgentControls);
+  if (toggleBtnLabel) els.toggleRuntimeBtn.textContent = toggleBtnLabel;
   for (const b of document.querySelectorAll('.tool-tab')) b.classList.toggle('hidden', hideAgentControls);
   els.debugBarEl.classList.add('hidden');
   els.debugPaneEl?.classList.add('hidden');
@@ -79,7 +80,7 @@ function showOverviewShell(hideAgentControls = true) {
   els.projectOverviewEl.classList.remove('hidden');
 }
 
-let refreshAllRef = async () => {};
+let runtimeSync = null;
 
 function renderView() {
   if (state.viewMode !== 'memory-approvals' && state.hasUnflushedMemoryRejections) {
@@ -91,84 +92,29 @@ function renderView() {
   if (agent && !state.agentKey) state.agentKey = agent.key;
   const cwd = ws ? ws.cwd : (proj?.cwd || '');
 
-  if (state.viewMode === 'global-dashboard') {
-    els.headerTitleEl.textContent = '全局 Dashboard · 全项目运行总览';
-    els.livenessBadgeEl.textContent = '跨项目聚合视图';
-    els.headerCwdEl.textContent = '独立于 CEO 自身任务与项目 Board';
-    showOverviewShell(true);
-    void lazyRenderGlobalDashboard(els.projectOverviewEl);
-    return;
-  }
-  if (state.viewMode === 'usage-stats') {
-    els.headerTitleEl.textContent = '监控与用量 Dashboard · Token / CPU / 磁盘 / Provider 探活';
-    els.livenessBadgeEl.textContent = '实时资源 · Token · Provider 健康';
-    els.headerCwdEl.textContent = '实时展示本机 CPU、磁盘、内存、GPU、低功耗模式、Provider 探活与 Token 用量';
-    showOverviewShell(true);
-    void lazyRenderUsageStats(els.projectOverviewEl);
-    return;
-  }
-  if (state.viewMode === 'remote-monitor') {
-    els.headerTitleEl.textContent = '远程节点监控 · 实时 CPU / GPU / 低功耗控制';
-    els.livenessBadgeEl.textContent = '跨机实时监控 · 低功耗限流保活';
-    els.headerCwdEl.textContent = '统一展示本机与所有远程 Agent 的实时 CPU、GPU、内存、磁盘占用与低功耗模式配置';
-    showOverviewShell(true);
-    void lazyRenderRemoteMonitor(els.projectOverviewEl);
-    return;
-  }
-  if (state.viewMode === 'approval-inbox') {
-    els.headerTitleEl.textContent = '审批收件箱 · 全项目 Ticket 统一审批';
-    els.livenessBadgeEl.textContent = '单链单审批 · 一次提交';
-    els.headerCwdEl.textContent = '按项目与 Ticket 分组展示，支持单单多条逐项勾选后一次性审批';
-    showOverviewShell(true);
-    void lazyRenderApprovalInbox(els.projectOverviewEl);
-    return;
-  }
-  if (state.viewMode === 'memory-approvals') {
-    const wsLabel = ws?.name || String(proj?.name || 'Workspace').replace(/\s*项目$/, '');
-    els.headerTitleEl.textContent = state.memoryApprovalProjId ? `${wsLabel} / 记忆中心` : '全局总控处理中心 / 记忆中心';
-    els.livenessBadgeEl.textContent = '记忆中心';
-    els.headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
-    showOverviewShell(true);
-    void lazyRenderMemoryApprovals(els.projectOverviewEl, state.memoryApprovalProjId);
-    return;
-  }
-  if (state.viewMode === 'history') {
-    const isCeoHistory = state.historyScope?.kind === 'ceo';
-    const wsLabel = ws?.name || String(proj?.name || 'Workspace').replace(/\s*项目$/, '');
-    els.headerTitleEl.textContent = isCeoHistory ? '全局总控处理中心 / CEO 任务历史' : `${wsLabel} / 任务历史`;
-    els.livenessBadgeEl.textContent = isCeoHistory ? '总控进行中与历史任务' : 'Workspace 进行中与历史任务';
-    els.headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
-    showOverviewShell(true);
-    void lazyRenderTaskHistory(els.projectOverviewEl, state.historyScope);
-    return;
-  }
-  if (state.viewMode === 'task' && state.selectedTaskId) {
-    const tObj = (state.allTasks || []).find((x) => x.taskId === state.selectedTaskId)
-      || (state.tasks || []).find((x) => x.taskId === state.selectedTaskId);
-    els.headerTitleEl.textContent = `任务拆解 · ${tObj?.title || state.selectedTaskId}`;
-    els.livenessBadgeEl.textContent = '纯任务派发关系视图（不含会话）';
-    els.headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
-    showOverviewShell(true);
-    void lazyRenderTaskView(els.projectOverviewEl, state.selectedTaskId);
+  const overviewRoute = resolveOverviewViewRoute({
+    state, ws, proj, cwd,
+    containerEl: els.projectOverviewEl,
+    refreshAll: (...a) => runtimeSync.refreshAll(...a),
+  });
+  if (overviewRoute) {
+    const hdr = overviewRoute.resolveHeader({ state, ws, proj, cwd });
+    els.headerTitleEl.textContent = hdr.title;
+    els.livenessBadgeEl.textContent = hdr.badge;
+    els.headerCwdEl.textContent = hdr.cwd;
+    showOverviewShell(overviewRoute.hideAgentControls, overviewRoute.toggleBtnLabel);
+    const args = overviewRoute.resolveArgs({
+      state, proj, containerEl: els.projectOverviewEl,
+      refreshAll: (...a) => runtimeSync.refreshAll(...a),
+    });
+    void loadChunk(overviewRoute.moduleSpec).then((m) => m[overviewRoute.exportName](...args));
     return;
   }
 
   for (const b of document.querySelectorAll('.tool-tab')) b.classList.remove('hidden');
-
-  if (state.viewMode === 'project' && proj) {
-    const wsLabel = ws?.name || String(proj.name || '').replace(/\s*项目$/, '');
-    els.headerTitleEl.textContent = wsLabel;
-    els.headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
-    els.livenessBadgeEl.textContent = 'Workspace 总览';
-    els.toggleRuntimeBtn.classList.remove('hidden');
-    els.toggleRuntimeBtn.textContent = '进入显式 Agent';
-    showOverviewShell(false);
-    void lazyRenderProjectOverview(els.projectOverviewEl, proj, refreshAllRef);
-    return;
-  }
-
   els.toggleRuntimeBtn.classList.add('hidden');
   els.projectOverviewEl.classList.add('hidden');
+
   const shell = resolveUiViewShell({
     viewMode: state.viewMode,
     activePanel: state.activePanel,
@@ -178,32 +124,24 @@ function renderView() {
   els.agentSessionEl.classList.toggle('hidden', !shell.showAgentSession);
   const isUserInputAllowed = shell.showComposer;
   const hasRunning = isUserInputAllowed && state.tasks.some((t) => isTaskActiveRun(t) || isTaskWaiting(t));
-  const steerBtn = document.getElementById('steer-btn');
-  if (steerBtn) steerBtn.classList.toggle('hidden', !hasRunning);
+  document.getElementById('steer-btn')?.classList.toggle('hidden', !hasRunning);
   const busyBtn = document.getElementById('busy-input-mode-btn');
   if (busyBtn) {
-    const st = state.busyInputMode === 'steer';
-    busyBtn.textContent = st ? '直转 Steer' : '排队 Q';
-    busyBtn.classList.toggle('active-mode', st);
+    const isSteer = state.busyInputMode === 'steer';
+    busyBtn.textContent = isSteer ? '直转 Steer' : '排队 Q';
+    busyBtn.classList.toggle('active-mode', isSteer);
   }
   els.chatForm?.classList.toggle('hidden', !shell.showComposer);
   const roBar = document.getElementById('non-explicit-readonly-bar');
-  if (roBar) roBar.classList.toggle('hidden', !shell.showReadonlyBar);
+  roBar?.classList.toggle('hidden', !shell.showReadonlyBar);
 
   if (agent) {
     const scopeLabel = state.scopeType === 'global'
       ? (proj?.name || '全局总控处理中心')
       : (ws?.name || String(proj?.name || 'Workspace').replace(/\s*项目$/, ''));
-    els.headerTitleEl.textContent = state.activePanel === 'board'
-      ? `${scopeLabel} · Board`
-      : `${scopeLabel} / ${agent.name}`;
+    els.headerTitleEl.textContent = state.activePanel === 'board' ? `${scopeLabel} · Board` : `${scopeLabel} / ${agent.name}`;
     els.headerCwdEl.textContent = cwd ? `路径：${cwd}` : '';
-    const statusSnap = computeStatusSnapshot(
-      state.allTasks,
-      state.globalProjects,
-      state.workspaces,
-      state.authoritativeProjection,
-    );
+    const statusSnap = computeStatusSnapshot(state.allTasks, state.globalProjects, state.workspaces, state.authoritativeProjection);
     const agentStatus = selectAgentStatus(statusSnap, agent);
     els.livenessBadgeEl.textContent = `Runtime：${agentStatus.headerLabel} · 巡检：${agent.patrol?.intervalMinutes ?? 20} 分钟`;
     if (roBar && !isUserInputAllowed) {
@@ -216,7 +154,7 @@ function renderView() {
           state.viewMode = 'agent';
           state.agentKey = explicitAgent.key;
           state.selectedTaskId = null;
-          void refreshAllRef();
+          void runtimeSync.refreshAll();
         };
       }
     }
@@ -243,31 +181,32 @@ const appRenderer = createSingleExitRenderer({
   },
 });
 
-const syncCoordinator = createAppSyncCoordinator({
-  els,
+runtimeSync = createRuntimeSyncController({
+  apiClient,
+  buildDaemonUrl,
+  getDaemonBaseUrl,
+  getDaemonToken,
+  setDaemonBaseUrl,
+  setDaemonToken,
+  setActiveRouteBaseUrl,
+  configureRemoteAuthModal,
+  state,
+  findCurrentSelection,
   nodePool,
+  els,
   appRenderer,
-  renderChat,
   syncProviderSelector,
-  lazyOpenVaultModal,
-  lazyOpenSettingsModal,
+  renderChat: (agent) => renderChat(agent, { chatFeedEl: els.chatFeedEl, activeTasksEl: els.activeTasksEl }),
+  syncStartupGateModal,
+  openVaultModal: lazyOpenVaultModal,
+  openSettingsModal: lazyOpenSettingsModal,
 });
-refreshAllRef = syncCoordinator.refreshAll;
-
-setInterval(() => {
-  if (document.hidden) return;
-  for (const el of document.querySelectorAll('.live-timer[data-started-at]')) {
-    const ts = el.getAttribute('data-started-at');
-    if (ts) el.textContent = formatElapsed(ts);
-  }
-  tickLiveActivityTimers();
-}, 200);
 
 registerDomEvents({
   els,
   nodePool,
-  refreshAll: syncCoordinator.refreshAll,
-  refreshRemoteNodeSnapshot: syncCoordinator.refreshRemoteNodeSnapshot,
+  refreshAll: runtimeSync.refreshAll,
+  refreshRemoteNodeSnapshot: runtimeSync.refreshRemoteNodeSnapshot,
   renderView: () => { void appRenderer.schedule(['main'], { immediate: true }); },
   renderSidebar: () => { void appRenderer.schedule(['sidebar'], { immediate: true }); },
   renderChat: (agent) => renderChat(agent, { chatFeedEl: els.chatFeedEl, activeTasksEl: els.activeTasksEl }),
@@ -278,9 +217,9 @@ registerDomEvents({
 
 document.addEventListener('click', (ev) => {
   const clampEl = ev.target?.closest?.('.card-clamp-2');
-  if (!clampEl) return;
-  if (ev.target?.closest?.('a, button, input, textarea, select')) return;
-  clampEl.classList.toggle('is-expanded');
+  if (clampEl && !ev.target?.closest?.('a, button, input, textarea, select')) {
+    clampEl.classList.toggle('is-expanded');
+  }
 });
 
-syncCoordinator.start();
+runtimeSync.start();

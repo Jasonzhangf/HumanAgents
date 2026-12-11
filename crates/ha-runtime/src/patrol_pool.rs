@@ -66,12 +66,6 @@ impl KernelRuntime {
         self.config.data_root.join(PATROL_SILENCE_FILE)
     }
 
-    pub fn list_patrol_sources(&self) -> Vec<PatrolSourceConfig> {
-        load_json_map::<PatrolSourceConfig>(&self.patrol_sources_path())
-            .into_values()
-            .collect()
-    }
-
     /// Registers or updates an external patrol source (external/human configuration only).
     /// Enforces `MIN_PATROL_SILENCE_SECS` floor on `silence_secs`.
     pub fn upsert_patrol_source(&self, mut cfg: PatrolSourceConfig) -> Result<PatrolSourceConfig, KernelError> {
@@ -106,17 +100,6 @@ impl KernelRuntime {
         save_json_map(&path, &map);
         self.broadcast_update("patrol.sources_updated", json!({ "sourceId": cfg.source_id }));
         Ok(cfg)
-    }
-
-    pub fn delete_patrol_source(&self, source_id: &str) -> bool {
-        let path = self.patrol_sources_path();
-        let mut map = load_json_map::<PatrolSourceConfig>(&path);
-        let removed = map.remove(source_id.trim()).is_some();
-        if removed {
-            save_json_map(&path, &map);
-            self.broadcast_update("patrol.sources_updated", json!({ "deletedSourceId": source_id }));
-        }
-        removed
     }
 
     pub fn list_patrol_event_pool(&self, source_id: Option<&str>) -> Vec<PatrolPoolEvent> {

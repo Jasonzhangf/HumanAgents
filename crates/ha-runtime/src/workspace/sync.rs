@@ -601,32 +601,11 @@ impl KernelRuntime {
             .save_success_logs
     }
 
-    pub fn set_save_success_logs(&self, enabled: bool) -> bool {
-        let (mode, overrides, busy_input_mode, stats_tz) = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            st.save_success_logs = enabled;
-            (st.sandbox_mode, st.project_overrides.clone(), st.busy_input_mode, st.stats_timezone.clone())
-        };
-        save_runtime_settings(&self.config.data_root, mode, &overrides, enabled, busy_input_mode, &stats_tz);
-        enabled
-    }
-
     pub fn busy_input_mode(&self) -> ha_types::BusyInputMode {
         self.state
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .busy_input_mode
-    }
-
-    pub fn set_busy_input_mode(&self, input_mode: ha_types::BusyInputMode) -> ha_types::BusyInputMode {
-        let (mode, overrides, save_logs, stats_tz) = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            st.busy_input_mode = input_mode;
-            (st.sandbox_mode, st.project_overrides.clone(), st.save_success_logs, st.stats_timezone.clone())
-        };
-        save_runtime_settings(&self.config.data_root, mode, &overrides, save_logs, input_mode, &stats_tz);
-        self.broadcast_update("settings.updated", serde_json::json!({ "busyInputMode": input_mode }));
-        input_mode
     }
 
     pub fn stats_timezone(&self) -> String {

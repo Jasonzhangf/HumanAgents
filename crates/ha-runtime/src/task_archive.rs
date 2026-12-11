@@ -339,45 +339,6 @@ impl KernelRuntime {
         dir_size_bytes(&self.config.data_root.join("tasks"))
     }
 
-    pub fn get_storage_retention_status(&self) -> Value {
-        let total_bytes = self.managed_sessions_bytes();
-        let limit_bytes = self.config.max_sessions_mb.saturating_mul(1024 * 1024);
-        let backup_dir = self
-            .config
-            .sessions_backup_dir
-            .as_ref()
-            .map(|p| p.display().to_string());
-        let backup_required_warning = limit_bytes > 0
-            && total_bytes >= limit_bytes
-            && self.config.sessions_backup_dir.is_none();
-        let warning_message = if backup_required_warning {
-            Some(format!(
-                "本地 sessions 占用已达到 {} MB（上限 {} MB / {:.1} GB），且尚未配置独立备份目录（[storage].sessions_backup_dir）。请立即配置备份目录以按天无损搬移备份，否则系统将按天移除最旧的 sessions。",
-                total_bytes / (1024 * 1024),
-                self.config.max_sessions_mb,
-                self.config.max_sessions_mb as f64 / 1024.0
-            ))
-        } else {
-            None
-        };
-        json!({
-            "ok": true,
-            "sessionRoot": self.config.session_root.display().to_string(),
-            "tasksRoot": self.config.data_root.join("tasks").display().to_string(),
-            "sessionsBackupDir": backup_dir,
-            "backupDirConfigured": self.config.sessions_backup_dir.is_some(),
-            "backupRequiredWarning": backup_required_warning,
-            "warningMessage": warning_message,
-            "totalBytes": total_bytes,
-            "totalMb": (total_bytes as f64 / (1024.0 * 1024.0) * 100.0).round() / 100.0,
-            "maxSessionsMb": self.config.max_sessions_mb,
-            "limitBytes": limit_bytes,
-            "autoArchiveAfterDays": self.config.auto_archive_after_days,
-            "summariesPath": self.evicted_summaries_path().display().to_string(),
-            "recentEvictedSummaries": self.list_evicted_task_summaries(20),
-        })
-    }
-
     /// Runs the configured two-tier storage retention sweep:
     /// 1) Auto-archive terminal tasks older than `auto_archive_after_days`.
     /// 2) When `session_root` exceeds `max_sessions_mb`, summarize and evict oldest terminal tasks

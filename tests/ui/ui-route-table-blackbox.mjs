@@ -128,3 +128,32 @@ for (const [facts, id] of SCROLL_MATRIX) {
 console.log(
   `PASS: ui-route-table blackbox matrix (${NAV_MATRIX.length} nav rows, ${SHELL_MATRIX.length} shell rows, 3 implicit focus rows)`
 );
+
+// Table 4: OVERVIEW_VIEW_ROUTE_TABLE & SSE_WINDOW_EVENT_TABLE & PROVIDER_KIND_TABLE
+import {
+  OVERVIEW_VIEW_ROUTE_TABLE,
+  SSE_WINDOW_EVENT_TABLE,
+  resolveOverviewViewRoute,
+} from '../../docs/ui/operators/ui-route-table.js';
+import {
+  PROVIDER_KIND_TABLE,
+  PROVIDER_ROLE_SLOT_TABLE,
+  makeEmptyProviderDraft,
+  normalizeProviderSavePayload,
+} from '../../docs/ui/operators/provider-kind-table.js';
+
+assert.equal(Object.keys(OVERVIEW_VIEW_ROUTE_TABLE).length, 8);
+assert.equal(resolveOverviewViewRoute({ state: { viewMode: 'global-dashboard' } })?.exportName, 'renderGlobalDashboardView');
+assert.equal(resolveOverviewViewRoute({ state: { viewMode: 'task', selectedTaskId: null } }), null, 'task route without selectedTaskId must fall through');
+assert.equal(resolveOverviewViewRoute({ state: { viewMode: 'task', selectedTaskId: 't-1' } })?.exportName, 'renderTaskView');
+assert.equal(SSE_WINDOW_EVENT_TABLE['providers.updated'], 'ha:providers-updated');
+assert.equal(SSE_WINDOW_EVENT_TABLE['daemon.update_ready'], 'ha:daemon-update-ready');
+
+assert.equal(Object.keys(PROVIDER_KIND_TABLE).length, 3);
+assert.equal(PROVIDER_ROLE_SLOT_TABLE.length, 9);
+const agyDraft = makeEmptyProviderDraft('agy');
+assert.equal(agyDraft.effort, 'medium');
+assert.equal(agyDraft.promptMode, 'humanagent');
+const codexPayload = normalizeProviderSavePayload({ id: 'c1', kind: 'codex-oauth', protocol: 'anthropic', models: ['gpt-5'] }, {});
+assert.equal(codexPayload.protocol, 'codex-responses');
+console.log('PASS: overview-route + sse-window-events + provider-kind-table blackbox assertions');

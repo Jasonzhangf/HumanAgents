@@ -1009,46 +1009,6 @@ impl KernelRuntime {
         }))
     }
 
-    /// Spawn N independent concurrent read-only Deep Audit (`SubagentRole::Auditor`) tasks in parallel
-    /// for a project (one dedicated audit task per checked dimension, no monolithic merge or serial queue).
-    pub fn dispatch_auditor_batch(
-        self: &std::sync::Arc<Self>,
-        project_id: &str,
-        workspace_cwd: Option<&str>,
-        items: &[(String, String)],
-    ) -> Result<Vec<crate::ProjectedTask>, KernelError> {
-        if items.is_empty() {
-            return Err(KernelError::Invalid("至少需要勾选 1 项审计维度".into()));
-        }
-        let pid = ha_types::canonical_project_id(project_id).to_string();
-        let audit_agent_key =
-            ha_types::agent_key_for_project(&pid, ha_types::ConsoleAgentRole::Auditor);
-        let resolved_cwd = workspace_cwd
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .or_else(|| self.find_project_cwd(&pid));
-        let mut created = Vec::with_capacity(items.len());
-        for (title, directive) in items {
-            let clean_title = title.trim();
-            let clean_dir = directive.trim();
-            if clean_title.is_empty() || clean_dir.is_empty() {
-                continue;
-            }
-            let task = self.spawn_deep_audit_task(
-                Some(Self::new_audit_task_id()),
-                format!("[深度审计] {clean_title}"),
-                clean_dir.to_string(),
-                Some(pid.clone()),
-                None,
-                resolved_cwd.clone(),
-                audit_agent_key.clone(),
-            )?;
-            created.push(task);
-        }
-        Ok(created)
-    }
-
     /// Spawn an independent read-only Deep Audit (`SubagentRole::Auditor`) for a Ticket.
     pub fn create_ticket_audit(
         self: &std::sync::Arc<Self>,
@@ -1193,12 +1153,9 @@ impl KernelRuntime {
         serde_json::from_str(&raw).unwrap_or_default()
     }
 
-    fn record_auto_dispatch_state(
+    fn mutate_auto_dispatch_state(
         &self,
-        proj_id: &str,
-        now_ms: i64,
-        count: usize,
-        ticket_ids: Vec<String>,
+        f: impl FnOnce(&mut BTreeMap<String, AutoDispatchProjectState>) -> bool,
     ) {
         let _guard = auto_dispatch_state_lock()
             .lock()
@@ -1208,34 +1165,7 @@ impl KernelRuntime {
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default();
-        map.insert(
-            proj_id.to_string(),
-            AutoDispatchProjectState {
-                last_dispatched_at_ms: now_ms,
-                last_dispatched_count: count,
-                ticket_ids,
-            },
-        );
-        if let Ok(bytes) = serde_json::to_vec_pretty(&map) {
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, bytes).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
-            }
-        }
-    }
-
-    /// Clears the persisted auto-dispatch cooldown for a project (e.g. when the user explicitly
-    /// toggles auto-dispatch ON so replenishment starts immediately).
-    pub fn clear_auto_dispatch_cooldown(&self, proj_id: &str) {
-        let _guard = auto_dispatch_state_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let path = self.auto_dispatch_state_path();
-        let mut map: BTreeMap<String, AutoDispatchProjectState> = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default();
-        if map.remove(proj_id).is_some() {
+        if f(&mut map) {
             if let Ok(bytes) = serde_json::to_vec_pretty(&map) {
                 let tmp = path.with_extension("json.tmp");
                 if std::fs::write(&tmp, bytes).is_ok() {
@@ -1243,6 +1173,31 @@ impl KernelRuntime {
                 }
             }
         }
+    }
+
+    fn record_auto_dispatch_state(
+        &self,
+        proj_id: &str,
+        now_ms: i64,
+        count: usize,
+        ticket_ids: Vec<String>,
+    ) {
+        self.mutate_auto_dispatch_state(|map| {
+            map.insert(
+                proj_id.to_string(),
+                AutoDispatchProjectState {
+                    last_dispatched_at_ms: now_ms,
+                    last_dispatched_count: count,
+                    ticket_ids,
+                },
+            );
+            true
+        });
+    }
+
+    /// Clears the persisted auto-dispatch cooldown for a project.
+    pub fn clear_auto_dispatch_cooldown(&self, proj_id: &str) {
+        self.mutate_auto_dispatch_state(|map| map.remove(proj_id).is_some());
     }
 
     fn effective_dispatch_pool_health_tier(
@@ -1473,26 +1428,29 @@ impl KernelRuntime {
                          4. 仅做只读排查与建单，不直接改代码，最后通过 `turn.end` 汇总本轮审计结论。",
                         proj.name, proj.id, active_bug_count, proj.auto_audit_bug_threshold, proj.id
                     );
-                    let cwd_opt = if proj.cwd.trim().is_empty() {
-                        None
-                    } else {
-                        Some(proj.cwd.as_str())
-                    };
-                    if let Ok(created) =
-                        self.dispatch_auditor_batch(&proj.id, cwd_opt, &[(title, directive)])
-                    {
-                        if let Some(first) = created.first() {
-                            self.last_auto_audit
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .insert(proj.id.clone(), Instant::now());
-                            audits_triggered.push(json!({
-                                "projectId": proj.id,
-                                "taskId": first.snapshot.task_id,
-                                "activeBugs": active_bug_count,
-                                "threshold": proj.auto_audit_bug_threshold,
-                            }));
-                        }
+                    let pid = ha_types::canonical_project_id(&proj.id).to_string();
+                    let resolved_cwd = (!proj.cwd.trim().is_empty())
+                        .then(|| proj.cwd.trim().to_string())
+                        .or_else(|| self.find_project_cwd(&pid));
+                    if let Ok(first) = self.spawn_deep_audit_task(
+                        Some(Self::new_audit_task_id()),
+                        format!("[深度审计] {title}"),
+                        directive,
+                        Some(pid),
+                        None,
+                        resolved_cwd,
+                        Self::resolve_auditor_agent_key(Some(&proj.id)),
+                    ) {
+                        self.last_auto_audit
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(proj.id.clone(), Instant::now());
+                        audits_triggered.push(json!({
+                            "projectId": proj.id,
+                            "taskId": first.snapshot.task_id,
+                            "activeBugs": active_bug_count,
+                            "threshold": proj.auto_audit_bug_threshold,
+                        }));
                     }
                 }
             }

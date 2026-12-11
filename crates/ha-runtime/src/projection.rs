@@ -1253,16 +1253,6 @@ impl KernelRuntime {
         ha_operators::dispatch_log_op::load_dispatch_events(self.data_root(), root_task_id, limit)
     }
 
-    /// Single-entry runtime facade for safety-guard dry-run evaluation.
-    pub fn test_safety_guard(&self, command: Option<&str>, path: Option<&str>) -> Option<String> {
-        let cfg = self.get_safety_guard();
-        let cmd_reason = command
-            .and_then(|c| ha_operators::tool_ops::detect_dangerous_shell_command_with_config(c, &cfg));
-        let path_reason = path
-            .and_then(|p| ha_operators::tool_ops::detect_dangerous_file_write(std::path::Path::new(p), &cfg));
-        cmd_reason.or(path_reason)
-    }
-
     /// Single-entry runtime facade for workspace instruction token breakdown.
     pub fn inspect_workspace_instructions(
         &self,

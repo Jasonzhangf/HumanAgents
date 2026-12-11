@@ -1,23 +1,25 @@
 /**
  * Components layer: sole owner of provider role default binding and update controls.
- * Exports createRoleDefaultsBinder for provider settings role configuration.
+ * Driven by PROVIDER_KIND_TABLE and PROVIDER_ROLE_SLOT_TABLE.
  */
+
+import {
+  PROVIDER_ROLE_SLOT_TABLE,
+  getProviderKindSpec,
+  hydrateProviderEditDraft,
+} from '../../../operators/provider-kind-table.js';
 
 export function createRoleDefaultsBinder(state) {
   const { apiClient, modal, renderModal, onChanged, stopOAuthPolling, shared, modelsForProvider } = state;
 
-  const bind = (result) => {
+  return (result) => {
     const pool = result.pool || [];
 
     const patchRowQuotaDom = (pid) => {
       const box = modal.querySelector(`[data-prov-quota-box="${CSS.escape(pid)}"]`);
-      if (box) {
-        box.innerHTML = state.renderQuotaBarHtml(state.rowQuotaMap[pid]);
-      }
+      if (box) box.innerHTML = state.renderQuotaBarHtml(state.rowQuotaMap[pid]);
       const btn = modal.querySelector(`[data-prov-row-quota="${CSS.escape(pid)}"]`);
-      if (btn) {
-        btn.disabled = Boolean(state.rowQuotaMap[pid]?.loading);
-      }
+      if (btn) btn.disabled = Boolean(state.rowQuotaMap[pid]?.loading);
     };
 
     const fetchRowQuota = async (pid, forceRefresh = false) => {
@@ -33,9 +35,9 @@ export function createRoleDefaultsBinder(state) {
     };
 
     for (const p of pool) {
-      const canFetchQuota = ((p.kind === 'codex-oauth' || p.kind === 'codex') && p.oauthStatus?.authorized)
-        || p.kind === 'agy';
-      if (canFetchQuota && !state.rowQuotaMap[p.id]) void fetchRowQuota(p.id, false);
+      if (getProviderKindSpec(p.kind).supportsQuota(p) && !state.rowQuotaMap[p.id]) {
+        void fetchRowQuota(p.id, false);
+      }
     }
 
     modal.querySelectorAll('[data-prov-row-quota]').forEach((btn) => {
@@ -59,7 +61,7 @@ export function createRoleDefaultsBinder(state) {
         const target = pool.find((x) => x.id === id);
         if (!target) return;
         const sel = modal.querySelector(`[data-prov-row-probe-model="${CSS.escape(id)}"]`);
-        const testModel = sel?.value || state.rowProbeModels[id] || target.model || modelsForProvider(pool, id)[0] || '';
+        const testModel = sel?.value || state.rowProbeModels[id] || target.model || modelsForProvider.call(state, pool, id)[0] || '';
         state.rowProbeModels[id] = testModel;
         state.rowProbeResults[id] = { running: true, model: testModel };
         await renderModal(result.data);
@@ -89,23 +91,10 @@ export function createRoleDefaultsBinder(state) {
         const id = btn.getAttribute('data-prov-edit');
         const target = pool.find((x) => x.id === id);
         if (!target) return;
+        const spec = getProviderKindSpec(target.kind);
         state.cardMode = 'edit';
         state.editingId = id;
-        state.draft = {
-          id: target.id,
-          kind: target.kind,
-          label: target.label || '',
-          enabled: target.enabled !== false,
-          protocol: target.protocol || (target.kind === 'codex-oauth' ? 'codex-responses' : 'responses'),
-          baseUrl: target.baseUrl || '',
-          apiKey: '',
-          hasApiKey: Boolean(target.hasApiKey),
-          models: modelsForProvider(pool, id),
-          headers: Object.entries(target.headers || {}).map(([k, v]) => ({ k, v })),
-          effort: target.effort || '',
-          promptMode: target.promptMode || (target.kind === 'agy' ? 'humanagent' : ''),
-          customSystemPrompt: target.customSystemPrompt || '',
-        };
+        state.draft = hydrateProviderEditDraft(target, modelsForProvider.call(state, pool, id));
         state.codexAuthState = target.oauthStatus || null;
         state.codexStep = target.oauthStatus?.authorized ? 3 : 2;
         state.probeSelectedModel = state.draft.models[0] || '';
@@ -114,7 +103,7 @@ export function createRoleDefaultsBinder(state) {
         state.showHeaders = state.draft.headers.length > 0;
         shared.feedbackText = '';
         await renderModal(result.data);
-        if ((target.kind === 'codex-oauth' || target.kind === 'codex') && target.oauthStatus?.authorized) {
+        if (spec.supportsOAuth && target.oauthStatus?.authorized) {
           await state.runDiscoverForDraft?.(false);
           await renderModal(result.data);
         }
@@ -131,7 +120,7 @@ export function createRoleDefaultsBinder(state) {
           state.routingDraft = null;
           shared.feedbackText = `已${target.enabled === false ? '启用' : '停用'} ${id} 并写入 config.toml。`;
           await renderModal(next);
-          if (onChanged) await onChanged();
+          await onChanged?.();
         } catch (err) {
           shared.feedbackText = `更新失败：${err?.message || err}`;
           await renderModal(null);
@@ -153,7 +142,7 @@ export function createRoleDefaultsBinder(state) {
           state.routingDraft = null;
           shared.feedbackText = `已移除 ${id}。`;
           await renderModal(next);
-          if (onChanged) await onChanged();
+          await onChanged?.();
         } catch (err) {
           shared.feedbackText = `移除失败：${err?.message || err}`;
           await renderModal(null);
@@ -163,14 +152,13 @@ export function createRoleDefaultsBinder(state) {
 
     const rebuildModelSelectInPlace = (selEl, availModels, selectedModel, emptyFallback) => {
       if (!selEl) return;
-      const opts = [
+      selEl.innerHTML = [
         `<option value="">${availModels.length > 0 ? `（默认：${state.esc(availModels[0])}）` : emptyFallback}</option>`,
         ...availModels.map((m) => `<option value="${state.esc(m)}" ${selectedModel === m ? 'selected' : ''}>${state.esc(m)}</option>`),
         ...(selectedModel && !availModels.includes(selectedModel)
           ? [`<option value="${state.esc(selectedModel)}" selected>${state.esc(selectedModel)} (自定义)</option>`]
           : []),
       ].join('');
-      selEl.innerHTML = opts;
       selEl.value = selectedModel || '';
     };
 
@@ -181,36 +169,19 @@ export function createRoleDefaultsBinder(state) {
         if (!state.routingDraft) return;
         if (slot === 'global') {
           state.routingDraft.defaultProvider = val;
-          const avail = modelsForProvider(pool, val);
+          const avail = modelsForProvider.call(state, pool, val);
           state.routingDraft.defaultModel = avail[0] || '';
-          rebuildModelSelectInPlace(
-            modal.querySelector('select[data-route-model="global"]'),
-            avail,
-            state.routingDraft.defaultModel,
-            '（跟随默认）',
-          );
-          // Also refresh any role slots that follow global default provider
-          for (const roleSlot of ['ceo', 'explicit', 'implicit', 'planner', 'worker', 'task_review', 'memory_review', 'auditor', 'patrol']) {
-            if (state.routingDraft[roleSlot] && !state.routingDraft[roleSlot].provider) {
-              rebuildModelSelectInPlace(
-                modal.querySelector(`select[data-route-model="${roleSlot}"]`),
-                avail,
-                state.routingDraft[roleSlot].model || '',
-                '（跟随默认）',
-              );
+          rebuildModelSelectInPlace(modal.querySelector('select[data-route-model="global"]'), avail, state.routingDraft.defaultModel, '（跟随默认）');
+          for (const { key } of PROVIDER_ROLE_SLOT_TABLE) {
+            if (state.routingDraft[key] && !state.routingDraft[key].provider) {
+              rebuildModelSelectInPlace(modal.querySelector(`select[data-route-model="${key}"]`), avail, state.routingDraft[key].model || '', '（跟随默认）');
             }
           }
         } else if (state.routingDraft[slot]) {
           state.routingDraft[slot].provider = val;
-          const effectiveProv = val || state.routingDraft.defaultProvider;
-          const avail = modelsForProvider(pool, effectiveProv);
+          const avail = modelsForProvider.call(state, pool, val || state.routingDraft.defaultProvider);
           state.routingDraft[slot].model = avail[0] || '';
-          rebuildModelSelectInPlace(
-            modal.querySelector(`select[data-route-model="${slot}"]`),
-            avail,
-            state.routingDraft[slot].model,
-            '（跟随默认）',
-          );
+          rebuildModelSelectInPlace(modal.querySelector(`select[data-route-model="${slot}"]`), avail, state.routingDraft[slot].model, '（跟随默认）');
         }
       });
     });
@@ -227,21 +198,19 @@ export function createRoleDefaultsBinder(state) {
     modal.querySelectorAll('[data-route-effort]').forEach((sel) => {
       sel.addEventListener('change', () => {
         const slot = sel.getAttribute('data-route-effort');
-        if (!state.routingDraft || !state.routingDraft[slot]) return;
-        state.routingDraft[slot].effort = sel.value;
+        if (state.routingDraft?.[slot]) state.routingDraft[slot].effort = sel.value;
       });
     });
 
     modal.querySelectorAll('[data-route-fb-prov]').forEach((sel) => {
       sel.addEventListener('change', () => {
         const slot = sel.getAttribute('data-route-fb-prov');
-        if (!state.routingDraft || !state.routingDraft[slot]) return;
+        if (!state.routingDraft?.[slot]) return;
         state.routingDraft[slot].fallbackProvider = sel.value;
         state.routingDraft[slot].fallbackModel = '';
-        const fbModels = modelsForProvider(pool, sel.value);
         rebuildModelSelectInPlace(
           modal.querySelector(`select[data-route-fb-model="${slot}"]`),
-          fbModels,
+          modelsForProvider.call(state, pool, sel.value),
           '',
           '（自动）',
         );
@@ -251,8 +220,7 @@ export function createRoleDefaultsBinder(state) {
     modal.querySelectorAll('[data-route-fb-model]').forEach((sel) => {
       sel.addEventListener('change', () => {
         const slot = sel.getAttribute('data-route-fb-model');
-        if (!state.routingDraft || !state.routingDraft[slot]) return;
-        state.routingDraft[slot].fallbackModel = sel.value;
+        if (state.routingDraft?.[slot]) state.routingDraft[slot].fallbackModel = sel.value;
       });
     });
 
@@ -271,32 +239,24 @@ export function createRoleDefaultsBinder(state) {
         if (slot?.fallbackModel) out.fallbackModel = slot.fallbackModel;
         return out;
       };
+      const subagentDefaults = {};
+      for (const { key } of PROVIDER_ROLE_SLOT_TABLE) {
+        subagentDefaults[key] = cleanSlot(state.routingDraft[key]);
+      }
       try {
         const next = await apiClient.updateProviderDefaults({
           defaultProvider: state.routingDraft.defaultProvider || '',
           defaultModel: state.routingDraft.defaultModel || '',
-          subagentDefaults: {
-            ceo: cleanSlot(state.routingDraft.ceo),
-            explicit: cleanSlot(state.routingDraft.explicit),
-            implicit: cleanSlot(state.routingDraft.implicit),
-            worker: cleanSlot(state.routingDraft.worker),
-            planner: cleanSlot(state.routingDraft.planner),
-            task_review: cleanSlot(state.routingDraft.task_review),
-            memory_review: cleanSlot(state.routingDraft.memory_review),
-            auditor: cleanSlot(state.routingDraft.auditor),
-            patrol: cleanSlot(state.routingDraft.patrol),
-          },
+          subagentDefaults,
         });
         state.routingDraft = null;
         shared.feedbackText = '✓ 已保存全局默认与子 Agent 角色路由（Provider + 模型）到 config.toml。';
         await renderModal(next);
-        if (onChanged) await onChanged();
+        await onChanged?.();
       } catch (err) {
         shared.feedbackText = `保存路由失败：${err?.message || err}`;
         await renderModal(null);
       }
     });
   };
-
-  return bind;
 }

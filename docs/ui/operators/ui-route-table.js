@@ -493,3 +493,126 @@ export function resolveSessionScrollIntent({ enteredNewSession = false, endedLiv
     Object.entries(row.when).every(([k, v]) => facts[k] === v),
   );
 }
+
+/**
+ * @table:ui_sse_window_events
+ * Declarative forwarding table from backend SSE event kinds to browser CustomEvents.
+ */
+export const SSE_WINDOW_EVENT_TABLE = Object.freeze({
+  'providers.updated': 'ha:providers-updated',
+  'daemon.update_ready': 'ha:daemon-update-ready',
+});
+
+const resolveWorkspaceLabel = (ws, proj) => ws?.name || String(proj?.name || 'Workspace').replace(/\s*项目$/, '');
+
+/**
+ * @table:ui_overview_routes
+ * Declarative overview view routing table replacing the 8-way imperative branch chain in app.js.
+ */
+export const OVERVIEW_VIEW_ROUTE_TABLE = Object.freeze({
+  'global-dashboard': Object.freeze({
+    moduleSpec: './views/global-dashboard.js',
+    exportName: 'renderGlobalDashboardView',
+    hideAgentControls: true,
+    resolveHeader: () => ({
+      title: '全局 Dashboard · 全项目运行总览',
+      badge: '跨项目聚合视图',
+      cwd: '独立于 CEO 自身任务与项目 Board',
+    }),
+    resolveArgs: ({ containerEl }) => [containerEl],
+  }),
+  'usage-stats': Object.freeze({
+    moduleSpec: './views/stats-view.js',
+    exportName: 'renderUsageStatsView',
+    hideAgentControls: true,
+    resolveHeader: () => ({
+      title: '监控与用量 Dashboard · Token / CPU / 磁盘 / Provider 探活',
+      badge: '实时资源 · Token · Provider 健康',
+      cwd: '实时展示本机 CPU、磁盘、内存、GPU、低功耗模式、Provider 探活与 Token 用量',
+    }),
+    resolveArgs: ({ containerEl }) => [containerEl],
+  }),
+  'remote-monitor': Object.freeze({
+    moduleSpec: './views/remote-monitor-view.js',
+    exportName: 'renderRemoteMonitorView',
+    hideAgentControls: true,
+    resolveHeader: () => ({
+      title: '远程节点监控 · 实时 CPU / GPU / 低功耗控制',
+      badge: '跨机实时监控 · 低功耗限流保活',
+      cwd: '统一展示本机与所有远程 Agent 的实时 CPU、GPU、内存、磁盘占用与低功耗模式配置',
+    }),
+    resolveArgs: ({ containerEl }) => [containerEl],
+  }),
+  'approval-inbox': Object.freeze({
+    moduleSpec: './views/approval-inbox.js',
+    exportName: 'renderApprovalInboxView',
+    hideAgentControls: true,
+    resolveHeader: () => ({
+      title: '审批收件箱 · 全项目 Ticket 统一审批',
+      badge: '单链单审批 · 一次提交',
+      cwd: '按项目与 Ticket 分组展示，支持单单多条逐项勾选后一次性审批',
+    }),
+    resolveArgs: ({ containerEl }) => [containerEl],
+  }),
+  'memory-approvals': Object.freeze({
+    moduleSpec: './views/memory-approvals.js',
+    exportName: 'renderMemoryApprovalsView',
+    hideAgentControls: true,
+    resolveHeader: ({ state, ws, proj, cwd }) => ({
+      title: state.memoryApprovalProjId ? `${resolveWorkspaceLabel(ws, proj)} / 记忆中心` : '全局总控处理中心 / 记忆中心',
+      badge: '记忆中心',
+      cwd: cwd ? `路径：${cwd}` : '',
+    }),
+    resolveArgs: ({ containerEl, state }) => [containerEl, state.memoryApprovalProjId],
+  }),
+  history: Object.freeze({
+    moduleSpec: './views/task-history-view.js',
+    exportName: 'renderTaskHistoryView',
+    hideAgentControls: true,
+    resolveHeader: ({ state, ws, proj, cwd }) => {
+      const isCeo = state.historyScope?.kind === 'ceo';
+      return {
+        title: isCeo ? '全局总控处理中心 / CEO 任务历史' : `${resolveWorkspaceLabel(ws, proj)} / 任务历史`,
+        badge: isCeo ? '总控进行中与历史任务' : 'Workspace 进行中与历史任务',
+        cwd: cwd ? `路径：${cwd}` : '',
+      };
+    },
+    resolveArgs: ({ containerEl, state }) => [containerEl, state.historyScope],
+  }),
+  task: Object.freeze({
+    when: ({ state }) => Boolean(state.selectedTaskId),
+    moduleSpec: './views/task-view.js',
+    exportName: 'renderTaskView',
+    hideAgentControls: true,
+    resolveHeader: ({ state, cwd }) => {
+      const tObj = (state.allTasks || []).find((x) => x.taskId === state.selectedTaskId)
+        || (state.tasks || []).find((x) => x.taskId === state.selectedTaskId);
+      return {
+        title: `任务拆解 · ${tObj?.title || state.selectedTaskId}`,
+        badge: '纯任务派发关系视图（不含会话）',
+        cwd: cwd ? `路径：${cwd}` : '',
+      };
+    },
+    resolveArgs: ({ containerEl, state }) => [containerEl, state.selectedTaskId],
+  }),
+  project: Object.freeze({
+    when: ({ proj }) => Boolean(proj),
+    moduleSpec: './views/project-overview.js',
+    exportName: 'renderProjectOverview',
+    hideAgentControls: false,
+    toggleBtnLabel: '进入显式 Agent',
+    resolveHeader: ({ ws, proj, cwd }) => ({
+      title: resolveWorkspaceLabel(ws, proj),
+      badge: 'Workspace 总览',
+      cwd: cwd ? `路径：${cwd}` : '',
+    }),
+    resolveArgs: ({ containerEl, proj, refreshAll }) => [containerEl, proj, refreshAll],
+  }),
+});
+
+export function resolveOverviewViewRoute(ctx) {
+  const route = OVERVIEW_VIEW_ROUTE_TABLE[ctx?.state?.viewMode];
+  if (!route) return null;
+  if (route.when && !route.when(ctx)) return null;
+  return route;
+}
