@@ -399,6 +399,46 @@ pub fn evaluate_comm_send_parent_policy(sender_role: ConsoleAgentRole) -> CommSe
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+pub enum ReviewWakeupRouteAction {
+    EnqueueTaskDirectly,
+    WakeTargetOwnerRuntime,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ReviewWakeupRouteRule {
+    pub holder_matches_owner: bool,
+    pub action: ReviewWakeupRouteAction,
+}
+
+/// @table:review_wakeup_routing
+/// Prevents waking an `:implicit` child task with an `:explicit` acceptance prompt when
+/// `effective_execution_holder(task) != target_owner` (which would re-enter `:implicit` and
+/// loop on `TASK_CLOSE_FORBIDDEN`).
+pub const REVIEW_WAKEUP_ROUTING_TABLE: &[ReviewWakeupRouteRule] = &[
+    ReviewWakeupRouteRule {
+        holder_matches_owner: true,
+        action: ReviewWakeupRouteAction::EnqueueTaskDirectly,
+    },
+    ReviewWakeupRouteRule {
+        holder_matches_owner: false,
+        action: ReviewWakeupRouteAction::WakeTargetOwnerRuntime,
+    },
+];
+
+pub fn evaluate_review_wakeup_route(
+    task_runtime_holder: &str,
+    target_owner: &str,
+) -> ReviewWakeupRouteAction {
+    let holder_matches_owner = task_runtime_holder.trim() == target_owner.trim();
+    REVIEW_WAKEUP_ROUTING_TABLE
+        .iter()
+        .find(|r| r.holder_matches_owner == holder_matches_owner)
+        .map(|r| r.action)
+        .unwrap_or(ReviewWakeupRouteAction::WakeTargetOwnerRuntime)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TaskOutcomeStatusBucket {
     Live,
     SucceededOrClosed,

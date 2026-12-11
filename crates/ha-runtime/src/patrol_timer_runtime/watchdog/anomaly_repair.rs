@@ -504,13 +504,6 @@ impl KernelRuntime {
                 "task.review_wakeup",
                 wm,
             );
-            // Append wakeup notice as append-only `task.input` instead of mutating `snap.directive`
-            // so the task's static prefix + directive + historical checkpoints remain KV-cache warm.
-            let mut inp = BTreeMap::new();
-            inp.insert("text".into(), Value::String(review_directive.clone()));
-            let _ = self
-                .store
-                .append(&self.store.journal_path(&task.task_id), "task.input", inp);
             let mut upd = BTreeMap::new();
             upd.insert(
                 "progressNote".into(),
@@ -530,7 +523,39 @@ impl KernelRuntime {
                 "task.review_wakeup",
                 json!({ "taskId": task.task_id, "owner": owner, "orphanFallback": is_orphan_fallback }),
             );
-            let _ = self.enqueue(&task.task_id);
+            let runtime_holder = ha_operators::fsm::effective_execution_holder(&task);
+            match ha_operators::fsm::evaluate_review_wakeup_route(runtime_holder, &owner) {
+                ha_operators::fsm::ReviewWakeupRouteAction::EnqueueTaskDirectly => {
+                    // Append wakeup notice as append-only `task.input` instead of mutating `snap.directive`
+                    // so the task's static prefix + directive + historical checkpoints remain KV-cache warm.
+                    let mut inp = BTreeMap::new();
+                    inp.insert("text".into(), Value::String(review_directive.clone()));
+                    let _ = self
+                        .store
+                        .append(&self.store.journal_path(&task.task_id), "task.input", inp);
+                    if let Some(rebuilt) = self.store.rebuild_task_snapshot(&task.task_id) {
+                        self.state
+                            .write()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .tasks
+                            .insert(task.task_id.clone(), rebuilt);
+                    }
+                    let _ = self.enqueue(&task.task_id);
+                }
+                ha_operators::fsm::ReviewWakeupRouteAction::WakeTargetOwnerRuntime => {
+                    let wakeup_kind = if is_orphan_fallback {
+                        "orphan_review_wakeup"
+                    } else {
+                        "review_wakeup"
+                    };
+                    let _ = self.wake_idle_ticket_holder(
+                        &owner,
+                        task.project_id.as_deref(),
+                        wakeup_kind,
+                        &review_directive,
+                    );
+                }
+            }
             woken_reviewers.push(task.task_id);
         }
 
