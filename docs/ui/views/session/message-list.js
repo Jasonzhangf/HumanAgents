@@ -26,6 +26,10 @@ import {
   isDesignRunning,
   isDesignWaitingHuman,
   resolveDesignStatusDisplay,
+  resolveTaskInputMeta,
+  sortTimelineItems,
+  formatTimelineTimestamp,
+  filterTimelineMessages,
 } from '../../operators/op-table.js';
 import { resolveImplicitSessionFocus, resolveLiveZoneDefaultOpen, resolveSessionSurface } from '../../operators/ui-route-table.js';
 
@@ -291,14 +295,15 @@ export function buildTaskJournalStreamView(focusedTask, entries = []) {
       </details>`);
     } else if (e.kind === 'task.waiting' && String(e.data?.question || e.data?.reason || '').trim()) {
       const qText = String(e.data.question || e.data.reason).trim();
-      const askTime = e.ts ? new Date(e.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+      const askTime = formatTimelineTimestamp(e.ts, 'time24');
       rows.push(`<div class="live-stream-steer"><span class="live-stream-steer-tag">发起确认 / 选项提问${askTime ? ` · ${esc(askTime)}` : ''}</span><div class="md-body">${renderMarkdown(qText)}</div></div>`);
-    } else if (e.kind === 'task.input' && (e.data?.isSteer || e.data?.isAnswer || Number(e.seq || 0) > 1)) {
-      const rawText = String(e.data?.rawUserText || e.data?.text || e.data?.input || '').trim();
+    } else if (e.kind === 'task.input' && (e.data?.isHumanOrigin || e.data?.isSteer || e.data?.isAnswer || Number(e.seq || 0) > 1)) {
+      const rawText = String(e.data?.rawUserText || e.data?.text || e.data?.input || e.data?.directive || '').trim();
       if (rawText) {
-        const steerTime = e.ts ? new Date(e.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
-        const tagLabel = e.data?.isSteer ? '用户 Steer 转向' : (e.data?.isAnswer ? '用户选择 / 回答' : '用户输入 / 补充');
-        rows.push(`<div class="live-stream-steer"><span class="live-stream-steer-tag">${tagLabel}${steerTime ? ` · ${esc(steerTime)}` : ''}</span><div class="md-body">${renderMarkdown(rawText)}</div></div>`);
+        const steerTime = formatTimelineTimestamp(e.ts, 'time24');
+        const inputMeta = resolveTaskInputMeta(e.data);
+        const tagCls = inputMeta.isInternal ? 'live-stream-steer-tag is-internal' : 'live-stream-steer-tag';
+        rows.push(`<div class="live-stream-steer"><span class="${tagCls}">${esc(inputMeta.label)}${steerTime ? ` · ${esc(steerTime)}` : ''}</span><div class="md-body">${renderMarkdown(rawText)}</div></div>`);
       }
     } else if (e.kind === 'task.retry' || e.kind === 'task.empty_response_retry' || e.kind === 'task.error') {
       const msg = e.data?.message || e.data?.error || e.data?.reason || e.kind;
@@ -384,10 +389,10 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
         ...nonDesignTasks.filter((t) => isLiveStatus(t.status)),
         ...nonDesignTasks.filter((t) => !isLiveStatus(t.status)).slice(0, 40),
       ];
-  const baseMessages = state.messages.filter((m) => !isInternalAgentSystemMessage(m) && !isBlankVisualMessage(m));
-  const visibleMessages = focusedTask
-    ? baseMessages.filter((m) => !m.data?.taskId || m.data.taskId === focusedTask.taskId)
-    : baseMessages;
+  const visibleMessages = filterTimelineMessages(state.messages, focusedTask, {
+    isInternal: isInternalAgentSystemMessage,
+    isBlank: isBlankVisualMessage,
+  });
   const explicitSibling = proj?.agents?.find((a) => a.role === 'explicit');
   const implicitRtBarHtml = isImplicitView
     ? `<div class="implicit-rt-bar">
@@ -437,9 +442,9 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     const upstreamJump = t.parentTaskId
       ? `<button type="button" class="subtle-btn" data-jump-callchain-task="${esc(t.parentTaskId)}">查看上游任务</button>`
       : `<button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>`;
-    const callerDate = t.createdAt ? new Date(t.createdAt) : null;
-    const callerTsHtml = (callerDate && !Number.isNaN(callerDate.getTime()))
-      ? `<span class="msg-channel-time" title="${esc(t.createdAt)}">派发 ${String(callerDate.getMonth() + 1).padStart(2, '0')}-${String(callerDate.getDate()).padStart(2, '0')} ${String(callerDate.getHours()).padStart(2, '0')}:${String(callerDate.getMinutes()).padStart(2, '0')}</span>`
+    const callerFormattedTs = formatTimelineTimestamp(t.createdAt, 'dateMinute');
+    const callerTsHtml = callerFormattedTs
+      ? `<span class="msg-channel-time" title="${esc(t.createdAt)}">派发 ${esc(callerFormattedTs)}</span>`
       : '';
     const isTruncated = /(?:\u2026|\.\.\.)\(truncated\)\s*$/.test(directive);
     const cachedFull = fullDirectiveCache.get(t.taskId);
@@ -469,12 +474,6 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     const createdMs = Date.parse(t.createdAt || '') || 0;
     syntheticCallerItems.push({ kind: 'message', sortMs: Math.max(0, createdMs - 2), order: -1, html });
   }
-  const roleRank = (item) => {
-    if (item.kind === 'task') return 1;
-    if (item.role === 'user') return 0;
-    if (item.role === 'system') return 2;
-    return 3;
-  };
   const latestTimelineMsgMs = visibleMessages.reduce((acc, m) => {
     const ts = Date.parse(m.ts || '') || 0;
     return ts > acc ? ts : acc;
@@ -486,7 +485,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const useUnifiedLiveZone = Boolean(isUserFacingAgent && !focusedTask);
   const timelineStableTasks = surface.showTaskCardsInTimeline ? stableTasks : [];
   const timelineLiveTasks = surface.showTaskCardsInTimeline && !useUnifiedLiveZone ? liveTasks : [];
-  const timeline = [
+  const timeline = sortTimelineItems([
     ...visibleMessages.map((m, idx) => {
       const sortMs = Date.parse(m.ts || '') || 0;
       const role = m.data?.role || 'system';
@@ -496,8 +495,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     ...timelineStableTasks.map((t, idx) => ({
       kind: 'task',
       role: 'task',
-      // Reflow completed task cards smoothly at their completion/update moment (just before
-      // any final spoken conclusion message), preserving chronological order after Live -> Stable transition.
+      isLive: false,
       sortMs: Math.max(0, (Date.parse(t.updatedAt || t.createdAt || '') || 0) - 1),
       order: idx,
       html: renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), {
@@ -507,17 +505,12 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     ...timelineLiveTasks.map((t, idx) => ({
       kind: 'task',
       role: 'task',
+      isLive: true,
       sortMs: Math.max(latestTimelineMsgMs + 1, Date.parse(t.updatedAt || t.createdAt || '') || Date.now()),
       order: timelineStableTasks.length + idx,
       html: `<div class="live-timeline-card"><div class="live-zone-head"><span class="pulse-dot"></span><span>${esc(isHumanApprovalRequired(t) ? '待审批' : '进行中')}</span></div>${renderTaskCardHtml(t, tasksWithSpokenConclusion.has(t.taskId), { expandLatestSummary: true, allowUserAction: isUserFacingAgent })}</div>`,
     })),
-  ].sort((a, b) => {
-    if (a.sortMs !== b.sortMs) return a.sortMs - b.sortMs;
-    const ra = roleRank(a);
-    const rb = roleRank(b);
-    if (ra !== rb) return ra - rb;
-    return a.order - b.order;
-  });
+  ]);
 
   const formatTimeGapLabel = (prevMs, curMs) => {
     if (!curMs || curMs <= 0) return '';

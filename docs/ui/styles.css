@@ -2350,6 +2350,7 @@ details.live-zone[open] .live-zone-fold-hint::after { content: '收起 ▾'; }
   margin: 4px 0;
 }
 .live-stream-steer-tag { display: inline-block; font-size: 11px; font-weight: 600; color: #34d399; margin-bottom: 3px; }
+.live-stream-steer-tag.is-internal { color: #fbbf24; }
 .live-stream-steer .md-body {
   display: -webkit-box;
   -webkit-box-orient: vertical;

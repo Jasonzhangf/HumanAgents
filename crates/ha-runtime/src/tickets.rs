@@ -1152,7 +1152,13 @@ impl KernelRuntime {
                 .unwrap_or(false);
             if should_wake {
                 let reopen_reason = format!("ticket.callback: {}", updated.ticket_id);
-                match self.wake_task_with_input(origin_tid, &cb_msg, &reopen_reason, None) {
+                match self.wake_task_with_input_with_source(
+                    origin_tid,
+                    &cb_msg,
+                    &reopen_reason,
+                    None,
+                    "ticket_wakeup",
+                ) {
                     Ok(true) => woke_origin = true,
                     Ok(false) => {}
                     Err(err) => {

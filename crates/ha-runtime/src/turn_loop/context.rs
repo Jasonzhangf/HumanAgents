@@ -179,13 +179,33 @@ impl KernelRuntime {
         let mut active_provider_notices: Vec<String> = Vec::new();
         for entry in &journal_entries[journal_scan_start..] {
             if entry.kind == "task.input" {
-                if let Some(txt) = entry.data.get("text").and_then(|v| v.as_str()) {
+                let src = entry.data.get("source").and_then(|v| v.as_str());
+                let is_steer = entry
+                    .data
+                    .get("isSteer")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let is_answer = entry
+                    .data
+                    .get("isAnswer")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let spec = ha_operators::fsm::classify_task_input_source(src, is_steer, is_answer);
+                if let Some(txt) = entry
+                    .data
+                    .get("text")
+                    .or_else(|| entry.data.get("directive"))
+                    .and_then(|v| v.as_str())
+                {
                     let t = txt.trim();
                     if !t.is_empty()
                         && t != snap.directive.trim()
                         && !t.starts_with("[Provider 失败闭合上报")
                     {
-                        followup_inputs.push(format!("[最新回复/输入 @ {}]\n{}", entry.ts, t));
+                        followup_inputs.push(format!(
+                            "[{} @ {}]\n{}",
+                            spec.model_tag_zh, entry.ts, t
+                        ));
                     }
                 }
                 if let Some(imgs_val) = entry.data.get("images") {

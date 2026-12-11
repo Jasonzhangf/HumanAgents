@@ -127,11 +127,12 @@ impl KernelRuntime {
                 if should_wake {
                     let progress = format!("内置定时器 {} 到期唤醒", rec.timer_id);
                     let reopen_reason = format!("timer.fired: {}", rec.timer_id);
-                    if let Err(err) = rt.wake_task_with_input(
+                    if let Err(err) = rt.wake_task_with_input_with_source(
                         tid,
                         &notice,
                         &reopen_reason,
                         Some(&progress),
+                        "timer",
                     ) {
                         eprintln!(
                             "[timers] wake_task_with_input failed for {tid} ({}): {err}",

@@ -757,3 +757,88 @@ export function isBoardLanePending(task) {
   if (row.waitCheck === 'waiting') return isTaskQueued(task);
   return row.pending;
 }
+
+// @table:ui object=TaskInput kind=input_source_meta module=ui
+export const TASK_INPUT_SOURCE_UI_META = Object.freeze({
+  user:                    Object.freeze({ label: '用户输入 / 补充', isHumanOrigin: true,  isInternal: false }),
+  human:                   Object.freeze({ label: '用户输入 / 补充', isHumanOrigin: true,  isInternal: false }),
+  steer:                   Object.freeze({ label: '用户 Steer 转向', isHumanOrigin: true,  isInternal: false }),
+  answer:                  Object.freeze({ label: '用户选择 / 回答', isHumanOrigin: true,  isInternal: false }),
+  chat_reuse:              Object.freeze({ label: '用户输入 / 补充', isHumanOrigin: true,  isInternal: false }),
+  timer:                   Object.freeze({ label: '定时器到期唤醒',  isHumanOrigin: false, isInternal: true }),
+  comm_send:               Object.freeze({ label: 'Agent 协作消息',  isHumanOrigin: false, isInternal: true }),
+  approval_approved:       Object.freeze({ label: '审批放行通知',    isHumanOrigin: false, isInternal: true }),
+  approval_rejected:       Object.freeze({ label: '审批拒绝通知',    isHumanOrigin: false, isInternal: true }),
+  framework_watchdog:      Object.freeze({ label: '系统守护唤醒',    isHumanOrigin: false, isInternal: true }),
+  'framework-monitor':     Object.freeze({ label: '系统守护唤醒',    isHumanOrigin: false, isInternal: true }),
+  framework_review_wakeup: Object.freeze({ label: 'Review 唤醒',     isHumanOrigin: false, isInternal: true }),
+  ticket_wakeup:           Object.freeze({ label: '持票唤醒',        isHumanOrigin: false, isInternal: true }),
+  legacy_untagged:         Object.freeze({ label: '任务输入 / 唤醒', isHumanOrigin: false, isInternal: true }),
+});
+
+export function resolveTaskInputMeta(data) {
+  const src = String(data?.source || '').trim();
+  if (src && Object.prototype.hasOwnProperty.call(TASK_INPUT_SOURCE_UI_META, src)) {
+    return TASK_INPUT_SOURCE_UI_META[src];
+  }
+  if (data?.isSteer) return TASK_INPUT_SOURCE_UI_META.steer;
+  if (data?.isAnswer) return TASK_INPUT_SOURCE_UI_META.answer;
+  if (data?.isHumanOrigin === true) return TASK_INPUT_SOURCE_UI_META.user;
+  return TASK_INPUT_SOURCE_UI_META.legacy_untagged;
+}
+
+// @table:ui object=SessionTimeline kind=item_order_meta module=ui
+export const TIMELINE_ITEM_ORDER_TABLE = Object.freeze({
+  user:        Object.freeze({ tieRank: 0 }),
+  task_stable: Object.freeze({ tieRank: 1 }),
+  system:      Object.freeze({ tieRank: 2 }),
+  assistant:   Object.freeze({ tieRank: 3 }),
+  task_live:   Object.freeze({ tieRank: 4 }),
+});
+
+export function resolveTimelineTieRank(item) {
+  if (!item) return 3;
+  if (item.kind === 'task') {
+    const key = item.isLive ? 'task_live' : 'task_stable';
+    return TIMELINE_ITEM_ORDER_TABLE[key].tieRank;
+  }
+  const role = String(item.role || 'system');
+  const row = TIMELINE_ITEM_ORDER_TABLE[role] || TIMELINE_ITEM_ORDER_TABLE.system;
+  return row.tieRank;
+}
+
+export function sortTimelineItems(items) {
+  return [...(items || [])].sort((a, b) => {
+    if (a.sortMs !== b.sortMs) return a.sortMs - b.sortMs;
+    const ra = resolveTimelineTieRank(a);
+    const rb = resolveTimelineTieRank(b);
+    if (ra !== rb) return ra - rb;
+    return (a.order || 0) - (b.order || 0);
+  });
+}
+
+export function formatTimelineTimestamp(ts, mode = 'time24') {
+  if (!ts) return '';
+  const d = ts instanceof Date ? ts : new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  const yyyy = d.getFullYear();
+  const mm = pad(d.getMonth() + 1);
+  const dd = pad(d.getDate());
+  const hh = pad(d.getHours());
+  const min = pad(d.getMinutes());
+  const sec = pad(d.getSeconds());
+  if (mode === 'full') return `${yyyy}-${mm}-${dd} ${hh}:${min}:${sec}`;
+  if (mode === 'dateMinute') return `${mm}-${dd} ${hh}:${min}`;
+  return `${hh}:${min}:${sec}`;
+}
+
+export function filterTimelineMessages(messages, focusedTask, { isInternal, isBlank } = {}) {
+  const base = (messages || []).filter((m) => {
+    if (typeof isInternal === 'function' && isInternal(m)) return false;
+    if (typeof isBlank === 'function' && isBlank(m)) return false;
+    return true;
+  });
+  if (!focusedTask) return base;
+  return base.filter((m) => !m.data?.taskId || m.data.taskId === focusedTask.taskId);
+}

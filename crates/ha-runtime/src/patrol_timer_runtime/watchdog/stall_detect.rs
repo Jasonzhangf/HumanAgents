@@ -549,14 +549,14 @@ impl KernelRuntime {
                 .map(|t| t.task_id.clone());
             if let Some(ref tid) = found {
                 if st.active.contains(tid) {
-                    let mut inp = BTreeMap::new();
-                    inp.insert(
-                        "text".into(),
-                        Value::String(format!("[生命周期守护唤醒]\n{notice}")),
+                    let _ = self.record_task_input(
+                        tid,
+                        &format!("[生命周期守护唤醒]\n{notice}"),
+                        "framework_watchdog",
+                        None,
+                        &[],
+                        false,
                     );
-                    let _ = self
-                        .store
-                        .append(&self.store.journal_path(tid), "task.input", inp);
                     st.pending_requeue.insert(tid.clone());
                     return;
                 }
@@ -564,14 +564,14 @@ impl KernelRuntime {
             found
         };
         if let Some(tid) = existing_main {
-            let mut inp = BTreeMap::new();
-            inp.insert(
-                "text".into(),
-                Value::String(format!("[生命周期守护唤醒]\n{notice}")),
+            let _ = self.record_task_input(
+                &tid,
+                &format!("[生命周期守护唤醒]\n{notice}"),
+                "framework_watchdog",
+                None,
+                &[],
+                false,
             );
-            let _ = self
-                .store
-                .append(&self.store.journal_path(&tid), "task.input", inp);
             let mut upd = BTreeMap::new();
             upd.insert("stage".into(), Value::String("executing".into()));
             upd.insert(
@@ -826,11 +826,14 @@ impl KernelRuntime {
                     if let Some(pid) = parent_alive {
                         // Append notice as append-only `task.input` instead of overwriting `directive`
                         // to preserve KV-cache prefix stability across wakeups.
-                        let mut inp = BTreeMap::new();
-                        inp.insert("text".into(), Value::String(notice));
-                        let _ = self
-                            .store
-                            .append(&self.store.journal_path(&pid), "task.input", inp);
+                        let _ = self.record_task_input(
+                            &pid,
+                            &notice,
+                            "framework_watchdog",
+                            None,
+                            &[],
+                            false,
+                        );
                         let mut upd = BTreeMap::new();
                         upd.insert("stage".into(), Value::String("executing".into()));
                         let _ =

@@ -130,16 +130,14 @@ impl KernelRuntime {
             );
         }
         let coalesced_note = format!("[{banner_tag} · {title}]\n{directive}");
-        let mut inp = BTreeMap::new();
-        inp.insert("text".into(), Value::String(coalesced_note));
-        if !images.is_empty() {
-            if let Ok(v) = serde_json::to_value(images) {
-                inp.insert("images".into(), v);
-            }
-        }
-        let _ = self
-            .store
-            .append(&self.store.journal_path(existing_tid), "task.input", inp);
+        let _ = self.record_task_input(
+            existing_tid,
+            &coalesced_note,
+            "chat_reuse",
+            Some(directive),
+            images,
+            false,
+        );
         if let Some(incoming_tkt) = ticket_id.filter(|s| !s.trim().is_empty()) {
             // Preserve any existing active ticket_id on the reused Main Session so concurrent
             // tickets do not clobber earlier ticket lineage.

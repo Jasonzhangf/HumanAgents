@@ -528,11 +528,14 @@ impl KernelRuntime {
                 ha_operators::fsm::ReviewWakeupRouteAction::EnqueueTaskDirectly => {
                     // Append wakeup notice as append-only `task.input` instead of mutating `snap.directive`
                     // so the task's static prefix + directive + historical checkpoints remain KV-cache warm.
-                    let mut inp = BTreeMap::new();
-                    inp.insert("text".into(), Value::String(review_directive.clone()));
-                    let _ = self
-                        .store
-                        .append(&self.store.journal_path(&task.task_id), "task.input", inp);
+                    let _ = self.record_task_input(
+                        &task.task_id,
+                        &review_directive,
+                        "framework_review_wakeup",
+                        None,
+                        &[],
+                        false,
+                    );
                     if let Some(rebuilt) = self.store.rebuild_task_snapshot(&task.task_id) {
                         self.state
                             .write()

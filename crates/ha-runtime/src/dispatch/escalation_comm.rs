@@ -350,11 +350,14 @@ impl KernelRuntime {
                         None
                     };
                     if let Some(existing_tid) = existing_single_rt {
-                        let mut inp = std::collections::BTreeMap::new();
-                        inp.insert("text".into(), serde_json::Value::String(directive));
-                        let _ = self
-                            .store
-                            .append(&self.store.journal_path(&existing_tid), "task.input", inp);
+                        let _ = self.record_task_input(
+                            &existing_tid,
+                            &directive,
+                            "comm_send",
+                            None,
+                            &[],
+                            false,
+                        );
                         dispatched_task_id = Some(existing_tid);
                     } else {
                         let sender_role = ha_types::ConsoleAgentRole::from_agent_key(holder);

@@ -198,12 +198,14 @@ impl KernelRuntime {
                     "task.approval_resolved",
                     rm,
                 )?;
-                let mut inp = BTreeMap::new();
-                inp.insert("directive".into(), Value::String(deny_note.clone()));
-                inp.insert("source".into(), Value::String("approval_rejected".into()));
-                let _ = self
-                    .store
-                    .append(&self.store.journal_path(task_id), "task.input", inp);
+                let _ = self.record_task_input(
+                    task_id,
+                    &deny_note,
+                    "approval_rejected",
+                    None,
+                    &[],
+                    true,
+                );
                 if let Some(exec_key) = snap.agent_key.as_deref() {
                     let cur_owner = snap.current_owner.as_deref().unwrap_or("");
                     if !exec_key.trim().is_empty() && cur_owner != exec_key {
@@ -447,15 +449,23 @@ impl KernelRuntime {
                 am,
             )?;
 
-            let mut inp = BTreeMap::new();
-            inp.insert("text".into(), Value::String(approve_note.clone()));
-            if !images.is_empty() {
-                if let Ok(v) = serde_json::to_value(&images) {
-                    inp.insert("images".into(), v);
-                }
-            }
-            self.store
-                .append(&self.store.journal_path(task_id), "task.input", inp)?;
+            let approve_source = if matches!(channel, ApprovalChannel::Human) {
+                "answer"
+            } else {
+                "approval_approved"
+            };
+            self.record_task_input(
+                task_id,
+                &approve_note,
+                approve_source,
+                if matches!(channel, ApprovalChannel::Human) {
+                    note.map(str::trim).filter(|s| !s.is_empty())
+                } else {
+                    None
+                },
+                &images,
+                false,
+            )?;
             let _ = self.waive_failed_depends_on(task_id, &approve_note);
 
             if self.config.provider_mode == "fake" {

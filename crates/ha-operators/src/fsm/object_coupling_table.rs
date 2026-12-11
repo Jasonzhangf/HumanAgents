@@ -1293,4 +1293,168 @@ mod tests {
         assert_eq!(local_imp.disposition, CommSendTargetDisposition::DeliverDirect);
         assert!(!local_imp.coalesce_single_runtime);
     }
+
+    #[test]
+    fn task_input_source_table_distinguishes_human_and_internal_wakeups() {
+        let timer = classify_task_input_source(Some("timer"), false, false);
+        assert!(!timer.is_human_origin);
+        assert!(!timer.mirror_to_chat);
+        assert_eq!(timer.ui_tag_label, "定时器到期唤醒");
+
+        let steer = classify_task_input_source(Some("steer"), false, false);
+        assert!(steer.is_human_origin);
+        assert!(steer.mirror_to_chat);
+        assert_eq!(steer.ui_tag_label, "用户 Steer 转向");
+
+        let legacy_steer = classify_task_input_source(None, true, false);
+        assert_eq!(legacy_steer.source, "steer");
+        assert!(legacy_steer.is_human_origin);
+
+        let legacy_untagged = classify_task_input_source(None, false, false);
+        assert_eq!(legacy_untagged.source, "legacy_untagged");
+        assert!(!legacy_untagged.is_human_origin);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Table 13: Canonical Task Input Source Classification (`TASK_INPUT_SOURCE_TABLE`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskInputSourceSpec {
+    pub source: &'static str,
+    pub is_human_origin: bool,
+    pub mirror_to_chat: bool,
+    pub model_tag_zh: &'static str,
+    pub ui_tag_label: &'static str,
+}
+
+/// @table:decisions object=TaskInput kind=source_classification module=fsm
+/// Single source of truth classifying every `task.input` entry by explicit `source`.
+/// Prevents internal wakeups (timers, watchdogs, comm_send, approvals) from masquerading
+/// as human input in LLM prompt assembly or UI timelines, and guarantees human-origin
+/// inputs are mirrored to cross-platform `chat.message` history.
+pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
+    TaskInputSourceSpec {
+        source: "user",
+        is_human_origin: true,
+        mirror_to_chat: true,
+        model_tag_zh: "最新回复/输入",
+        ui_tag_label: "用户输入 / 补充",
+    },
+    TaskInputSourceSpec {
+        source: "human",
+        is_human_origin: true,
+        mirror_to_chat: true,
+        model_tag_zh: "最新回复/输入",
+        ui_tag_label: "用户输入 / 补充",
+    },
+    TaskInputSourceSpec {
+        source: "steer",
+        is_human_origin: true,
+        mirror_to_chat: true,
+        model_tag_zh: "用户 Steer 转向",
+        ui_tag_label: "用户 Steer 转向",
+    },
+    TaskInputSourceSpec {
+        source: "answer",
+        is_human_origin: true,
+        mirror_to_chat: true,
+        model_tag_zh: "用户选择 / 回答",
+        ui_tag_label: "用户选择 / 回答",
+    },
+    TaskInputSourceSpec {
+        source: "chat_reuse",
+        is_human_origin: true,
+        mirror_to_chat: false,
+        model_tag_zh: "最新回复/输入",
+        ui_tag_label: "用户输入 / 补充",
+    },
+    TaskInputSourceSpec {
+        source: "timer",
+        is_human_origin: false,
+        mirror_to_chat: false,
+        model_tag_zh: "系统定时唤醒",
+        ui_tag_label: "定时器到期唤醒",
+    },
+    TaskInputSourceSpec {
+        source: "comm_send",
+        is_human_origin: false,
+        mirror_to_chat: false,
+        model_tag_zh: "Agent 协作消息",
+        ui_tag_label: "Agent 协作消息",
+    },
+    TaskInputSourceSpec {
+        source: "approval_approved",
+        is_human_origin: false,
+        mirror_to_chat: false,
+        model_tag_zh: "审批放行通知",
+        ui_tag_label: "审批放行通知",
+    },
+    TaskInputSourceSpec {
+        source: "approval_rejected",
+        is_human_origin: false,
+        mirror_to_chat: false,
+        model_tag_zh: "审批拒绝通知",
+        ui_tag_label: "审批拒绝通知",
+    },
+    TaskInputSourceSpec {
+        source: "framework_watchdog",
+        is_human_origin: false,
+        mirror_to_chat: false,
+        model_tag_zh: "系统守护唤醒",
+        ui_tag_label: "系统守护唤醒",
+    },
+    TaskInputSourceSpec {
+        source: "framework-monitor",
+        is_human_origin: false,
+        mirror_to_chat: false,
+        model_tag_zh: "系统守护唤醒",
+        ui_tag_label: "系统守护唤醒",
+    },
+    TaskInputSourceSpec {
+        source: "framework_review_wakeup",
+        is_human_origin: false,
+        mirror_to_chat: false,
+        model_tag_zh: "Review 唤醒",
+        ui_tag_label: "Review 唤醒",
+    },
+    TaskInputSourceSpec {
+        source: "ticket_wakeup",
+        is_human_origin: false,
+        mirror_to_chat: false,
+        model_tag_zh: "持票唤醒",
+        ui_tag_label: "持票唤醒",
+    },
+    TaskInputSourceSpec {
+        source: "legacy_untagged",
+        is_human_origin: false,
+        mirror_to_chat: false,
+        model_tag_zh: "追加输入 / 唤醒",
+        ui_tag_label: "任务输入 / 唤醒",
+    },
+];
+
+pub fn classify_task_input_source(
+    source: Option<&str>,
+    is_steer: bool,
+    is_answer: bool,
+) -> &'static TaskInputSourceSpec {
+    if let Some(src) = source.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(found) = TASK_INPUT_SOURCE_TABLE.iter().find(|row| row.source == src) {
+            return found;
+        }
+    }
+    let fallback_key = if is_steer {
+        "steer"
+    } else if is_answer {
+        "answer"
+    } else {
+        "legacy_untagged"
+    };
+    TASK_INPUT_SOURCE_TABLE
+        .iter()
+        .find(|row| row.source == fallback_key)
+        .unwrap_or(&TASK_INPUT_SOURCE_TABLE[TASK_INPUT_SOURCE_TABLE.len() - 1])
 }

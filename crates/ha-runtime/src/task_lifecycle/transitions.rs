@@ -80,12 +80,106 @@ impl KernelRuntime {
         );
     }
 
+    /// Single canonical table-driven entry point for appending `"task.input"` to a task journal.
+    /// Classifies `source` via `TASK_INPUT_SOURCE_TABLE`, stamps `"source"` / `"isHumanOrigin"`,
+    /// and mirrors human-origin inputs into `chat.message` when not already recorded so every
+    /// platform/client displays the exact same user input.
+    pub(crate) fn record_task_input(
+        &self,
+        task_id: &str,
+        text: &str,
+        source: &str,
+        raw_user_text: Option<&str>,
+        images: &[ImageAttachment],
+        use_directive_field: bool,
+    ) -> Result<ha_types::JournalEntry, KernelError> {
+        let spec = ha_operators::fsm::classify_task_input_source(
+            Some(source),
+            source == "steer",
+            source == "answer",
+        );
+        let mut inp = BTreeMap::new();
+        let text_key = if use_directive_field { "directive" } else { "text" };
+        inp.insert(text_key.into(), Value::String(text.to_string()));
+        inp.insert("source".into(), Value::String(spec.source.to_string()));
+        inp.insert("isHumanOrigin".into(), Value::Bool(spec.is_human_origin));
+        if spec.source == "steer" {
+            inp.insert("isSteer".into(), Value::Bool(true));
+        } else if spec.source == "answer" {
+            inp.insert("isAnswer".into(), Value::Bool(true));
+        }
+        if let Some(raw) = raw_user_text.map(str::trim).filter(|s| !s.is_empty()) {
+            inp.insert("rawUserText".into(), Value::String(raw.to_string()));
+        }
+        if !images.is_empty() {
+            if let Ok(v) = serde_json::to_value(images) {
+                inp.insert("images".into(), v);
+            }
+        }
+        let entry = self
+            .store
+            .append(&self.store.journal_path(task_id), "task.input", inp)?;
+        if spec.mirror_to_chat {
+            let mirror_text = raw_user_text
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| text.trim());
+            if !mirror_text.is_empty() || !images.is_empty() {
+                if let Some(snap) = self.get_task(task_id).map(|t| t.snapshot) {
+                    let target_agent = snap
+                        .agent_key
+                        .as_deref()
+                        .or(snap.current_owner.as_deref())
+                        .filter(|s| !s.trim().is_empty());
+                    if let Some(agent_key) = target_agent {
+                        let recent = self.read_chat_history(Some(agent_key));
+                        let already = recent.iter().rev().take(6).any(|m| {
+                            m.data.get("role").and_then(|v| v.as_str()) == Some("user")
+                                && m.data
+                                    .get("content")
+                                    .and_then(|v| v.as_str())
+                                    .map(|c| c.trim() == mirror_text)
+                                    .unwrap_or(false)
+                        });
+                        if !already {
+                            self.append_chat(
+                                "user",
+                                mirror_text,
+                                Some(agent_key),
+                                Some(task_id),
+                                images,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        Ok(entry)
+    }
+
     pub(crate) fn wake_task_with_input(
         self: &Arc<Self>,
         task_id: &str,
         input_text: &str,
         reopen_reason: &str,
         progress_note: Option<&str>,
+    ) -> Result<bool, KernelError> {
+        self.wake_task_with_input_with_source(
+            task_id,
+            input_text,
+            reopen_reason,
+            progress_note,
+            "comm_send",
+        )
+    }
+
+    pub(crate) fn wake_task_with_input_with_source(
+        self: &Arc<Self>,
+        task_id: &str,
+        input_text: &str,
+        reopen_reason: &str,
+        progress_note: Option<&str>,
+        source: &str,
     ) -> Result<bool, KernelError> {
         struct WakeDagErr(KernelError);
         impl From<String> for WakeDagErr {
@@ -135,9 +229,7 @@ impl KernelRuntime {
                         Ok(Some(ha_operators::fsm::TaskWakeupBranch::Next))
                     }
                     ha_operators::fsm::TaskWakeupNode::AppendInputAndRefresh => {
-                        let mut inp = BTreeMap::new();
-                        inp.insert("text".into(), Value::String(input_text.to_string()));
-                        self.store.append(&jpath, "task.input", inp)?;
+                        self.record_task_input(task_id, input_text, source, None, &[], false)?;
                         if let Some(note) = progress_note {
                             let mut upd = BTreeMap::new();
                             upd.insert("progressNote".into(), Value::String(note.to_string()));
@@ -645,20 +737,14 @@ impl KernelRuntime {
         let steer_directive = format!(
             "[用户 Steer 转向指令 · 立即生效]\n用户在任务执行中途发来新的纠偏/转向要求：\n{corrected_directive}\n\n你必须立即：\n1. 停止此前与新要求冲突的探索、工具调用或执行路径（严禁忽略本次用户输入继续跑旧步骤）；\n2. 优先调用 `plan.update` 按新要求重写或调整后续执行计划；\n3. 按更新后的计划重新推理并执行。"
         );
-        let mut inp = BTreeMap::new();
-        inp.insert("text".into(), Value::String(steer_directive));
-        inp.insert(
-            "rawUserText".into(),
-            Value::String(corrected_directive.to_string()),
-        );
-        inp.insert("isSteer".into(), Value::Bool(true));
-        if !images.is_empty() {
-            if let Ok(v) = serde_json::to_value(&images) {
-                inp.insert("images".into(), v);
-            }
-        }
-        self.store
-            .append(&self.store.journal_path(task_id), "task.input", inp)?;
+        self.record_task_input(
+            task_id,
+            &steer_directive,
+            "steer",
+            Some(corrected_directive),
+            &images,
+            false,
+        )?;
 
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
             let epoch = rebuilt.owner_epoch;

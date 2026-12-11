@@ -661,11 +661,14 @@ impl KernelRuntime {
                     reopen_data,
                 );
             }
-            let mut inp = BTreeMap::new();
-            inp.insert("text".into(), Value::String(wakeup_msg.to_string()));
-            let _ = self
-                .store
-                .append(&self.store.journal_path(&mtid), "task.input", inp);
+            let _ = self.record_task_input(
+                &mtid,
+                wakeup_msg,
+                "ticket_wakeup",
+                None,
+                &[],
+                false,
+            );
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(&mtid) {
                 self.write_state().tasks.insert(mtid.clone(), rebuilt);
             }
