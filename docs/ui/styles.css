@@ -265,6 +265,41 @@ button.active { background: var(--text); color: var(--bg); font-weight: 500; }
   color: var(--text);
 }
 .task-pill-caret { flex-shrink: 0; font-size: 10px; color: var(--muted); margin-left: 2px; }
+.top-dock-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.top-dock-bar::-webkit-scrollbar { display: none; }
+.top-dock-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 30px;
+  min-width: 112px;
+  max-width: 220px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--divider);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.top-dock-btn:hover { border-color: var(--muted); background: var(--surface-2); }
+.top-dock-btn.is-open { border-color: rgba(96, 165, 250, 0.65); background: rgba(96, 165, 250, 0.12); }
+.top-dock-btn.is-alert { border-color: rgba(245, 158, 11, 0.55); }
+.top-dock-label { font-weight: 600; }
+.top-dock-meta { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.top-dock-popover { width: min(520px, 100%); max-height: min(56vh, 400px); }
+.top-dock-popover-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .task-pill-popover {
   position: absolute;
   top: calc(100% + 6px);

@@ -32,7 +32,7 @@ import {
   isTaskFailed,
   resolveTaskStatusMeta,
 } from '../../operators/op-table.js';
-import { resolveSessionSurface, shouldShowExplicitRootCrumb } from '../../operators/ui-route-table.js';
+import { resolveSessionSurface, shouldShowExplicitRootCrumb, TOP_DOCK_TAB_TABLE } from '../../operators/ui-route-table.js';
 
 export function currentNavLabel() {
   if (state.viewMode === 'global-dashboard') return '全局 Dashboard';
@@ -518,10 +518,105 @@ export function renderTaskPills(taskPillBarEl) {
     agentRole: agent?.role,
     hasFocusedTask: Boolean(state.selectedTaskId),
   });
-  if (!surface.showTopTaskPillBar) {
+  if (!surface.showTopTaskPillBar && !surface.showTopDockBar) {
     if (taskPillBarEl.dataset.lastPillHtml !== '') {
       taskPillBarEl.dataset.lastPillHtml = '';
       taskPillBarEl.innerHTML = '';
+    }
+    return;
+  }
+  if (surface.showTopDockBar && !surface.showTopTaskPillBar) {
+    const { relayedApprovals, delegatedLiveTasks, allScopedTasks } = proj
+      ? collectUserFacingScopedTasks(agent, proj)
+      : { relayedApprovals: [], delegatedLiveTasks: [], allScopedTasks: [] };
+    const mergedMap = new Map();
+    for (const t of state.tasks || []) if (t?.taskId && !isDesignMemberTask(t)) mergedMap.set(t.taskId, t);
+    for (const t of allScopedTasks || []) if (t?.taskId && !isDesignMemberTask(t) && !mergedMap.has(t.taskId)) mergedMap.set(t.taskId, t);
+    const scopedList = Array.from(mergedMap.values()).sort(
+      (a, b) => (Date.parse(b.updatedAt || b.createdAt || '') || 0) - (Date.parse(a.updatedAt || a.createdAt || '') || 0),
+    );
+    const liveScoped = scopedList.filter((t) => isLiveSessionStatus(t.status));
+    const waitingItems = relayedApprovals.length > 0
+      ? relayedApprovals
+      : liveScoped.filter((t) => isHumanApprovalRequired(t));
+    const runningItems = liveScoped.filter((t) => !isHumanApprovalRequired(t) && isActiveRunningStatus(t.status));
+    const queuedItems = liveScoped.filter((t) => !isHumanApprovalRequired(t) && isTaskQueued(t));
+    const openTab = TOP_DOCK_TAB_TABLE.some((t) => t.id === state.openTopDockTab) ? state.openTopDockTab : null;
+    const renderDockRow = (t) => {
+      const owner = formatOwnerLabel(t.currentOwner || t.agentKey || '');
+      const roleTag = t.subagentRole || owner;
+      const stage = t.semanticStage || resolveTaskStatusMeta(t.status)?.headerText || t.status;
+      const dot = isTaskRunning(t)
+        ? '<span class="pulse-dot"></span>'
+        : (isHumanApprovalRequired(t) || isTaskBlocked(t) || isTaskFailed(t)
+          ? '<span class="step-dot fail"></span>'
+          : (isTaskSucceeded(t) ? '<span class="step-dot done"></span>' : '<span class="step-dot"></span>'));
+      return `<button type="button" class="pill-task-row" data-open-drawer-task="${esc(t.taskId)}">
+        <span class="pill-row-main">
+          ${dot}
+          <span class="pill-role-tag">${esc(roleTag)}</span>
+          <span class="pill-row-title">${esc(t.title || t.taskId)}</span>
+        </span>
+        <span class="pill-row-meta">
+          <span class="muted">${esc(stage)}</span>
+          <span class="pill-row-enter">进入 ›</span>
+        </span>
+      </button>`;
+    };
+    const tasksBtnMeta = liveScoped.length > 0 ? `进行 ${liveScoped.length}` : `${scopedList.length}`;
+    const boardParts = [];
+    if (runningItems.length > 0) boardParts.push(`运行 ${runningItems.length}`);
+    if (waitingItems.length > 0) boardParts.push(`待审 ${waitingItems.length}`);
+    if (boardParts.length === 0 && delegatedLiveTasks.length > 0) boardParts.push(`活跃 ${delegatedLiveTasks.length}`);
+    const boardBtnMeta = boardParts.length > 0 ? boardParts.join(' · ') : '空闲';
+    const btnsHtml = TOP_DOCK_TAB_TABLE.map((tab) => {
+      const isOpen = openTab === tab.id;
+      const metaText = tab.id === 'tasks' ? tasksBtnMeta : boardBtnMeta;
+      const hasAlert = tab.id === 'board' && waitingItems.length > 0;
+      return `<button type="button" class="top-dock-btn${isOpen ? ' is-open' : ''}${hasAlert ? ' is-alert' : ''}" data-top-dock-toggle="${esc(tab.id)}">
+        <span class="top-dock-label">${esc(tab.label)}</span>
+        <span class="top-dock-meta">${esc(metaText)}</span>
+        <span class="task-pill-caret">${isOpen ? '▴' : '▾'}</span>
+      </button>`;
+    }).join('');
+    let popoverHtml = '';
+    if (openTab === 'tasks') {
+      const rows = scopedList.slice(0, 24);
+      popoverHtml = `<div class="task-pill-popover top-dock-popover" data-top-dock-popover="tasks">
+        <div class="top-dock-popover-head">
+          <span class="pill-popover-label">任务列表（共 ${scopedList.length} 项 · 点击进入对应会话）</span>
+          <button type="button" class="subtle-btn" data-top-dock-close="1">收起</button>
+        </div>
+        <div class="pill-children-list">
+          ${rows.length > 0 ? rows.map(renderDockRow).join('') : `<div class="muted" style="font-size:12px;padding:6px 2px;">${esc(TOP_DOCK_TAB_TABLE[0].emptyText)}</div>`}
+        </div>
+      </div>`;
+    } else if (openTab === 'board') {
+      const lanes = [
+        { title: `待审批 / 阻塞 (${waitingItems.length})`, items: waitingItems },
+        { title: `正在运行 (${runningItems.length})`, items: runningItems },
+        { title: `排队待执行 (${queuedItems.length})`, items: queuedItems },
+      ].filter((l) => l.items.length > 0);
+      popoverHtml = `<div class="task-pill-popover top-dock-popover" data-top-dock-popover="board">
+        <div class="top-dock-popover-head">
+          <span class="pill-popover-label">Board 概览 · 点击进入对应任务</span>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <button type="button" class="subtle-btn" data-open-panel="board">完整看板 →</button>
+            <button type="button" class="subtle-btn" data-top-dock-close="1">收起</button>
+          </div>
+        </div>
+        ${lanes.length > 0
+          ? lanes.map((lane) => `<div class="pill-children-section">
+              <div class="pill-children-head">${esc(lane.title)}</div>
+              <div class="pill-children-list">${lane.items.slice(0, 12).map(renderDockRow).join('')}</div>
+            </div>`).join('')
+          : `<div class="muted" style="font-size:12px;padding:6px 2px;">${esc(TOP_DOCK_TAB_TABLE[1].emptyText)}</div>`}
+      </div>`;
+    }
+    const nextHtml = `<div class="top-dock-bar">${btnsHtml}</div>${popoverHtml}`;
+    if (taskPillBarEl.dataset.lastPillHtml !== nextHtml) {
+      taskPillBarEl.dataset.lastPillHtml = nextHtml;
+      taskPillBarEl.innerHTML = nextHtml;
     }
     return;
   }

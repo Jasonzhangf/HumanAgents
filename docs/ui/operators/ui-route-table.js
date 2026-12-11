@@ -256,30 +256,36 @@ export const UI_SESSION_SURFACE_TABLE = Object.freeze({
     showMessages: true,
     showTaskCardsInTimeline: false,
     showRunningTaskCardsInLiveZone: true,
+    showOnlyDelegatedInLiveZone: true,
     showOwnLiveJournalInFirstScreen: true,
     allowEnterOwnRootTask: false,
     showHumanApprovalCards: true,
-    showBoardJumpBar: true,
+    showBoardJumpBar: false,
+    showTopDockBar: true,
     showTopTaskPillBar: false,
   }),
   focused_task_session: Object.freeze({
     showMessages: true,
     showTaskCardsInTimeline: true,
     showRunningTaskCardsInLiveZone: false,
+    showOnlyDelegatedInLiveZone: false,
     showOwnLiveJournalInFirstScreen: false,
     allowEnterOwnRootTask: true,
     showHumanApprovalCards: true,
     showBoardJumpBar: false,
+    showTopDockBar: false,
     showTopTaskPillBar: true,
   }),
   implicit_overview_session: Object.freeze({
     showMessages: true,
     showTaskCardsInTimeline: false,
     showRunningTaskCardsInLiveZone: false,
+    showOnlyDelegatedInLiveZone: false,
     showOwnLiveJournalInFirstScreen: false,
     allowEnterOwnRootTask: true,
     showHumanApprovalCards: true,
     showBoardJumpBar: true,
+    showTopDockBar: false,
     showTopTaskPillBar: true,
   }),
 });
@@ -352,6 +358,15 @@ export function formatChildGroupBadge(subtasks = [], isLiveFn = () => false) {
     ? `${liveCount}/${subtasks.length} 活跃 ${unit}`
     : `${subtasks.length} 已结 ${unit}`;
 }
+
+/**
+ * @table:ui_top_dock_tabs
+ * Fixed-size top dock buttons (`任务区` & `Board区`) that expand downward in Session view.
+ */
+export const TOP_DOCK_TAB_TABLE = Object.freeze([
+  Object.freeze({ id: 'tasks', label: '任务', emptyText: '当前暂无任务' }),
+  Object.freeze({ id: 'board', label: 'Board', emptyText: '当前暂无运行中或待审批任务' }),
+]);
 
 /**
  * @table:ui_module_load

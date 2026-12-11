@@ -559,7 +559,9 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const ownWaitingTasks = useUnifiedLiveZone ? liveTasks.filter((t) => isHumanApprovalRequired(t)) : [];
   const ownRunningTasks = useUnifiedLiveZone ? liveTasks.filter((t) => !isHumanApprovalRequired(t)) : [];
   const unifiedApprovals = [...ownWaitingTasks, ...relayedApprovals];
-  const rawRunning = [...ownRunningTasks, ...delegatedLiveTasks];
+  const rawRunning = surface.showOnlyDelegatedInLiveZone
+    ? [...delegatedLiveTasks]
+    : [...ownRunningTasks, ...delegatedLiveTasks];
   const rawRunningIds = new Set(rawRunning.map((t) => t.taskId));
   const unifiedRunning = rawRunning.filter((t) => {
     const pid = t.parentTaskId && t.parentTaskId !== t.taskId ? t.parentTaskId : null;

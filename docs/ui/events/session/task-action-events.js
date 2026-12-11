@@ -468,6 +468,7 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
   function navigateToTaskInAgentView(tid, target) {
     pushNavSnapshot();
     state.openPillTaskId = null;
+    state.openTopDockTab = null;
     state.viewMode = 'agent';
     state.historyScope = null;
     state.sessionStickToBottom = true;
@@ -588,6 +589,22 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       await submitWaitingAnswer(tid, askOptBtn.getAttribute('data-ask-opt'));
       return;
     }
+    const topDockBtn = e.target.closest('button[data-top-dock-toggle]');
+    if (topDockBtn) {
+      const tab = topDockBtn.getAttribute('data-top-dock-toggle');
+      const nextTab = state.openTopDockTab === tab ? null : tab;
+      if (nextTab) {
+        enforceExclusiveSpacePanel('pillPopover');
+      }
+      state.openTopDockTab = nextTab;
+      renderTaskPills();
+      return;
+    }
+    if (e.target.closest('button[data-top-dock-close]')) {
+      state.openTopDockTab = null;
+      renderTaskPills();
+      return;
+    }
     const pillBarToggleBtn = e.target.closest('button[data-pill-bar-toggle]');
     if (pillBarToggleBtn) {
       const nextExpanded = !state.taskPillBarExpanded;
@@ -621,8 +638,9 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       navigateToTaskInAgentView(tid, target);
       return;
     }
-    if (state.openPillTaskId && !e.target.closest('#task-pill-bar')) {
+    if ((state.openPillTaskId || state.openTopDockTab) && !e.target.closest('#task-pill-bar')) {
       state.openPillTaskId = null;
+      state.openTopDockTab = null;
       renderTaskPills();
     }
     return next?.(e);
@@ -1199,8 +1217,9 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
     }
     if (e.key === 'Escape') {
       hideDiffPopover();
-      if (state.openPillTaskId) {
+      if (state.openPillTaskId || state.openTopDockTab) {
         state.openPillTaskId = null;
+        state.openTopDockTab = null;
         renderTaskPills();
       }
       closeChangesModal();

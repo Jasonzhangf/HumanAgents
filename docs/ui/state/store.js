@@ -27,6 +27,7 @@ export const state = {
   pendingIntakeStartedAt: null,
   pendingText: null,
   openPillTaskId: null,
+  openTopDockTab: null,
   taskPillBarExpanded: false,
   stickToBottom: true,
   pillStickToBottom: true,
