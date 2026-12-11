@@ -440,3 +440,51 @@ export const SSE_DELTA_ACTION_TABLE = Object.freeze({
 export function resolveSseDeltaAction(eventKind) {
   return SSE_DELTA_ACTION_TABLE[String(eventKind || '')] || null;
 }
+
+/**
+ * @table:ui_session_scroll_policy
+ * Single declarative policy for Session scroll anchoring. First matching row wins.
+ *   enter_session        -> always land on the newest content (follow bottom) and drop stale anchors.
+ *   live_ended_following -> a live run just closed while the user followed the bottom:
+ *                           anchor the START of its summary at the viewport top, then follow SSE.
+ *   default              -> keep the current stick/detach state (user scrolled back stays detached).
+ */
+export const SESSION_SCROLL_POLICY_TABLE = Object.freeze([
+  Object.freeze({
+    id: 'enter_session',
+    when: Object.freeze({ enteredNewSession: true }),
+    setAnchor: false,
+    clearAnchor: true,
+    followBottom: true,
+  }),
+  Object.freeze({
+    id: 'live_ended_following',
+    when: Object.freeze({ enteredNewSession: false, liveEnded: true, sticky: true }),
+    setAnchor: true,
+    clearAnchor: false,
+    followBottom: false,
+  }),
+  Object.freeze({
+    id: 'default',
+    when: Object.freeze({}),
+    setAnchor: false,
+    clearAnchor: false,
+    followBottom: false,
+  }),
+]);
+
+/** Ordered DOM lookup table for the summary start: spoken conclusion first, then task card. */
+export const SESSION_SUMMARY_ANCHOR_SELECTORS = Object.freeze([
+  '.msg[data-conclusion-task="{id}"]',
+  '.task-card[data-task-id="{id}"]',
+]);
+
+/** Max wait for the summary element to appear after a live run closes. */
+export const SESSION_SUMMARY_ANCHOR_WAIT_MS = 8000;
+
+export function resolveSessionScrollIntent({ enteredNewSession = false, endedLiveCount = 0, sticky = true } = {}) {
+  const facts = { enteredNewSession: Boolean(enteredNewSession), liveEnded: endedLiveCount > 0, sticky: Boolean(sticky) };
+  return SESSION_SCROLL_POLICY_TABLE.find((row) =>
+    Object.entries(row.when).every(([k, v]) => facts[k] === v),
+  );
+}

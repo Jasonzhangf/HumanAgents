@@ -447,6 +447,7 @@ export async function openPanel(kind, taskId, els) {
             <summary class="live-stream-head">
               <span>${isLive ? '执行过程（实时）' : '执行过程（已收拢）'}</span>
               <span class="muted live-stream-meta">${esc(metaText)}</span>
+              <span class="live-stream-fold-hint" aria-hidden="true"></span>
             </summary>
             <div class="live-stream-list">${rowsHtml}</div>
           </details>

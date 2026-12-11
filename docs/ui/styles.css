@@ -2213,7 +2213,21 @@ details.live-zone[open] .live-zone-fold-hint::after { content: '收起 ▾'; }
 .flow-inline-arrow { color: var(--muted); font-weight: 700; }
 
 .task-live-stream { margin-top: 10px; background: var(--surface); border: 1px solid var(--divider); border-radius: 10px; padding: 10px 12px; display: block; }
-.live-stream-head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; cursor: pointer; list-style: none; }
+.live-stream-head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; cursor: pointer; list-style: none; gap: 8px; user-select: none; }
+.live-stream-head::-webkit-details-marker { display: none; }
+.live-stream-head .live-stream-meta { flex: 1; min-width: 0; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live-stream-fold-hint {
+  flex: none;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--muted);
+}
+.live-stream-head:hover .live-stream-fold-hint { color: var(--text); border-color: rgba(255, 255, 255, 0.28); }
+details.task-live-stream:not([open]) .live-stream-fold-hint::after { content: '展开 ▸'; }
+details.task-live-stream[open] .live-stream-fold-hint::after { content: '收起 ▾'; }
 .task-live-stream[open] > .live-stream-head { padding-bottom: 6px; border-bottom: 1px solid var(--divider); margin-bottom: 8px; }
 .live-stream-list {
   display: flex;

@@ -4,6 +4,7 @@ import {
   applyUiNavTransition,
   resolveUiViewShell,
   resolveImplicitSessionFocus,
+  resolveSessionScrollIntent,
 } from '../../docs/ui/operators/ui-route-table.js';
 
 // Table 1: UI_NAV_ACTION_TABLE Transition Matrix
@@ -112,6 +113,17 @@ const resExplicit = resolveImplicitSessionFocus(
 );
 assert.equal(resExplicit.focusedTask, null);
 assert.equal(resExplicit.forceOpenJournal, false);
+
+// Table: SESSION_SCROLL_POLICY_TABLE (enter -> bottom; live ended while following -> summary anchor)
+const SCROLL_MATRIX = [
+  [{ enteredNewSession: true, endedLiveCount: 2, sticky: false }, 'enter_session'],
+  [{ enteredNewSession: false, endedLiveCount: 1, sticky: true }, 'live_ended_following'],
+  [{ enteredNewSession: false, endedLiveCount: 1, sticky: false }, 'default'],
+  [{ enteredNewSession: false, endedLiveCount: 0, sticky: true }, 'default'],
+];
+for (const [facts, id] of SCROLL_MATRIX) {
+  assert.equal(resolveSessionScrollIntent(facts).id, id, JSON.stringify(facts));
+}
 
 console.log(
   `PASS: ui-route-table blackbox matrix (${NAV_MATRIX.length} nav rows, ${SHELL_MATRIX.length} shell rows, 3 implicit focus rows)`

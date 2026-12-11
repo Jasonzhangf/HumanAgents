@@ -31,7 +31,14 @@ import {
   formatTimelineTimestamp,
   filterTimelineMessages,
 } from '../../operators/op-table.js';
-import { resolveImplicitSessionFocus, resolveLiveZoneDefaultOpen, resolveSessionSurface } from '../../operators/ui-route-table.js';
+import {
+  resolveImplicitSessionFocus,
+  resolveLiveZoneDefaultOpen,
+  resolveSessionSurface,
+  resolveSessionScrollIntent,
+  SESSION_SUMMARY_ANCHOR_SELECTORS,
+  SESSION_SUMMARY_ANCHOR_WAIT_MS,
+} from '../../operators/ui-route-table.js';
 
 let _sessionScrollCtrl = null;
 function getSessionScrollController() {
@@ -158,6 +165,7 @@ export function renderMessageHtml(m) {
         <button type="button" class="subtle-btn" data-remove-seq="${seq}">移除</button>
       </div>`
     : '';
+  const conclusionAttr = m.data?.isTaskConclusion && m.data?.taskId ? ` data-conclusion-task="${esc(m.data.taskId)}"` : '';
   const linkedTask = m.data?.isTaskConclusion && m.data?.taskId ? state.tasks.find((t) => t.taskId === m.data.taskId) : null;
   const conclusionBadge = linkedTask
     ? `<div class="task-meta" style="margin-bottom:4px;">任务结论 · ${esc(linkedTask.title)}</div>`
@@ -191,7 +199,7 @@ export function renderMessageHtml(m) {
         ${tsHtml}
       </div>`
     : '';
-  return `<div class="msg ${esc(role)}${formalClass}${sideClass}${focusClass}"${taskAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${channelHeaderHtml}${conclusionBadge}${imagesHtml}<div class="md-body">${renderMarkdown(content)}</div>${actionsHtml}</div>`;
+  return `<div class="msg ${esc(role)}${formalClass}${sideClass}${focusClass}"${taskAttr}${conclusionAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${channelHeaderHtml}${conclusionBadge}${imagesHtml}<div class="md-body">${renderMarkdown(content)}</div>${actionsHtml}</div>`;
 }
 
 const fullDirectiveCache = new Map();
@@ -641,7 +649,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const jstreamKey = liveJournalTask ? `jstream:${liveJournalTask.taskId}` : '';
   const shouldOpenStream = Boolean(forceOpenJournal || isFocusedRunning || (jstreamKey && state.liveStreamOpenFolds.has(jstreamKey)) || (focusedTask && isTaskSucceeded(focusedTask)));
   const focusedJournalPlaceholder = liveJournalTask
-    ? `<details class="task-live-stream" id="focused-task-journal-stream" data-journal-task="${esc(liveJournalTask.taskId)}" data-fold-key="${esc(jstreamKey)}"${shouldOpenStream ? ' open' : ''}><summary class="live-stream-head"><span>${isFocusedRunning ? '执行过程（实时）' : '执行过程（已收拢回流）'}</span><span class="muted live-stream-meta">加载中…</span></summary><div class="live-stream-list"></div></details>`
+    ? `<details class="task-live-stream" id="focused-task-journal-stream" data-journal-task="${esc(liveJournalTask.taskId)}" data-fold-key="${esc(jstreamKey)}"${shouldOpenStream ? ' open' : ''}><summary class="live-stream-head"><span>${isFocusedRunning ? '执行过程（实时）' : '执行过程（已收拢回流）'}</span><span class="muted live-stream-meta">加载中…</span><span class="live-stream-fold-hint" aria-hidden="true"></span></summary><div class="live-stream-list"></div></details>`
     : '';
   const itemsHtml = navBarHtml + implicitRtBarHtml + archiveBarHtml + timelineParts.join('') + liveZoneHtml + focusedJournalPlaceholder;
   const chatFocus = captureWaitingInputFocus(chatFeedEl);
@@ -668,6 +676,21 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   } else if (typeof state.sessionStickyBottom !== 'boolean') {
     state.sessionStickyBottom = true;
   }
+  const liveIdsNow = new Set([...liveTasks, ...ownRunningTasks, ...ownWaitingTasks, ...delegatedLiveTasks].map((t) => t.taskId));
+  if (!state.liveIdsBySession) state.liveIdsBySession = new Map();
+  const prevLiveIds = state.liveIdsBySession.get(sessionScrollKey) || new Set();
+  state.liveIdsBySession.set(sessionScrollKey, liveIdsNow);
+  const endedLiveIds = enteredNewSession ? [] : [...prevLiveIds].filter((id) => !liveIdsNow.has(id));
+  const startedLiveIds = enteredNewSession ? [] : [...liveIdsNow].filter((id) => !prevLiveIds.has(id));
+  const scrollIntent = resolveSessionScrollIntent({
+    enteredNewSession,
+    endedLiveCount: endedLiveIds.length,
+    sticky: state.sessionStickyBottom,
+  });
+  if (scrollIntent.clearAnchor) state.summaryAnchor = null;
+  if (scrollIntent.setAnchor) {
+    state.summaryAnchor = { taskIds: endedLiveIds, since: Date.now(), baseSeq: null };
+  }
   const syncScrollBottomBtn = () => {
     if (!sessionScrollEl || !scrollBottomBtn) return;
     const dist = sessionScrollEl.scrollHeight - sessionScrollEl.scrollTop - sessionScrollEl.clientHeight;
@@ -688,6 +711,60 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       syncScrollBottomBtn();
     });
   };
+  const maxMsgSeq = () => [...chatFeedEl.querySelectorAll('.msg[data-msg-seq]')]
+    .reduce((acc, el) => Math.max(acc, Number(el.getAttribute('data-msg-seq')) || 0), 0);
+  // Anchor phase: put the START of the just-finished summary at the viewport top once.
+  // Hold phase: stay there until newer content (SSE) or a new live run arrives, then follow bottom.
+  const applySummaryAnchor = () => {
+    const a = state.summaryAnchor;
+    if (!a || !sessionScrollEl) return false;
+    if (a.baseSeq === null) {
+      let target = null;
+      for (const id of a.taskIds) {
+        for (const tpl of SESSION_SUMMARY_ANCHOR_SELECTORS) {
+          target = chatFeedEl.querySelector(tpl.replace('{id}', id));
+          if (target) break;
+        }
+        if (target) break;
+      }
+      if (!target) {
+        if (Date.now() - a.since > SESSION_SUMMARY_ANCHOR_WAIT_MS) state.summaryAnchor = null;
+        return false;
+      }
+      const delta = target.getBoundingClientRect().top - sessionScrollEl.getBoundingClientRect().top;
+      sessionScrollEl._programmaticScroll = true;
+      sessionScrollEl.scrollTop += delta - 8;
+      a.baseSeq = maxMsgSeq();
+      const dist = sessionScrollEl.scrollHeight - sessionScrollEl.scrollTop - sessionScrollEl.clientHeight;
+      state.sessionStickyBottom = dist <= 48;
+      requestAnimationFrame(() => {
+        sessionScrollEl._programmaticScroll = false;
+        syncScrollBottomBtn();
+      });
+      return true;
+    }
+    if (maxMsgSeq() > a.baseSeq || startedLiveIds.length > 0) {
+      state.summaryAnchor = null;
+      state.sessionStickyBottom = true;
+      return false;
+    }
+    return true;
+  };
+  const settleSessionScroll = () => {
+    if (applySummaryAnchor()) {
+      syncScrollBottomBtn();
+      return;
+    }
+    if (state.sessionStickyBottom) scrollSessionToBottom(false);
+    else syncScrollBottomBtn();
+  };
+  chatFeedEl._settleSessionScroll = settleSessionScroll;
+  if (typeof ResizeObserver === 'function' && chatFeedEl.dataset.resizeBound !== '1') {
+    chatFeedEl.dataset.resizeBound = '1';
+    new ResizeObserver(() => {
+      if (state.sessionStickyBottom || state.summaryAnchor) chatFeedEl._settleSessionScroll?.();
+    }).observe(chatFeedEl);
+  }
   if (sessionScrollEl && sessionScrollEl.dataset.stickyBottomBound !== '1') {
     sessionScrollEl.dataset.stickyBottomBound = '1';
     sessionScrollEl.addEventListener('scroll', () => {
@@ -723,13 +800,9 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     restoreFoldState(chatFeedEl, chatFolds);
     restoreScrollState(chatFeedEl, chatScroll, { restoreRootTop: true });
     restoreWaitingInputFocus(chatFeedEl, chatFocus);
-    if (state.sessionStickyBottom) {
-      scrollSessionToBottom(false);
-    } else {
-      syncScrollBottomBtn();
-    }
-  } else if (enteredNewSession && state.sessionStickyBottom) {
-    scrollSessionToBottom(false);
+    settleSessionScroll();
+  } else if (enteredNewSession || state.summaryAnchor) {
+    settleSessionScroll();
   } else {
     syncScrollBottomBtn();
   }
@@ -820,6 +893,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
         <summary class="live-stream-head">
           <span>执行过程</span>
           <span class="muted live-stream-meta">${esc(metaText)}</span>
+          <span class="live-stream-fold-hint" aria-hidden="true"></span>
         </summary>
         <div class="live-stream-list">${rowsHtml}</div>
       `;
@@ -846,11 +920,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
           newList.scrollTop = prevScrollTop;
         }
       }
-      if (state.sessionStickyBottom) {
-        scrollSessionToBottom(false);
-      } else {
-        syncScrollBottomBtn();
-      }
+      settleSessionScroll();
     }).catch(() => {});
   }
   if (activeTasksEl) activeTasksEl.innerHTML = '';
