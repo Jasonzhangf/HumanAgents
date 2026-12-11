@@ -1395,6 +1395,19 @@ mod tests {
         assert_eq!(inbox_before["totalItems"].as_u64().unwrap_or(99), 0);
 
         // Only after Explicit/CEO explicitly calls `approval.escalate` does it require human approval.
+        let to_ceo = rt
+            .resolve_task_approval(
+                &ceo_root.snapshot.task_id,
+                "escalate",
+                "p2:explicit",
+                Some("涉及危险系统目录，需上报 CEO"),
+                ha_types::ApprovalChannel::Agent,
+            )
+            .await
+            .unwrap();
+        let ap_ceo = to_ceo.snapshot.pending_approval.as_ref().unwrap();
+        assert_eq!(ap_ceo.current_approver, "global:ceo");
+        assert!(!ap_ceo.requires_human, "one hop up the chain must not skip global:ceo");
         let escalated = rt
             .resolve_task_approval(
                 &ceo_root.snapshot.task_id,
@@ -1774,7 +1787,11 @@ mod tests {
             CreateTrustLevel::Internal,
             )
             .unwrap();
-        let sandbox = ha_types::SandboxConfig::default();
+        // Re-Auto strict bulk-delete mode: the capability-tagged human-only refusal path.
+        let sandbox = ha_types::SandboxConfig {
+            mode: ha_types::SandboxMode::ReAuto,
+            ..ha_types::SandboxConfig::default()
+        };
         let ctx = ha_operators::tool_ops::ToolContext {
             task_id: &task.snapshot.task_id,
             agent_key: Some("p1:implicit"),

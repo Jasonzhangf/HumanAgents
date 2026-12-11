@@ -426,6 +426,14 @@ impl KernelRuntime {
             if child.archived || child.parent_task_id.as_deref() != Some(tid) {
                 return false;
             }
+            // A write-scoped Worker always delivers engineering changes: its auto-derived
+            // lightweight kind (e.g. from a minted `task`/`subticket` carrier) must not exempt
+            // the parent from the independent Review gate.
+            if child.subagent_role == Some(ha_types::SubagentRole::Worker)
+                && !child.write_scope.is_empty()
+            {
+                return true;
+            }
             if child
                 .task_kind
                 .map(|k| k.skips_plan_and_review_gate())
