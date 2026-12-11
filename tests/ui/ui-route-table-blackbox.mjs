@@ -2,13 +2,23 @@ import assert from 'node:assert/strict';
 import {
   UI_NAV_ACTION_TABLE,
   OVERVIEW_VIEW_ROUTE_TABLE,
+  SSE_DELTA_ACTION_TABLE,
   SSE_WINDOW_EVENT_TABLE,
   applyUiNavTransition,
+  captureNavGuard,
+  hydrateUiRoutesFromBackend,
+  isNavGuardCurrent,
+  resolveSseDeltaAction,
+  resolveSseWindowEvent,
   resolveUiViewShell,
   resolveImplicitSessionFocus,
   resolveSessionScrollIntent,
   resolveOverviewViewRoute,
 } from '../../docs/ui/operators/ui-route-table.js';
+import {
+  commitUiStateDelta,
+  deriveScopedTasks,
+} from '../../docs/ui/operators/ui-state-dag.js';
 import {
   PROVIDER_KIND_TABLE,
   PROVIDER_ROLE_SLOT_TABLE,
@@ -16,7 +26,12 @@ import {
   normalizeProviderSavePayload,
 } from '../../docs/ui/operators/provider-kind-table.js';
 import { buildPhaseDispatcher } from '../../docs/ui/operators/dom-action-table.js';
-import { apiClient } from '../../docs/ui/api/client.js';
+import {
+  abortInFlightNavigationReads,
+  apiClient,
+  getNavigationReadSignal,
+  isAbortError,
+} from '../../docs/ui/api/client.js';
 
 // Table 1: UI_NAV_ACTION_TABLE Transition Matrix
 const NAV_MATRIX = [
@@ -178,3 +193,118 @@ for (const method of [
   assert.equal(typeof apiClient[method], 'function', `apiClient.${method} must be compiled as a function`);
 }
 console.log('PASS: dom-action-table + declarative apiClient table assertions');
+
+// Table 6: Slow-Network Cross-Project Isolation, ABA Epoch Fencing, Evicted Task Tracking & SSE Route Hydration
+assert.equal(Object.keys(UI_NAV_ACTION_TABLE).length, 12, 'all 12 navigation actions must be table-driven');
+{
+  const tasksById = new Map([
+    ['ta-1', { taskId: 'ta-1', projectId: 'proj-a', agentKey: 'proj-a:explicit', status: 'running' }],
+    ['tb-1', { taskId: 'tb-1', projectId: 'proj-b', agentKey: 'proj-b:explicit', status: 'running' }],
+  ]);
+  const st = {
+    navEpoch: 10,
+    activeNodeId: null,
+    viewMode: 'agent',
+    activePanel: 'board',
+    projId: 'proj-a',
+    agentKey: 'proj-a:explicit',
+    debugSelectedAgentKey: 'proj-a:implicit',
+    debugSelectedTaskId: 'ta-1',
+    activeDesignId: 'design-a',
+    selectedBugIds: new Set(['BUG-1']),
+    messages: [{ seq: 1 }],
+    queuedPrompts: [{ id: 'q1' }],
+    tasksById,
+    allTasks: Array.from(tasksById.values()),
+    tasks: [tasksById.get('ta-1')],
+    expandedProjIds: new Set(),
+  };
+  const guardProjA = captureNavGuard(st);
+  assert.equal(isNavGuardCurrent(st, guardProjA, { checkProject: true, checkAgent: true, checkPanel: true }), true);
+
+  // Switch to proj-b: immediately isolates project/debug state and re-derives proj-b tasks
+  applyUiNavTransition(st, 'select_project', { projId: 'proj-b', agentKey: 'proj-b:explicit', scopeType: 'workspace' });
+  assert.equal(st.navEpoch, 11);
+  assert.equal(st.debugSelectedAgentKey, 'proj-b:explicit', 'debugSelectedAgentKey must follow switched project');
+  assert.equal(st.debugSelectedTaskId, null);
+  assert.equal(st.activeDesignId, null);
+  assert.equal(st.selectedBugIds.size, 0);
+  assert.equal(st.messages.length, 0);
+  assert.equal(st.queuedPrompts.length, 0);
+  assert.deepEqual(st.tasks.map((t) => t.taskId), ['tb-1'], 'tasks must immediately scope to proj-b without waiting for RTT');
+  assert.equal(isNavGuardCurrent(st, guardProjA, { checkProject: true }), false);
+
+  // ABA slow-network hazard: user switches back to proj-a before original epoch-10 request finishes
+  applyUiNavTransition(st, 'select_project', { projId: 'proj-a', agentKey: 'proj-a:explicit', scopeType: 'workspace' });
+  assert.equal(st.navEpoch, 12);
+  assert.equal(
+    isNavGuardCurrent(st, guardProjA, { checkProject: true, checkAgent: true }),
+    false,
+    'ABA slow response from epoch 10 must still be rejected at epoch 12',
+  );
+
+  // Remote node switch immediately clears node-scoped task maps so local tasks never leak into remote node UI
+  applyUiNavTransition(st, 'select_remote_project', {
+    nodeId: 'worker-node-2',
+    projId: 'remote-proj',
+    agentKey: 'remote-proj:explicit',
+  });
+  assert.equal(st.activeNodeId, 'worker-node-2');
+  assert.equal(st.tasksById.size, 0);
+  assert.equal(st.allTasks.length, 0);
+  assert.equal(st.tasks.length, 0);
+}
+
+{
+  // Evicted non-terminal tasks leaving activeTasks snapshot are surfaced for terminal hydration
+  const st = {
+    projId: 'proj-a',
+    agentKey: 'proj-a:explicit',
+    tasksById: new Map([
+      ['t-finishing', { taskId: 't-finishing', projectId: 'proj-a', agentKey: 'proj-a:explicit', status: 'running' }],
+      ['t-already-done', { taskId: 't-already-done', projectId: 'proj-a', agentKey: 'proj-a:explicit', status: 'succeeded' }],
+    ]),
+    allTasks: [],
+    tasks: [],
+    globalProjects: [],
+    workspaces: [],
+  };
+  const deltaRes = commitUiStateDelta(st, 'state_snapshot', {
+    activeTasks: [
+      { taskId: 't-still-live', projectId: 'proj-a', agentKey: 'proj-a:explicit', status: 'running' },
+    ],
+  });
+  assert.deepEqual(deltaRes.evictedTaskIds, ['t-finishing'], 'must report previously live tasks evicted from activeTasks');
+  assert.equal(deriveScopedTasks(st.allTasks, 'proj-a:explicit', 'proj-a').some((t) => t.taskId === 't-still-live'), true);
+}
+
+{
+  // Navigation read AbortSignal rotation
+  const sig1 = getNavigationReadSignal();
+  assert.equal(sig1.aborted, false);
+  abortInFlightNavigationReads();
+  assert.equal(sig1.aborted, true, 'in-flight navigation read signal must abort immediately on navigation');
+  const sig2 = getNavigationReadSignal();
+  assert.equal(sig2.aborted, false, 'next navigation epoch must receive a fresh active AbortSignal');
+  assert.equal(isAbortError(sig1.reason || Object.assign(new Error('aborted'), { name: 'AbortError' })), true);
+}
+
+{
+  // SSE delta & window event routing + backend schema hydration
+  assert.equal(SSE_DELTA_ACTION_TABLE['chat.message'], 'refresh_chat');
+  assert.equal(SSE_DELTA_ACTION_TABLE['model.text'], 'refresh_live_journal');
+  assert.equal(SSE_DELTA_ACTION_TABLE['bug.updated'], 'refresh_active_module');
+  assert.equal(SSE_DELTA_ACTION_TABLE['workspaces.updated'], 'refresh_workspaces');
+  assert.equal(resolveSseWindowEvent('design.updated'), 'ha:design-updated');
+  assert.equal(
+    hydrateUiRoutesFromBackend({
+      runtimeEvents: [
+        { event: 'custom.synthetic_event', uiDeltaAction: 'refresh_chat', uiWindowEvent: 'ha:custom-evt' },
+      ],
+    }),
+    true,
+  );
+  assert.equal(resolveSseDeltaAction('custom.synthetic_event'), 'refresh_chat');
+  assert.equal(resolveSseWindowEvent('custom.synthetic_event'), 'ha:custom-evt');
+}
+console.log('PASS: slow-network isolation, ABA epoch fencing, evicted task tracking & SSE hydration assertions');

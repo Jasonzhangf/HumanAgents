@@ -3,7 +3,7 @@
  * Driven by declarative phase action tables (SESSION_START / CHECKPOINT / ARTIFACT / SESSION_END).
  */
 
-import { apiClient } from '../../api/client.js';
+import { abortInFlightNavigationReads, apiClient } from '../../api/client.js';
 import { state, findCurrentSelection, resolveProjectAgentKey, enforceExclusiveSpacePanel } from '../../state/store.js';
 import { esc } from '../../operators/task-tree.js';
 import { renderMarkdown } from '../../operators/checkpoint-view.js';
@@ -13,6 +13,7 @@ import { closeWorkspaceModal } from '../../components/workspace-modal.js';
 import { renderStepItem } from '../../components/task-card.js';
 import { renderDebugPane } from '../../views/debug-pane.js';
 import { pushNavSnapshot } from '../../views/session-view.js';
+import { applyUiNavTransition, captureNavGuard, isNavGuardCurrent } from '../../operators/ui-route-table.js';
 import { runUiEffect } from '../../operators/ui-effect-table.js';
 import { buildPhaseDispatcher, copyTextWithFallback } from '../../operators/dom-action-table.js';
 
@@ -269,8 +270,12 @@ export function registerRuntimeControls({ els: { toggleRuntimeBtn }, refreshAll,
   toggleRuntimeBtn?.addEventListener('click', async () => {
     const { proj, agent } = findCurrentSelection();
     if (state.viewMode === 'project' && proj) {
-      state.viewMode = 'agent';
-      state.agentKey = proj.agents[0]?.key || null;
+      abortInFlightNavigationReads();
+      applyUiNavTransition(state, 'open_agent_session', {
+        agentKey: proj.agents[0]?.key || null,
+        projId: proj.id,
+        keepRemoteNode: Boolean(state.activeNodeId),
+      });
       closePanel();
       await refreshAll();
       return;
@@ -370,7 +375,9 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
         || document.querySelector(`[data-archive-results="${scope}"]`);
       if (!resultsEl) return;
       if (!q) { resultsEl.innerHTML = ''; return; }
+      const guard = captureNavGuard(state);
       const res = await apiClient.searchArchivedTasks(q, state.agentKey);
+      if (res?.aborted || !isNavGuardCurrent(state, guard, { checkAgent: true })) return;
       const items = Array.isArray(res.tasks) ? res.tasks : [];
       resultsEl.innerHTML = items.length === 0
         ? '<div class="muted" style="font-size:11.5px;">未找到匹配的已归档任务</div>'
@@ -387,19 +394,17 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
 
   function navigateToTaskInAgentView(tid, target) {
     pushNavSnapshot();
-    state.openPillTaskId = null;
-    state.openTopDockTab = null;
-    state.viewMode = 'agent';
-    state.historyScope = null;
-    state.sessionStickToBottom = true;
-    state.selectedTaskId = tid;
-    if (target?.agentKey) state.agentKey = target.agentKey;
-    if (target?.projectId) {
-      state.projId = target.projectId;
-      state.scopeType = (state.globalProjects || []).some((gp) => gp.id === target.projectId) ? 'global' : 'workspace';
-      state.expandedProjIds.add(target.projectId);
-    }
-    state.debugLocked = false;
+    abortInFlightNavigationReads();
+    const nextProjId = target?.projectId || state.projId;
+    const nextScope = target?.projectId
+      ? ((state.globalProjects || []).some((gp) => gp.id === target.projectId) ? 'global' : 'workspace')
+      : state.scopeType;
+    applyUiNavTransition(state, 'enter_implicit_session', {
+      taskId: tid,
+      ...(target?.agentKey ? { agentKey: target.agentKey } : {}),
+      ...(nextProjId ? { projId: nextProjId, scopeType: nextScope } : {}),
+      keepRemoteNode: Boolean(state.activeNodeId),
+    });
     const feed = document.getElementById('chat-feed');
     if (feed) feed.dataset.lastHtml = '';
     closePanel();
@@ -415,15 +420,13 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       const created = (await apiFn(id))?.task || null;
       if (created?.taskId) {
         pushNavSnapshot();
-        if (created.projectId) state.expandedProjIds?.add?.(created.projectId);
-        Object.assign(state, {
-          viewMode: 'agent',
-          activePanel: null,
-          historyScope: null,
-          selectedTaskId: created.taskId,
+        abortInFlightNavigationReads();
+        applyUiNavTransition(state, 'enter_implicit_session', {
+          taskId: created.taskId,
           ...(created.agentKey ? { agentKey: created.agentKey } : {}),
           ...(created.projectId ? { projId: created.projectId } : {}),
           scopeType: (!created.projectId || created.projectId === 'global') ? 'global' : 'workspace',
+          keepRemoteNode: Boolean(state.activeNodeId),
         });
       }
       await refreshAll();
@@ -695,9 +698,14 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       const targetKey = btn.getAttribute('data-jump-callchain-agent');
       if (!targetKey) return;
       pushNavSnapshot();
-      Object.assign(state, { viewMode: 'agent', historyScope: null, agentKey: targetKey, selectedTaskId: null, openPillTaskId: null, debugLocked: false });
+      abortInFlightNavigationReads();
       const pid = targetKey.split(':')[0];
-      if (pid && !pid.startsWith('gp-')) { state.projId = pid; state.expandedProjIds.add(pid); }
+      const isGlobalProj = Boolean(pid && (state.globalProjects || []).some((gp) => gp.id === pid));
+      applyUiNavTransition(state, 'open_agent_session', {
+        agentKey: targetKey,
+        ...(pid ? { projId: pid, scopeType: isGlobalProj ? 'global' : 'workspace' } : {}),
+        keepRemoteNode: Boolean(state.activeNodeId),
+      });
       closePanel();
       await refreshAll();
     }],
@@ -834,12 +842,14 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       state.agentKey !== clickedTask.agentKey
     ) {
       const targetProjId = clickedTask.projectId || state.projId;
-      if (targetProjId) state.expandedProjIds.add(targetProjId);
-      Object.assign(state, {
-        viewMode: 'agent', historyScope: null, agentKey: clickedTask.agentKey,
+      abortInFlightNavigationReads();
+      applyUiNavTransition(state, 'enter_implicit_session', {
+        agentKey: clickedTask.agentKey,
         ...(targetProjId ? { projId: targetProjId } : {}),
-        selectedTaskId: clickedTid, debugLocked: true, selectedUserSeq: null, selectedRequestId: null, debugReqIndex: null,
+        taskId: clickedTid,
+        keepRemoteNode: Boolean(state.activeNodeId),
       });
+      state.debugLocked = true;
       void refreshAll();
       return true;
     }

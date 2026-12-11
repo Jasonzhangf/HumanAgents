@@ -1,13 +1,17 @@
 /**
  * Operators layer: sole owner of UI runtime snapshot synchronization, SSE delta coalescing,
- * remote node snapshot hydration, and initial permissions setup check.
+ * dynamic node EventSource routing, generation-fenced 1-RTT project switches, and live journal sync.
  */
 
 import {
-  SSE_WINDOW_EVENT_TABLE,
+  OVERVIEW_VIEW_MODES,
+  captureNavGuard,
+  isNavGuardCurrent,
   resolveActiveModuleLoadSpec,
   resolveSseDeltaAction,
+  resolveSseWindowEvent,
 } from './ui-route-table.js';
+import { isAbortError } from '../api/client.js';
 import { commitUiStateDelta } from './ui-state-dag.js';
 import { formatElapsed } from './checkpoint-view.js';
 import { tickLiveActivityTimers } from './task-activity.js';
@@ -16,11 +20,8 @@ import { isGlobalBackgroundRefreshPaused, onGlobalEditingIdle } from './render-g
 export function createRuntimeSyncController({
   apiClient,
   buildDaemonUrl,
-  getDaemonBaseUrl,
   getDaemonToken,
-  setDaemonBaseUrl,
   setDaemonToken,
-  setActiveRouteBaseUrl,
   configureRemoteAuthModal,
   state,
   findCurrentSelection,
@@ -29,32 +30,175 @@ export function createRuntimeSyncController({
   appRenderer,
   syncProviderSelector,
   renderChat,
+  refreshLiveJournal,
   syncStartupGateModal,
   openVaultModal,
   openSettingsModal,
 }) {
+  let refreshRunSeq = 0;
   let refreshInFlight = false;
+  let refreshInFlightEpoch = -1;
   let refreshQueued = false;
   let sseRefreshTimer = null;
   let sseDeltaTimer = null;
   let sseDeltaInFlight = false;
+  let fastChatTimer = null;
+  let fastChatInFlight = false;
+  let liveJournalTimer = null;
+  let liveJournalInFlight = false;
+  let backgroundShardsTimer = null;
+
+  let pendingSseNeedsWorkspaces = false;
   let pendingSseNeedsActiveSlice = false;
   let pendingSseNeedsActiveModule = false;
+  let pendingSseNeedsChat = false;
   let pendingSseNeedsChatQueue = false;
   const pendingSseTaskIds = new Set();
+  const pendingSseJournalTaskIds = new Set();
   const remoteSnapshotInFlight = new Set();
+
+  let activeSse = null;
+  let activeSseUrl = '';
+  let sseEverOpened = false;
+  let lastSseActivityAt = Date.now();
+  let lastSseAuthProbeAt = 0;
 
   const manualRefreshBtn = document.getElementById('manual-refresh-btn');
   const setPendingUpdateHint = (hasNewData) => {
     manualRefreshBtn?.classList.toggle('has-pending-updates', Boolean(hasNewData));
   };
 
-  function scheduleSseDeltaFlush(delayMs = 350) {
+  async function hydrateEvictedTerminalTasks(evictedIds, guard) {
+    if (!Array.isArray(evictedIds) || evictedIds.length === 0) return false;
+    const bounded = evictedIds.slice(0, 12);
+    const settled = await Promise.all(
+      bounded.map((tid) => apiClient.getTaskCompact(tid).catch(() => null)),
+    );
+    if (!isNavGuardCurrent(state, guard)) return false;
+    const tasks = [];
+    let maxVer = Number(state.tasksVersion || 0);
+    for (const item of settled) {
+      if (item?.task?.taskId) tasks.push(item.task);
+      if (Number(item?.tasksVersion || 0) > maxVer) maxVer = Number(item.tasksVersion);
+    }
+    if (tasks.length === 0) return false;
+    commitUiStateDelta(state, 'task_patch', { tasks, tasksVersion: maxVer });
+    return true;
+  }
+
+  function scheduleFastChatFlush(delayMs = 120) {
+    if (fastChatTimer) return;
+    fastChatTimer = setTimeout(() => {
+      fastChatTimer = null;
+      if (isGlobalBackgroundRefreshPaused()) {
+        onGlobalEditingIdle(() => scheduleFastChatFlush(120));
+        return;
+      }
+      void flushFastChat();
+    }, delayMs);
+  }
+
+  async function flushFastChat() {
+    if (fastChatInFlight) {
+      scheduleFastChatFlush(140);
+      return;
+    }
+    const needsChat = pendingSseNeedsChat;
+    const needsQueue = pendingSseNeedsChatQueue;
+    pendingSseNeedsChat = false;
+    pendingSseNeedsChatQueue = false;
+    if (!needsChat && !needsQueue) return;
+
+    const guard = captureNavGuard(state);
+    if (!guard.agentKey) return;
+    fastChatInFlight = true;
+    const dirty = new Set();
+    try {
+      const loadSpec = resolveActiveModuleLoadSpec({ viewMode: state.viewMode, activePanel: state.activePanel });
+      const [chatRes, queueRes] = await Promise.all([
+        (needsChat && loadSpec.fetchChatHistory)
+          ? apiClient.getChatHistory(guard.agentKey, { activeTasksOnly: true, taskLimit: 60 }).catch(() => null)
+          : Promise.resolve(null),
+        needsQueue
+          ? apiClient.getChatQueue(guard.agentKey).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      if (!isNavGuardCurrent(state, guard, { checkAgent: true })) return;
+      if (chatRes && !chatRes.aborted && !chatRes.unchanged) {
+        const res = commitUiStateDelta(state, 'chat_delta', {
+          messages: chatRes.messages || [],
+          tasks: chatRes.tasks || [],
+        });
+        for (const r of res.dirtyRegions) dirty.add(r);
+      }
+      if (queueRes && !queueRes.aborted) {
+        state.queuedPrompts = Array.isArray(queueRes.items) ? queueRes.items : [];
+        if (queueRes.busyInputMode) state.busyInputMode = queueRes.busyInputMode;
+        dirty.add('main');
+      }
+      if (dirty.size > 0) {
+        setPendingUpdateHint(false);
+        await appRenderer.schedule(dirty, { immediate: true });
+      }
+    } finally {
+      fastChatInFlight = false;
+      if (pendingSseNeedsChat || pendingSseNeedsChatQueue) {
+        scheduleFastChatFlush(140);
+      }
+    }
+  }
+
+  function scheduleLiveJournalFlush(delayMs = 260) {
+    if (liveJournalTimer) return;
+    liveJournalTimer = setTimeout(() => {
+      liveJournalTimer = null;
+      if (isGlobalBackgroundRefreshPaused()) {
+        onGlobalEditingIdle(() => scheduleLiveJournalFlush(200));
+        return;
+      }
+      void flushLiveJournal();
+    }, delayMs);
+  }
+
+  async function flushLiveJournal() {
+    if (liveJournalInFlight) {
+      scheduleLiveJournalFlush(260);
+      return;
+    }
+    const targetIds = Array.from(pendingSseJournalTaskIds);
+    pendingSseJournalTaskIds.clear();
+    if (targetIds.length === 0) return;
+
+    liveJournalInFlight = true;
+    const guard = captureNavGuard(state);
+    try {
+      const wildcard = targetIds.includes('*');
+      if (typeof refreshLiveJournal === 'function') {
+        await refreshLiveJournal(wildcard ? null : targetIds, guard);
+      }
+      if (!isNavGuardCurrent(state, guard)) return;
+      if (state.activePanel === 'trace') {
+        const traceEl = document.querySelector('#side-panel:not(.hidden) [data-trace-task]');
+        const traceTid = traceEl?.getAttribute('data-trace-task') || '';
+        if (wildcard || (traceTid && targetIds.includes(traceTid))) {
+          await appRenderer.schedule(['panel'], { immediate: true });
+        }
+      }
+      setPendingUpdateHint(false);
+    } finally {
+      liveJournalInFlight = false;
+      if (pendingSseJournalTaskIds.size > 0) {
+        scheduleLiveJournalFlush(260);
+      }
+    }
+  }
+
+  function scheduleSseDeltaFlush(delayMs = 280) {
     if (sseDeltaTimer) return;
     sseDeltaTimer = setTimeout(() => {
       sseDeltaTimer = null;
       if (isGlobalBackgroundRefreshPaused()) {
-        onGlobalEditingIdle(() => scheduleSseDeltaFlush(250));
+        onGlobalEditingIdle(() => scheduleSseDeltaFlush(220));
         return;
       }
       void flushSseDelta();
@@ -62,31 +206,43 @@ export function createRuntimeSyncController({
   }
 
   async function flushSseDelta() {
-    if (sseDeltaInFlight || refreshInFlight) {
-      scheduleSseDeltaFlush(350);
+    const curEpoch = Number(state.navEpoch || 0);
+    if (sseDeltaInFlight || (refreshInFlight && refreshInFlightEpoch === curEpoch)) {
+      scheduleSseDeltaFlush(240);
       return;
     }
     const taskIds = Array.from(pendingSseTaskIds);
+    const needsWorkspaces = pendingSseNeedsWorkspaces;
     const needsActiveSlice = pendingSseNeedsActiveSlice || taskIds.length > 6;
     const needsActiveModule = pendingSseNeedsActiveModule;
-    const needsChatQueue = pendingSseNeedsChatQueue;
     pendingSseTaskIds.clear();
+    pendingSseNeedsWorkspaces = false;
     pendingSseNeedsActiveSlice = false;
     pendingSseNeedsActiveModule = false;
-    pendingSseNeedsChatQueue = false;
-    if (taskIds.length === 0 && !needsActiveSlice && !needsActiveModule && !needsChatQueue) return;
+    if (taskIds.length === 0 && !needsWorkspaces && !needsActiveSlice && !needsActiveModule) return;
 
     sseDeltaInFlight = true;
-    const deltaEpoch = Number(state.navEpoch || 0);
-    const deltaAgentKey = state.agentKey;
+    const guard = captureNavGuard(state);
     const dirty = new Set();
     try {
+      if (needsWorkspaces) {
+        const wsRes = await apiClient.getWorkspaces().catch(() => null);
+        if (!isNavGuardCurrent(state, guard)) return;
+        if (wsRes && !wsRes.aborted) {
+          const res = commitUiStateDelta(state, 'workspaces_sync', {
+            globalProjects: wsRes.globalProjects || [],
+            workspaces: wsRes.workspaces || [],
+          });
+          for (const r of res.dirtyRegions) dirty.add(r);
+        }
+      }
+
       if (!needsActiveSlice && taskIds.length > 0) {
         const [results, snapRes] = await Promise.all([
           Promise.all(taskIds.map((tid) => apiClient.getTaskCompact(tid).catch(() => null))),
-          apiClient.getStateSnapshot({ sinceVersion: state.tasksVersion || null, activeLimit: 150 }),
+          apiClient.getStateSnapshot({ sinceVersion: state.tasksVersion || null, activeLimit: 150 }).catch(() => null),
         ]);
-        if (Number(state.navEpoch || 0) !== deltaEpoch) return;
+        if (!isNavGuardCurrent(state, guard)) return;
         const patched = [];
         let maxVer = Number(state.tasksVersion || 0);
         for (const r of results) {
@@ -102,8 +258,8 @@ export function createRuntimeSyncController({
           for (const r of res.dirtyRegions) dirty.add(r);
         }
       } else if (needsActiveSlice) {
-        const snapRes = await apiClient.getStateSnapshot({ sinceVersion: state.tasksVersion || null, activeLimit: 150 });
-        if (Number(state.navEpoch || 0) !== deltaEpoch) return;
+        const snapRes = await apiClient.getStateSnapshot({ sinceVersion: state.tasksVersion || null, activeLimit: 150 }).catch(() => null);
+        if (!isNavGuardCurrent(state, guard)) return;
         if (snapRes?.ok && !snapRes.unchanged) {
           const res = commitUiStateDelta(state, 'state_snapshot', {
             activeTasks: snapRes.activeTasks || [],
@@ -111,14 +267,23 @@ export function createRuntimeSyncController({
             tasksVersion: Number(snapRes.tasksVersion || 0),
           });
           for (const r of res.dirtyRegions) dirty.add(r);
+          if (res.evictedTaskIds.length > 0) {
+            const hydrated = await hydrateEvictedTerminalTasks(res.evictedTaskIds, guard);
+            if (!isNavGuardCurrent(state, guard)) return;
+            if (hydrated) {
+              dirty.add('sidebar');
+              dirty.add('main');
+              dirty.add('panel');
+            }
+          }
         }
       }
 
       const loadSpec = resolveActiveModuleLoadSpec({ viewMode: state.viewMode, activePanel: state.activePanel });
-      if (loadSpec.fetchChatHistory && deltaAgentKey) {
-        const chatRes = await apiClient.getChatHistory(deltaAgentKey, { activeTasksOnly: true, taskLimit: 60 }).catch(() => null);
-        if (Number(state.navEpoch || 0) !== deltaEpoch || state.agentKey !== deltaAgentKey) return;
-        if (chatRes && !chatRes.unchanged) {
+      if (loadSpec.fetchChatHistory && guard.agentKey) {
+        const chatRes = await apiClient.getChatHistory(guard.agentKey, { activeTasksOnly: true, taskLimit: 60 }).catch(() => null);
+        if (!isNavGuardCurrent(state, guard, { checkAgent: true })) return;
+        if (chatRes && !chatRes.aborted && !chatRes.unchanged) {
           const res = commitUiStateDelta(state, 'chat_delta', {
             messages: chatRes.messages || [],
             tasks: chatRes.tasks || [],
@@ -127,35 +292,35 @@ export function createRuntimeSyncController({
         }
       }
 
-      if (needsChatQueue && deltaAgentKey) {
-        const queueRes = await apiClient.getChatQueue(deltaAgentKey).catch(() => null);
-        if (Number(state.navEpoch || 0) !== deltaEpoch || state.agentKey !== deltaAgentKey) return;
-        if (queueRes) {
-          state.queuedPrompts = Array.isArray(queueRes.items) ? queueRes.items : [];
-          if (queueRes.busyInputMode) state.busyInputMode = queueRes.busyInputMode;
+      if (needsActiveModule) {
+        dirty.add('panel');
+        if (OVERVIEW_VIEW_MODES.includes(state.viewMode)) {
           dirty.add('main');
         }
       }
-
-      if (needsActiveModule) dirty.add('panel');
       if (dirty.size > 0) {
         setPendingUpdateHint(false);
         await appRenderer.schedule(dirty, { immediate: true });
       }
     } finally {
       sseDeltaInFlight = false;
-      if (pendingSseTaskIds.size > 0 || pendingSseNeedsActiveSlice || pendingSseNeedsActiveModule || pendingSseNeedsChatQueue) {
-        scheduleSseDeltaFlush(350);
+      if (
+        pendingSseTaskIds.size > 0
+        || pendingSseNeedsWorkspaces
+        || pendingSseNeedsActiveSlice
+        || pendingSseNeedsActiveModule
+      ) {
+        scheduleSseDeltaFlush(260);
       }
     }
   }
 
-  function scheduleBackgroundRefresh(delayMs = 500) {
+  function scheduleBackgroundRefresh(delayMs = 400) {
     if (sseRefreshTimer) return;
     sseRefreshTimer = setTimeout(() => {
       sseRefreshTimer = null;
       if (isGlobalBackgroundRefreshPaused()) {
-        onGlobalEditingIdle(() => scheduleBackgroundRefresh(250));
+        onGlobalEditingIdle(() => scheduleBackgroundRefresh(220));
         return;
       }
       void refreshAll({ includeBackgroundShards: false });
@@ -192,28 +357,278 @@ export function createRuntimeSyncController({
     }
   }
 
-  async function refreshAll({ includeBackgroundShards = true } = {}) {
-    if (refreshInFlight) { refreshQueued = true; return; }
-    refreshInFlight = true;
-    const refreshStartEpoch = Number(state.navEpoch || 0);
-    try {
-      let wsRes;
-      try {
-        wsRes = await apiClient.getWorkspaces();
-      } catch (err) {
-        if (state.activeNodeId || getDaemonBaseUrl()) {
-          state.activeNodeId = null;
-          setActiveRouteBaseUrl('');
-          setDaemonBaseUrl('');
-          wsRes = await apiClient.getWorkspaces();
-        } else {
-          throw err;
+  function scheduleLowPriorityBackgroundShards(guard) {
+    if (backgroundShardsTimer) {
+      clearTimeout(backgroundShardsTimer);
+      backgroundShardsTimer = null;
+    }
+    backgroundShardsTimer = setTimeout(() => {
+      backgroundShardsTimer = null;
+      if (!isNavGuardCurrent(state, guard)) return;
+
+      void Promise.all([
+        apiClient.getRuntimeStatus().catch(() => null),
+        apiClient.getProviders().catch(() => null),
+      ]).then(([rtStatusRes, providersRes]) => {
+        if (!isNavGuardCurrent(state, guard)) return;
+        if (providersRes && !providersRes.aborted && providersRes.subagentDefaults && typeof providersRes.subagentDefaults === 'object') {
+          state.roleRouting = providersRes.subagentDefaults;
         }
-      }
-      commitUiStateDelta(state, 'workspaces_sync', {
-        globalProjects: wsRes.globalProjects || [],
-        workspaces: wsRes.workspaces || [],
+        if (rtStatusRes && !rtStatusRes.aborted) syncProviderSelector(rtStatusRes);
+        else if (providersRes && !providersRes.aborted) syncProviderSelector();
       });
+
+      void Promise.all([
+        apiClient.getZTermMachines().catch(() => null),
+        apiClient.getClusterStatus().catch(() => null),
+      ]).then(([ztermRes, clusterRes]) => {
+        if (!isNavGuardCurrent(state, guard)) return;
+        let changed = false;
+        if (ztermRes && !ztermRes.aborted) {
+          state.ztermInfo = ztermRes;
+          changed = true;
+          try {
+            localStorage.setItem('ha_cached_zterm_info_v1', JSON.stringify({
+              loggedIn: Boolean(ztermRes.loggedIn),
+              daemonAvailable: Boolean(ztermRes.daemonAvailable),
+              user: ztermRes.user?.username ? { username: ztermRes.user.username } : null,
+              machines: Array.isArray(ztermRes.machines)
+                ? ztermRes.machines.map((m) => ({ hasHumanAgent: Boolean(m.hasHumanAgent), online: Boolean(m.online) }))
+                : [],
+            }));
+          } catch {}
+        }
+        if (clusterRes && !clusterRes.aborted) {
+          state.clusterStatus = clusterRes;
+          changed = true;
+        }
+        if (changed) void appRenderer.schedule(['sidebar']);
+      });
+
+      void Promise.all([
+        apiClient.getMemoryPending().catch(() => null),
+        nodePool.discoverNodes().catch(() => []),
+      ]).then(([memPendingRes, clusterNodes]) => {
+        if (!isNavGuardCurrent(state, guard)) return;
+        if (memPendingRes?.aborted) return;
+        const memItems = Array.isArray(memPendingRes?.items)
+          ? memPendingRes.items
+          : (Array.isArray(memPendingRes?.grouped) ? memPendingRes.grouped.flatMap((g) => (Array.isArray(g.items) ? g.items : [])) : []);
+        const defaultGlobalProjId = state.globalProjects?.[0]?.id || 'global';
+        const memByProj = new Map();
+        let globalMemCount = 0;
+        for (const item of memItems) {
+          if (item?.scope !== 'project_memory' || !item?.projectId || item.projectId === defaultGlobalProjId) globalMemCount += 1;
+          else memByProj.set(item.projectId, (memByProj.get(item.projectId) || 0) + 1);
+        }
+        commitUiStateDelta(state, 'background_meta', {
+          clusterNodes: Array.isArray(clusterNodes) ? clusterNodes : [],
+          pendingMemoryTotal: globalMemCount,
+          pendingMemoryByProject: memByProj,
+        });
+        setPendingUpdateHint(false);
+        void appRenderer.schedule(['sidebar']);
+        if (state.expandedRemoteNodes?.size > 0) {
+          for (const nid of state.expandedRemoteNodes) {
+            if (!state.remoteNodeSnapshots?.[nid]) void refreshRemoteNodeSnapshot(nid);
+          }
+        }
+      });
+    }, 120);
+  }
+
+  function syncEventStreamTarget() {
+    if (typeof EventSource === 'undefined') return;
+    const targetUrl = buildDaemonUrl('/api/events');
+    if (activeSse && activeSseUrl === targetUrl) return;
+    if (activeSse) {
+      try { activeSse.close(); } catch {}
+      activeSse = null;
+    }
+    activeSseUrl = targetUrl;
+    sseEverOpened = false;
+    const sse = apiClient.openEventStream('/api/events');
+    activeSse = sse;
+
+    sse.onopen = () => {
+      if (activeSse !== sse) return;
+      lastSseActivityAt = Date.now();
+      const wasReconnect = sseEverOpened;
+      sseEverOpened = true;
+      if (wasReconnect && !document.hidden) {
+        pendingSseNeedsActiveSlice = true;
+        pendingSseNeedsChat = true;
+        pendingSseNeedsActiveModule = true;
+        scheduleSseDeltaFlush(60);
+        scheduleFastChatFlush(60);
+      }
+    };
+
+    sse.addEventListener('snapshot', (ev) => {
+      if (activeSse !== sse) return;
+      lastSseActivityAt = Date.now();
+      if (document.hidden) return;
+      let isLagged = false;
+      if (ev?.data) {
+        try { isLagged = Boolean(JSON.parse(ev.data)?.lagged); } catch {}
+      }
+      if (refreshInFlight && !isLagged) return;
+      pendingSseNeedsActiveSlice = true;
+      pendingSseNeedsChat = true;
+      if (isLagged) pendingSseNeedsActiveModule = true;
+      scheduleSseDeltaFlush(isLagged ? 60 : 250);
+      scheduleFastChatFlush(isLagged ? 60 : 200);
+    });
+
+    sse.addEventListener('update', (ev) => {
+      if (activeSse !== sse) return;
+      lastSseActivityAt = Date.now();
+      if (!document.hidden) setPendingUpdateHint(true);
+      if (!ev?.data) return;
+      try {
+        const parsed = JSON.parse(ev.data);
+        const kind = String(parsed?.kind || '');
+        const deltaAction = resolveSseDeltaAction(kind);
+        if (!document.hidden && deltaAction) {
+          if (deltaAction === 'patch_task') {
+            const tid = String(parsed?.data?.taskId || parsed?.taskId || '').trim();
+            if (tid) pendingSseTaskIds.add(tid);
+            else pendingSseNeedsActiveSlice = true;
+            scheduleSseDeltaFlush(250);
+          } else if (deltaAction === 'refresh_chat') {
+            const evAgent = String(parsed?.data?.agentKey || '').trim();
+            if (!evAgent || !state.agentKey || evAgent === state.agentKey) {
+              pendingSseNeedsChat = true;
+              scheduleFastChatFlush(100);
+            }
+            if (kind === 'comm.message' && state.activePanel === 'inbox') {
+              pendingSseNeedsActiveModule = true;
+              scheduleSseDeltaFlush(220);
+            }
+          } else if (deltaAction === 'refresh_live_journal') {
+            const tid = String(parsed?.data?.taskId || parsed?.taskId || '').trim();
+            pendingSseJournalTaskIds.add(tid || '*');
+            scheduleLiveJournalFlush(260);
+          } else if (deltaAction === 'refresh_chat_queue') {
+            pendingSseNeedsChatQueue = true;
+            scheduleFastChatFlush(120);
+          } else if (deltaAction === 'refresh_active_module') {
+            pendingSseNeedsActiveSlice = true;
+            pendingSseNeedsActiveModule = true;
+            scheduleSseDeltaFlush(300);
+          } else if (deltaAction === 'refresh_workspaces') {
+            pendingSseNeedsWorkspaces = true;
+            pendingSseNeedsActiveSlice = true;
+            scheduleSseDeltaFlush(320);
+          }
+        }
+        const customWinEvent = resolveSseWindowEvent(kind);
+        if (customWinEvent) {
+          window.dispatchEvent(new CustomEvent(customWinEvent, { detail: parsed?.data || {} }));
+        }
+        if (kind === 'vault.credential_required' && parsed?.data) {
+          const p = parsed.data;
+          void openVaultModal({
+            deviceKey: p.deviceKey || '',
+            machineName: p.machineName || '',
+            username: p.username || '',
+            credentialKind: p.credentialKind || 'sudo',
+            reason: p.reason || '',
+            screenshotDataUrl: p.screenshotDataUrl || '',
+            onSaved: () => { void refreshAll(); },
+          });
+        }
+      } catch {}
+    });
+
+    sse.onerror = () => {
+      if (activeSse !== sse) return;
+      if (els.livenessBadgeEl) els.livenessBadgeEl.textContent = '重连中';
+      const now = Date.now();
+      if (now - lastSseAuthProbeAt >= 10_000) {
+        lastSseAuthProbeAt = now;
+        void apiClient.getRuntimeStatus().catch(() => {});
+      }
+    };
+  }
+
+  async function refreshAll({ includeBackgroundShards = true } = {}) {
+    syncEventStreamTarget();
+    const currentEpoch = Number(state.navEpoch || 0);
+    // If an in-flight refresh belongs to the SAME navigation epoch, coalesce onto its trailing edge.
+    // If the user navigated to a new project/agent/node (`currentEpoch !== refreshInFlightEpoch`),
+    // preempt immediately in parallel instead of blocking behind the dead slow-network request!
+    if (refreshInFlight && refreshInFlightEpoch === currentEpoch) {
+      refreshQueued = true;
+      return;
+    }
+
+    const runId = ++refreshRunSeq;
+    refreshInFlight = true;
+    refreshInFlightEpoch = currentEpoch;
+    const startGuard = captureNavGuard(state);
+    const loadSpec = resolveActiveModuleLoadSpec({ viewMode: state.viewMode, activePanel: state.activePanel });
+
+    try {
+      let wsRes = null;
+      let chatRes = null;
+      let queueRes = null;
+      let liveRes = null;
+      let snapRes = null;
+      let fetchedAgentKey = state.agentKey || null;
+
+      if (fetchedAgentKey) {
+        // 1-RTT Fast Path: selection is already known, fetch all slices concurrently in one round-trip.
+        [wsRes, chatRes, queueRes, liveRes, snapRes] = await Promise.all([
+          apiClient.getWorkspaces(),
+          loadSpec.fetchChatHistory
+            ? apiClient.getChatHistory(fetchedAgentKey, { activeTasksOnly: true, taskLimit: 60 }).catch(() => null)
+            : Promise.resolve(null),
+          loadSpec.fetchChatHistory
+            ? apiClient.getChatQueue(fetchedAgentKey).catch(() => null)
+            : Promise.resolve(null),
+          apiClient.getLiveness(),
+          apiClient.getStateSnapshot({ activeLimit: loadSpec.taskLimit }),
+        ]);
+      } else {
+        // Cold-boot Path: resolve workspace tree first to pick default project/agent.
+        wsRes = await apiClient.getWorkspaces();
+        if (runId !== refreshRunSeq || !isNavGuardCurrent(state, startGuard)) return;
+        commitUiStateDelta(state, 'workspaces_sync', {
+          globalProjects: wsRes?.globalProjects || [],
+          workspaces: wsRes?.workspaces || [],
+        });
+        const sel = findCurrentSelection();
+        if (!state.agentKey && sel.agent) state.agentKey = sel.agent.key;
+        if (!state.projId && sel.proj) state.projId = sel.proj.id;
+        fetchedAgentKey = state.agentKey || null;
+        [chatRes, queueRes, liveRes, snapRes] = await Promise.all([
+          loadSpec.fetchChatHistory && fetchedAgentKey
+            ? apiClient.getChatHistory(fetchedAgentKey, { activeTasksOnly: true, taskLimit: 60 }).catch(() => null)
+            : Promise.resolve(null),
+          loadSpec.fetchChatHistory && fetchedAgentKey
+            ? apiClient.getChatQueue(fetchedAgentKey).catch(() => null)
+            : Promise.resolve(null),
+          apiClient.getLiveness(),
+          apiClient.getStateSnapshot({ activeLimit: loadSpec.taskLimit }),
+        ]);
+      }
+
+      if (
+        runId !== refreshRunSeq
+        || !isNavGuardCurrent(state, startGuard)
+        || (fetchedAgentKey && state.agentKey && state.agentKey !== fetchedAgentKey)
+      ) {
+        return;
+      }
+
+      if (wsRes) {
+        commitUiStateDelta(state, 'workspaces_sync', {
+          globalProjects: wsRes.globalProjects || [],
+          workspaces: wsRes.workspaces || [],
+        });
+      }
+
       if (!state.activeNodeId) {
         state.localGlobalProjects = state.globalProjects;
         state.localWorkspaces = state.workspaces;
@@ -223,39 +638,32 @@ export function createRuntimeSyncController({
           globalProjects: state.globalProjects,
           workspaces: state.workspaces,
         };
-        const anchorWs = await apiClient.getAnchorWorkspaces().catch(() => null);
-        if (anchorWs) {
-          state.localGlobalProjects = anchorWs.globalProjects || [];
-          state.localWorkspaces = anchorWs.workspaces || [];
-        }
+        void apiClient.getAnchorWorkspaces().then((anchorWs) => {
+          if (anchorWs && !anchorWs.aborted) {
+            state.localGlobalProjects = anchorWs.globalProjects || [];
+            state.localWorkspaces = anchorWs.workspaces || [];
+            void appRenderer.schedule(['sidebar']);
+          }
+        }).catch(() => {});
       }
+
       const sel = findCurrentSelection();
       if (!state.agentKey && sel.agent) state.agentKey = sel.agent.key;
       if (!state.projId && sel.proj) state.projId = sel.proj.id;
 
-      const fetchedAgentKey = state.agentKey;
-      const loadSpec = resolveActiveModuleLoadSpec({ viewMode: state.viewMode, activePanel: state.activePanel });
-      const [chatRes, queueRes, liveRes, snapRes] = await Promise.all([
-        loadSpec.fetchChatHistory ? apiClient.getChatHistory(fetchedAgentKey, { activeTasksOnly: true, taskLimit: 60 }) : Promise.resolve(null),
-        loadSpec.fetchChatHistory && fetchedAgentKey ? apiClient.getChatQueue(fetchedAgentKey).catch(() => null) : Promise.resolve(null),
-        apiClient.getLiveness(),
-        apiClient.getStateSnapshot({ activeLimit: loadSpec.taskLimit }),
-      ]);
-      if (Number(state.navEpoch || 0) !== refreshStartEpoch || state.agentKey !== fetchedAgentKey) {
-        refreshQueued = true;
-        return;
-      }
       if (!snapRes?.ok) throw new Error('后端状态投影接口 /api/state/snapshot 不可用');
       const projection = snapRes.projection || liveRes?.projection || null;
       const tasksVersion = Number(snapRes.tasksVersion || liveRes?.tasksVersion || 0);
       commitUiStateDelta(state, 'liveness_sync', { liveness: liveRes, projection, tasksVersion });
-      commitUiStateDelta(state, 'state_snapshot', {
+      const snapCommit = commitUiStateDelta(state, 'state_snapshot', {
         activeTasks: Array.isArray(snapRes.activeTasks) ? snapRes.activeTasks : [],
         projection,
         tasksVersion,
       });
-      if (chatRes) commitUiStateDelta(state, 'chat_delta', { messages: chatRes.messages || [], tasks: chatRes.tasks || [] });
-      if (queueRes) {
+      if (chatRes && !chatRes.aborted) {
+        commitUiStateDelta(state, 'chat_delta', { messages: chatRes.messages || [], tasks: chatRes.tasks || [] });
+      }
+      if (queueRes && !queueRes.aborted) {
         state.queuedPrompts = Array.isArray(queueRes.items) ? queueRes.items : [];
         if (queueRes.busyInputMode) state.busyInputMode = queueRes.busyInputMode;
       }
@@ -280,85 +688,42 @@ export function createRuntimeSyncController({
           if (parsed && typeof parsed === 'object') state.ztermInfo = parsed;
         } catch {}
       }
+
+      const activeGuard = captureNavGuard(state);
       await appRenderer.schedule(['sidebar', 'main', 'panel'], { immediate: true });
-      if (!includeBackgroundShards) { setPendingUpdateHint(false); return; }
-
-      const shardAgentKey = state.agentKey;
-      void Promise.all([
-        apiClient.getRuntimeStatus().catch(() => null),
-        apiClient.getChatQueue(shardAgentKey).catch(() => null),
-        apiClient.getProviders().catch(() => null),
-      ]).then(([rtStatusRes, queueRes, providersRes]) => {
-        if (providersRes?.subagentDefaults && typeof providersRes.subagentDefaults === 'object') {
-          state.roleRouting = providersRes.subagentDefaults;
-        }
-        if (rtStatusRes) syncProviderSelector(rtStatusRes);
-        else if (providersRes) syncProviderSelector();
-        if (queueRes) {
-          state.queuedPrompts = Array.isArray(queueRes.items) ? queueRes.items : [];
-          if (queueRes.busyInputMode) state.busyInputMode = queueRes.busyInputMode;
-          const { agent: curAgent } = findCurrentSelection();
-          if (state.viewMode === 'agent' && curAgent) renderChat(curAgent);
-        }
-      });
-
-      void Promise.all([
-        apiClient.getZTermMachines().catch(() => null),
-        apiClient.getClusterStatus().catch(() => null),
-      ]).then(([ztermRes, clusterRes]) => {
-        let changed = false;
-        if (ztermRes) {
-          state.ztermInfo = ztermRes;
-          changed = true;
-          try {
-            localStorage.setItem('ha_cached_zterm_info_v1', JSON.stringify({
-              loggedIn: Boolean(ztermRes.loggedIn),
-              daemonAvailable: Boolean(ztermRes.daemonAvailable),
-              user: ztermRes.user?.username ? { username: ztermRes.user.username } : null,
-              machines: Array.isArray(ztermRes.machines)
-                ? ztermRes.machines.map((m) => ({ hasHumanAgent: Boolean(m.hasHumanAgent), online: Boolean(m.online) }))
-                : [],
-            }));
-          } catch {}
-        }
-        if (clusterRes) { state.clusterStatus = clusterRes; changed = true; }
-        if (changed) void appRenderer.schedule(['sidebar']);
-      });
-
-      void Promise.all([
-        apiClient.getMemoryPending().catch(() => null),
-        nodePool.discoverNodes().catch(() => []),
-      ]).then(([memPendingRes, clusterNodes]) => {
-        const memItems = Array.isArray(memPendingRes?.items)
-          ? memPendingRes.items
-          : (Array.isArray(memPendingRes?.grouped) ? memPendingRes.grouped.flatMap((g) => (Array.isArray(g.items) ? g.items : [])) : []);
-        const defaultGlobalProjId = state.globalProjects?.[0]?.id || 'global';
-        const memByProj = new Map();
-        let globalMemCount = 0;
-        for (const item of memItems) {
-          if (item?.scope !== 'project_memory' || !item?.projectId || item.projectId === defaultGlobalProjId) globalMemCount += 1;
-          else memByProj.set(item.projectId, (memByProj.get(item.projectId) || 0) + 1);
-        }
-        commitUiStateDelta(state, 'background_meta', {
-          clusterNodes: Array.isArray(clusterNodes) ? clusterNodes : [],
-          pendingMemoryTotal: globalMemCount,
-          pendingMemoryByProject: memByProj,
-        });
-        setPendingUpdateHint(false);
-        void appRenderer.schedule(['sidebar']);
-        if (state.expandedRemoteNodes?.size > 0) {
-          for (const nid of state.expandedRemoteNodes) {
-            if (!state.remoteNodeSnapshots?.[nid]) void refreshRemoteNodeSnapshot(nid);
+      if (snapCommit.evictedTaskIds.length > 0) {
+        void hydrateEvictedTerminalTasks(snapCommit.evictedTaskIds, activeGuard).then((hydrated) => {
+          if (hydrated && isNavGuardCurrent(state, activeGuard)) {
+            void appRenderer.schedule(['sidebar', 'main', 'panel']);
           }
-        }
-      });
+        });
+      }
+      if (!includeBackgroundShards) {
+        setPendingUpdateHint(false);
+        return;
+      }
+      scheduleLowPriorityBackgroundShards(activeGuard);
     } catch (err) {
-      if (els.livenessBadgeEl) els.livenessBadgeEl.textContent = `连接异常: ${err?.message || err}`;
+      if (isAbortError(err) || runId !== refreshRunSeq) return;
+      if (els.livenessBadgeEl) {
+        const nodeHint = state.activeNodeId ? `（远端节点 ${state.activeNodeId}）` : '';
+        els.livenessBadgeEl.textContent = `连接异常${nodeHint}: ${err?.message || err}`;
+      }
     } finally {
-      refreshInFlight = false;
-      if (refreshQueued) {
-        refreshQueued = false;
-        scheduleBackgroundRefresh(Number(state.navEpoch || 0) !== refreshStartEpoch ? 10 : 450);
+      if (runId === refreshRunSeq) {
+        refreshInFlight = false;
+        if (refreshQueued) {
+          refreshQueued = false;
+          scheduleBackgroundRefresh(Number(state.navEpoch || 0) !== startGuard.navEpoch ? 10 : 350);
+        }
+        if (
+          pendingSseTaskIds.size > 0
+          || pendingSseNeedsWorkspaces
+          || pendingSseNeedsActiveSlice
+          || pendingSseNeedsActiveModule
+        ) {
+          scheduleSseDeltaFlush(60);
+        }
       }
     }
   }
@@ -373,6 +738,17 @@ export function createRuntimeSyncController({
       tickLiveActivityTimers();
     }, 200);
 
+    // Lightweight 15s SSE silence watchdog: uses O(1) `sinceVersion` + ETag 304 checks (~45B when idle)
+    // so proxy-buffered or dropped SSE packets self-heal automatically on slow mobile/tunnel networks.
+    setInterval(() => {
+      if (document.hidden || refreshInFlight || sseDeltaInFlight || isGlobalBackgroundRefreshPaused()) return;
+      if (Date.now() - lastSseActivityAt < 15_000) return;
+      pendingSseNeedsActiveSlice = true;
+      pendingSseNeedsChat = true;
+      scheduleSseDeltaFlush(60);
+      scheduleFastChatFlush(60);
+    }, 5_000);
+
     manualRefreshBtn?.addEventListener('click', async () => {
       setPendingUpdateHint(false);
       manualRefreshBtn.disabled = true;
@@ -383,68 +759,13 @@ export function createRuntimeSyncController({
       }
     });
 
-    const sse = apiClient.openEventStream('/api/events');
-    sse.addEventListener('snapshot', () => {
-      if (!document.hidden) {
-        pendingSseNeedsActiveSlice = true;
-        scheduleSseDeltaFlush(400);
-      }
-    });
-    sse.addEventListener('update', (ev) => {
-      if (!document.hidden) setPendingUpdateHint(true);
-      if (!ev?.data) return;
-      try {
-        const parsed = JSON.parse(ev.data);
-        const kind = String(parsed?.kind || '');
-        const deltaAction = resolveSseDeltaAction(kind);
-        if (!document.hidden && deltaAction) {
-          if (deltaAction === 'patch_task') {
-            const tid = String(parsed?.data?.taskId || parsed?.taskId || '').trim();
-            if (tid) pendingSseTaskIds.add(tid);
-            else pendingSseNeedsActiveSlice = true;
-            scheduleSseDeltaFlush(350);
-          } else if (deltaAction === 'refresh_active_module') {
-            pendingSseNeedsActiveSlice = true;
-            pendingSseNeedsActiveModule = true;
-            scheduleSseDeltaFlush(450);
-          } else if (deltaAction === 'refresh_chat_queue') {
-            pendingSseNeedsChatQueue = true;
-            scheduleSseDeltaFlush(200);
-          }
-        }
-        const customWinEvent = SSE_WINDOW_EVENT_TABLE[kind];
-        if (customWinEvent) {
-          window.dispatchEvent(new CustomEvent(customWinEvent, { detail: parsed?.data || {} }));
-        }
-        if (kind === 'vault.credential_required' && parsed?.data) {
-          const p = parsed.data;
-          void openVaultModal({
-            deviceKey: p.deviceKey || '',
-            machineName: p.machineName || '',
-            username: p.username || '',
-            credentialKind: p.credentialKind || 'sudo',
-            reason: p.reason || '',
-            screenshotDataUrl: p.screenshotDataUrl || '',
-            onSaved: () => { void refreshAll(); },
-          });
-        }
-      } catch {}
-    });
-
-    let lastSseAuthProbeAt = 0;
     configureRemoteAuthModal({
       getToken: () => getDaemonToken(),
       onRetry: () => { void refreshAll(); },
       onSaveToken: (tok) => { setDaemonToken(tok); void refreshAll(); },
     });
-    sse.onerror = () => {
-      els.livenessBadgeEl.textContent = '重连中';
-      const now = Date.now();
-      if (now - lastSseAuthProbeAt >= 10_000) {
-        lastSseAuthProbeAt = now;
-        void apiClient.getRuntimeStatus().catch(() => {});
-      }
-    };
+
+    syncEventStreamTarget();
 
     const flushPendingRejectionsOnLeave = () => {
       if (!state.hasUnflushedMemoryRejections) return;
@@ -456,12 +777,23 @@ export function createRuntimeSyncController({
       }
     };
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') flushPendingRejectionsOnLeave();
+      if (document.visibilityState === 'hidden') {
+        flushPendingRejectionsOnLeave();
+      } else if (document.visibilityState === 'visible') {
+        pendingSseNeedsActiveSlice = true;
+        pendingSseNeedsChat = true;
+        pendingSseNeedsActiveModule = true;
+        scheduleSseDeltaFlush(50);
+        scheduleFastChatFlush(50);
+      }
     });
     window.addEventListener('pagehide', flushPendingRejectionsOnLeave);
     window.addEventListener('beforeunload', () => {
       flushPendingRejectionsOnLeave();
-      sse.close();
+      if (activeSse) {
+        try { activeSse.close(); } catch {}
+        activeSse = null;
+      }
     });
 
     void refreshAll().then(async () => {
@@ -487,5 +819,5 @@ export function createRuntimeSyncController({
     });
   }
 
-  return { refreshAll, refreshRemoteNodeSnapshot, start };
+  return { refreshAll, refreshRemoteNodeSnapshot, syncEventStreamTarget, start };
 }

@@ -117,6 +117,13 @@ pub async fn proxy_to_node(
             Ok(ev) if ev.stream_id == sid_match => Some(Ok::<Event, Infallible>(
                 Event::default().event(ev.event).data(ev.data),
             )),
+            Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(skipped)) => {
+                Some(Ok::<Event, Infallible>(
+                    Event::default()
+                        .event("snapshot")
+                        .data(json!({ "lagged": skipped }).to_string()),
+                ))
+            }
             _ => None,
         });
         return Sse::new(stream)

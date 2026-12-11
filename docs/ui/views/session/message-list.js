@@ -32,6 +32,8 @@ import {
   filterTimelineMessages,
 } from '../../operators/op-table.js';
 import {
+  captureNavGuard,
+  isNavGuardCurrent,
   resolveImplicitSessionFocus,
   resolveLiveZoneDefaultOpen,
   resolveSessionSurface,
@@ -204,6 +206,87 @@ export function renderMessageHtml(m) {
 
 const fullDirectiveCache = new Map();
 const expandedDirectiveTasks = new Set();
+
+function bindLiveStreamScroll(listEl, tid) {
+  if (!listEl || listEl.dataset.scrollBound === '1') return;
+  listEl.dataset.scrollBound = '1';
+  if (!state.liveStreamScrollByTask) state.liveStreamScrollByTask = new Map();
+  listEl.addEventListener('scroll', () => {
+    const nearBot = (listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight) < 36;
+    state.liveStreamScrollByTask.set(tid, { top: listEl.scrollTop, nearBottom: nearBot });
+  }, { passive: true });
+}
+
+export async function refreshFocusedTaskJournalStream(targetTaskIds = null) {
+  const container = document.getElementById('focused-task-journal-stream');
+  const targetTid = container?.getAttribute('data-journal-task');
+  if (!container || !targetTid) return;
+  if (Array.isArray(targetTaskIds) && targetTaskIds.length > 0 && !targetTaskIds.includes(targetTid)) {
+    return;
+  }
+  const guard = captureNavGuard(state);
+  try {
+    const res = await apiClient.getTaskJournal(targetTid);
+    if (res?.aborted || !isNavGuardCurrent(state, guard, { checkAgent: true })) return;
+    const curContainer = document.getElementById('focused-task-journal-stream');
+    if (!curContainer || curContainer.getAttribute('data-journal-task') !== targetTid) return;
+    const taskObj = (state.tasks || []).find((t) => t?.taskId === targetTid)
+      || (state.allTasks || []).find((t) => t?.taskId === targetTid)
+      || { taskId: targetTid };
+    const entries = Array.isArray(res?.entries) ? res.entries : [];
+    if (!state.liveStreamOpenFolds) state.liveStreamOpenFolds = new Set();
+    if (!state.liveStreamScrollByTask) state.liveStreamScrollByTask = new Map();
+    if (!state.focusedJournalHtmlByTask) state.focusedJournalHtmlByTask = new Map();
+    const openFolds = state.liveStreamOpenFolds;
+    const { rowsHtml, metaText } = buildTaskJournalStreamView(taskObj, entries);
+    const existingList = curContainer.querySelector('.live-stream-list');
+    const existingMeta = curContainer.querySelector('.live-stream-meta');
+    if (existingList && curContainer.dataset.lastRowsHtml === rowsHtml) {
+      if (existingMeta) existingMeta.textContent = metaText;
+      bindLiveStreamScroll(existingList, targetTid);
+      return;
+    }
+    const savedScroll = state.liveStreamScrollByTask.get(targetTid);
+    const prevScrollTop = existingList && existingList.scrollTop > 0
+      ? existingList.scrollTop
+      : (savedScroll ? savedScroll.top : 0);
+    const wasNearBottom = existingList && existingList.scrollHeight > existingList.clientHeight
+      ? (existingList.scrollHeight - existingList.scrollTop - existingList.clientHeight) < 36
+      : (savedScroll ? savedScroll.nearBottom : true);
+    const nextStreamInner = `
+        <summary class="live-stream-head">
+          <span>执行过程</span>
+          <span class="muted live-stream-meta">${esc(metaText)}</span>
+          <span class="live-stream-fold-hint" aria-hidden="true"></span>
+        </summary>
+        <div class="live-stream-list">${rowsHtml}</div>
+      `;
+    state.focusedJournalHtmlByTask.set(targetTid, nextStreamInner);
+    curContainer.dataset.lastRowsHtml = rowsHtml;
+    const prevStreamFolds = captureFoldState(curContainer);
+    curContainer.innerHTML = nextStreamInner;
+    restoreFoldState(curContainer, prevStreamFolds);
+    const newList = curContainer.querySelector('.live-stream-list');
+    if (newList) {
+      bindLiveStreamScroll(newList, targetTid);
+      newList.querySelectorAll('details[data-fold-key]').forEach((det) => {
+        const fk = det.getAttribute('data-fold-key');
+        if (!fk) return;
+        if (openFolds.has(fk) && !det.open) det.open = true;
+        det.addEventListener('toggle', () => {
+          if (det.open) openFolds.add(fk);
+          else openFolds.delete(fk);
+        });
+      });
+      if (wasNearBottom) {
+        newList.scrollTop = newList.scrollHeight;
+      } else {
+        newList.scrollTop = prevScrollTop;
+      }
+    }
+    document.getElementById('chat-feed')?._settleSessionScroll?.();
+  } catch {}
+}
 
 export function buildTaskJournalStreamView(focusedTask, entries = []) {
   const resultByCallId = new Map();
@@ -675,14 +758,6 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   if (deferIfEditing(chatFeedEl, () => renderChat(agent, { chatFeedEl, activeTasksEl }))) {
     return;
   }
-  const bindStreamScroll = (listEl, tid) => {
-    if (!listEl || listEl.dataset.scrollBound === '1') return;
-    listEl.dataset.scrollBound = '1';
-    listEl.addEventListener('scroll', () => {
-      const nearBot = (listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight) < 36;
-      state.liveStreamScrollByTask.set(tid, { top: listEl.scrollTop, nearBottom: nearBot });
-    }, { passive: true });
-  };
   const sessionScrollEl = document.getElementById('session-scroll');
   const scrollBottomBtn = document.getElementById('session-scroll-bottom-btn');
   const sessionScrollKey = `${agent?.key || ''}:${focusedTask?.taskId || 'main'}`;
@@ -850,8 +925,10 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
           btn.disabled = true;
           btn.textContent = '加载全文中...';
         }
+        const guard = captureNavGuard(state);
         try {
           const detail = await apiClient.getTask(tid);
+          if (detail?.aborted || !isNavGuardCurrent(state, guard)) return;
           const fullText = String(detail?.task?.directive || detail?.task?.snapshot?.directive || '').trim();
           if (fullText) {
             fullDirectiveCache.set(tid, fullText);
@@ -877,68 +954,12 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       restoredContainer.innerHTML = cached;
       const listEl = restoredContainer.querySelector('.live-stream-list');
       if (listEl) {
-        bindStreamScroll(listEl, liveJournalTask.taskId);
+        bindLiveStreamScroll(listEl, liveJournalTask.taskId);
         const saved = state.liveStreamScrollByTask.get(liveJournalTask.taskId);
         if (saved && saved.top > 0) listEl.scrollTop = saved.top;
       }
     }
-  }
-  if (liveJournalTask) {
-    const targetTid = liveJournalTask.taskId;
-    void apiClient.getTaskJournal(targetTid).then((res) => {
-      const container = document.getElementById('focused-task-journal-stream');
-      if (!container || container.getAttribute('data-journal-task') !== targetTid) return;
-      const entries = Array.isArray(res?.entries) ? res.entries : [];
-      if (!state.liveStreamOpenFolds) state.liveStreamOpenFolds = new Set();
-      const openFolds = state.liveStreamOpenFolds;
-      const { rowsHtml, metaText } = buildTaskJournalStreamView(liveJournalTask, entries);
-      const existingList = container.querySelector('.live-stream-list');
-      const existingMeta = container.querySelector('.live-stream-meta');
-      if (existingList && container.dataset.lastRowsHtml === rowsHtml) {
-        if (existingMeta) existingMeta.textContent = metaText;
-        bindStreamScroll(existingList, targetTid);
-        return;
-      }
-      const savedScroll = state.liveStreamScrollByTask.get(targetTid);
-      const prevScrollTop = existingList && existingList.scrollTop > 0
-        ? existingList.scrollTop
-        : (savedScroll ? savedScroll.top : 0);
-      const wasNearBottom = existingList && existingList.scrollHeight > existingList.clientHeight
-        ? (existingList.scrollHeight - existingList.scrollTop - existingList.clientHeight) < 36
-        : (savedScroll ? savedScroll.nearBottom : true);
-      const nextStreamInner = `
-        <summary class="live-stream-head">
-          <span>执行过程</span>
-          <span class="muted live-stream-meta">${esc(metaText)}</span>
-          <span class="live-stream-fold-hint" aria-hidden="true"></span>
-        </summary>
-        <div class="live-stream-list">${rowsHtml}</div>
-      `;
-      state.focusedJournalHtmlByTask.set(targetTid, nextStreamInner);
-      container.dataset.lastRowsHtml = rowsHtml;
-      const prevStreamFolds = captureFoldState(container);
-      container.innerHTML = nextStreamInner;
-      restoreFoldState(container, prevStreamFolds);
-      const newList = container.querySelector('.live-stream-list');
-      if (newList) {
-        bindStreamScroll(newList, targetTid);
-        newList.querySelectorAll('details[data-fold-key]').forEach((det) => {
-          const fk = det.getAttribute('data-fold-key');
-          if (!fk) return;
-          if (openFolds.has(fk) && !det.open) det.open = true;
-          det.addEventListener('toggle', () => {
-            if (det.open) openFolds.add(fk);
-            else openFolds.delete(fk);
-          });
-        });
-        if (wasNearBottom) {
-          newList.scrollTop = newList.scrollHeight;
-        } else {
-          newList.scrollTop = prevScrollTop;
-        }
-      }
-      settleSessionScroll();
-    }).catch(() => {});
+    void refreshFocusedTaskJournalStream([liveJournalTask.taskId]);
   }
   if (activeTasksEl) activeTasksEl.innerHTML = '';
   renderComposerQueueBar(agent);

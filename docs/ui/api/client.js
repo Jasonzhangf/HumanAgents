@@ -13,9 +13,34 @@ const DAEMON_URL_STORAGE_KEY = 'ha.daemonBaseUrl';
 const DAEMON_TOKEN_STORAGE_KEY = 'ha.daemonToken';
 const CHAT_CACHE_STORAGE_PREFIX = 'ha.chatCache.v1.';
 let activeRouteBaseUrl = '';
+let activeNavReadController = typeof AbortController !== 'undefined' ? new AbortController() : null;
 
 const chatHistoryCache = new Map();
 const tasksEtagCache = new Map();
+
+export function isAbortError(err) {
+  return Boolean(
+    err && (
+      err.name === 'AbortError'
+      || err.code === 'ABORT_ERR'
+      || err.code === 20
+      || err.aborted === true
+    ),
+  );
+}
+
+export function abortInFlightNavigationReads() {
+  if (activeNavReadController) {
+    try {
+      activeNavReadController.abort();
+    } catch {}
+  }
+  activeNavReadController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+}
+
+export function getNavigationReadSignal() {
+  return activeNavReadController ? activeNavReadController.signal : undefined;
+}
 
 function loadPersistedChatCache(cacheKey) {
   if (chatHistoryCache.has(cacheKey)) return chatHistoryCache.get(cacheKey);
@@ -161,15 +186,16 @@ async function parseGuardedApiResponse(res, resolvedUrl, clearOnSuccess = true) 
   return data;
 }
 
-async function fetchWithEtag(path, etag = '') {
+async function fetchWithEtag(path, etag = '', signal = undefined) {
   const resolvedUrl = buildDaemonUrl(path);
   const tok = getDaemonToken();
   const headers = { ...(tok ? { Authorization: `Bearer ${tok}` } : {}), ...(etag ? { 'If-None-Match': etag } : {}) };
+  const effectiveSignal = signal !== undefined ? signal : getNavigationReadSignal();
   let res;
   try {
-    res = await fetch(resolvedUrl, { headers });
+    res = await fetch(resolvedUrl, effectiveSignal ? { headers, signal: effectiveSignal } : { headers });
   } catch (err) {
-    reportRemoteAuthFailure({ error: err, url: resolvedUrl });
+    if (!isAbortError(err)) reportRemoteAuthFailure({ error: err, url: resolvedUrl });
     throw err;
   }
   if (res.status === 304) {
@@ -184,8 +210,13 @@ export function createNodeClient(baseUrl = null, token = null) {
   const req = async (url, options = {}) => {
     const resolvedUrl = buildDaemonUrl(url, baseUrl);
     const tok = token !== null ? String(token || '').trim() : getDaemonToken();
-    const headers = { ...(options.headers || {}) };
-    if (typeof options.body === 'string' && !headers['content-type'] && !headers['Content-Type']) {
+    const { persistentRead = false, ...fetchOptions } = options;
+    const method = String(fetchOptions.method || 'GET').toUpperCase();
+    const navSignal = (!persistentRead && (method === 'GET' || method === 'HEAD') && !fetchOptions.signal)
+      ? getNavigationReadSignal()
+      : undefined;
+    const headers = { ...(fetchOptions.headers || {}) };
+    if (typeof fetchOptions.body === 'string' && !headers['content-type'] && !headers['Content-Type']) {
       headers['content-type'] = 'application/json';
     }
     if (tok && !headers.Authorization && !headers.authorization) {
@@ -193,16 +224,20 @@ export function createNodeClient(baseUrl = null, token = null) {
     }
     let res;
     try {
-      res = await fetch(resolvedUrl, { ...options, headers });
+      res = await fetch(resolvedUrl, {
+        ...fetchOptions,
+        ...(navSignal ? { signal: navSignal } : {}),
+        headers,
+      });
     } catch (err) {
-      reportRemoteAuthFailure({ error: err, url: resolvedUrl });
+      if (!isAbortError(err)) reportRemoteAuthFailure({ error: err, url: resolvedUrl });
       throw err;
     }
     return parseGuardedApiResponse(res, resolvedUrl, baseUrl === null);
   };
   return {
     requestJson: req,
-    getDaemonMeta: () => req('/api/meta').catch(() => null),
+    getDaemonMeta: () => req('/api/meta', { persistentRead: true }).catch(() => null),
     acpCall: (method, params = {}) => req('/acp', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -371,14 +406,14 @@ const API_QUERY_METHOD_TABLE = [
 // Declarative stateless REST endpoint table:
 // [methodName, verb, pathOrBuilder, payloadOrQueryMapper?, fallbackValue?, options?]
 const API_REST_METHOD_TABLE = [
-  ['getHealth', 'GET', '/api/health', null, null, { fetchOpts: { cache: 'no-store' } }],
-  ['getDaemonMeta', 'GET', '/api/meta', null, null],
-  ['getAnchorWorkspaces', 'GET', '/api/workspaces', null, NO_FALLBACK, { anchor: true }],
-  ['getDaemonUpdateStatus', 'GET', '/api/daemon/update/status', null, null],
+  ['getHealth', 'GET', '/api/health', null, null, { fetchOpts: { cache: 'no-store', persistentRead: true } }],
+  ['getDaemonMeta', 'GET', '/api/meta', null, null, { fetchOpts: { persistentRead: true } }],
+  ['getAnchorWorkspaces', 'GET', '/api/workspaces', null, NO_FALLBACK, { anchor: true, fetchOpts: { persistentRead: true } }],
+  ['getDaemonUpdateStatus', 'GET', '/api/daemon/update/status', null, null, { fetchOpts: { persistentRead: true } }],
   ['applyDaemonUpdateAndRestart', 'POST', '/api/daemon/update/apply-restart'],
-  ['getUiSchema', 'GET', '/api/system/ui-schema', null, null],
+  ['getUiSchema', 'GET', '/api/system/ui-schema', null, null, { fetchOpts: { persistentRead: true } }],
   ['getRuntimeStatus', 'GET', '/api/runtime/status?includeTasks=false'],
-  ['getProviders', 'GET', '/api/providers', null, () => ({ pool: [], subagentDefaults: {} })],
+  ['getProviders', 'GET', '/api/providers', null, () => ({ pool: [], subagentDefaults: {} }), { fetchOpts: { persistentRead: true } }],
   ['upsertProvider', 'POST', '/api/providers', (entry) => entry],
   ['updateProviderDefaults', 'POST', '/api/providers/defaults', (payload) => payload],
   ['getUsageStats', 'GET', '/api/stats/usage', (params = {}) => params],
@@ -429,6 +464,14 @@ const API_REST_METHOD_TABLE = [
   ['getProvidersHealth', 'GET', '/api/providers/health'],
 ];
 
+function applyFallbackResult(fallback, err) {
+  const base = typeof fallback === 'function' ? fallback(err) : fallback;
+  if (isAbortError(err) && base && typeof base === 'object' && !Array.isArray(base)) {
+    return { ...base, aborted: true };
+  }
+  return base;
+}
+
 function compileDeclarativeApiMethods() {
   const out = {};
   for (const [name, resource, idSpec, op, mapBody = null, isAnchor = false] of API_OP_METHOD_TABLE) {
@@ -445,7 +488,7 @@ function compileDeclarativeApiMethods() {
       const p = runner(resource, view, mapQuery ? mapQuery(...args) : {});
       return fallback === NO_FALLBACK
         ? p
-        : p.catch((err) => (typeof fallback === 'function' ? fallback(err) : fallback));
+        : p.catch((err) => applyFallbackResult(fallback, err));
     };
   }
   for (const [name, verb, pathSpec, mapper = null, fallback = NO_FALLBACK, opts = {}] of API_REST_METHOD_TABLE) {
@@ -468,7 +511,7 @@ function compileDeclarativeApiMethods() {
       }
       return fallback === NO_FALLBACK
         ? p
-        : p.catch((err) => (typeof fallback === 'function' ? fallback(err) : fallback));
+        : p.catch((err) => applyFallbackResult(fallback, err));
     };
   }
   return out;
@@ -560,7 +603,10 @@ export const apiClient = {
       };
       tasksEtagCache.set(sliceKey, entry);
       return { tasks: entry.tasks, total: entry.total, hasMore: entry.hasMore, tasksVersion: entry.tasksVersion };
-    } catch {
+    } catch (err) {
+      if (isAbortError(err)) {
+        return { tasks: [], total: 0, hasMore: false, tasksVersion: 0, aborted: true };
+      }
       return cached
         ? { tasks: cached.tasks, total: cached.total, hasMore: cached.hasMore, tasksVersion: cached.tasksVersion }
         : { tasks: [], total: 0, hasMore: false, tasksVersion: 0 };

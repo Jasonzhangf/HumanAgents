@@ -21,12 +21,20 @@ use tokio_stream::StreamExt;
 pub async fn sse_events(
     State(st): State<AppState>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let tasks_version = st.runtime.tasks_version();
     let rx = st.runtime.subscribe_events();
-    let stream = BroadcastStream::new(rx).filter_map(|msg| match msg {
+    let initial = tokio_stream::once(Ok(Event::default()
+        .event("snapshot")
+        .data(json!({ "tasksVersion": tasks_version }).to_string())));
+    let updates = BroadcastStream::new(rx).filter_map(|msg| match msg {
         Ok(val) => Some(Ok(Event::default().event("update").data(val.to_string()))),
-        Err(_) => None,
+        Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(skipped)) => Some(Ok(
+            Event::default()
+                .event("snapshot")
+                .data(json!({ "lagged": skipped }).to_string()),
+        )),
     });
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    Sse::new(initial.chain(updates)).keep_alive(KeepAlive::default())
 }
 
 #[derive(Deserialize, Default)]

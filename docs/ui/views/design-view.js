@@ -10,6 +10,8 @@ import { esc, formatTimelineTime } from '../operators/task-tree.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
 import { createStickyScrollController } from '../operators/chat-scroll.js';
 import { bindActionTable } from '../operators/dom-action-table.js';
+import { deferIfEditing } from '../operators/render-guard.js';
+import { captureNavGuard, isNavGuardCurrent } from '../operators/ui-route-table.js';
 import {
   renderOpButtons,
   isDesignRunning,
@@ -691,12 +693,22 @@ export async function renderDesignView(container, proj, navHooks = {}) {
     }
   }
 
+  const isDesignScopeCurrent = () => (
+    container.isConnected
+    && state.activePanel === 'design'
+    && (state.projId || 'global') === projectId
+  );
+
   async function loadData(includeProviders = false) {
+    const guard = captureNavGuard(state, { activePanel: 'design' });
     const [listRes, provRes] = await Promise.all([
       apiClient.listDesigns(projectId).catch(() => ({ designs: [] })),
       (includeProviders || providers.length === 0) ? apiClient.getProviders().catch(() => ({ pool: [] })) : null,
     ]);
-    if (provRes) providers = extractEnabledProviders(provRes);
+    if (provRes && !provRes.aborted) providers = extractEnabledProviders(provRes);
+    if (listRes?.aborted || !isNavGuardCurrent(state, guard, { checkPanel: true }) || (state.projId || 'global') !== projectId) {
+      return false;
+    }
     designs = Array.isArray(listRes?.designs) ? listRes.designs : [];
     if (draftParticipants.length < 3) draftParticipants = buildDefaultParticipants(providers);
     if (!state.activeDesignId && designs.length > 0) state.activeDesignId = designs[0].designId;
@@ -704,6 +716,7 @@ export async function renderDesignView(container, proj, navHooks = {}) {
       state.activeDesignId = designs[0]?.designId || null;
     }
     if (designs.length === 0) showCreator = true;
+    return true;
   }
 
   const computeRenderSig = () => JSON.stringify({
@@ -725,6 +738,7 @@ export async function renderDesignView(container, proj, navHooks = {}) {
   }));
 
   function paint(force = false) {
+    if (!isDesignScopeCurrent()) return;
     const sig = computeRenderSig();
     if (!force && sig === lastRenderedSig && container.querySelector('.design-shell')) return;
     const activeSession = designs.find((d) => d.designId === state.activeDesignId) || null;
@@ -1029,11 +1043,19 @@ export async function renderDesignView(container, proj, navHooks = {}) {
   }
 
   async function refreshIfChanged() {
-    if (inFlightRefresh || state.activePanel !== 'design' || !container.isConnected || showCreator || editingModels) return;
-    const activeEl = document.activeElement;
-    if (activeEl && container.contains(activeEl) && ['TEXTAREA', 'INPUT', 'SELECT'].includes(activeEl.tagName)) return;
+    if (inFlightRefresh || !isDesignScopeCurrent() || showCreator || editingModels) return;
+    if (deferIfEditing(container, () => { void refreshIfChanged(); })) return;
     inFlightRefresh = true;
-    try { await loadData(false); paint(false); } finally { inFlightRefresh = false; }
+    try {
+      const loaded = await loadData(false);
+      if (loaded !== false && isDesignScopeCurrent()) {
+        if (!deferIfEditing(container, () => { paint(false); })) {
+          paint(false);
+        }
+      }
+    } finally {
+      inFlightRefresh = false;
+    }
   }
 
   activeController = { projectId, refreshIfChanged };
@@ -1043,19 +1065,19 @@ export async function renderDesignView(container, proj, navHooks = {}) {
 
   if (boundProvidersListener) window.removeEventListener('ha:providers-updated', boundProvidersListener);
   boundProvidersListener = async () => {
-    await loadData(true);
-    if (state.activePanel === 'design' && container.isConnected && (showCreator || editingModels)) paint(true);
+    const loaded = await loadData(true);
+    if (loaded !== false && isDesignScopeCurrent() && (showCreator || editingModels)) paint(true);
   };
   window.addEventListener('ha:providers-updated', boundProvidersListener);
 
   if (elapsedTimerId) clearInterval(elapsedTimerId);
   elapsedTimerId = setInterval(() => {
-    if (state.activePanel === 'design' && container.isConnected) syncElapsedTimers(container);
+    if (isDesignScopeCurrent()) syncElapsedTimers(container);
   }, 1000);
 
-  if (!container.querySelector('.design-shell')) {
+  if (!container.querySelector('.design-shell') || container.querySelector('.design-shell')?.dataset?.projectId !== projectId) {
     container.innerHTML = '<div class="muted" style="padding:16px;">正在加载 Design 会话…</div>';
   }
-  await loadData(true);
-  paint(true);
+  const loaded = await loadData(true);
+  if (loaded !== false) paint(true);
 }

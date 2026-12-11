@@ -4,6 +4,7 @@
  */
 
 import {
+  abortInFlightNavigationReads,
   apiClient,
   buildDaemonUrl,
   getDaemonBaseUrl,
@@ -13,14 +14,24 @@ import {
   setActiveRouteBaseUrl,
 } from './api/client.js';
 import { configureRemoteAuthModal } from './operators/remote-auth-guard.js';
-import { resolveUiViewShell, resolveOverviewViewRoute } from './operators/ui-route-table.js';
+import {
+  applyUiNavTransition,
+  hydrateUiRoutesFromBackend,
+  resolveUiViewShell,
+  resolveOverviewViewRoute,
+} from './operators/ui-route-table.js';
 import { createSingleExitRenderer } from './operators/ui-state-dag.js';
 import { createRuntimeSyncController } from './operators/runtime-sync.js';
 import { createNodePool } from './api/node-pool.js';
 import { state, findCurrentSelection } from './state/store.js';
 import { renderSidebar } from './views/sidebar-view.js';
 import { computeStatusSnapshot, selectAgentStatus } from './operators/status-selector.js';
-import { renderChat, renderTaskPills, syncProviderSelector } from './views/session-view.js';
+import {
+  refreshFocusedTaskJournalStream,
+  renderChat,
+  renderTaskPills,
+  syncProviderSelector,
+} from './views/session-view.js';
 import { registerDomEvents } from './dom-events.js';
 import { installMobileSelectSheet } from './components/mobile-select-sheet.js';
 import { syncStartupGateModal } from './components/startup-gate-modal.js';
@@ -44,7 +55,10 @@ const lazyOpenVaultModal = async (...args) => (await loadChunk('./components/vau
 
 window.__HA_APP_BOOTED__ = true;
 void apiClient.getUiSchema().then((schema) => {
-  if (schema?.ok) hydrateUiSchemaFromBackend(schema);
+  if (schema?.ok) {
+    hydrateUiSchemaFromBackend(schema);
+    hydrateUiRoutesFromBackend(schema);
+  }
 });
 installMobileSelectSheet();
 initOtaUpdater({ buttonEl: document.getElementById('ota-restart-update-btn') });
@@ -151,9 +165,14 @@ function renderView() {
       if (roText) roText.textContent = `只读观测视图 · 所有对话入口统一由 ${explicitAgent?.name || '显式 Agent'} 承接`;
       if (jumpBtn && explicitAgent) {
         jumpBtn.onclick = () => {
-          state.viewMode = 'agent';
-          state.agentKey = explicitAgent.key;
-          state.selectedTaskId = null;
+          abortInFlightNavigationReads();
+          applyUiNavTransition(state, 'select_agent', {
+            agentKey: explicitAgent.key,
+            projId: proj?.id || state.projId,
+            scopeType: state.scopeType,
+            keepRemoteNode: Boolean(state.activeNodeId),
+          });
+          void appRenderer.schedule(['sidebar', 'main', 'panel'], { immediate: true });
           void runtimeSync.refreshAll();
         };
       }
@@ -197,6 +216,7 @@ runtimeSync = createRuntimeSyncController({
   appRenderer,
   syncProviderSelector,
   renderChat: (agent) => renderChat(agent, { chatFeedEl: els.chatFeedEl, activeTasksEl: els.activeTasksEl }),
+  refreshLiveJournal: refreshFocusedTaskJournalStream,
   syncStartupGateModal,
   openVaultModal: lazyOpenVaultModal,
   openSettingsModal: lazyOpenSettingsModal,
@@ -209,6 +229,7 @@ registerDomEvents({
   refreshRemoteNodeSnapshot: runtimeSync.refreshRemoteNodeSnapshot,
   renderView: () => { void appRenderer.schedule(['main'], { immediate: true }); },
   renderSidebar: () => { void appRenderer.schedule(['sidebar'], { immediate: true }); },
+  renderPanel: () => { void appRenderer.schedule(['panel'], { immediate: true }); },
   renderChat: (agent) => renderChat(agent, { chatFeedEl: els.chatFeedEl, activeTasksEl: els.activeTasksEl }),
   renderTaskPills: () => renderTaskPills(els.taskPillBarEl),
   openPanel: (kind, taskId) => lazyOpenPanel(kind, taskId, els),

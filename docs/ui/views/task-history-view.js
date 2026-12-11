@@ -10,6 +10,9 @@ import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { renderWinTreeNode } from '../components/win-tree.js';
 import { captureFoldState, restoreFoldState } from '../operators/fold-state.js';
 import { isTaskBlocked, isTaskFailed } from '../operators/op-table.js';
+import { captureNavGuard, isNavGuardCurrent } from '../operators/ui-route-table.js';
+
+let historyRenderSeq = 0;
 
 export function renderTaskHistoryTreeNode(t, childrenByParent, depth = 0, seen = new Set()) {
   if (seen.has(t.taskId)) return '';
@@ -77,9 +80,11 @@ function belongsToCeoScope(t) {
 }
 
 export async function renderTaskHistoryView(containerEl, scopeInput) {
+  const mySeq = ++historyRenderSeq;
   const scope = scopeInput?.scope || scopeInput || {};
   const isCeo = scope?.kind === 'ceo';
   const scopeKey = isCeo ? 'ceo' : `project:${scope?.projId || state.projId || ''}`;
+  const guard = captureNavGuard(state, { viewMode: 'history' });
   if (containerEl.dataset.historyScopeKey !== scopeKey) {
     containerEl.dataset.historyScopeKey = scopeKey;
     containerEl.dataset.lastHtml = '';
@@ -92,11 +97,27 @@ export async function renderTaskHistoryView(containerEl, scopeInput) {
   let titleText = 'CEO · 任务列表（进行中与历史）';
   if (isCeo) {
     const res = await apiClient.getTasks().catch(() => ({}));
+    if (
+      mySeq !== historyRenderSeq
+      || res?.aborted
+      || !isNavGuardCurrent(state, guard, { checkViewMode: true })
+      || containerEl.dataset.historyScopeKey !== scopeKey
+    ) {
+      return;
+    }
     const rawPool = Array.isArray(res.tasks) ? res.tasks : (Array.isArray(state.allTasks) ? state.allTasks : state.tasks);
     allPool = rawPool.filter((t) => belongsToCeoScope(t));
   } else {
     const projId = scope?.projId || state.projId;
     const ov = projId ? await apiClient.getProjectOverview(projId).catch(() => ({})) : {};
+    if (
+      mySeq !== historyRenderSeq
+      || ov?.aborted
+      || !isNavGuardCurrent(state, guard, { checkViewMode: true })
+      || containerEl.dataset.historyScopeKey !== scopeKey
+    ) {
+      return;
+    }
     allPool = Array.isArray(ov.tasks)
       ? ov.tasks
       : (Array.isArray(state.allTasks) ? state.allTasks.filter((t) => t.projectId === projId) : []);

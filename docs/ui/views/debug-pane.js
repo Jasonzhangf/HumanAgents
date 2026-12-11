@@ -24,8 +24,8 @@ import {
 import { renderCheckpoint3LayerItem } from '../components/win-tree.js';
 import { formatTaskTrackingBadge } from '../components/status-badge.js';
 import { resolveDebugStatusClass, resolveDebugStatusLabel } from '../operators/op-table.js';
-import { isTaskCreated } from '../operators/op-table.js';
-import { isTaskLive } from '../operators/op-table.js';
+import { isTaskCreated, isTaskLive } from '../operators/op-table.js';
+import { captureNavGuard, isNavGuardCurrent } from '../operators/ui-route-table.js';
 
 export function renderRegistryTree(key, value, openByDefault = false, depth = 0) {
   if (value === null || value === undefined || typeof value === 'number' || typeof value === 'boolean') {
@@ -341,9 +341,17 @@ export async function renderDebugPane(debugPaneEl, _agent, _taskId) {
   const topTreeHtml = buildTopFolderTreeHtml(selectedAgentKey, selectedTaskId);
 
   let bottomHtml = '';
+  const guard = captureNavGuard(state, { agentKey: selectedAgentKey });
   const data = (paneMode !== 'audit' && selectedAgentKey)
     ? await apiClient.getAgentDebugContext(selectedAgentKey, selectedTaskId, followLatest ? null : state.debugReqIndex).catch(() => null)
     : null;
+  if (
+    data?.aborted
+    || !isNavGuardCurrent(state, guard, { checkProject: true })
+    || (state.debugSelectedAgentKey || state.agentKey || null) !== selectedAgentKey
+  ) {
+    return;
+  }
   const reqIndexList = Array.isArray(data?.requestIndex) ? data.requestIndex : [];
   const totalReqs = Number.isInteger(data?.totalRequests) ? data.totalRequests : reqIndexList.length;
   const activeIdx = Number.isInteger(data?.activeIndex) ? data.activeIndex : (totalReqs > 0 ? totalReqs - 1 : -1);

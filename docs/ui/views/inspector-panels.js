@@ -18,6 +18,7 @@ import {
 import { renderMarkdown } from '../operators/checkpoint-view.js';
 import { deferIfEditing } from '../operators/render-guard.js';
 import { commitUiStateDelta } from '../operators/ui-state-dag.js';
+import { captureNavGuard, isNavGuardCurrent } from '../operators/ui-route-table.js';
 import {
   TICKET_KIND_FORM_META,
   isBugClosed,
@@ -297,8 +298,10 @@ async function renderDocPanel({ taskId, els: { sidePanelEl, debugPaneEl, panelTi
   const shortName = displayFile.split('/').pop() || displayFile || '文件';
   panelTitleEl.textContent = hlStart ? `预览 · ${shortName}:${hlStart}` : `预览 · ${shortName}`;
   panelContentEl.innerHTML = '<div class="muted">正在读取文件...</div>';
+  const docGuard = captureNavGuard(state);
   try {
     const res = await apiClient.readFile(docPath, docCwd);
+    if (res?.aborted || !isNavGuardCurrent(state, docGuard) || state.activeDocPreview !== docReq) return;
     if (!res?.ok) {
       panelContentEl.innerHTML = `<div class="task-error">${esc(res?.error || '无法读取文件')}</div>`;
       return;
@@ -326,7 +329,7 @@ async function renderDocPanel({ taskId, els: { sidePanelEl, debugPaneEl, panelTi
   }
 }
 
-async function renderCallchainPanel({ targetTaskId, els: { panelTitleEl, panelContentEl } }) {
+async function renderCallchainPanel({ targetTaskId, isPanelCurrent, els: { panelTitleEl, panelContentEl } }) {
   panelTitleEl.textContent = '任务调用链（上下游导航）';
   if (!targetTaskId) { panelContentEl.innerHTML = '<div class="msg system">未选择任务</div>'; return; }
   const pool = new Map();
@@ -334,6 +337,7 @@ async function renderCallchainPanel({ targetTaskId, els: { panelTitleEl, panelCo
   for (const item of (Array.isArray(state.tasks) ? state.tasks : [])) pool.set(item.taskId, item);
   if (!pool.has(targetTaskId)) {
     const fetched = await apiClient.getTask(targetTaskId).catch(() => null);
+    if (fetched?.aborted || (isPanelCurrent && !isPanelCurrent())) return;
     if (fetched?.task) pool.set(fetched.task.taskId, fetched.task);
   }
   const cur = pool.get(targetTaskId);
@@ -402,7 +406,7 @@ async function renderCallchainPanel({ targetTaskId, els: { panelTitleEl, panelCo
   </div>`;
 }
 
-async function renderTracePanel({ targetTaskId, els: { sidePanelEl, panelTitleEl, panelContentEl } }) {
+async function renderTracePanel({ targetTaskId, isPanelCurrent, els: { sidePanelEl, panelTitleEl, panelContentEl } }) {
   stopTracePollLoop();
   panelTitleEl.textContent = '推理过程';
   if (!targetTaskId) { panelContentEl.innerHTML = '<div class="msg system">暂无任务轨迹</div>'; return; }
@@ -411,6 +415,7 @@ async function renderTracePanel({ targetTaskId, els: { sidePanelEl, panelTitleEl
     apiClient.getTask(targetTaskId).catch(() => null),
     apiClient.getTaskJournal(targetTaskId).catch(() => ({ entries: [] })),
   ]);
+  if (taskRes?.aborted || journalRes?.aborted || (isPanelCurrent && !isPanelCurrent()) || sidePanelEl.classList.contains('hidden')) return;
   const task = taskRes?.task || (state.allTasks || []).find((t) => t.taskId === targetTaskId) || { taskId: targetTaskId, title: targetTaskId, status: 'running' };
   const entries = Array.isArray(journalRes?.entries) ? journalRes.entries : [];
   const { rowsHtml, metaText, liveModel, liveProv } = buildTaskJournalStreamView(task, entries);
@@ -456,10 +461,11 @@ async function renderTracePanel({ targetTaskId, els: { sidePanelEl, panelTitleEl
   if (!isLive) stopTracePollLoop();
 }
 
-async function renderContextPanel({ agent, targetTaskId, els: { panelTitleEl, panelContentEl } }) {
+async function renderContextPanel({ agent, targetTaskId, isPanelCurrent, els: { panelTitleEl, panelContentEl } }) {
   panelTitleEl.textContent = '上下文管理 · 请求与分层解析';
   if (!agent) { panelContentEl.innerHTML = '<div class="msg system">当前未选中 Agent</div>'; return; }
   const res = await apiClient.getAgentDebugContext(agent.key, targetTaskId);
+  if (res?.aborted || (isPanelCurrent && !isPanelCurrent())) return;
   const taskLayers = Array.isArray(res.taskLayers) ? res.taskLayers : [];
   const requests = Array.isArray(res.requests) ? res.requests : [];
   if (taskLayers.length === 0 && requests.length === 0) {
@@ -478,7 +484,7 @@ async function renderContextPanel({ agent, targetTaskId, els: { panelTitleEl, pa
   });
 }
 
-async function renderCheckpointsPanel({ agent, targetTaskId, els: { panelTitleEl, panelContentEl } }) {
+async function renderCheckpointsPanel({ agent, targetTaskId, isPanelCurrent, els: { panelTitleEl, panelContentEl } }) {
   panelTitleEl.textContent = 'Checkpoint 与失败记忆（三层管理）';
   const task = targetTaskId ? state.tasks.find((t) => t.taskId === targetTaskId) : null;
   panelContentEl.innerHTML = `
@@ -502,6 +508,7 @@ async function renderCheckpointsPanel({ agent, targetTaskId, els: { panelTitleEl
     renderItems([...ckpts].reverse(), task.failedAttempts || []);
   } else {
     const res = await apiClient.searchCheckpoints({ sort: 'desc', ...(agent?.key ? { agentKey: agent.key } : {}) });
+    if (res?.aborted || (isPanelCurrent && !isPanelCurrent())) return;
     renderItems(Array.isArray(res.checkpoints) ? res.checkpoints : []);
   }
   const formEl = document.getElementById('panel-ckpt-search-form');
@@ -514,15 +521,16 @@ async function renderCheckpointsPanel({ agent, targetTaskId, els: { panelTitleEl
     if (q) params.q = q;
     if (before) params.before = before;
     const res = await apiClient.searchCheckpoints(params);
+    if (res?.aborted || (isPanelCurrent && !isPanelCurrent())) return;
     renderItems(Array.isArray(res.checkpoints) ? res.checkpoints : []);
   });
 }
 
-async function renderTicketsPanel({ agent, proj, taskId, targetTitleEl, targetContentEl, els }) {
+async function renderTicketsPanel({ agent, proj, taskId, isPanelCurrent, targetTitleEl, targetContentEl, els }) {
   targetTitleEl.textContent = `Ticket 调用链与协作账本 · ${agent.name}`;
   const projId = state.projId;
   const agentState = await apiClient.getAgentState(agent.key);
-  if (state.activePanel !== 'tickets') return;
+  if (agentState?.aborted || (isPanelCurrent && !isPanelCurrent()) || state.activePanel !== 'tickets') return;
   const ticketTasks = sortNewestFirst(
     (state.allTasks || []).filter((t) => String(t.title || '').startsWith('Ticket [') && (!projId || state.scopeType === 'global' || t.projectId === projId || t.agentKey === agent.key || t.creatorId === agent.key)),
   );
@@ -710,7 +718,7 @@ async function renderTicketsPanel({ agent, proj, taskId, targetTitleEl, targetCo
   });
 }
 
-async function renderBugsPanel({ proj, taskId, targetTitleEl, targetContentEl, els }) {
+async function renderBugsPanel({ proj, taskId, isPanelCurrent, targetTitleEl, targetContentEl, els }) {
   const isGlobalScope = state.scopeType === 'global';
   const scopeProjId = isGlobalScope ? '' : (proj?.id || state.projId || '');
   targetTitleEl.textContent = `Bug / Feature 账本 · ${isGlobalScope ? '全局' : (proj?.name || '当前项目')}`;
@@ -719,6 +727,7 @@ async function renderBugsPanel({ proj, taskId, targetTitleEl, targetContentEl, e
   const kindFilter = targetContentEl.dataset.bugKindFilter || '';
   const statusFilter = targetContentEl.dataset.bugStatusFilter || 'open';
   const res = await apiClient.listBugs({ projectId: scopeProjId, q: qVal, kind: kindFilter, includeClosed: true });
+  if (res?.aborted || (isPanelCurrent && !isPanelCurrent()) || state.activePanel !== 'bugs') return;
   const allLedgerBugs = Array.isArray(res.bugs) ? res.bugs : [];
   const autoDispatchStatusMap = (res && typeof res.autoDispatchStatus === 'object' && res.autoDispatchStatus) ? res.autoDispatchStatus : {};
 
@@ -1177,7 +1186,7 @@ async function renderInboxPanel({ agent, agentState, sessionHeader, taskId, targ
   });
 }
 
-async function renderPatrolPanel({ agent, proj, sessionHeader, taskId, targetTitleEl, targetContentEl, els }) {
+async function renderPatrolPanel({ agent, proj, sessionHeader, taskId, isPanelCurrent, targetTitleEl, targetContentEl, els }) {
   const globalProj = (state.globalProjects || [])[0] || null;
   const globalProjId = globalProj?.id || '';
   const ceoAgentKey = globalProj?.agents?.find((a) => a.role === 'ceo')?.key || globalProj?.agents?.[0]?.key || '';
@@ -1187,6 +1196,7 @@ async function renderPatrolPanel({ agent, proj, sessionHeader, taskId, targetTit
   const defaultDeliverTarget = isGlobalProj ? ceoAgentKey : projExplicitKey;
   targetTitleEl.textContent = `巡检任务 · ${proj?.name || agent.name}`;
   const patrolRes = await apiClient.listPatrolJobs(projectId).catch(() => ({ jobs: [] }));
+  if (patrolRes?.aborted || (isPanelCurrent && !isPanelCurrent()) || state.activePanel !== 'patrol') return;
   const jobs = Array.isArray(patrolRes?.jobs) ? patrolRes.jobs : [];
   const browserTz = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'; } catch { return 'Asia/Shanghai'; } })();
   const tzChoices = Array.from(new Set([browserTz, 'Asia/Shanghai', 'America/Los_Angeles', 'America/New_York', 'Europe/London', 'Asia/Tokyo', 'UTC']));
@@ -1416,11 +1426,29 @@ export async function openPanel(kind, taskId, els) {
 
   const { agent, proj } = findCurrentSelection();
   if (spec.requiresAgent && !agent) return;
-  if (spec.requiresAgent && targetContentEl.dataset.renderedPanelKind !== kind) {
+  const scopeKey = `${state.activeNodeId || 'local'}::${proj?.id || state.projId || ''}::${spec.requiresAgent ? (agent?.key || '') : ''}::${kind}`;
+  if (targetContentEl.dataset.renderedScopeKey !== scopeKey || targetContentEl.dataset.renderedPanelKind !== kind) {
     delete targetContentEl.dataset.lastBoardHtml;
     delete targetContentEl.dataset.lastTicketsHtml;
+    delete targetContentEl.dataset.lastBugsSig;
+    delete targetContentEl.dataset.lastInboxHtml;
+    delete targetContentEl.dataset.bugAutomationDetail;
     targetContentEl.dataset.renderedPanelKind = kind;
+    targetContentEl.dataset.renderedScopeKey = scopeKey;
+    if (isMainTab) {
+      targetContentEl.innerHTML = '<div class="muted" style="padding:14px;">正在同步当前项目数据…</div>';
+    }
   }
+  const guard = captureNavGuard(state, {
+    projId: proj?.id || state.projId,
+    agentKey: agent?.key,
+    activePanel: isSideOverlayOnMainTab ? prevActivePanel : kind,
+  });
+  const isPanelCurrent = () => isNavGuardCurrent(state, guard, {
+    checkProject: true,
+    checkAgent: Boolean(spec.requiresAgent),
+    checkPanel: !isSideOverlayOnMainTab,
+  });
   const targetTaskId = (typeof taskId === 'string' && taskId) ? taskId : (state.selectedTaskId || state.tasks[0]?.taskId);
 
   let agentState = null;
@@ -1435,6 +1463,9 @@ export async function openPanel(kind, taskId, els) {
       spec.isBoard ? apiClient.listDesigns(designQueryProjId).catch(() => ({ designs: [] })) : Promise.resolve(null),
       spec.isBoard && agent.role === 'ceo' ? apiClient.getTasks({ statusGroup: 'completed', limit: 30, offset: 0 }).catch(() => null) : Promise.resolve(null),
     ]);
+    if (agentState?.aborted || designsRes?.aborted || ceoCompletedSlice?.aborted || !isPanelCurrent()) {
+      return;
+    }
     if (spec.isBoard) {
       const extraTasks = [
         ...(Array.isArray(agentState?.tasks) ? agentState.tasks : []),
@@ -1448,6 +1479,6 @@ export async function openPanel(kind, taskId, els) {
 
   await spec.render({
     kind, taskId, targetTaskId, agent, proj, agentState, designsRes, ceoCompletedSlice,
-    currentAddr, sessionHeader, targetTitleEl, targetContentEl, els,
+    currentAddr, sessionHeader, isPanelCurrent, targetTitleEl, targetContentEl, els,
   });
 }

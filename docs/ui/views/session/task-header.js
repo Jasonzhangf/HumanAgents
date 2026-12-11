@@ -3,6 +3,7 @@
  * Exports navigation, rendering, status, and incoming message projection helpers.
  */
 
+import { abortInFlightNavigationReads, setActiveRouteBaseUrl } from '../../api/client.js';
 import { state, findCurrentSelection } from '../../state/store.js';
 import {
   computeStatusSnapshot,
@@ -32,7 +33,7 @@ import {
   isTaskFailed,
   resolveTaskStatusMeta,
 } from '../../operators/op-table.js';
-import { resolveSessionSurface, shouldShowExplicitRootCrumb, TOP_DOCK_TAB_TABLE } from '../../operators/ui-route-table.js';
+import { applyUiNavTransition, resolveSessionSurface, shouldShowExplicitRootCrumb, TOP_DOCK_TAB_TABLE } from '../../operators/ui-route-table.js';
 
 export function currentNavLabel() {
   if (state.viewMode === 'global-dashboard') return '全局 Dashboard';
@@ -59,6 +60,7 @@ export function currentNavLabel() {
 export function pushNavSnapshot() {
   const snap = {
     label: currentNavLabel(),
+    activeNodeId: state.activeNodeId || null,
     viewMode: state.viewMode,
     scopeType: state.scopeType,
     projId: state.projId,
@@ -70,6 +72,7 @@ export function pushNavSnapshot() {
   const last = state.navStack[state.navStack.length - 1];
   if (
     last
+    && (last.activeNodeId || null) === snap.activeNodeId
     && last.viewMode === snap.viewMode
     && last.agentKey === snap.agentKey
     && last.selectedTaskId === snap.selectedTaskId
@@ -83,6 +86,7 @@ export function pushNavSnapshot() {
 }
 
 export function restoreNavSnapshot(targetIndex, { closePanel, refreshAll }) {
+  abortInFlightNavigationReads();
   if (state.navStack.length === 0) {
     const { proj, agent } = findCurrentSelection();
     if (state.selectedTaskId) {
@@ -91,15 +95,23 @@ export function restoreNavSnapshot(targetIndex, { closePanel, refreshAll }) {
       if (cur?.parentTaskId) {
         const parent = (state.allTasks || []).find((t) => t.taskId === cur.parentTaskId);
         if (parent) {
-          state.selectedTaskId = parent.taskId;
-          if (parent.agentKey) state.agentKey = parent.agentKey;
-          if (parent.projectId) state.projId = parent.projectId;
+          applyUiNavTransition(state, 'restore_snapshot', {
+            taskId: parent.taskId,
+            panelKind: null,
+            ...(parent.agentKey ? { agentKey: parent.agentKey } : {}),
+            ...(parent.projectId ? { projId: parent.projectId } : {}),
+            keepRemoteNode: Boolean(state.activeNodeId),
+          });
           closePanel();
           void refreshAll();
           return;
         }
       }
-      state.selectedTaskId = null;
+      applyUiNavTransition(state, 'restore_snapshot', {
+        taskId: null,
+        panelKind: null,
+        keepRemoteNode: Boolean(state.activeNodeId),
+      });
       closePanel();
       void refreshAll();
       return;
@@ -107,14 +119,21 @@ export function restoreNavSnapshot(targetIndex, { closePanel, refreshAll }) {
     if (agent?.role === 'implicit' && proj) {
       const exp = (proj.agents || []).find((a) => a.role === 'explicit' || a.role === 'ceo');
       if (exp) {
-        state.agentKey = exp.key;
-        state.selectedTaskId = null;
+        applyUiNavTransition(state, 'restore_snapshot', {
+          agentKey: exp.key,
+          taskId: null,
+          panelKind: null,
+          keepRemoteNode: Boolean(state.activeNodeId),
+        });
         closePanel();
         void refreshAll();
         return;
       }
     }
-    state.selectedTaskId = null;
+    applyUiNavTransition(state, 'restore_snapshot', {
+      taskId: null,
+      keepRemoteNode: Boolean(state.activeNodeId),
+    });
     void refreshAll();
     return;
   }
@@ -123,16 +142,21 @@ export function restoreNavSnapshot(targetIndex, { closePanel, refreshAll }) {
     : state.navStack.length - 1;
   const snap = state.navStack[idx];
   state.navStack = state.navStack.slice(0, idx);
-  state.viewMode = snap.viewMode || 'agent';
-  state.scopeType = snap.scopeType || 'workspace';
-  state.projId = snap.projId;
-  state.agentKey = snap.agentKey;
-  state.selectedTaskId = snap.selectedTaskId;
-  state.historyScope = snap.historyScope || null;
-  state.openPillTaskId = null;
-  state.debugLocked = false;
+  const nextNodeId = snap.activeNodeId !== undefined ? snap.activeNodeId : (state.activeNodeId || null);
+  if (!nextNodeId && state.activeNodeId) {
+    setActiveRouteBaseUrl('');
+  }
+  applyUiNavTransition(state, 'restore_snapshot', {
+    nodeId: nextNodeId,
+    viewMode: snap.viewMode || 'agent',
+    scopeType: snap.scopeType || 'workspace',
+    projId: snap.projId,
+    agentKey: snap.agentKey,
+    taskId: snap.selectedTaskId || null,
+    panelKind: snap.activePanel || null,
+    historyScope: snap.historyScope || null,
+  });
   if (snap.activePanel) {
-    state.activePanel = snap.activePanel;
     document.getElementById('side-panel')?.classList.add('hidden');
   } else {
     closePanel();

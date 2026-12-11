@@ -2,15 +2,16 @@
  * Single-owner Table-Driven UI Navigation & View Decision Tree.
  *
  * Replaces scattered ad-hoc `viewMode` / `activePanel` / `selectedTaskId` / `agentKey` mutations
- * across sidebar-events, task-card, app.js, and message-list with three pure declarative tables:
- *   1. `UI_NAV_ACTION_TABLE`: click/intent -> atomic state transition (always clears stale panels).
+ * across sidebar-events, task-card, app.js, and message-list with pure declarative tables:
+ *   1. `UI_NAV_ACTION_TABLE`: click/intent -> atomic state transition (always increments `navEpoch`,
+ *      clears stale cross-project state, and re-derives project-scoped tasks synchronously).
  *   2. `UI_VIEW_SHELL_TABLE`: `(viewMode, activePanel, agentRole)` -> exact visible shell regions.
- *   3. `resolveImplicitSessionFocus`: deterministic task + stream focus for Implicit Agent sessions
- *      so clicking an Implicit Agent entry ALWAYS shows its live/recent session conversation instead
- *      of an empty feed with only top task pills.
+ *   3. `SSE_DELTA_ACTION_TABLE` & `SSE_WINDOW_EVENT_TABLE`: hydrated from `/api/system/ui-schema`
+ *      (`ha_config::RUNTIME_EVENTS_TABLE`) so backend SSE broadcasts and frontend routing never drift.
  */
 
 import { isLiveSessionStatus } from './status-selector.js';
+import { deriveScopedTasks } from './ui-state-dag.js';
 
 export const TAB_PANEL_KINDS = Object.freeze([
   'board',
@@ -57,6 +58,44 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     resetDebugSelection: true,
     clearRemoteNode: true,
   }),
+  select_remote_project: Object.freeze({
+    viewMode: 'agent',
+    clearPanel: false,
+    defaultPanel: 'board',
+    clearHistoryScope: true,
+    keepSelectedTask: false,
+    stickBottom: false,
+    resetDebugSelection: true,
+    clearRemoteNode: false,
+  }),
+  select_remote_agent: Object.freeze({
+    viewMode: 'agent',
+    clearPanel: true,
+    clearHistoryScope: true,
+    keepSelectedTask: false,
+    stickBottom: true,
+    resetDebugSelection: true,
+    clearRemoteNode: false,
+  }),
+  jump_remote_task: Object.freeze({
+    viewMode: 'agent',
+    clearPanel: true,
+    clearHistoryScope: true,
+    keepSelectedTask: true,
+    stickBottom: true,
+    resetDebugSelection: true,
+    clearRemoteNode: false,
+  }),
+  reset_daemon_node: Object.freeze({
+    viewMode: 'agent',
+    clearPanel: true,
+    clearHistoryScope: true,
+    keepSelectedTask: false,
+    stickBottom: true,
+    resetDebugSelection: true,
+    clearRemoteNode: true,
+    resetSelection: true,
+  }),
   enter_implicit_session: Object.freeze({
     viewMode: 'agent',
     clearPanel: true,
@@ -89,6 +128,22 @@ export const UI_NAV_ACTION_TABLE = Object.freeze({
     stickBottom: false,
     resetDebugSelection: false,
   }),
+  switch_overview: Object.freeze({
+    viewMode: null,
+    clearPanel: true,
+    clearHistoryScope: false,
+    keepSelectedTask: false,
+    stickBottom: false,
+    resetDebugSelection: false,
+  }),
+  restore_snapshot: Object.freeze({
+    viewMode: null,
+    clearPanel: false,
+    clearHistoryScope: false,
+    keepSelectedTask: true,
+    stickBottom: false,
+    resetDebugSelection: false,
+  }),
 });
 
 /**
@@ -99,55 +154,158 @@ export function applyUiNavTransition(stateObj, actionId, payload = {}) {
   const rule = UI_NAV_ACTION_TABLE[actionId];
   if (!rule || !stateObj) return false;
 
-  const prevAgentKey = stateObj.agentKey;
-  const prevProjId = stateObj.projId;
+  const prevNodeId = stateObj.activeNodeId || null;
+  const prevAgentKey = stateObj.agentKey || null;
+  const prevProjId = stateObj.projId || null;
   stateObj.navEpoch = Number(stateObj.navEpoch || 0) + 1;
 
-  if (rule.clearRemoteNode && !payload.keepRemoteNode) {
+  if (payload.nodeId !== undefined) {
+    stateObj.activeNodeId = payload.nodeId || null;
+  } else if (rule.clearRemoteNode && !payload.keepRemoteNode) {
     stateObj.activeNodeId = null;
   }
-  stateObj.viewMode = rule.viewMode;
+
+  if (rule.resetSelection) {
+    stateObj.projId = null;
+    stateObj.agentKey = null;
+    stateObj.navStack = [];
+  }
+
+  const nextViewMode = payload.viewMode || rule.viewMode;
+  if (nextViewMode) stateObj.viewMode = nextViewMode;
+
   if (rule.clearPanel) {
     stateObj.activePanel = null;
-  } else if (payload.panelKind) {
-    stateObj.activePanel = payload.panelKind;
+  } else if (payload.panelKind !== undefined) {
+    stateObj.activePanel = payload.panelKind || null;
   } else if (rule.defaultPanel) {
     stateObj.activePanel = rule.defaultPanel;
   }
-  if (rule.clearHistoryScope) stateObj.historyScope = null;
+
+  if (payload.historyScope !== undefined) {
+    stateObj.historyScope = payload.historyScope;
+  } else if (rule.clearHistoryScope) {
+    stateObj.historyScope = null;
+  }
+  if (payload.memoryApprovalProjId !== undefined) {
+    stateObj.memoryApprovalProjId = payload.memoryApprovalProjId;
+  }
+
   if (rule.stickBottom) {
     stateObj.sessionStickToBottom = true;
     stateObj.sessionStickyBottom = true;
     stateObj.debugStickToBottom = true;
   }
-  if (payload.agentKey) stateObj.agentKey = payload.agentKey;
-  if (payload.projId) {
+
+  if (payload.agentKey !== undefined && !rule.resetSelection) {
+    stateObj.agentKey = payload.agentKey;
+  }
+  if (payload.projId !== undefined && !rule.resetSelection) {
     stateObj.projId = payload.projId;
-    if (stateObj.expandedProjIds && typeof stateObj.expandedProjIds.add === 'function') {
+    if (payload.projId && stateObj.expandedProjIds && typeof stateObj.expandedProjIds.add === 'function') {
       stateObj.expandedProjIds.add(payload.projId);
     }
   }
   if (payload.scopeType) stateObj.scopeType = payload.scopeType;
+
   if (rule.keepSelectedTask) {
     if (payload.taskId !== undefined) stateObj.selectedTaskId = payload.taskId || null;
   } else {
     stateObj.selectedTaskId = null;
   }
+
   stateObj.openPillTaskId = null;
+  stateObj.openTopDockTab = null;
   stateObj.debugLocked = false;
-  if (rule.resetDebugSelection) {
+
+  const nodeChanged = (stateObj.activeNodeId || null) !== prevNodeId;
+  const projChanged = (stateObj.projId || null) !== prevProjId;
+  const agentChanged = (stateObj.agentKey || null) !== prevAgentKey;
+
+  if (rule.resetDebugSelection || nodeChanged || projChanged || agentChanged) {
     stateObj.selectedUserSeq = null;
     stateObj.selectedRequestId = null;
     stateObj.debugReqIndex = null;
+    if ('debugSelectedAgentKey' in stateObj) {
+      stateObj.debugSelectedAgentKey = stateObj.agentKey || null;
+    }
+    if ('debugSelectedTaskId' in stateObj) {
+      stateObj.debugSelectedTaskId = stateObj.selectedTaskId || null;
+    }
   }
-  // Immediately clear stale feed data when switching agent/project so old content can NEVER linger
-  if (stateObj.agentKey !== prevAgentKey) {
+
+  // Isolate node-scoped & project/agent-scoped transient state immediately so slow-network latency
+  // never leaves previous node/project data visible on screen.
+  if (nodeChanged) {
     stateObj.messages = [];
     stateObj.tasks = [];
+    stateObj.allTasks = [];
+    stateObj.queuedPrompts = [];
+    stateObj.activeDesignId = null;
+    stateObj.pendingIntakeStartedAt = null;
+    stateObj.pendingText = null;
+    if (stateObj.tasksById instanceof Map) stateObj.tasksById.clear();
+    if (stateObj.selectedBugIds instanceof Set) stateObj.selectedBugIds.clear();
+  } else {
+    if (agentChanged) {
+      stateObj.messages = [];
+      stateObj.queuedPrompts = [];
+      stateObj.pendingIntakeStartedAt = null;
+      stateObj.pendingText = null;
+    }
+    if (projChanged) {
+      stateObj.activeDesignId = null;
+      if (stateObj.selectedBugIds instanceof Set) stateObj.selectedBugIds.clear();
+      if (stateObj.activePanel === 'board') {
+        stateObj.boardClearedOnSwitch = true;
+      }
+    }
+    if (agentChanged || projChanged) {
+      const knownAll = stateObj.tasksById instanceof Map
+        ? Array.from(stateObj.tasksById.values())
+        : (Array.isArray(stateObj.allTasks) ? stateObj.allTasks : []);
+      stateObj.tasks = knownAll.length > 0
+        ? deriveScopedTasks(knownAll, stateObj.agentKey, stateObj.projId)
+        : [];
+    }
   }
-  if (stateObj.projId !== prevProjId && stateObj.activePanel === 'board') {
-    stateObj.boardClearedOnSwitch = true;
-  }
+
+  return true;
+}
+
+/**
+ * Captures an immutable navigation generation token before starting an async fetch/render flow.
+ */
+export function captureNavGuard(stateObj, extra = {}) {
+  return Object.freeze({
+    navEpoch: Number(stateObj?.navEpoch || 0),
+    activeNodeId: stateObj?.activeNodeId || null,
+    projId: extra.projId !== undefined ? (extra.projId || null) : (stateObj?.projId || null),
+    agentKey: extra.agentKey !== undefined ? (extra.agentKey || null) : (stateObj?.agentKey || null),
+    viewMode: extra.viewMode !== undefined ? (extra.viewMode || null) : (stateObj?.viewMode || null),
+    activePanel: extra.activePanel !== undefined ? (extra.activePanel || null) : (stateObj?.activePanel || null),
+  });
+}
+
+/**
+ * Pure generation fencing check after `await` completes: rejects any late slow-network response
+ * whose navigation epoch, node, project, agent, viewMode, or panel has since moved on.
+ */
+export function isNavGuardCurrent(stateObj, guard, {
+  checkEpoch = true,
+  checkNode = true,
+  checkProject = false,
+  checkAgent = false,
+  checkViewMode = false,
+  checkPanel = false,
+} = {}) {
+  if (!stateObj || !guard) return false;
+  if (checkEpoch && Number(stateObj.navEpoch || 0) !== guard.navEpoch) return false;
+  if (checkNode && (stateObj.activeNodeId || null) !== guard.activeNodeId) return false;
+  if (checkProject && (stateObj.projId || null) !== guard.projId) return false;
+  if (checkAgent && (stateObj.agentKey || null) !== guard.agentKey) return false;
+  if (checkViewMode && (stateObj.viewMode || null) !== guard.viewMode) return false;
+  if (checkPanel && (stateObj.activePanel || null) !== guard.activePanel) return false;
   return true;
 }
 
@@ -415,45 +573,112 @@ export function resolveActiveModuleLoadSpec({ viewMode = 'agent', activePanel = 
 
 /**
  * @table:ui_sse_delta
- * Incremental SSE refresh routing table: maps backend event kinds to minimal delta updates
- * so live updates patch only the changed task / active slice instead of re-downloading all tasks.
+ * Incremental SSE refresh routing table mirrored 1-to-1 with `ha_config::RUNTIME_EVENTS_TABLE`
+ * and live-hydrated via `hydrateUiRoutesFromBackend(/api/system/ui-schema)`.
  */
 export const SSE_DELTA_ACTION_TABLE = Object.freeze({
+  'task.queued': 'patch_task',
+  'task.completed': 'patch_task',
   'task.created': 'patch_task',
   'task.updated': 'patch_task',
-  'task.queued': 'patch_task',
   'task.started': 'patch_task',
-  'task.closed': 'patch_task',
+  'task.resumed': 'patch_task',
   'task.reopened': 'patch_task',
   'task.stopped': 'patch_task',
-  'task.failed': 'patch_task',
-  'task.succeeded': 'patch_task',
+  'task.closed': 'patch_task',
+  'task.retry': 'patch_task',
+  'task.escalation': 'patch_task',
+  'task.stalled': 'patch_task',
+  'task.stall_self_wake': 'patch_task',
   'task.state_anomaly': 'patch_task',
-  checkpoint: 'patch_task',
-  'turn.ended': 'patch_task',
+  'task.child_abnormal': 'patch_task',
+  'task.review_wakeup': 'patch_task',
   'timer.fired': 'patch_task',
-  'approval.created': 'patch_task',
-  'approval.resolved': 'patch_task',
+  'model.text': 'refresh_live_journal',
+  'tool.started': 'refresh_live_journal',
+  'tool.completed': 'refresh_live_journal',
+  'chat.message': 'refresh_chat',
+  'comm.message': 'refresh_chat',
+  'qqbot.inbound': 'refresh_chat',
+  'chat.queue.updated': 'refresh_chat_queue',
+  'approval.audit.started': 'refresh_active_module',
+  'approval.audit.completed': 'refresh_active_module',
+  'dag.reevaluated': 'refresh_active_module',
   'ticket.created': 'refresh_active_module',
   'ticket.updated': 'refresh_active_module',
-  'ticket.resolved': 'refresh_active_module',
-  'ticket.rejected': 'refresh_active_module',
+  'bug.created': 'refresh_active_module',
+  'bug.updated': 'refresh_active_module',
+  'bug.reopened': 'refresh_active_module',
+  'design.updated': 'refresh_active_module',
+  'design.approved': 'refresh_active_module',
+  'inbox.updated': 'refresh_active_module',
+  'memory.reconcile.started': 'refresh_active_module',
+  'memory.reconcile.completed': 'refresh_active_module',
+  'memory.reconcile.resolved': 'refresh_active_module',
   'policy_table.updated': 'refresh_active_module',
   'policy_table.reset': 'refresh_active_module',
-  'chat.queue.updated': 'refresh_chat_queue',
+  'patrol.jobs_updated': 'refresh_active_module',
+  'patrol.sources_updated': 'refresh_active_module',
+  'patrol.silence_updated': 'refresh_active_module',
+  'patrol.wakeup': 'refresh_active_module',
+  'runtime.pause_updated': 'refresh_active_module',
+  'runtime.agent_stopped': 'refresh_active_module',
+  'runtime.emergency_stop': 'refresh_active_module',
+  'runtime.resumed_all': 'refresh_active_module',
+  'runtime.startup_gate_updated': 'refresh_active_module',
+  'workspace.updated': 'refresh_workspaces',
+  'workspaces.updated': 'refresh_workspaces',
+  'cluster.updated': 'refresh_workspaces',
 });
 
+/**
+ * @table:ui_sse_window_events
+ * Declarative forwarding table from backend SSE event kinds to browser CustomEvents.
+ */
+export const SSE_WINDOW_EVENT_TABLE = Object.freeze({
+  'providers.updated': 'ha:providers-updated',
+  'provider.health': 'ha:providers-updated',
+  'design.updated': 'ha:design-updated',
+  'design.approved': 'ha:design-updated',
+  'daemon.update_ready': 'ha:daemon-update-ready',
+});
+
+const liveSseRouteTables = {
+  hydrated: false,
+  deltaActions: { ...SSE_DELTA_ACTION_TABLE },
+  windowEvents: { ...SSE_WINDOW_EVENT_TABLE },
+};
+
+export function hydrateUiRoutesFromBackend(schema) {
+  if (!schema || !Array.isArray(schema.runtimeEvents)) return false;
+  const nextDelta = { ...SSE_DELTA_ACTION_TABLE };
+  const nextWin = { ...SSE_WINDOW_EVENT_TABLE };
+  for (const row of schema.runtimeEvents) {
+    if (!row || typeof row.event !== 'string') continue;
+    if (typeof row.uiDeltaAction === 'string' && row.uiDeltaAction) {
+      nextDelta[row.event] = row.uiDeltaAction;
+    }
+    if (typeof row.uiWindowEvent === 'string' && row.uiWindowEvent) {
+      nextWin[row.event] = row.uiWindowEvent;
+    }
+  }
+  liveSseRouteTables.deltaActions = nextDelta;
+  liveSseRouteTables.windowEvents = nextWin;
+  liveSseRouteTables.hydrated = true;
+  return true;
+}
+
 export function resolveSseDeltaAction(eventKind) {
-  return SSE_DELTA_ACTION_TABLE[String(eventKind || '')] || null;
+  return liveSseRouteTables.deltaActions[String(eventKind || '')] || null;
+}
+
+export function resolveSseWindowEvent(eventKind) {
+  return liveSseRouteTables.windowEvents[String(eventKind || '')] || null;
 }
 
 /**
  * @table:ui_session_scroll_policy
  * Single declarative policy for Session scroll anchoring. First matching row wins.
- *   enter_session        -> always land on the newest content (follow bottom) and drop stale anchors.
- *   live_ended_following -> a live run just closed while the user followed the bottom:
- *                           anchor the START of its summary at the viewport top, then follow SSE.
- *   default              -> keep the current stick/detach state (user scrolled back stays detached).
  */
 export const SESSION_SCROLL_POLICY_TABLE = Object.freeze([
   Object.freeze({
@@ -494,15 +719,6 @@ export function resolveSessionScrollIntent({ enteredNewSession = false, endedLiv
     Object.entries(row.when).every(([k, v]) => facts[k] === v),
   );
 }
-
-/**
- * @table:ui_sse_window_events
- * Declarative forwarding table from backend SSE event kinds to browser CustomEvents.
- */
-export const SSE_WINDOW_EVENT_TABLE = Object.freeze({
-  'providers.updated': 'ha:providers-updated',
-  'daemon.update_ready': 'ha:daemon-update-ready',
-});
 
 const resolveWorkspaceLabel = (ws, proj) => ws?.name || String(proj?.name || 'Workspace').replace(/\s*项目$/, '');
 
@@ -574,7 +790,7 @@ export const OVERVIEW_VIEW_ROUTE_TABLE = Object.freeze({
       const isCeo = state.historyScope?.kind === 'ceo';
       return {
         title: isCeo ? '全局总控处理中心 / CEO 任务历史' : `${resolveWorkspaceLabel(ws, proj)} / 任务历史`,
-        badge: isCeo ? '总控进行中与历史任务' : 'Workspace 进行中与历史任务',
+        badge: isCeo ? 'CEO 进行中与历史任务' : 'Workspace 进行中与历史任务',
         cwd: cwd ? `路径：${cwd}` : '',
       };
     },

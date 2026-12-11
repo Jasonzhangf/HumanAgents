@@ -600,3 +600,37 @@ test('gate_stage3_gateway_no_write_guard_and_node_pool_write_fallback_safety', a
   assert.ok(roAcpRes.via.includes('/proxy'), 'read-only ACP method must fall back to proxy');
   pool.dispose();
 });
+
+test('gate_sse_runtime_events_single_source_parity: ontology_table.rs RUNTIME_EVENTS_TABLE / RUNTIME_WINDOW_EVENTS_TABLE match ui-route-table.js 1-to-1', async () => {
+  const ontologySrc = stripRustTests(
+    fs.readFileSync(path.join(ROOT, 'crates/ha-config/src/ontology_table.rs'), 'utf8'),
+  );
+  const eventsBlock = ontologySrc.match(/pub static RUNTIME_EVENTS_TABLE:\s*&\[RuntimeEventRow\]\s*=\s*&\[([\s\S]*?)\];/);
+  assert.ok(eventsBlock, 'ontology_table.rs must define RUNTIME_EVENTS_TABLE');
+
+  const rustDeltaMap = {};
+  const rowRe = /ev\(\s*"([^"]+)"[\s\S]*?(?:true|false)\s*,\s*(Some\("([^"]+)"\)|None)\s*,\s*"[^"]+"\s*\)/g;
+  for (const m of eventsBlock[1].matchAll(rowRe)) {
+    if (m[3]) rustDeltaMap[m[1]] = m[3];
+  }
+  assert.ok(Object.keys(rustDeltaMap).length >= 45, 'RUNTIME_EVENTS_TABLE must map SSE ui_delta_action entries');
+
+  const winBlock = ontologySrc.match(/pub static RUNTIME_WINDOW_EVENTS_TABLE:\s*&\[\(&str,\s*&str\)\]\s*=\s*&\[([\s\S]*?)\];/);
+  assert.ok(winBlock, 'ontology_table.rs must define RUNTIME_WINDOW_EVENTS_TABLE');
+  const rustWinMap = {};
+  for (const m of winBlock[1].matchAll(/\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*\)/g)) {
+    rustWinMap[m[1]] = m[2];
+  }
+
+  const uiRoutes = await import(new URL('../../docs/ui/operators/ui-route-table.js', import.meta.url).href);
+  assert.deepEqual(
+    { ...uiRoutes.SSE_DELTA_ACTION_TABLE },
+    rustDeltaMap,
+    'SSE_DELTA_ACTION_TABLE in ui-route-table.js must match RUNTIME_EVENTS_TABLE in ontology_table.rs 1-to-1',
+  );
+  assert.deepEqual(
+    { ...uiRoutes.SSE_WINDOW_EVENT_TABLE },
+    rustWinMap,
+    'SSE_WINDOW_EVENT_TABLE in ui-route-table.js must match RUNTIME_WINDOW_EVENTS_TABLE in ontology_table.rs 1-to-1',
+  );
+});

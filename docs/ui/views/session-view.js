@@ -17,4 +17,8 @@ export {
   renderNavBreadcrumbBar,
   renderTaskPills,
 } from './session/task-header.js';
-export { renderChat, renderMessageHtml } from './session/message-list.js';
+export {
+  renderChat,
+  renderMessageHtml,
+  refreshFocusedTaskJournalStream,
+} from './session/message-list.js';

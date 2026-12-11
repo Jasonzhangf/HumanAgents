@@ -49,6 +49,7 @@ export const UI_STATE_DELTA_DAG_TABLE = Object.freeze({
     dirtyRegions: Object.freeze(['sidebar']),
   }),
   nav_transition: Object.freeze({
+    recomputesDerivedTasks: true,
     dirtyRegions: Object.freeze(['sidebar', 'main', 'panel']),
   }),
 });
@@ -63,39 +64,53 @@ function ensureTasksById(stateObj) {
   return stateObj.tasksById;
 }
 
+/**
+ * Pure scoped task derivation from `allTasks` for `(agentKey, projId)`.
+ * Keeps `state.tasks` strictly isolated to the active project/agent immediately on switch.
+ */
+export function deriveScopedTasks(allTasks = [], agentKey = '', projId = '') {
+  const activeAgentKey = String(agentKey || '');
+  const activeProjId = String(projId || '');
+  if (!activeAgentKey && !activeProjId) return [];
+  const activeRole = activeAgentKey.includes(':')
+    ? activeAgentKey.slice(activeAgentKey.lastIndexOf(':') + 1)
+    : '';
+  return (Array.isArray(allTasks) ? allTasks : []).filter((t) => {
+    if (!t || t.archived) return false;
+    if (activeAgentKey && (t.agentKey === activeAgentKey || t.currentOwner === activeAgentKey)) {
+      return true;
+    }
+    if (activeProjId && t.projectId === activeProjId && activeRole !== 'implicit') {
+      return true;
+    }
+    return false;
+  });
+}
+
 function syncDerivedTaskLists(stateObj) {
   const byId = ensureTasksById(stateObj);
   stateObj.allTasks = Array.from(byId.values());
   const activeAgentKey = String(stateObj.agentKey || '');
   const activeProjId = String(stateObj.projId || '');
   if (activeAgentKey || activeProjId) {
-    stateObj.tasks = stateObj.allTasks.filter((t) => {
-      if (!t || t.archived) return false;
-      if (activeAgentKey && (t.agentKey === activeAgentKey || t.currentOwner === activeAgentKey)) {
-        return true;
-      }
-      const activeRole = activeAgentKey.includes(':')
-        ? activeAgentKey.slice(activeAgentKey.lastIndexOf(':') + 1)
-        : '';
-      if (activeProjId && t.projectId === activeProjId && activeRole !== 'implicit') {
-        return true;
-      }
-      return false;
-    });
+    stateObj.tasks = deriveScopedTasks(stateObj.allTasks, activeAgentKey, activeProjId);
+  } else {
+    stateObj.tasks = [];
   }
 }
 
 /**
  * Single-Entry state mutator driven strictly by `UI_STATE_DELTA_DAG_TABLE`.
- * Returns `{ applied: boolean, dirtyRegions: Set<string> }` (Fail-Closed on unknown action).
+ * Returns `{ applied: boolean, dirtyRegions: Set<string>, evictedTaskIds: string[] }` (Fail-Closed on unknown action).
  */
 export function commitUiStateDelta(stateObj, action, payload = {}) {
   const rule = UI_STATE_DELTA_DAG_TABLE[action];
   if (!rule || !stateObj) {
-    return { applied: false, dirtyRegions: new Set() };
+    return { applied: false, dirtyRegions: new Set(), evictedTaskIds: [] };
   }
   const byId = ensureTasksById(stateObj);
   let tasksMutated = false;
+  const evictedTaskIds = [];
 
   if (rule.updatesWorkspaces) {
     if (Array.isArray(payload.globalProjects)) stateObj.globalProjects = payload.globalProjects;
@@ -124,12 +139,14 @@ export function commitUiStateDelta(stateObj, action, payload = {}) {
       freshIds.add(t.taskId);
       byId.set(t.taskId, t);
     }
-    // Remove stale non-terminal entries that are no longer active, while preserving lazy-loaded
-    // completed history slices so Board doesn't lose loaded completed tasks.
+    // Remove stale non-terminal entries that left the active slice, while recording their IDs so
+    // `runtime-sync` can immediately hydrate their settled terminal state (e.g. Board '今日已完成')
+    // instead of letting newly finished tasks vanish until manual reload.
     for (const [tid, prev] of Array.from(byId.entries())) {
       if (freshIds.has(tid)) continue;
       if (!prev?.archived && !isTaskTerminal(prev)) {
         byId.delete(tid);
+        evictedTaskIds.push(tid);
       }
     }
     tasksMutated = true;
@@ -152,13 +169,14 @@ export function commitUiStateDelta(stateObj, action, payload = {}) {
     Object.assign(stateObj, payload);
   }
 
-  if (tasksMutated) {
+  if (tasksMutated || rule.recomputesDerivedTasks) {
     syncDerivedTaskLists(stateObj);
   }
 
   return {
     applied: true,
     dirtyRegions: new Set(rule.dirtyRegions),
+    evictedTaskIds,
   };
 }
 
