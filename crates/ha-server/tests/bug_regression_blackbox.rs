@@ -372,8 +372,8 @@ async fn blackbox_bug_0019_ha_store_atomic_json_persistence_and_error_visibility
     let client = reqwest::Client::new();
 
     let add_resp = client
-        .post(format!("{base}/api/agents/proj-demo:explicit/paths"))
-        .json(&json!({ "path": "/tmp/ha-allowed-test-dir" }))
+        .post(format!("{base}/api/op/agent/proj-demo:explicit"))
+        .json(&json!({ "op": "add_path", "path": "/tmp/ha-allowed-test-dir" }))
         .send()
         .await
         .unwrap();

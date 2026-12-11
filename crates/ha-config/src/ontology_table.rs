@@ -124,7 +124,7 @@ const fn ev(
     }
 }
 
-// @table:ontology_objects module=objects
+// @table:decisions module=objects object=OntologyObject
 pub static ONTOLOGY_OBJECTS_TABLE: &[OntologyObjectRow] = &[
     obj("Bug", "bugId", "~/.humanagent/bugs.jsonl", "ProjectedBug, Board, API /api/bugs (invalidate on bug.*)", "crates/ha-runtime/src/bugs.rs", true),
     obj("Ticket", "ticketId", "~/.humanagent/tickets.jsonl", "AgentState.tickets, Board (invalidate on ticket.*)", "crates/ha-runtime/src/tickets.rs", true),
@@ -140,7 +140,7 @@ pub static ONTOLOGY_OBJECTS_TABLE: &[OntologyObjectRow] = &[
     obj("Workspace", "projectId", "~/.humanagent/projects.json", "RuntimeState.projects, Agent scope", "crates/ha-runtime/src/workspace", false),
 ];
 
-// @table:ontology_relations module=relations
+// @table:decisions module=relations object=OntologyRelation
 pub static ONTOLOGY_RELATIONS_TABLE: &[OntologyRelationRow] = &[
     rel("Workspace", "scopes", "Bug", "1..*", "downward", "project_scoped_isolation"),
     rel("Workspace", "scopes", "Ticket", "1..*", "downward", "project_scoped_isolation"),
@@ -155,7 +155,7 @@ pub static ONTOLOGY_RELATIONS_TABLE: &[OntologyRelationRow] = &[
     rel("MemoryEntry", "reconciles", "Bug", "0..*", "downward", "human_adjudication_only"),
 ];
 
-// @table:runtime_events module=events
+// @table:decisions module=events object=RuntimeEvent
 pub static RUNTIME_EVENTS_TABLE: &[RuntimeEventRow] = &[
     ev("task.queued", "async_queue", "TaskLifecycle", "DagScheduler", "StartExecution", "queue_dedup", "keep_queued", true, Some("patch_task"), "crates/ha-runtime/src/task_lifecycle/mod.rs"),
     ev("task.completed", "sync", "TurnLoop", "DagScheduler", "ReevaluateDeps", "none", "log_explicit", true, None, "crates/ha-runtime/src/task_lifecycle/mod.rs"),
@@ -229,7 +229,7 @@ pub static RUNTIME_EVENTS_TABLE: &[RuntimeEventRow] = &[
     ev("daemon.lkg_promoted", "sse", "DaemonMain", "WebUI", "RefreshReleaseState", "once", "log_only", false, None, "crates/ha-server/src/main.rs"),
 ];
 
-// @table:runtime_resources module=resources
+// @table:decisions module=resources object=RuntimeResource
 pub static RUNTIME_RESOURCES_TABLE: &[RuntimeResourceRow] = &[
     RuntimeResourceRow {
         resource: "st.active",
@@ -269,7 +269,7 @@ pub static RUNTIME_RESOURCES_TABLE: &[RuntimeResourceRow] = &[
     },
 ];
 
-// @table:runtime_config_keys module=resources
+// @table:decisions module=resources object=RuntimeConfigKey
 pub static RUNTIME_CONFIG_KEYS_TABLE: &[RuntimeConfigKeyRow] = &[
     RuntimeConfigKeyRow {
         key: "data_root",
