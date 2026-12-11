@@ -251,6 +251,21 @@ impl KernelRuntime {
 
         let mut stalled = Vec::new();
         for (tid, holder, creator_opt, parent_tid_opt, is_subagent, title, fallback_updated_at) in candidates {
+            if self.has_inflight_delegations(&tid) {
+                if let Some(proj_snap) = self.get_task(&tid) {
+                    let (_, diag_opt) = self.compute_callchain_activity_and_stall_at(
+                        &proj_snap.snapshot,
+                        proj_snap.waiting_on_timer,
+                        stall_threshold_secs,
+                        now,
+                    );
+                    if diag_opt.is_none() {
+                        // Call chain has active child progress (e.g. a child worker running a long
+                        // build/test); never trigger `task.stall_self_wake` on the waiting parent.
+                        continue;
+                    }
+                }
+            }
             let Some((last_dt, last_ts)) =
                 self.last_real_progress_timestamp(&tid, &fallback_updated_at)
             else {

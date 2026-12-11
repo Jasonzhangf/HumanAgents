@@ -603,6 +603,29 @@ impl KernelRuntime {
         reason: &str,
         wakeup_msg: &str,
     ) -> bool {
+        // Never spawn ticketless long-lived WakeupRelay tasks on `:implicit` — orphan ticket wakeups
+        // route strictly to the project's `:explicit` main session (or global CEO) so execution stays
+        // single-ticket, single-clean-context.
+        let routed_holder: std::borrow::Cow<'_, str> =
+            if ha_types::ConsoleAgentRole::from_agent_key(holder)
+                == ha_types::ConsoleAgentRole::Implicit
+            {
+                let pid = project_id
+                    .filter(|p| !p.trim().is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| ha_types::project_id_from_agent_key(holder).to_string());
+                if !pid.is_empty() && !ha_types::is_global_project(&pid) {
+                    std::borrow::Cow::Owned(ha_types::agent_key_for_project(
+                        &pid,
+                        ha_types::ConsoleAgentRole::Explicit,
+                    ))
+                } else {
+                    std::borrow::Cow::Borrowed(ha_types::DEFAULT_CEO_AGENT_KEY)
+                }
+            } else {
+                std::borrow::Cow::Borrowed(holder)
+            };
+        let holder = routed_holder.as_ref();
         let existing_busy_or_main: (bool, Option<(String, TaskStatus, bool)>) = {
             let st = self.read_state();
             let already_busy = st.active.iter().chain(st.queue.iter()).any(|tid| {
