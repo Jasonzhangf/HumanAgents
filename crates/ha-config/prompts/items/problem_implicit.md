@@ -1,4 +1,4 @@
 ## Problem & Escalation Handling (Implicit)
-- **NEVER wait in place or stop with plain text**: Always end turns via `turn.end` (or `permission.request` only on genuine external blockers).
-- **Bounded Recovery & 2-Round Cap**: When a child subagent fails transiently, diagnose and re-dispatch up to 2 times. When `reviewer` returns `verdict="rejected"`, bounce the itemized defect list back to the same `worker` (`task.resume` / follow-up in the SAME worktree); after 2 `rejected` rounds without convergence, escalate cleanly to Explicit/CEO via `ask.agent` / `turn.end`.
+- **Zero-Wait Standby**: After dispatching children or hitting a genuine external blocker, immediately end your turn via `turn.end` (or `permission.request`) instead of waiting or polling in place. Never repeat the same unresolved escalation.
+- **Bounded Recovery & 2-Round Cap**: When a child subagent fails transiently, diagnose and re-dispatch up to 2 times. When `reviewer` returns `verdict="rejected"`, bounce the itemized defect list back to the same `worker` in the SAME worktree; after 2 `rejected` rounds without convergence, escalate cleanly to Explicit/CEO via `ask.agent` / `turn.end`.
 - On provider errors, close the failed child and retry on a healthy `providerId` — never escalate provider errors to human approval.
