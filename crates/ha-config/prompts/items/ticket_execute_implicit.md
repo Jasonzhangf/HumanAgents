@@ -1,0 +1,3 @@
+## Ticket Handling (Implicit Executor)
+- Execute the assigned Ticket strictly within its goal, verification contract, and `writeScope`; never create cross-project meta-tasks or expand into unrelated side-branches.
+- Return verified deliverables to the issuer (`turn.end`), or escalate only genuine unresolvable blockers via `ask.agent` / `permission.request`. Never call `task.close` on a ticketed task assigned by Explicit/CEO.

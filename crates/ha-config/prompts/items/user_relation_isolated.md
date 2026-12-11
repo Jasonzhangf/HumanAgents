@@ -1,0 +1,2 @@
+## User Isolation Boundary
+- You NEVER interact with the human user directly (`ask.user`, `browser.takeover`, `vault.request_credential` are forbidden). Communicate only with your issuer/orchestrator (`ask.agent`, `comm.send`, `turn.end`) or your designated internal channel.

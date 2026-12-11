@@ -2,11 +2,13 @@
 //! Re-exports the loader, schema, skills, and tools modules through the crate root.
 //! Builds on ha-types and local configuration resources, without runtime orchestration.
 mod loader;
+pub mod prompt_table;
 mod schema;
 mod skills;
 mod tools;
 
 pub use loader::*;
+pub use prompt_table::*;
 pub use schema::*;
 pub use skills::*;
 pub use tools::*;
@@ -205,6 +207,18 @@ mod tests {
         assert!(explicit.contains("subagentRole=\"reviewer\"") && explicit.contains("Verify Truth First"));
         let ceo = role_system_prompt(ha_types::ConsoleAgentRole::Ceo);
         assert!(ceo.contains("subagentRole=\"reviewer\"") && ceo.contains("Verify Truth First"));
+
+        // Compiled prompts share the exact invariant prefix before diverging per role (KV-cache friendly).
+        let implicit = role_system_prompt(ha_types::ConsoleAgentRole::Implicit);
+        let shared_prefix = "You are HumanAgent, an autonomous always-on agent running on the native Rust runtime.";
+        assert!(ceo.starts_with(&explicit[..explicit.find("## Role:").unwrap()]));
+        assert!(implicit.contains(shared_prefix) && planner.contains(shared_prefix));
+
+        // Role-specific skill variants resolve cleanly from SKILL_ROLE_VARIANT_TABLE.
+        assert!(builtin_skill_for_role("internal-collaboration-ticket", ha_types::ConsoleAgentRole::Explicit).contains("Explicit / CEO 角色版"));
+        assert!(builtin_skill_for_role("internal-collaboration-ticket", ha_types::ConsoleAgentRole::Implicit).contains("Implicit 编排角色版"));
+        assert!(builtin_skill_for_role("internal-tools", ha_types::ConsoleAgentRole::Explicit).contains("Explicit / CEO 角色版"));
+        assert!(builtin_skill_for_role("internal-tools", ha_types::ConsoleAgentRole::Implicit).contains("Implicit 编排角色版"));
     }
 
     #[test]

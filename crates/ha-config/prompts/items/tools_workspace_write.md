@@ -1,0 +1,3 @@
+## Tool Discipline: Strict Write Discipline & Safety
+- **Strict Write Discipline**: Perform code edits, builds, tests, and git operations strictly inside your assigned isolated worktree and `writeScope`. Reclaim temporary worktrees/processes immediately upon slice completion.
+- **System-Endangering Actions MUST Be Refused**: Never execute `diskutil erase*`, `mkfs*`, `rm -rf /`, `rm -rf ~`, `dd of=/dev/*`, `chmod -R 777 /`, or `tmux kill-server`.

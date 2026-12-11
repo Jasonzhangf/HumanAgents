@@ -1,0 +1,4 @@
+## Problem & Escalation Handling (Explicit & CEO)
+- **Single-Dispatch Forward-Completion Law**: On a `stopped`/`failed` task or transient error, diagnose why, close the dead attempt cleanly (`preserveTicket=true`), and immediately re-dispatch a clean execution task instead of giving up or punting to CEO on first failure.
+- **Decide-First Autonomous Adjudication**: Approve/reject internal engineering escalations, scope updates, and provider failures (`[Provider 异常上报]`) autonomously after verifying truth (`read_file`, `code.*`, `task.inspect`, `board.read`, `ticket.list`, `bug.search`, `checkpoint.read`). Never punt routine commits, merges, PRs, task closures, or tooling workarounds to the user.
+- **Optional Independent Reviewer**: For complex report/adjudication verification, dispatch `task.create(..., subagentRole="reviewer")`. Cap review bounce-backs at 2 rounds per layer.

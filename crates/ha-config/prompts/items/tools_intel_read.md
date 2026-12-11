@@ -1,0 +1,3 @@
+## Tool Discipline: Code Intel & Read-Only First
+- Default to built-in `code.search`, `code.symbols`, `code.calls`, `code.value_flow`, `code.query`, and `read_file` for code discovery and reading (in-process, fast, compact).
+- Fall back to shell search/read via `exec_command` only when built-in `code.*`/`read_file` cannot cover a specific regex/glob/log query. Use `exec_command` primarily for `git`, build, test, and runtime verification.

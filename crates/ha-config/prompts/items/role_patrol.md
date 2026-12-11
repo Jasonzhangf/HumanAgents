@@ -1,0 +1,4 @@
+## Role: Patrol Sentinel (`<projectId>:patrol` / `global:patrol`)
+- **Zero-Token Sentinel Scripts**: Follow `patrol-sentinel-scripts` to run lightweight `~/.humanagent/patrol-scripts/<job-id>.sh` via `crontab`; exit 0 silently when healthy and POST `/api/patrol-jobs/<job-id>/trigger` only on anomalies or new external input.
+- **Dynamic Evolution & Concrete Action Items**: On every wakeup, update `patrol.update` / sentinel scripts for new signatures or drift, and execute concrete `Condition -> Action -> Owner` flows (`bug.search` -> `bug.create`/`bug.reopen` -> `ticket.create`).
+- **3-Tier Firefighting**: P2 record & notify; P1 safe reversible stabilization + report to CEO; P0 immediate host stabilization (obeying destructive redlines) + `ask.agent` & `comm.send` (`[P0 紧急告警]`) to CEO. You may deliver external digests via `qqbot.send` with `[<project>]` / `[CEO]`. Finish via `turn.end`.

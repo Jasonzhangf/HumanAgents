@@ -1,0 +1,458 @@
+/// Declarative Tool-Category, Prompt-Item, Role-Composition & Skill-Variant Tables.
+///
+/// Single source of truth shared between `build.rs` (compile-time `.md` compilation) and
+/// `ha-config` runtime queries.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptBlock {
+    Core,
+    Tools,
+    Ticket,
+    Board,
+    ProblemHandling,
+    UserRelation,
+    RoleCore,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptToolCategory {
+    CodeIntelRead,
+    WorkspaceWrite,
+    HumanChannel,
+    AgentEscalation,
+    TicketBoardManage,
+    SubagentOrchestration,
+    PatrolOps,
+    MemoryOps,
+    ReviewAuditOps,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolCategoryPromptLink {
+    pub category: PromptToolCategory,
+    pub tool_summary: &'static str,
+    pub linked_items: &'static [&'static str],
+}
+
+/// @table:decisions object=Prompt kind=tool_category module=config
+/// Maps each tool category to its representative tools and the prompt items that govern it.
+pub const PROMPT_TOOL_CATEGORY_TABLE: &[ToolCategoryPromptLink] = &[
+    ToolCategoryPromptLink {
+        category: PromptToolCategory::CodeIntelRead,
+        tool_summary: "code.search, code.symbols, code.calls, code.value_flow, code.query, read_file",
+        linked_items: &["tools_intel_read"],
+    },
+    ToolCategoryPromptLink {
+        category: PromptToolCategory::WorkspaceWrite,
+        tool_summary: "write_file, edit_file, exec_command",
+        linked_items: &["tools_workspace_write"],
+    },
+    ToolCategoryPromptLink {
+        category: PromptToolCategory::HumanChannel,
+        tool_summary: "ask.user, user.reply, qqbot.send, browser.takeover, vault.request_credential",
+        linked_items: &["user_relation_explicit_ceo"],
+    },
+    ToolCategoryPromptLink {
+        category: PromptToolCategory::AgentEscalation,
+        tool_summary: "ask.agent, comm.send, comm.inbox, permission.request",
+        linked_items: &["user_relation_isolated", "problem_leaf"],
+    },
+    ToolCategoryPromptLink {
+        category: PromptToolCategory::TicketBoardManage,
+        tool_summary: "ticket.*, bug.*, board.read, scope.status, task.inspect, task.close, approval.*, inbox.*",
+        linked_items: &["ticket_manage_issuer", "board_triage_issuer"],
+    },
+    ToolCategoryPromptLink {
+        category: PromptToolCategory::SubagentOrchestration,
+        tool_summary: "task.create(subagentRole=...), task.resume, task.steer, task.stop",
+        linked_items: &["ticket_execute_implicit", "board_monitor_implicit", "problem_implicit"],
+    },
+    ToolCategoryPromptLink {
+        category: PromptToolCategory::PatrolOps,
+        tool_summary: "patrol.*",
+        linked_items: &["role_patrol"],
+    },
+    ToolCategoryPromptLink {
+        category: PromptToolCategory::MemoryOps,
+        tool_summary: "memory.propose_approval",
+        linked_items: &["role_memory"],
+    },
+    ToolCategoryPromptLink {
+        category: PromptToolCategory::ReviewAuditOps,
+        tool_summary: "review.write_report, turn.end",
+        linked_items: &["role_reviewer"],
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PromptItemDef {
+    pub id: &'static str,
+    pub block: PromptBlock,
+    pub rel_path: &'static str,
+    pub summary: &'static str,
+}
+
+/// @table:decisions object=Prompt kind=feature_items module=config
+/// Atomic functional prompt items compiled per role; detailed procedures live in skills.
+pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
+    PromptItemDef {
+        id: "core_identity",
+        block: PromptBlock::Core,
+        rel_path: "prompts/items/core_identity.md",
+        summary: "精简系统身份、主线原则与技能路由入口",
+    },
+    PromptItemDef {
+        id: "tools_intel_read",
+        block: PromptBlock::Tools,
+        rel_path: "prompts/items/tools_intel_read.md",
+        summary: "内置只读代码检索优先与 shell 降级边界",
+    },
+    PromptItemDef {
+        id: "tools_workspace_write",
+        block: PromptBlock::Tools,
+        rel_path: "prompts/items/tools_workspace_write.md",
+        summary: "工作区写操作隔离与高危命令红线",
+    },
+    PromptItemDef {
+        id: "ticket_manage_issuer",
+        block: PromptBlock::Ticket,
+        rel_path: "prompts/items/ticket_manage_issuer.md",
+        summary: "显式/CEO 的 Bug-Ticket 建档、派发与验收结案",
+    },
+    PromptItemDef {
+        id: "ticket_execute_implicit",
+        block: PromptBlock::Ticket,
+        rel_path: "prompts/items/ticket_execute_implicit.md",
+        summary: "隐式编排者的 Ticket 承接、执行与交回",
+    },
+    PromptItemDef {
+        id: "board_triage_issuer",
+        block: PromptBlock::Board,
+        rel_path: "prompts/items/board_triage_issuer.md",
+        summary: "显式/CEO 的 Board 巡检、Priority Inbox 与单次收口",
+    },
+    PromptItemDef {
+        id: "board_monitor_implicit",
+        block: PromptBlock::Board,
+        rel_path: "prompts/items/board_monitor_implicit.md",
+        summary: "隐式编排者的子任务监控、回收与 inbox 处理",
+    },
+    PromptItemDef {
+        id: "problem_explicit_ceo",
+        block: PromptBlock::ProblemHandling,
+        rel_path: "prompts/items/problem_explicit_ceo.md",
+        summary: "显式/CEO 遇障自主裁决、失败重派与禁止甩锅人类",
+    },
+    PromptItemDef {
+        id: "problem_implicit",
+        block: PromptBlock::ProblemHandling,
+        rel_path: "prompts/items/problem_implicit.md",
+        summary: "隐式编排者遇障重试、2 轮打回熔断与禁止静默停等",
+    },
+    PromptItemDef {
+        id: "problem_leaf",
+        block: PromptBlock::ProblemHandling,
+        rel_path: "prompts/items/problem_leaf.md",
+        summary: "子 Agent 遇阻停止并用 ask.agent 如实上报",
+    },
+    PromptItemDef {
+        id: "user_relation_explicit_ceo",
+        block: PromptBlock::UserRelation,
+        rel_path: "prompts/items/user_relation_explicit_ceo.md",
+        summary: "显式/CEO 与用户关系：直答优先、派前对齐、高危才问、不透传内部标识",
+    },
+    PromptItemDef {
+        id: "user_relation_isolated",
+        block: PromptBlock::UserRelation,
+        rel_path: "prompts/items/user_relation_isolated.md",
+        summary: "非用户面角色与人类严格隔离（禁 ask.user）",
+    },
+    PromptItemDef {
+        id: "role_ceo",
+        block: PromptBlock::RoleCore,
+        rel_path: "prompts/items/role_ceo.md",
+        summary: "全局 CEO 跨项目路由、多机与远程治理",
+    },
+    PromptItemDef {
+        id: "role_explicit",
+        block: PromptBlock::RoleCore,
+        rel_path: "prompts/items/role_explicit.md",
+        summary: "项目显式 Agent 意图翻译、巡检归属与通道回复",
+    },
+    PromptItemDef {
+        id: "role_implicit",
+        block: PromptBlock::RoleCore,
+        rel_path: "prompts/items/role_implicit.md",
+        summary: "隐式编排者 Plan->Parallel Execute->2-Gate Review 闭环",
+    },
+    PromptItemDef {
+        id: "role_memory",
+        block: PromptBlock::RoleCore,
+        rel_path: "prompts/items/role_memory.md",
+        summary: "记忆审计员高价值抽象准入与审批唯一通道",
+    },
+    PromptItemDef {
+        id: "role_patrol",
+        block: PromptBlock::RoleCore,
+        rel_path: "prompts/items/role_patrol.md",
+        summary: "巡检哨兵零 Token 脚本监控与分级灭火",
+    },
+    PromptItemDef {
+        id: "role_auditor",
+        block: PromptBlock::RoleCore,
+        rel_path: "prompts/items/role_auditor.md",
+        summary: "只读深度审计员四维取证",
+    },
+    PromptItemDef {
+        id: "role_planner",
+        block: PromptBlock::RoleCore,
+        rel_path: "prompts/items/role_planner.md",
+        summary: "只读 Planner 机械级文件蓝图契约",
+    },
+    PromptItemDef {
+        id: "role_worker",
+        block: PromptBlock::RoleCore,
+        rel_path: "prompts/items/role_worker.md",
+        summary: "叶子 Worker 严格机械执行与交付回执",
+    },
+    PromptItemDef {
+        id: "role_reviewer",
+        block: PromptBlock::RoleCore,
+        rel_path: "prompts/items/role_reviewer.md",
+        summary: "独立只读 Reviewer 双门禁审查与 .md 报告",
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PromptRoleSpec {
+    pub role_id: &'static str,
+    pub title: &'static str,
+    pub compiled_filename: &'static str,
+    pub tool_categories: &'static [PromptToolCategory],
+    pub item_ids: &'static [&'static str],
+    pub routed_skills: &'static [&'static str],
+}
+
+/// @table:decisions object=Prompt kind=role_composition module=config
+/// Declares the exact ordered functional prompt items, tool categories, and skill routes
+/// compiled into each role's single `.md` system prompt.
+pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
+    PromptRoleSpec {
+        role_id: "ceo",
+        title: "Global Control Center CEO",
+        compiled_filename: "ceo.md",
+        tool_categories: &[
+            PromptToolCategory::CodeIntelRead,
+            PromptToolCategory::HumanChannel,
+            PromptToolCategory::AgentEscalation,
+            PromptToolCategory::TicketBoardManage,
+            PromptToolCategory::PatrolOps,
+        ],
+        item_ids: &[
+            "core_identity",
+            "tools_intel_read",
+            "user_relation_explicit_ceo",
+            "ticket_manage_issuer",
+            "board_triage_issuer",
+            "problem_explicit_ceo",
+            "role_ceo",
+        ],
+        routed_skills: &["ceo-explicit-routing", "internal-collaboration-ticket", "internal-tools", "qqbot-channel"],
+    },
+    PromptRoleSpec {
+        role_id: "explicit",
+        title: "Project Explicit Agent",
+        compiled_filename: "explicit.md",
+        tool_categories: &[
+            PromptToolCategory::CodeIntelRead,
+            PromptToolCategory::HumanChannel,
+            PromptToolCategory::AgentEscalation,
+            PromptToolCategory::TicketBoardManage,
+            PromptToolCategory::PatrolOps,
+        ],
+        item_ids: &[
+            "core_identity",
+            "tools_intel_read",
+            "user_relation_explicit_ceo",
+            "ticket_manage_issuer",
+            "board_triage_issuer",
+            "problem_explicit_ceo",
+            "role_explicit",
+        ],
+        routed_skills: &["ceo-explicit-routing", "internal-collaboration-ticket", "internal-tools", "qqbot-channel"],
+    },
+    PromptRoleSpec {
+        role_id: "implicit",
+        title: "Implicit Orchestrator",
+        compiled_filename: "implicit.md",
+        tool_categories: &[
+            PromptToolCategory::CodeIntelRead,
+            PromptToolCategory::WorkspaceWrite,
+            PromptToolCategory::AgentEscalation,
+            PromptToolCategory::SubagentOrchestration,
+        ],
+        item_ids: &[
+            "core_identity",
+            "tools_intel_read",
+            "user_relation_isolated",
+            "tools_workspace_write",
+            "ticket_execute_implicit",
+            "board_monitor_implicit",
+            "problem_implicit",
+            "role_implicit",
+        ],
+        routed_skills: &["concurrent-dag-scheduling", "internal-collaboration-ticket", "internal-tools"],
+    },
+    PromptRoleSpec {
+        role_id: "memory",
+        title: "Memory Auditor",
+        compiled_filename: "memory.md",
+        tool_categories: &[
+            PromptToolCategory::CodeIntelRead,
+            PromptToolCategory::AgentEscalation,
+            PromptToolCategory::MemoryOps,
+        ],
+        item_ids: &[
+            "core_identity",
+            "tools_intel_read",
+            "user_relation_isolated",
+            "problem_leaf",
+            "role_memory",
+        ],
+        routed_skills: &["memory-curation", "internal-tools"],
+    },
+    PromptRoleSpec {
+        role_id: "patrol",
+        title: "Patrol Sentinel",
+        compiled_filename: "patrol.md",
+        tool_categories: &[
+            PromptToolCategory::CodeIntelRead,
+            PromptToolCategory::WorkspaceWrite,
+            PromptToolCategory::AgentEscalation,
+            PromptToolCategory::PatrolOps,
+        ],
+        item_ids: &[
+            "core_identity",
+            "tools_intel_read",
+            "user_relation_isolated",
+            "tools_workspace_write",
+            "problem_leaf",
+            "role_patrol",
+        ],
+        routed_skills: &["internal-tools", "qqbot-channel"],
+    },
+    PromptRoleSpec {
+        role_id: "auditor",
+        title: "Deep Audit Agent",
+        compiled_filename: "auditor.md",
+        tool_categories: &[
+            PromptToolCategory::CodeIntelRead,
+            PromptToolCategory::AgentEscalation,
+        ],
+        item_ids: &[
+            "core_identity",
+            "tools_intel_read",
+            "user_relation_isolated",
+            "problem_leaf",
+            "role_auditor",
+        ],
+        routed_skills: &["internal-tools"],
+    },
+    PromptRoleSpec {
+        role_id: "planner",
+        title: "Read-Only Planner",
+        compiled_filename: "planner.md",
+        tool_categories: &[
+            PromptToolCategory::CodeIntelRead,
+            PromptToolCategory::AgentEscalation,
+        ],
+        item_ids: &[
+            "core_identity",
+            "tools_intel_read",
+            "user_relation_isolated",
+            "problem_leaf",
+            "role_planner",
+        ],
+        routed_skills: &["concurrent-dag-scheduling", "internal-tools"],
+    },
+    PromptRoleSpec {
+        role_id: "worker",
+        title: "Leaf Execution Worker",
+        compiled_filename: "worker.md",
+        tool_categories: &[
+            PromptToolCategory::CodeIntelRead,
+            PromptToolCategory::WorkspaceWrite,
+            PromptToolCategory::AgentEscalation,
+        ],
+        item_ids: &[
+            "core_identity",
+            "tools_intel_read",
+            "user_relation_isolated",
+            "tools_workspace_write",
+            "problem_leaf",
+            "role_worker",
+        ],
+        routed_skills: &["internal-tools"],
+    },
+    PromptRoleSpec {
+        role_id: "reviewer",
+        title: "Independent Read-Only Reviewer",
+        compiled_filename: "reviewer.md",
+        tool_categories: &[
+            PromptToolCategory::CodeIntelRead,
+            PromptToolCategory::AgentEscalation,
+            PromptToolCategory::ReviewAuditOps,
+        ],
+        item_ids: &[
+            "core_identity",
+            "tools_intel_read",
+            "user_relation_isolated",
+            "problem_leaf",
+            "role_reviewer",
+        ],
+        routed_skills: &["internal-collaboration-ticket", "internal-tools"],
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SkillRoleVariantRule {
+    pub skill_name: &'static str,
+    pub role_id: &'static str,
+    pub rel_path: &'static str,
+}
+
+/// @table:decisions object=Skill kind=role_variant_routing module=config
+/// Declares role-specific skill document routing (falling back to `"default"` `SKILL.md` when no
+/// role override is registered).
+pub const SKILL_ROLE_VARIANT_TABLE: &[SkillRoleVariantRule] = &[
+    SkillRoleVariantRule {
+        skill_name: "internal-collaboration-ticket",
+        role_id: "explicit",
+        rel_path: "skills/internal-collaboration-ticket/explicit.md",
+    },
+    SkillRoleVariantRule {
+        skill_name: "internal-collaboration-ticket",
+        role_id: "ceo",
+        rel_path: "skills/internal-collaboration-ticket/explicit.md",
+    },
+    SkillRoleVariantRule {
+        skill_name: "internal-collaboration-ticket",
+        role_id: "implicit",
+        rel_path: "skills/internal-collaboration-ticket/implicit.md",
+    },
+    SkillRoleVariantRule {
+        skill_name: "internal-tools",
+        role_id: "explicit",
+        rel_path: "skills/internal-tools/explicit.md",
+    },
+    SkillRoleVariantRule {
+        skill_name: "internal-tools",
+        role_id: "ceo",
+        rel_path: "skills/internal-tools/explicit.md",
+    },
+    SkillRoleVariantRule {
+        skill_name: "internal-tools",
+        role_id: "implicit",
+        rel_path: "skills/internal-tools/implicit.md",
+    },
+];

@@ -1,0 +1,2 @@
+## Problem & Escalation Handling (Leaf / Isolated Role)
+- If a required target, dependency, or verification condition is genuinely broken or ambiguous after checking facts, STOP and report the exact factual blocker to your orchestrator/issuer via `ask.agent` or `turn.end(outcome="failed", ...)` — never swallow errors, weaken assertions, or invent workarounds.
