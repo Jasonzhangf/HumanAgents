@@ -9,6 +9,7 @@ import { esc } from '../../operators/task-tree.js';
 
 import { openImageLightbox } from './task-action-events.js';
 import { isTaskLive } from '../../operators/op-table.js';
+import { runUiEffect } from '../../operators/ui-effect-table.js';
 
 export function createComposerEvents(ctx) {
   const { els, refreshAll, renderView, renderChat, renderTaskPills, openPanel, closePanel } = ctx;
@@ -48,8 +49,7 @@ export function createComposerEvents(ctx) {
       const id = delBtn.getAttribute('data-queue-delete');
       if (id) {
         if (state.editingQueueId === id) state.editingQueueId = null;
-        await apiClient.deleteChatQueueItem(id);
-        await refreshAll();
+        await runUiEffect('chat.queue_delete', { id }, ctx);
       }
       return;
     }
@@ -58,8 +58,7 @@ export function createComposerEvents(ctx) {
       const id = steerItemBtn.getAttribute('data-queue-steer');
       if (id) {
         if (state.editingQueueId === id) state.editingQueueId = null;
-        await apiClient.steerChatQueueItem(id);
-        await refreshAll();
+        await runUiEffect('chat.queue_steer', { id }, ctx);
       }
       return;
     }
@@ -67,9 +66,8 @@ export function createComposerEvents(ctx) {
     if (mergeBtn) {
       const agentKey = mergeBtn.getAttribute('data-queue-merge');
       if (agentKey) {
-        const res = await apiClient.mergeChatQueueItems(agentKey, []);
+        const res = await runUiEffect('chat.queue_merge', { agentKey, ids: [] }, ctx);
         if (res?.item?.id) state.editingQueueId = res.item.id;
-        await refreshAll();
       }
     }
   });
@@ -80,9 +78,8 @@ export function createComposerEvents(ctx) {
     const id = form.getAttribute('data-queue-edit-form');
     const text = String(form.querySelector('textarea[name="text"]')?.value || '').trim();
     if (!id || !text) return;
-    await apiClient.editChatQueueItem(id, text);
     state.editingQueueId = null;
-    await refreshAll();
+    await runUiEffect('chat.queue_edit', { id, text }, ctx);
   });
 
   document.getElementById('steer-btn')?.addEventListener('click', async () => {
@@ -91,13 +88,12 @@ export function createComposerEvents(ctx) {
     chatInput.value = '';
     autoGrowChatInput();
     const { agent } = findCurrentSelection();
-    await apiClient.sendChat({
+    await runUiEffect('chat.send', {
       input,
       mode: 'steer',
       ...(agent ? { agentKey: agent.key } : {}),
       ...(state.selectedTaskId ? { taskId: state.selectedTaskId } : {}),
-    });
-    await refreshAll();
+    }, ctx);
   });
 
   const imageFileInput = document.getElementById('image-file-input');
@@ -330,8 +326,7 @@ export function createComposerEvents(ctx) {
       const p = rmBtn.getAttribute('data-quick-remove-path');
       const { agent } = findCurrentSelection();
       if (p && agent) {
-        await apiClient.removeAgentPath(agent.key, p).catch(() => {});
-        await refreshProjectPaths(true);
+        await runUiEffect('agent.remove_path', { agentKey: agent.key, path: p }, { refreshProjectPaths }).catch(() => {});
       }
     }
   });
@@ -346,8 +341,7 @@ export function createComposerEvents(ctx) {
       const p = rmBtn.getAttribute('data-modal-remove-path');
       const { agent } = findCurrentSelection();
       if (p && agent) {
-        await apiClient.removeAgentPath(agent.key, p).catch(() => {});
-        await refreshProjectPaths(true);
+        await runUiEffect('agent.remove_path', { agentKey: agent.key, path: p }, { refreshProjectPaths }).catch(() => {});
         renderPathsModal();
       }
       return;
@@ -357,8 +351,7 @@ export function createComposerEvents(ctx) {
       const p = addPickBtn.getAttribute('data-quick-add-path');
       const { agent } = findCurrentSelection();
       if (p && agent) {
-        await apiClient.addAgentPath(agent.key, p).catch(() => {});
-        await refreshProjectPaths(true);
+        await runUiEffect('agent.add_path', { agentKey: agent.key, path: p }, { refreshProjectPaths }).catch(() => {});
         renderPathsModal();
       }
     }
@@ -369,8 +362,7 @@ export function createComposerEvents(ctx) {
     const { agent } = findCurrentSelection();
     if (!p || !agent) return;
     pathsInputEl.value = '';
-    await apiClient.addAgentPath(agent.key, p).catch(() => {});
-    await refreshProjectPaths(true);
+    await runUiEffect('agent.add_path', { agentKey: agent.key, path: p }, { refreshProjectPaths }).catch(() => {});
     renderPathsModal();
   });
   window.addEventListener('ha:agent-changed', () => {
@@ -440,8 +432,7 @@ export function createComposerEvents(ctx) {
         const seq = state.rerunFromSeq;
         state.rerunFromSeq = null;
         document.getElementById('rerun-banner')?.classList.add('hidden');
-        await apiClient.rerunSession(agent.key, seq, input);
-        await refreshAll();
+        await runUiEffect('session.rerun', { agentKey: agent.key, seq, input }, ctx);
         return;
       }
       const isAuditorAgent = agent?.role === 'auditor';
@@ -455,15 +446,14 @@ export function createComposerEvents(ctx) {
         && isTaskLive(focusedLiveTask),
       );
       const effectiveMode = 'queue';
-      await apiClient.sendChat({
+      await runUiEffect('chat.send', {
         input,
         ...(imagesToSend.length > 0 ? { images: imagesToSend } : {}),
         agentKey: agent.key,
         mode: effectiveMode,
         ...(isFocusedLive ? { taskId: focusedLiveTask.taskId } : {}),
         ...(selectedProvider ? { providerId: selectedProvider } : {}),
-      });
-      await refreshAll();
+      }, ctx);
     } catch (err) {
       state.messages.push({ data: { role: 'system', content: `请求失败：${err?.message || '未知错误'}` } });
       renderChat(agent);
@@ -479,9 +469,8 @@ export function createComposerEvents(ctx) {
 
 export function registerTurboControl({ els: { turboModeBtn }, refreshAll }) {
   turboModeBtn?.addEventListener('click', async () => {
-    const next = state.runtimeMode === 'turbo' ? 'manual' : 'turbo';
-    await apiClient.setRuntimeMode(next);
-    await refreshAll();
+    const next = state.runtimeMode === 'turbo' ? 're-auto' : 'turbo';
+    await runUiEffect('runtime.set_mode', { mode: next }, { refreshAll });
   });
 
 }

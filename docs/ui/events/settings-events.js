@@ -8,6 +8,7 @@ import { state } from '../state/store.js';
 const openSettingsModal = async (...args) => (await import('../components/settings-modal.js')).openSettingsModal(...args);
 const renderMemoryApprovalsView = async (...args) => (await import('../views/memory-approvals.js')).renderMemoryApprovalsView(...args);
 import { refreshComposerQuotaPill } from '../views/session-view.js';
+import { runUiEffect } from '../operators/ui-effect-table.js';
 
 
 export function registerSettingsEvents(ctx) {
@@ -133,11 +134,10 @@ export function registerSettingsEvents(ctx) {
     if (runReconcileBtn) {
       runReconcileBtn.disabled = true;
       runReconcileBtn.textContent = '启动核对中...';
-      await apiClient.runMemoryReconcile(state.memoryApprovalProjId || null).catch(() => {});
+      await runUiEffect('memory.reconcile', { projectId: state.memoryApprovalProjId || null }, ctx).catch(() => {});
       if (state.viewMode === 'memory-approvals') {
         await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId);
       }
-      await refreshAll();
       return;
     }
     const resolveReconcileBtn = e.target.closest('button[data-reconcile-resolve]');
@@ -152,11 +152,10 @@ export function registerSettingsEvents(ctx) {
         resolveReconcileBtn.textContent = action === 'fix_code'
           ? '正在报 Bug...'
           : (action === 'update_memory' ? '派发修订中...' : '处理中...');
-        await apiClient.resolveMemoryReconcileConflict(cid, action, note).catch(() => {});
+        await runUiEffect('memory.resolve_conflict', { conflictId: cid, action, note }, ctx).catch(() => {});
         if (state.viewMode === 'memory-approvals') {
           await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId);
         }
-        await refreshAll();
       }
       return;
     }
@@ -213,13 +212,12 @@ export function registerSettingsEvents(ctx) {
       if (ids.length > 0) {
         reviewSelectedMemBtn.disabled = true;
         reviewSelectedMemBtn.textContent = `并发派发中 (${ids.length})...`;
-        await Promise.allSettled(ids.map((cid) => apiClient.reviewMemory(cid, autoReject)));
+        await runUiEffect('memory.batch_review', { ids, decision: autoReject }, ctx);
         if (state.selectedMemoryReviewIds instanceof Set) state.selectedMemoryReviewIds.clear();
       }
       if (state.viewMode === 'memory-approvals') {
         await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId, true);
       }
-      await refreshAll();
       return;
     }
     const reviewAllMemBtn = e.target.closest('button[data-review-all-mem]');
@@ -229,11 +227,10 @@ export function registerSettingsEvents(ctx) {
       const ids = Array.isArray(state.lastMemoryCenterFlatIds) ? state.lastMemoryCenterFlatIds.filter(Boolean) : [];
       reviewAllMemBtn.disabled = true;
       reviewAllMemBtn.textContent = `并发派发中 (${ids.length})...`;
-      await Promise.allSettled(ids.map((cid) => apiClient.reviewMemory(cid, autoReject)));
+      await runUiEffect('memory.batch_review', { ids, decision: autoReject }, ctx);
       if (state.viewMode === 'memory-approvals') {
         await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId, true);
       }
-      await refreshAll();
       return;
     }
     const reviewMemBtn = e.target.closest('button[data-review-mem]');
@@ -244,11 +241,10 @@ export function registerSettingsEvents(ctx) {
         try { autoReject = localStorage.getItem('ha_mem_auto_reject') === '1'; } catch {}
         reviewMemBtn.disabled = true;
         reviewMemBtn.textContent = '审计中...';
-        await apiClient.reviewMemory(cid, autoReject).catch(() => {});
+        await runUiEffect('memory.review', { candidateId: cid, decision: autoReject }, ctx).catch(() => {});
         if (state.viewMode === 'memory-approvals') {
           await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId);
         }
-        await refreshAll();
       }
       return;
     }
@@ -258,9 +254,8 @@ export function registerSettingsEvents(ctx) {
       if (cid) {
         approveMemBtn.disabled = true;
         approveMemBtn.textContent = '入库中...';
-        await apiClient.approveMemory(cid);
+        await runUiEffect('memory.approve', { candidateId: cid }, ctx);
         if (state.viewMode === 'memory-approvals') await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId);
-        else await refreshAll();
       }
       return;
     }
@@ -269,10 +264,9 @@ export function registerSettingsEvents(ctx) {
       const cid = removeMemBtn.getAttribute('data-remove-mem');
       if (cid) {
         removeMemBtn.disabled = true;
-        await apiClient.removeMemory(cid);
         state.hasUnflushedMemoryRejections = true;
+        await runUiEffect('memory.remove', { candidateId: cid }, ctx);
         if (state.viewMode === 'memory-approvals') await renderMemoryApprovalsView(projectOverviewEl, state.memoryApprovalProjId);
-        await refreshAll();
       }
       return;
     }

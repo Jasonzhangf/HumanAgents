@@ -13,6 +13,7 @@ import { closeWorkspaceModal } from '../../components/workspace-modal.js';
 import { renderStepItem } from '../../components/task-card.js';
 import { renderDebugPane } from '../../views/debug-pane.js';
 import { pushNavSnapshot } from '../../views/session-view.js';
+import { runUiEffect } from '../../operators/ui-effect-table.js';
 
 function parseEditedCardFiles(card) {
   if (!card) return [];
@@ -829,7 +830,7 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
         sysOpenDocBtn.disabled = true;
         const orig = sysOpenDocBtn.textContent;
         sysOpenDocBtn.textContent = '已调用系统打开';
-        await apiClient.openFileInSystem(docPath, docCwd).catch(() => null);
+        await runUiEffect('system.open_file', { path: docPath, cwd: docCwd }, ctx);
         setTimeout(() => {
           sysOpenDocBtn.disabled = false;
           sysOpenDocBtn.textContent = orig;
@@ -864,10 +865,9 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       inspectStallBtn.disabled = true;
       inspectStallBtn.textContent = '派发检查中...';
       try {
-        const res = await apiClient.inspectStalledTask(targetTid, targetMode);
+        const res = await runUiEffect('task.inspect_stall', { taskId: targetTid, mode: targetMode }, ctx);
         if (res?.ok) {
           inspectStallBtn.textContent = `已派发给 ${res.targetAgentKey || targetMode}`;
-          await refreshAll();
         } else {
           inspectStallBtn.disabled = false;
           inspectStallBtn.textContent = origText;
@@ -1027,8 +1027,7 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       const taskId = removeCkptBtn.getAttribute('data-remove-ckpt-task');
       const ckptId = removeCkptBtn.getAttribute('data-remove-ckpt-id');
       if (taskId && ckptId) {
-        await apiClient.removeCheckpoint(taskId, ckptId);
-        await refreshAll();
+        await runUiEffect('task.remove_checkpoint', { taskId, checkpointId: ckptId }, ctx);
       }
       return;
     }
@@ -1071,8 +1070,7 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       const seq = Number(removeBtn.getAttribute('data-remove-seq'));
       const { agent } = findCurrentSelection();
       if (agent) {
-        await apiClient.removeSessionSeq(agent.key, seq);
-        await refreshAll();
+        await runUiEffect('session.remove_seq', { agentKey: agent.key, seq }, ctx);
       }
       return;
     }
@@ -1081,8 +1079,7 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       const seq = Number(forkBtn.getAttribute('data-fork-seq'));
       const { agent } = findCurrentSelection();
       if (agent) {
-        await apiClient.forkSessionSeq(agent.key, seq);
-        await refreshAll();
+        await runUiEffect('session.fork_seq', { agentKey: agent.key, seq }, ctx);
       }
       return;
     }

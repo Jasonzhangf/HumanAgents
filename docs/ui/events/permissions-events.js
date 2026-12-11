@@ -7,6 +7,7 @@ import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 const openSettingsModal = async (...args) => (await import('../components/settings-modal.js')).openSettingsModal(...args);
 const renderApprovalInboxView = async (...args) => (await import('../views/approval-inbox.js')).renderApprovalInboxView(...args);
+import { runUiEffect } from '../operators/ui-effect-table.js';
 
 
 export function registerPermissionsEvents(ctx) {
@@ -41,11 +42,10 @@ export function registerPermissionsEvents(ctx) {
         inboxAuditBtn.disabled = true;
         inboxAuditBtn.textContent = '独立审计中...';
         try {
-          await apiClient.auditApprovalTask(tid);
+          await runUiEffect('approval.audit', { taskId: tid }, ctx);
         } catch (err) {
           window.alert(`发起独立审计失败：${err?.message || err}`);
         }
-        await refreshAll();
         if (state.viewMode === 'approval-inbox') {
           await renderApprovalInboxView(projectOverviewEl, true);
         }
