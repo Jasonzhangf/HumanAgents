@@ -148,6 +148,146 @@ pub fn evaluate_bug_transition(
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BugDispatchGatePhase {
+    Disabled,
+    Full,
+    AwaitingTriage,
+    NoCandidates,
+    Cooldown,
+    Ready,
+}
+
+impl BugDispatchGatePhase {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::Full => "full",
+            Self::AwaitingTriage => "awaiting_triage",
+            Self::NoCandidates => "no_candidates",
+            Self::Cooldown => "cooldown",
+            Self::Ready => "ready",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BugDispatchGateFacts {
+    pub enabled: bool,
+    pub in_progress: usize,
+    pub effective_target: usize,
+    pub pending_triage: usize,
+    pub open_count: usize,
+    pub cooldown_remaining_secs: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BugDispatchGateRule {
+    pub enabled: Option<bool>,
+    pub slots_full: Option<bool>,
+    pub has_pending_triage: Option<bool>,
+    pub has_open_candidates: Option<bool>,
+    pub cooldown_active: Option<bool>,
+    pub phase: BugDispatchGatePhase,
+}
+
+// @table:decisions object=BugDispatchGate module=bug_fsm_op
+pub const BUG_DISPATCH_GATE_TABLE: &[BugDispatchGateRule] = &[
+    BugDispatchGateRule {
+        enabled: Some(false),
+        slots_full: None,
+        has_pending_triage: None,
+        has_open_candidates: None,
+        cooldown_active: None,
+        phase: BugDispatchGatePhase::Disabled,
+    },
+    BugDispatchGateRule {
+        enabled: Some(true),
+        slots_full: Some(true),
+        has_pending_triage: None,
+        has_open_candidates: None,
+        cooldown_active: None,
+        phase: BugDispatchGatePhase::Full,
+    },
+    BugDispatchGateRule {
+        enabled: Some(true),
+        slots_full: Some(false),
+        has_pending_triage: Some(true),
+        has_open_candidates: None,
+        cooldown_active: None,
+        phase: BugDispatchGatePhase::AwaitingTriage,
+    },
+    BugDispatchGateRule {
+        enabled: Some(true),
+        slots_full: Some(false),
+        has_pending_triage: Some(false),
+        has_open_candidates: Some(false),
+        cooldown_active: None,
+        phase: BugDispatchGatePhase::NoCandidates,
+    },
+    BugDispatchGateRule {
+        enabled: Some(true),
+        slots_full: Some(false),
+        has_pending_triage: Some(false),
+        has_open_candidates: Some(true),
+        cooldown_active: Some(true),
+        phase: BugDispatchGatePhase::Cooldown,
+    },
+    BugDispatchGateRule {
+        enabled: Some(true),
+        slots_full: Some(false),
+        has_pending_triage: Some(false),
+        has_open_candidates: Some(true),
+        cooldown_active: Some(false),
+        phase: BugDispatchGatePhase::Ready,
+    },
+];
+
+/// Pure table-driven Bug dispatch gate evaluator shared by UI status projection and explicit form triggers.
+pub fn evaluate_bug_dispatch_gate(facts: &BugDispatchGateFacts) -> (BugDispatchGatePhase, String) {
+    let slots_full = facts.in_progress >= facts.effective_target;
+    let has_pending_triage = facts.pending_triage > 0;
+    let has_open_candidates = facts.open_count > 0;
+    let cooldown_active = facts.cooldown_remaining_secs > 0;
+    let phase = BUG_DISPATCH_GATE_TABLE
+        .iter()
+        .find(|r| {
+            r.enabled.map_or(true, |v| v == facts.enabled)
+                && r.slots_full.map_or(true, |v| v == slots_full)
+                && r.has_pending_triage
+                    .map_or(true, |v| v == has_pending_triage)
+                && r.has_open_candidates
+                    .map_or(true, |v| v == has_open_candidates)
+                && r.cooldown_active.map_or(true, |v| v == cooldown_active)
+        })
+        .map(|r| r.phase)
+        .unwrap_or(BugDispatchGatePhase::Disabled);
+
+    let in_progress = facts.in_progress;
+    let effective_target = facts.effective_target;
+    let label = match phase {
+        BugDispatchGatePhase::Disabled => "已关闭".to_string(),
+        BugDispatchGatePhase::Full => format!("处理中 {in_progress}/{effective_target} · 已满"),
+        BugDispatchGatePhase::AwaitingTriage => format!(
+            "处理中 {in_progress}/{effective_target} · 待显式分诊 {} 单",
+            facts.pending_triage
+        ),
+        BugDispatchGatePhase::NoCandidates => {
+            format!("处理中 {in_progress}/{effective_target} · 无待派发 Bug")
+        }
+        BugDispatchGatePhase::Cooldown => {
+            let mm = facts.cooldown_remaining_secs / 60;
+            let ss = facts.cooldown_remaining_secs % 60;
+            format!("处理中 {in_progress}/{effective_target} · 补齐冷却 {mm:02}:{ss:02}")
+        }
+        BugDispatchGatePhase::Ready => {
+            format!("处理中 {in_progress}/{effective_target} · 即将补齐")
+        }
+    };
+    (phase, label)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,5 +345,41 @@ mod tests {
         assert!(!is_bug_op_enabled(BugStatus::Unknown, BugOp::Resolve));
         assert!(is_bug_op_enabled(BugStatus::Unknown, BugOp::Reopen));
         assert!(is_bug_op_enabled(BugStatus::Unknown, BugOp::Close));
+    }
+
+    #[test]
+    fn bug_dispatch_gate_table_covers_all_boolean_combinations() {
+        for enabled in [false, true] {
+            for in_progress in [0usize, 2usize] {
+                for pending_triage in [0usize, 1usize] {
+                    for open_count in [0usize, 3usize] {
+                        for cooldown_remaining_secs in [0u64, 90u64] {
+                            let (phase, label) = evaluate_bug_dispatch_gate(&BugDispatchGateFacts {
+                                enabled,
+                                in_progress,
+                                effective_target: 2,
+                                pending_triage,
+                                open_count,
+                                cooldown_remaining_secs,
+                            });
+                            assert!(!label.is_empty());
+                            if !enabled {
+                                assert_eq!(phase, BugDispatchGatePhase::Disabled);
+                            } else if in_progress >= 2 {
+                                assert_eq!(phase, BugDispatchGatePhase::Full);
+                            } else if pending_triage > 0 {
+                                assert_eq!(phase, BugDispatchGatePhase::AwaitingTriage);
+                            } else if open_count == 0 {
+                                assert_eq!(phase, BugDispatchGatePhase::NoCandidates);
+                            } else if cooldown_remaining_secs > 0 {
+                                assert_eq!(phase, BugDispatchGatePhase::Cooldown);
+                            } else {
+                                assert_eq!(phase, BugDispatchGatePhase::Ready);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

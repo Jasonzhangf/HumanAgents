@@ -521,6 +521,9 @@ impl KernelRuntime {
 
             alerted.push(tid);
         }
+        if !alerted.is_empty() {
+            self.persist_watchdog_woken_state();
+        }
         alerted
     }
 
@@ -912,6 +915,9 @@ impl KernelRuntime {
                 }
                 _ => {}
             }
+        }
+        if !recovered.is_empty() {
+            self.persist_watchdog_woken_state();
         }
         recovered
     }

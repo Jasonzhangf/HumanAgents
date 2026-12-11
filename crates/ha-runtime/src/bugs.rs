@@ -578,9 +578,9 @@ impl KernelRuntime {
             }
         }
 
+        let mut woke_any_batch_holder = false;
         for (target_proj, items) in batch_by_proj {
             let explicit_key = ha_types::default_explicit_agent_for_project(&target_proj);
-            let target_cwd = self.find_project_cwd(&target_proj);
             let list_block = items
                 .iter()
                 .map(|(tid, bid, title, sev, reused)| {
@@ -592,20 +592,29 @@ impl KernelRuntime {
                 "[批量 Bug 派发清单 · 共 {} 单 · 来自 {}]\n{}\n\n请作为项目「{}」显式 Agent 一次性完成分诊并并发派发：\n1. 对以上持久化 Ticket（含续办已有单）分别调用 task.create 派发给独立隐式 Agent 并发执行（绑定对应 ticketId）；\n2. 若发现重复或已解决项，直接调用 ticket.reject / ticket.resolve 正式关闭该 Ticket；\n3. 未关闭的 Ticket 会持久保留，切勿串行阻塞。",
                 items.len(), actor, list_block, target_proj
             );
-            let _ = self.create_task(
-                ha_operators::task_ops::TaskCreateInput {
-                    title: format!("批量派发 Bug 分诊（{} 单）", items.len()),
-                    directive: batch_directive,
-                    project_id: Some(target_proj),
-                    creator_id: Some(actor.to_string()),
-                    initial_owner: Some(explicit_key.clone()),
-                    agent_key: Some(explicit_key),
-                    workspace_cwd: target_cwd,
-                    ..Default::default()
-                },
-                true,
-                crate::CreateTrustLevel::Internal,
-            );
+            let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+                target_agent_key: explicit_key.clone(),
+                project_id: Some(target_proj.clone()),
+                category: ha_types::InboxCategory::Task,
+                priority: ha_types::InboxPriority::P1,
+                title: format!("批量派发 Bug 分诊（{} 单）", items.len()),
+                summary: batch_directive.chars().take(280).collect(),
+                source: actor.to_string(),
+                dedupe_key: Some(format!("batch-bug-dispatch:{target_proj}")),
+                ref_task_id: None,
+                ref_ticket_id: items.first().map(|(tid, _, _, _, _)| tid.clone()),
+            });
+            if self.wake_idle_ticket_holder(
+                &explicit_key,
+                Some(&target_proj),
+                "batch_bug_dispatch",
+                &batch_directive,
+            ) {
+                woke_any_batch_holder = true;
+            }
+        }
+        if woke_any_batch_holder {
+            self.drain_queue();
         }
 
         Ok(json!({
@@ -1236,8 +1245,19 @@ impl KernelRuntime {
         }
     }
 
-    /// Single Source of Truth evaluating a project's auto-dispatch gate state.
-    /// Shared by both `get_auto_dispatch_status_map` (UI) and `evaluate_project_automations` (execution)
+    fn effective_dispatch_pool_health_tier(
+        &self,
+    ) -> ha_operators::provider_health_op::ProviderPoolHealthTier {
+        let global_pool_tier = self.provider_pool_health_tier();
+        if global_pool_tier == ha_operators::provider_health_op::ProviderPoolHealthTier::Outage {
+            ha_operators::provider_health_op::ProviderPoolHealthTier::Outage
+        } else {
+            self.role_health_tier("explicit")
+        }
+    }
+
+    /// Single Source of Truth evaluating a project's auto-dispatch gate state via `BUG_DISPATCH_GATE_TABLE`.
+    /// Shared by both `get_auto_dispatch_status_map` (UI) and `evaluate_project_automations` (form trigger)
     /// so UI status and execution gate never diverge.
     fn compute_project_dispatch_gate(
         proj: &crate::ProjectNode,
@@ -1249,10 +1269,8 @@ impl KernelRuntime {
         last_rec: Option<&AutoDispatchProjectState>,
         now_ms: i64,
     ) -> (&'static str, String, usize, u64, u64, Option<i64>) {
-        let configured_target = proj.auto_dispatch_idle_threshold;
-        // Never auto-freeze or throttle dispatch based on provider health.
         let _ = pool_tier;
-        let effective_target = configured_target;
+        let effective_target = proj.auto_dispatch_idle_threshold;
         let cooldown_secs =
             dispatch_cooldown_env.unwrap_or(proj.auto_dispatch_cooldown_secs.max(30));
         // Persisted across daemon restarts: wall-clock elapsed seconds since `last_dispatched_at_ms`
@@ -1269,35 +1287,18 @@ impl KernelRuntime {
             None
         };
 
-        let (phase, label) = if !proj.auto_dispatch_bugs_enabled {
-            ("disabled", "已关闭".to_string())
-        } else if in_progress >= effective_target {
-            ("full", format!("处理中 {in_progress}/{effective_target} · 已满"))
-        } else if pending_triage > 0 {
-            (
-                "awaiting_triage",
-                format!("处理中 {in_progress}/{effective_target} · 待显式分诊 {pending_triage} 单"),
-            )
-        } else if open_count == 0 {
-            (
-                "no_candidates",
-                format!("处理中 {in_progress}/{effective_target} · 无待派发 Bug"),
-            )
-        } else if cooldown_remaining_secs > 0 {
-            let mm = cooldown_remaining_secs / 60;
-            let ss = cooldown_remaining_secs % 60;
-            (
-                "cooldown",
-                format!("处理中 {in_progress}/{effective_target} · 补齐冷却 {mm:02}:{ss:02}"),
-            )
-        } else {
-            (
-                "ready",
-                format!("处理中 {in_progress}/{effective_target} · 即将补齐"),
-            )
-        };
+        let (phase_enum, label) = ha_operators::fsm::evaluate_bug_dispatch_gate(
+            &ha_operators::fsm::BugDispatchGateFacts {
+                enabled: proj.auto_dispatch_bugs_enabled,
+                in_progress,
+                effective_target,
+                pending_triage,
+                open_count,
+                cooldown_remaining_secs,
+            },
+        );
         (
-            phase,
+            phase_enum.as_str(),
             label,
             effective_target,
             cooldown_secs,
@@ -1309,12 +1310,7 @@ impl KernelRuntime {
     /// Returns live per-project auto-dispatch status (in-progress count, target, backpressure gate,
     /// provider health tier, and human-readable status label) for immediate UI visibility.
     pub fn get_auto_dispatch_status_map(&self) -> Value {
-        let global_pool_tier = self.provider_pool_health_tier();
-        let pool_tier = if global_pool_tier == ha_operators::provider_health_op::ProviderPoolHealthTier::Outage {
-            ha_operators::provider_health_op::ProviderPoolHealthTier::Outage
-        } else {
-            self.role_health_tier("explicit")
-        };
+        let pool_tier = self.effective_dispatch_pool_health_tier();
         let pool_tier_str = match pool_tier {
             ha_operators::provider_health_op::ProviderPoolHealthTier::Healthy => "healthy",
             ha_operators::provider_health_op::ProviderPoolHealthTier::Degraded => "degraded",
@@ -1522,7 +1518,7 @@ impl KernelRuntime {
                             && in_flight_ids.contains(&t.ticket_id)
                     })
                     .count();
-                let dispatch_tier = ha_operators::provider_health_op::ProviderPoolHealthTier::Healthy;
+                let dispatch_tier = self.effective_dispatch_pool_health_tier();
                 let now_ms = chrono::Utc::now().timestamp_millis();
                 let persisted_map = self.load_auto_dispatch_state();
                 let (phase, _, target_in_progress, dispatch_cooldown_secs, _, _) =
@@ -1536,7 +1532,9 @@ impl KernelRuntime {
                         persisted_map.get(&proj.id),
                         now_ms,
                     );
-                if phase == "ready" && in_progress_count < target_in_progress {
+                if phase == ha_operators::fsm::BugDispatchGatePhase::Ready.as_str()
+                    && in_progress_count < target_in_progress
+                {
                     let slots = target_in_progress - in_progress_count;
                     // Priority 1: resume Bugs that ALREADY have an unclosed persistent Ticket
                     // (`Open` | `Triaged` | `InProgress`) so restarts continue existing Tickets
@@ -1843,7 +1841,29 @@ mod tests {
         //    Even when providers record failures within the 10-minute rolling window, automation
         //    is never paused with `pausedByProviderHealth`.
         let enabled_pids: Vec<String> = {
-            let st = rt.read_state();
+            let mut st = rt.write_state();
+            if st.provider_pool.values().filter(|e| e.enabled).count() == 0 {
+                st.provider_pool.insert(
+                    "hermetic-test-provider".into(),
+                    ha_config::ProviderPoolEntry {
+                        id: "hermetic-test-provider".into(),
+                        kind: "fake".into(),
+                        label: Some("Hermetic Test Provider".into()),
+                        protocol: Some("responses".into()),
+                        base_url: None,
+                        api_key: None,
+                        model: Some("test-model".into()),
+                        models: vec!["test-model".into()],
+                        headers: std::collections::BTreeMap::new(),
+                        timeout_ms: Some(5000),
+                        effort: None,
+                        prompt_mode: None,
+                        custom_system_prompt: None,
+                        profile: None,
+                        enabled: true,
+                    },
+                );
+            }
             st.provider_pool
                 .values()
                 .filter(|e| e.enabled)

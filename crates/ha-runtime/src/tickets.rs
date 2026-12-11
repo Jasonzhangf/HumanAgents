@@ -1297,35 +1297,42 @@ impl KernelRuntime {
         };
         live_task_ids.extend(gate_pending_ids.iter().cloned());
 
-        // Pass 1: Reconcile Tickets against dedicated execution Tasks & triage grace window
+        // Pass 1: Reconcile Tickets strictly via `TICKET_RECONCILE_TABLE` (zero handwritten nested branch drift)
         let initial_tickets = self.list_structured_tickets(None);
         let tickets_by_id: HashMap<String, TicketRecord> = initial_tickets
             .iter()
             .map(|t| (t.ticket_id.clone(), t.clone()))
             .collect();
-        let now_utc = chrono::Utc::now();
         let mut reconciled_tickets: Vec<String> = Vec::new();
 
         for t in &initial_tickets {
-            if !matches!(
+            let is_active_ticket = matches!(
                 t.status,
                 TicketStatus::Open | TicketStatus::Triaged | TicketStatus::InProgress
-            ) {
+            );
+            if !is_active_ticket {
                 continue;
             }
+            let is_reconcilable_active =
+                ha_operators::status_projection_op::classify_ticket_status(t.status)
+                    .is_reconcilable_active;
+            let existing_res = t
+                .resolution
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let valid_linked = t
                 .linked_task_id
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
-            if let Some(ltid) = valid_linked {
-                if live_task_ids.contains(ltid) {
-                    continue;
+
+            let linked_task_fact = match valid_linked {
+                None => ha_operators::fsm::TicketLinkedTaskFact::None,
+                Some(ltid) if live_task_ids.contains(ltid) => {
+                    ha_operators::fsm::TicketLinkedTaskFact::Live
                 }
-                match task_meta_by_id.get(ltid) {
-                    // Historical or externally-written link to a shared Explicit/CEO Main Session
-                    // or a foreign ticket's task: NEVER auto-resolve AND NEVER destroy/reject the
-                    // persistent Ticket. Simply clear the misbound `linked_task_id` and keep it `Open`.
+                Some(ltid) => match task_meta_by_id.get(ltid) {
                     Some((_, bound_tid, is_shared_main))
                         if *is_shared_main
                             || bound_tid
@@ -1333,137 +1340,118 @@ impl KernelRuntime {
                                 .map(|bt| !bt.is_empty() && bt != t.ticket_id.as_str())
                                 .unwrap_or(false) =>
                     {
-                        if self
-                            .update_structured_ticket(
-                                &t.ticket_id,
-                                "system:reconcile",
-                                Some(TicketStatus::Open),
-                                Some(""),
-                                Some("清除共享主会话误绑，工单保持持久打开以待继续处理"),
-                            )
-                            .is_ok()
-                        {
-                            reconciled_tickets.push(t.ticket_id.clone());
-                        }
+                        ha_operators::fsm::TicketLinkedTaskFact::MisboundSharedOrForeign
                     }
                     Some((TaskStatus::Succeeded, _, _)) => {
-                        let summary = t
-                            .resolution
-                            .as_deref()
-                            .filter(|s| !s.trim().is_empty())
-                            .unwrap_or("关联任务已成功完成，系统自动收口");
-                        if self
-                            .resolve_or_reject_ticket(&t.ticket_id, "system:reconcile", false, summary)
-                            .is_ok()
-                        {
-                            reconciled_tickets.push(t.ticket_id.clone());
-                        }
+                        ha_operators::fsm::TicketLinkedTaskFact::Succeeded
                     }
-                    // When a linked execution task Stopped (e.g. daemon restart) or Failed:
-                    // Tickets are persistent business records — NEVER auto-reject them on restart!
-                    // Reset back to `Open` with cleared `linked_task_id` so the EXACT SAME Ticket
-                    // persists and resumes cleanly on the next run.
                     Some((TaskStatus::Failed | TaskStatus::Stopped, _, _)) => {
-                        if self
-                            .update_structured_ticket(
-                                &t.ticket_id,
-                                "system:reconcile",
-                                Some(TicketStatus::Open),
-                                Some(""),
-                                Some("关联执行任务已停止或重启中断，工单保持持久打开以待续办"),
-                            )
-                            .is_ok()
-                        {
-                            reconciled_tickets.push(t.ticket_id.clone());
-                        }
+                        ha_operators::fsm::TicketLinkedTaskFact::FailedOrStopped
                     }
-                    None if ha_operators::status_projection_op::classify_ticket_status(t.status).is_reconcilable_active => {
-                        let existing_res = t.resolution.as_deref().map(str::trim).filter(|s| !s.is_empty());
-                        let (rejected, summary) = match existing_res {
-                            Some(res) => (false, res),
-                            None => (true, "关联任务已归档或不存在，系统自动收口"),
-                        };
-                        if self
-                            .resolve_or_reject_ticket(&t.ticket_id, "system:reconcile", rejected, summary)
-                            .is_ok()
-                        {
-                            reconciled_tickets.push(t.ticket_id.clone());
-                        }
-                    }
-                    _ => {}
-                }
-            } else {
-                // Phase A: Ticket has no dedicated linked_task_id yet (awaiting Explicit triage or child tickets)
-                let children: Vec<&TicketRecord> = initial_tickets
-                    .iter()
-                    .filter(|c| c.parent_ticket_id.as_deref() == Some(t.ticket_id.as_str()))
-                    .collect();
-                let has_live_child = children.iter().any(|c| {
-                    !ha_operators::fsm::is_ticket_terminal(c.status)
-                        && c.linked_task_id
-                            .as_deref()
-                            .map(|id| live_task_ids.contains(id))
-                            .unwrap_or(false)
-                });
-                if has_live_child {
-                    continue;
-                }
-                if !children.is_empty() && ha_operators::status_projection_op::classify_ticket_status(t.status).is_reconcilable_active {
-                    let all_children_terminal = children.iter().all(|c| {
-                        ha_operators::fsm::is_ticket_terminal(c.status)
-                            || c.linked_task_id
+                    Some(_) => ha_operators::fsm::TicketLinkedTaskFact::OtherNonLive,
+                    None => ha_operators::fsm::TicketLinkedTaskFact::PurgedOrMissing,
+                },
+            };
+
+            let (has_children, has_live_child, all_children_terminal_or_dead, any_child_resolved) =
+                if linked_task_fact == ha_operators::fsm::TicketLinkedTaskFact::None {
+                    let children: Vec<&TicketRecord> = initial_tickets
+                        .iter()
+                        .filter(|c| c.parent_ticket_id.as_deref() == Some(t.ticket_id.as_str()))
+                        .collect();
+                    let live_child = children.iter().any(|c| {
+                        !ha_operators::fsm::is_ticket_terminal(c.status)
+                            && c.linked_task_id
                                 .as_deref()
-                                .map(|id| !live_task_ids.contains(id))
-                                .unwrap_or(true)
+                                .map(|id| live_task_ids.contains(id))
+                                .unwrap_or(false)
                     });
-                    if all_children_terminal {
-                        let any_resolved = children
-                            .iter()
-                            .any(|c| matches!(c.status, TicketStatus::Resolved));
-                        let (rejected, summary) = if any_resolved {
-                            (false, "所有子 Ticket 已终态，父票自动收口")
-                        } else {
-                            (true, "所有子 Ticket 已驳回或无活动任务，父票自动收口")
-                        };
-                        if self
-                            .resolve_or_reject_ticket(&t.ticket_id, "system:reconcile", rejected, summary)
-                            .is_ok()
-                        {
-                            reconciled_tickets.push(t.ticket_id.clone());
-                        }
-                        continue;
+                    let all_term = !children.is_empty()
+                        && children.iter().all(|c| {
+                            ha_operators::fsm::is_ticket_terminal(c.status)
+                                || c.linked_task_id
+                                    .as_deref()
+                                    .map(|id| !live_task_ids.contains(id))
+                                    .unwrap_or(true)
+                        });
+                    let any_res = children
+                        .iter()
+                        .any(|c| matches!(c.status, TicketStatus::Resolved));
+                    (!children.is_empty(), live_child, all_term, any_res)
+                } else {
+                    (false, false, false, false)
+                };
+
+            let parent_is_terminal = t
+                .parent_ticket_id
+                .as_deref()
+                .and_then(|pid| tickets_by_id.get(pid))
+                .map(|p| ha_operators::fsm::is_ticket_terminal(p.status))
+                .unwrap_or(false);
+            let all_bugs_closed_like = !t.bug_ids.is_empty()
+                && t.bug_ids.iter().all(|bid| {
+                    self.get_bug(bid).map_or(false, |b| b.status.is_closed_like())
+                });
+
+            let action = ha_operators::fsm::evaluate_ticket_reconcile(
+                &ha_operators::fsm::TicketReconcileFacts {
+                    is_active_ticket,
+                    is_reconcilable_active,
+                    has_existing_resolution: existing_res.is_some(),
+                    linked_task: linked_task_fact,
+                    has_children,
+                    has_live_child,
+                    all_children_terminal_or_dead,
+                    any_child_resolved,
+                    parent_is_terminal,
+                    all_bugs_closed_like,
+                },
+            );
+
+            match action {
+                ha_operators::fsm::TicketReconcileAction::NoOp => {}
+                ha_operators::fsm::TicketReconcileAction::UnlinkResetToOpen { note } => {
+                    if self
+                        .update_structured_ticket(
+                            &t.ticket_id,
+                            "system:reconcile",
+                            Some(TicketStatus::Open),
+                            Some(""),
+                            Some(note),
+                        )
+                        .is_ok()
+                    {
+                        reconciled_tickets.push(t.ticket_id.clone());
                     }
                 }
-                let parent_terminal = t
-                    .parent_ticket_id
-                    .as_deref()
-                    .and_then(|pid| tickets_by_id.get(pid))
-                    .map(|p| ha_operators::fsm::is_ticket_terminal(p.status))
-                    .unwrap_or(false);
-                // Persistent Ticket Invariant: an unclosed Open ticket without a linked task
-                // MUST remain persistent across daemon restarts and idle periods until explicitly
-                // resolved or rejected by an agent/user (only close automatically if its parent
-                // ticket is already terminal).
-                let _ = now_utc;
-                let all_bugs_terminal = !t.bug_ids.is_empty()
-                    && t.bug_ids.iter().all(|bid| {
-                        self.get_bug(bid).map_or(false, |b| b.status.is_closed_like())
-                    });
-                if parent_terminal || all_bugs_terminal {
-                    let reason = if parent_terminal {
-                        "父 Ticket 已终态，子票自动收口"
-                    } else {
-                        "关联 Bug/Feature 均已结案，遗留工单自动收口"
-                    };
+                ha_operators::fsm::TicketReconcileAction::ResolveWithExistingOrDefault {
+                    default_summary,
+                } => {
+                    let summary = existing_res.unwrap_or(default_summary);
+                    if self
+                        .resolve_or_reject_ticket(&t.ticket_id, "system:reconcile", false, summary)
+                        .is_ok()
+                    {
+                        reconciled_tickets.push(t.ticket_id.clone());
+                    }
+                }
+                ha_operators::fsm::TicketReconcileAction::ResolveWithSummary { summary } => {
+                    if self
+                        .resolve_or_reject_ticket(&t.ticket_id, "system:reconcile", false, summary)
+                        .is_ok()
+                    {
+                        reconciled_tickets.push(t.ticket_id.clone());
+                    }
+                }
+                ha_operators::fsm::TicketReconcileAction::RejectWithReason { reason } => {
                     if self
                         .resolve_or_reject_ticket(&t.ticket_id, "system:reconcile", true, reason)
                         .is_ok()
                     {
                         reconciled_tickets.push(t.ticket_id.clone());
                     }
-                } else {
-                    // Enqueue genuinely open legacy/unowned tickets into the project Explicit Agent's
-                    // Priority Inbox (deduped) so Explicit can triage: resume via task.create or reject if obsolete.
+                }
+                ha_operators::fsm::TicketReconcileAction::EnqueueExplicitTriageInbox => {
                     let target_explicit = default_explicit_agent_for_project(&t.project_id);
                     let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
                         target_agent_key: target_explicit,

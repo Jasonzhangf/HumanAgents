@@ -539,6 +539,301 @@ pub fn fold_ticket_journal(entries: &[JournalEntry]) -> TicketProjection {
     TicketProjection { tickets }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TicketLinkedTaskFact {
+    None,
+    Live,
+    MisboundSharedOrForeign,
+    Succeeded,
+    FailedOrStopped,
+    PurgedOrMissing,
+    OtherNonLive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TicketReconcileFacts {
+    pub is_active_ticket: bool,
+    pub is_reconcilable_active: bool,
+    pub has_existing_resolution: bool,
+    pub linked_task: TicketLinkedTaskFact,
+    pub has_children: bool,
+    pub has_live_child: bool,
+    pub all_children_terminal_or_dead: bool,
+    pub any_child_resolved: bool,
+    pub parent_is_terminal: bool,
+    pub all_bugs_closed_like: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TicketReconcileAction {
+    NoOp,
+    UnlinkResetToOpen { note: &'static str },
+    ResolveWithExistingOrDefault { default_summary: &'static str },
+    ResolveWithSummary { summary: &'static str },
+    RejectWithReason { reason: &'static str },
+    EnqueueExplicitTriageInbox,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TicketReconcileRule {
+    pub is_active_ticket: Option<bool>,
+    pub linked_task: Option<TicketLinkedTaskFact>,
+    pub is_reconcilable_active: Option<bool>,
+    pub has_existing_resolution: Option<bool>,
+    pub has_children: Option<bool>,
+    pub has_live_child: Option<bool>,
+    pub all_children_terminal_or_dead: Option<bool>,
+    pub any_child_resolved: Option<bool>,
+    pub parent_is_terminal: Option<bool>,
+    pub all_bugs_closed_like: Option<bool>,
+    pub action: TicketReconcileAction,
+}
+
+// @table:decisions object=TicketReconcile module=ticket-lifecycle
+pub const TICKET_RECONCILE_TABLE: &[TicketReconcileRule] = &[
+    TicketReconcileRule {
+        is_active_ticket: Some(false),
+        linked_task: None,
+        is_reconcilable_active: None,
+        has_existing_resolution: None,
+        has_children: None,
+        has_live_child: None,
+        all_children_terminal_or_dead: None,
+        any_child_resolved: None,
+        parent_is_terminal: None,
+        all_bugs_closed_like: None,
+        action: TicketReconcileAction::NoOp,
+    },
+    TicketReconcileRule {
+        is_active_ticket: Some(true),
+        linked_task: Some(TicketLinkedTaskFact::Live),
+        is_reconcilable_active: None,
+        has_existing_resolution: None,
+        has_children: None,
+        has_live_child: None,
+        all_children_terminal_or_dead: None,
+        any_child_resolved: None,
+        parent_is_terminal: None,
+        all_bugs_closed_like: None,
+        action: TicketReconcileAction::NoOp,
+    },
+    TicketReconcileRule {
+        is_active_ticket: Some(true),
+        linked_task: Some(TicketLinkedTaskFact::MisboundSharedOrForeign),
+        is_reconcilable_active: None,
+        has_existing_resolution: None,
+        has_children: None,
+        has_live_child: None,
+        all_children_terminal_or_dead: None,
+        any_child_resolved: None,
+        parent_is_terminal: None,
+        all_bugs_closed_like: None,
+        action: TicketReconcileAction::UnlinkResetToOpen {
+            note: "清除共享主会话误绑，工单保持持久打开以待继续处理",
+        },
+    },
+    TicketReconcileRule {
+        is_active_ticket: Some(true),
+        linked_task: Some(TicketLinkedTaskFact::Succeeded),
+        is_reconcilable_active: None,
+        has_existing_resolution: None,
+        has_children: None,
+        has_live_child: None,
+        all_children_terminal_or_dead: None,
+        any_child_resolved: None,
+        parent_is_terminal: None,
+        all_bugs_closed_like: None,
+        action: TicketReconcileAction::ResolveWithExistingOrDefault {
+            default_summary: "关联任务已成功完成，系统自动收口",
+        },
+    },
+    TicketReconcileRule {
+        is_active_ticket: Some(true),
+        linked_task: Some(TicketLinkedTaskFact::FailedOrStopped),
+        is_reconcilable_active: None,
+        has_existing_resolution: None,
+        has_children: None,
+        has_live_child: None,
+        all_children_terminal_or_dead: None,
+        any_child_resolved: None,
+        parent_is_terminal: None,
+        all_bugs_closed_like: None,
+        action: TicketReconcileAction::UnlinkResetToOpen {
+            note: "关联执行任务已停止或重启中断，工单保持持久打开以待续办",
+        },
+    },
+    TicketReconcileRule {
+        is_active_ticket: Some(true),
+        linked_task: Some(TicketLinkedTaskFact::PurgedOrMissing),
+        is_reconcilable_active: Some(true),
+        has_existing_resolution: Some(true),
+        has_children: None,
+        has_live_child: None,
+        all_children_terminal_or_dead: None,
+        any_child_resolved: None,
+        parent_is_terminal: None,
+        all_bugs_closed_like: None,
+        action: TicketReconcileAction::ResolveWithExistingOrDefault {
+            default_summary: "关联任务已归档或不存在，系统自动收口",
+        },
+    },
+    TicketReconcileRule {
+        is_active_ticket: Some(true),
+        linked_task: Some(TicketLinkedTaskFact::PurgedOrMissing),
+        is_reconcilable_active: Some(true),
+        has_existing_resolution: Some(false),
+        has_children: None,
+        has_live_child: None,
+        all_children_terminal_or_dead: None,
+        any_child_resolved: None,
+        parent_is_terminal: None,
+        all_bugs_closed_like: None,
+        action: TicketReconcileAction::RejectWithReason {
+            reason: "关联任务已归档或不存在，系统自动收口",
+        },
+    },
+    TicketReconcileRule {
+        is_active_ticket: Some(true),
+        linked_task: Some(TicketLinkedTaskFact::PurgedOrMissing),
+        is_reconcilable_active: Some(false),
+        has_existing_resolution: None,
+        has_children: None,
+        has_live_child: None,
+        all_children_terminal_or_dead: None,
+        any_child_resolved: None,
+        parent_is_terminal: None,
+        all_bugs_closed_like: None,
+        action: TicketReconcileAction::NoOp,
+    },
+    TicketReconcileRule {
+        is_active_ticket: Some(true),
+        linked_task: Some(TicketLinkedTaskFact::OtherNonLive),
+        is_reconcilable_active: None,
+        has_existing_resolution: None,
+        has_children: None,
+        has_live_child: None,
+        all_children_terminal_or_dead: None,
+        any_child_resolved: None,
+        parent_is_terminal: None,
+        all_bugs_closed_like: None,
+        action: TicketReconcileAction::NoOp,
+    },
+    TicketReconcileRule {
+        is_active_ticket: Some(true),
+        linked_task: Some(TicketLinkedTaskFact::None),
+        is_reconcilable_active: None,
+        has_existing_resolution: None,
+        has_children: None,
+        has_live_child: Some(true),
+        all_children_terminal_or_dead: None,
+        any_child_resolved: None,
+        parent_is_terminal: None,
+        all_bugs_closed_like: None,
+        action: TicketReconcileAction::NoOp,
+    },
+    TicketReconcileRule {
+        is_active_ticket: Some(true),
+        linked_task: Some(TicketLinkedTaskFact::None),
+        is_reconcilable_active: Some(true),
+        has_existing_resolution: None,
+        has_children: Some(true),
+        has_live_child: Some(false),
+        all_children_terminal_or_dead: Some(true),
+        any_child_resolved: Some(true),
+        parent_is_terminal: None,
+        all_bugs_closed_like: None,
+        action: TicketReconcileAction::ResolveWithSummary {
+            summary: "所有子 Ticket 已终态，父票自动收口",
+        },
+    },
+    TicketReconcileRule {
+        is_active_ticket: Some(true),
+        linked_task: Some(TicketLinkedTaskFact::None),
+        is_reconcilable_active: Some(true),
+        has_existing_resolution: None,
+        has_children: Some(true),
+        has_live_child: Some(false),
+        all_children_terminal_or_dead: Some(true),
+        any_child_resolved: Some(false),
+        parent_is_terminal: None,
+        all_bugs_closed_like: None,
+        action: TicketReconcileAction::RejectWithReason {
+            reason: "所有子 Ticket 已驳回或无活动任务，父票自动收口",
+        },
+    },
+    TicketReconcileRule {
+        is_active_ticket: Some(true),
+        linked_task: Some(TicketLinkedTaskFact::None),
+        is_reconcilable_active: None,
+        has_existing_resolution: None,
+        has_children: None,
+        has_live_child: Some(false),
+        all_children_terminal_or_dead: None,
+        any_child_resolved: None,
+        parent_is_terminal: Some(true),
+        all_bugs_closed_like: None,
+        action: TicketReconcileAction::RejectWithReason {
+            reason: "父 Ticket 已终态，子票自动收口",
+        },
+    },
+    TicketReconcileRule {
+        is_active_ticket: Some(true),
+        linked_task: Some(TicketLinkedTaskFact::None),
+        is_reconcilable_active: None,
+        has_existing_resolution: None,
+        has_children: None,
+        has_live_child: Some(false),
+        all_children_terminal_or_dead: None,
+        any_child_resolved: None,
+        parent_is_terminal: Some(false),
+        all_bugs_closed_like: Some(true),
+        action: TicketReconcileAction::RejectWithReason {
+            reason: "关联 Bug/Feature 均已结案，遗留工单自动收口",
+        },
+    },
+    TicketReconcileRule {
+        is_active_ticket: Some(true),
+        linked_task: Some(TicketLinkedTaskFact::None),
+        is_reconcilable_active: None,
+        has_existing_resolution: None,
+        has_children: None,
+        has_live_child: Some(false),
+        all_children_terminal_or_dead: None,
+        any_child_resolved: None,
+        parent_is_terminal: Some(false),
+        all_bugs_closed_like: Some(false),
+        action: TicketReconcileAction::EnqueueExplicitTriageInbox,
+    },
+];
+
+/// Pure zero-IO table evaluator for global Ticket state convergence.
+pub fn evaluate_ticket_reconcile(facts: &TicketReconcileFacts) -> TicketReconcileAction {
+    TICKET_RECONCILE_TABLE
+        .iter()
+        .find(|r| {
+            r.is_active_ticket
+                .map_or(true, |v| v == facts.is_active_ticket)
+                && r.linked_task.map_or(true, |v| v == facts.linked_task)
+                && r.is_reconcilable_active
+                    .map_or(true, |v| v == facts.is_reconcilable_active)
+                && r.has_existing_resolution
+                    .map_or(true, |v| v == facts.has_existing_resolution)
+                && r.has_children.map_or(true, |v| v == facts.has_children)
+                && r.has_live_child.map_or(true, |v| v == facts.has_live_child)
+                && r.all_children_terminal_or_dead
+                    .map_or(true, |v| v == facts.all_children_terminal_or_dead)
+                && r.any_child_resolved
+                    .map_or(true, |v| v == facts.any_child_resolved)
+                && r.parent_is_terminal
+                    .map_or(true, |v| v == facts.parent_is_terminal)
+                && r.all_bugs_closed_like
+                    .map_or(true, |v| v == facts.all_bugs_closed_like)
+        })
+        .map(|r| r.action)
+        .unwrap_or(TicketReconcileAction::NoOp)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -733,5 +1028,68 @@ mod tests {
                 TicketBindingAction::MintRootTicket
             );
         }
+    }
+
+    #[test]
+    fn ticket_reconcile_table_converges_every_lifecycle_branch() {
+        let base = TicketReconcileFacts {
+            is_active_ticket: true,
+            is_reconcilable_active: true,
+            has_existing_resolution: false,
+            linked_task: TicketLinkedTaskFact::None,
+            has_children: false,
+            has_live_child: false,
+            all_children_terminal_or_dead: false,
+            any_child_resolved: false,
+            parent_is_terminal: false,
+            all_bugs_closed_like: false,
+        };
+        assert_eq!(
+            evaluate_ticket_reconcile(&TicketReconcileFacts {
+                is_active_ticket: false,
+                ..base
+            }),
+            TicketReconcileAction::NoOp
+        );
+        assert_eq!(
+            evaluate_ticket_reconcile(&TicketReconcileFacts {
+                linked_task: TicketLinkedTaskFact::Live,
+                ..base
+            }),
+            TicketReconcileAction::NoOp
+        );
+        assert!(matches!(
+            evaluate_ticket_reconcile(&TicketReconcileFacts {
+                linked_task: TicketLinkedTaskFact::MisboundSharedOrForeign,
+                ..base
+            }),
+            TicketReconcileAction::UnlinkResetToOpen { .. }
+        ));
+        assert!(matches!(
+            evaluate_ticket_reconcile(&TicketReconcileFacts {
+                linked_task: TicketLinkedTaskFact::FailedOrStopped,
+                ..base
+            }),
+            TicketReconcileAction::UnlinkResetToOpen { .. }
+        ));
+        assert!(matches!(
+            evaluate_ticket_reconcile(&TicketReconcileFacts {
+                linked_task: TicketLinkedTaskFact::Succeeded,
+                ..base
+            }),
+            TicketReconcileAction::ResolveWithExistingOrDefault { .. }
+        ));
+        assert!(matches!(
+            evaluate_ticket_reconcile(&TicketReconcileFacts {
+                linked_task: TicketLinkedTaskFact::PurgedOrMissing,
+                has_existing_resolution: false,
+                ..base
+            }),
+            TicketReconcileAction::RejectWithReason { .. }
+        ));
+        assert_eq!(
+            evaluate_ticket_reconcile(&base),
+            TicketReconcileAction::EnqueueExplicitTriageInbox
+        );
     }
 }

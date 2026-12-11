@@ -60,13 +60,16 @@ pub use approval_policy_op::{
     APPROVAL_RESOLUTION_TABLE, ROLE_SCOPE_AND_TOOL_TABLE, SANDBOX_MODE_POLICY_TABLE,
     SCOPE_VISIBILITY_TABLE, TASK_DISPATCH_POLICY_TABLE,
 };
-pub use board_fsm_op::{classify_board_lane, BoardLane};
+pub use board_fsm_op::{
+    classify_board_lane, classify_board_lane_for_state, BoardLane, BOARD_LANE_TABLE,
+};
 pub use boot_fsm_op::{
     resolve_boot_recovery_plan, BootRecoveryPlan, BootResumeTask, BootWakeHolder, HolderWakeupItem,
 };
 pub use bug_fsm_op::{
-    enabled_bug_operations, evaluate_bug_transition, is_bug_op_enabled,
-    reconcile_projected_bug_status, validate_bug_close_no_active_tickets, BugOp, BugTransitionPlan,
+    enabled_bug_operations, evaluate_bug_dispatch_gate, evaluate_bug_transition, is_bug_op_enabled,
+    reconcile_projected_bug_status, validate_bug_close_no_active_tickets, BugDispatchGateFacts,
+    BugDispatchGatePhase, BugDispatchGateRule, BugOp, BugTransitionPlan, BUG_DISPATCH_GATE_TABLE,
 };
 pub use circuit_fsm_op::{enabled_circuit_operations, evaluate_circuit_transition, CircuitOp};
 pub use cluster_lease_fsm_op::{
@@ -181,12 +184,14 @@ pub use task_fsm_op::{
 };
 pub use ticket_fsm_op::{
     apply_ticket_journal_entry, classify_ticket_dispatch_kind, default_task_kind_for_ticket,
-    enabled_ticket_operations, evaluate_ticket_resolve_guard, evaluate_ticket_transition,
-    fold_ticket_journal, is_ticket_terminal, resolve_ticket_binding_policy,
-    should_upgrade_ticket_kind_on_reuse, ticket_binding_reject_reason, ticket_kind_requires_review,
-    validate_task_ticket_kind_coupling, TicketBindingAction, TicketBindingDecisionRow,
-    TicketBindingSource, TicketJournalFoldOutcome, TicketKindPolicy, TicketOp, TicketProjection,
-    TicketResolveGuardContext, TICKET_BINDING_POLICY_TABLE,
+    enabled_ticket_operations, evaluate_ticket_reconcile, evaluate_ticket_resolve_guard,
+    evaluate_ticket_transition, fold_ticket_journal, is_ticket_terminal,
+    resolve_ticket_binding_policy, should_upgrade_ticket_kind_on_reuse,
+    ticket_binding_reject_reason, ticket_kind_requires_review, validate_task_ticket_kind_coupling,
+    TicketBindingAction, TicketBindingDecisionRow, TicketBindingSource, TicketJournalFoldOutcome,
+    TicketKindPolicy, TicketLinkedTaskFact, TicketOp, TicketProjection, TicketReconcileAction,
+    TicketReconcileFacts, TicketReconcileRule, TicketResolveGuardContext,
+    TICKET_BINDING_POLICY_TABLE, TICKET_RECONCILE_TABLE,
 };
 pub use ticket_holder_watchdog_op::{
     classify_ticket_holder_watchdog_state, enabled_ticket_holder_watchdog_ops,

@@ -1,4 +1,3 @@
-use crate::CreateTrustLevel;
 use super::*;
 
 /// Normalizes any internal approver/initiator candidate to a real Manager agent (`<projectId>:explicit`
@@ -633,7 +632,10 @@ impl KernelRuntime {
                 Some(p.to_string())
             }
         };
-        // Always enqueue into the manager's dedicated high-priority `Approval` (`P0`) inbox category.
+        // Always enqueue into the manager's dedicated high-priority `Approval` (`P0`) inbox category,
+        // then wake the manager strictly via the single-exit `wake_idle_ticket_holder` operator so
+        // an already-busy or human-waiting (`Waiting`/`Blocked`) Explicit/CEO main session NEVER
+        // spawns duplicate unbound adjudication tasks.
         let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
             target_agent_key: effective_manager_key.clone(),
             project_id: target_proj.clone(),
@@ -646,51 +648,14 @@ impl KernelRuntime {
             ref_task_id: Some(snap.task_id.clone()),
             ref_ticket_id: snap.ticket_id.clone(),
         });
-        // Avoid unbounded concurrent adjudication task creation: if the manager already has a live
-        // running/queued task in memory, let it pick up this P0 approval from its Priority Inbox
-        // without spawning another concurrent `create_task`.
-        let manager_busy = {
-            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            st.tasks.values().any(|t| {
-                !t.archived
-                    && t.task_id != snap.task_id
-                    && t.stage != Some(ha_types::TaskStage::Closed)
-                    && t.agent_key.as_deref() == Some(effective_manager_key.as_str())
-                    && matches!(
-                        Self::effective_task_status_in_state(&st, t),
-                        TaskStatus::Running | TaskStatus::Queued
-                    )
-            })
-        };
-        if manager_busy {
-            return;
+        if self.wake_idle_ticket_holder(
+            &effective_manager_key,
+            target_proj.as_deref(),
+            &format!("approval_triage:{}", snap.task_id),
+            &directive,
+        ) {
+            self.drain_queue();
         }
-        let target_cwd = target_proj
-            .as_deref()
-            .and_then(|pid| self.find_project_cwd(pid))
-            .or_else(|| snap.workspace_cwd.clone());
-        // Never bind the underlying business `ticket_id` to an adjudication task, so the
-        // manager can autonomously adjudicate and close this task without mutating the business Ticket.
-        let _ = self.create_task(
-            crate::TaskCreateInput {
-                title: format!("自主裁决请示 [{}]：{}", snap.task_id, snap.title),
-                directive,
-                workspace_cwd: target_cwd,
-                project_id: target_proj,
-                agent_key: Some(effective_manager_key),
-                creator_id: Some(requested_by.to_string()),
-                provider_id: None,
-                parent_task_id: None,
-                subagent_role: None,
-                write_scope: Vec::new(),
-                depends_on: Vec::new(),
-                ticket_id: None,
-                images: Vec::new(),
-                ..Default::default()
-            },
-            true,
-            CreateTrustLevel::Internal,
-        );
     }
 
     /// Prunes any `depends_on` entries whose upstream task is already `Failed` or `Stopped`

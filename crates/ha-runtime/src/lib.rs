@@ -245,6 +245,7 @@ impl KernelRuntime {
             load_runtime_settings(&config.data_root);
         let initial_queued_prompts = workspace::load_queued_prompts(&config.data_root);
         let initial_agent_inbox = inbox::load_agent_inbox(&config.data_root);
+        let initial_watchdog_woken = Self::load_watchdog_woken_state(&config.data_root);
         let initial_inference_pause = pause_control::load_inference_pause_state(&config.data_root);
         let save_success_logs = std::env::var("HA_SAVE_SUCCESS_LOGS")
             .ok()
@@ -301,7 +302,7 @@ impl KernelRuntime {
                 stats_timezone: saved_stats_timezone,
                 queued_prompts: initial_queued_prompts,
                 agent_inbox: initial_agent_inbox,
-                patrol_woken_parents: HashMap::new(),
+                patrol_woken_parents: initial_watchdog_woken,
                 patrol_subscriptions: HashMap::new(),
                 patrol_jobs: HashMap::new(),
                 safety_guard: initial_safety_guard,

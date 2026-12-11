@@ -16,7 +16,8 @@ pub enum BoardLane {
     Archived,
 }
 
-const BOARD_LANE_TABLE: &[(TaskLifecycleState, BoardLane)] = &[
+// @table:decisions object=BoardLane module=board_fsm_op
+pub const BOARD_LANE_TABLE: &[(TaskLifecycleState, BoardLane)] = &[
     (TaskLifecycleState::Archived, BoardLane::Archived),
     (TaskLifecycleState::ClosedSucceeded, BoardLane::Completed),
     (TaskLifecycleState::ClosedStopped, BoardLane::Completed),
@@ -31,14 +32,18 @@ const BOARD_LANE_TABLE: &[(TaskLifecycleState, BoardLane)] = &[
     (TaskLifecycleState::ReadyForReview, BoardLane::ReadyForReview),
 ];
 
-/// Single authoritative table-driven Board lane classifier.
-pub fn classify_board_lane(snap: &TaskSnapshot) -> BoardLane {
-    let state = classify_task_lifecycle_state(snap);
+/// Single authoritative table-driven Board lane classifier (zero silent fallback masking).
+pub fn classify_board_lane_for_state(state: TaskLifecycleState) -> BoardLane {
     BOARD_LANE_TABLE
         .iter()
         .find(|(st, _)| *st == state)
         .map(|(_, lane)| *lane)
-        .unwrap_or(BoardLane::Completed)
+        .expect("BOARD_LANE_TABLE exhaustively covers every TaskLifecycleState")
+}
+
+/// Single authoritative table-driven Board lane classifier.
+pub fn classify_board_lane(snap: &TaskSnapshot) -> BoardLane {
+    classify_board_lane_for_state(classify_task_lifecycle_state(snap))
 }
 
 #[cfg(test)]
@@ -48,6 +53,25 @@ mod tests {
 
     #[test]
     fn board_lane_maps_every_task_status_and_closed_stage_deterministically() {
+        let all_lifecycle_states = [
+            TaskLifecycleState::Archived,
+            TaskLifecycleState::ClosedSucceeded,
+            TaskLifecycleState::ClosedStopped,
+            TaskLifecycleState::ClosedOther,
+            TaskLifecycleState::Failed,
+            TaskLifecycleState::Stopped,
+            TaskLifecycleState::Created,
+            TaskLifecycleState::Queued,
+            TaskLifecycleState::Running,
+            TaskLifecycleState::Waiting,
+            TaskLifecycleState::Blocked,
+            TaskLifecycleState::ReadyForReview,
+        ];
+        assert_eq!(BOARD_LANE_TABLE.len(), all_lifecycle_states.len());
+        for st in all_lifecycle_states {
+            let _ = classify_board_lane_for_state(st);
+        }
+
         let mut s: TaskSnapshot = serde_json::from_value(serde_json::json!({
             "taskId": "t1",
             "title": "t1",

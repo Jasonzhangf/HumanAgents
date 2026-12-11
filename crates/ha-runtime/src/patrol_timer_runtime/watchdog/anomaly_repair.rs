@@ -848,6 +848,15 @@ impl KernelRuntime {
             reported_provider_error_tickets.push(tkt.ticket_id);
         }
 
+        if !anomaly_ids.is_empty()
+            || !woken_parents.is_empty()
+            || !woken_reviewers.is_empty()
+            || !woken_orphan_tickets.is_empty()
+            || !reported_provider_error_tickets.is_empty()
+        {
+            self.persist_watchdog_woken_state();
+        }
+
         json!({
             "ok": true,
             "reconcile": reconcile,
@@ -1202,6 +1211,62 @@ mod tests {
             .expect("inspect_task_anomalies task join");
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = writer.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn persisted_watchdog_woken_state_survives_daemon_restart_without_replay_storm() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-watchdog-persist-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let make_cfg = || {
+            resolve_kernel_config(Some(ConfigOverrides {
+                data_root: Some(dir.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            }))
+        };
+
+        {
+            let rt1 = KernelRuntime::new(make_cfg(), true);
+            let stale_ts = (chrono::Utc::now() - chrono::Duration::seconds(360))
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            let mut data = BTreeMap::new();
+            data.insert("ticketId".into(), Value::String("tkt-restart-dedupe-01".into()));
+            data.insert(
+                "projectId".into(),
+                Value::String(ha_types::DEFAULT_GLOBAL_PROJECT_ID.into()),
+            );
+            data.insert("kind".into(), Value::String("simple".into()));
+            data.insert("title".into(), Value::String("跨重启去重验证工单".into()));
+            data.insert("description".into(), Value::String("重启后冷却期内不得二次唤醒风暴".into()));
+            data.insert("status".into(), Value::String("triaged".into()));
+            data.insert(
+                "assigneeAgentKey".into(),
+                Value::String(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+            );
+            data.insert("fromAgentKey".into(), Value::String("user".into()));
+            data.insert("createdAt".into(), Value::String(stale_ts.clone()));
+            data.insert("updatedAt".into(), Value::String(stale_ts));
+            rt1.store
+                .append(&rt1.tickets_journal_path_for_test(), "ticket.created", data)
+                .unwrap();
+
+            let r1 = rt1.inspect_task_anomalies();
+            assert_eq!(r1["wokenOrphanTickets"].as_array().unwrap().len(), 1);
+            assert!(dir.join("watchdog-woken-state.json").is_file());
+        }
+
+        // Simulate daemon restart on the exact same `data_root`: persisted wake cooldown MUST
+        // prevent `inspect_task_anomalies` from re-firing duplicate orphan-ticket wakeups!
+        let rt2 = KernelRuntime::new(make_cfg(), true);
+        let r2 = rt2.inspect_task_anomalies();
+        assert!(
+            r2["wokenOrphanTickets"].as_array().unwrap().is_empty(),
+            "persisted watchdog-woken-state.json must suppress duplicate orphan-ticket wakeup after restart: {r2}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
