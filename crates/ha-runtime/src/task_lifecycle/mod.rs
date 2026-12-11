@@ -62,10 +62,7 @@ impl Drop for ActiveTaskGuard {
                 let still_active = st.active.iter().any(|aid| {
                     st.tasks
                         .get(aid)
-                        .map(|t| {
-                            t.agent_key.as_deref() == Some(ak.as_str())
-                                || t.current_owner.as_deref() == Some(ak.as_str())
-                        })
+                        .map(|t| ha_operators::fsm::effective_runtime_slot(t) == ak.as_str())
                         .unwrap_or(false)
                 });
                 let has_queued = st.queued_prompts.iter().any(|q| q.agent_key == ak);
@@ -100,20 +97,17 @@ impl KernelRuntime {
         if self.is_restarting_freeze() {
             return;
         }
-        if self
+        let startup_gate_paused = self
             .state
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .startup_inference_gate
-            .paused
-        {
-            return;
-        }
+            .paused;
         loop {
             // Minimum worker concurrency floor is ALWAYS 2 (never 0 or 1), so nodes never deadlock.
             // Never auto-freeze or throttle inference based on provider health.
             let effective_max = self.effective_max_concurrency().max(2);
-            let (next_task_id, failed_dep_blocks) = {
+            let (picked_with_abort, failed_dep_blocks, preempt_txs) = {
                 let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
                 let is_control_plane_role = |key: &str| {
                     ha_operators::fsm::lookup_role_policy_for_key(key, None, false)
@@ -139,7 +133,7 @@ impl KernelRuntime {
                     .count();
                 let at_worker_cap = worker_active_count >= effective_max;
                 if st.queue.is_empty() {
-                    (None, Vec::new())
+                    (None, Vec::new(), Vec::new())
                 } else {
                     let active_scopes: Vec<(Option<String>, Vec<String>)> = st
                         .active
@@ -151,11 +145,25 @@ impl KernelRuntime {
                         })
                         .collect();
                     let mut failed_dep_blocks: Vec<(String, Vec<String>, String)> = Vec::new();
+                    let mut preempt_bg_ids: Vec<String> = Vec::new();
                     let mut best: Option<(usize, usize)> = None; // (queue_idx, bottleneck_score)
                     for (idx, tid) in st.queue.iter().enumerate() {
                         let Some(snap) = st.tasks.get(tid) else {
                             continue;
                         };
+                        let eff_holder = ha_operators::fsm::effective_runtime_slot(snap);
+                        let eff_policy = ha_operators::fsm::lookup_role_policy_for_key(
+                            eff_holder,
+                            snap.subagent_role,
+                            snap.is_design_member(),
+                        );
+                        let is_control_plane = eff_policy.is_control_plane_slot;
+                        let is_direct_user_input = snap.last_input_is_human_origin;
+                        // Startup crash-storm gate pauses recovered background tasks, NEVER live
+                        // human-origin Explicit/CEO foreground conversations (`P0_USER_FOREGROUND`).
+                        if startup_gate_paused && !(is_control_plane && is_direct_user_input) {
+                            continue;
+                        }
                         if Self::is_task_inference_paused_in_state(&st, snap) {
                             continue;
                         }
@@ -205,43 +213,59 @@ impl KernelRuntime {
                         }) {
                             continue;
                         }
-                        // Strict Single-Runtime Law: CEO, Project Explicit, and Memory agents MUST
-                        // run at most 1 active runtime at a time (FIFO serialized). ONLY Implicit
-                        // orchestration agents (`:implicit`) may run concurrent runtimes.
-                        // Use `effective_runtime_slot` (`agent_key` first) so a running `:implicit`
-                        // worker whose `current_owner` was handed back to `:explicit` NEVER steals
-                        // the `:explicit` Single-Runtime slot and deadlocks other `:explicit` tasks.
-                        let eff_holder = ha_operators::fsm::effective_runtime_slot(snap);
-                        let eff_policy = ha_operators::fsm::lookup_role_policy_for_key(
-                            eff_holder,
-                            snap.subagent_role,
-                            snap.is_design_member(),
-                        );
-                        let is_control_plane = eff_policy.is_control_plane_slot;
                         if at_worker_cap && !is_control_plane {
                             continue;
                         }
                         let allows_concurrent = eff_policy.allows_concurrent_runtime;
                         if !allows_concurrent {
-                            let same_agent_busy = st.active.iter().any(|aid| {
-                                st.tasks
-                                    .get(aid)
-                                    .map(|at| {
-                                        ha_operators::fsm::effective_runtime_slot(at)
+                            let mut has_active_human = false;
+                            let mut active_bg_for_holder: Vec<String> = Vec::new();
+                            for aid in &st.active {
+                                if let Some(at) = st.tasks.get(aid) {
+                                    let genuinely_running = !at.archived
+                                        && at.stage != Some(TaskStage::Closed)
+                                        && matches!(
+                                            at.status,
+                                            TaskStatus::Running
+                                                | TaskStatus::Queued
+                                                | TaskStatus::Created
+                                        );
+                                    if genuinely_running
+                                        && ha_operators::fsm::effective_runtime_slot(at)
                                             == eff_holder
-                                    })
-                                    .unwrap_or(false)
-                            });
-                            if same_agent_busy {
-                                continue;
+                                    {
+                                        if at.last_input_is_human_origin {
+                                            has_active_human = true;
+                                        } else {
+                                            active_bg_for_holder.push(aid.clone());
+                                        }
+                                    }
+                                }
+                            }
+                            match ha_operators::fsm::evaluate_control_plane_preemption(
+                                ha_operators::fsm::ControlPlanePreemptionFacts {
+                                    is_control_plane,
+                                    incoming_is_human_origin: is_direct_user_input,
+                                    has_active_human_turn: has_active_human,
+                                    has_active_background_turn: !active_bg_for_holder.is_empty(),
+                                },
+                            ) {
+                                ha_operators::fsm::ControlPlanePreemptionAction::AdmitImmediately => {}
+                                ha_operators::fsm::ControlPlanePreemptionAction::PreemptActiveBackground => {
+                                    for bid in active_bg_for_holder {
+                                        if !preempt_bg_ids.contains(&bid) {
+                                            preempt_bg_ids.push(bid);
+                                        }
+                                    }
+                                    continue;
+                                }
+                                ha_operators::fsm::ControlPlanePreemptionAction::SerializeWait => {
+                                    continue;
+                                }
                             }
                         }
-                        // Global-only concurrency policy: as long as total global busy workers are
-                        // below `effective_max`, a single project is NOT individually capped and may
-                        // scale freely up to the global concurrency limit.
                         let _ = snap.project_id.as_deref();
                         let base_score = ha_operators::dag_sched_op::bottleneck_score(tid, &st.tasks);
-                        let is_direct_user_input = snap.creator_id.as_deref() == Some("user");
                         let priority_bonus = ha_operators::fsm::resolve_explicit_queue_priority_bonus(
                             is_control_plane,
                             is_direct_user_input,
@@ -251,14 +275,28 @@ impl KernelRuntime {
                             best = Some((idx, score));
                         }
                     }
+                    let mut preempt_txs = Vec::new();
+                    for bid in preempt_bg_ids {
+                        st.pending_requeue.insert(bid.clone());
+                        if let Some(tx) = st.abort_txs.get(&bid).cloned() {
+                            preempt_txs.push(tx);
+                        }
+                    }
                     let picked = best.and_then(|(i, _)| {
                         let tid = st.queue.remove(i)?;
+                        let (abort_tx, abort_rx) = watch::channel(false);
+                        let done_notify = Arc::new(Notify::new());
                         st.active.insert(tid.clone());
-                        Some(tid)
+                        st.abort_txs.insert(tid.clone(), abort_tx);
+                        st.done_notifies.insert(tid.clone(), Arc::clone(&done_notify));
+                        Some((tid, abort_rx, done_notify))
                     });
-                    (picked, failed_dep_blocks)
+                    (picked, failed_dep_blocks, preempt_txs)
                 }
             };
+            for tx in preempt_txs {
+                let _ = tx.send(true);
+            }
             for (blocked_tid, failed_deps, _owner) in failed_dep_blocks {
                 // Passive Framework Invariant: an upstream dependency failure is a real failure,
                 // NOT a synthetic human approval. Fail the downstream task explicitly instead of
@@ -291,21 +329,23 @@ impl KernelRuntime {
                 );
                 self.notify_dag_reevaluation(&blocked_tid, "upstream_dep_failed");
             }
-            let Some(tid) = next_task_id else { break };
-            let done_notify = Arc::new(Notify::new());
-            {
+            let Some((tid, abort_rx, done_notify)) = picked_with_abort else { break };
+            let Ok(handle) = tokio::runtime::Handle::try_current() else {
                 let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-                st.done_notifies
-                    .insert(tid.clone(), Arc::clone(&done_notify));
-            }
+                st.active.remove(&tid);
+                st.abort_txs.remove(&tid);
+                st.done_notifies.remove(&tid);
+                st.queue.push_front(tid);
+                break;
+            };
             let rt = Arc::clone(self);
-            tokio::spawn(async move {
+            handle.spawn(async move {
                 let guard = ActiveTaskGuard {
                     rt: Arc::clone(&rt),
                     task_id: tid.clone(),
                     done: done_notify,
                 };
-                rt.run_task(&tid).await;
+                rt.run_task_with_abort(&tid, abort_rx).await;
                 drop(guard);
                 rt.notify_dag_reevaluation(&tid, "task_completed");
                 let _ = rt.inspect_task_anomalies();

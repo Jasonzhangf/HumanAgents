@@ -135,15 +135,15 @@ export const TASK_STATUS_META = Object.freeze({
     terminalLabel: '已创建',
     cardCls: 'live',
     debugCls: 'queued',
-    shortLabel: '排队',
-    sidebarLabel: '排队中',
+    shortLabel: '待跑',
+    sidebarLabel: '待启动',
     trackCls: 'track-muted',
     trackText: '○ 待执行',
     headerText: '待执行',
     headerCls: 'is-queued',
     priorityHint: null,
     activeRun: true,
-    queued: true,
+    queued: false,
     live: true,
     liveOrReview: true,
     waitingOrBlocked: false,
@@ -752,7 +752,7 @@ export function resolveBoardLane(task) {
   if (task?.archived) return 'archived';
   if (task?.stage === 'closed') return 'completed';
   if (isTaskRunning(task)) return 'running';
-  if (isTaskQueued(task) || isTaskWaitingOrBlocked(task)) return 'waiting';
+  if (isTaskQueued(task) || isTaskCreated(task) || isTaskWaitingOrBlocked(task)) return 'waiting';
   if (isTaskReadyForReview(task)) return 'ready_for_review';
   return 'completed';
 }

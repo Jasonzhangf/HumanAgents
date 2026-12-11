@@ -1094,6 +1094,7 @@ pub fn export_cross_object_coupling_table_json() -> Value {
         "taskOutcomeNotificationRules": outcome_notify_rows,
         "memoryCurationTriggerRules": MEMORY_CURATION_TRIGGER_TABLE,
         "explicitPriorityRules": EXPLICIT_PRIORITY_TABLE,
+        "controlPlanePreemptionRules": CONTROL_PLANE_PREEMPTION_TABLE,
         "bugTicketConservationRules": BUG_TICKET_CONSERVATION_TABLE,
         "sessionChatVisibilityRules": SESSION_CHAT_VISIBILITY_TABLE,
         "mermaid": mermaid,
@@ -1393,6 +1394,36 @@ mod tests {
             TaskTicketReuseAction::ReuseExisting
         );
     }
+
+    #[test]
+    fn control_plane_preemption_table_covers_all_16_boolean_combinations() {
+        for is_control_plane in [false, true] {
+            for incoming_is_human_origin in [false, true] {
+                for has_active_human_turn in [false, true] {
+                    for has_active_background_turn in [false, true] {
+                        let facts = ControlPlanePreemptionFacts {
+                            is_control_plane,
+                            incoming_is_human_origin,
+                            has_active_human_turn,
+                            has_active_background_turn,
+                        };
+                        let act = evaluate_control_plane_preemption(facts);
+                        if !has_active_human_turn && !has_active_background_turn {
+                            assert_eq!(act, ControlPlanePreemptionAction::AdmitImmediately);
+                        } else if is_control_plane
+                            && incoming_is_human_origin
+                            && !has_active_human_turn
+                            && has_active_background_turn
+                        {
+                            assert_eq!(act, ControlPlanePreemptionAction::PreemptActiveBackground);
+                        } else {
+                            assert_eq!(act, ControlPlanePreemptionAction::SerializeWait);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1644,4 +1675,87 @@ pub fn evaluate_task_ticket_reuse(facts: TaskTicketReuseFacts) -> TaskTicketReus
     } else {
         TaskTicketReuseAction::SpawnFreshTask
     }
+}
+
+// ---------------------------------------------------------------------------
+// Table 16: Control-Plane Zero-Queue Human Preemption (`CONTROL_PLANE_PREEMPTION_TABLE`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ControlPlanePreemptionFacts {
+    pub is_control_plane: bool,
+    pub incoming_is_human_origin: bool,
+    pub has_active_human_turn: bool,
+    pub has_active_background_turn: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlPlanePreemptionAction {
+    AdmitImmediately,
+    PreemptActiveBackground,
+    SerializeWait,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlPlanePreemptionRule {
+    pub is_control_plane: Option<bool>,
+    pub incoming_is_human_origin: Option<bool>,
+    pub has_active_human_turn: Option<bool>,
+    pub has_active_background_turn: Option<bool>,
+    pub action: ControlPlanePreemptionAction,
+    pub rationale: &'static str,
+}
+
+/// @table:decisions object=ControlPlanePreemption module=cross_object_lifecycle
+/// Single-source zero-queue scheduling & intake policy for Explicit/CEO control-plane slots:
+/// - Idle slot -> admit immediately.
+/// - Human-origin input arriving while control-plane slot ONLY runs background callbacks
+///   (`ticket_wakeup`, `framework_watchdog`, `comm_send`, `WakeupRelay`) -> immediately preempt
+///   (abort & requeue) the background turn so human-facing Explicit/CEO NEVER waits in queue.
+/// - Active human turn or incoming background callback -> serialize behind active turn.
+pub const CONTROL_PLANE_PREEMPTION_TABLE: &[ControlPlanePreemptionRule] = &[
+    ControlPlanePreemptionRule {
+        is_control_plane: None,
+        incoming_is_human_origin: None,
+        has_active_human_turn: Some(false),
+        has_active_background_turn: Some(false),
+        action: ControlPlanePreemptionAction::AdmitImmediately,
+        rationale: "槽位空闲，零排队立即准入执行",
+    },
+    ControlPlanePreemptionRule {
+        is_control_plane: Some(true),
+        incoming_is_human_origin: Some(true),
+        has_active_human_turn: Some(false),
+        has_active_background_turn: Some(true),
+        action: ControlPlanePreemptionAction::PreemptActiveBackground,
+        rationale: "显式/CEO 收到人类直接输入时，立即抢占并重排正在跑的后台回调轮次，严禁人类请求排队",
+    },
+    ControlPlanePreemptionRule {
+        is_control_plane: None,
+        incoming_is_human_origin: None,
+        has_active_human_turn: None,
+        has_active_background_turn: None,
+        action: ControlPlanePreemptionAction::SerializeWait,
+        rationale: "已有同级人类轮次运行中或当前为后台回调，按单运行时法则串行等待",
+    },
+];
+
+pub fn evaluate_control_plane_preemption(
+    facts: ControlPlanePreemptionFacts,
+) -> ControlPlanePreemptionAction {
+    CONTROL_PLANE_PREEMPTION_TABLE
+        .iter()
+        .find(|r| {
+            matches_opt(r.is_control_plane, facts.is_control_plane)
+                && matches_opt(r.incoming_is_human_origin, facts.incoming_is_human_origin)
+                && matches_opt(r.has_active_human_turn, facts.has_active_human_turn)
+                && matches_opt(
+                    r.has_active_background_turn,
+                    facts.has_active_background_turn,
+                )
+        })
+        .map(|r| r.action)
+        .unwrap_or(ControlPlanePreemptionAction::SerializeWait)
 }

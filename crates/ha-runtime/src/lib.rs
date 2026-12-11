@@ -546,8 +546,16 @@ impl KernelRuntime {
         if !is_cold {
             return;
         }
-        snap.checkpoints.clear();
-        snap.checkpoints.shrink_to_fit();
+        // Shared Explicit/CEO Main Sessions are long-lived conversational hubs that reopen across
+        // `Succeeded`/`Closed` turns: retain their append-only `checkpoints` unless archived/Failed
+        // so fallback prompt assembly never wipes `<historical-checkpoints-reference>`.
+        let keep_warm_main_checkpoints = Self::is_shared_main_session_task(snap)
+            && !snap.archived
+            && snap.status != TaskStatus::Failed;
+        if !keep_warm_main_checkpoints {
+            snap.checkpoints.clear();
+            snap.checkpoints.shrink_to_fit();
+        }
         snap.images.clear();
         snap.images.shrink_to_fit();
         snap.failed_attempts.clear();
@@ -630,8 +638,7 @@ impl KernelRuntime {
             let st = self.read_state();
             let already_busy = st.active.iter().chain(st.queue.iter()).any(|tid| {
                 st.tasks.get(tid).is_some_and(|t| {
-                    t.agent_key.as_deref() == Some(holder)
-                        || t.current_owner.as_deref() == Some(holder)
+                    ha_operators::fsm::effective_runtime_slot(t) == holder
                 })
             });
             if already_busy {

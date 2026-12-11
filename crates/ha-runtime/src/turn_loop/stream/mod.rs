@@ -15,9 +15,9 @@ impl KernelRuntime {
         &self,
         req: &ModelRequest,
         max_retries: usize,
-        _purpose: &str,
+        purpose: &str,
     ) -> Result<(String, Option<ModelUsage>), RetryError> {
-        if self.get_startup_inference_gate().paused {
+        if purpose != "intake" && self.get_startup_inference_gate().paused {
             return Err(RetryError {
                 code: "startup_gate_paused".into(),
                 message: "启动风暴保护门禁已暂停推理".into(),

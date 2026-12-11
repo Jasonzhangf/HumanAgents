@@ -85,6 +85,7 @@ impl KernelRuntime {
         let journal_entries = self.store.replay(&self.store.journal_path(task_id));
         let journal_len_at_start = journal_entries.len();
         let saved_ctx = self.take_live_turn_context(task_id);
+        let is_shared_main = Self::is_shared_main_session_task(snap);
         let can_resume_live = saved_ctx
             .as_ref()
             .map(|ctx| {
@@ -97,11 +98,10 @@ impl KernelRuntime {
                     && ctx.holder == *holder
                     && ctx.role == role
                     && ctx.workspace_cwd == snap.workspace_cwd
+                    && !snap.archived
                     && snap.stage != Some(ha_types::TaskStage::Closed)
-                    && !matches!(
-                        snap.status,
-                        ha_types::TaskStatus::Succeeded | ha_types::TaskStatus::Failed
-                    )
+                    && snap.status != ha_types::TaskStatus::Failed
+                    && (is_shared_main || snap.status != ha_types::TaskStatus::Succeeded)
                     && est_tokens <= (self.config.context_window_tokens * 3) / 4
             })
             .unwrap_or(false);
@@ -304,6 +304,14 @@ impl KernelRuntime {
                 tool_call_id: None,
             });
         }
+        let already_has_identical_notice = |msgs: &[ModelMessage], candidate: &str| -> bool {
+            resumed_live
+                && msgs
+                    .iter()
+                    .rev()
+                    .take(8)
+                    .any(|m| m.role == MessageRole::User && m.content == candidate)
+        };
         let unread_inbox = self.read_agent_inbox_unread(&holder, false);
         if !unread_inbox.is_empty() {
             let inbox_lines: Vec<String> = unread_inbox
@@ -320,17 +328,20 @@ impl KernelRuntime {
                     )
                 })
                 .collect();
-            messages.push(ModelMessage {
-                role: MessageRole::User,
-                content: format!(
-                    "<unread-inbox count=\"{}\">\n{}\n</unread-inbox>",
-                    unread_inbox.len(),
-                    inbox_lines.join("\n")
-                ),
-                images: Vec::new(),
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-            });
+            let unread_xml = format!(
+                "<unread-inbox count=\"{}\">\n{}\n</unread-inbox>",
+                unread_inbox.len(),
+                inbox_lines.join("\n")
+            );
+            if !already_has_identical_notice(&messages, &unread_xml) {
+                messages.push(ModelMessage {
+                    role: MessageRole::User,
+                    content: unread_xml,
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                });
+            }
         }
         if !resumed_live && matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit) {
             let diag = self.diagnose_project_scope(snap.project_id.as_deref());
@@ -367,7 +378,7 @@ impl KernelRuntime {
                 messages.push(ModelMessage {
                     role: MessageRole::User,
                     content: format!(
-                        "<manager-scope-diagnosis anomalies=\"{}\" runnable=\"{}\" availableSlots=\"{}\">\n\
+                        "<manager-scope-diagnosis anomalies=\"{}\" runnable=\"{}\">\n\
                         启动/恢复推理四步自检快照（请先定位状态、修复异常、再按优先级并发推进）：\n\
                         [状态统计] total={} running={} queued={} ready_for_review={} waiting={} blocked={} stopped={} failed={}\n\
                         [异常任务]\n{}\n\
@@ -376,7 +387,6 @@ impl KernelRuntime {
                         </manager-scope-diagnosis>",
                         diag.anomalies.len(),
                         diag.prioritized_runnable.len(),
-                        diag.available_slots,
                         diag.state_counts.total,
                         diag.state_counts.running,
                         diag.state_counts.queued,
@@ -401,15 +411,18 @@ impl KernelRuntime {
         }
 
         if let Some(inbox_block) = self.format_agent_inbox_prompt_section(holder) {
-            messages.push(ModelMessage {
-                role: MessageRole::User,
-                content: format!(
-                    "<agent-priority-inbox>\n{inbox_block}\n</agent-priority-inbox>"
-                ),
-                images: Vec::new(),
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-            });
+            let priority_xml = format!(
+                "<agent-priority-inbox>\n{inbox_block}\n</agent-priority-inbox>"
+            );
+            if !already_has_identical_notice(&messages, &priority_xml) {
+                messages.push(ModelMessage {
+                    role: MessageRole::User,
+                    content: priority_xml,
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                });
+            }
         }
 
         (messages, journal_len_at_start)

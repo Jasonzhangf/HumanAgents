@@ -68,17 +68,47 @@ impl KernelRuntime {
         }))
     }
 
+    /// Evaluates whether `agent_key` is genuinely busy with an active turn that blocks new
+    /// human-origin input, strictly driven by `CONTROL_PLANE_PREEMPTION_TABLE` and
+    /// `effective_runtime_slot`:
+    /// - Running `:implicit` workers (even if `current_owner` points to `:explicit`) NEVER mark `:explicit` busy.
+    /// - Background-origin turns (`ticket_wakeup`, `framework_watchdog`, `comm_send`, `WakeupRelay`)
+    ///   on `:explicit`/`:ceo` yield (`PreemptActiveBackground`), so human input is NEVER queued behind them.
     pub fn is_agent_busy_for_user_input(&self, agent_key: &str) -> bool {
+        let is_control_plane = ha_operators::fsm::lookup_role_policy_for_key(
+            agent_key,
+            None,
+            ha_types::is_design_agent_key(agent_key),
+        )
+        .is_control_plane_slot;
         let st = self.read_state();
-        st.active.iter().any(|aid| {
-            st.tasks
-                .get(aid)
-                .map(|t| {
-                    t.agent_key.as_deref() == Some(agent_key)
-                        || t.current_owner.as_deref() == Some(agent_key)
-                })
-                .unwrap_or(false)
-        })
+        let mut has_active_human = false;
+        let mut has_active_bg = false;
+        for aid in &st.active {
+            if let Some(t) = st.tasks.get(aid) {
+                let genuinely_running = !t.archived
+                    && t.stage != Some(ha_types::TaskStage::Closed)
+                    && matches!(
+                        t.status,
+                        TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created
+                    );
+                if genuinely_running && ha_operators::fsm::effective_runtime_slot(t) == agent_key {
+                    if t.last_input_is_human_origin {
+                        has_active_human = true;
+                    } else {
+                        has_active_bg = true;
+                    }
+                }
+            }
+        }
+        ha_operators::fsm::evaluate_control_plane_preemption(
+            ha_operators::fsm::ControlPlanePreemptionFacts {
+                is_control_plane,
+                incoming_is_human_origin: true,
+                has_active_human_turn: has_active_human,
+                has_active_background_turn: has_active_bg,
+            },
+        ) == ha_operators::fsm::ControlPlanePreemptionAction::SerializeWait
     }
 
     pub async fn promote_queued_prompt_to_steer(
@@ -299,10 +329,11 @@ impl KernelRuntime {
                 self.list_tasks_for_agent(Some(eff_agent))
                     .into_iter()
                     .find(|t| {
-                        matches!(
-                            t.snapshot.status,
-                            TaskStatus::Running | TaskStatus::Waiting | TaskStatus::Queued | TaskStatus::Created
-                        )
+                        ha_operators::fsm::effective_runtime_slot(&t.snapshot) == eff_agent
+                            && matches!(
+                                t.snapshot.status,
+                                TaskStatus::Running | TaskStatus::Waiting | TaskStatus::Queued | TaskStatus::Created
+                            )
                     })
                     .map(|t| t.snapshot.task_id)
             })
@@ -734,7 +765,7 @@ impl KernelRuntime {
                 "intake",
                 None,
             )),
-            session_id: None,
+            session_id: Some(format!("ha-intake-{agent_key}")),
         };
         let intake_res = self
             .invoke_model_single_turn(&req, 3, "intake")
@@ -971,6 +1002,128 @@ mod tests {
 
         let ctx_ceo = rt.build_intake_context_reference(DEFAULT_CEO_AGENT_KEY);
         assert!(ctx_ceo.contains(&p_a) && ctx_ceo.contains(&p_b));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn explicit_zero_queue_preempts_background_turn_and_ignores_implicit_handoff_slot() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-explicit-preempt-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let proj_dir = dir.join("proj-preempt");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.join("data")),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("proj-preempt", proj_dir.to_str().unwrap());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+        let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
+
+        // 1) An active `:implicit` task whose `current_owner` drifted to `:explicit` MUST NEVER
+        //    mark `:explicit` busy for user input.
+        let imp = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "implicit worker".into(),
+                    directive: "run tests".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(implicit_key),
+                    initial_owner: Some(explicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        {
+            let mut st = rt.write_state();
+            if let Some(s) = st.tasks.get_mut(&imp.snapshot.task_id) {
+                s.status = TaskStatus::Running;
+            }
+            st.active.insert(imp.snapshot.task_id.clone());
+        }
+        assert!(
+            !rt.is_agent_busy_for_user_input(&explicit_key),
+            "running :implicit task must NEVER make :explicit appear busy"
+        );
+
+        // 2) An active background-origin turn (`WakeupRelay` / `ticket_wakeup`, `last_input_is_human_origin = false`)
+        //    on `:explicit` MUST yield to direct human input even when UI passes `mode = "queue"`!
+        let bg_exp = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "持票唤醒推进".into(),
+                    directive: "后台工单分诊".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    creator_id: Some("framework-monitor".into()),
+                    task_category: Some(ha_types::TaskCategory::WakeupRelay),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let bg_tid = bg_exp.snapshot.task_id.clone();
+        assert!(!bg_exp.snapshot.last_input_is_human_origin);
+        let (abort_tx, abort_rx) = tokio::sync::watch::channel(false);
+        let done_notify = std::sync::Arc::new(tokio::sync::Notify::new());
+        {
+            let mut st = rt.write_state();
+            if let Some(s) = st.tasks.get_mut(&bg_tid) {
+                s.status = TaskStatus::Running;
+            }
+            st.active.insert(bg_tid.clone());
+            st.abort_txs.insert(bg_tid.clone(), abort_tx);
+            st.done_notifies.insert(bg_tid.clone(), std::sync::Arc::clone(&done_notify));
+        }
+        assert!(
+            !rt.is_agent_busy_for_user_input(&explicit_key),
+            "background-origin Explicit turn must NOT block human input"
+        );
+        // Simulate background task cleaning up promptly when preempted via abort_rx
+        let rt_bg = std::sync::Arc::clone(&rt);
+        let bg_tid_cl = bg_tid.clone();
+        let mut rx_wait = abort_rx.clone();
+        tokio::spawn(async move {
+            let _ = rx_wait.changed().await;
+            {
+                let mut st = rt_bg.write_state();
+                st.active.remove(&bg_tid_cl);
+            }
+            done_notify.notify_waiters();
+        });
+
+        let chat_res = rt
+            .receive_chat_with_provider(
+                "立即排查并修复缓存命中率下降问题",
+                Some(&explicit_key),
+                None,
+                Vec::new(),
+                None,
+                Some("queue"),
+            )
+            .await
+            .expect("human chat must execute immediately instead of queueing behind background turn");
+        assert_ne!(
+            chat_res["decision"]["kind"].as_str(),
+            Some("queued"),
+            "human input to Explicit MUST NEVER enter queued_prompts behind a background turn: {chat_res}"
+        );
+        assert!(
+            *abort_rx.borrow(),
+            "background turn on Explicit must receive immediate preemption signal"
+        );
+        assert!(
+            rt.read_state().pending_requeue.contains(&bg_tid),
+            "preempted background turn must be marked pending_requeue so no background work is lost"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -72,6 +72,7 @@ impl TaskSnapshotAcc {
                 plan_steps: Vec::new(),
                 review_receipts: Vec::new(),
                 approved_extra_paths: Vec::new(),
+                last_input_is_human_origin: false,
             },
         }
     }
@@ -199,6 +200,7 @@ fn reduce_created(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     }
     s.stage = str_field(d, "stage").and_then(|x| parse_stage(&x)).or(Some(TaskStage::Dispatching));
     s.status = TaskStatus::Created;
+    s.last_input_is_human_origin = s.creator_id.as_deref() == Some("user") && s.task_category.is_standard();
     if let Some(arr) = d.get("participants").and_then(Value::as_array) {
         for p in arr {
             if let Ok(parsed) = serde_json::from_value::<TaskParticipant>(p.clone()) {
@@ -503,6 +505,21 @@ fn reduce_input(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let s = &mut acc.snap;
     s.executor_notice = None;
     clear_wait_and_approval(s);
+    let is_human = entry
+        .data
+        .get("isHumanOrigin")
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| {
+            let is_steer = entry.data.get("isSteer").and_then(Value::as_bool).unwrap_or(false);
+            let is_answer = entry.data.get("isAnswer").and_then(Value::as_bool).unwrap_or(false);
+            is_steer
+                || is_answer
+                || matches!(
+                    str_field(&entry.data, "source").as_deref(),
+                    Some("user" | "human" | "steer" | "answer" | "chat_reuse")
+                )
+        });
+    s.last_input_is_human_origin = is_human;
     if s.directive.trim().is_empty() {
         if let Some(txt) = str_field(&entry.data, "text").filter(|x| !x.trim().is_empty()) {
             s.directive = txt;

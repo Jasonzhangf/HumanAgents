@@ -187,9 +187,9 @@ pub async fn responses_codec_op(
         builder = builder.header(hk, hv);
         sent_headers.push((hk.clone(), hv.clone()));
     }
-    let codex_sticky_id = req.session_id.as_deref().or(req.cache_key.as_deref());
-    if is_codex {
-        if let Some(sid) = codex_sticky_id {
+    let sticky_id = req.session_id.as_deref().or(req.cache_key.as_deref());
+    if let Some(sid) = sticky_id {
+        if is_codex {
             builder = builder
                 .header("session-id", sid)
                 .header("thread-id", sid)
@@ -197,19 +197,22 @@ pub async fn responses_codec_op(
             sent_headers.push(("session-id".into(), sid.to_string()));
             sent_headers.push(("thread-id".into(), sid.to_string()));
             sent_headers.push(("x-client-request-id".into(), sid.to_string()));
-            if let Ok(guard) = codex_turn_state_store().read() {
-                if let Some(turn_state) = guard.get(sid) {
-                    builder = builder.header("x-codex-turn-state", turn_state);
-                    sent_headers.push(("x-codex-turn-state".into(), turn_state.clone()));
-                }
+        } else {
+            let rcc_sid = req.cache_key.as_deref().unwrap_or(sid);
+            builder = builder
+                .header("session-id", sid)
+                .header("x-session-id", sid)
+                .header("x-routecodex-session-id", rcc_sid);
+            sent_headers.push(("session-id".into(), sid.to_string()));
+            sent_headers.push(("x-session-id".into(), sid.to_string()));
+            sent_headers.push(("x-routecodex-session-id".into(), rcc_sid.to_string()));
+        }
+        if let Ok(guard) = codex_turn_state_store().read() {
+            if let Some(turn_state) = guard.get(sid) {
+                builder = builder.header("x-codex-turn-state", turn_state);
+                sent_headers.push(("x-codex-turn-state".into(), turn_state.clone()));
             }
         }
-    } else if let Some(ck) = &req.cache_key {
-        builder = builder
-            .header("x-session-id", ck)
-            .header("x-routecodex-session-id", ck);
-        sent_headers.push(("x-session-id".into(), ck.clone()));
-        sent_headers.push(("x-routecodex-session-id".into(), ck.clone()));
     }
     let proto_label = if is_codex { "codex-responses" } else { "responses" };
 
@@ -274,11 +277,9 @@ pub async fn responses_codec_op(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
-    if is_codex {
-        if let (Some(sid), Some(ts_val)) = (codex_sticky_id, response_turn_state.as_deref()) {
-            if let Ok(mut guard) = codex_turn_state_store().write() {
-                guard.insert(sid.to_string(), ts_val.to_string());
-            }
+    if let (Some(sid), Some(ts_val)) = (sticky_id, response_turn_state.as_deref()) {
+        if let Ok(mut guard) = codex_turn_state_store().write() {
+            guard.insert(sid.to_string(), ts_val.to_string());
         }
     }
 

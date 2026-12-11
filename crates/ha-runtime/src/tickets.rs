@@ -317,11 +317,7 @@ impl KernelRuntime {
     /// Returns `true` iff `snap` is a shared long-lived Explicit or CEO conversational Main Session
     /// (which handles intake/triage across many tickets and MUST NEVER be bound as a 1:1 `linked_task_id`).
     pub(crate) fn is_shared_main_session_task(snap: &ha_types::TaskSnapshot) -> bool {
-        let owner = snap
-            .current_owner
-            .as_deref()
-            .or(snap.agent_key.as_deref())
-            .unwrap_or("");
+        let owner = ha_operators::fsm::effective_runtime_slot(snap);
         ha_operators::fsm::lookup_role_policy_for_key(
             owner,
             snap.subagent_role,
@@ -1295,10 +1291,11 @@ impl KernelRuntime {
                     directive: cb_directive,
                     project_id: Some(origin_proj),
                     parent_task_id: None,
-                    creator_id: Some("user".into()),
+                    creator_id: Some(actor.to_string()),
                     initial_owner: Some(callback_target.clone()),
                     agent_key: Some(callback_target),
                     workspace_cwd: origin_cwd,
+                    task_category: Some(ha_types::TaskCategory::WakeupRelay),
                     ..Default::default()
                 },
                 true,

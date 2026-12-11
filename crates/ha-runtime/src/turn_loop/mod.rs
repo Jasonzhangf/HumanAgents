@@ -34,9 +34,25 @@ pub use ha_operators::fsm::{
 
 impl KernelRuntime {
     pub(crate) async fn run_task(self: &Arc<Self>, task_id: &str) {
-        let (abort_tx, mut abort_rx) = watch::channel(false);
+        let (abort_tx, abort_rx) = watch::channel(false);
+        self.write_state()
+            .abort_txs
+            .insert(task_id.to_string(), abort_tx);
+        self.run_task_with_abort(task_id, abort_rx).await;
+    }
+
+    pub(crate) async fn run_task_with_abort(
+        self: &Arc<Self>,
+        task_id: &str,
+        mut abort_rx: watch::Receiver<bool>,
+    ) {
         let (snap, spin_tripped) = {
             let mut st = self.write_state();
+            if *abort_rx.borrow() {
+                st.active.remove(task_id);
+                st.abort_txs.remove(task_id);
+                return;
+            }
             let Some(s) = st.tasks.get(task_id).cloned() else {
                 st.active.remove(task_id);
                 st.abort_txs.remove(task_id);
@@ -67,8 +83,6 @@ impl KernelRuntime {
                 st.recent_turn_starts.remove(task_id);
                 st.active.remove(task_id);
                 st.abort_txs.remove(task_id);
-            } else {
-                st.abort_txs.insert(task_id.to_string(), abort_tx);
             }
             (s, tripped)
         };

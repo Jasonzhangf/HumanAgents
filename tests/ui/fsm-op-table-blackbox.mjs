@@ -6,10 +6,13 @@ import {
   isBoardLaneInProgress,
   isBoardLanePending,
   isOpEnabled,
+  isTaskQueued,
   getOpDisabledReason,
   renderOpButtons,
   resolveAutoDispatchPhaseMeta,
   resolveBoardLane,
+  resolveDebugStatusLabel,
+  resolveSidebarChildStatusLabel,
   resolveStatusMeta,
   resolveTicketKindFormMeta,
   TASK_STATUS_META,
@@ -149,8 +152,13 @@ for (const row of UNKNOWN_STATUS_MATRIX) {
   assert.equal(meta.terminalLabel, row.expectLabel, `unknown status ${String(row.raw)} label mismatch`);
 }
 
-// Table 4: Board Lane + AutoDispatchPhase + TicketKindForm tables
+// Table 4: Board Lane + AutoDispatchPhase + TicketKindForm tables + created/queued decoupling
 assert.equal(resolveBoardLane({ status: 'running' }), 'running');
+assert.equal(resolveBoardLane({ status: 'created' }), 'waiting');
+assert.equal(isTaskQueued({ status: 'created' }), false, 'created must NOT count as queued');
+assert.equal(isTaskQueued({ status: 'queued' }), true, 'queued must count as queued');
+assert.equal(resolveDebugStatusLabel({ status: 'created' }), '待跑');
+assert.equal(resolveSidebarChildStatusLabel({ status: 'created' }), '待启动');
 assert.equal(isBoardLaneInProgress({ status: 'running' }), true);
 assert.equal(isBoardLanePending({ status: 'ready_for_review' }), true);
 assert.equal(isBoardLaneInProgress({ status: 'succeeded', stage: 'closed' }), false);

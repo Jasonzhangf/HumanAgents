@@ -57,15 +57,17 @@ impl KernelRuntime {
                     recovery_state: None,
                 },
             );
-            if let Err(err) = task_close_op(
-                &self.store,
-                task_id,
-                "admin",
-                &[],
-                "succeeded",
-                Some(&summary),
-            ) {
-                eprintln!("[finalize] task_close_op failed for {task_id}: {err}");
+            if self.live_child_ids(task_id).is_empty() {
+                if let Err(err) = task_close_op(
+                    &self.store,
+                    task_id,
+                    "admin",
+                    &[],
+                    "succeeded",
+                    Some(&summary),
+                ) {
+                    eprintln!("[finalize] task_close_op failed for {task_id}: {err}");
+                }
             }
         }
     }
@@ -85,29 +87,10 @@ impl KernelRuntime {
             } else {
                 status_row.terminal_outcome_str
             };
-            let rebuilt_ckpt_count = rebuilt.checkpoints.len();
-            let mut to_store = rebuilt;
-            if ended_terminally {
-                Self::slim_cold_task_snapshot(&mut to_store);
-            }
-            final_snap_for_notify = Some(to_store.clone());
-            self.write_state()
-                .tasks
-                .insert(task_id.to_string(), to_store);
-            self.bump_tasks_version();
-            if ended_terminally {
-                // Task ended terminally (Closed/Succeeded/Failed): clear live turn context so
-                // any future turn starts fresh.
-                self.clear_live_turn_context(task_id);
-            } else if let Some(mut ctx) = live_turn_out {
-                // Task NOT ended (Stopped/Paused/Waiting/Blocked/Queued): persist live messages
-                // to disk (and bounded LRU in memory) so resume/restart continues in-place.
-                ctx.checkpoint_count = rebuilt_ckpt_count;
-                ctx.seen_journal_len = self
-                    .store
-                    .count_journal_entries(&self.store.journal_path(task_id));
-                self.save_live_turn_context(task_id, ctx);
-            }
+            let is_shared_main = Self::is_shared_main_session_task(&rebuilt);
+            let retain_warm_main_ctx = is_shared_main
+                && !rebuilt.archived
+                && rebuilt.status != ha_types::TaskStatus::Failed;
             if let Some(out) = terminal_outcome {
                 self.ensure_terminal_checkpoint_and_summary(
                     task_id,
@@ -116,9 +99,36 @@ impl KernelRuntime {
                     "Live Turn 结束收口",
                     &[],
                 );
-                if let Some(refreshed) = self.store.rebuild_task_snapshot(task_id) {
-                    final_snap_for_notify = Some(refreshed);
-                }
+            }
+            let latest_rebuilt = self
+                .store
+                .rebuild_task_snapshot(task_id)
+                .unwrap_or(rebuilt);
+            let rebuilt_ckpt_count = latest_rebuilt.checkpoints.len();
+            let mut to_store = latest_rebuilt;
+            if ended_terminally {
+                Self::slim_cold_task_snapshot(&mut to_store);
+            }
+            final_snap_for_notify = Some(to_store.clone());
+            self.write_state()
+                .tasks
+                .insert(task_id.to_string(), to_store);
+            self.bump_tasks_version();
+            if ended_terminally && !retain_warm_main_ctx {
+                // Dedicated task ended terminally (or shared main session archived/Failed):
+                // clear live turn context so disk never retains cold task histories.
+                self.clear_live_turn_context(task_id);
+            } else if let Some(mut ctx) = live_turn_out {
+                // Non-terminal pause OR shared Explicit/CEO Main Session completing a turn
+                // (`turn.end` / `task.close` -> reopened on next chat/ticket): persist warm
+                // prefix so subsequent turns resume byte-identically (`can_resume_live = true`).
+                ctx.checkpoint_count = rebuilt_ckpt_count;
+                ctx.seen_journal_len = self
+                    .store
+                    .count_journal_entries(&self.store.journal_path(task_id));
+                self.save_live_turn_context(task_id, ctx);
+            } else if ended_terminally && !retain_warm_main_ctx {
+                self.clear_live_turn_context(task_id);
             }
         }
         // Memory Agent post-task scan: record Layer 1 stream memory + queue pending approval candidate
@@ -424,6 +434,152 @@ mod tests {
                         .is_some_and(|c| c.contains("【任务失败交代】") && c.contains("上游模型超时"))
             }),
             "failed Explicit session must post a user-facing accounting summary in chat"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn shared_explicit_main_session_retains_live_turn_context_across_succeeded_and_closed_reopen() {
+        let dir = std::env::temp_dir()
+            .join(format!("ha-main-kv-retain-{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        let explicit_key = "proj-kv:explicit".to_string();
+        let main_snap = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "显式主会话".into(),
+                    directive: "初始用户请求".into(),
+                    project_id: Some("proj-kv".into()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(explicit_key.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let tid = main_snap.task_id.clone();
+
+        // Simulate Explicit finishing Turn 1 via task.close(outcome="succeeded")
+        let _ = task_close_op(&rt.store, &tid, &explicit_key, &[ha_types::TaskAuthorityRole::Admin], "succeeded", Some("第一轮完成")).unwrap();
+        let warm_ctx = crate::LiveTurnContext {
+            holder: explicit_key.clone(),
+            role: ConsoleAgentRole::Explicit,
+            workspace_cwd: main_snap.workspace_cwd.clone(),
+            checkpoint_count: 1,
+            seen_journal_len: 2,
+            messages: vec![
+                ModelMessage {
+                    role: MessageRole::System,
+                    content: "WARM_EXPLICIT_STATIC_SYS_PREFIX".into(),
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                },
+                ModelMessage {
+                    role: MessageRole::User,
+                    content: "初始用户请求".into(),
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                },
+                ModelMessage {
+                    role: MessageRole::Assistant,
+                    content: "第一轮回复".into(),
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                },
+            ],
+        };
+        rt.finalize_turn(&tid, Some(warm_ctx));
+        assert!(
+            rt.live_turn_context_path(&tid).is_file(),
+            "shared Explicit Main Session MUST retain live-turn-context.json across succeeded close"
+        );
+
+        // Now user sends follow-up message #2 -> reopens the shared Main Session and appends task.input
+        let reused = rt
+            .reuse_or_reopen_session(
+                &tid,
+                ha_types::TaskStatus::Succeeded,
+                true,
+                "第二轮追问",
+                "继续分析缓存命中率",
+                None,
+                &[],
+                "复用唯一显式主 Session",
+                "chat_reuse",
+            )
+            .unwrap()
+            .snapshot;
+        assert!(reused.last_input_is_human_origin);
+
+        let (assembled, _) = rt.assemble_turn_context(
+            &tid,
+            &reused,
+            &explicit_key,
+            ConsoleAgentRole::Explicit,
+        );
+        assert_eq!(
+            assembled[0].content,
+            "WARM_EXPLICIT_STATIC_SYS_PREFIX",
+            "reopened Explicit Main Session MUST resume warm KV-cache prefix instead of rebuilding cold"
+        );
+        assert!(
+            assembled
+                .iter()
+                .any(|m| m.content.contains("继续分析缓存命中率")),
+            "follow-up user input must be appended cleanly at the tail of the warm prefix"
+        );
+
+        // By contrast, a dedicated `:implicit` worker task ending in Succeeded MUST still clear disk context
+        let imp_snap = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "专用隐式任务".into(),
+                    directive: "执行单次构建".into(),
+                    project_id: Some("proj-kv".into()),
+                    creator_id: Some(explicit_key.clone()),
+                    initial_owner: Some("proj-kv:implicit".into()),
+                    agent_key: Some("proj-kv:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let imp_tid = imp_snap.task_id.clone();
+        let _ = task_close_op(&rt.store, &imp_tid, "admin", &[], "succeeded", Some("构建完成")).unwrap();
+        rt.finalize_turn(
+            &imp_tid,
+            Some(crate::LiveTurnContext {
+                holder: "proj-kv:implicit".into(),
+                role: ConsoleAgentRole::Implicit,
+                workspace_cwd: None,
+                checkpoint_count: 1,
+                seen_journal_len: 2,
+                messages: vec![ModelMessage {
+                    role: MessageRole::System,
+                    content: "IMP_SYS".into(),
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                }],
+            }),
+        );
+        assert!(
+            !rt.live_turn_context_path(&imp_tid).exists(),
+            "dedicated non-shared worker task must clear live-turn-context.json on terminal close"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

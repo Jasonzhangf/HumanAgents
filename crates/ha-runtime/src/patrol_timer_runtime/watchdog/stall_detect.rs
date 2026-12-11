@@ -575,31 +575,63 @@ impl KernelRuntime {
         } else {
             hub_agent.to_string()
         };
-        let existing_main = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            let found = st
-                .tasks
-                .values()
-                .filter(|t| !t.archived && t.agent_key.as_deref() == Some(canonical_hub.as_str()))
-                .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
-                .map(|t| t.task_id.clone());
-            if let Some(ref tid) = found {
-                if st.active.contains(tid) {
-                    let _ = self.record_task_input(
-                        tid,
-                        &format!("[生命周期守护唤醒]\n{notice}"),
-                        "framework_watchdog",
-                        None,
-                        &[],
-                        false,
-                    );
-                    st.pending_requeue.insert(tid.clone());
-                    return;
-                }
+        // Always record/update a single deduplicated Priority Inbox notice first.
+        let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+            target_agent_key: canonical_hub.clone(),
+            project_id: project_id.map(ToString::to_string),
+            category: ha_types::InboxCategory::Watchdog,
+            priority: ha_types::InboxPriority::P2,
+            title: "[生命周期守护提醒]".into(),
+            summary: notice.chars().take(600).collect(),
+            source: "framework-monitor".into(),
+            dedupe_key: Some(format!("lifecycle:{canonical_hub}")),
+            ref_task_id: None,
+            ref_ticket_id: None,
+        });
+        // Zero-Queue Coalescing Law: if the Explicit/CEO hub is ALREADY active or queued,
+        // NEVER spam `task.input` or force `pending_requeue` behind the running turn.
+        let (hub_busy, idle_main) = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let busy = st.active.iter().chain(st.queue.iter()).any(|aid| {
+                st.tasks.get(aid).is_some_and(|t| {
+                    ha_operators::fsm::effective_runtime_slot(t) == canonical_hub.as_str()
+                })
+            });
+            if busy {
+                (true, None)
+            } else {
+                let found = st
+                    .tasks
+                    .values()
+                    .filter(|t| {
+                        !t.archived
+                            && t.agent_key.as_deref() == Some(canonical_hub.as_str())
+                            && Self::is_shared_main_session_task(t)
+                            && !(t.stage != Some(TaskStage::Closed)
+                                && matches!(t.status, TaskStatus::Waiting | TaskStatus::Blocked))
+                    })
+                    .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                    .map(|t| (
+                        t.task_id.clone(),
+                        t.status,
+                        t.stage == Some(TaskStage::Closed),
+                    ));
+                (false, found)
             }
-            found
         };
-        if let Some(tid) = existing_main {
+        if hub_busy {
+            return;
+        }
+        if let Some((tid, status, is_closed)) = idle_main {
+            if is_closed || status.is_terminal() {
+                let mut reopen_data = BTreeMap::new();
+                reopen_data.insert("reason".into(), Value::String("framework_watchdog".into()));
+                let _ = self.store.append(
+                    &self.store.journal_path(&tid),
+                    "task.reopened",
+                    reopen_data,
+                );
+            }
             let _ = self.record_task_input(
                 &tid,
                 &format!("[生命周期守护唤醒]\n{notice}"),
@@ -625,21 +657,6 @@ impl KernelRuntime {
                     .insert(tid.clone(), rebuilt);
             }
             let _ = self.enqueue(&tid);
-        } else {
-            // Passive Framework Invariant: never mechanically `create_task` from watchdog;
-            // enqueue a deduplicated item into the target agent's Priority Inbox instead.
-            let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
-                target_agent_key: canonical_hub.clone(),
-                project_id: project_id.map(ToString::to_string),
-                category: ha_types::InboxCategory::Watchdog,
-                priority: ha_types::InboxPriority::P2,
-                title: "[生命周期守护提醒]".into(),
-                summary: notice.to_string(),
-                source: "framework-monitor".into(),
-                dedupe_key: Some(format!("lifecycle:{canonical_hub}")),
-                ref_task_id: None,
-                ref_ticket_id: None,
-            });
         }
     }
 
@@ -678,6 +695,7 @@ impl KernelRuntime {
         };
 
         let mut recovered = Vec::new();
+        let mut coalesced_hub_notices: BTreeMap<String, (Option<String>, Vec<String>)> = BTreeMap::new();
         for (snap, in_active, in_queue) in snapshot_list {
             if in_active {
                 continue;
@@ -891,11 +909,10 @@ impl KernelRuntime {
                             "孤儿待验收子任务收口提醒",
                             &notice,
                         );
-                        self.wake_explicit_hub_for_lifecycle(
-                            &hub,
-                            snap.project_id.as_deref(),
-                            &notice,
-                        );
+                        let entry = coalesced_hub_notices
+                            .entry(hub)
+                            .or_insert_with(|| (snap.project_id.clone(), Vec::new()));
+                        entry.1.push(notice);
                     }
                     recovered.push(tid);
                 }
@@ -935,11 +952,10 @@ impl KernelRuntime {
                             "排队任务依赖失败提醒",
                             &notice,
                         );
-                        self.wake_explicit_hub_for_lifecycle(
-                            &hub,
-                            snap.project_id.as_deref(),
-                            &notice,
-                        );
+                        let entry = coalesced_hub_notices
+                            .entry(hub)
+                            .or_insert_with(|| (snap.project_id.clone(), Vec::new()));
+                        entry.1.push(notice);
                         recovered.push(tid);
                     } else if !in_queue {
                         let _ = self.enqueue(&tid);
@@ -947,6 +963,20 @@ impl KernelRuntime {
                     }
                 }
                 _ => {}
+            }
+        }
+        for (hub, (proj_id, notices)) in coalesced_hub_notices {
+            if !notices.is_empty() {
+                let merged = if notices.len() == 1 {
+                    notices.into_iter().next().unwrap()
+                } else {
+                    format!(
+                        "本轮守护巡检共合并 {} 项待收口/裁决事项：\n{}",
+                        notices.len(),
+                        notices.join("\n")
+                    )
+                };
+                self.wake_explicit_hub_for_lifecycle(&hub, proj_id.as_deref(), &merged);
             }
         }
         if !recovered.is_empty() {

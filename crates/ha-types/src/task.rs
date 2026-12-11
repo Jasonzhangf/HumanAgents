@@ -559,6 +559,11 @@ pub struct TaskSnapshot {
     pub review_receipts: Vec<ReviewReceipt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approved_extra_paths: Vec<String>,
+    /// True iff the latest inbound turn trigger (`task.created` or `task.input`) originated
+    /// directly from a human user (`user` / `human` / `steer` / `answer` / `chat_reuse`),
+    /// rather than an internal background callback (`ticket_wakeup` / `framework_watchdog` / `comm_send` / `timer`).
+    #[serde(default)]
+    pub last_input_is_human_origin: bool,
 }
 
 impl TaskSnapshot {

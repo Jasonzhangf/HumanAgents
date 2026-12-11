@@ -96,6 +96,7 @@ impl KernelRuntime {
     pub const MAX_LIVE_IMPLICIT_SESSIONS_PER_PROJECT: usize = 8;
 
     /// Helper to reopen (if closed/stopped) and deliver new input into an existing session.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn reuse_or_reopen_session(
         self: &Arc<Self>,
         existing_tid: &str,
@@ -106,6 +107,7 @@ impl KernelRuntime {
         ticket_id: Option<&str>,
         images: &[ImageAttachment],
         banner_tag: &str,
+        input_source: &str,
     ) -> Result<ProjectedTask, KernelError> {
         // Never append `task.input` onto a task currently `Blocked` or `Waiting` on an active
         // approval/ask — `task.input` clears `pending_approval` without unblocking the task,
@@ -133,7 +135,7 @@ impl KernelRuntime {
         let _ = self.record_task_input(
             existing_tid,
             &coalesced_note,
-            "chat_reuse",
+            input_source,
             Some(directive),
             images,
             false,
@@ -164,6 +166,20 @@ impl KernelRuntime {
                         .append(&self.store.journal_path(existing_tid), "task.updated", upd);
             }
         }
+        let prev_was_human = self
+            .state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .tasks
+            .get(existing_tid)
+            .map(|t| t.last_input_is_human_origin)
+            .unwrap_or(false);
+        let incoming_is_human = ha_operators::fsm::classify_task_input_source(
+            Some(input_source),
+            input_source == "steer",
+            input_source == "answer",
+        )
+        .is_human_origin;
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(existing_tid) {
             self.state
                 .write()
@@ -172,15 +188,23 @@ impl KernelRuntime {
                 .insert(existing_tid.to_string(), rebuilt);
         }
         if !matches!(existing_status, TaskStatus::Waiting | TaskStatus::Blocked) {
-            let is_active = {
+            let (is_active, preempt_tx) = {
                 let mut st = self.write_state();
                 if st.active.contains(existing_tid) {
                     st.pending_requeue.insert(existing_tid.to_string());
-                    true
+                    let tx = if incoming_is_human && !prev_was_human {
+                        st.abort_txs.get(existing_tid).cloned()
+                    } else {
+                        None
+                    };
+                    (true, tx)
                 } else {
-                    false
+                    (false, None)
                 }
             };
+            if let Some(tx) = preempt_tx {
+                let _ = tx.send(true);
+            }
             if !is_active {
                 let _ = self.enqueue(existing_tid);
             }
@@ -375,6 +399,15 @@ impl KernelRuntime {
                                 if let Some((existing_tid, existing_status, existing_closed)) =
                                     existing_main
                                 {
+                                    let is_human_create = inp.creator_id.as_deref() == Some("user")
+                                        && inp.task_category.unwrap_or(ha_types::TaskCategory::Standard).is_standard();
+                                    let reuse_src = if is_human_create {
+                                        "chat_reuse"
+                                    } else if inp.ticket_id.is_some() {
+                                        "ticket_wakeup"
+                                    } else {
+                                        "comm_send"
+                                    };
                                     let reused = self.reuse_or_reopen_session(
                                         &existing_tid,
                                         existing_status,
@@ -384,6 +417,7 @@ impl KernelRuntime {
                                         inp.ticket_id.as_deref(),
                                         &inp.images,
                                         "复用唯一显式主 Session",
+                                        reuse_src,
                                     )?;
                                     ctx.result = Some(reused);
                                     return Ok(Some(
@@ -456,6 +490,11 @@ impl KernelRuntime {
                                 if let Some((existing_tid, existing_status, existing_closed)) =
                                     reusable
                                 {
+                                    let reuse_src = if inp.ticket_id.is_some() {
+                                        "ticket_wakeup"
+                                    } else {
+                                        "comm_send"
+                                    };
                                     let reused = self.reuse_or_reopen_session(
                                         &existing_tid,
                                         existing_status,
@@ -465,6 +504,7 @@ impl KernelRuntime {
                                         inp.ticket_id.as_deref(),
                                         &inp.images,
                                         "复用/唤醒隐式 Session",
+                                        reuse_src,
                                     )?;
                                     ctx.result = Some(reused);
                                     return Ok(Some(
@@ -1025,6 +1065,7 @@ mod tests {
                 Some("tkt-demo-0042"),
                 &[],
                 "复用/唤醒隐式 Session",
+                "ticket_wakeup",
             )
             .expect("reuse blocked session");
         let ap_after = reused.snapshot.pending_approval.expect("pending_approval preserved");

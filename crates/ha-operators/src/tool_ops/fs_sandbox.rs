@@ -455,10 +455,16 @@ fn expand_home_token(raw: &str) -> String {
             if let Some(rest) = trimmed.strip_prefix("$HOME/") {
                 return format!("{home}/{rest}");
             }
-            if trimmed.len() > 14 && trimmed[..14].eq_ignore_ascii_case("%USERPROFILE%\\") {
+            if trimmed
+                .get(..14)
+                .is_some_and(|p| p.eq_ignore_ascii_case("%USERPROFILE%\\"))
+            {
                 return format!("{home}\\{}", &trimmed[14..]);
             }
-            if trimmed.len() > 14 && trimmed[..14].eq_ignore_ascii_case("%USERPROFILE%/") {
+            if trimmed
+                .get(..14)
+                .is_some_and(|p| p.eq_ignore_ascii_case("%USERPROFILE%/"))
+            {
                 return format!("{home}/{}", &trimmed[14..]);
             }
         }
@@ -1526,6 +1532,24 @@ mod tests {
         };
         assert!(check_workspace_boundary(&ws, "/opt/custom/out.txt", &exp_ro, true).is_err());
 
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn expand_home_token_handles_multibyte_cjk_strings_without_utf8_boundary_panic() {
+        let ws = std::env::temp_dir().join(format!("ha-utf8-sb-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&ws).unwrap();
+        let sb = SandboxConfig::default();
+        // Regression test: 14-byte slicing inside a 3-byte CJK codepoint (e.g. "下一步（隔离验证）")
+        // previously panicked in `expand_home_token` (`byte index 14 is not a char boundary`).
+        for cjk in [
+            "下一步（隔离验证）",
+            "显式Agent不应该排队才对",
+            "echo '下一步（隔离验证）' > /tmp/ha-utf8-check.txt",
+        ] {
+            let _ = expand_home_token(cjk);
+            let _ = check_shell_command_workspace_paths(cjk, &ws, &sb);
+        }
         let _ = fs::remove_dir_all(&ws);
     }
 }
