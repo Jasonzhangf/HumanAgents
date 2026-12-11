@@ -26,6 +26,7 @@ import {
   isDesignRunning,
   isDesignWaitingHuman,
   resolveDesignStatusDisplay,
+  resolveLiveStreamBubbleMeta,
   resolveTaskInputMeta,
   sortTimelineItems,
   formatTimelineTimestamp,
@@ -304,14 +305,15 @@ export function buildTaskJournalStreamView(focusedTask, entries = []) {
     } else if (e.kind === 'task.waiting' && String(e.data?.question || e.data?.reason || '').trim()) {
       const qText = String(e.data.question || e.data.reason).trim();
       const askTime = formatTimelineTimestamp(e.ts, 'time24');
-      rows.push(`<div class="live-stream-steer"><span class="live-stream-steer-tag">发起确认 / 选项提问${askTime ? ` · ${esc(askTime)}` : ''}</span><div class="md-body">${renderMarkdown(qText)}</div></div>`);
+      const bubbleMeta = resolveLiveStreamBubbleMeta('task.waiting');
+      rows.push(`<div class="${bubbleMeta.bubbleCls}"><span class="${bubbleMeta.tagCls}">${esc(bubbleMeta.defaultLabel)}${askTime ? ` · ${esc(askTime)}` : ''}</span><div class="md-body">${renderMarkdown(qText)}</div></div>`);
     } else if (e.kind === 'task.input' && (e.data?.isHumanOrigin || e.data?.isSteer || e.data?.isAnswer || Number(e.seq || 0) > 1)) {
       const rawText = String(e.data?.rawUserText || e.data?.text || e.data?.input || e.data?.directive || '').trim();
       if (rawText) {
         const steerTime = formatTimelineTimestamp(e.ts, 'time24');
         const inputMeta = resolveTaskInputMeta(e.data);
-        const tagCls = inputMeta.isInternal ? 'live-stream-steer-tag is-internal' : 'live-stream-steer-tag';
-        rows.push(`<div class="live-stream-steer"><span class="${tagCls}">${esc(inputMeta.label)}${steerTime ? ` · ${esc(steerTime)}` : ''}</span><div class="md-body">${renderMarkdown(rawText)}</div></div>`);
+        const bubbleMeta = resolveLiveStreamBubbleMeta('task.input', inputMeta);
+        rows.push(`<div class="${bubbleMeta.bubbleCls}"><span class="${bubbleMeta.tagCls}">${esc(inputMeta.label)}${steerTime ? ` · ${esc(steerTime)}` : ''}</span><div class="md-body">${renderMarkdown(rawText)}</div></div>`);
       }
     } else if (e.kind === 'task.retry' || e.kind === 'task.empty_response_retry' || e.kind === 'task.error') {
       const msg = e.data?.message || e.data?.error || e.data?.reason || e.kind;

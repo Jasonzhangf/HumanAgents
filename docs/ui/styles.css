@@ -2368,9 +2368,30 @@ details.task-live-stream[open] .live-stream-fold-hint::after { content: '收起 
   padding: 6px 9px;
   margin: 4px 0;
 }
+.live-stream-bubble {
+  align-self: flex-start;
+  width: auto;
+  max-width: 78%;
+  font-size: 12px;
+  color: #e2e8f0;
+  border-radius: 7px;
+  padding: 6px 9px;
+  margin: 4px 0;
+}
+.live-stream-bubble.is-assistant {
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.38);
+}
+.live-stream-bubble.is-internal {
+  background: rgba(251, 191, 36, 0.08);
+  border: 1px solid rgba(251, 191, 36, 0.32);
+}
 .live-stream-steer-tag { display: inline-block; font-size: 11px; font-weight: 600; color: #34d399; margin-bottom: 3px; }
 .live-stream-steer-tag.is-internal { color: #fbbf24; }
-.live-stream-steer .md-body {
+.live-stream-bubble-tag { display: inline-block; font-size: 11px; font-weight: 600; color: #94a3b8; margin-bottom: 3px; }
+.live-stream-bubble-tag.is-assistant { color: #38bdf8; }
+.live-stream-steer .md-body,
+.live-stream-bubble .md-body {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 5;

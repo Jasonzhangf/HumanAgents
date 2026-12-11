@@ -889,3 +889,32 @@ export function resolveTicketKindFormMeta(kind) {
   }
   return TICKET_KIND_FORM_META.simple;
 }
+
+// @table:ui object=LiveStreamBubble kind=bubble_role_meta module=ui
+export const LIVE_STREAM_BUBBLE_ROLE_TABLE = Object.freeze({
+  assistant_ask: Object.freeze({
+    bubbleCls: 'live-stream-bubble is-assistant',
+    tagCls: 'live-stream-bubble-tag is-assistant',
+    defaultLabel: '模型发起确认 / 选项提问',
+  }),
+  human_input: Object.freeze({
+    bubbleCls: 'live-stream-steer is-human',
+    tagCls: 'live-stream-steer-tag is-human',
+    defaultLabel: '用户输入 / 补充',
+  }),
+  internal_wakeup: Object.freeze({
+    bubbleCls: 'live-stream-bubble is-internal',
+    tagCls: 'live-stream-steer-tag is-internal',
+    defaultLabel: '系统 / Agent 唤醒',
+  }),
+});
+
+export function resolveLiveStreamBubbleMeta(entryKind, inputMeta = null) {
+  if (entryKind === 'task.waiting') {
+    return LIVE_STREAM_BUBBLE_ROLE_TABLE.assistant_ask;
+  }
+  if (inputMeta?.isHumanOrigin) {
+    return LIVE_STREAM_BUBBLE_ROLE_TABLE.human_input;
+  }
+  return LIVE_STREAM_BUBBLE_ROLE_TABLE.internal_wakeup;
+}

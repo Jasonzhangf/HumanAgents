@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   AUTO_DISPATCH_PHASE_META,
+  LIVE_STREAM_BUBBLE_ROLE_TABLE,
   TICKET_KIND_FORM_META,
   findOpEntry,
   isBoardLaneInProgress,
@@ -10,6 +11,7 @@ import {
   renderOpButtons,
   resolveAutoDispatchPhaseMeta,
   resolveBoardLane,
+  resolveLiveStreamBubbleMeta,
   resolveStatusMeta,
   resolveTicketKindFormMeta,
   TASK_STATUS_META,
@@ -165,6 +167,18 @@ assert.equal(resolveTicketKindFormMeta('simple').requireBugIds, false);
 assert.equal(resolveTicketKindFormMeta('bug').requireBugIds, true);
 assert.equal(resolveTicketKindFormMeta('feature').requireBugIds, true);
 assert.ok(Object.keys(TICKET_KIND_FORM_META).length >= 6);
+
+// Table 5: Live-Stream Bubble Role Separation (model ask vs human reply vs internal wakeup)
+assert.equal(resolveLiveStreamBubbleMeta('task.waiting'), LIVE_STREAM_BUBBLE_ROLE_TABLE.assistant_ask);
+assert.ok(!resolveLiveStreamBubbleMeta('task.waiting').bubbleCls.includes('live-stream-steer'));
+assert.equal(
+  resolveLiveStreamBubbleMeta('task.input', { isHumanOrigin: true }),
+  LIVE_STREAM_BUBBLE_ROLE_TABLE.human_input,
+);
+assert.equal(
+  resolveLiveStreamBubbleMeta('task.input', { isHumanOrigin: false, isInternal: true }),
+  LIVE_STREAM_BUBBLE_ROLE_TABLE.internal_wakeup,
+);
 
 console.log(
   `PASS: UI op-table blackbox matrix (${OP_MATRIX.length} op rows, ${RENDER_MATRIX.length} render rows, ${KNOWN_TASK_STATUSES.length} known + ${UNKNOWN_STATUS_MATRIX.length} unknown status rows, board+form tables verified)`
