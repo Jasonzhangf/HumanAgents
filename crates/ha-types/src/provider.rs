@@ -15,6 +15,7 @@ pub enum ProviderProtocol {
 #[serde(rename_all = "kebab-case")]
 pub enum SandboxMode {
     Turbo,
+    ReAuto,
     WorkspaceWrite,
     ReadOnly,
     Unrestricted,

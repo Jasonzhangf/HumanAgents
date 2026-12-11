@@ -584,12 +584,15 @@ impl KernelRuntime {
         reason: &str,
         opts_suffix: &str,
     ) {
-        let is_turbo = {
+        let sandbox_mode = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-            st.sandbox_mode == ha_types::SandboxMode::Turbo
+            st.sandbox_mode
         };
-        let mode_hint = if is_turbo {
-            "自主裁决与零静默失败铁律：\n1. 所有只读事项一律不问，直接放行；\n2. 所有代码编写、编辑与项目内工程动作（编辑、构建、测试、git commit/push/PR、关闭任务与工单、清理自有已合并 worktree）在你能自主判断与处理时一律不问用户：符合目标则立刻 `approval.approve`，不符合则立刻 `approval.reject`；\n3. 裁决完成后直接落地并关闭本裁决任务（必要时带 `preserveTicket=true`），随后简洁知会用户进度；\n4. 严禁因“禁止重复提问/不要问用户”而把你无法解决的阻塞静默吞掉或停摆！当你也无法解决该阻塞（或涉及高危不可逆操作、外部凭据/人工决策缺失）时，必须立刻调用 `approval.escalate(taskId=..., note=...)` 或 `ask.user` 继续向上升级（直达人类审批）。"
+        let mode_policy = ha_operators::fsm::lookup_sandbox_mode_policy(sandbox_mode);
+        let mode_hint = if mode_policy.explicit_auto_approves_necessary_ops {
+            "Re-Auto 安全审批模式铁律：\n1. 请安全审查下游申请的操作对当前任务是否**必要且安全**；\n2. 若确认必要且安全，立即调用 `approval.approve(taskId=..., note=...)` 自动批准放行；\n3. 若认为不必要、存在风险或你拿不准，调用 `approval.reject(...)` 拒绝或调用 `approval.escalate(taskId=..., note=...)` / `ask.user` 询问用户。\n4. 严禁静默停摆，裁决后简洁知会用户进度。"
+        } else if mode_policy.non_critical_paths_writable {
+            "TURBO 模式自主裁决与零静默失败铁律：\n1. 非关键路径默认可读可写，仅拦截关键路径的批量删除与危险操作（关键路径允许单文件删除）；\n2. 所有只读与项目内工程动作在你能自主判断与处理时一律不问用户：符合目标则立刻 `approval.approve`，不符合则立刻 `approval.reject`；\n3. 裁决完成后直接落地并关闭本裁决任务（必要时带 `preserveTicket=true`），随后简洁知会用户进度；\n4. 严禁因“禁止重复提问/不要问用户”而把你无法解决的阻塞静默吞掉或停摆！当你也无法解决该阻塞（或涉及高危不可逆操作、外部凭据/人工决策缺失）时，必须立刻调用 `approval.escalate(taskId=..., note=...)` 或 `ask.user` 继续向上升级（直达人类审批）。"
         } else {
             "自主裁决与零静默失败铁律：所有只读与可自主裁决的项目内工程事项直接批准（`approval.approve`）或拒绝（`approval.reject`）；严禁把你无法解决的阻塞静默停摆，若下游已连续升级且你也无法自行解决（或涉及高危不可逆操作），必须立刻调用 `approval.escalate` 或 `ask.user` 继续向上升级。"
         };

@@ -551,10 +551,9 @@ pub(super) fn check_workspace_boundary(
             display_dirs
         ));
     }
-    // Turbo mode: non-sensitive, non-protected writes (including sibling/playground worktrees)
-    // proceed directly without outside-workspace approval nags; destructive `safety_guard`,
-    // `BlockedCapability::BulkDelete`, and sensitive credential paths remain strictly enforced.
-    if sandbox.mode == SandboxMode::Turbo {
+    // Table-driven check: modes where `non_critical_paths_writable` is true (Turbo / Unrestricted)
+    // allow non-sensitive, non-protected writes directly without outside-workspace approval nags.
+    if crate::fsm::lookup_sandbox_mode_policy(sandbox.mode).non_critical_paths_writable {
         return Ok(joined);
     }
     let roots = writable_roots(workspace_root, sandbox);
@@ -752,30 +751,137 @@ fn is_workspace_internal_bulk_delete(seg: &str, workspace_root: &Path) -> bool {
     })
 }
 
+fn is_critical_filesystem_path(raw: &str, workspace_root: &Path, sandbox: &SandboxConfig) -> bool {
+    let trimmed = raw.trim().trim_matches(|c| matches!(c, '"' | '\'' | '`'));
+    if trimmed.is_empty() {
+        return false;
+    }
+    let clean = trimmed.trim_end_matches('*');
+    if clean.is_empty() || clean == "/" || clean == ".." || clean.starts_with("../") || clean.contains("/../") {
+        return true;
+    }
+    if clean == "~" || clean == "$HOME" || clean.eq_ignore_ascii_case("%USERPROFILE%") {
+        return true;
+    }
+    let expanded = expand_home_token(clean);
+    let p = Path::new(&expanded);
+    let joined = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        workspace_root.join(p)
+    };
+    let canon = canonicalize_or_normalize(&joined);
+    if is_sensitive_credential_path(&canon) {
+        return true;
+    }
+    for protected in &sandbox.readonly_protected_dirs {
+        let pt = protected.trim();
+        if pt.is_empty() {
+            continue;
+        }
+        let exp = expand_home_token(pt);
+        let pp = Path::new(&exp);
+        let pj = if pp.is_absolute() {
+            pp.to_path_buf()
+        } else {
+            workspace_root.join(pp)
+        };
+        if path_starts_with_root(&canon, &canonicalize_or_normalize(&pj)) {
+            return true;
+        }
+    }
+    if let Some(home_pb) = user_home_dir() {
+        let home_canon = canonicalize_or_normalize(&home_pb);
+        if canon == home_canon || path_starts_with_root(&canon, &home_canon.join("Library")) {
+            return true;
+        }
+    }
+    let s = canon.to_string_lossy();
+    matches!(
+        s.as_ref(),
+        "/" | "/System"
+            | "/usr"
+            | "/bin"
+            | "/sbin"
+            | "/etc"
+            | "/var"
+            | "/Library"
+            | "/Applications"
+            | "/opt"
+            | "/dev"
+            | "/proc"
+            | "/sys"
+            | "/boot"
+            | "/root"
+            | "/Volumes"
+    ) || s.starts_with("/System/")
+        || s.starts_with("/usr/")
+        || s.starts_with("/bin/")
+        || s.starts_with("/sbin/")
+        || s.starts_with("/etc/")
+        || s.starts_with("/Library/")
+        || s.starts_with("/Applications/")
+        || s.starts_with("/dev/")
+        || s.starts_with("/proc/")
+        || s.starts_with("/sys/")
+        || s.starts_with("/boot/")
+}
+
+fn bulk_delete_targets_critical_path(
+    bulk_seg: &str,
+    workspace_root: &Path,
+    sandbox: &SandboxConfig,
+) -> bool {
+    let tokens: Vec<&str> = bulk_seg.split_whitespace().collect();
+    if tokens.is_empty() {
+        return true;
+    }
+    let mut has_target = false;
+    for tok in tokens.into_iter().skip(1) {
+        let t = tok.trim_matches(|c| matches!(c, '"' | '\'' | '`'));
+        if t.is_empty() || t.starts_with('-') {
+            continue;
+        }
+        has_target = true;
+        if is_critical_filesystem_path(t, workspace_root, sandbox) {
+            return true;
+        }
+    }
+    !has_target
+}
+
 /// Checks whether a shell command references paths outside `workspace_root` / allowed paths
-/// without prior approval. Non-sensitive read-only shell commands are permitted without approval;
-/// mutating shell commands and sensitive credential paths (`~/.ssh`, `~/.aws`, `~/.gnupg`) remain guarded.
+/// without prior approval. Driven strictly by `SANDBOX_MODE_POLICY_TABLE`:
+/// - `Turbo`: non-critical paths are readable & writable; bulk delete is blocked ONLY on critical paths
+///   (single-file delete on critical paths is allowed).
+/// - `ReAuto` / `WorkspaceWrite`: non-critical outside-workspace & bulk deletes route to Explicit Agent approval.
 pub(super) fn check_shell_command_workspace_paths(
     cmd: &str,
     workspace_root: &Path,
     sandbox: &SandboxConfig,
 ) -> Result<(), ShellGuardRejection> {
-    if sandbox.mode == SandboxMode::Unrestricted {
+    let mode_policy = crate::fsm::lookup_sandbox_mode_policy(sandbox.mode);
+    if !mode_policy.dangerous_command_blocked {
         return Ok(());
     }
-    // Concrete non-wildcard subpaths of workspace/playground/tmp/pre-approved roots are auto-allowed.
-    // Workspace-internal wildcard/bulk deletes route to the Project Explicit Agent (`capability: None`).
-    // External / dangerous directory bulk deletes stay human-only (`BlockedCapability::BulkDelete`).
     if let Some(bulk_seg) =
         detect_bulk_delete_shell_command_for_sandbox(cmd, Some(workspace_root), Some(sandbox))
     {
-        if is_workspace_internal_bulk_delete(&bulk_seg, workspace_root) {
-            return Err(ShellGuardRejection::plain(format!(
-                "sandbox: workspace bulk delete requires Explicit Agent approval: {bulk_seg}\n\
-                 工作区内批量/通配删除需由项目显式 Agent 审批（非人类审批）。"
-            )));
+        if mode_policy.non_critical_bulk_delete_allowed {
+            if !mode_policy.critical_path_bulk_delete_allowed
+                && bulk_delete_targets_critical_path(&bulk_seg, workspace_root, sandbox)
+            {
+                return Err(ShellGuardRejection::bulk_delete(&bulk_seg));
+            }
+        } else {
+            if is_workspace_internal_bulk_delete(&bulk_seg, workspace_root) {
+                return Err(ShellGuardRejection::plain(format!(
+                    "sandbox: workspace bulk delete requires Explicit Agent approval: {bulk_seg}\n\
+                     工作区内批量/通配删除需由项目显式 Agent 审批（非人类审批）。"
+                )));
+            }
+            return Err(ShellGuardRejection::bulk_delete(&bulk_seg));
         }
-        return Err(ShellGuardRejection::bulk_delete(&bulk_seg));
     }
     let is_write_cmd = shell_command_may_write(cmd);
     let effective = super::safety_guard::strip_heredoc_bodies(cmd);
@@ -1077,7 +1183,10 @@ mod tests {
     #[test]
     fn shell_workspace_guard_follows_dsh_writable_roots_and_reports_allowed_roots() {
         let ws = Path::new("/Volumes/extension/code/humanagent");
-        let sb = SandboxConfig::default(); // Turbo mode
+        let sb = SandboxConfig {
+            mode: SandboxMode::ReAuto,
+            ..SandboxConfig::default()
+        }; // Re-Auto strict workspace/bulk-delete mode
 
         // Non-sensitive external reads are allowed immediately
         assert!(check_shell_command_workspace_paths(
@@ -1172,10 +1281,11 @@ mod tests {
 
         // Turbo mode allows non-sensitive writes outside workspace without nagging approval,
         // while keeping sensitive credential paths & bulk-delete guards strictly enforced.
+        let turbo_sb = SandboxConfig::default();
         assert!(check_shell_command_workspace_paths(
             "echo hi > /opt/custom-service/out.txt",
             ws,
-            &sb,
+            &turbo_sb,
         )
         .is_ok());
 
@@ -1212,7 +1322,10 @@ mod tests {
     #[test]
     fn temp_prefixed_wildcard_cleanup_auto_allowed_while_bare_wipes_stay_blocked() {
         let ws = Path::new("/Volumes/extension/code/routecodex");
-        let sb = SandboxConfig::default();
+        let sb = SandboxConfig {
+            mode: SandboxMode::ReAuto,
+            ..SandboxConfig::default()
+        };
 
         // Prefixed wildcard & multi-target cleanup under /tmp must be auto-allowed without approval
         assert!(
@@ -1317,5 +1430,56 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn turbo_allows_non_critical_bulk_delete_and_critical_single_file_delete_while_blocking_critical_bulk_delete() {
+        let ws = std::env::temp_dir().join(format!("ha-turbo-ws-{}", uuid::Uuid::new_v4().simple()));
+        let non_critical = std::env::temp_dir().join(format!("ha-turbo-other-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&ws).unwrap();
+        fs::create_dir_all(&non_critical).unwrap();
+        let sb = SandboxConfig {
+            mode: SandboxMode::Turbo,
+            readonly_protected_dirs: vec![ws.join("protected").display().to_string()],
+            ..SandboxConfig::default()
+        };
+
+        // Non-critical bulk delete is allowed in Turbo
+        let cmd_non_crit = format!("rm -rf {}/cache", non_critical.display());
+        assert!(check_shell_command_workspace_paths(&cmd_non_crit, &ws, &sb).is_ok());
+
+        // Single-file delete on critical OS path is allowed in Turbo (not bulk delete)
+        assert!(check_shell_command_workspace_paths("rm /System/Library/test-single.txt", &ws, &sb).is_ok());
+
+        // Bulk delete on critical path (~/.ssh or /System) is strictly blocked
+        assert!(check_shell_command_workspace_paths("rm -rf ~/.ssh/*", &ws, &sb).is_err());
+        assert!(check_shell_command_workspace_paths("rm -rf /System/Library", &ws, &sb).is_err());
+
+        // Non-critical write outside workspace is allowed in Turbo
+        let outside_file = non_critical.join("note.txt");
+        assert!(check_workspace_boundary(&ws, &outside_file.display().to_string(), &sb, true).is_ok());
+
+        let _ = fs::remove_dir_all(&ws);
+        let _ = fs::remove_dir_all(&non_critical);
+    }
+
+    #[test]
+    fn re_auto_guards_outside_workspace_while_allowing_workspace_writes() {
+        let ws = std::env::temp_dir().join(format!("ha-reauto-ws-{}", uuid::Uuid::new_v4().simple()));
+        let outside = std::env::temp_dir().join(format!("ha-reauto-out-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&ws).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let sb = SandboxConfig {
+            mode: SandboxMode::ReAuto,
+            ..SandboxConfig::default()
+        };
+
+        // Workspace write succeeds
+        assert!(check_workspace_boundary(&ws, "src/main.rs", &sb, true).is_ok());
+        // Outside-workspace non-tmp write (e.g., /opt/custom/out.txt) requires Explicit security approval
+        assert!(check_workspace_boundary(&ws, "/opt/custom/out.txt", &sb, true).is_err());
+
+        let _ = fs::remove_dir_all(&ws);
+        let _ = fs::remove_dir_all(&outside);
     }
 }

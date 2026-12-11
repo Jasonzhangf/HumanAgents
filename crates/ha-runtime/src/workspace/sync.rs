@@ -470,10 +470,10 @@ impl KernelRuntime {
             push_unique(&mut effective_allowed_paths, p);
         }
 
-        let turbo_outside_workspace_write_allowed = matches!(
+        let turbo_outside_workspace_write_allowed = ha_operators::fsm::lookup_sandbox_mode_policy(
             effective_sandbox.mode,
-            ha_types::SandboxMode::Turbo | ha_types::SandboxMode::Unrestricted
-        );
+        )
+        .non_critical_paths_writable;
 
         EffectivePermissionView {
             sandbox_mode,

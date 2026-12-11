@@ -436,6 +436,9 @@ impl KernelRuntime {
             if let Some(reason) = snap.pending_approval.as_ref().map(|p| p.reason.as_str()) {
                 if let Some(granted_path) = ha_operators::tool_ops::extract_outside_workspace_path(reason) {
                     am.insert("grantedPaths".into(), json!([granted_path]));
+                    if let Some(pid) = snap.project_id.as_deref() {
+                        let _ = self.register_project_worktree_path(pid, &granted_path);
+                    }
                 }
             }
             self.store.append(

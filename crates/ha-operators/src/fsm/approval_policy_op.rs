@@ -8,7 +8,7 @@
 //! Whenever an approval or audit issue occurs, inspect THIS table (or `GET /api/system/approval-matrix`)
 //! first to verify which rule matched and whether the policy needs adjustment.
 
-use ha_types::{ApprovalChannel, BlockedCapability, ConsoleAgentRole, SubagentRole};
+use ha_types::{ApprovalChannel, BlockedCapability, ConsoleAgentRole, SandboxMode, SubagentRole};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -1129,12 +1129,100 @@ pub fn resolve_next_approval_escalation(
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxModePolicyRule {
+    pub mode: SandboxMode,
+    pub label: &'static str,
+    pub non_critical_paths_writable: bool,
+    pub non_critical_bulk_delete_allowed: bool,
+    pub critical_path_single_file_delete_allowed: bool,
+    pub critical_path_bulk_delete_allowed: bool,
+    pub dangerous_command_blocked: bool,
+    pub approval_route_on_guard: ApprovalRouteTarget,
+    pub explicit_auto_approves_necessary_ops: bool,
+    pub description: &'static str,
+}
+
+/// @table:permissions module=sandbox_mode
+/// Single authoritative table governing Turbo, Re-Auto, WorkspaceWrite, ReadOnly, and Unrestricted sandbox modes.
+pub const SANDBOX_MODE_POLICY_TABLE: &[SandboxModePolicyRule] = &[
+    SandboxModePolicyRule {
+        mode: SandboxMode::Turbo,
+        label: "Turbo 模式",
+        non_critical_paths_writable: true,
+        non_critical_bulk_delete_allowed: true,
+        critical_path_single_file_delete_allowed: true,
+        critical_path_bulk_delete_allowed: false,
+        dangerous_command_blocked: true,
+        approval_route_on_guard: ApprovalRouteTarget::Human,
+        explicit_auto_approves_necessary_ops: false,
+        description: "TURBO 模式：仅拦截关键路径的关键危险操作与关键路径批量删除；关键路径允许单文件删除；非关键路径默认可读可写，其余均允许。",
+    },
+    SandboxModePolicyRule {
+        mode: SandboxMode::ReAuto,
+        label: "Re-Auto 安全审批模式",
+        non_critical_paths_writable: false,
+        non_critical_bulk_delete_allowed: false,
+        critical_path_single_file_delete_allowed: true,
+        critical_path_bulk_delete_allowed: false,
+        dangerous_command_blocked: true,
+        approval_route_on_guard: ApprovalRouteTarget::ProjectExplicit,
+        explicit_auto_approves_necessary_ops: true,
+        description: "Re-Auto 模式：遇到权限/沙箱审批时先交给显式 Agent 做安全审批；显式评估必要且安全可自动批准，有疑问或拿不准时问用户。",
+    },
+    SandboxModePolicyRule {
+        mode: SandboxMode::WorkspaceWrite,
+        label: "工作区写入模式",
+        non_critical_paths_writable: false,
+        non_critical_bulk_delete_allowed: false,
+        critical_path_single_file_delete_allowed: true,
+        critical_path_bulk_delete_allowed: false,
+        dangerous_command_blocked: true,
+        approval_route_on_guard: ApprovalRouteTarget::ProjectExplicit,
+        explicit_auto_approves_necessary_ops: false,
+        description: "工作区写入模式：工作区及预授权路径可写，越界路径经显式 Agent 审批。",
+    },
+    SandboxModePolicyRule {
+        mode: SandboxMode::ReadOnly,
+        label: "只读模式",
+        non_critical_paths_writable: false,
+        non_critical_bulk_delete_allowed: false,
+        critical_path_single_file_delete_allowed: false,
+        critical_path_bulk_delete_allowed: false,
+        dangerous_command_blocked: true,
+        approval_route_on_guard: ApprovalRouteTarget::Forbidden,
+        explicit_auto_approves_necessary_ops: false,
+        description: "只读模式：禁止所有写入与删除，仅允许安全只读命令。",
+    },
+    SandboxModePolicyRule {
+        mode: SandboxMode::Unrestricted,
+        label: "无限制模式",
+        non_critical_paths_writable: true,
+        non_critical_bulk_delete_allowed: true,
+        critical_path_single_file_delete_allowed: true,
+        critical_path_bulk_delete_allowed: true,
+        dangerous_command_blocked: false,
+        approval_route_on_guard: ApprovalRouteTarget::SelfDecideNoApproval,
+        explicit_auto_approves_necessary_ops: false,
+        description: "完全无限制模式（仅用于显式解除隔离的场景，如记忆 Agent 只读/提案沙箱）。",
+    },
+];
+
+pub fn lookup_sandbox_mode_policy(mode: SandboxMode) -> &'static SandboxModePolicyRule {
+    SANDBOX_MODE_POLICY_TABLE
+        .iter()
+        .find(|r| r.mode == mode)
+        .expect("SANDBOX_MODE_POLICY_TABLE covers every SandboxMode")
+}
+
 /// Generates a structured JSON representation of the live approval & authority tables
 /// for `GET /api/system/approval-matrix` and audit inspection.
 pub fn export_approval_authority_matrix_json() -> Value {
     json!({
         "ok": true,
         "sourceOfTruth": "crates/ha-operators/src/fsm/approval_policy_op.rs",
+        "sandboxModePolicies": SANDBOX_MODE_POLICY_TABLE,
         "scopeVisibility": SCOPE_VISIBILITY_TABLE,
         "roleScopeAndTools": ROLE_SCOPE_AND_TOOL_TABLE,
         "authorityRules": APPROVAL_AUTHORITY_TABLE,
@@ -1465,5 +1553,30 @@ mod tests {
         );
         assert!(lookup_task_dispatch_policy(RoleProfileId::Ceo).can_forward_cross_project_parent_ticket);
         assert!(!lookup_task_dispatch_policy(RoleProfileId::Explicit).can_forward_cross_project_parent_ticket);
+    }
+
+    #[test]
+    fn sandbox_mode_policy_table_covers_turbo_and_re_auto_laws() {
+        for mode in [
+            SandboxMode::Turbo,
+            SandboxMode::ReAuto,
+            SandboxMode::WorkspaceWrite,
+            SandboxMode::ReadOnly,
+            SandboxMode::Unrestricted,
+        ] {
+            assert_eq!(lookup_sandbox_mode_policy(mode).mode, mode);
+        }
+        let turbo = lookup_sandbox_mode_policy(SandboxMode::Turbo);
+        assert!(turbo.non_critical_paths_writable);
+        assert!(turbo.non_critical_bulk_delete_allowed);
+        assert!(turbo.critical_path_single_file_delete_allowed);
+        assert!(!turbo.critical_path_bulk_delete_allowed);
+        assert!(turbo.dangerous_command_blocked);
+
+        let re_auto = lookup_sandbox_mode_policy(SandboxMode::ReAuto);
+        assert!(!re_auto.non_critical_paths_writable);
+        assert!(!re_auto.non_critical_bulk_delete_allowed);
+        assert_eq!(re_auto.approval_route_on_guard, ApprovalRouteTarget::ProjectExplicit);
+        assert!(re_auto.explicit_auto_approves_necessary_ops);
     }
 }

@@ -49,15 +49,16 @@ pub use approval_policy_op::{
     export_approval_authority_matrix_markdown, is_external_inbound_role_allowed,
     is_role_workspace_sandbox_unrestricted, lookup_approval_kind_event, lookup_approval_policy,
     lookup_role_policy, lookup_role_policy_for_key, lookup_role_scope_and_tool,
-    lookup_scope_visibility, lookup_task_dispatch_policy, resolve_escalation_route,
-    resolve_next_approval_escalation, resolve_role_profile_id,
+    lookup_sandbox_mode_policy, lookup_scope_visibility, lookup_task_dispatch_policy,
+    resolve_escalation_route, resolve_next_approval_escalation, resolve_role_profile_id,
     should_extend_sandbox_with_write_scope, ApprovalEscalationStepRule, ApprovalKindEventRow,
     ApprovalPolicyRule, ApprovalResolutionDirective, ApprovalResolutionRule, ApprovalRouteTarget,
     ApprovalTrigger, CrossProjectCoordPolicy, ExecutionScopeKind, ResolvedApprovalEscalation,
-    RoleProfileId, RoleScopeAndToolRule, ScopeVisibilityRule, TaskCloseAuthorityScope,
-    TaskDispatchPolicyRule, ToolConfigAuthority, APPROVAL_AUTHORITY_TABLE,
-    APPROVAL_ESCALATION_STEP_TABLE, APPROVAL_KIND_EVENT_TABLE, APPROVAL_RESOLUTION_TABLE,
-    ROLE_SCOPE_AND_TOOL_TABLE, SCOPE_VISIBILITY_TABLE, TASK_DISPATCH_POLICY_TABLE,
+    RoleProfileId, RoleScopeAndToolRule, SandboxModePolicyRule, ScopeVisibilityRule,
+    TaskCloseAuthorityScope, TaskDispatchPolicyRule, ToolConfigAuthority,
+    APPROVAL_AUTHORITY_TABLE, APPROVAL_ESCALATION_STEP_TABLE, APPROVAL_KIND_EVENT_TABLE,
+    APPROVAL_RESOLUTION_TABLE, ROLE_SCOPE_AND_TOOL_TABLE, SANDBOX_MODE_POLICY_TABLE,
+    SCOPE_VISIBILITY_TABLE, TASK_DISPATCH_POLICY_TABLE,
 };
 pub use board_fsm_op::{classify_board_lane, BoardLane};
 pub use boot_fsm_op::{

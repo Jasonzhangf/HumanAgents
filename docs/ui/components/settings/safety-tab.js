@@ -101,9 +101,10 @@ export function createSafetyTab(shared, { modal, renderModal, onChanged, closeSe
         <div class="acct-machine-row"><span>沙箱策略</span><strong>${esc(rtStatus?.sandboxMode || 'turbo')}</strong></div>
         <div class="acct-machine-row">
           <span>默认执行确认模式</span>
-          <span style="display:inline-flex;gap:6px;">
-            <button type="button" class="subtle-btn ${currentMode === 'turbo' ? 'active-approve' : ''}" data-set-rt-mode="turbo">Turbo 自动执行</button>
-            <button type="button" class="subtle-btn ${currentMode !== 'turbo' ? 'active-approve' : ''}" data-set-rt-mode="manual">手动确认</button>
+          <span style="display:inline-flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="subtle-btn ${currentMode === 'turbo' ? 'active-approve' : ''}" data-set-rt-mode="turbo">Turbo 自动</button>
+            <button type="button" class="subtle-btn ${currentMode === 're-auto' ? 'active-approve' : ''}" data-set-rt-mode="re-auto">Re-Auto 安全审批</button>
+            <button type="button" class="subtle-btn ${currentMode === 'workspace-write' ? 'active-approve' : ''}" data-set-rt-mode="workspace-write">工作区审批</button>
           </span>
         </div>
         <div class="acct-machine-row" style="flex-direction:column;align-items:stretch;gap:6px;">

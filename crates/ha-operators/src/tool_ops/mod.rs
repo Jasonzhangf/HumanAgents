@@ -504,7 +504,10 @@ mod tests {
         let target = dir.join("victim");
         fs::create_dir_all(&target).unwrap();
         fs::write(target.join("file.txt"), "keep").unwrap();
-        let sb = SandboxConfig::default(); // Turbo mode
+        let sb = SandboxConfig {
+            mode: SandboxMode::ReAuto,
+            ..SandboxConfig::default()
+        }; // Re-Auto strict bulk-delete mode
         let ctx = ToolContext {
             task_id: "t-bulk",
             agent_key: Some("proj:implicit"),
@@ -563,7 +566,10 @@ mod tests {
         fs::create_dir_all(&ws).unwrap();
         fs::create_dir_all(&target).unwrap();
         fs::write(target.join("file.txt"), "keep").unwrap();
-        let sb = SandboxConfig::default(); // Turbo mode
+        let sb = SandboxConfig {
+            mode: SandboxMode::ReAuto,
+            ..SandboxConfig::default()
+        }; // Re-Auto strict bulk-delete mode
         let ctx = ToolContext {
             task_id: "t-bulk-tmpdir",
             agent_key: Some("proj:implicit"),
@@ -612,7 +618,10 @@ mod tests {
         let dir = std::path::PathBuf::from("/tmp")
             .join(format!("ha-bulk-scope-{}", uuid::Uuid::new_v4().simple()));
         fs::create_dir_all(&dir).unwrap();
-        let sb = SandboxConfig::default();
+        let sb = SandboxConfig {
+            mode: SandboxMode::ReAuto,
+            ..SandboxConfig::default()
+        };
         let ctx = ToolContext {
             task_id: "t-scope",
             agent_key: Some("proj:implicit"),

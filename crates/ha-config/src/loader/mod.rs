@@ -338,6 +338,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
             if let Some(m) = get_str(sb, "mode") {
                 sandbox.mode = match m {
                     "turbo" => SandboxMode::Turbo,
+                    "re-auto" | "reauto" => SandboxMode::ReAuto,
                     "workspace-write" => SandboxMode::WorkspaceWrite,
                     "read-only" => SandboxMode::ReadOnly,
                     "unrestricted" => SandboxMode::Unrestricted,
