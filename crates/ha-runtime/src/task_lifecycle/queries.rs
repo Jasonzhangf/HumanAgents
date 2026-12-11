@@ -153,9 +153,12 @@ impl KernelRuntime {
         let Some(key) = agent_key.filter(|k| !k.trim().is_empty()) else {
             return self.list_tasks_raw(None, include_archived);
         };
-        let role = ha_types::ConsoleAgentRole::from_agent_key(key);
-        if !ha_types::is_design_agent_key(key)
-            && matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit)
+        if ha_operators::fsm::lookup_role_policy_for_key(
+            key,
+            None,
+            ha_types::is_design_agent_key(key),
+        )
+        .is_control_plane_slot
         {
             return self
                 .list_tasks_raw(

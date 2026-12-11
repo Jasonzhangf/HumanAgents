@@ -44,7 +44,22 @@ impl KernelRuntime {
                     .and_then(|v| v.as_str())
                     .map(ToString::to_string)
                     .unwrap_or_else(|| holder.to_string());
+                let caller_role = ha_types::ConsoleAgentRole::from_agent_key(holder);
+                let caller_profile = ha_operators::fsm::resolve_role_profile_id(
+                    caller_role,
+                    snap.subagent_role,
+                    snap.is_design_member(),
+                    false,
+                );
+                let caller_dispatch = ha_operators::fsm::lookup_task_dispatch_policy(caller_profile);
+                if !caller_dispatch.can_create_subtasks {
+                    return Some(err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::RoleToolNotAllowed,
+                        "叶子执行者边界红线：worker / planner / reviewer 属于叶子执行角色，不走三段式编排，严禁再调用 task.create 派生 sub-worker。请直接完成当前受托任务并通过 turn.end 交回隐式编排 Agent。",
+                    )));
+                }
                 let raw_role = ha_types::ConsoleAgentRole::from_agent_key(&raw_target);
+                let raw_target_policy = ha_operators::fsm::lookup_role_policy(raw_role, None, false);
                 let caller_proj = ha_types::project_id_from_agent_key(holder);
                 let target_pid_str = ha_types::project_id_from_agent_key(&raw_target);
                 let is_cross_project = !target_pid_str.is_empty() && target_pid_str != caller_proj;
@@ -54,7 +69,7 @@ impl KernelRuntime {
                             "目标项目不存在：{target_pid_str}，拒绝跨项目派发（请先通过 scope.status 核对已注册项目）"
                         )));
                     }
-                    if raw_role == ha_types::ConsoleAgentRole::Implicit {
+                    if !raw_target_policy.external_inbound_allowed {
                         let explicit_key = ha_types::agent_key_for_project(
                             target_pid_str,
                             ha_types::ConsoleAgentRole::Explicit,
@@ -64,6 +79,14 @@ impl KernelRuntime {
                             &format!(
                                 "跨项目封装红线：外部禁止直接访问或派发其他项目的隐式 Agent（{raw_target}）。请挂单到目标项目的显式 Agent（{explicit_key}）或使用 ticket.create，由对方显式 Agent 自行内部派发。"
                             ),
+                        )));
+                    }
+                    if caller_dispatch.blocks_cross_project_dispatch
+                        && !ha_types::is_global_project(caller_proj)
+                    {
+                        return Some(err(ha_operators::fsm::format_agent_error(
+                            ha_operators::fsm::AgentErrorCode::CrossProjectAccessDenied,
+                            "跨项目元任务递归拦截：禁止在业务执行线（implicit / subagent）内跨项目递归派发子任务。如遇其他项目或框架问题，请先用 bug.create 记录（非 P0/P1 不阻断主线）；确属 P0/P1 阻断时请直接上报 Explicit / CEO 裁决，严禁把旁支问题挂入当前业务任务树。",
                         )));
                     }
                 }
@@ -90,10 +113,9 @@ impl KernelRuntime {
                     );
                     (holder.to_string(), Some(target_explicit))
                 } else {
-                    let eff_agent = if matches!(
-                        raw_role,
-                        ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
-                    ) {
+                    let eff_agent = if raw_target_policy.is_control_plane_slot
+                        && caller_dispatch.normalizes_local_manager_target_to_implicit
+                    {
                         ha_types::sibling_agent_key(
                             &raw_target,
                             ha_types::ConsoleAgentRole::Implicit,
@@ -103,21 +125,6 @@ impl KernelRuntime {
                     };
                     (holder.to_string(), Some(eff_agent))
                 };
-                let caller_role = ha_types::ConsoleAgentRole::from_agent_key(holder);
-                if snap.subagent_role.is_some() {
-                    return Some(err(
-                        "叶子执行者边界红线：worker / planner / reviewer 属于叶子执行角色，不走三段式编排，严禁再调用 task.create 派生 sub-worker。请直接完成当前受托任务并通过 turn.end 交回隐式编排 Agent。".to_string(),
-                    ));
-                }
-                if is_cross_project
-                    && caller_role == ha_types::ConsoleAgentRole::Implicit
-                    && !ha_types::is_global_project(caller_proj)
-                {
-                    return Some(err(ha_operators::fsm::format_agent_error(
-                        ha_operators::fsm::AgentErrorCode::CrossProjectAccessDenied,
-                        "跨项目元任务递归拦截：禁止在业务执行线（implicit / subagent）内跨项目递归派发子任务。如遇其他项目或框架问题，请先用 bug.create 记录（非 P0/P1 不阻断主线）；确属 P0/P1 阻断时请直接上报 Explicit / CEO 裁决，严禁把旁支问题挂入当前业务任务树。",
-                    )));
-                }
                 // Minimal-necessity cycle guard only (depth >= 8 prevents runaway recursion
                 // without ever blocking normal 3-5 layer CEO -> Explicit -> Implicit -> Subagent trees).
                 let ancestor_depth = self.task_ancestor_depth(snap);
@@ -154,34 +161,37 @@ impl KernelRuntime {
                             .collect()
                     })
                     .unwrap_or_default();
-                // Soft Role Normalization: strip subagent-only fields when Explicit/CEO dispatches
-                // locally to `:implicit` instead of hard-failing the tool call.
-                let is_explicit_local_dispatch = matches!(
-                    caller_role,
-                    ha_types::ConsoleAgentRole::Explicit
-                        | ha_types::ConsoleAgentRole::Ceo
-                        | ha_types::ConsoleAgentRole::Patrol
-                ) && !is_cross_project;
-                let explicit_requested_reviewer = matches!(
-                    caller_role,
-                    ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
-                ) && !is_cross_project
+                // Table-driven Role Normalization from TASK_DISPATCH_POLICY_TABLE.
+                let is_local = !is_cross_project;
+                let strips_subagent_fields =
+                    is_local && caller_dispatch.strips_subagent_fields_on_local;
+                let explicit_requested_reviewer = is_local
+                    && caller_dispatch.allows_reviewer_override_on_local
                     && raw_subagent_role
                         .map(|s| s.eq_ignore_ascii_case("reviewer"))
                         .unwrap_or(false);
-                if is_explicit_local_dispatch {
+                if strips_subagent_fields {
                     depends_on.clear();
                     write_scope.clear();
                 }
-                let mut parsed_subagent_role: Option<ha_types::SubagentRole> =
+                let parsed_subagent_role: Option<ha_types::SubagentRole> =
                     if explicit_requested_reviewer {
                         Some(ha_types::SubagentRole::Reviewer)
-                    } else if is_explicit_local_dispatch {
+                    } else if strips_subagent_fields {
                         None
                     } else {
-                        raw_subagent_role.and_then(|s| {
-                            serde_json::from_value(serde_json::Value::String(s.to_lowercase())).ok()
-                        })
+                        raw_subagent_role
+                            .and_then(|s| {
+                                serde_json::from_value(serde_json::Value::String(s.to_lowercase()))
+                                    .ok()
+                            })
+                            .or_else(|| {
+                                if is_local {
+                                    caller_dispatch.default_local_subagent_role
+                                } else {
+                                    None
+                                }
+                            })
                     };
                 let to_agent = if explicit_requested_reviewer {
                     let rev_proj = target_proj_id
@@ -191,14 +201,6 @@ impl KernelRuntime {
                 } else {
                     to_agent
                 };
-                // Default omitted `subagentRole` for Implicit local subtasks to `Worker` so
-                // dispatch never deadlocks on a missing enum field.
-                if caller_role == ha_types::ConsoleAgentRole::Implicit
-                    && !is_cross_project
-                    && parsed_subagent_role.is_none()
-                {
-                    parsed_subagent_role = Some(ha_types::SubagentRole::Worker);
-                }
                 // Mint a hierarchical Ticket / Sub-Ticket for every dispatch so the full chain
                 // (`tkt-0001` -> `tkt-0001.1` -> `tkt-0001.1.1`) is deterministically coded and
                 // every returned summary flows strictly back to its issuer.
@@ -228,7 +230,7 @@ impl KernelRuntime {
                             .or(snap.task_kind)
                     });
                 // Reviewer rejection loop circuit breaker: stop spinning after MAX_REVIEW_REJECT_ROUNDS.
-                if caller_role == ha_types::ConsoleAgentRole::Implicit
+                if caller_dispatch.checks_review_rejection_circuit_breaker
                     && matches!(
                         parsed_subagent_role,
                         Some(ha_types::SubagentRole::Planner)
@@ -415,12 +417,8 @@ impl KernelRuntime {
                             && t.bug_ids.is_empty()
                     })
                     .unwrap_or(false);
-                let is_top_level_business_dispatch = matches!(
-                    caller_role,
-                    ha_types::ConsoleAgentRole::Explicit
-                        | ha_types::ConsoleAgentRole::Ceo
-                        | ha_types::ConsoleAgentRole::Patrol
-                ) && !explicit_requested_reviewer;
+                let is_top_level_business_dispatch =
+                    caller_dispatch.strips_subagent_fields_on_local && !explicit_requested_reviewer;
                 if is_top_level_business_dispatch && parsed_task_kind.is_none() {
                     return Some(err(
                         "[ERP 派发门禁拒绝] 缺少必填分类字段 `taskKind`。\n可选下一步：\n1. 简单问答 / 快速小改 / 只读调研：传 `taskKind=\"simple\" | \"fast\" | \"search\"`（免挂 `bugIds` 与系统性 Review）；\n2. 排障 / 开发 / 工程任务：先查重或建单（`bug.search` -> `bug.create`），再传 `taskKind=\"debug\" | \"dev\" | \"work\"` 与有效 `bugIds=[\"BUG-...\" / \"FEAT-...\"]`。\n（详见内置 Skill `internal-collaboration-ticket`）".to_string(),

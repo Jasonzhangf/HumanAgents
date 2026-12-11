@@ -108,8 +108,12 @@ impl KernelRuntime {
                     let is_cross_proj = !target_proj_early.is_empty()
                         && target_proj_early != caller_proj_early;
                     if is_cross_proj
-                        && ha_types::ConsoleAgentRole::from_agent_key(req_assignee)
-                            == ha_types::ConsoleAgentRole::Implicit
+                        && !ha_operators::fsm::lookup_role_policy_for_key(
+                            req_assignee,
+                            None,
+                            false,
+                        )
+                        .external_inbound_allowed
                     {
                         let explicit_key =
                             ha_types::default_explicit_agent_for_project(target_proj_early);
@@ -175,9 +179,16 @@ impl KernelRuntime {
                 let caller_proj_for_tkt = ha_types::project_id_from_agent_key(holder);
                 let is_cross_proj_tkt = !target_proj.is_empty()
                     && ha_types::canonical_project_id(target_proj) != caller_proj_for_tkt;
+                let holder_dispatch_policy = ha_operators::fsm::lookup_task_dispatch_policy(
+                    ha_operators::fsm::resolve_role_profile_id(
+                        ha_types::ConsoleAgentRole::from_agent_key(holder),
+                        snap.subagent_role,
+                        snap.is_design_member(),
+                        false,
+                    ),
+                );
                 let parent_tkt_for_remote = if is_cross_proj_tkt
-                    && ha_types::ConsoleAgentRole::from_agent_key(holder)
-                        != ha_types::ConsoleAgentRole::Ceo
+                    && !holder_dispatch_policy.can_forward_cross_project_parent_ticket
                 {
                     None
                 } else {

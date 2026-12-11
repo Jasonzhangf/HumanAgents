@@ -191,23 +191,37 @@ impl KernelRuntime {
                 let caller_proj = ha_types::project_id_from_agent_key(holder);
                 let target_proj_str = ha_types::project_id_from_agent_key(to);
                 let is_cross_proj = !target_proj_str.is_empty() && target_proj_str != caller_proj;
-                if is_cross_proj {
-                    if !self.project_exists(target_proj_str) {
-                        return Some(err(format!(
-                            "目标项目不存在：{target_proj_str}，拒绝发送跨项目消息"
-                        )));
-                    }
-                    if ha_types::ConsoleAgentRole::from_agent_key(to)
-                        == ha_types::ConsoleAgentRole::Implicit
-                    {
-                        let explicit_key = ha_types::agent_key_for_project(
-                            target_proj_str,
-                            ha_types::ConsoleAgentRole::Explicit,
-                        );
-                        return Some(err(format!(
+                let auto_fix = call
+                    .arguments
+                    .get("autoFix")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let target_role = ha_types::ConsoleAgentRole::from_agent_key(to);
+                let route_rule = ha_operators::fsm::evaluate_comm_send_route(
+                    is_cross_proj,
+                    target_role,
+                    auto_fix,
+                );
+                if is_cross_proj && !self.project_exists(target_proj_str) {
+                    return Some(err(format!(
+                        "目标项目不存在：{target_proj_str}，拒绝发送跨项目消息"
+                    )));
+                }
+                if route_rule.disposition
+                    == ha_operators::fsm::CommSendTargetDisposition::DenyCrossProjectImplicit
+                {
+                    let explicit_key = ha_types::agent_key_for_project(
+                        target_proj_str,
+                        ha_types::ConsoleAgentRole::Explicit,
+                    );
+                    return Some(err(ha_operators::fsm::format_agent_error(
+                        route_rule
+                            .error_code
+                            .unwrap_or(ha_operators::fsm::AgentErrorCode::CrossProjectAccessDenied),
+                        &format!(
                             "跨项目封装红线：外部禁止直接向其他项目的隐式 Agent（{to}）发消息，请发送给目标项目的显式 Agent（{explicit_key}）。"
-                        )));
-                    }
+                        ),
+                    )));
                 }
                 if let Some((remote_dev_id, remote_dev_name)) = self.remote_machine_for_project(target_proj_str) {
                     let subject = call
@@ -283,19 +297,22 @@ impl KernelRuntime {
                     let target_cwd = target_proj
                         .as_deref()
                         .and_then(|pid| self.find_project_cwd(pid));
-                    let eff_owner = if is_cross_proj {
-                        ha_types::agent_key_for_project(
-                            target_proj_str,
-                            ha_types::ConsoleAgentRole::Explicit,
-                        )
-                    } else if matches!(
-                        ha_types::ConsoleAgentRole::from_agent_key(to),
-                        ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
-                    ) && auto_fix
-                    {
-                        ha_types::sibling_agent_key(to, ha_types::ConsoleAgentRole::Implicit)
-                    } else {
-                        to.to_string()
+                    let eff_owner = match route_rule.disposition {
+                        ha_operators::fsm::CommSendTargetDisposition::RouteToTargetExplicit => {
+                            ha_types::agent_key_for_project(
+                                target_proj_str,
+                                ha_types::ConsoleAgentRole::Explicit,
+                            )
+                        }
+                        ha_operators::fsm::CommSendTargetDisposition::RouteToTargetImplicit => {
+                            ha_types::sibling_agent_key(to, ha_types::ConsoleAgentRole::Implicit)
+                        }
+                        ha_operators::fsm::CommSendTargetDisposition::DeliverDirect => {
+                            to.to_string()
+                        }
+                        ha_operators::fsm::CommSendTargetDisposition::DenyCrossProjectImplicit => {
+                            unreachable!("denied before delivery")
+                        }
                     };
                     let title = if auto_fix {
                         format!("自动修复：{subject}")
@@ -307,14 +324,8 @@ impl KernelRuntime {
                     } else {
                         format!("[来自 {holder} · {subject}]\n{body}")
                     };
-                    // Single-Runtime Explicit/CEO Coalescing: if the target is CEO or Explicit and
-                    // already has a live (Running/Queued/Created) runtime task, deliver via task.input
-                    // to that single runtime instead of spawning extra Explicit runtimes.
-                    let target_role = ha_types::ConsoleAgentRole::from_agent_key(&eff_owner);
-                    let existing_single_rt = if matches!(
-                        target_role,
-                        ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
-                    ) {
+                    // Single-Runtime Explicit/CEO Coalescing driven by COMM_SEND_ROUTE_TABLE.
+                    let existing_single_rt = if route_rule.coalesce_single_runtime {
                         let st = self.state.read().unwrap_or_else(|e| e.into_inner());
                         st.tasks
                             .values()
@@ -384,14 +395,17 @@ impl KernelRuntime {
                 Some(ok(json!({ "sent": true, "to": to, "wokenTaskId": dispatched_task_id, "autoFixTaskId": dispatched_task_id }).to_string()))
             }
             "user.reply" => {
-                let caller_role = ha_types::ConsoleAgentRole::from_agent_key(holder);
-                if !matches!(
-                    caller_role,
-                    ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
-                ) {
-                    return Some(err(
-                        "user.reply 仅允许显式 Agent 或全局 CEO 在面向用户的会话中调用。".to_string(),
-                    ));
+                if !ha_operators::fsm::lookup_role_policy_for_key(
+                    holder,
+                    snap.subagent_role,
+                    snap.is_design_member(),
+                )
+                .can_emit_user_chat
+                {
+                    return Some(err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::RoleToolNotAllowed,
+                        "user.reply 仅允许显式 Agent 或全局 CEO 在面向用户的会话中调用。",
+                    )));
                 }
                 let message = call
                     .arguments
@@ -533,14 +547,15 @@ impl KernelRuntime {
                 }
             }
             "ask.agent" => {
-                let caller_role = ha_types::ConsoleAgentRole::from_agent_key(holder);
+                let caller_policy =
+                    ha_operators::fsm::lookup_role_policy_for_key(holder, None, false);
                 let is_remote_node = !self.is_active_ceo_node();
                 let is_from_remote_or_agent = snap
                     .creator_id
                     .as_deref()
                     .map(|c| !c.is_empty() && c != "user")
                     .unwrap_or(false);
-                if caller_role == ha_types::ConsoleAgentRole::Ceo
+                if caller_policy.can_manage_global_workspace
                     && !is_remote_node
                     && !is_from_remote_or_agent
                 {
@@ -578,13 +593,7 @@ impl KernelRuntime {
                 let issuer = self.resolve_ticket_issuer(snap);
                 match self.escalate_task_agent_ask(task_id, q, &options, holder) {
                     Ok(projected) => {
-                        if is_remote_node
-                            && matches!(
-                                caller_role,
-                                ha_types::ConsoleAgentRole::Ceo
-                                    | ha_types::ConsoleAgentRole::Explicit
-                            )
-                        {
+                        if is_remote_node && caller_policy.is_control_plane_slot {
                             self.forward_remote_ask_to_active_ceo(
                                 task_id,
                                 &snap.title,

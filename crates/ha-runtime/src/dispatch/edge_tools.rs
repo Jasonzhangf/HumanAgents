@@ -136,16 +136,17 @@ impl KernelRuntime {
                 }
             }
             "browser.takeover" => {
-                let caller_role = ha_types::ConsoleAgentRole::from_agent_key(holder);
-                if !matches!(
-                    caller_role,
-                    ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
-                ) || snap.subagent_role.is_some()
+                if !ha_operators::fsm::lookup_role_policy_for_key(
+                    holder,
+                    snap.subagent_role,
+                    snap.is_design_member(),
+                )
+                .can_use_human_takeover_or_vault
                 {
-                    return Some(err(
-                        "角色边界红线：非显式 Agent（隐式/Worker/巡检/记忆/子 Agent）禁止直接调用 browser.takeover 请求人类接管；请调用 ask.agent 向上游显式 Agent 申请由其发起人工接管。"
-                            .to_string(),
-                    ));
+                    return Some(err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::RoleToolNotAllowed,
+                        "角色边界红线：非显式 Agent（隐式/Worker/巡检/记忆/子 Agent）禁止直接调用 browser.takeover 请求人类接管；请调用 ask.agent 向上游显式 Agent 申请由其发起人工接管。",
+                    )));
                 }
                 let device = call
                     .arguments
@@ -394,16 +395,17 @@ impl KernelRuntime {
                 }
             }
             "vault.request_credential" => {
-                let caller_role = ha_types::ConsoleAgentRole::from_agent_key(holder);
-                if !matches!(
-                    caller_role,
-                    ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
-                ) || snap.subagent_role.is_some()
+                if !ha_operators::fsm::lookup_role_policy_for_key(
+                    holder,
+                    snap.subagent_role,
+                    snap.is_design_member(),
+                )
+                .can_use_human_takeover_or_vault
                 {
-                    return Some(err(
-                        "角色边界红线：非显式 Agent（隐式/Worker/巡检/记忆/子 Agent）禁止直接调用 vault.request_credential 向人类索要凭据；请调用 ask.agent 向上游显式 Agent 申请由其发起凭据请求。"
-                            .to_string(),
-                    ));
+                    return Some(err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::RoleToolNotAllowed,
+                        "角色边界红线：非显式 Agent（隐式/Worker/巡检/记忆/子 Agent）禁止直接调用 vault.request_credential 向人类索要凭据；请调用 ask.agent 向上游显式 Agent 申请由其发起凭据请求。",
+                    )));
                 }
                 let device = call
                     .arguments

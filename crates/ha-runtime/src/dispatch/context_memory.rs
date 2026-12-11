@@ -41,7 +41,9 @@ impl KernelRuntime {
                 Some(ok(self.scope_status(holder, pid).to_string()))
             }
             "policy.manage" => {
-                let actor_role = ha_types::ConsoleAgentRole::from_agent_key(holder);
+                let actor_policy =
+                    ha_operators::fsm::lookup_role_policy_for_key(holder, None, false);
+                let actor_role = actor_policy.base_role;
                 let actor_pid = snap.project_id.as_deref().or_else(|| {
                     let p = ha_types::project_id_from_agent_key(holder);
                     if p.is_empty() {
@@ -61,7 +63,7 @@ impl KernelRuntime {
                     .get("scope")
                     .and_then(|v| v.as_str())
                     .map(str::trim)
-                    .unwrap_or(if actor_role == ha_types::ConsoleAgentRole::Ceo {
+                    .unwrap_or(if actor_policy.can_manage_global_workspace {
                         "global"
                     } else {
                         "project"
@@ -383,10 +385,15 @@ impl KernelRuntime {
                 ))
             }
             "workspace.create" => {
-                if ha_types::ConsoleAgentRole::from_agent_key(holder) != ha_types::ConsoleAgentRole::Ceo {
-                    return Some(err(format!(
-                        "角色边界拒绝：仅本地 CEO（{}）有权调用 workspace.create 创建工作区。",
-                        ha_types::DEFAULT_CEO_AGENT_KEY
+                if !ha_operators::fsm::lookup_role_policy_for_key(holder, None, false)
+                    .can_manage_global_workspace
+                {
+                    return Some(err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::RoleToolNotAllowed,
+                        &format!(
+                            "角色边界拒绝：仅本地 CEO（{}）有权调用 workspace.create 创建工作区。",
+                            ha_types::DEFAULT_CEO_AGENT_KEY
+                        ),
                     )));
                 }
                 let raw_cwd = call

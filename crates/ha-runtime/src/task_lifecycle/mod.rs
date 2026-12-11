@@ -56,11 +56,9 @@ impl Drop for ActiveTaskGuard {
                 false
             };
             let idle_agent = if let Some(ak) = agent_key_opt {
-                let role = ha_types::ConsoleAgentRole::from_agent_key(&ak);
-                let is_user_facing = matches!(
-                    role,
-                    ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
-                );
+                let is_user_facing =
+                    ha_operators::fsm::lookup_role_policy_for_key(&ak, None, false)
+                        .can_emit_user_chat;
                 let still_active = st.active.iter().any(|aid| {
                     st.tasks
                         .get(aid)
@@ -117,8 +115,9 @@ impl KernelRuntime {
             let effective_max = self.effective_max_concurrency().max(2);
             let (next_task_id, failed_dep_blocks) = {
                 let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-                let is_control_plane_role = |r: ha_types::ConsoleAgentRole| {
-                    matches!(r, ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit)
+                let is_control_plane_role = |key: &str| {
+                    ha_operators::fsm::lookup_role_policy_for_key(key, None, false)
+                        .is_control_plane_slot
                 };
                 // Control-plane orchestrators (CEO & Project Explicit) NEVER count toward worker
                 // concurrency caps and NEVER queue behind workers. Only count genuinely BUSY
@@ -132,9 +131,7 @@ impl KernelRuntime {
                             .map(|t| {
                                 t.status == TaskStatus::Running
                                     && !is_control_plane_role(
-                                        ha_types::ConsoleAgentRole::from_agent_key(
-                                            ha_operators::fsm::effective_runtime_slot(t),
-                                        ),
+                                        ha_operators::fsm::effective_runtime_slot(t),
                                     )
                             })
                             .unwrap_or(false)
@@ -215,16 +212,16 @@ impl KernelRuntime {
                         // worker whose `current_owner` was handed back to `:explicit` NEVER steals
                         // the `:explicit` Single-Runtime slot and deadlocks other `:explicit` tasks.
                         let eff_holder = ha_operators::fsm::effective_runtime_slot(snap);
-                        let eff_role = ha_types::ConsoleAgentRole::from_agent_key(eff_holder);
-                        let is_independent_subagent = snap.subagent_role.is_some();
-                        let is_control_plane =
-                            is_control_plane_role(eff_role) && !is_independent_subagent;
+                        let eff_policy = ha_operators::fsm::lookup_role_policy_for_key(
+                            eff_holder,
+                            snap.subagent_role,
+                            snap.is_design_member(),
+                        );
+                        let is_control_plane = eff_policy.is_control_plane_slot;
                         if at_worker_cap && !is_control_plane {
                             continue;
                         }
-                        let allows_concurrent =
-                            matches!(eff_role, ha_types::ConsoleAgentRole::Implicit)
-                                || is_independent_subagent;
+                        let allows_concurrent = eff_policy.allows_concurrent_runtime;
                         if !allows_concurrent {
                             let same_agent_busy = st.active.iter().any(|aid| {
                                 st.tasks

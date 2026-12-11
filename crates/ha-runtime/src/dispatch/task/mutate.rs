@@ -231,10 +231,8 @@ impl KernelRuntime {
                 // `holder` is the acting owner's agent key resolved by the turn loop
                 // (`current_owner` / `agent_key` / CEO fallback), i.e. the true resume actor.
                 let actor = holder;
-                let is_manager = matches!(
-                    ha_types::ConsoleAgentRole::from_agent_key(holder),
-                    ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
-                );
+                let is_manager = ha_operators::fsm::lookup_role_policy_for_key(holder, None, false)
+                    .can_force_reopen_or_resume;
                 let resume_res = if is_manager
                     && (existing.snapshot.archived
                         || existing.snapshot.stage == Some(TaskStage::Closed)
@@ -456,10 +454,9 @@ impl KernelRuntime {
                     upd.insert("directive".into(), serde_json::Value::String(d.to_string()));
                 }
                 if let Some(s) = call.arguments.get("stage").and_then(|v| v.as_str()) {
-                    let is_manager = matches!(
-                        ha_types::ConsoleAgentRole::from_agent_key(holder),
-                        ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
-                    );
+                    let is_manager =
+                        ha_operators::fsm::lookup_role_policy_for_key(holder, None, false)
+                            .can_force_reopen_or_resume;
                     match ha_operators::fsm::evaluate_task_stage_update(
                         &existing_task.snapshot,
                         s,

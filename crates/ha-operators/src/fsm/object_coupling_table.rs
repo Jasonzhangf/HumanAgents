@@ -9,10 +9,102 @@
 //!
 //! Never patch individual exit/close handlers with ad-hoc `if` branches: update the table row here.
 
-use super::approval_policy_op::{lookup_approval_policy, ApprovalRouteTarget, ApprovalTrigger};
+use super::approval_policy_op::{
+    lookup_approval_policy, lookup_role_policy, ApprovalRouteTarget, ApprovalTrigger,
+};
 use ha_types::ConsoleAgentRole;
 use serde::Serialize;
 use serde_json::{json, Value};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommSendTargetDisposition {
+    DenyCrossProjectImplicit,
+    RouteToTargetExplicit,
+    RouteToTargetImplicit,
+    DeliverDirect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommSendRouteRule {
+    pub is_cross_project: Option<bool>,
+    pub target_external_inbound_allowed: Option<bool>,
+    pub target_is_control_plane: Option<bool>,
+    pub auto_fix: Option<bool>,
+    pub disposition: CommSendTargetDisposition,
+    pub coalesce_single_runtime: bool,
+    pub error_code: Option<super::error_catalog::AgentErrorCode>,
+}
+
+/// @table:decisions module=cross_object_lifecycle object=CommSendRoute
+pub const COMM_SEND_ROUTE_TABLE: &[CommSendRouteRule] = &[
+    CommSendRouteRule {
+        is_cross_project: Some(true),
+        target_external_inbound_allowed: Some(false),
+        target_is_control_plane: None,
+        auto_fix: None,
+        disposition: CommSendTargetDisposition::DenyCrossProjectImplicit,
+        coalesce_single_runtime: false,
+        error_code: Some(super::error_catalog::AgentErrorCode::CrossProjectAccessDenied),
+    },
+    CommSendRouteRule {
+        is_cross_project: Some(true),
+        target_external_inbound_allowed: Some(true),
+        target_is_control_plane: None,
+        auto_fix: None,
+        disposition: CommSendTargetDisposition::RouteToTargetExplicit,
+        coalesce_single_runtime: true,
+        error_code: None,
+    },
+    CommSendRouteRule {
+        is_cross_project: Some(false),
+        target_external_inbound_allowed: None,
+        target_is_control_plane: Some(true),
+        auto_fix: Some(true),
+        disposition: CommSendTargetDisposition::RouteToTargetImplicit,
+        coalesce_single_runtime: false,
+        error_code: None,
+    },
+    CommSendRouteRule {
+        is_cross_project: Some(false),
+        target_external_inbound_allowed: None,
+        target_is_control_plane: Some(true),
+        auto_fix: Some(false),
+        disposition: CommSendTargetDisposition::DeliverDirect,
+        coalesce_single_runtime: true,
+        error_code: None,
+    },
+    CommSendRouteRule {
+        is_cross_project: None,
+        target_external_inbound_allowed: None,
+        target_is_control_plane: None,
+        auto_fix: None,
+        disposition: CommSendTargetDisposition::DeliverDirect,
+        coalesce_single_runtime: false,
+        error_code: None,
+    },
+];
+
+pub fn evaluate_comm_send_route(
+    is_cross_project: bool,
+    target_role: ConsoleAgentRole,
+    auto_fix: bool,
+) -> &'static CommSendRouteRule {
+    let target_policy = lookup_role_policy(target_role, None, false);
+    COMM_SEND_ROUTE_TABLE
+        .iter()
+        .find(|r| {
+            r.is_cross_project
+                .map_or(true, |v| v == is_cross_project)
+                && r.target_external_inbound_allowed
+                    .map_or(true, |v| v == target_policy.external_inbound_allowed)
+                && r.target_is_control_plane
+                    .map_or(true, |v| v == target_policy.is_control_plane_slot)
+                && r.auto_fix.map_or(true, |v| v == auto_fix)
+        })
+        .expect("COMM_SEND_ROUTE_TABLE has fallback rule")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1177,5 +1269,28 @@ mod tests {
                 assert!(r.error_code.is_some(), "BUG_TICKET_CONSERVATION_TABLE deny row missing error_code");
             }
         }
+    }
+
+    #[test]
+    fn comm_send_route_table_covers_cross_project_and_auto_fix_deterministically() {
+        let deny = evaluate_comm_send_route(true, ConsoleAgentRole::Implicit, false);
+        assert_eq!(deny.disposition, CommSendTargetDisposition::DenyCrossProjectImplicit);
+        assert_eq!(deny.error_code, Some(crate::fsm::AgentErrorCode::CrossProjectAccessDenied));
+
+        let cross_exp = evaluate_comm_send_route(true, ConsoleAgentRole::Explicit, false);
+        assert_eq!(cross_exp.disposition, CommSendTargetDisposition::RouteToTargetExplicit);
+        assert!(cross_exp.coalesce_single_runtime);
+
+        let auto_fix = evaluate_comm_send_route(false, ConsoleAgentRole::Explicit, true);
+        assert_eq!(auto_fix.disposition, CommSendTargetDisposition::RouteToTargetImplicit);
+        assert!(!auto_fix.coalesce_single_runtime);
+
+        let local_exp = evaluate_comm_send_route(false, ConsoleAgentRole::Explicit, false);
+        assert_eq!(local_exp.disposition, CommSendTargetDisposition::DeliverDirect);
+        assert!(local_exp.coalesce_single_runtime);
+
+        let local_imp = evaluate_comm_send_route(false, ConsoleAgentRole::Implicit, false);
+        assert_eq!(local_imp.disposition, CommSendTargetDisposition::DeliverDirect);
+        assert!(!local_imp.coalesce_single_runtime);
     }
 }

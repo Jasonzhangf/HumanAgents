@@ -307,11 +307,12 @@ impl KernelRuntime {
                                 raw_target_key.to_string()
                             };
                             let target_key = canonical_target_owned.as_str();
-                            let target_role = ConsoleAgentRole::from_agent_key(target_key);
-                            if matches!(
-                                target_role,
-                                ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
-                            ) {
+                            let target_policy = ha_operators::fsm::lookup_role_policy_for_key(
+                                target_key,
+                                inp.subagent_role,
+                                false,
+                            );
+                            if target_policy.is_control_plane_slot {
                                 let target_proj = inp.project_id.as_deref().or_else(|| {
                                     let p = ha_types::project_id_from_agent_key(target_key);
                                     if p.is_empty() {
@@ -385,9 +386,7 @@ impl KernelRuntime {
                                         ha_operators::fsm::TaskCreateBranch::ReuseExisting,
                                     ));
                                 }
-                            } else if target_role == ConsoleAgentRole::Implicit
-                                && inp.subagent_role.is_none()
-                            {
+                            } else if target_policy.profile == ha_operators::fsm::RoleProfileId::Implicit {
                                 let today_prefix = chrono::Utc::now().format("%Y-%m-%d").to_string();
                                 let norm_title = inp.title.trim().to_lowercase();
                                 let target_proj = inp.project_id.as_deref().or_else(|| {
@@ -562,8 +561,13 @@ impl KernelRuntime {
                         };
                         let tid = snap.task_id.clone();
                         if let Some(target_key) = snap.agent_key.as_deref() {
-                            if ConsoleAgentRole::from_agent_key(target_key)
-                                == ConsoleAgentRole::Implicit
+                            if ha_operators::fsm::lookup_role_policy_for_key(
+                                target_key,
+                                snap.subagent_role,
+                                snap.is_design_member(),
+                            )
+                            .profile
+                                == ha_operators::fsm::RoleProfileId::Implicit
                             {
                                 let caller_label = snap
                                     .creator_id

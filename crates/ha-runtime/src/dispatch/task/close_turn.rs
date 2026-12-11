@@ -149,18 +149,14 @@ impl KernelRuntime {
                     "完成本轮收口校验并执行 task.close 交付关闭",
                     fc,
                 );
-                if tid == task_id
-                    && matches!(
-                        ha_types::ConsoleAgentRole::from_agent_key(holder),
-                        ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
-                    )
-                {
+                let holder_policy =
+                    ha_operators::fsm::lookup_role_policy_for_key(holder, None, false);
+                if tid == task_id && holder_policy.can_emit_user_chat {
                     self.append_task_conclusion_chat(raw_summary, holder, task_id);
                 }
-                let caller_role = ha_types::ConsoleAgentRole::from_agent_key(holder);
-                let has_manager_authority = match caller_role {
-                    ha_types::ConsoleAgentRole::Ceo => true,
-                    ha_types::ConsoleAgentRole::Explicit => {
+                let has_manager_authority = match holder_policy.close_authority_scope {
+                    ha_operators::fsm::TaskCloseAuthorityScope::GlobalAdmin => true,
+                    ha_operators::fsm::TaskCloseAuthorityScope::ProjectAdmin => {
                         let holder_proj = ha_types::project_id_from_agent_key(holder);
                         !holder_proj.is_empty()
                             && self
@@ -168,7 +164,7 @@ impl KernelRuntime {
                                 .map(|t| self.task_belongs_to_project(&t.snapshot, holder_proj))
                                 .unwrap_or(false)
                     }
-                    _ => false,
+                    ha_operators::fsm::TaskCloseAuthorityScope::SelfOrCreatorOnly => false,
                 };
                 let close_roles: &[ha_types::TaskAuthorityRole] = if has_manager_authority {
                     &[ha_types::TaskAuthorityRole::Admin]
@@ -412,10 +408,15 @@ impl KernelRuntime {
                 // IMPORTANT: When this task still has live in-flight children/tickets
                 // (`has_inflight_delegations`), `turn.end` enters Delegated Standby (it does NOT
                 // finalize or return ownership) — NEVER block standby waiting on its own children!
+                let is_design_agent = snap.is_design_member();
+                let holder_turn_policy = ha_operators::fsm::lookup_role_policy_for_key(
+                    holder,
+                    snap.subagent_role,
+                    is_design_agent,
+                );
                 if !should_rollback
                     && outcome == "succeeded"
-                    && ha_types::ConsoleAgentRole::from_agent_key(holder)
-                        == ha_types::ConsoleAgentRole::Implicit
+                    && holder_turn_policy.requires_review_receipt_on_turn_end
                     && !self.has_inflight_delegations(task_id)
                 {
                     if let Err(msg) = self.check_review_receipt_gate(task_id) {
@@ -427,11 +428,9 @@ impl KernelRuntime {
                 // an agent creator_id on return, or the human user via ask.user/permission.request).
                 // Note: creator_id == "user" is NOT a valid silent turn.end target — returning to the
                 // human user MUST go through ask.user(options) or task.close.
-                let is_design_agent = snap.is_design_member();
                 let is_memory_background = snap.dispatch_purpose.as_ref().is_some_and(|dp| {
                     ha_operators::fsm::lookup_dispatch_purpose_policy(dp.kind).is_memory_background
-                }) || ha_types::ConsoleAgentRole::from_agent_key(holder)
-                    == ha_types::ConsoleAgentRole::Memory;
+                }) || holder_turn_policy.self_closes_on_turn_end;
                 let has_agent_creator = snap
                     .creator_id
                     .as_deref()
@@ -466,9 +465,7 @@ impl KernelRuntime {
                 // Bug-Ticket-Implicit driver conservation: an Explicit Agent carrying an
                 // unresolved Bug CANNOT stop (`turn.end`) unless an Implicit/downstream Ticket
                 // or inflight delegation is actively driving the Bug forward.
-                let holder_is_explicit =
-                    ha_types::ConsoleAgentRole::from_agent_key(holder)
-                        == ha_types::ConsoleAgentRole::Explicit;
+                let holder_is_explicit = holder_turn_policy.blocks_unresolved_bug_on_turn_end;
                 let linked_ticket_for_bug = active_holder_ticket.or_else(|| {
                     bound_tid.and_then(|btid| all_proj_tickets.iter().find(|t| t.ticket_id == btid))
                 });
@@ -608,10 +605,7 @@ impl KernelRuntime {
                         self.config.context_window_tokens,
                     );
                     let has_inflight_children = self.has_inflight_delegations(task_id);
-                    if is_design_agent
-                        || ha_types::ConsoleAgentRole::from_agent_key(holder)
-                            == ha_types::ConsoleAgentRole::Memory
-                    {
+                    if holder_turn_policy.self_closes_on_turn_end {
                         // Independent Memory Agent & Design panelist tasks self-close cleanly
                         // upon turn.end without waking Explicit/CEO or leaving orphan ReadyForReview.
                         self.reconcile_plan_steps_on_terminal(task_id, &outcome);
@@ -683,12 +677,7 @@ impl KernelRuntime {
                 // ticket holder) may emit "assistant" summary bubbles to user chat. Non-explicit
                 // agents (Implicit / Sub-agents / Memory) return their summary to their issuer
                 // and NEVER directly display as "assistant" in the Explicit/CEO user chat.
-                if !user_summary.trim().is_empty()
-                    && matches!(
-                        ha_types::ConsoleAgentRole::from_agent_key(holder),
-                        ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
-                    )
-                {
+                if !user_summary.trim().is_empty() && holder_turn_policy.can_emit_user_chat {
                     self.append_chat("assistant", &user_summary, Some(holder), Some(task_id), &[]);
                 }
                 let standby_waiting_children =

@@ -50,6 +50,14 @@ pub enum ToolConfigAuthority {
     ReadOnlyFixed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskCloseAuthorityScope {
+    GlobalAdmin,
+    ProjectAdmin,
+    SelfOrCreatorOnly,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoleScopeAndToolRule {
@@ -63,13 +71,23 @@ pub struct RoleScopeAndToolRule {
     pub can_ask_user: bool,
     pub can_approve_internal: bool,
     pub can_approve_human: bool,
+    pub can_force_reopen_or_resume: bool,
+    pub can_emit_user_chat: bool,
+    pub can_use_human_takeover_or_vault: bool,
+    pub can_manage_global_workspace: bool,
+    pub self_closes_on_turn_end: bool,
+    pub requires_review_receipt_on_turn_end: bool,
+    pub blocks_unresolved_bug_on_turn_end: bool,
+    pub is_control_plane_slot: bool,
+    pub allows_concurrent_runtime: bool,
+    pub close_authority_scope: TaskCloseAuthorityScope,
     pub tool_config_authority: ToolConfigAuthority,
     pub rationale: &'static str,
 }
 
 /// @table:permissions module=approval_authority
 /// Single authoritative table covering EVERY role's execution scope, external inbound boundary,
-/// `writeScope` sandbox extension, approval authority, and tool configuration authority.
+/// `writeScope` sandbox extension, approval authority, runtime slot/concurrency, and tool configuration authority.
 pub const ROLE_SCOPE_AND_TOOL_TABLE: &[RoleScopeAndToolRule] = &[
     RoleScopeAndToolRule {
         profile: RoleProfileId::Ceo,
@@ -82,6 +100,16 @@ pub const ROLE_SCOPE_AND_TOOL_TABLE: &[RoleScopeAndToolRule] = &[
         can_ask_user: true,
         can_approve_internal: true,
         can_approve_human: false,
+        can_force_reopen_or_resume: true,
+        can_emit_user_chat: true,
+        can_use_human_takeover_or_vault: true,
+        can_manage_global_workspace: true,
+        self_closes_on_turn_end: false,
+        requires_review_receipt_on_turn_end: false,
+        blocks_unresolved_bug_on_turn_end: false,
+        is_control_plane_slot: true,
+        allows_concurrent_runtime: false,
+        close_authority_scope: TaskCloseAuthorityScope::GlobalAdmin,
         tool_config_authority: ToolConfigAuthority::FullGlobalAndProject,
         rationale: "全局总控 CEO：全工具配置权与全局视野，外部可达，可审批内部请求，人类审批直达 human",
     },
@@ -96,6 +124,16 @@ pub const ROLE_SCOPE_AND_TOOL_TABLE: &[RoleScopeAndToolRule] = &[
         can_ask_user: true,
         can_approve_internal: true,
         can_approve_human: false,
+        can_force_reopen_or_resume: true,
+        can_emit_user_chat: true,
+        can_use_human_takeover_or_vault: true,
+        can_manage_global_workspace: false,
+        self_closes_on_turn_end: false,
+        requires_review_receipt_on_turn_end: false,
+        blocks_unresolved_bug_on_turn_end: true,
+        is_control_plane_slot: true,
+        allows_concurrent_runtime: false,
+        close_authority_scope: TaskCloseAuthorityScope::ProjectAdmin,
         tool_config_authority: ToolConfigAuthority::ProjectLocal,
         rationale: "项目显式 Agent：对外唯一项目入口，拥有本项目工具/派发/内部审批裁量权，ask.user 直达 human",
     },
@@ -110,6 +148,16 @@ pub const ROLE_SCOPE_AND_TOOL_TABLE: &[RoleScopeAndToolRule] = &[
         can_ask_user: false,
         can_approve_internal: false,
         can_approve_human: false,
+        can_force_reopen_or_resume: false,
+        can_emit_user_chat: false,
+        can_use_human_takeover_or_vault: false,
+        can_manage_global_workspace: false,
+        self_closes_on_turn_end: false,
+        requires_review_receipt_on_turn_end: true,
+        blocks_unresolved_bug_on_turn_end: false,
+        is_control_plane_slot: false,
+        allows_concurrent_runtime: true,
+        close_authority_scope: TaskCloseAuthorityScope::SelfOrCreatorOnly,
         tool_config_authority: ToolConfigAuthority::ProjectLocal,
         rationale: "项目隐式编排：禁止外部直连与 ask.user，受限于项目工作区与授予的 writeScope",
     },
@@ -124,6 +172,16 @@ pub const ROLE_SCOPE_AND_TOOL_TABLE: &[RoleScopeAndToolRule] = &[
         can_ask_user: false,
         can_approve_internal: false,
         can_approve_human: false,
+        can_force_reopen_or_resume: false,
+        can_emit_user_chat: false,
+        can_use_human_takeover_or_vault: false,
+        can_manage_global_workspace: false,
+        self_closes_on_turn_end: false,
+        requires_review_receipt_on_turn_end: false,
+        blocks_unresolved_bug_on_turn_end: false,
+        is_control_plane_slot: false,
+        allows_concurrent_runtime: true,
+        close_authority_scope: TaskCloseAuthorityScope::SelfOrCreatorOnly,
         tool_config_authority: ToolConfigAuthority::LeafExecutionOnly,
         rationale: "实施 Worker：仅保留叶子读写与验证工具，任务授予的 writeScope（如独立 worktree）自动成为合法沙箱可写根",
     },
@@ -138,6 +196,16 @@ pub const ROLE_SCOPE_AND_TOOL_TABLE: &[RoleScopeAndToolRule] = &[
         can_ask_user: false,
         can_approve_internal: false,
         can_approve_human: false,
+        can_force_reopen_or_resume: false,
+        can_emit_user_chat: false,
+        can_use_human_takeover_or_vault: false,
+        can_manage_global_workspace: false,
+        self_closes_on_turn_end: false,
+        requires_review_receipt_on_turn_end: false,
+        blocks_unresolved_bug_on_turn_end: false,
+        is_control_plane_slot: false,
+        allows_concurrent_runtime: true,
+        close_authority_scope: TaskCloseAuthorityScope::SelfOrCreatorOnly,
         tool_config_authority: ToolConfigAuthority::ReadOnlyFixed,
         rationale: "规划子 Agent：只读探索与方案制定，无 write_file/edit_file，仅通过 ask.agent 请示",
     },
@@ -152,6 +220,16 @@ pub const ROLE_SCOPE_AND_TOOL_TABLE: &[RoleScopeAndToolRule] = &[
         can_ask_user: false,
         can_approve_internal: false,
         can_approve_human: false,
+        can_force_reopen_or_resume: false,
+        can_emit_user_chat: false,
+        can_use_human_takeover_or_vault: false,
+        can_manage_global_workspace: false,
+        self_closes_on_turn_end: false,
+        requires_review_receipt_on_turn_end: false,
+        blocks_unresolved_bug_on_turn_end: false,
+        is_control_plane_slot: false,
+        allows_concurrent_runtime: true,
+        close_authority_scope: TaskCloseAuthorityScope::SelfOrCreatorOnly,
         tool_config_authority: ToolConfigAuthority::ReadOnlyFixed,
         rationale: "独立 Reviewer：只读代码与证据核验，无写工具与人类交互工具",
     },
@@ -166,6 +244,16 @@ pub const ROLE_SCOPE_AND_TOOL_TABLE: &[RoleScopeAndToolRule] = &[
         can_ask_user: true,
         can_approve_internal: false,
         can_approve_human: false,
+        can_force_reopen_or_resume: false,
+        can_emit_user_chat: false,
+        can_use_human_takeover_or_vault: false,
+        can_manage_global_workspace: false,
+        self_closes_on_turn_end: false,
+        requires_review_receipt_on_turn_end: false,
+        blocks_unresolved_bug_on_turn_end: false,
+        is_control_plane_slot: false,
+        allows_concurrent_runtime: false,
+        close_authority_scope: TaskCloseAuthorityScope::SelfOrCreatorOnly,
         tool_config_authority: ToolConfigAuthority::ReadOnlyFixed,
         rationale: "深度审计角色：只读源码/任务核查并向用户汇报，不写源码、不改 Bug/Ticket",
     },
@@ -180,6 +268,16 @@ pub const ROLE_SCOPE_AND_TOOL_TABLE: &[RoleScopeAndToolRule] = &[
         can_ask_user: false,
         can_approve_internal: false,
         can_approve_human: false,
+        can_force_reopen_or_resume: false,
+        can_emit_user_chat: false,
+        can_use_human_takeover_or_vault: false,
+        can_manage_global_workspace: false,
+        self_closes_on_turn_end: false,
+        requires_review_receipt_on_turn_end: false,
+        blocks_unresolved_bug_on_turn_end: false,
+        is_control_plane_slot: false,
+        allows_concurrent_runtime: true,
+        close_authority_scope: TaskCloseAuthorityScope::SelfOrCreatorOnly,
         tool_config_authority: ToolConfigAuthority::ReadOnlyFixed,
         rationale: "内部只读审计子任务：严格只读且禁用 ask.user/ask.agent",
     },
@@ -194,6 +292,16 @@ pub const ROLE_SCOPE_AND_TOOL_TABLE: &[RoleScopeAndToolRule] = &[
         can_ask_user: false,
         can_approve_internal: false,
         can_approve_human: false,
+        can_force_reopen_or_resume: false,
+        can_emit_user_chat: false,
+        can_use_human_takeover_or_vault: false,
+        can_manage_global_workspace: false,
+        self_closes_on_turn_end: true,
+        requires_review_receipt_on_turn_end: false,
+        blocks_unresolved_bug_on_turn_end: false,
+        is_control_plane_slot: false,
+        allows_concurrent_runtime: false,
+        close_authority_scope: TaskCloseAuthorityScope::SelfOrCreatorOnly,
         tool_config_authority: ToolConfigAuthority::MemoryProposalOnly,
         rationale: "记忆 Agent：仅写记忆提案，免除工作区路径沙箱阻塞，提案须人类批准入库",
     },
@@ -208,6 +316,16 @@ pub const ROLE_SCOPE_AND_TOOL_TABLE: &[RoleScopeAndToolRule] = &[
         can_ask_user: false,
         can_approve_internal: false,
         can_approve_human: false,
+        can_force_reopen_or_resume: false,
+        can_emit_user_chat: false,
+        can_use_human_takeover_or_vault: false,
+        can_manage_global_workspace: false,
+        self_closes_on_turn_end: false,
+        requires_review_receipt_on_turn_end: false,
+        blocks_unresolved_bug_on_turn_end: false,
+        is_control_plane_slot: false,
+        allows_concurrent_runtime: false,
+        close_authority_scope: TaskCloseAuthorityScope::SelfOrCreatorOnly,
         tool_config_authority: ToolConfigAuthority::ProjectLocal,
         rationale: "巡检 Agent：评估外部事件池并做可逆稳态处置，异常经 ask.agent 上报",
     },
@@ -222,6 +340,16 @@ pub const ROLE_SCOPE_AND_TOOL_TABLE: &[RoleScopeAndToolRule] = &[
         can_ask_user: false,
         can_approve_internal: false,
         can_approve_human: false,
+        can_force_reopen_or_resume: false,
+        can_emit_user_chat: false,
+        can_use_human_takeover_or_vault: false,
+        can_manage_global_workspace: false,
+        self_closes_on_turn_end: true,
+        requires_review_receipt_on_turn_end: false,
+        blocks_unresolved_bug_on_turn_end: false,
+        is_control_plane_slot: false,
+        allows_concurrent_runtime: true,
+        close_authority_scope: TaskCloseAuthorityScope::SelfOrCreatorOnly,
         tool_config_authority: ToolConfigAuthority::ReadOnlyFixed,
         rationale: "会审主笔：仅可写入指定共享设计文档 writeScope，代码只读",
     },
@@ -236,6 +364,16 @@ pub const ROLE_SCOPE_AND_TOOL_TABLE: &[RoleScopeAndToolRule] = &[
         can_ask_user: false,
         can_approve_internal: false,
         can_approve_human: false,
+        can_force_reopen_or_resume: false,
+        can_emit_user_chat: false,
+        can_use_human_takeover_or_vault: false,
+        can_manage_global_workspace: false,
+        self_closes_on_turn_end: true,
+        requires_review_receipt_on_turn_end: false,
+        blocks_unresolved_bug_on_turn_end: false,
+        is_control_plane_slot: false,
+        allows_concurrent_runtime: true,
+        close_authority_scope: TaskCloseAuthorityScope::SelfOrCreatorOnly,
         tool_config_authority: ToolConfigAuthority::ReadOnlyFixed,
         rationale: "会审评审成员：严格只读",
     },
@@ -275,6 +413,189 @@ pub fn lookup_role_scope_and_tool(profile: RoleProfileId) -> &'static RoleScopeA
         .iter()
         .find(|r| r.profile == profile)
         .expect("ROLE_SCOPE_AND_TOOL_TABLE covers every RoleProfileId")
+}
+
+pub fn lookup_role_policy(
+    role: ConsoleAgentRole,
+    subagent_role: Option<SubagentRole>,
+    is_design_agent: bool,
+) -> &'static RoleScopeAndToolRule {
+    lookup_role_scope_and_tool(resolve_role_profile_id(
+        role,
+        subagent_role,
+        is_design_agent,
+        false,
+    ))
+}
+
+pub fn lookup_role_policy_for_key(
+    agent_key: &str,
+    subagent_role: Option<SubagentRole>,
+    is_design_agent: bool,
+) -> &'static RoleScopeAndToolRule {
+    lookup_role_policy(
+        ConsoleAgentRole::from_agent_key(agent_key),
+        subagent_role,
+        is_design_agent,
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskDispatchPolicyRule {
+    pub profile: RoleProfileId,
+    pub can_create_subtasks: bool,
+    pub blocks_cross_project_dispatch: bool,
+    pub strips_subagent_fields_on_local: bool,
+    pub allows_reviewer_override_on_local: bool,
+    pub normalizes_local_manager_target_to_implicit: bool,
+    pub default_local_subagent_role: Option<SubagentRole>,
+    pub checks_review_rejection_circuit_breaker: bool,
+    pub can_forward_cross_project_parent_ticket: bool,
+}
+
+/// @table:decisions module=task_dispatch
+/// Single authoritative table governing per-role task/subtask/cross-project dispatch rules.
+pub const TASK_DISPATCH_POLICY_TABLE: &[TaskDispatchPolicyRule] = &[
+    TaskDispatchPolicyRule {
+        profile: RoleProfileId::Ceo,
+        can_create_subtasks: true,
+        blocks_cross_project_dispatch: false,
+        strips_subagent_fields_on_local: true,
+        allows_reviewer_override_on_local: true,
+        normalizes_local_manager_target_to_implicit: true,
+        default_local_subagent_role: None,
+        checks_review_rejection_circuit_breaker: false,
+        can_forward_cross_project_parent_ticket: true,
+    },
+    TaskDispatchPolicyRule {
+        profile: RoleProfileId::Explicit,
+        can_create_subtasks: true,
+        blocks_cross_project_dispatch: false,
+        strips_subagent_fields_on_local: true,
+        allows_reviewer_override_on_local: true,
+        normalizes_local_manager_target_to_implicit: true,
+        default_local_subagent_role: None,
+        checks_review_rejection_circuit_breaker: false,
+        can_forward_cross_project_parent_ticket: false,
+    },
+    TaskDispatchPolicyRule {
+        profile: RoleProfileId::Implicit,
+        can_create_subtasks: true,
+        blocks_cross_project_dispatch: true,
+        strips_subagent_fields_on_local: false,
+        allows_reviewer_override_on_local: false,
+        normalizes_local_manager_target_to_implicit: true,
+        default_local_subagent_role: Some(SubagentRole::Worker),
+        checks_review_rejection_circuit_breaker: true,
+        can_forward_cross_project_parent_ticket: false,
+    },
+    TaskDispatchPolicyRule {
+        profile: RoleProfileId::Patrol,
+        can_create_subtasks: true,
+        blocks_cross_project_dispatch: false,
+        strips_subagent_fields_on_local: true,
+        allows_reviewer_override_on_local: false,
+        normalizes_local_manager_target_to_implicit: true,
+        default_local_subagent_role: None,
+        checks_review_rejection_circuit_breaker: false,
+        can_forward_cross_project_parent_ticket: false,
+    },
+    TaskDispatchPolicyRule {
+        profile: RoleProfileId::Worker,
+        can_create_subtasks: false,
+        blocks_cross_project_dispatch: true,
+        strips_subagent_fields_on_local: false,
+        allows_reviewer_override_on_local: false,
+        normalizes_local_manager_target_to_implicit: false,
+        default_local_subagent_role: None,
+        checks_review_rejection_circuit_breaker: false,
+        can_forward_cross_project_parent_ticket: false,
+    },
+    TaskDispatchPolicyRule {
+        profile: RoleProfileId::Planner,
+        can_create_subtasks: false,
+        blocks_cross_project_dispatch: true,
+        strips_subagent_fields_on_local: false,
+        allows_reviewer_override_on_local: false,
+        normalizes_local_manager_target_to_implicit: false,
+        default_local_subagent_role: None,
+        checks_review_rejection_circuit_breaker: false,
+        can_forward_cross_project_parent_ticket: false,
+    },
+    TaskDispatchPolicyRule {
+        profile: RoleProfileId::Reviewer,
+        can_create_subtasks: false,
+        blocks_cross_project_dispatch: true,
+        strips_subagent_fields_on_local: false,
+        allows_reviewer_override_on_local: false,
+        normalizes_local_manager_target_to_implicit: false,
+        default_local_subagent_role: None,
+        checks_review_rejection_circuit_breaker: false,
+        can_forward_cross_project_parent_ticket: false,
+    },
+    TaskDispatchPolicyRule {
+        profile: RoleProfileId::AuditorRole,
+        can_create_subtasks: false,
+        blocks_cross_project_dispatch: false,
+        strips_subagent_fields_on_local: false,
+        allows_reviewer_override_on_local: false,
+        normalizes_local_manager_target_to_implicit: false,
+        default_local_subagent_role: None,
+        checks_review_rejection_circuit_breaker: false,
+        can_forward_cross_project_parent_ticket: false,
+    },
+    TaskDispatchPolicyRule {
+        profile: RoleProfileId::AuditorSubagent,
+        can_create_subtasks: false,
+        blocks_cross_project_dispatch: true,
+        strips_subagent_fields_on_local: false,
+        allows_reviewer_override_on_local: false,
+        normalizes_local_manager_target_to_implicit: false,
+        default_local_subagent_role: None,
+        checks_review_rejection_circuit_breaker: false,
+        can_forward_cross_project_parent_ticket: false,
+    },
+    TaskDispatchPolicyRule {
+        profile: RoleProfileId::Memory,
+        can_create_subtasks: false,
+        blocks_cross_project_dispatch: false,
+        strips_subagent_fields_on_local: false,
+        allows_reviewer_override_on_local: false,
+        normalizes_local_manager_target_to_implicit: false,
+        default_local_subagent_role: None,
+        checks_review_rejection_circuit_breaker: false,
+        can_forward_cross_project_parent_ticket: false,
+    },
+    TaskDispatchPolicyRule {
+        profile: RoleProfileId::DesignAuthor,
+        can_create_subtasks: false,
+        blocks_cross_project_dispatch: true,
+        strips_subagent_fields_on_local: false,
+        allows_reviewer_override_on_local: false,
+        normalizes_local_manager_target_to_implicit: false,
+        default_local_subagent_role: None,
+        checks_review_rejection_circuit_breaker: false,
+        can_forward_cross_project_parent_ticket: false,
+    },
+    TaskDispatchPolicyRule {
+        profile: RoleProfileId::DesignReadOnly,
+        can_create_subtasks: false,
+        blocks_cross_project_dispatch: true,
+        strips_subagent_fields_on_local: false,
+        allows_reviewer_override_on_local: false,
+        normalizes_local_manager_target_to_implicit: false,
+        default_local_subagent_role: None,
+        checks_review_rejection_circuit_breaker: false,
+        can_forward_cross_project_parent_ticket: false,
+    },
+];
+
+pub fn lookup_task_dispatch_policy(profile: RoleProfileId) -> &'static TaskDispatchPolicyRule {
+    TASK_DISPATCH_POLICY_TABLE
+        .iter()
+        .find(|r| r.profile == profile)
+        .expect("TASK_DISPATCH_POLICY_TABLE covers every RoleProfileId")
 }
 
 pub fn is_external_inbound_role_allowed(role: ConsoleAgentRole) -> bool {
@@ -1127,5 +1448,22 @@ mod tests {
             lookup_scope_visibility(ConsoleAgentRole::Explicit).cross_project_coord_policy,
             CrossProjectCoordPolicy::ResourceConflictOrExplicitUserRequestOnly
         );
+    }
+
+    #[test]
+    fn task_dispatch_policy_table_covers_every_profile() {
+        for r in ROLE_SCOPE_AND_TOOL_TABLE {
+            let dp = lookup_task_dispatch_policy(r.profile);
+            assert_eq!(dp.profile, r.profile);
+        }
+        assert!(!lookup_task_dispatch_policy(RoleProfileId::Worker).can_create_subtasks);
+        assert!(lookup_task_dispatch_policy(RoleProfileId::Implicit).can_create_subtasks);
+        assert!(lookup_task_dispatch_policy(RoleProfileId::Implicit).blocks_cross_project_dispatch);
+        assert_eq!(
+            lookup_task_dispatch_policy(RoleProfileId::Implicit).default_local_subagent_role,
+            Some(SubagentRole::Worker)
+        );
+        assert!(lookup_task_dispatch_policy(RoleProfileId::Ceo).can_forward_cross_project_parent_ticket);
+        assert!(!lookup_task_dispatch_policy(RoleProfileId::Explicit).can_forward_cross_project_parent_ticket);
     }
 }
