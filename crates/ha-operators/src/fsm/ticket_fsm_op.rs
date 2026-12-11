@@ -203,8 +203,11 @@ pub fn ticket_binding_reject_reason(
         .map(|k| format!("{k:?}"))
         .unwrap_or_else(|| "Engineering".to_string());
     let tkt_label = rejected_ticket_kind.unwrap_or("none");
-    format!(
-        "[三层类别耦合拒绝] {tk_label} 工程类任务禁止挂在轻量 Ticket（kind=`{tkt_label}`）或自动铸造 subticket 绕过 Bug 建档与独立审查。请先通过 bug.create + ticket.create(kind=\"bug\"|\"feature\"|\"coding\", bugIds=[...]) 建立工程类 Ticket。"
+    super::error_catalog::format_agent_error(
+        super::error_catalog::AgentErrorCode::SubticketRequiresEngineeringTicket,
+        &format!(
+            "[三层类别耦合拒绝] {tk_label} 工程类任务禁止挂在轻量 Ticket（kind=`{tkt_label}`）或自动铸造 subticket 绕过 Bug 建档与独立审查。请先通过 bug.create + ticket.create(kind=\"bug\"|\"feature\"|\"coding\", bugIds=[...]) 建立工程类 Ticket。"
+        ),
     )
 }
 
@@ -227,9 +230,12 @@ pub fn validate_task_ticket_kind_coupling(
     if tk.requires_plan_and_review() {
         if let Some(tkt_kind) = ticket_kind {
             if !ticket_kind_requires_review(tkt_kind) {
-                return Err(format!(
-                    "[三层类别耦合拒绝] {:?} 工程类任务禁止挂在轻量 Ticket（kind=`{tkt_kind}`）下绕过 Bug 建档与独立审查。请先通过 bug.create + ticket.create(kind=\"bug\"|\"feature\"|\"coding\", bugIds=[...]) 建立工程类 Ticket。",
-                    tk
+                return Err(super::error_catalog::format_agent_error(
+                    super::error_catalog::AgentErrorCode::SubticketRequiresEngineeringTicket,
+                    &format!(
+                        "[三层类别耦合拒绝] {:?} 工程类任务禁止挂在轻量 Ticket（kind=`{tkt_kind}`）下绕过 Bug 建档与独立审查。请先通过 bug.create + ticket.create(kind=\"bug\"|\"feature\"|\"coding\", bugIds=[...]) 建立工程类 Ticket。",
+                        tk
+                    ),
                 ));
             }
             let _ = ticket_has_bugs;

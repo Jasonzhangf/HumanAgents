@@ -141,7 +141,10 @@ pub fn evaluate_preserve_ticket_close_table(
     match rule.verdict {
         CrossObjectVerdict::Allow => Ok(()),
         CrossObjectVerdict::Deny | CrossObjectVerdict::ReturnToCreator => {
-            Err(rule.reason.to_string())
+            Err(super::error_catalog::format_agent_error(
+                super::error_catalog::AgentErrorCode::PreserveTicketRequiresActiveTicket,
+                rule.reason,
+            ))
         }
     }
 }
@@ -327,11 +330,19 @@ pub fn evaluate_turn_end_conservation_table(
     match rule.verdict {
         CrossObjectVerdict::Allow => Ok(()),
         CrossObjectVerdict::Deny | CrossObjectVerdict::ReturnToCreator => {
-            if let Some(tid) = facts.active_ticket_id {
-                Err(format!("{} (ticketId={tid})", rule.reason))
+            let code = if facts.has_unresolved_bug_without_implicit_driver {
+                super::error_catalog::AgentErrorCode::BugTicketConservationBlocksTurnEnd
+            } else if facts.has_active_ticket {
+                super::error_catalog::AgentErrorCode::ActiveTicketBlocksTurnEnd
             } else {
-                Err(rule.reason.to_string())
-            }
+                super::error_catalog::AgentErrorCode::ExecutionAuthorityUnassigned
+            };
+            let detail = if let Some(tid) = facts.active_ticket_id {
+                format!("{} (ticketId={tid})", rule.reason)
+            } else {
+                rule.reason.to_string()
+            };
+            Err(super::error_catalog::format_agent_error(code, &detail))
         }
     }
 }

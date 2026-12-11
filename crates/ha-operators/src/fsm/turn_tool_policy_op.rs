@@ -261,9 +261,12 @@ pub fn authorize_turn_tool_calls(
                         call_id: call.call_id.clone(),
                         name: call.name.clone(),
                         ok: false,
-                        output: format!(
-                            "Design 模式写域保护：项目代码严格只读，仅允许写入/编辑共享设计文档 {:?}",
-                            write_scope
+                        output: super::error_catalog::format_agent_error(
+                            super::error_catalog::AgentErrorCode::DesignWriteScopeDenied,
+                            &format!(
+                                "工具 `{}` 尝试写入非授权路径；仅允许写入设计文档 {:?}",
+                                call.name, write_scope
+                            ),
                         ),
                         semantic: None,
                     }),
@@ -273,13 +276,20 @@ pub fn authorize_turn_tool_calls(
                 || policy.denied_names.contains(&call.name.as_str())
                 || (!policy.allow_ask_user && call.name == "ask.user");
             if denied_by_table {
+                let allowed_preview: Vec<&str> = policy.allowed_names.iter().copied().take(16).collect();
                 return (
                     idx,
                     TurnToolAuthDecision::Denied(ToolResult {
                         call_id: call.call_id.clone(),
                         name: call.name.clone(),
                         ok: false,
-                        output: format!("工具白名单拒绝：当前角色不允许调用 `{}`。", call.name),
+                        output: super::error_catalog::format_agent_error(
+                            super::error_catalog::AgentErrorCode::RoleToolNotAllowed,
+                            &format!(
+                                "工具白名单拒绝：当前角色不允许调用 `{}`；当前可用工具示例：{:?}",
+                                call.name, allowed_preview
+                            ),
+                        ),
                         semantic: None,
                     }),
                 );

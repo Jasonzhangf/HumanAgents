@@ -20,7 +20,12 @@ pub mod dag_engine;
 pub mod design_fsm_op;
 pub mod dispatch_policy_op;
 pub mod edge_state_fsm_op;
+pub mod error_catalog;
 pub mod error_fsm_op;
+pub use error_catalog::{
+    format_agent_error, lookup_agent_error, AgentErrorCategory, AgentErrorCode, AgentErrorSpec,
+    AGENT_ERROR_CATALOG,
+};
 pub mod inbox_fsm_op;
 pub mod memory_approval_fsm_op;
 pub mod memory_reconcile_fsm_op;

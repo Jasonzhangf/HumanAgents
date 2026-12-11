@@ -347,8 +347,11 @@ pub fn validate_lease_write_authority(
     );
     let rule = super::approval_policy_op::lookup_role_scope_and_tool(profile);
     if has_write_scope && !rule.can_hold_write_scope_lease {
-        return Err(format!(
-            "[租约写域一致性拒绝] 角色 {holder_role:?} (holder=`{holder}`, profile={profile:?}, subagent={subagent_role:?}) 不具备写域（writeScope={write_scope:?}）的写权限，拒绝授予执行租约。"
+        return Err(super::error_catalog::format_agent_error(
+            super::error_catalog::AgentErrorCode::WriteScopeLeaseDenied,
+            &format!(
+                "[租约写域一致性拒绝] 角色 {holder_role:?} (holder=`{holder}`, profile={profile:?}, subagent={subagent_role:?}) 不具备写域（writeScope={write_scope:?}）的写权限，拒绝授予执行租约。"
+            ),
         ));
     }
     Ok((holder_role, profile))
@@ -565,9 +568,12 @@ pub fn evaluate_task_stage_update(
 ) -> Result<Option<String>, String> {
     let revives = matches!(raw_stage, "executing" | "dispatching");
     if revives && is_closed_or_terminal(snap) {
-        return Err(format!(
-            "任务 {} 已关闭（stage={:?}, status={:?}），已关闭任务不可再置为 stage={raw_stage}，请使用 task.resume 的 re-open 入口",
-            snap.task_id, snap.stage, snap.status
+        return Err(super::error_catalog::format_agent_error(
+            super::error_catalog::AgentErrorCode::TaskTerminalMutationForbidden,
+            &format!(
+                "任务 {} 已关闭（stage={:?}, status={:?}），已关闭任务不可再置为 stage={raw_stage}，请使用 task.resume 的 re-open 入口",
+                snap.task_id, snap.stage, snap.status
+            ),
         ));
     }
     if raw_stage == "closed" {

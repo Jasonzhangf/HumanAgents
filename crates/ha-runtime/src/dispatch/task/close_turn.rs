@@ -75,10 +75,10 @@ impl KernelRuntime {
                     .unwrap_or("")
                     .trim();
                 if raw_summary.is_empty() {
-                    return Some(err(
-                        "没有 summary 不可以停止/关闭任务：调用 task.close 必须提供非空 summary（说明目标、过程与结果），以写入最终 checkpoint 并推进显式会话总结。"
-                            .to_string(),
-                    ));
+                    return Some(err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::MissingRequiredSummary,
+                        "没有 summary 不可以停止/关闭任务：调用 task.close 必须提供非空 summary（说明目标、过程与结果），以写入最终 checkpoint 并推进显式会话总结。",
+                    )));
                 }
                 let summary = Some(raw_summary);
                 // Guard against premature parent closure while child tasks (e.g., independent review)
