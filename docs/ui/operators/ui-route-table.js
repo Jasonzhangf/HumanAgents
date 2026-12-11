@@ -209,14 +209,19 @@ export function resolveImplicitSessionFocus(agent, stateTasks = [], allTasks = [
     if (t?.taskId) byId.set(t.taskId, t);
   }
   const agentKey = String(agent.key || '');
-  const projPrefix = agentKey.endsWith(':implicit') ? agentKey.slice(0, -':implicit'.length) : '';
+  const splitIdx = agentKey.lastIndexOf(':');
+  const projPrefix = (splitIdx > 0 && agentKey.slice(splitIdx + 1) === 'implicit')
+    ? agentKey.slice(0, splitIdx)
+    : '';
   for (const t of allTasks || []) {
     if (!t?.taskId || byId.has(t.taskId)) continue;
     const matchesKey = t.agentKey === agentKey || t.currentOwner === agentKey;
+    const taskKey = String(t.agentKey || '');
+    const taskRole = taskKey.includes(':') ? taskKey.slice(taskKey.lastIndexOf(':') + 1) : '';
     const matchesProjImplicit = Boolean(
       projPrefix
       && t.projectId === projPrefix
-      && (String(t.agentKey || '').endsWith(':implicit') || Boolean(t.subagentRole)),
+      && (taskRole === 'implicit' || Boolean(t.subagentRole)),
     );
     if (matchesKey || matchesProjImplicit) {
       byId.set(t.taskId, t);

@@ -60,7 +60,7 @@ fn assert_external_target_field(field: &str, raw_target: &str) -> Result<(), Ker
         return Err(KernelError::InboundRoleForbidden {
             target: raw_target.to_string(),
             reason: format!(
-                "{field}：ceo 目标必须是全局项目 global:ceo，禁止跨项目 <project>:ceo"
+                "{field}：ceo 目标必须是全局项目 global:ceo，禁止跨项目 <project>:ceo 寻址"
             ),
         });
     }

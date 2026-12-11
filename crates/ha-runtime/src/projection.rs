@@ -977,7 +977,20 @@ impl KernelRuntime {
     pub fn unified_state_snapshot(&self, caller_agent_key: &str, project_id: Option<&str>) -> Value {
         let scope = self.scope_status(caller_agent_key, project_id);
         let tasks = self.list_tasks(project_id);
-        let tickets = self.list_structured_tickets(project_id);
+        let raw_tickets = self.list_structured_tickets(project_id);
+        let live_task_ids: HashSet<String> = tasks
+            .iter()
+            .filter(|t| {
+                !t.snapshot.archived
+                    && t.snapshot.stage != Some(TaskStage::Closed)
+                    && t.snapshot.status.is_in_flight()
+            })
+            .map(|t| t.snapshot.task_id.clone())
+            .collect();
+        let tickets: Vec<Value> = raw_tickets
+            .iter()
+            .map(|t| self.project_ticket_with_ops(t, &live_task_ids))
+            .collect();
         let approvals = self.list_pending_approvals_for_agent(Some(caller_agent_key));
         let mut lanes = serde_json::Map::new();
         let lane = |target_lane: ha_operators::fsm::BoardLane| -> Vec<Value> {

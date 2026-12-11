@@ -291,6 +291,7 @@ const execOp = (resource, id, op, params = {}) => post(
 
 export const apiClient = {
   execOp,
+  getHealth: () => requestJson('/api/health', { cache: 'no-store' }).catch(() => null),
   getDaemonMeta: () => requestJson('/api/meta').catch(() => null),
   getNodes: () => anchorRequestJson('/api/nodes').catch(() => null),
   updateNodeNickname: (nodeId, nickname) => aPatch(`/api/nodes/${encodeURIComponent(nodeId)}`, { nickname: String(nickname || '') }),
@@ -556,10 +557,11 @@ export const apiClient = {
   },
   createBug: (payload) => post('/api/bugs', payload || {}),
   reopenBug: (id, reason, evidence = '') => execOp('bug', id, 'reopen', { reason, evidence }),
-  auditBug: (id, focus = '') => execOp('bug', id, 'review', focus ? { focus } : {}),
+  auditBug: (id, focus = '') => execOp('bug', id, 'audit', focus ? { focus } : {}),
   inspectStalledTask: (id, target = 'superior') => execOp('task', id, 'inspect_stall', { target }),
   reviewProject: (projectId, focus = '') => post(`/api/projects/${encodeURIComponent(projectId)}/review`, focus ? { focus } : {}),
   updateBug: (id, payload) => execOp('bug', id, 'update', payload || {}),
+  dispatchBugOp: (id) => execOp('bug', id, 'dispatch_ticket'),
   dispatchBugs: (bugIds) => post('/api/bugs/dispatch', { bugIds: Array.isArray(bugIds) ? bugIds : [bugIds] }),
   readFile: (path, cwd = '') => {
     const qs = new URLSearchParams({ path });
@@ -580,7 +582,15 @@ export const apiClient = {
     taskIds: Array.isArray(taskIds) ? taskIds : [taskIds],
     ...(focus ? { focus } : {}),
   }),
-  auditTicket: (ticketId, focus = '') => post(`/api/tickets/${encodeURIComponent(ticketId)}/audit`, focus ? { focus } : {}),
+  auditTicket: (ticketId, focus = '') => execOp('ticket', ticketId, 'audit', focus ? { focus } : {}),
+  triageTicket: (ticketId, note = '') => execOp('ticket', ticketId, 'triage', note ? { note } : {}),
+  startTicketProgress: (ticketId, linkedTaskId = '', note = '') => execOp('ticket', ticketId, 'start_progress', {
+    ...(linkedTaskId ? { linkedTaskId } : {}),
+    ...(note ? { note } : {}),
+  }),
+  updateTicket: (ticketId, payload = {}) => execOp('ticket', ticketId, 'update', payload || {}),
+  resolveTicket: (ticketId, resolution) => execOp('ticket', ticketId, 'resolve', { resolution }),
+  rejectTicket: (ticketId, reason) => execOp('ticket', ticketId, 'reject', { reason }),
   reworkFromAudit: (auditTaskId, note = '') => execOp('task', auditTaskId, 'audit_rework', note ? { note } : {}),
   unarchiveTask: (taskId) => execOp('task', taskId, 'unarchive'),
   removeTask: (taskId) => execOp('task', taskId, 'remove'),
@@ -606,7 +616,10 @@ export const apiClient = {
   forkSessionSeq: (agentKey, seq) => post(`/api/agents/${encodeURIComponent(agentKey)}/session/fork`, { seq }),
   approveTask: (taskId, decision, note) => post(`/api/tasks/${encodeURIComponent(taskId)}/approval`, { decision, note }),
   addBoardTodo: (agentKey, item) => post(`/api/agents/${encodeURIComponent(agentKey)}/board`, { item }),
-  addTicket: (agentKey, ticket) => post(`/api/agents/${encodeURIComponent(agentKey)}/tickets`, { ticket }),
+  addTicket: (agentKey, payload) => post(
+    `/api/agents/${encodeURIComponent(agentKey)}/tickets`,
+    (payload && typeof payload === 'object') ? payload : { ticket: String(payload || '') },
+  ),
   sendComm: (agentKey, toAgentKey, subject, body) => post(`/api/agents/${encodeURIComponent(agentKey)}/comm`, { toAgentKey, subject, body }),
   addAllowedPath: (agentKey, path) => post(`/api/agents/${encodeURIComponent(agentKey)}/paths`, { path }),
   setRuntimeMode: (mode) => post('/api/runtime/mode', { mode }),

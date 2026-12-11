@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
 import {
+  AUTO_DISPATCH_PHASE_META,
+  TICKET_KIND_FORM_META,
   findOpEntry,
+  isBoardLaneInProgress,
+  isBoardLanePending,
   isOpEnabled,
   getOpDisabledReason,
   renderOpButtons,
+  resolveAutoDispatchPhaseMeta,
+  resolveBoardLane,
   resolveStatusMeta,
+  resolveTicketKindFormMeta,
   TASK_STATUS_META,
 } from '../../docs/ui/operators/op-table.js';
 
@@ -142,6 +149,23 @@ for (const row of UNKNOWN_STATUS_MATRIX) {
   assert.equal(meta.terminalLabel, row.expectLabel, `unknown status ${String(row.raw)} label mismatch`);
 }
 
+// Table 4: Board Lane + AutoDispatchPhase + TicketKindForm tables
+assert.equal(resolveBoardLane({ status: 'running' }), 'running');
+assert.equal(isBoardLaneInProgress({ status: 'running' }), true);
+assert.equal(isBoardLanePending({ status: 'ready_for_review' }), true);
+assert.equal(isBoardLaneInProgress({ status: 'succeeded', stage: 'closed' }), false);
+
+for (const phase of Object.keys(AUTO_DISPATCH_PHASE_META)) {
+  const m = resolveAutoDispatchPhaseMeta(phase);
+  assert.ok(m.bg && m.border && m.fg);
+}
+assert.equal(resolveAutoDispatchPhaseMeta('unknown_phase'), AUTO_DISPATCH_PHASE_META.no_candidates);
+
+assert.equal(resolveTicketKindFormMeta('simple').requireBugIds, false);
+assert.equal(resolveTicketKindFormMeta('bug').requireBugIds, true);
+assert.equal(resolveTicketKindFormMeta('feature').requireBugIds, true);
+assert.ok(TICKET_KIND_FORM_META.length >= 6);
+
 console.log(
-  `PASS: UI op-table blackbox matrix (${OP_MATRIX.length} op rows, ${RENDER_MATRIX.length} render rows, ${KNOWN_TASK_STATUSES.length} known + ${UNKNOWN_STATUS_MATRIX.length} unknown status rows)`
+  `PASS: UI op-table blackbox matrix (${OP_MATRIX.length} op rows, ${RENDER_MATRIX.length} render rows, ${KNOWN_TASK_STATUSES.length} known + ${UNKNOWN_STATUS_MATRIX.length} unknown status rows, board+form tables verified)`
 );

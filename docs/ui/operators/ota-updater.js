@@ -8,7 +8,7 @@
  * - Lets the user choose when to click Restart, warning transparently if active tasks are running.
  */
 
-import { apiClient, buildDaemonUrl } from '../api/client.js';
+import { apiClient } from '../api/client.js';
 
 let _bound = false;
 let _applying = false;
@@ -62,15 +62,8 @@ async function waitForDaemonRecovered(timeoutMs = 25000) {
   const deadline = Date.now() + timeoutMs;
   await new Promise((r) => setTimeout(r, 1200));
   while (Date.now() < deadline) {
-    try {
-      const resp = await fetch(buildDaemonUrl('/api/health'), { cache: 'no-store' });
-      if (resp.ok) {
-        const data = await resp.json().catch(() => null);
-        if (data?.ok) return true;
-      }
-    } catch {
-      // Daemon still restarting; keep waiting until deadline.
-    }
+    const data = await apiClient.getHealth();
+    if (data?.ok) return true;
     await new Promise((r) => setTimeout(r, 650));
   }
   return false;

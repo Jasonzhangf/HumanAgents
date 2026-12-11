@@ -74,7 +74,10 @@ function syncDerivedTaskLists(stateObj) {
       if (activeAgentKey && (t.agentKey === activeAgentKey || t.currentOwner === activeAgentKey)) {
         return true;
       }
-      if (activeProjId && t.projectId === activeProjId && !activeAgentKey.endsWith(':implicit')) {
+      const activeRole = activeAgentKey.includes(':')
+        ? activeAgentKey.slice(activeAgentKey.lastIndexOf(':') + 1)
+        : '';
+      if (activeProjId && t.projectId === activeProjId && activeRole !== 'implicit') {
         return true;
       }
       return false;

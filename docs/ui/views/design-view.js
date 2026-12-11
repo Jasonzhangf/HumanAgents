@@ -837,7 +837,7 @@ export async function refreshDesignView() {
 }
 
 export async function renderDesignView(container, proj, navHooks = {}) {
-  const projectId = proj?.id || state.projId || 'gp-mvp';
+  const projectId = proj?.id || state.projId || 'global';
   const projectCwd = proj?.cwd || '';
   let showCreator = false;
   let editingModels = false;

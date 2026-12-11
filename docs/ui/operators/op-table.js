@@ -742,6 +742,16 @@ export const BOARD_LANE_BUCKET_TABLE = Object.freeze({
   archived:         { inProgress: false, pending: false, waitCheck: null },
 });
 
+export function resolveBoardLane(task) {
+  if (task?.boardLane) return String(task.boardLane);
+  if (task?.archived) return 'archived';
+  if (task?.stage === 'closed') return 'completed';
+  if (isTaskRunning(task)) return 'running';
+  if (isTaskQueued(task) || isTaskWaitingOrBlocked(task)) return 'waiting';
+  if (isTaskReadyForReview(task)) return 'ready_for_review';
+  return 'completed';
+}
+
 export function isBoardLaneInProgress(task) {
   const lane = resolveBoardLane(task);
   const row = BOARD_LANE_BUCKET_TABLE[lane];
@@ -841,4 +851,38 @@ export function filterTimelineMessages(messages, focusedTask, { isInternal, isBl
   });
   if (!focusedTask) return base;
   return base.filter((m) => !m.data?.taskId || m.data.taskId === focusedTask.taskId);
+}
+
+// @table:ui object=BugDispatchGate kind=auto_dispatch_phase_meta module=ui
+export const AUTO_DISPATCH_PHASE_META = Object.freeze({
+  cooldown:           Object.freeze({ bg: 'rgba(14,165,233,0.14)',  border: 'rgba(14,165,233,0.4)',  fg: '#67e8f9' }),
+  awaiting_triage:    Object.freeze({ bg: 'rgba(139,92,246,0.15)',  border: 'rgba(139,92,246,0.42)', fg: '#c4b5fd' }),
+  ready:              Object.freeze({ bg: 'rgba(34,197,94,0.14)',   border: 'rgba(34,197,94,0.4)',   fg: '#86efac' }),
+  full:               Object.freeze({ bg: 'rgba(16,185,129,0.12)',  border: 'rgba(16,185,129,0.35)', fg: '#6ee7b7' }),
+  degraded_throttled: Object.freeze({ bg: 'rgba(245,158,11,0.15)',  border: 'rgba(245,158,11,0.45)', fg: '#fcd34d' }),
+  outage_paused:      Object.freeze({ bg: 'rgba(239,68,68,0.15)',   border: 'rgba(239,68,68,0.45)',  fg: '#fca5a5' }),
+  no_candidates:      Object.freeze({ bg: 'rgba(148,163,184,0.12)', border: 'rgba(148,163,184,0.3)', fg: '#cbd5e1' }),
+});
+
+export function resolveAutoDispatchPhaseMeta(phase) {
+  const key = String(phase || '').trim().toLowerCase();
+  if (key && Object.prototype.hasOwnProperty.call(AUTO_DISPATCH_PHASE_META, key)) {
+    return AUTO_DISPATCH_PHASE_META[key];
+  }
+  return AUTO_DISPATCH_PHASE_META.no_candidates;
+}
+
+// @table:ui object=TicketForm kind=ticket_kind_form_meta module=ui
+export const TICKET_KIND_FORM_META = Object.freeze([
+  Object.freeze({ kind: 'simple',     label: '简单任务（免挂单）',       requireBugIds: false }),
+  Object.freeze({ kind: 'fast',       label: '快速执行（免挂单）',       requireBugIds: false }),
+  Object.freeze({ kind: 'search',     label: '只读调研（免挂单）',       requireBugIds: false }),
+  Object.freeze({ kind: 'discussion', label: '方案讨论（免挂单）',       requireBugIds: false }),
+  Object.freeze({ kind: 'bug',        label: 'Bug 修复（必挂 Bug 单号）', requireBugIds: true }),
+  Object.freeze({ kind: 'feature',    label: '功能需求（必挂 Feat 单号）', requireBugIds: true }),
+]);
+
+export function resolveTicketKindFormMeta(kind) {
+  const norm = String(kind || 'simple').trim().toLowerCase();
+  return TICKET_KIND_FORM_META.find((r) => r.kind === norm) || TICKET_KIND_FORM_META[0];
 }

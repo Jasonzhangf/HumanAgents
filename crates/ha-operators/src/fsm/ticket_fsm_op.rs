@@ -20,6 +20,7 @@ pub enum TicketOp {
     DispatchTask,
     Resolve,
     Reject,
+    Audit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -317,6 +318,7 @@ pub(crate) const ALL_TICKET_OPS: &[TicketOp] = &[
     TicketOp::DispatchTask,
     TicketOp::Resolve,
     TicketOp::Reject,
+    TicketOp::Audit,
 ];
 
 pub(crate) const TICKET_TRANSITIONS: &[TransitionRule<TicketStatus, TicketOp>] = &[
@@ -332,6 +334,11 @@ pub(crate) const TICKET_TRANSITIONS: &[TransitionRule<TicketStatus, TicketOp>] =
     TransitionRule::new(TicketStatus::Open, TicketOp::Reject, TicketStatus::Rejected),
     TransitionRule::new(TicketStatus::Triaged, TicketOp::Reject, TicketStatus::Rejected),
     TransitionRule::new(TicketStatus::InProgress, TicketOp::Reject, TicketStatus::Rejected),
+    TransitionRule::new(TicketStatus::Open, TicketOp::Audit, TicketStatus::Open),
+    TransitionRule::new(TicketStatus::Triaged, TicketOp::Audit, TicketStatus::Triaged),
+    TransitionRule::new(TicketStatus::InProgress, TicketOp::Audit, TicketStatus::InProgress),
+    TransitionRule::new(TicketStatus::Resolved, TicketOp::Audit, TicketStatus::Resolved),
+    TransitionRule::new(TicketStatus::Rejected, TicketOp::Audit, TicketStatus::Rejected),
     // Explicit Unknown-state handling plan: fail-closed, only Reject is permitted to close corrupted state.
     TransitionRule::new(TicketStatus::Unknown, TicketOp::Reject, TicketStatus::Rejected),
 ];
@@ -342,6 +349,7 @@ fn ticket_deny_reason(_status: TicketStatus, op: TicketOp) -> &'static str {
         TicketOp::StartProgress => "仅 open/triaged 工单可进入执行中",
         TicketOp::DispatchTask => "已结案工单不可再派发执行任务",
         TicketOp::Resolve | TicketOp::Reject => "工单已结案",
+        TicketOp::Audit => "未知状态工单仅允许驳回清理",
     }
 }
 

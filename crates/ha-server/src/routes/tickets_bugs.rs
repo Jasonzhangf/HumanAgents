@@ -6,34 +6,96 @@ use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct TicketBody {
-    ticket: String,
+    #[serde(default)]
+    ticket: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    bug_ids: Vec<String>,
+    #[serde(default)]
+    assignee_agent_key: Option<String>,
 }
 
 pub async fn post_agent_ticket(
     State(st): State<AppState>,
     AxumPath(key): AxumPath<String>,
     Json(body): Json<TicketBody>,
-) -> Json<Value> {
+) -> Response {
     let proj_id = ha_types::project_id_from_agent_key(&key);
     let target_proj = if proj_id.is_empty() {
         ha_types::DEFAULT_GLOBAL_PROJECT_ID
     } else {
         proj_id
     };
-    match st.runtime.create_structured_ticket(
-        target_proj,
-        "feature",
-        body.ticket.trim(),
-        body.ticket.trim(),
-        None,
-        &key,
-        None,
-    ) {
-        Ok(rec) => Json(json!({ "ok": true, "ticket": rec })),
-        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+    let title = body
+        .title
+        .as_deref()
+        .or(body.ticket.as_deref())
+        .map(str::trim)
+        .unwrap_or("");
+    if title.is_empty() {
+        return super::json_ok_or_bad_request::<&str>(Err(
+            "工单标题（title）不能为空",
+        ));
     }
+    let description = body
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(title);
+    let kind = body
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("simple");
+    let policy = match ha_operators::fsm::classify_ticket_dispatch_kind(kind) {
+        Ok(p) => p,
+        Err(msg) => return super::json_ok_or_bad_request::<String>(Err(msg)),
+    };
+    let normalized_bug_ids: Vec<String> = body
+        .bug_ids
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if policy.require_bug_ids && normalized_bug_ids.is_empty() {
+        return super::json_ok_or_bad_request::<String>(Err(format!(
+            "派发契约拒绝：工程类 Ticket（kind=`{kind}`）必须关联至少一个 Bug/Feature 单号（bugIds）。"
+        )));
+    }
+    let requested_assignee = body
+        .assignee_agent_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    super::json_ok_or_bad_request(
+        st.runtime
+            .create_structured_ticket_with_bugs(
+                target_proj,
+                kind,
+                title,
+                description,
+                requested_assignee,
+                "user",
+                None,
+                &normalized_bug_ids,
+            )
+            .map(|rec| {
+                json!({
+                    "ok": true,
+                    "ticket": st.runtime.project_single_ticket(&rec),
+                })
+            }),
+    )
 }
 
 #[derive(Deserialize)]
@@ -82,14 +144,8 @@ pub async fn get_bugs(
             .search_bugs(pid.as_deref(), &query, kind, include_closed)
             .into_iter()
             .filter(|b| match status_group.as_deref() {
-                Some("active") | Some("open") => !matches!(
-                    b.status,
-                    ha_types::BugStatus::Resolved | ha_types::BugStatus::Closed
-                ),
-                Some("closed") => matches!(
-                    b.status,
-                    ha_types::BugStatus::Resolved | ha_types::BugStatus::Closed
-                ),
+                Some("active") | Some("open") => !b.status.is_closed_like(),
+                Some("closed") => b.status.is_closed_like(),
                 _ => true,
             })
             .collect();

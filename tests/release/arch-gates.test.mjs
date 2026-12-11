@@ -26,16 +26,16 @@ test('gate_no_hardcoded_identities: crates/ business code, prompts, and UI have 
   const rsFiles = walkFiles(path.join(ROOT, 'crates'), ['.rs']);
   const violations = [];
   for (const file of rsFiles) {
-    const rel = path.relative(ROOT, file);
-    if (rel === 'crates/ha-types/src/lib.rs') continue;
-    if (rel.startsWith('crates/ha-runtime/tests/')) continue;
+    const rel = path.relative(ROOT, file).replace(/\\/g, '/');
+    if (rel.startsWith('crates/ha-types/src/')) continue;
+    if (/^crates\/[^/]+\/tests\//.test(rel) || rel.endsWith('_tests.rs')) continue;
     const prod = stripRustTests(fs.readFileSync(file, 'utf8'));
     const lines = prod.split('\n');
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
       if (line.trimStart().startsWith('//')) continue;
       if (/"gp-mvp(:ceo)?"/.test(line) || /:(explicit|implicit|memory|ceo)"/.test(line) || /全局 MVP 总控/.test(line)) {
-        if (rel === 'crates/ha-runtime/src/workspace.rs' && /p\.name == "全局 MVP 总控"/.test(line)) continue;
+        if ((rel === 'crates/ha-runtime/src/workspace.rs' || rel === 'crates/ha-runtime/src/workspace/registry.rs') && /p\.name == "全局 MVP 总控"/.test(line)) continue;
         violations.push(`${rel}:${i + 1}: ${line.trim()}`);
       }
     }
@@ -77,7 +77,13 @@ test('gate_ui_server_route_parity: every /api/ endpoint in docs/ui/api/client.js
   const missing = [];
   for (const raw of clientMatches) {
     const norm = normalize(raw);
-    if (!serverRoutes.has(norm)) missing.push(`${raw} (normalized: ${norm})`);
+    const proxyMatch = norm.match(/^(\/api\/nodes\/\{\}\/proxy)(\/api\/.+)$/);
+    const coveredByProxy = Boolean(
+      proxyMatch
+      && serverRoutes.has(`${proxyMatch[1]}/{}`)
+      && serverRoutes.has(proxyMatch[2]),
+    );
+    if (!serverRoutes.has(norm) && !coveredByProxy) missing.push(`${raw} (normalized: ${norm})`);
   }
   assert.deepEqual(missing, [], `UI api/client.js calls routes missing from ha-server:\n${missing.join('\n')}`);
 });
@@ -363,8 +369,13 @@ test('gate_stage1_and_stage2a_approval_inbox_narrow_port_and_negative_proofs', (
   );
 
   const ticketsRs = stripRustTests(fs.readFileSync(path.join(ROOT, 'crates/ha-runtime/src/tickets.rs'), 'utf8'));
-  const foldBlockMatch = ticketsRs.match(/pub\s+fn\s+apply_ticket_journal_entry[\s\S]*?pub\s+fn\s+fold_ticket_journal[\s\S]*?\n\}/);
-  assert.ok(foldBlockMatch, 'tickets.rs must define pure apply_ticket_journal_entry and fold_ticket_journal');
+  assert.ok(
+    ticketsRs.includes('apply_ticket_journal_entry') && ticketsRs.includes('fold_ticket_journal'),
+    'tickets.rs must re-export apply_ticket_journal_entry and fold_ticket_journal',
+  );
+  const ticketFsmRs = stripRustTests(fs.readFileSync(path.join(ROOT, 'crates/ha-operators/src/fsm/ticket_fsm_op.rs'), 'utf8'));
+  const foldBlockMatch = ticketFsmRs.match(/pub\s+fn\s+apply_ticket_journal_entry[\s\S]*?pub\s+fn\s+fold_ticket_journal[\s\S]*?\n\}/);
+  assert.ok(foldBlockMatch, 'ticket_fsm_op.rs must define pure apply_ticket_journal_entry and fold_ticket_journal');
   assert.deepEqual(checkPureFoldNoIo(foldBlockMatch[0]), []);
 
   // 2. Stage 1 CI trigger & fail-closed checks

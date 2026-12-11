@@ -32,6 +32,8 @@ import {
   isTaskSucceeded,
   isTaskRunning,
   isTaskFailed,
+  isTicketDone,
+  isTicketFailed,
 } from '../operators/op-table.js';
 import {
   isTaskOpEnabled,
@@ -537,9 +539,37 @@ export function renderBoardView(renderArgs) {
     ]
     : [];
 
+  const openTickets = sortNewestFirst(
+    (Array.isArray(agentState?.tickets) ? agentState.tickets : []).filter((tk) => {
+      const st = String(tk?.status || '').toLowerCase();
+      return !isTicketDone(st) && !isTicketFailed(st) && !String(tk?.linkedTaskId || '').trim();
+    }),
+    (tk) => tk.updatedAt || tk.createdAt,
+  );
+  const openTicketsBlockHtml = openTickets.length > 0
+    ? `<details class="sub-card" data-fold-key="board-online:open-tickets" open style="margin-top:8px;">
+        <summary style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600;font-size:13px;">
+          <span>待分诊 / 待派发结构化 Ticket（${openTickets.length}）</span>
+          <span class="board-count-pill">${openTickets.length} 单</span>
+        </summary>
+        <div style="margin-top:8px;display:flex;flex-direction:column;gap:6px;">
+          ${openTickets.slice(0, 12).map((tk) => `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 8px;border-radius:6px;background:rgba(15,23,42,0.4);border:1px solid rgba(148,163,184,0.16);font-size:12px;">
+              <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <code>${esc(tk.ticketId)}</code>
+                <strong>${esc(tk.title || '')}</strong>
+                ${tk.kind ? `<span class="timeline-time-pill">${esc(tk.kind)}</span>` : ''}
+              </span>
+              <button type="button" class="subtle-btn" data-jump-tickets="1">打开 Ticket 账本 →</button>
+            </div>
+          `).join('')}
+        </div>
+      </details>`
+    : '';
+
   const onlineZoneHtml = `
     <section class="board-zone board-zone-online" aria-label="正在运行区">
-      <div class="debug-section-title" style="margin-top:12px;">一、正在运行与待进行（运行中 ${inProgressTasks.length} · 待进行 ${pendingTasks.length}）</div>
+      <div class="debug-section-title" style="margin-top:12px;">一、正在运行与待进行（运行中 ${inProgressTasks.length} · 待进行 ${pendingTasks.length}${openTickets.length > 0 ? ` · 待分诊工单 ${openTickets.length}` : ''}）</div>
       <details class="sub-card" data-board-online-block="running" data-fold-key="board-online:running" open style="margin-top:8px;">
         <summary style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600;font-size:13px;">
           <span>在线运行中（${inProgressTasks.length}）</span>
@@ -570,6 +600,7 @@ export function renderBoardView(renderArgs) {
           })}
         </div>
       </details>
+      ${openTicketsBlockHtml}
     </section>
   `;
 
@@ -579,6 +610,7 @@ export function renderBoardView(renderArgs) {
         ${humanApprovals.length > 0 ? `<span class="board-kpi-pill is-attention">待审批 <strong>${humanApprovals.length}</strong></span>` : ''}
         <span class="board-kpi-pill${inProgressTasks.length > 0 ? ' is-live' : ''}">${inProgressTasks.length > 0 ? '<span class="pulse-dot"></span>' : ''}运行中 <strong>${inProgressTasks.length}</strong></span>
         ${pendingTasks.length > 0 ? `<span class="board-kpi-pill">待进行 <strong>${pendingTasks.length}</strong></span>` : ''}
+        ${openTickets.length > 0 ? `<span class="board-kpi-pill">待分诊工单 <strong>${openTickets.length}</strong></span>` : ''}
         ${runningDesigns.length > 0 ? `<span class="board-kpi-pill is-design-live"><span class="pulse-dot"></span>Design <strong>运行 ${runningDesigns.length}</strong></span>` : ''}
         ${waitingDesigns.length > 0 ? `<span class="board-kpi-pill">Design <strong>待介入 ${waitingDesigns.length}</strong></span>` : ''}
         ${hasDesigns && runningDesigns.length === 0 && waitingDesigns.length === 0 ? `<span class="board-kpi-pill">Design <strong>${completedDesigns.length}</strong></span>` : ''}
@@ -661,6 +693,14 @@ export function renderBoardView(renderArgs) {
         ev.preventDefault();
         if (typeof targetContentEl._boardClosePanel === 'function') {
           targetContentEl._boardClosePanel();
+        }
+        return;
+      }
+      const jumpTicketsEl = ev.target?.closest?.('[data-jump-tickets]');
+      if (jumpTicketsEl) {
+        ev.preventDefault();
+        if (typeof targetContentEl._boardOpenPanel === 'function') {
+          void targetContentEl._boardOpenPanel('tickets');
         }
         return;
       }

@@ -593,7 +593,7 @@ impl KernelRuntime {
             session.goal,
             excerpt
         );
-        let target_explicit = format!("{}:explicit", session.project_id);
+        let target_explicit = ha_types::default_explicit_agent_for_project(&session.project_id);
         let ticket = self.create_structured_ticket(
             &session.project_id,
             "feature",

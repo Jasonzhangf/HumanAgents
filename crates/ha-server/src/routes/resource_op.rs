@@ -1,6 +1,6 @@
 //! Unified FSM-driven Resource Operation Endpoint: `POST /api/op/{resource}/{id}`.
 //!
-//! Single HTTP entry point for domain object actions (`task`, `bug`, `design`, `memory`, `patrol`),
+//! Single HTTP entry point for domain object actions (`task`, `ticket`, `bug`, `design`, `memory`, `patrol`),
 //! driven by the static declarative `RESOURCE_OP_ROUTES` table (`@table:routes`).
 
 use super::api::compact_projected_task;
@@ -208,6 +208,129 @@ fn op_bug_update(st: AppState, id: String, body: Value) -> RouteFuture {
     })
 }
 
+fn op_bug_dispatch_ticket(st: AppState, id: String, body: Value) -> RouteFuture {
+    sync_resp(|| {
+        let actor = body
+            .get("actor")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("user");
+        super::json_ok_or_bad_request(st.runtime.dispatch_bugs_to_explicit(&[id], actor))
+    })
+}
+
+fn parse_ticket_status_strict(raw: &str) -> Result<ha_types::TicketStatus, String> {
+    let norm = raw.trim().to_ascii_lowercase();
+    match serde_json::from_value::<ha_types::TicketStatus>(Value::String(norm)) {
+        Ok(ha_types::TicketStatus::Unknown) | Err(_) => {
+            Err(format!("unknown ticket status: `{raw}`"))
+        }
+        Ok(st) => Ok(st),
+    }
+}
+
+fn op_ticket_triage(st: AppState, id: String, body: Value) -> RouteFuture {
+    sync_resp(|| {
+        let note = body.get("note").and_then(|v| v.as_str());
+        super::json_ok_or_bad_request(
+            st.runtime
+                .update_structured_ticket(&id, "user", Some(ha_types::TicketStatus::Triaged), None, note)
+                .map(|rec| json!({ "ok": true, "ticket": st.runtime.project_single_ticket(&rec) })),
+        )
+    })
+}
+
+fn op_ticket_start_progress(st: AppState, id: String, body: Value) -> RouteFuture {
+    sync_resp(|| {
+        let linked = body.get("linkedTaskId").and_then(|v| v.as_str());
+        let note = body.get("note").and_then(|v| v.as_str());
+        super::json_ok_or_bad_request(
+            st.runtime
+                .update_structured_ticket(&id, "user", Some(ha_types::TicketStatus::InProgress), linked, note)
+                .map(|rec| json!({ "ok": true, "ticket": st.runtime.project_single_ticket(&rec) })),
+        )
+    })
+}
+
+fn op_ticket_update(st: AppState, id: String, body: Value) -> RouteFuture {
+    sync_resp(|| {
+        let status = match body
+            .get("status")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => match parse_ticket_status_strict(raw) {
+                Ok(st_val) => Some(st_val),
+                Err(msg) => return super::json_ok_or_bad_request::<String>(Err(msg)),
+            },
+            None => None,
+        };
+        let linked = body.get("linkedTaskId").and_then(|v| v.as_str());
+        let note = body.get("note").and_then(|v| v.as_str());
+        super::json_ok_or_bad_request(
+            st.runtime
+                .update_structured_ticket(&id, "user", status, linked, note)
+                .map(|rec| json!({ "ok": true, "ticket": st.runtime.project_single_ticket(&rec) })),
+        )
+    })
+}
+
+fn op_ticket_resolve(st: AppState, id: String, body: Value) -> RouteFuture {
+    sync_resp(|| {
+        let Some(resolution) = body
+            .get("resolution")
+            .or_else(|| body.get("summary"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return super::json_ok_or_bad_request::<&str>(Err(
+                "missing required `resolution` field for ticket/resolve",
+            ));
+        };
+        super::json_ok_or_bad_request(
+            st.runtime
+                .resolve_or_reject_ticket(&id, "user", false, resolution)
+                .map(|rec| json!({ "ok": true, "ticket": st.runtime.project_single_ticket(&rec) })),
+        )
+    })
+}
+
+fn op_ticket_reject(st: AppState, id: String, body: Value) -> RouteFuture {
+    sync_resp(|| {
+        let Some(reason) = body
+            .get("reason")
+            .or_else(|| body.get("resolution"))
+            .or_else(|| body.get("summary"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return super::json_ok_or_bad_request::<&str>(Err(
+                "missing required `reason` field for ticket/reject",
+            ));
+        };
+        super::json_ok_or_bad_request(
+            st.runtime
+                .resolve_or_reject_ticket(&id, "user", true, reason)
+                .map(|rec| json!({ "ok": true, "ticket": st.runtime.project_single_ticket(&rec) })),
+        )
+    })
+}
+
+fn op_ticket_audit(st: AppState, id: String, body: Value) -> RouteFuture {
+    sync_resp(|| {
+        let focus = body.get("focus").and_then(|v| v.as_str());
+        super::json_created_or_bad_request(
+            st.runtime
+                .create_ticket_audit(&id, focus)
+                .map(|task| json!({ "ok": true, "task": task })),
+        )
+    })
+}
+
 fn op_design_stop(st: AppState, id: String, _body: Value) -> RouteFuture {
     sync_resp(|| {
         super::json_ok_or_bad_request(st.runtime.stop_design_session(&id).map(|s| {
@@ -321,9 +444,17 @@ pub static RESOURCE_OP_ROUTES: &[ResourceOpRouteRow] = &[
     ResourceOpRouteRow { route: "task.inspect_stall", handler: op_task_inspect_stall },
     ResourceOpRouteRow { route: "task.audit", handler: op_task_audit },
     ResourceOpRouteRow { route: "task.audit_rework", handler: op_task_audit_rework },
+    ResourceOpRouteRow { route: "ticket.triage", handler: op_ticket_triage },
+    ResourceOpRouteRow { route: "ticket.start_progress", handler: op_ticket_start_progress },
+    ResourceOpRouteRow { route: "ticket.update", handler: op_ticket_update },
+    ResourceOpRouteRow { route: "ticket.resolve", handler: op_ticket_resolve },
+    ResourceOpRouteRow { route: "ticket.reject", handler: op_ticket_reject },
+    ResourceOpRouteRow { route: "ticket.audit", handler: op_ticket_audit },
     ResourceOpRouteRow { route: "bug.reopen", handler: op_bug_reopen },
     ResourceOpRouteRow { route: "bug.review", handler: op_bug_review },
+    ResourceOpRouteRow { route: "bug.audit", handler: op_bug_review },
     ResourceOpRouteRow { route: "bug.update", handler: op_bug_update },
+    ResourceOpRouteRow { route: "bug.dispatch_ticket", handler: op_bug_dispatch_ticket },
     ResourceOpRouteRow { route: "design.stop", handler: op_design_stop },
     ResourceOpRouteRow { route: "design.finalize", handler: op_design_finalize },
     ResourceOpRouteRow { route: "design.continue", handler: op_design_continue },
@@ -359,5 +490,151 @@ pub async fn post_resource_op(
         None => super::json_ok_or_bad_request::<String>(Err(format!(
             "unsupported resource operation: {resource}/{op}"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+    use axum::http::StatusCode;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use ha_runtime::KernelRuntime;
+    use std::sync::Arc;
+
+    async fn decode_resp(resp: Response) -> (StatusCode, Value) {
+        let status = resp.status();
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let val: Value = serde_json::from_slice(&bytes).unwrap();
+        (status, val)
+    }
+
+    #[tokio::test]
+    async fn unified_ticket_and_bug_resource_ops_and_form_validation_work_end_to_end() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-res-op-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let proj_dir = dir.join("proj");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.join("data")),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let ws = rt.create_workspace("op-ws", &proj_dir.to_string_lossy());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+        let st = AppState {
+            runtime: Arc::clone(&rt),
+            ui_root: None,
+            auth: Arc::new(crate::auth::AllowAllPolicy),
+        };
+
+        // 1. Engineering Ticket form without bugIds must fail-closed (400 Bad Request)
+        let bad_form: super::super::tickets_bugs::TicketBody = serde_json::from_value(json!({
+            "kind": "feature",
+            "title": "Unanchored feature"
+        }))
+        .unwrap();
+        let (st_bad, body_bad) = decode_resp(
+            super::super::tickets_bugs::post_agent_ticket(
+                State(st.clone()),
+                AxumPath(explicit_key.clone()),
+                Json(bad_form),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_bad, StatusCode::BAD_REQUEST);
+        assert!(body_bad["error"].as_str().unwrap_or("").contains("bugIds"));
+
+        // 2. Simple Ticket form succeeds and returns FSM-computed availableOperations
+        let ok_form: super::super::tickets_bugs::TicketBody = serde_json::from_value(json!({
+            "kind": "simple",
+            "title": "Check prompt cache stats",
+            "description": "Read-only verification",
+            "assigneeAgentKey": explicit_key
+        }))
+        .unwrap();
+        let (st_ok, body_ok) = decode_resp(
+            super::super::tickets_bugs::post_agent_ticket(
+                State(st.clone()),
+                AxumPath(explicit_key.clone()),
+                Json(ok_form),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_ok, StatusCode::OK);
+        let tkt_id = body_ok["ticket"]["ticketId"].as_str().unwrap().to_string();
+        let ops = body_ok["ticket"]["availableOperations"].as_array().unwrap();
+        assert!(ops.iter().any(|o| o["op"] == "triage" && o["enabled"] == true));
+        assert!(ops.iter().any(|o| o["op"] == "audit" && o["enabled"] == true));
+
+        // 3. Unified /api/op/ticket/{id} triage + resolve
+        let (st_tri, body_tri) = decode_resp(
+            post_resource_op(
+                State(st.clone()),
+                AxumPath(("ticket".into(), tkt_id.clone())),
+                Json(json!({ "op": "triage", "note": "triaged via form" })),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_tri, StatusCode::OK);
+        assert_eq!(body_tri["ticket"]["status"], "triaged");
+
+        let (st_res, body_res) = decode_resp(
+            post_resource_op(
+                State(st.clone()),
+                AxumPath(("ticket".into(), tkt_id.clone())),
+                Json(json!({ "op": "resolve", "resolution": "verified cache prefix" })),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_res, StatusCode::OK);
+        assert_eq!(body_res["ticket"]["status"], "resolved");
+
+        // 4. Unified /api/op/bug/{id} update -> reopen
+        let bug = rt
+            .create_bug(
+                Some(&proj_id),
+                ha_types::BugKind::Bug,
+                "Bug op route check",
+                "desc",
+                Some("p1"),
+                Some("user"),
+                vec![],
+                vec![],
+                "user",
+            )
+            .unwrap();
+        let (st_bup, _) = decode_resp(
+            post_resource_op(
+                State(st.clone()),
+                AxumPath(("bug".into(), bug.bug_id.clone())),
+                Json(json!({ "op": "update", "status": "closed", "resolution": "done" })),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_bup, StatusCode::OK);
+
+        let (st_bre, body_bre) = decode_resp(
+            post_resource_op(
+                State(st.clone()),
+                AxumPath(("bug".into(), bug.bug_id.clone())),
+                Json(json!({ "op": "reopen", "reason": "regression" })),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_bre, StatusCode::OK);
+        assert_eq!(body_bre["bug"]["status"], "reopened");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

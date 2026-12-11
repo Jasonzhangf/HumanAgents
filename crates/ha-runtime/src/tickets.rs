@@ -248,6 +248,53 @@ impl KernelRuntime {
         )
     }
 
+    /// Projects a `TicketRecord` into JSON enriched with FSM-computed `availableOperations`.
+    pub fn project_ticket_with_ops(
+        &self,
+        rec: &TicketRecord,
+        live_task_ids: &std::collections::HashSet<String>,
+    ) -> Value {
+        let has_live_linked_task = rec
+            .linked_task_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some_and(|ltid| live_task_ids.contains(ltid));
+        let has_valid_ok_review = rec.review_receipts.last().is_some_and(|latest| {
+            latest.verdict == "ok"
+                && latest
+                    .report_path
+                    .as_deref()
+                    .is_some_and(|rp| ha_operators::review_op::validate_review_report_file(rp).is_ok())
+        });
+        let ops = ha_operators::fsm::enabled_ticket_operations(
+            rec,
+            has_live_linked_task,
+            has_valid_ok_review,
+        );
+        let mut val = json!(rec);
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("availableOperations".into(), json!(ops));
+        }
+        val
+    }
+
+    pub fn project_single_ticket(&self, rec: &TicketRecord) -> Value {
+        let live_task_ids: std::collections::HashSet<String> = {
+            let st = self.read_state();
+            st.tasks
+                .values()
+                .filter(|t| {
+                    !t.archived
+                        && t.stage != Some(TaskStage::Closed)
+                        && Self::effective_task_status_in_state(&st, t).is_in_flight()
+                })
+                .map(|t| t.task_id.clone())
+                .collect()
+        };
+        self.project_ticket_with_ops(rec, &live_task_ids)
+    }
+
     /// Returns `true` iff `snap` is a shared long-lived Explicit or CEO conversational Main Session
     /// (which handles intake/triage across many tickets and MUST NEVER be bound as a 1:1 `linked_task_id`).
     pub(crate) fn is_shared_main_session_task(snap: &ha_types::TaskSnapshot) -> bool {

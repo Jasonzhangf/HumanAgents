@@ -3,14 +3,13 @@
  * call-chain stall diagnosis, and one-click supervisor inspection controls.
  */
 
+import { resolveProjectAgentKey } from '../state/store.js';
 import { esc, formatOwnerLabel } from './task-tree.js';
 import {
-  isTaskQueued,
-  isTaskReadyForReview,
-  isTaskRunning,
   isTaskTerminal,
-  isTaskWaitingOrBlocked,
+  resolveBoardLane,
 } from './op-table.js';
+export { resolveBoardLane };
 
 export const STALL_SUSPECT_SECS = 300;
 const LIVE_STATUSES = new Set(['running', 'queued', 'created']);
@@ -146,7 +145,9 @@ export function resolveCallChainStall(task, allTasks = [], thresholdSecs = STALL
   if (idleSecs === null || idleSecs < thresholdSecs) return null;
 
   const projId = String(task.projectId || '').trim();
-  const explicitTarget = projId && projId !== 'global' ? `${projId}:explicit` : 'global:ceo';
+  const explicitTarget = projId && projId !== 'global'
+    ? resolveProjectAgentKey(projId, 'explicit')
+    : resolveProjectAgentKey('global', 'ceo');
   const superiorTarget = (task.creatorId && task.creatorId !== 'user' && task.creatorId !== (task.currentOwner || task.agentKey))
     ? task.creatorId
     : explicitTarget;
@@ -205,7 +206,7 @@ export function renderStallDiagnosisBannerHtml(task, allTasks = [], { compact = 
   const clock = formatClockHHMM(diag.stalledSince);
   const sameTarget = !diag.superiorTarget || diag.superiorTarget === diag.explicitTarget;
   const superiorLabel = formatOwnerLabel(diag.superiorTarget || diag.explicitTarget);
-  const explicitLabel = formatOwnerLabel(diag.explicitTarget || 'global:ceo');
+  const explicitLabel = formatOwnerLabel(diag.explicitTarget || resolveProjectAgentKey('global', 'ceo'));
   const dispatchBtnsHtml = sameTarget
     ? `<button type="button" class="subtle-btn stall-dispatch-btn" data-inspect-stall-task="${esc(task.taskId)}" data-inspect-target="explicit" title="立即通知 ${esc(explicitLabel)} 检查该任务并决定纠偏/重启">一键派发 ${esc(explicitLabel)} 检查</button>`
     : `<button type="button" class="subtle-btn stall-dispatch-btn" data-inspect-stall-task="${esc(task.taskId)}" data-inspect-target="superior" title="派发给直属上级（${esc(superiorLabel)}）检查">派发上级检查</button>
@@ -264,12 +265,4 @@ export function getTaskOpDisabledReason(task, opName) {
   return found && !found.enabled && found.reason ? String(found.reason) : '';
 }
 
-export function resolveBoardLane(task) {
-  if (task?.boardLane) return String(task.boardLane);
-  if (task?.archived) return 'archived';
-  if (task?.stage === 'closed') return 'completed';
-  if (isTaskRunning(task)) return 'running';
-  if (isTaskQueued(task) || isTaskWaitingOrBlocked(task)) return 'waiting';
-  if (isTaskReadyForReview(task)) return 'ready_for_review';
-  return 'completed';
-}
+

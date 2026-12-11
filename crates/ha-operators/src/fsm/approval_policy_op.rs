@@ -664,7 +664,7 @@ pub const APPROVAL_AUTHORITY_TABLE: &[ApprovalPolicyRule] = &[
         trigger: ApprovalTrigger::AskAgent,
         route: ApprovalRouteTarget::GlobalCeo,
         requires_human: false,
-        rationale: "远端 local_president 可通过 ask.agent 上报主控 global:ceo",
+        rationale: "远端 local_president 可通过 ask.agent 上报全局 CEO 主控",
     },
     ApprovalPolicyRule {
         role: ConsoleAgentRole::Ceo,
@@ -701,14 +701,14 @@ pub const APPROVAL_AUTHORITY_TABLE: &[ApprovalPolicyRule] = &[
         trigger: ApprovalTrigger::AskUser,
         route: ApprovalRouteTarget::Human,
         requires_human: true,
-        rationale: "显式 Agent 发起的 ask.user / 人类审批直达 human，严禁转抛 global:ceo",
+        rationale: "显式 Agent 发起的 ask.user / 人类审批直达 human，严禁转抛全局 CEO 节点",
     },
     ApprovalPolicyRule {
         role: ConsoleAgentRole::Explicit,
         trigger: ApprovalTrigger::AskAgent,
         route: ApprovalRouteTarget::GlobalCeo,
         requires_human: false,
-        rationale: "仅跨项目协调需要 CEO 裁决时使用 ask.agent 上报 global:ceo",
+        rationale: "仅跨项目协调需要 CEO 裁决时使用 ask.agent 上报全局 CEO 节点",
     },
     ApprovalPolicyRule {
         role: ConsoleAgentRole::Explicit,

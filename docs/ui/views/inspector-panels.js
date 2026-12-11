@@ -19,6 +19,7 @@ import { renderMarkdown } from '../operators/checkpoint-view.js';
 import { deferIfEditing } from '../operators/render-guard.js';
 import { commitUiStateDelta } from '../operators/ui-state-dag.js';
 import {
+  TICKET_KIND_FORM_META,
   isBugClosed,
   isBugDispatchable,
   isBugInProgress,
@@ -29,8 +30,10 @@ import {
   isTicketDone,
   isTicketFailed,
   renderOpButtons,
+  resolveAutoDispatchPhaseMeta,
   resolveTaskCardStatusClass,
   resolveTicketCardClass,
+  resolveTicketKindFormMeta,
 } from '../operators/op-table.js';
 import {
   isShellWrapperTool,
@@ -59,6 +62,14 @@ function stopTracePollLoop() {
   if (activeTracePollTimer) {
     clearInterval(activeTracePollTimer);
     activeTracePollTimer = null;
+  }
+}
+
+let activeAutoDispatchTimer = null;
+function stopAutoDispatchCountdownLoop() {
+  if (activeAutoDispatchTimer) {
+    clearInterval(activeAutoDispatchTimer);
+    activeAutoDispatchTimer = null;
   }
 }
 
@@ -128,6 +139,7 @@ export function closePanel({ sidePanelEl, agentTabPanelEl, agentSessionEl, debug
     sidePanelEl.classList.add('hidden');
     return;
   }
+  stopAutoDispatchCountdownLoop();
   stopBrowserStreamLoop();
   state.activePanel = null;
   sidePanelEl.classList.add('hidden');
@@ -165,6 +177,7 @@ export async function openPanel(kind, taskId, els) {
   }
   if (kind !== 'trace' && !isSameMainTab) stopTracePollLoop();
   if (kind !== 'browser' && !isSideOverlayOnMainTab && !isSameMainTab) stopBrowserStreamLoop();
+  if (kind !== 'bugs' && !isSideOverlayOnMainTab && !isSameMainTab) stopAutoDispatchCountdownLoop();
   if (kind === 'doc') {
     const docReq = (taskId && typeof taskId === 'object') ? taskId : { path: String(taskId || ''), cwd: '' };
     state.activeDocPreview = docReq;
@@ -247,7 +260,7 @@ export async function openPanel(kind, taskId, els) {
 
   if (kind === 'design') {
     const { proj } = findCurrentSelection();
-    const pid = proj?.id || state.projId || 'gp-mvp';
+    const pid = proj?.id || state.projId || 'global';
     targetTitleEl.textContent = 'Design · 多模型协同设计群聊';
     const existingShell = targetContentEl.querySelector('.design-shell');
     if (existingShell && existingShell.dataset.projectId === pid) {
@@ -706,7 +719,15 @@ export async function openPanel(kind, taskId, els) {
           </div>
           ${reviewReceiptsHtml}
           ${resolution ? `<details style="margin-top:6px;font-size:12px;"><summary style="cursor:pointer;color:var(--muted);">查看结案 / 处理摘要</summary><div style="white-space:pre-wrap;margin-top:4px;color:var(--text);line-height:1.5;">${esc(resolution)}</div></details>` : ''}
-          ${linkedTask ? `<div class="flow-box-actions"><button type="button" class="subtle-btn" data-open-callchain-task="${esc(linkedTask.taskId)}">查看框图调用链</button><button type="button" class="subtle-btn" data-jump-callchain-task="${esc(linkedTask.taskId)}">进入会话 →</button></div>` : ''}
+          <div class="flow-box-actions" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            ${linkedTask ? `<button type="button" class="subtle-btn" data-open-callchain-task="${esc(linkedTask.taskId)}">查看框图调用链</button><button type="button" class="subtle-btn" data-jump-callchain-task="${esc(linkedTask.taskId)}">进入会话 →</button>` : ''}
+            ${renderOpButtons(tk, [
+              { op: 'triage', label: '分诊接单', cls: 'subtle-btn', attrs: `data-ticket-triage="${esc(tk.ticketId)}"` },
+              { op: 'resolve', label: '标记解决', cls: 'subtle-btn', attrs: `data-ticket-resolve="${esc(tk.ticketId)}"`, showDisabled: !isTicketDone(tk) },
+              { op: 'reject', label: '驳回关闭', cls: 'subtle-btn danger-btn', attrs: `data-ticket-reject="${esc(tk.ticketId)}"` },
+              { op: 'audit', label: '深度审计', cls: 'subtle-btn', attrs: `data-ticket-audit="${esc(tk.ticketId)}"` },
+            ])}
+          </div>
         </div>
       `;
     }).join('');
@@ -753,9 +774,23 @@ export async function openPanel(kind, taskId, els) {
         <button type="button" class="dash-seg-btn${ticketStatusFilter === 'failed' ? ' is-active' : ''}" data-ticket-status-filter="failed">失败/受阻 (${failedTicketCnt})</button>
       </span>
     </div>`;
+    const kindOptionsHtml = TICKET_KIND_FORM_META.map((row) => (
+      `<option value="${esc(row.kind)}">${esc(row.label)}</option>`
+    )).join('');
     const nextTicketsHtml = [
       `<div class="sub-card"><strong>当前寻址</strong><span class="agent-addr-pill">${esc(ticketAddr)}</span></div>`,
-      `<form class="waiting-form" id="panel-ticket-form"><input type="text" placeholder="新增 Ticket..." required /><button type="submit" class="send-btn">建单</button></form>`,
+      `<form class="sub-card" id="panel-ticket-form" style="display:flex;flex-direction:column;gap:8px;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <select id="panel-ticket-kind" class="bug-select" aria-label="工单分类">${kindOptionsHtml}</select>
+          <input type="text" id="panel-ticket-title" placeholder="工单标题..." style="flex:1;min-width:180px;" required />
+          <input type="text" id="panel-ticket-bug-ids" placeholder="关联 Bug/Feature 单号（逗号分隔，工程类必填）" style="min-width:220px;" />
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <input type="text" id="panel-ticket-desc" placeholder="补充说明 / 验收约束（可选）" style="flex:1;" />
+          <button type="submit" class="send-btn">表单建单</button>
+        </div>
+        <div id="panel-ticket-form-error" class="muted" style="font-size:11.5px;color:#fca5a5;display:none;"></div>
+      </form>`,
       totalTicketCount > 0
         ? `${ticketFilterBarHtml}${combinedHtml ? `<div class="timeline-list">${combinedHtml}</div>` : '<div class="muted" style="font-size:12px;">当前筛选下暂无 Ticket</div>'}`
         : '<div class="muted" style="font-size:12px;">当前作用域暂无结构化 Ticket 协作单</div>',
@@ -781,13 +816,107 @@ export async function openPanel(kind, taskId, els) {
           }
         });
       });
+      targetContentEl.querySelectorAll('button[data-ticket-triage]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const tid = btn.getAttribute('data-ticket-triage');
+          if (!tid) return;
+          btn.disabled = true;
+          try {
+            await apiClient.triageTicket(tid, '人工从 Ticket 账本确认分诊');
+          } catch (err) {
+            window.alert(`分诊失败：${err?.message || err}`);
+          }
+          delete targetContentEl.dataset.lastTicketsHtml;
+          await openPanel('tickets', taskId, els);
+        });
+      });
+      targetContentEl.querySelectorAll('button[data-ticket-resolve]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const tid = btn.getAttribute('data-ticket-resolve');
+          if (!tid) return;
+          const resNote = window.prompt('请输入工单结案摘要（必填）：', '人工验收通过，确认结案');
+          if (!resNote || !resNote.trim()) return;
+          btn.disabled = true;
+          try {
+            await apiClient.resolveTicket(tid, resNote.trim());
+          } catch (err) {
+            window.alert(`结案被状态机拦截：${err?.message || err}`);
+          }
+          delete targetContentEl.dataset.lastTicketsHtml;
+          await openPanel('tickets', taskId, els);
+        });
+      });
+      targetContentEl.querySelectorAll('button[data-ticket-reject]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const tid = btn.getAttribute('data-ticket-reject');
+          if (!tid) return;
+          const reason = window.prompt('请输入驳回/关闭原因（必填）：', '人工从 Ticket 账本驳回关闭');
+          if (!reason || !reason.trim()) return;
+          btn.disabled = true;
+          try {
+            await apiClient.rejectTicket(tid, reason.trim());
+          } catch (err) {
+            window.alert(`驳回失败：${err?.message || err}`);
+          }
+          delete targetContentEl.dataset.lastTicketsHtml;
+          await openPanel('tickets', taskId, els);
+        });
+      });
+      targetContentEl.querySelectorAll('button[data-ticket-audit]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const tid = btn.getAttribute('data-ticket-audit');
+          if (!tid) return;
+          btn.disabled = true;
+          btn.textContent = '启动审计中...';
+          try {
+            await apiClient.auditTicket(tid);
+          } catch (err) {
+            window.alert(`启动深度审计失败：${err?.message || err}`);
+          }
+          delete targetContentEl.dataset.lastTicketsHtml;
+          await openPanel('tickets', taskId, els);
+        });
+      });
+      const kindSelectEl = document.getElementById('panel-ticket-kind');
+      const bugIdsInputEl = document.getElementById('panel-ticket-bug-ids');
+      const syncTicketFormRule = () => {
+        const meta = resolveTicketKindFormMeta(kindSelectEl?.value);
+        if (bugIdsInputEl) {
+          bugIdsInputEl.required = Boolean(meta.requireBugIds);
+          bugIdsInputEl.placeholder = meta.requireBugIds
+            ? '必填：关联 Bug/Feature 单号（逗号分隔）'
+            : '可选：关联 Bug/Feature 单号';
+        }
+      };
+      kindSelectEl?.addEventListener('change', syncTicketFormRule);
+      syncTicketFormRule();
       document.getElementById('panel-ticket-form')?.addEventListener('submit', async (ev) => {
         ev.preventDefault();
-        const ticket = ev.target.querySelector('input').value.trim();
-        if (!ticket) return;
-        await apiClient.addTicket(agent.key, ticket);
-        targetContentEl.dataset.lastTicketsHtml = '';
-        await openPanel('tickets', taskId, els);
+        const errEl = document.getElementById('panel-ticket-form-error');
+        const kindVal = kindSelectEl?.value || 'simple';
+        const titleVal = document.getElementById('panel-ticket-title')?.value?.trim() || '';
+        const descVal = document.getElementById('panel-ticket-desc')?.value?.trim() || '';
+        const bugIds = String(bugIdsInputEl?.value || '')
+          .split(/[,\s]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (!titleVal) return;
+        try {
+          if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+          await apiClient.addTicket(agent.key, {
+            kind: kindVal,
+            title: titleVal,
+            description: descVal || titleVal,
+            bugIds,
+          });
+          targetContentEl.dataset.lastTicketsHtml = '';
+          await openPanel('tickets', taskId, els);
+        } catch (err) {
+          if (errEl) {
+            errEl.textContent = err?.message || '建单失败';
+            errEl.style.display = 'block';
+          }
+        }
       });
     }
     return;
@@ -819,22 +948,17 @@ export async function openPanel(kind, taskId, els) {
       const nextMs = Number(st.nextEligibleAtMs || 0);
       const inProg = Number(st.inProgressCount || 0);
       const effTarget = Number(st.effectiveThreshold || st.configuredThreshold || 10);
-      const colorMap = {
-        cooldown: { bg: 'rgba(56,189,248,0.14)', border: 'rgba(56,189,248,0.4)', fg: '#7dd3fc' },
-        awaiting_triage: { bg: 'rgba(139,92,246,0.15)', border: 'rgba(139,92,246,0.42)', fg: '#c4b5fd' },
-        ready: { bg: 'rgba(34,197,94,0.14)', border: 'rgba(34,197,94,0.4)', fg: '#86efac' },
-        full: { bg: 'rgba(16,185,129,0.12)', border: 'rgba(16,185,129,0.35)', fg: '#6ee7b7' },
-        degraded_throttled: { bg: 'rgba(245,158,11,0.15)', border: 'rgba(245,158,11,0.45)', fg: '#fcd34d' },
-        outage_paused: { bg: 'rgba(239,68,68,0.15)', border: 'rgba(239,68,68,0.45)', fg: '#fca5a5' },
-        no_candidates: { bg: 'rgba(148,163,184,0.12)', border: 'rgba(148,163,184,0.3)', fg: '#cbd5e1' },
-      };
-      const c = colorMap[phase] || colorMap.no_candidates;
+      const c = resolveAutoDispatchPhaseMeta(phase);
       const countdownAttr = phase === 'cooldown' && nextMs > 0 ? String(nextMs) : '';
       return `<span data-proj-auto-status="${esc(pid)}" data-auto-dispatch-live="1" data-next-eligible-ms="${countdownAttr}" data-in-progress="${String(inProg)}" data-effective-target="${String(effTarget)}" style="font-size:11.5px;margin-left:auto;padding:2px 8px;border-radius:999px;background:${c.bg};border:1px solid ${c.border};color:${c.fg};font-variant-numeric:tabular-nums;white-space:nowrap;">${esc(label)}</span>`;
     };
     const ensureAutoDispatchCountdownTicker = () => {
-      if (window.__haAutoDispatchCountdownTimer) return;
-      window.__haAutoDispatchCountdownTimer = window.setInterval(() => {
+      if (activeAutoDispatchTimer) return;
+      activeAutoDispatchTimer = setInterval(() => {
+        if (state.activePanel !== 'bugs') {
+          stopAutoDispatchCountdownLoop();
+          return;
+        }
         const nodes = document.querySelectorAll('[data-auto-dispatch-live="1"][data-next-eligible-ms]');
         const now = Date.now();
         nodes.forEach((el) => {
@@ -999,7 +1123,7 @@ export async function openPanel(kind, taskId, els) {
                 <div style="font-weight:600;color:#86efac;margin-bottom:6px;">三、筛选排序与闭环链路</div>
                 <ul style="margin:0;padding-left:18px;color:#cbd5e1;">
                   <li>只选取本项目状态为 <code>open</code> 或 <code>reopened</code> 的待处理单据，严格按 <strong>P0 → P1 → P2 → P3</strong> 排序。</li>
-                  <li>调用标准 <code>dispatch_bugs_to_explicit</code> 创建结构化 Ticket 并将 Bug 置为 <code>in_progress</code>，唤醒本项目显式 Agent（<code>&lt;projectId&gt;:explicit</code>）按架构标准审计分发并推进闭环。</li>
+                  <li>调用标准 <code>dispatch_bugs_to_explicit</code> 创建结构化 Ticket 并将 Bug 置为 <code>in_progress</code>，唤醒本项目显式负责人 Agent 按架构标准审计分发并推进闭环。</li>
                 </ul>
               </div>
             `}
@@ -1396,7 +1520,7 @@ export async function openPanel(kind, taskId, els) {
         btn.disabled = true;
         btn.textContent = '派发中...';
         try {
-          const res = await apiClient.dispatchBugs([bid]);
+          const res = await apiClient.dispatchBugOp(bid);
           if (res && res.errorCount > 0 && res.dispatchedCount === 0) {
             const firstErr = res.errors?.[0]?.error || '派发失败';
             window.alert(`派发失败：${firstErr}`);
