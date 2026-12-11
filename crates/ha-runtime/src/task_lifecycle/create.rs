@@ -139,18 +139,24 @@ impl KernelRuntime {
             false,
         );
         if let Some(incoming_tkt) = ticket_id.filter(|s| !s.trim().is_empty()) {
-            // Preserve any existing active ticket_id on the reused Main Session so concurrent
-            // tickets do not clobber earlier ticket lineage.
-            let already_has_tkt = self
+            // Preserve an existing STILL-ACTIVE ticket_id on the reused Main Session so concurrent
+            // live tickets do not clobber earlier active lineage, while advancing `ticketId` cleanly
+            // once any previous bound ticket has already reached a terminal state.
+            let existing_bound = self
                 .state
                 .read()
                 .unwrap_or_else(|e| e.into_inner())
                 .tasks
                 .get(existing_tid)
-                .and_then(|t| t.ticket_id.as_deref())
-                .map(|s| !s.trim().is_empty())
-                .unwrap_or(false);
-            if !already_has_tkt {
+                .and_then(|t| t.ticket_id.clone())
+                .filter(|s| !s.trim().is_empty());
+            let already_has_active_tkt = existing_bound.as_deref().is_some_and(|btid| {
+                btid == incoming_tkt
+                    || self
+                        .get_structured_ticket(btid)
+                        .is_some_and(|t| !t.status.is_terminal())
+            });
+            if !already_has_active_tkt {
                 let mut upd = BTreeMap::new();
                 upd.insert("ticketId".into(), Value::String(incoming_tkt.to_string()));
                 let _ =

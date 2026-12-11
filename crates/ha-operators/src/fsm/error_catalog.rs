@@ -26,7 +26,6 @@ pub enum AgentErrorCode {
     SandboxPathOutsideWorkspace,
     TaskCloseForbidden,
     CrossProjectAccessDenied,
-    PreserveTicketRequiresActiveTicket,
     SubticketRequiresEngineeringTicket,
     BugTicketConservationBlocksTurnEnd,
     ActiveTicketBlocksTurnEnd,
@@ -108,14 +107,6 @@ pub const AGENT_ERROR_CATALOG: &[AgentErrorSpec] = &[
         title: "跨项目作用域越界拒绝",
         why: "除 CEO 外，项目内 Agent 禁止直接读写、派单或路由到其他项目的任务、Ticket 或 Bug",
         next_step: "仅操作本项目内对象；若确需跨项目协作，向目标项目显式 Agent 发起请求或升级给 CEO 协调",
-    },
-    AgentErrorSpec {
-        code: AgentErrorCode::PreserveTicketRequiresActiveTicket,
-        code_str: "HA-ERR-GATE-001",
-        category: AgentErrorCategory::CouplingGate,
-        title: "CrossObjectTable 拒绝（preserveTicket 无活跃承接票）",
-        why: "task.close(preserveTicket=true) 要求名下仍存在未结案的活跃 Ticket，当前没有任何活跃 Ticket 承接",
-        next_step: "若仍需后续执行请先 ticket.create 建票后再关；若工作已全部完成，去掉 preserveTicket=true 正式结案",
     },
     AgentErrorSpec {
         code: AgentErrorCode::SubticketRequiresEngineeringTicket,

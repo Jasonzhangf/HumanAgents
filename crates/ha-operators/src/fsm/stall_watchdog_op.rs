@@ -101,6 +101,79 @@ pub fn enabled_stall_watchdog_ops(state: StallWatchdogState) -> Vec<EnabledOp<St
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StallCandidateDisposition {
+    SkipDelegatedStandby,
+    EvaluateLeafStall,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StallCandidateFacts {
+    pub has_inflight_delegations: bool,
+    pub is_active_turn_in_memory: bool,
+    pub callchain_stalled_leaf_is_self: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StallCandidateRule {
+    pub has_inflight_delegations: Option<bool>,
+    pub is_active_turn_in_memory: Option<bool>,
+    pub callchain_stalled_leaf_is_self: Option<bool>,
+    pub disposition: StallCandidateDisposition,
+    pub rationale: &'static str,
+}
+
+// @table:decisions object=StallCandidateEligibility module=stall-watchdog
+pub const STALL_CANDIDATE_ELIGIBILITY_TABLE: &[StallCandidateRule] = &[
+    StallCandidateRule {
+        has_inflight_delegations: Some(false),
+        is_active_turn_in_memory: None,
+        callchain_stalled_leaf_is_self: None,
+        disposition: StallCandidateDisposition::EvaluateLeafStall,
+        rationale: "无在途子任务或跨项目工单的叶子执行任务由自身承担进展看门狗检测",
+    },
+    StallCandidateRule {
+        has_inflight_delegations: Some(true),
+        is_active_turn_in_memory: Some(false),
+        callchain_stalled_leaf_is_self: None,
+        disposition: StallCandidateDisposition::SkipDelegatedStandby,
+        rationale: "已通过 turn.end 进入委派待命（不在 active 推理池）的父任务绝不触发自唤醒或连坐熔断",
+    },
+    StallCandidateRule {
+        has_inflight_delegations: Some(true),
+        is_active_turn_in_memory: Some(true),
+        callchain_stalled_leaf_is_self: Some(false),
+        disposition: StallCandidateDisposition::SkipDelegatedStandby,
+        rationale: "存在在途子任务且调用链进展正常或卡滞点位于下游叶子子任务时，仅处置下游叶子节点，跳过父任务",
+    },
+    StallCandidateRule {
+        has_inflight_delegations: Some(true),
+        is_active_turn_in_memory: Some(true),
+        callchain_stalled_leaf_is_self: Some(true),
+        disposition: StallCandidateDisposition::EvaluateLeafStall,
+        rationale: "父任务自身仍占着 active 推理槽位且调用链判定卡滞点就是父任务自身（无活跃本地子任务）时执行自愈",
+    },
+];
+
+pub fn evaluate_stall_candidate_eligibility(
+    facts: StallCandidateFacts,
+) -> StallCandidateDisposition {
+    STALL_CANDIDATE_ELIGIBILITY_TABLE
+        .iter()
+        .find(|r| {
+            r.has_inflight_delegations
+                .map_or(true, |v| v == facts.has_inflight_delegations)
+                && r.is_active_turn_in_memory
+                    .map_or(true, |v| v == facts.is_active_turn_in_memory)
+                && r.callchain_stalled_leaf_is_self
+                    .map_or(true, |v| v == facts.callchain_stalled_leaf_is_self)
+        })
+        .map(|r| r.disposition)
+        .unwrap_or(StallCandidateDisposition::EvaluateLeafStall)
+}
+
 pub fn evaluate_stall_watchdog_step(
     idle_secs: i64,
     threshold_secs: u64,
@@ -342,5 +415,29 @@ mod tests {
             evaluate_zombie_coord_step(&exhausted).1,
             ZombieCoordOp::ConvergeFailed
         );
+    }
+
+    #[test]
+    fn stall_candidate_eligibility_table_protects_delegated_parents_from_collateral_self_wake() {
+        for has_inflight_delegations in [false, true] {
+            for is_active_turn_in_memory in [false, true] {
+                for callchain_stalled_leaf_is_self in [false, true] {
+                    let facts = StallCandidateFacts {
+                        has_inflight_delegations,
+                        is_active_turn_in_memory,
+                        callchain_stalled_leaf_is_self,
+                    };
+                    let actual = evaluate_stall_candidate_eligibility(facts);
+                    let expected = if !has_inflight_delegations
+                        || (is_active_turn_in_memory && callchain_stalled_leaf_is_self)
+                    {
+                        StallCandidateDisposition::EvaluateLeafStall
+                    } else {
+                        StallCandidateDisposition::SkipDelegatedStandby
+                    };
+                    assert_eq!(actual, expected, "mismatch for {facts:?}");
+                }
+            }
+        }
     }
 }

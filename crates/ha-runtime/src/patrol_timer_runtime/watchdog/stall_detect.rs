@@ -210,6 +210,7 @@ impl KernelRuntime {
             Option<String>,
             Option<String>,
             bool,
+            bool,
             String,
             String,
         )> = {
@@ -223,7 +224,8 @@ impl KernelRuntime {
                     {
                         return None;
                     }
-                    let waiting_on_timer = !st.active.contains(&t.task_id)
+                    let in_active = st.active.contains(&t.task_id);
+                    let waiting_on_timer = !in_active
                         && st
                             .pending_timers
                             .values()
@@ -242,6 +244,7 @@ impl KernelRuntime {
                         t.creator_id.clone(),
                         t.parent_task_id.clone(),
                         t.subagent_role.is_some(),
+                        in_active,
                         t.title.clone(),
                         t.updated_at.clone(),
                     ))
@@ -250,21 +253,34 @@ impl KernelRuntime {
         };
 
         let mut stalled = Vec::new();
-        for (tid, holder, creator_opt, parent_tid_opt, is_subagent, title, fallback_updated_at) in candidates {
-            if self.has_inflight_delegations(&tid) {
-                if let Some(proj_snap) = self.get_task(&tid) {
-                    let (_, diag_opt) = self.compute_callchain_activity_and_stall_at(
-                        &proj_snap.snapshot,
-                        proj_snap.waiting_on_timer,
-                        stall_threshold_secs,
-                        now,
-                    );
-                    if diag_opt.is_none() {
-                        // Call chain has active child progress (e.g. a child worker running a long
-                        // build/test); never trigger `task.stall_self_wake` on the waiting parent.
-                        continue;
-                    }
-                }
+        for (tid, holder, creator_opt, parent_tid_opt, is_subagent, in_active, title, fallback_updated_at) in candidates {
+            let has_inflight_delegations = self.has_inflight_delegations(&tid);
+            let callchain_stalled_leaf_is_self = if has_inflight_delegations && in_active {
+                self.get_task(&tid)
+                    .map(|proj_snap| {
+                        let (_, diag_opt) = self.compute_callchain_activity_and_stall_at(
+                            &proj_snap.snapshot,
+                            proj_snap.waiting_on_timer,
+                            stall_threshold_secs,
+                            now,
+                        );
+                        diag_opt
+                            .as_ref()
+                            .is_some_and(|d| d.stalled_task_id == tid)
+                    })
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+            if ha_operators::fsm::evaluate_stall_candidate_eligibility(
+                ha_operators::fsm::StallCandidateFacts {
+                    has_inflight_delegations,
+                    is_active_turn_in_memory: in_active,
+                    callchain_stalled_leaf_is_self,
+                },
+            ) == ha_operators::fsm::StallCandidateDisposition::SkipDelegatedStandby
+            {
+                continue;
             }
             let Some((last_dt, last_ts)) =
                 self.last_real_progress_timestamp(&tid, &fallback_updated_at)
@@ -398,6 +414,8 @@ impl KernelRuntime {
             // Tier 2 (table-driven `AbortAndEscalate`): consecutive self-wakes failed -> abort stuck run, log explicit error, and escalate.
             let abort_tx = {
                 let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+                st.active.remove(&tid);
+                st.queue.retain(|id| id != &tid);
                 st.abort_txs.remove(&tid)
             };
             if let Some(tx) = abort_tx {
@@ -1124,6 +1142,111 @@ mod stall_diagnosis_and_recovery_tests {
             "interrupted Explicit Main Session with unfinished task.input MUST recover on restart, got {:?}",
             recovered.snapshot.status
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn delegated_standby_parent_never_self_wakes_or_aborts_when_leaf_child_stalls() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-stall-parent-protect-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws_dir = dir.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("StallProtectWS", &ws_dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+        let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
+
+        let parent = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "父编排任务".into(),
+                    directive: "派发子任务并等待".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    creator_id: Some(explicit_key),
+                    workspace_cwd: Some(ws_dir.display().to_string()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let child = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "卡死的叶子 Worker".into(),
+                    directive: "执行构建".into(),
+                    project_id: Some(proj_id),
+                    parent_task_id: Some(parent.snapshot.task_id.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    creator_id: Some(implicit_key),
+                    subagent_role: Some(ha_types::SubagentRole::Worker),
+                    workspace_cwd: Some(ws_dir.display().to_string()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+
+        let parent_tid = parent.snapshot.task_id.clone();
+        let child_tid = child.snapshot.task_id.clone();
+        let mut st_ev = BTreeMap::new();
+        st_ev.insert("note".into(), Value::String("started".into()));
+        rt.store
+            .append(&rt.store.journal_path(&parent_tid), "task.started", st_ev.clone())
+            .unwrap();
+        rt.store
+            .append(&rt.store.journal_path(&child_tid), "task.started", st_ev)
+            .unwrap();
+        {
+            let p_rebuilt = rt.store.rebuild_task_snapshot(&parent_tid).unwrap();
+            let c_rebuilt = rt.store.rebuild_task_snapshot(&child_tid).unwrap();
+            let mut st = rt.write_state();
+            st.tasks.insert(parent_tid.clone(), p_rebuilt);
+            st.tasks.insert(child_tid.clone(), c_rebuilt);
+            // Even if parent were in `active` or parked in standby, only leaf child may be targeted.
+            st.active.insert(child_tid.clone());
+        }
+
+        let future_now = chrono::Utc::now() + chrono::Duration::seconds(600);
+        // Ticks 1 & 2: self-wake ONLY the stalled leaf child, NEVER the parent.
+        for tick in 1..=2 {
+            let alerted = rt.detect_stalled_active_tasks_at(300, future_now);
+            assert_eq!(
+                alerted,
+                vec![child_tid.clone()],
+                "tick {tick}: only leaf child must be self-woken, never parent"
+            );
+        }
+        // Tick 3: leaf child hits AbortAndEscalate (`stall_aborted`) and wakes parent cleanly.
+        let alerted_3 = rt.detect_stalled_active_tasks_at(300, future_now);
+        assert_eq!(
+            alerted_3,
+            vec![child_tid.clone()],
+            "tick 3: only leaf child must abort, never collateral-kill parent"
+        );
+
+        let parent_entries = rt.store.replay(&rt.store.journal_path(&parent_tid));
+        assert!(
+            !parent_entries.iter().any(|e| e.kind == "task.stall_self_wake"),
+            "delegating parent must receive ZERO task.stall_self_wake entries"
+        );
+        assert!(
+            !parent_entries.iter().any(|e| e.kind == "task.failed"),
+            "delegating parent must NEVER be collateral-aborted into task.failed"
+        );
+        let child_after = rt.get_task(&child_tid).unwrap().snapshot;
+        assert_eq!(child_after.status, TaskStatus::Failed);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

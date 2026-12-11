@@ -4,7 +4,7 @@
 //! transitions. THIS table governs every cross-object coupling invariant so runtime guards,
 //! backend auto-close, and API diagnostics share ONE zero-IO source of truth:
 //! 1. `OBJECT_RELATION_TABLE` — ownership, cardinality, and unidirectional cascade direction.
-//! 2. `CROSS_OBJECT_EXIT_TABLE` — exhaustive conservation rules for `task.close(preserveTicket)`,
+//! 2. `CROSS_OBJECT_EXIT_TABLE` — exhaustive conservation rules for `task.close`,
 //!    `turn.end`, `bug.close`, and `backend_dispatch` auto-close.
 //!
 //! Never patch individual exit/close handlers with ad-hoc `if` branches: update the table row here.
@@ -127,7 +127,7 @@ pub const OBJECT_RELATION_TABLE: &[ObjectRelationRule] = &[
         to_object: "Task",
         cardinality: "1 -> 0..N",
         cascade_direction: "Task -> Ticket (reconcile) & Ticket -> Task (exit conservation)",
-        invariant: "在办 Ticket 必须始终有明确执行权承接方；顶层持票人无在途委派时严禁静默 turn.end 或 preserveTicket 自闭",
+        invariant: "在办 Ticket 必须始终有明确执行权承接方；主会话持未结案无主入站票时严禁静默 turn.end 或 task.close(succeeded) 丢单",
     },
     ObjectRelationRule {
         from_object: "Task",
@@ -142,6 +142,7 @@ pub const OBJECT_RELATION_TABLE: &[ObjectRelationRule] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CrossObjectExitAction {
+    TaskCloseSucceeded,
     TurnEndSucceeded,
     BugCloseOrResolve,
     BackendAutoClose,
@@ -352,6 +353,99 @@ pub fn evaluate_turn_end_conservation_table(
         CrossObjectVerdict::Deny | CrossObjectVerdict::ReturnToCreator => {
             let code = rule.error_code.unwrap_or(
                 super::error_catalog::AgentErrorCode::ExecutionAuthorityUnassigned,
+            );
+            let detail = if let Some(tid) = facts.active_ticket_id {
+                format!("{} (ticketId={tid})", rule.reason)
+            } else {
+                rule.reason.to_string()
+            };
+            Err(super::error_catalog::format_agent_error(code, &detail))
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskCloseTicketConservationFacts<'a> {
+    pub outcome_is_succeeded: bool,
+    pub is_self_shared_main_session: bool,
+    pub has_unsettled_unlinked_inbound_ticket: bool,
+    pub active_ticket_id: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskCloseTicketConservationRule {
+    pub outcome_is_succeeded: Option<bool>,
+    pub is_self_shared_main_session: Option<bool>,
+    pub has_unsettled_unlinked_inbound_ticket: Option<bool>,
+    pub verdict: CrossObjectVerdict,
+    pub error_code: Option<super::error_catalog::AgentErrorCode>,
+    pub reason: &'static str,
+}
+
+/// @table:decisions object=TaskCloseTicketConservation module=cross_object_lifecycle
+/// Exhaustive decision table preventing a shared Explicit/CEO Main Session from closing itself
+/// (`task.close(outcome="succeeded")`) while still holding an unclosed inbound Ticket with no
+/// dedicated `:implicit` execution task linked (`linked_task_id == None`), which would orphan
+/// the inbound Ticket without ever delivering a callback to the issuer.
+pub const TASK_CLOSE_TICKET_CONSERVATION_TABLE: &[TaskCloseTicketConservationRule] = &[
+    TaskCloseTicketConservationRule {
+        outcome_is_succeeded: Some(false),
+        is_self_shared_main_session: None,
+        has_unsettled_unlinked_inbound_ticket: None,
+        verdict: CrossObjectVerdict::Allow,
+        error_code: None,
+        reason: "非 succeeded（如 stopped/failed 止损清理）始终放行关闭任务实例",
+    },
+    TaskCloseTicketConservationRule {
+        outcome_is_succeeded: Some(true),
+        is_self_shared_main_session: Some(false),
+        has_unsettled_unlinked_inbound_ticket: None,
+        verdict: CrossObjectVerdict::Allow,
+        error_code: None,
+        reason: "专职执行任务或子任务的关闭由 reconcile 与父链验收统一处理",
+    },
+    TaskCloseTicketConservationRule {
+        outcome_is_succeeded: Some(true),
+        is_self_shared_main_session: Some(true),
+        has_unsettled_unlinked_inbound_ticket: Some(false),
+        verdict: CrossObjectVerdict::Allow,
+        error_code: None,
+        reason: "主会话名下无未结案无主入站 Ticket（已结案或已委派专职执行任务），允许关闭",
+    },
+    TaskCloseTicketConservationRule {
+        outcome_is_succeeded: Some(true),
+        is_self_shared_main_session: Some(true),
+        has_unsettled_unlinked_inbound_ticket: Some(true),
+        verdict: CrossObjectVerdict::Deny,
+        error_code: Some(super::error_catalog::AgentErrorCode::ActiveTicketBlocksTurnEnd),
+        reason: "[CrossObjectTable 入站工单守恒拒绝结案] 当前主会话绑定的入站 Ticket 尚未结案且无专职执行任务承接，禁止直接 task.close(succeeded) 丢弃工单回执；请先调用 ticket.resolve / ticket.reject 结案回传发起方，或调用 task.create 派发执行任务后再收口。",
+    },
+];
+
+pub fn evaluate_task_close_ticket_conservation_table(
+    facts: TaskCloseTicketConservationFacts<'_>,
+) -> Result<(), String> {
+    let Some(rule) = TASK_CLOSE_TICKET_CONSERVATION_TABLE.iter().find(|r| {
+        matches_opt(r.outcome_is_succeeded, facts.outcome_is_succeeded)
+            && matches_opt(
+                r.is_self_shared_main_session,
+                facts.is_self_shared_main_session,
+            )
+            && matches_opt(
+                r.has_unsettled_unlinked_inbound_ticket,
+                facts.has_unsettled_unlinked_inbound_ticket,
+            )
+    }) else {
+        return Err(format!(
+            "[CrossObjectTable Fail-Closed] 未覆盖的 task.close 工单守恒组合：{facts:?}"
+        ));
+    };
+    match rule.verdict {
+        CrossObjectVerdict::Allow => Ok(()),
+        CrossObjectVerdict::Deny | CrossObjectVerdict::ReturnToCreator => {
+            let code = rule.error_code.unwrap_or(
+                super::error_catalog::AgentErrorCode::ActiveTicketBlocksTurnEnd,
             );
             let detail = if let Some(tid) = facts.active_ticket_id {
                 format!("{} (ticketId={tid})", rule.reason)
@@ -978,9 +1072,23 @@ pub fn export_cross_object_coupling_table_json() -> Value {
         })
         .collect();
     let mermaid = "flowchart TD\n  Bug[\"Bug / Feature 档案\"] -->|\"1 -> 0..N 拆解承接\"| Ticket[\"Ticket 协作工单\"]\n  Ticket -->|\"1 -> 0..N 派发执行\"| Task[\"Task 执行实例\"]\n  Task -->|\"N -> 1 纯查表投影\"| Board[\"Board 泳道视图（只读）\"]\n  Task -->|\"单向收敛 reconcile\"| Ticket\n  Ticket -->|\"无活跃票才可结案\"| Bug\n  Ticket -->|\"退出执行权守恒\"| Task\n";
+    let task_close_rows: Vec<Value> = TASK_CLOSE_TICKET_CONSERVATION_TABLE
+        .iter()
+        .map(|r| {
+            json!({
+                "action": CrossObjectExitAction::TaskCloseSucceeded,
+                "outcomeIsSucceeded": r.outcome_is_succeeded,
+                "isSelfSharedMainSession": r.is_self_shared_main_session,
+                "hasUnsettledUnlinkedInboundTicket": r.has_unsettled_unlinked_inbound_ticket,
+                "verdict": r.verdict,
+                "reason": r.reason,
+            })
+        })
+        .collect();
     json!({
         "ok": true,
         "relations": OBJECT_RELATION_TABLE,
+        "taskCloseConservationRules": task_close_rows,
         "turnEndConservationRules": turn_end_rows,
         "backendAutoCloseRules": backend_close_rows,
         "taskOutcomeNotificationRules": outcome_notify_rows,
@@ -1128,7 +1236,38 @@ mod tests {
     }
 
     #[test]
+    fn task_close_ticket_conservation_table_covers_all_8_boolean_combinations() {
+        for outcome_is_succeeded in [false, true] {
+            for is_self_shared_main_session in [false, true] {
+                for has_unsettled_unlinked_inbound_ticket in [false, true] {
+                    let facts = TaskCloseTicketConservationFacts {
+                        outcome_is_succeeded,
+                        is_self_shared_main_session,
+                        has_unsettled_unlinked_inbound_ticket,
+                        active_ticket_id: has_unsettled_unlinked_inbound_ticket
+                            .then_some("tkt-inbound-1"),
+                    };
+                    let res = evaluate_task_close_ticket_conservation_table(facts);
+                    let expected_deny = outcome_is_succeeded
+                        && is_self_shared_main_session
+                        && has_unsettled_unlinked_inbound_ticket;
+                    assert_eq!(res.is_err(), expected_deny, "mismatch for {facts:?}: {res:?}");
+                    if expected_deny {
+                        let err = res.unwrap_err();
+                        assert!(err.contains("HA-ERR-GATE-004") && err.contains("tkt-inbound-1"));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn all_deny_rows_declare_error_code_in_table() {
+        for r in TASK_CLOSE_TICKET_CONSERVATION_TABLE {
+            if matches!(r.verdict, CrossObjectVerdict::Deny | CrossObjectVerdict::ReturnToCreator) {
+                assert!(r.error_code.is_some(), "TASK_CLOSE_TICKET_CONSERVATION_TABLE deny row missing error_code");
+            }
+        }
         for r in TURN_END_CONSERVATION_TABLE {
             if matches!(r.verdict, CrossObjectVerdict::Deny | CrossObjectVerdict::ReturnToCreator) {
                 assert!(r.error_code.is_some(), "TURN_END_CONSERVATION_TABLE deny row missing error_code");

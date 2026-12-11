@@ -58,6 +58,25 @@ impl KernelRuntime {
         out
     }
 
+    pub(crate) fn get_structured_ticket(&self, ticket_id: &str) -> Option<TicketRecord> {
+        let needle = ticket_id.trim();
+        if needle.is_empty() {
+            return None;
+        }
+        let path = self.tickets_journal_path();
+        let stamp = Self::file_stamp(&path)?;
+        if let Some((cached_stamp, cached)) =
+            &*self.tickets_cache.read().unwrap_or_else(|e| e.into_inner())
+        {
+            if *cached_stamp == stamp {
+                return cached.iter().find(|t| t.ticket_id == needle).cloned();
+            }
+        }
+        self.list_structured_tickets(None)
+            .into_iter()
+            .find(|t| t.ticket_id == needle)
+    }
+
     /// Generates the next monotonically increasing root ticket ID with origin prefix:
     /// - From CEO: `tkt-ceo-0001`, `tkt-ceo-0002`, ...
     /// - From a Project: `tkt-<projectId>-0001`, `tkt-<projectId>-0002`, ...

@@ -16,6 +16,38 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             "没有 summary 不可以停止/关闭任务：调用 task.close 必须提供非空 summary（说明目标、过程与结果），以写入最终 checkpoint 并推进显式会话总结。",
         )
     })?;
+    let target_snap_owned = (tid != ctx.task_id)
+        .then(|| ctx.rt.get_task(tid).map(|t| t.snapshot))
+        .flatten();
+    let target_snap = target_snap_owned.as_ref().unwrap_or(ctx.snap);
+    let is_self_shared_main_session =
+        tid == ctx.task_id && crate::KernelRuntime::is_shared_main_session_task(target_snap);
+    let unsettled_inbound_tkt_id: Option<String> = if is_self_shared_main_session {
+        target_snap
+            .ticket_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|btid| ctx.rt.get_structured_ticket(btid))
+            .filter(|t| {
+                !t.status.is_terminal()
+                    && t.linked_task_id
+                        .as_deref()
+                        .map(|s| s.trim().is_empty() || s.trim() == tid)
+                        .unwrap_or(true)
+            })
+            .map(|t| t.ticket_id)
+    } else {
+        None
+    };
+    ha_operators::fsm::evaluate_task_close_ticket_conservation_table(
+        ha_operators::fsm::TaskCloseTicketConservationFacts {
+            outcome_is_succeeded: outcome == "succeeded",
+            is_self_shared_main_session,
+            has_unsettled_unlinked_inbound_ticket: unsettled_inbound_tkt_id.is_some(),
+            active_ticket_id: unsettled_inbound_tkt_id.as_deref(),
+        },
+    )?;
     let mut verified_review_receipt_id: Option<String> = None;
     if outcome == "succeeded" {
         let live_kids = ctx.rt.live_child_ids(tid);
@@ -466,4 +498,199 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         "standbyWaitingChildren": standby_waiting_children,
         "returnedToCreator": returned_to,
     }))
+}
+
+#[cfg(test)]
+mod task_close_inbound_ticket_conservation_tests {
+    use crate::{CreateTrustLevel, KernelRuntime};
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use ha_operators::task_ops::TaskCreateInput;
+    use ha_types::{TicketStatus, ToolCall};
+    use serde_json::{json, Value};
+    use std::collections::BTreeMap;
+
+    fn mk_args(v: Value) -> BTreeMap<String, Value> {
+        v.as_object()
+            .cloned()
+            .map(|m| m.into_iter().collect())
+            .unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn shared_explicit_main_session_blocks_succeeded_close_while_inbound_ticket_unsettled() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-close-inbound-tkt-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws_a_dir = dir.join("ws-a");
+        let ws_b_dir = dir.join("ws-b");
+        std::fs::create_dir_all(&ws_a_dir).unwrap();
+        std::fs::create_dir_all(&ws_b_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws_a = rt.create_workspace("ProjA", &ws_a_dir.display().to_string());
+        let ws_b = rt.create_workspace("ProjB", &ws_b_dir.display().to_string());
+        let proj_a = ws_a.projects[0].id.clone();
+        let proj_b = ws_b.projects[0].id.clone();
+        let a_explicit = ha_types::default_explicit_agent_for_project(&proj_a);
+        let b_explicit = ha_types::default_explicit_agent_for_project(&proj_b);
+
+        let origin_a = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "A 发起跨项目咨询".into(),
+                    directive: "询问 B 接口契约".into(),
+                    project_id: Some(proj_a),
+                    agent_key: Some(a_explicit.clone()),
+                    creator_id: Some("user".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap();
+
+        // 1) Cross-project inbound Ticket #1 wakes B:explicit shared main session (linked_task_id = None)
+        let tkt1 = rt
+            .create_structured_ticket(
+                &proj_b,
+                "simple",
+                "核对 B 接口字段",
+                "请确认返回体字段",
+                None,
+                &a_explicit,
+                Some(&origin_a.snapshot.task_id),
+            )
+            .unwrap();
+        assert!(tkt1.linked_task_id.is_none());
+        let b_main = rt
+            .list_tasks(Some(&proj_b))
+            .into_iter()
+            .find(|t| t.snapshot.agent_key.as_deref() == Some(b_explicit.as_str()))
+            .expect("B explicit main session must exist");
+        let b_tid = b_main.snapshot.task_id.clone();
+
+        // Premature task.close(outcome="succeeded") without settling tkt1 MUST be blocked by Gate 004!
+        let premature1 = rt
+            .handle_kernel_tool(
+                &b_tid,
+                &b_main.snapshot,
+                &b_explicit,
+                &ToolCall {
+                    call_id: "close-premature-1".into(),
+                    name: "task.close".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "summary": "未调用 ticket.resolve 直接试图关闭主会话",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            !premature1.ok
+                && premature1.output.contains("HA-ERR-GATE-004")
+                && premature1.output.contains(&tkt1.ticket_id),
+            "premature succeeded close must fail with HA-ERR-GATE-004 + ticketId, got: {}",
+            premature1.output
+        );
+
+        // Settling tkt1 via ticket.resolve then closing B main session succeeds!
+        rt.resolve_or_reject_ticket(&tkt1.ticket_id, &b_explicit, false, "已核实返回字段无误")
+            .unwrap();
+        let b_snap_resolved = rt.get_task(&b_tid).unwrap().snapshot;
+        let ok_close1 = rt
+            .handle_kernel_tool(
+                &b_tid,
+                &b_snap_resolved,
+                &b_explicit,
+                &ToolCall {
+                    call_id: "close-ok-1".into(),
+                    name: "task.close".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "summary": "工单已结案回传，正式收口",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(ok_close1.ok, "close after ticket.resolve must succeed: {}", ok_close1.output);
+
+        // 2) Second cross-project inbound Ticket #2 reuses the SAME B:explicit main session:
+        //    `ticketId` MUST advance from terminal tkt1 to tkt2 and enforce conservation again!
+        let tkt2 = rt
+            .create_structured_ticket(
+                &proj_b,
+                "simple",
+                "二次核对错误码契约",
+                "请确认错误码枚举",
+                None,
+                &a_explicit,
+                Some(&origin_a.snapshot.task_id),
+            )
+            .unwrap();
+        let b_reused = rt.get_task(&b_tid).unwrap().snapshot;
+        assert_eq!(
+            b_reused.ticket_id.as_deref(),
+            Some(tkt2.ticket_id.as_str()),
+            "reused Explicit Main Session must advance ticketId once previous ticket is terminal"
+        );
+        let premature2 = rt
+            .handle_kernel_tool(
+                &b_tid,
+                &b_reused,
+                &b_explicit,
+                &ToolCall {
+                    call_id: "close-premature-2".into(),
+                    name: "task.close".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "summary": "第二次工单再次试图未结案关闭",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            !premature2.ok
+                && premature2.output.contains("HA-ERR-GATE-004")
+                && premature2.output.contains(&tkt2.ticket_id),
+            "second reused inbound ticket must also block premature succeeded close: {}",
+            premature2.output
+        );
+
+        // Emergency/abort close (`outcome="stopped"`) is NEVER blocked.
+        let stopped_close = rt
+            .handle_kernel_tool(
+                &b_tid,
+                &b_reused,
+                &b_explicit,
+                &ToolCall {
+                    call_id: "close-stopped-2".into(),
+                    name: "task.close".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "stopped",
+                        "summary": "止损中止当前会话轮次",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(stopped_close.ok, "outcome=stopped must never be blocked: {}", stopped_close.output);
+        assert_eq!(
+            rt.get_structured_ticket(&tkt2.ticket_id).unwrap().status,
+            TicketStatus::Open
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -121,6 +121,7 @@ pub use object_coupling_table::{
     evaluate_comm_send_parent_policy, evaluate_comm_send_route,
     evaluate_memory_curation_trigger,
     evaluate_review_wakeup_route, evaluate_session_chat_visibility,
+    evaluate_task_close_ticket_conservation_table,
     evaluate_task_outcome_notification_table, evaluate_task_ticket_reuse,
     evaluate_ticket_parent_inheritance, evaluate_turn_end_conservation_table,
     export_cross_object_coupling_table_json, resolve_explicit_queue_priority_bonus,
@@ -129,14 +130,16 @@ pub use object_coupling_table::{
     CrossObjectExitAction, CrossObjectVerdict, ExplicitPriorityRule, MemoryCurationTriggerFacts,
     MemoryCurationTriggerRule, MemoryCurationVerdict, ObjectRelationRule,
     ReviewWakeupRouteAction, ReviewWakeupRouteRule,
-    SessionChatSource, SessionChatVisibilityRule, TaskInputSourceSpec, TaskOutcomeNotifyAction,
+    SessionChatSource, SessionChatVisibilityRule, TaskCloseTicketConservationFacts,
+    TaskCloseTicketConservationRule, TaskInputSourceSpec, TaskOutcomeNotifyAction,
     TaskOutcomeNotifyFacts, TaskOutcomeNotifyRule, TaskOutcomeStatusBucket,
     TaskTicketReuseAction, TaskTicketReuseFacts, TaskTicketReuseRule, TicketParentInheritAction,
     TicketParentInheritFacts, TicketParentInheritRule, TurnEndConservationFacts,
     TurnEndConservationRule, BUG_TICKET_CONSERVATION_TABLE, COMM_SEND_PARENT_POLICY_TABLE,
     COMM_SEND_ROUTE_TABLE, EXPLICIT_PRIORITY_TABLE, MEMORY_CURATION_TRIGGER_TABLE,
     OBJECT_RELATION_TABLE, REVIEW_WAKEUP_ROUTING_TABLE,
-    SESSION_CHAT_VISIBILITY_TABLE, TASK_INPUT_SOURCE_TABLE, TASK_OUTCOME_NOTIFICATION_TABLE,
+    SESSION_CHAT_VISIBILITY_TABLE, TASK_CLOSE_TICKET_CONSERVATION_TABLE,
+    TASK_INPUT_SOURCE_TABLE, TASK_OUTCOME_NOTIFICATION_TABLE,
     TASK_TICKET_REUSE_TABLE, TICKET_PARENT_INHERITANCE_TABLE, TURN_END_CONSERVATION_TABLE,
 };
 pub use patrol_fsm_op::{
@@ -152,9 +155,11 @@ pub use plan_step_fsm_op::{
 };
 pub use stall_watchdog_op::{
     classify_stall_watchdog_state, classify_zombie_coord_state, enabled_stall_watchdog_ops,
-    enabled_zombie_coord_ops, evaluate_stall_watchdog_step, evaluate_zombie_coord_step,
-    StallWatchdogOp, StallWatchdogState, ZombieCoordFacts, ZombieCoordOp, ZombieCoordState,
-    STALL_MAX_SELF_WAKES, ZOMBIE_COORD_MAX_WAKES,
+    enabled_zombie_coord_ops, evaluate_stall_candidate_eligibility, evaluate_stall_watchdog_step,
+    evaluate_zombie_coord_step, StallCandidateDisposition, StallCandidateFacts,
+    StallCandidateRule, StallWatchdogOp, StallWatchdogState, ZombieCoordFacts, ZombieCoordOp,
+    ZombieCoordState, STALL_CANDIDATE_ELIGIBILITY_TABLE, STALL_MAX_SELF_WAKES,
+    ZOMBIE_COORD_MAX_WAKES,
 };
 pub use dag_engine::{
     dag_next, execute_dag_sync, export_dag_json, export_dag_mermaid, validate_dag_table, DagEdge,
