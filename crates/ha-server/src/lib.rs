@@ -285,6 +285,7 @@ pub fn build_router_with_options(
         .route("/api/patrol-jobs", get(routes::api::get_patrol_jobs).post(routes::api::post_patrol_job))
         .route("/api/patrol-jobs/{id}", axum::routing::patch(routes::api::patch_patrol_job).delete(routes::api::delete_patrol_job))
         .route("/api/patrol-jobs/{id}/trigger", post(routes::api::post_patrol_job_trigger))
+        .route("/api/patrol/{project_id}/receive", post(routes::api::post_patrol_project_receive))
         .route("/api/patrol/events", get(routes::api::get_patrol_events).post(routes::api::post_patrol_event))
         .route("/api/patrol/comparator/run", post(routes::api::post_patrol_comparator_run))
         .route("/api/patrol/sources", get(routes::api::get_patrol_sources).post(routes::api::post_patrol_source))
@@ -326,7 +327,8 @@ pub fn build_router_with_options(
         .route("/styles.css", get(routes::ui::serve_styles_css))
         .route("/updates/{file}", get(routes::ui::serve_update_artifact))
         .fallback(routes::ui::serve_ui_fallback)
-        .with_state(state.clone());
+        .with_state(state.clone())
+        .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024));
     main_router
         .merge(approval_inbox_router)
         .layer(

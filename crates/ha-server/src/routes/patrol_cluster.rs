@@ -472,6 +472,12 @@ pub async fn patch_patrol_job(
             deliver_to_agent_key: body.get("deliverToAgentKey").and_then(|v| v.as_str()).map(ToString::to_string),
             runner_agent_key,
             enabled: body.get("enabled").and_then(|v| v.as_bool()),
+            check_state: body
+                .get("checkState")
+                .and_then(|v| serde_json::from_value(v.clone()).ok()),
+            action_items: body
+                .get("actionItems")
+                .and_then(|v| serde_json::from_value(v.clone()).ok()),
         },
     ) {
         Ok(job) => Json(json!({ "ok": true, "job": job })).into_response(),
@@ -497,6 +503,23 @@ pub async fn post_patrol_job_trigger(
     let payload = body.map(|b| b.0);
     let manual = payload.is_none();
     match st.runtime.trigger_patrol_job_with_payload(&id, manual, payload) {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+/// Fixed per-project patrol receiving endpoint (`POST /api/patrol/{project_id}/receive`).
+pub async fn post_patrol_project_receive(
+    State(st): State<AppState>,
+    AxumPath(project_id): AxumPath<String>,
+    body: Option<Json<ha_runtime::patrol_jobs::PatrolTriggerPayload>>,
+) -> Response {
+    let payload = body.map(|b| b.0).unwrap_or_default();
+    let job_id = payload.dedup_key.clone();
+    match st
+        .runtime
+        .receive_project_patrol_event(&project_id, job_id.as_deref(), payload)
+    {
         Ok(v) => Json(v).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
     }

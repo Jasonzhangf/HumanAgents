@@ -52,7 +52,17 @@ impl KernelRuntime {
                 let report = self.inspect_task_anomalies();
                 let silences = self.list_patrol_silences();
                 let pool_count = self.list_patrol_event_pool(None).len();
+                let own_pid = snap
+                    .project_id
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        let p = ha_types::project_id_from_agent_key(holder);
+                        if p.is_empty() { ha_types::DEFAULT_GLOBAL_PROJECT_ID } else { p }
+                    });
                 Some(ok(json!({
+                    "patrolInboxAddress": ha_types::default_patrol_agent_for_project(own_pid),
+                    "patrolReceiveUrl": format!("/api/patrol/{own_pid}/receive"),
                     "subscriptions": subs,
                     "anomalyReport": report,
                     "silences": silences,
@@ -114,15 +124,37 @@ impl KernelRuntime {
                 let title = call.arguments.get("title").and_then(|v| v.as_str()).unwrap_or("");
                 let description = call.arguments.get("description").and_then(|v| v.as_str()).unwrap_or("");
                 let check_prompt = call.arguments.get("checkPrompt").and_then(|v| v.as_str()).unwrap_or("");
-                let project_id = call
+                let caller_policy =
+                    ha_operators::fsm::lookup_role_policy_for_key(holder, None, false);
+                let caller_pid = snap
+                    .project_id
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        let p = ha_types::project_id_from_agent_key(holder);
+                        if p.is_empty() { ha_types::DEFAULT_GLOBAL_PROJECT_ID } else { p }
+                    });
+                let requested_pid = call
                     .arguments
                     .get("projectId")
                     .and_then(|v| v.as_str())
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .or(snap.project_id.as_deref())
-                    .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID)
-                    .to_string();
+                    .filter(|s| !s.is_empty());
+                if !caller_policy.can_manage_global_workspace {
+                    if let Some(req_pid) = requested_pid {
+                        if req_pid != caller_pid {
+                            return Some(err(ha_operators::fsm::format_agent_error(
+                                ha_operators::fsm::AgentErrorCode::CrossProjectAccessDenied,
+                                &format!("项目巡检隔离：显式 Agent 只能开启/管理本项目的巡检系统（{caller_pid}），禁止跨项目操作 `{req_pid}`。"),
+                            )));
+                        }
+                    }
+                }
+                let project_id = if caller_policy.can_manage_global_workspace {
+                    requested_pid.unwrap_or(caller_pid).to_string()
+                } else {
+                    caller_pid.to_string()
+                };
                 let deliver_to = call
                     .arguments
                     .get("deliverToAgentKey")
@@ -137,7 +169,7 @@ impl KernelRuntime {
                 let args_val = serde_json::to_value(&call.arguments).unwrap_or_default();
                 match crate::patrol_jobs::parse_schedule_from_json(&args_val) {
                     Ok(schedule) => match self.create_patrol_job(crate::patrol_jobs::CreatePatrolJobParams {
-                        project_id,
+                        project_id: project_id.clone(),
                         title: title.to_string(),
                         description: description.to_string(),
                         check_prompt: check_prompt.to_string(),
@@ -147,23 +179,60 @@ impl KernelRuntime {
                         created_by_agent: holder.to_string(),
                         enabled,
                     }) {
-                        Ok(job) => Some(ok(json!({ "ok": true, "job": job }).to_string())),
+                        Ok(job) => Some(ok(json!({
+                            "ok": true,
+                            "patrolInboxAddress": job.inbox_address,
+                            "patrolReceiveUrl": format!("/api/patrol/{}/receive", job.project_id),
+                            "job": job,
+                        }).to_string())),
                         Err(e) => Some(err(e.to_string())),
                     },
                     Err(e) => Some(err(e)),
                 }
             }
             "patrol.list" => {
-                let pid = call
-                    .arguments
-                    .get("projectId")
-                    .and_then(|v| v.as_str())
-                    .or(snap.project_id.as_deref());
+                let caller_policy =
+                    ha_operators::fsm::lookup_role_policy_for_key(holder, None, false);
+                let caller_pid = snap.project_id.as_deref().unwrap_or_else(|| {
+                    let p = ha_types::project_id_from_agent_key(holder);
+                    if p.is_empty() { ha_types::DEFAULT_GLOBAL_PROJECT_ID } else { p }
+                });
+                let pid = if caller_policy.can_manage_global_workspace {
+                    call.arguments
+                        .get("projectId")
+                        .and_then(|v| v.as_str())
+                        .or(snap.project_id.as_deref())
+                } else {
+                    Some(caller_pid)
+                };
                 let jobs = self.list_patrol_jobs(pid);
-                Some(ok(json!({ "ok": true, "jobs": jobs }).to_string()))
+                let eff_pid = pid.unwrap_or(caller_pid);
+                Some(ok(json!({
+                    "ok": true,
+                    "patrolInboxAddress": ha_types::default_patrol_agent_for_project(eff_pid),
+                    "patrolReceiveUrl": format!("/api/patrol/{eff_pid}/receive"),
+                    "jobs": jobs,
+                }).to_string()))
             }
             "patrol.update" => {
                 let jid = call.arguments.get("jobId").and_then(|v| v.as_str()).unwrap_or("");
+                let existing_job = self.get_patrol_job(jid);
+                let caller_policy =
+                    ha_operators::fsm::lookup_role_policy_for_key(holder, None, false);
+                let caller_pid = snap.project_id.as_deref().unwrap_or_else(|| {
+                    let p = ha_types::project_id_from_agent_key(holder);
+                    if p.is_empty() { ha_types::DEFAULT_GLOBAL_PROJECT_ID } else { p }
+                });
+                if !caller_policy.can_manage_global_workspace {
+                    if let Some(ref ej) = existing_job {
+                        if ej.project_id != caller_pid {
+                            return Some(err(ha_operators::fsm::format_agent_error(
+                                ha_operators::fsm::AgentErrorCode::CrossProjectAccessDenied,
+                                &format!("项目巡检隔离：禁止修改其他项目（{}）的巡检任务 `{jid}`。", ej.project_id),
+                            )));
+                        }
+                    }
+                }
                 let has_schedule_field = call.arguments.get("scheduleKind").is_some()
                     || call.arguments.get("intervalMinutes").is_some()
                     || call.arguments.get("timeOfDay").is_some()
@@ -172,23 +241,29 @@ impl KernelRuntime {
                     || call.arguments.get("schedule").is_some();
                 let schedule_opt = if has_schedule_field {
                     let args_val = serde_json::to_value(&call.arguments).unwrap_or_default();
-                match crate::patrol_jobs::parse_schedule_from_json(&args_val) {
+                    match crate::patrol_jobs::parse_schedule_from_json(&args_val) {
                         Ok(s) => Some(s),
                         Err(e) => return Some(err(e)),
                     }
                 } else {
                     None
                 };
-                let existing_pid = self
-                    .get_patrol_job(jid)
+                let existing_pid = existing_job
                     .map(|j| j.project_id)
-                    .or_else(|| snap.project_id.clone())
-                    .unwrap_or_else(|| ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string());
+                    .unwrap_or_else(|| caller_pid.to_string());
                 let runner_agent_key = crate::patrol_jobs::resolve_patrol_runner_from_args(
                     &existing_pid,
                     call.arguments.get("runnerAgentKey").and_then(|v| v.as_str()),
                     call.arguments.get("independentPatrolAgent").and_then(|v| v.as_bool()),
                 );
+                let check_state = call
+                    .arguments
+                    .get("checkState")
+                    .and_then(|v| serde_json::from_value::<ha_types::PatrolCheckState>(v.clone()).ok());
+                let action_items = call
+                    .arguments
+                    .get("actionItems")
+                    .and_then(|v| serde_json::from_value::<Vec<ha_types::PatrolActionItem>>(v.clone()).ok());
                 match self.update_patrol_job(
                     jid,
                     crate::patrol_jobs::UpdatePatrolJobParams {
@@ -199,6 +274,8 @@ impl KernelRuntime {
                         deliver_to_agent_key: call.arguments.get("deliverToAgentKey").and_then(|v| v.as_str()).map(ToString::to_string),
                         runner_agent_key,
                         enabled: call.arguments.get("enabled").and_then(|v| v.as_bool()),
+                        check_state,
+                        action_items,
                     },
                 ) {
                     Ok(job) => Some(ok(json!({ "ok": true, "job": job }).to_string())),

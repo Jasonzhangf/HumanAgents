@@ -154,6 +154,44 @@ fn default_patrol_timezone() -> String {
     "Asia/Shanghai".to_string()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PatrolCheckStatus {
+    Ok,
+    Degraded,
+    Blocked,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatrolCheckState {
+    pub status: PatrolCheckStatus,
+    pub state_summary: String,
+    #[serde(default)]
+    pub last_delta: String,
+    #[serde(default)]
+    pub next_check_focus: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatrolActionItem {
+    pub action_id: String,
+    pub issue_found: String,
+    pub remediation_plan: String,
+    #[serde(default)]
+    pub owner: String,
+    #[serde(default)]
+    pub tracking_id: String,
+    /// `open | in_progress | blocked | verified_closed`
+    pub status: String,
+    #[serde(default)]
+    pub next_check_item: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PatrolJob {
@@ -163,10 +201,12 @@ pub struct PatrolJob {
     pub description: String,
     pub check_prompt: String,
     pub schedule: PatrolSchedule,
+    /// Fixed per-project receiving address (`<projectId>:patrol`).
+    #[serde(default)]
+    pub inbox_address: String,
     /// Agent key to deliver discovered issues to (defaults to `<projectId>:explicit`, or `global:ceo` for global).
     pub deliver_to_agent_key: String,
-    /// Optional dedicated execution agent key (`<projectId>:patrol` for parallel patrol runtime;
-    /// when `None`, defaults to the project's Explicit Agent / `global:ceo`).
+    /// Dedicated execution agent key (`<projectId>:patrol` for project patrol runtime).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner_agent_key: Option<String>,
     #[serde(default)]
@@ -187,5 +227,9 @@ pub struct PatrolJob {
     pub last_task_id: Option<String>,
     #[serde(default)]
     pub run_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_state: Option<PatrolCheckState>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub action_items: Vec<PatrolActionItem>,
 }
 

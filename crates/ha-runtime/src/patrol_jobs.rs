@@ -6,7 +6,9 @@ use ha_operators::patrol_op::{
     format_schedule_human, validate_schedule,
 };
 use ha_operators::task_ops::TaskCreateInput;
-use ha_types::{KernelError, PatrolJob, PatrolSchedule, PatrolScheduleKind};
+use ha_types::{
+    KernelError, PatrolActionItem, PatrolCheckState, PatrolJob, PatrolSchedule, PatrolScheduleKind,
+};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -32,10 +34,13 @@ pub struct UpdatePatrolJobParams {
     pub deliver_to_agent_key: Option<String>,
     pub runner_agent_key: Option<String>,
     pub enabled: Option<bool>,
+    pub check_state: Option<PatrolCheckState>,
+    pub action_items: Option<Vec<PatrolActionItem>>,
 }
 
-/// Resolves optional dedicated patrol runner (`<projectId>:patrol` when `independent == Some(true)`).
-/// Only a Patrol-role (or explicit/CEO) key is accepted as a patrol runtime; defaults to Explicit/CEO when `None`.
+/// Resolves the project's single fixed Patrol Agent (`<projectId>:patrol`).
+/// Multiple patrol jobs on the same project share this single `<projectId>:patrol` runner,
+/// woken by the framework at each job's scheduled trigger time.
 pub fn resolve_patrol_runner_from_args(
     project_id: &str,
     runner_arg: Option<&str>,
@@ -44,10 +49,10 @@ pub fn resolve_patrol_runner_from_args(
     if let Some(raw) = runner_arg.map(str::trim).filter(|s| !s.is_empty()) {
         return Some(raw.to_string());
     }
-    if independent == Some(true) {
-        return Some(ha_types::default_patrol_agent_for_project(project_id));
+    if independent == Some(false) {
+        return None;
     }
-    None
+    Some(ha_types::default_patrol_agent_for_project(project_id))
 }
 
 #[derive(Debug, Clone, Default, serde::Deserialize)]
@@ -168,6 +173,7 @@ impl KernelRuntime {
                 )));
             }
         }
+        let inbox_address = ha_types::default_patrol_agent_for_project(&project_id);
         let job = PatrolJob {
             id: format!("pjob-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
             project_id,
@@ -175,6 +181,7 @@ impl KernelRuntime {
             description,
             check_prompt,
             schedule: params.schedule,
+            inbox_address,
             deliver_to_agent_key: deliver_to,
             runner_agent_key,
             created_by_agent: params.created_by_agent,
@@ -187,6 +194,8 @@ impl KernelRuntime {
             last_summary: None,
             last_task_id: None,
             run_count: 0,
+            check_state: None,
+            action_items: Vec::new(),
         };
         self.state
             .write()
@@ -255,6 +264,18 @@ impl KernelRuntime {
                 } else {
                     None
                 };
+            }
+            if let Some(mut cs) = params.check_state {
+                if cs.updated_at.trim().is_empty() {
+                    cs.updated_at = now.to_rfc3339();
+                }
+                job.check_state = Some(cs);
+            }
+            if let Some(items) = params.action_items {
+                job.action_items = items;
+            }
+            if job.inbox_address.trim().is_empty() {
+                job.inbox_address = ha_types::default_patrol_agent_for_project(&job.project_id);
             }
             job.updated_at = now.to_rfc3339();
             job.clone()
@@ -473,6 +494,85 @@ impl KernelRuntime {
         }))
     }
 
+    /// Fixed per-project patrol receiving endpoint (`POST /api/patrol/{project_id}/receive`).
+    /// Routes any incoming external webhook/script trigger to the project's single `<projectId>:patrol`
+    /// Agent: triggers the specified `jobId`, or the project's enabled patrol job, or wakes
+    /// `<projectId>:patrol` directly when no job is registered yet.
+    pub fn receive_project_patrol_event(
+        self: &Arc<Self>,
+        project_id: &str,
+        job_id: Option<&str>,
+        payload: PatrolTriggerPayload,
+    ) -> Result<Value, KernelError> {
+        let pid = if project_id.trim().is_empty() {
+            ha_types::DEFAULT_GLOBAL_PROJECT_ID
+        } else {
+            project_id.trim()
+        };
+        let target_job_id = job_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| {
+                let jobs = self.list_patrol_jobs(Some(pid));
+                jobs.iter()
+                    .find(|j| j.project_id == pid && j.enabled)
+                    .or_else(|| jobs.iter().find(|j| j.project_id == pid))
+                    .map(|j| j.id.clone())
+            });
+        if let Some(jid) = target_job_id {
+            return self.trigger_patrol_job_with_payload(&jid, false, Some(payload));
+        }
+        let patrol_agent = ha_types::default_patrol_agent_for_project(pid);
+        let summary = payload
+            .summary
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("外部巡检事件触发");
+        let source = payload
+            .source
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("external");
+        let severity = payload
+            .severity
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("p2");
+        let metrics_str = payload
+            .metrics
+            .as_ref()
+            .and_then(|v| serde_json::to_string_pretty(v).ok())
+            .unwrap_or_else(|| "{}".to_string());
+        let directive = format!(
+            "[固定巡检接收入口触发] 项目：{pid}\n固定接收地址：{patrol_agent}（/api/patrol/{pid}/receive）\n来源：{source} | 级别：{severity}\n摘要：{summary}\n指标快照：\n```json\n{metrics_str}\n```\n\n请核查现场状态并按三表（目标表 / 检查状态更新表 / Action Item 表）推进处置。"
+        );
+        let created = self.create_task(
+            TaskCreateInput {
+                title: format!("[巡检接收] {summary}"),
+                directive,
+                workspace_cwd: self.find_project_cwd(pid),
+                project_id: Some(pid.to_string()),
+                agent_key: Some(patrol_agent.clone()),
+                initial_owner: Some(patrol_agent.clone()),
+                creator_id: Some(default_deliver_to_agent(pid)),
+                task_kind: Some(ha_types::TaskKind::Fast),
+                ..TaskCreateInput::default()
+            },
+            true,
+            CreateTrustLevel::Internal,
+        )?;
+        Ok(json!({
+            "ok": true,
+            "patrolInboxAddress": patrol_agent,
+            "patrolReceiveUrl": format!("/api/patrol/{pid}/receive"),
+            "taskId": created.snapshot.task_id,
+        }))
+    }
+
     pub(crate) fn restore_and_spawn_patrol_jobs(self: &Arc<Self>) {
         let path = self.patrol_jobs_file();
         if let Ok(raw) = std::fs::read_to_string(&path) {
@@ -480,6 +580,13 @@ impl KernelRuntime {
                 let now = Utc::now();
                 let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
                 for mut j in jobs {
+                    if j.inbox_address.trim().is_empty() {
+                        j.inbox_address = ha_types::default_patrol_agent_for_project(&j.project_id);
+                    }
+                    if j.runner_agent_key.is_none() {
+                        j.runner_agent_key =
+                            Some(ha_types::default_patrol_agent_for_project(&j.project_id));
+                    }
                     if j.enabled && j.next_run_at.is_none() {
                         if let Ok(next) = compute_next_run_at(&j.schedule, now) {
                             j.next_run_at = Some(next.to_rfc3339());

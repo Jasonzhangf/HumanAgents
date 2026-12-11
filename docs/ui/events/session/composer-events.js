@@ -455,6 +455,12 @@ export function createComposerEvents(ctx) {
         ...(selectedProvider ? { providerId: selectedProvider } : {}),
       }, ctx);
     } catch (err) {
+      state.pendingIntakeStartedAt = null;
+      state.pendingText = null;
+      if (imagesToSend.length > 0) {
+        pendingImages = imagesToSend;
+        renderPendingImages();
+      }
       state.messages.push({ data: { role: 'system', content: `请求失败：${err?.message || '未知错误'}` } });
       renderChat(agent);
     } finally {

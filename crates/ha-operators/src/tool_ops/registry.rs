@@ -614,7 +614,34 @@ pub fn core_tool_definitions_for_role(role: ha_types::ConsoleAgentRole) -> Vec<T
                     "deliverToAgentKey": { "type": "string" },
                     "runnerAgentKey": { "type": "string" },
                     "independentPatrolAgent": { "type": "boolean" },
-                    "enabled": { "type": "boolean" }
+                    "enabled": { "type": "boolean" },
+                    "checkState": {
+                        "type": "object",
+                        "properties": {
+                            "status": { "type": "string", "enum": ["ok", "degraded", "blocked", "unknown"] },
+                            "stateSummary": { "type": "string" },
+                            "lastDelta": { "type": "string" },
+                            "nextCheckFocus": { "type": "string" },
+                            "updatedAt": { "type": "string" }
+                        },
+                        "required": ["status", "stateSummary"]
+                    },
+                    "actionItems": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "actionId": { "type": "string" },
+                                "issueFound": { "type": "string" },
+                                "remediationPlan": { "type": "string" },
+                                "owner": { "type": "string" },
+                                "trackingId": { "type": "string" },
+                                "status": { "type": "string", "enum": ["open", "in_progress", "blocked", "verified_closed"] },
+                                "nextCheckItem": { "type": "string" }
+                            },
+                            "required": ["actionId", "issueFound", "remediationPlan", "status"]
+                        }
+                    }
                 },
                 "required": ["jobId"]
             }),

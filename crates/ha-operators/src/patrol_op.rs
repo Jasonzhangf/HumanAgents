@@ -211,30 +211,62 @@ pub fn build_patrol_execution_directive(job: &PatrolJob) -> String {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(job.deliver_to_agent_key.as_str());
+    let inbox_addr = if job.inbox_address.trim().is_empty() {
+        ha_types::default_patrol_agent_for_project(&job.project_id)
+    } else {
+        job.inbox_address.clone()
+    };
+    let check_state_block = match job.check_state.as_ref() {
+        Some(cs) => format!(
+            "- 上次状态：{:?}（更新时间：{}）\n- 状态摘要：{}\n- 上次变化：{}\n- 本次重点检查：{}",
+            cs.status, cs.updated_at, cs.state_summary, cs.last_delta, cs.next_check_focus
+        ),
+        None => "（尚无检查状态表记录，本轮请通过 `patrol.update(jobId=..., checkState=...)` 初始化）".to_string(),
+    };
+    let action_items_block = if job.action_items.is_empty() {
+        "（当前无未闭环 Action Item）".to_string()
+    } else {
+        job.action_items
+            .iter()
+            .map(|a| {
+                format!(
+                    "- [{}] `{}` | 问题：{} | 修改方案：{} | 负责人：{} | 跟踪单：{} | 下次检查：{}",
+                    a.status, a.action_id, a.issue_found, a.remediation_plan, a.owner, a.tracking_id, a.next_check_item
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
     format!(
         "[定时巡检触发] 巡检任务「{}」(id={})\n\
+        固定接收地址：{}（HTTP 入口：/api/patrol/{}/receive）\n\
         周期规则：{}\n\
         巡检执行体：{}\n\
         问题投递目标：{}\n\n\
-        【语义目标】\n{}\n\n\
-        【本次巡检执行要求与 Action Items】\n{}\n\n\
-        【本次巡检核心纪律（聚焦当次 · 历史差异 · Action Item · 动态修目标）】\n\
-        1. 聚焦当次目标与历史差异：先核查真实状态并对照上次巡检基线/历史记录，明确指出「本次新增 / 恶化 / 恢复 / 偏移」的客观差异，不重复已知无变化的噪音。\n\
-        2. 严禁停留在观察（必须有 Action Item 闭环）：遇到问题必须立即确认是否有对应 Action Item——先调用 `bug.search(query=\"...\", includeClosed=true)` 查重：旧问题 `bug.reopen`、在途问题 `bug.update` 追加证据、新问题 `bug.create(kind=\"bug\", source=\"patrol\", ...)` 直接建单；随后立即调用 `ticket.create(kind=\"bug\", bugIds=[\"BUG-...\"], assigneeAgentKey=\"{}\", title=\"[巡检发现问题] {}\", description=\"...\")` 投递给「{}」推进解决（系统资源危机先安全止血再汇报）。\n\
-        3. 现象/情况变化时必须修正巡检目标：一旦发现现场现象、错误特征、阈值、巡检范围或前置条件发生变化，导致当前巡检目标或检查项不再准确，必须在本轮主动调用 `patrol.update(jobId=\"{}\", ...)` 修改更新巡检目标与 `checkPrompt`，并同步 `plan.update` / `task.update`。\n\
-        4. 若一切正常且无新增异常差异：直接调用 `turn.end(outcome=\"succeeded\", summary=\"[巡检正常 · 无新增差异] ...\")` 结束本轮。\n\
-        5. 若已处置异常或修正目标：调用 `turn.end(outcome=\"succeeded\", summary=\"[巡检完成 · 差异与 Action Item 已闭环] ...\")` 写明当次差异、关联 `BUG-*`/`tkt-*` 及是否更新了巡检目标。",
+        【目标表 · 语义目标】\n{}\n\n\
+        【检查状态更新表（上轮基线）】\n{}\n\n\
+        【持续行动项表（Action Items）】\n{}\n\n\
+        【本次巡检执行要求】\n{}\n\n\
+        【三表持续闭环纪律（目标 -> 检查状态表 -> 行动项表）】\n\
+        1. 对照上轮检查状态表核实当次真实状态与增量变化（「新增 / 恶化 / 恢复 / 未知原因」）；若字段不可读，必须先核实本地脚本/权限再标明具体缺口原因。\n\
+        2. 必须更新检查状态表与行动项表：每轮结束前调用 `patrol.update(jobId=\"{}\", checkState={{status, stateSummary, lastDelta, nextCheckFocus}}, actionItems=[...])` 刷新本轮状态、问题如何修改及下一次检查什么。\n\
+        3. 发现新/恶化问题必须落实 Action Item：`bug.search(includeClosed=true)` 查重 -> `bug.create`/`bug.reopen` -> `ticket.create(kind=\"bug\", bugIds=[...], assigneeAgentKey=\"{}\", ...)` 投递给「{}」解决。\n\
+        4. 若目标、阈值或检查范围变化，同步更新 `checkPrompt` 与 `plan.update`。\n\
+        5. 完成后调用 `turn.end(outcome=\"succeeded\", summary=\"...\")` 汇报本轮状态表变更与 Action Item。",
         job.title,
         job.id,
+        inbox_addr,
+        job.project_id,
         schedule_desc,
         runner,
         job.deliver_to_agent_key,
         job.description,
+        check_state_block,
+        action_items_block,
         job.check_prompt,
-        job.deliver_to_agent_key,
-        job.title,
-        job.deliver_to_agent_key,
         job.id,
+        job.deliver_to_agent_key,
+        job.deliver_to_agent_key,
     )
 }
 
