@@ -485,15 +485,6 @@ pub async fn patch_patrol_job(
     }
 }
 
-pub async fn delete_patrol_job(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    match st.runtime.delete_patrol_job(&id) {
-        Ok(_) => Json(json!({ "ok": true, "deletedJobId": id })).into_response(),
-        Err(e) => (StatusCode::NOT_FOUND, Json(json!({ "error": e.to_string() }))).into_response(),
-    }
-}
 
 pub async fn post_patrol_job_trigger(
     State(st): State<AppState>,

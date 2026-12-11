@@ -1925,7 +1925,7 @@ mod tests {
             arguments: args,
         };
         let res = rt
-            .handle_task_close_turn_tool(&tid, &created, holder, &call, &[])
+            .handle_kernel_tool(&tid, &created, holder, &call, &[])
             .await
             .expect("turn.end handled");
         assert!(

@@ -526,29 +526,6 @@ pub async fn get_agent_debug_context(
     }))
 }
 
-#[derive(Deserialize)]
-pub struct AgentRuntimeBody {
-    live: Option<bool>,
-    action: Option<String>,
-}
-
-pub async fn post_agent_runtime(
-    State(st): State<AppState>,
-    AxumPath(key): AxumPath<String>,
-    Json(body): Json<AgentRuntimeBody>,
-) -> Json<Value> {
-    let live = body
-        .live
-        .unwrap_or_else(|| body.action.as_deref() != Some("sleep"));
-    if !live {
-        let _ = st
-            .runtime
-            .stop_agent_cascade(&key, "agent-offline-stop")
-            .await;
-    }
-    let ok = st.runtime.set_agent_live(&key, live);
-    Json(json!({ "ok": ok, "agentKey": key, "live": live }))
-}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -617,17 +594,6 @@ pub async fn post_chat_queue_merge(
     )
 }
 
-pub async fn post_chat_queue_steer(
-    State(st): State<AppState>,
-    axum::extract::Path(id): axum::extract::Path<String>,
-) -> Response {
-    super::json_ok_or_bad_request(
-        st.runtime.promote_queued_prompt_to_steer(&id).await.map(|val| {
-            let _ = st.runtime.record_successful_request();
-            val
-        }),
-    )
-}
 
 pub async fn post_task_kernel_tool(
     State(st): State<AppState>,
@@ -656,19 +622,6 @@ pub async fn post_task_kernel_tool(
     )
 }
 
-#[derive(Deserialize)]
-pub struct BoardItemBody {
-    item: String,
-}
-
-pub async fn post_agent_board(
-    State(st): State<AppState>,
-    AxumPath(key): AxumPath<String>,
-    Json(body): Json<BoardItemBody>,
-) -> Json<Value> {
-    let ok = st.runtime.add_project_board_item(&key, &body.item, false);
-    Json(json!({ "ok": ok }))
-}
 
 #[derive(Deserialize)]
 pub struct CommBody {
@@ -690,51 +643,6 @@ pub async fn post_agent_comm(
     )
 }
 
-#[derive(Deserialize)]
-pub struct SeqBody {
-    seq: u64,
-}
-
-pub async fn post_session_remove(
-    State(st): State<AppState>,
-    AxumPath(key): AxumPath<String>,
-    Json(body): Json<SeqBody>,
-) -> Json<Value> {
-    let ok = st.runtime.remove_chat_seq(&key, body.seq);
-    Json(json!({ "ok": ok, "seq": body.seq }))
-}
-
-pub async fn post_session_fork(
-    State(st): State<AppState>,
-    AxumPath(key): AxumPath<String>,
-    Json(body): Json<SeqBody>,
-) -> Json<Value> {
-    let ok = st.runtime.fork_chat_from_seq(&key, body.seq);
-    Json(json!({ "ok": ok, "seq": body.seq }))
-}
-
-#[derive(Deserialize)]
-pub struct RerunBody {
-    seq: u64,
-    input: String,
-}
-
-pub async fn post_session_rerun(
-    State(st): State<AppState>,
-    AxumPath(key): AxumPath<String>,
-    Json(body): Json<RerunBody>,
-) -> Response {
-    let _ = st.runtime.remove_chat_seq(&key, body.seq);
-    super::json_ok_or_bad_request(
-        st.runtime
-            .receive_chat(&body.input, Some(&key), None, Vec::new())
-            .await
-            .map(|val| {
-                let _ = st.runtime.record_successful_request();
-                val
-            }),
-    )
-}
 
 #[derive(Deserialize, Default)]
 pub struct CloseTaskBody {
@@ -839,35 +747,6 @@ pub async fn post_checkpoints_prune(
     ))
 }
 
-#[derive(Deserialize, Default)]
-pub struct EditCheckpointBody {
-    title: Option<String>,
-    summary: Option<String>,
-    detail: Option<String>,
-}
-
-pub async fn post_checkpoint_edit(
-    State(st): State<AppState>,
-    AxumPath((task_id, ckpt_id)): AxumPath<(String, String)>,
-    Json(body): Json<EditCheckpointBody>,
-) -> Response {
-    super::json_ok_or_bad_request(
-        st.runtime
-            .edit_checkpoint(&task_id, &ckpt_id, body.title.as_deref(), body.summary.as_deref(), body.detail.as_deref())
-            .map(|t| json!({ "ok": true, "task": compact_projected_task(t) })),
-    )
-}
-
-pub async fn post_checkpoint_remove(
-    State(st): State<AppState>,
-    AxumPath((task_id, ckpt_id)): AxumPath<(String, String)>,
-) -> Response {
-    super::json_ok_or_bad_request(
-        st.runtime
-            .remove_checkpoint(&task_id, &ckpt_id)
-            .map(|t| json!({ "ok": true, "task": compact_projected_task(t) })),
-    )
-}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1059,18 +938,6 @@ pub async fn post_task_audit(
     )
 }
 
-pub async fn post_ticket_audit(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    body: Option<Json<AuditTaskBody>>,
-) -> Response {
-    let focus = body.and_then(|b| b.0.focus);
-    super::json_created_or_bad_request(
-        st.runtime
-            .create_ticket_audit(&id, focus.as_deref())
-            .map(|task| json!({ "ok": true, "task": task })),
-    )
-}
 
 #[derive(Deserialize, Default)]
 pub struct StopBody {

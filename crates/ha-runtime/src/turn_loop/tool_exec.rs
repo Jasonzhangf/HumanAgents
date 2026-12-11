@@ -474,17 +474,14 @@ impl KernelRuntime {
                         .handle_kernel_tool(task_id, &snap, &holder, call, &state.turn_file_changes)
                         .await
                     {
+                        let target_is_self = call
+                            .arguments
+                            .get("taskId")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(task_id)
+                            == task_id;
                         if kernel_tr.ok
-                            && (matches!(
-                                call.name.as_str(),
-                                "turn.end" | "ask.user" | "ask.agent" | "permission.request"
-                            ) || (matches!(call.name.as_str(), "task.close" | "task.handoff")
-                                && call
-                                    .arguments
-                                    .get("taskId")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or(task_id)
-                                    == task_id))
+                            && ha_config::should_tool_end_turn(&call.name, target_is_self)
                         {
                             turn_ended = true;
                         }

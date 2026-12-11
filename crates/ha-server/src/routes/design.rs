@@ -13,12 +13,6 @@ pub struct ListDesignsQuery {
     pub project_id: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DesignParticipantsBody {
-    pub participants: Vec<ha_types::DesignParticipant>,
-}
-
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesignDocQuery {
@@ -55,34 +49,28 @@ pub async fn list_designs(
         .iter()
         .map(enrich_design_json)
         .collect();
-    Json(json!({
-        "ok": true,
-        "designs": sessions,
-    }))
+    Json(json!({ "ok": true, "designs": sessions }))
 }
 
 pub async fn post_design(
     State(state): State<AppState>,
     Json(body): Json<DesignCreateInput>,
 ) -> (StatusCode, Json<Value>) {
-    design_result(state.runtime.create_design_session(body), StatusCode::CREATED, StatusCode::BAD_REQUEST)
+    design_result(
+        state.runtime.create_design_session(body),
+        StatusCode::CREATED,
+        StatusCode::BAD_REQUEST,
+    )
 }
 
 pub async fn get_design(
     State(state): State<AppState>,
     Path(design_id): Path<String>,
 ) -> (StatusCode, Json<Value>) {
-    design_result(state.runtime.get_design_session(&design_id), StatusCode::OK, StatusCode::NOT_FOUND)
-}
-
-pub async fn delete_design(
-    State(state): State<AppState>,
-    Path(design_id): Path<String>,
-) -> (StatusCode, Json<Value>) {
-    super::json_tuple_or_err(
-        state.runtime.delete_design_session(&design_id).map(|()| json!({ "ok": true })),
+    design_result(
+        state.runtime.get_design_session(&design_id),
         StatusCode::OK,
-        StatusCode::BAD_REQUEST,
+        StatusCode::NOT_FOUND,
     )
 }
 
@@ -93,10 +81,7 @@ pub async fn get_design_document(
 ) -> Response {
     match state.runtime.read_design_document(&design_id) {
         Ok((filename, _abs_path, content)) => {
-            let as_download = matches!(
-                q.download.as_deref(),
-                Some("1" | "true" | "yes")
-            );
+            let as_download = matches!(q.download.as_deref(), Some("1" | "true" | "yes"));
             let disp = if as_download {
                 format!("attachment; filename=\"{filename}\"")
             } else {
@@ -117,22 +102,5 @@ pub async fn get_design_document(
             Json(json!({ "ok": false, "error": err.to_string() })),
         )
             .into_response(),
-    }
-}
-
-pub async fn patch_design_participants(
-    State(state): State<AppState>,
-    Path(design_id): Path<String>,
-    Json(body): Json<DesignParticipantsBody>,
-) -> (StatusCode, Json<Value>) {
-    match state
-        .runtime
-        .update_design_participants(&design_id, body.participants)
-    {
-        Ok(session) => (StatusCode::OK, Json(json!({ "ok": true, "design": session }))),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": err.to_string() })),
-        ),
     }
 }

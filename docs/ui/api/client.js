@@ -394,7 +394,7 @@ export const apiClient = {
   updateProject: (projId, payload) => patch(`/api/projects/${encodeURIComponent(projId)}`, payload),
   deleteProject: (projId) => del(`/api/projects/${encodeURIComponent(projId)}`),
   getProjectOverview: (projId) => requestJson(`/api/projects/${encodeURIComponent(projId)}/overview`),
-  setProjectConcurrency: (projId, payload) => post(`/api/projects/${encodeURIComponent(projId)}/concurrency`, payload),
+  setProjectConcurrency: (projId, payload) => execOp('project', projId, 'concurrency', payload || {}),
   getChatHistory: async (agentKey, opts = {}) => {
     const activeTasksOnly = opts.activeTasksOnly !== false;
     const taskLimit = Number.isFinite(Number(opts.taskLimit)) ? Number(opts.taskLimit) : 60;
@@ -496,7 +496,7 @@ export const apiClient = {
     agentKey ? `/api/approvals?agentKey=${encodeURIComponent(agentKey)}` : '/api/approvals',
   ).catch(() => ({ approvals: [] })),
   getApprovalInbox: () => requestJson('/api/approvals/inbox').catch(() => ({ totalTickets: 0, totalItems: 0, projects: [], tickets: [] })),
-  auditApprovalTask: (taskId) => post(`/api/tasks/${encodeURIComponent(taskId)}/approval/audit`),
+  auditApprovalTask: (taskId) => execOp('task', taskId, 'approval_audit'),
   dispatchAuditorBatch: ({ projectId, workspaceCwd, items }) => post('/api/auditor/dispatch', { projectId, workspaceCwd, items }),
   resolveApprovalInbox: (items, actor = 'human') => post('/api/approvals/inbox/resolve', { items, actor }),
   getAgentState: (agentKey, opts = {}) => {
@@ -527,8 +527,8 @@ export const apiClient = {
   },
   openEventStream: (path = '/api/events') => new EventSource(buildDaemonUrl(path)),
   getAgentPaths: (agentKey) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/paths`).catch(() => ({ ok: false, primaryPath: null, allowedPaths: [] })),
-  addAgentPath: (agentKey, path) => post(`/api/agents/${encodeURIComponent(agentKey)}/paths`, { path }),
-  removeAgentPath: (agentKey, path) => post(`/api/agents/${encodeURIComponent(agentKey)}/paths/remove`, { path }),
+  addAgentPath: (agentKey, path) => execOp('agent', agentKey, 'add_path', { path }),
+  removeAgentPath: (agentKey, path) => execOp('agent', agentKey, 'remove_path', { path }),
   getMemoryPending: (projectId) => requestJson(
     projectId ? `/api/memory/pending?projectId=${encodeURIComponent(projectId)}` : '/api/memory/pending',
   ).catch(() => ({ items: [], grouped: [] })),
@@ -537,13 +537,13 @@ export const apiClient = {
   ).catch(() => ({ items: [], grouped: [], total: 0 })),
   approveMemory: (id) => execOp('memory', id, 'approve'),
   removeMemory: (id) => execOp('memory', id, 'remove'),
-  reviseMemory: (id, comment) => post(`/api/memory/${encodeURIComponent(id)}/revise`, { comment }),
-  reviewMemory: (id, autoReject = false) => post(`/api/memory/${encodeURIComponent(id)}/review`, { autoReject: Boolean(autoReject) }),
+  reviseMemory: (id, comment) => execOp('memory', id, 'revise', { comment }),
+  reviewMemory: (id, autoReject = false) => execOp('memory', id, 'review', { autoReject: Boolean(autoReject) }),
   getMemoryReconcile: (projectId) => requestJson(
     projectId ? `/api/memory/reconcile?projectId=${encodeURIComponent(projectId)}` : '/api/memory/reconcile',
   ).catch(() => ({ ok: false, latestRun: null, openCount: 0, conflicts: [] })),
   runMemoryReconcile: (projectId) => post('/api/memory/reconcile/run', projectId ? { projectId } : {}),
-  resolveMemoryReconcileConflict: (id, action, note = '') => post(`/api/memory/reconcile/${encodeURIComponent(id)}/resolve`, { action, note }),
+  resolveMemoryReconcileConflict: (id, action, note = '') => execOp('memory_conflict', id, 'resolve', { action, note }),
   listBugs: ({ projectId = '', q = '', kind = '', includeClosed = true, statusGroup = '', limit = 40, offset = 0 } = {}) => {
     const qs = new URLSearchParams();
     if (projectId) qs.set('projectId', projectId);
@@ -559,7 +559,7 @@ export const apiClient = {
   reopenBug: (id, reason, evidence = '') => execOp('bug', id, 'reopen', { reason, evidence }),
   auditBug: (id, focus = '') => execOp('bug', id, 'audit', focus ? { focus } : {}),
   inspectStalledTask: (id, target = 'superior') => execOp('task', id, 'inspect_stall', { target }),
-  reviewProject: (projectId, focus = '') => post(`/api/projects/${encodeURIComponent(projectId)}/review`, focus ? { focus } : {}),
+  reviewProject: (projectId, focus = '') => execOp('project', projectId, 'review', focus ? { focus } : {}),
   updateBug: (id, payload) => execOp('bug', id, 'update', payload || {}),
   dispatchBugOp: (id) => execOp('bug', id, 'dispatch_ticket'),
   dispatchBugs: (bugIds) => post('/api/bugs/dispatch', { bugIds: Array.isArray(bugIds) ? bugIds : [bugIds] }),
@@ -574,8 +574,8 @@ export const apiClient = {
     const qs = new URLSearchParams(params);
     return requestJson(`/api/checkpoints/search?${qs.toString()}`).catch(() => ({ checkpoints: [] }));
   },
-  editCheckpoint: (taskId, ckptId, payload) => post(`/api/tasks/${encodeURIComponent(taskId)}/checkpoints/${encodeURIComponent(ckptId)}/edit`, payload),
-  removeCheckpoint: (taskId, ckptId) => post(`/api/tasks/${encodeURIComponent(taskId)}/checkpoints/${encodeURIComponent(ckptId)}/remove`),
+  editCheckpoint: (taskId, ckptId, payload) => execOp('task', taskId, 'checkpoint_edit', { ckptId, ...(payload || {}) }),
+  removeCheckpoint: (taskId, ckptId) => execOp('task', taskId, 'checkpoint_remove', { ckptId }),
   archiveTask: (taskId) => execOp('task', taskId, 'archive'),
   auditTask: (taskId, focus = '') => execOp('task', taskId, 'audit', focus ? { focus } : {}),
   batchReviewTasks: (taskIds, focus = '') => post('/api/tasks/batch-review', {
@@ -599,29 +599,31 @@ export const apiClient = {
   stopAllReasoning: (reason = 'global-emergency-brake') => post('/api/runtime/stop-all', { reason }),
   resumeAllReasoning: () => post('/api/runtime/resume-all'),
   stopAgent: (agentKey, reason = 'agent-cascade-stop') => post('/api/runtime/stop-agent', { agentKey, reason }),
-  setProjectPaused: (projectId, paused) => post(`/api/projects/${encodeURIComponent(projectId)}/pause`, { paused: Boolean(paused) }),
-  setAgentPaused: (agentKey, paused) => post(`/api/agents/${encodeURIComponent(agentKey)}/pause`, { paused: Boolean(paused) }),
+  setProjectPaused: (projectId, paused) => execOp('project', projectId, 'pause', { paused: Boolean(paused) }),
+  setAgentPaused: (agentKey, paused) => execOp('agent', agentKey, 'pause', { paused: Boolean(paused) }),
   resumeTask: (taskId) => execOp('task', taskId, 'resume'),
   reopenTask: (taskId) => execOp('task', taskId, 'reopen'),
-  startTask: (taskId) => post(`/api/tasks/${encodeURIComponent(taskId)}/start`),
+  startTask: (taskId) => execOp('task', taskId, 'resume'),
   getTaskDetail: (taskId, detailId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/detail/${encodeURIComponent(detailId)}`).catch(() => null),
   searchArchivedTasks: (q, agentKey) => {
     const qs = new URLSearchParams({ q: q || '' });
     if (agentKey) qs.set('agentKey', agentKey);
     return requestJson(`/api/tasks/archived?${qs.toString()}`).catch(() => ({ tasks: [] }));
   },
-  setAgentRuntime: (agentKey, live) => post(`/api/agents/${encodeURIComponent(agentKey)}/runtime`, { live }),
-  rerunSession: (agentKey, seq, input) => post(`/api/agents/${encodeURIComponent(agentKey)}/session/rerun`, { seq, input }),
-  removeSessionSeq: (agentKey, seq) => post(`/api/agents/${encodeURIComponent(agentKey)}/session/remove`, { seq }),
-  forkSessionSeq: (agentKey, seq) => post(`/api/agents/${encodeURIComponent(agentKey)}/session/fork`, { seq }),
-  approveTask: (taskId, decision, note) => post(`/api/tasks/${encodeURIComponent(taskId)}/approval`, { decision, note }),
-  addBoardTodo: (agentKey, item) => post(`/api/agents/${encodeURIComponent(agentKey)}/board`, { item }),
-  addTicket: (agentKey, payload) => post(
-    `/api/agents/${encodeURIComponent(agentKey)}/tickets`,
+  setAgentRuntime: (agentKey, live) => execOp('agent', agentKey, 'runtime', { live }),
+  rerunSession: (agentKey, seq, input) => execOp('agent', agentKey, 'session_rerun', { seq, input }),
+  removeSessionSeq: (agentKey, seq) => execOp('agent', agentKey, 'session_remove', { seq }),
+  forkSessionSeq: (agentKey, seq) => execOp('agent', agentKey, 'session_fork', { seq }),
+  approveTask: (taskId, decision, note) => execOp('task', taskId, 'approve', { decision, note }),
+  addBoardTodo: (agentKey, item) => execOp('agent', agentKey, 'add_board', { item }),
+  addTicket: (agentKey, payload) => execOp(
+    'agent',
+    agentKey,
+    'add_ticket',
     (payload && typeof payload === 'object') ? payload : { ticket: String(payload || '') },
   ),
   sendComm: (agentKey, toAgentKey, subject, body) => post(`/api/agents/${encodeURIComponent(agentKey)}/comm`, { toAgentKey, subject, body }),
-  addAllowedPath: (agentKey, path) => post(`/api/agents/${encodeURIComponent(agentKey)}/paths`, { path }),
+  addAllowedPath: (agentKey, path) => execOp('agent', agentKey, 'add_path', { path }),
   setRuntimeMode: (mode) => post('/api/runtime/mode', { mode }),
   sendChat: (payload) => post('/api/chat', payload),
   setBusyInputMode: (mode) => post('/api/settings/busy-input-mode', { mode }),
@@ -629,7 +631,7 @@ export const apiClient = {
   editChatQueueItem: (id, text) => patch(`/api/chat/queue/${encodeURIComponent(id)}`, { text }),
   deleteChatQueueItem: (id) => del(`/api/chat/queue/${encodeURIComponent(id)}`),
   mergeChatQueueItems: (agentKey, ids = [], text = null) => post('/api/chat/queue/merge', { agentKey, ids, ...(text ? { text } : {}) }),
-  steerChatQueueItem: (id) => post(`/api/chat/queue/${encodeURIComponent(id)}/steer`),
+  steerChatQueueItem: (id) => execOp('chat_queue', id, 'steer'),
   listPatrolJobs: (projectId) => requestJson(`/api/patrol-jobs${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
   createPatrolJob: (payload) => post('/api/patrol-jobs', payload),
   updatePatrolJob: (id, payload) => patch(`/api/patrol-jobs/${encodeURIComponent(id)}`, payload),
@@ -676,5 +678,5 @@ export const apiClient = {
   getDesignDocumentUrl: (designId, download = false) => buildDaemonUrl(
     `/api/designs/${encodeURIComponent(designId)}/document${download ? '?download=1' : ''}`,
   ),
-  updateDesignParticipants: (designId, participants) => patch(`/api/designs/${encodeURIComponent(designId)}/participants`, { participants }),
+  updateDesignParticipants: (designId, participants) => execOp('design', designId, 'update_participants', { participants }),
 };

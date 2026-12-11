@@ -1,0 +1,475 @@
+//! Single-source declarative operation contract table (`OPERATION_CONTRACT_TABLE`).
+//!
+//! Unifies in one pure-data table (zero external crate dependencies so `build.rs` compiles it):
+//! 1. Canonical tool names, descriptions, and compact parameter schemas (`ParamSpec`)
+//! 2. Role, subagent, and design-profile allowlist bitmasks (`RoleSurfaceMask`)
+//! 3. Execution backend (`WorkspaceToolOp` vs `KernelRuntime`) & batching purity (`OpExecClass`)
+//! 4. Turn-loop termination semantics (`TurnExitMode`)
+//! 5. Role x Channel permission matrix metadata (`PermissionMeta`) for `.tables/permissions.md`
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoleSurfaceMask(pub u16);
+
+impl RoleSurfaceMask {
+    pub const NONE: Self = Self(0);
+    pub const CEO: Self = Self(1 << 0);
+    pub const EXPLICIT: Self = Self(1 << 1);
+    pub const PATROL: Self = Self(1 << 2);
+    pub const IMPLICIT: Self = Self(1 << 3);
+    pub const MEMORY: Self = Self(1 << 4);
+    pub const AUDITOR: Self = Self(1 << 5);
+    pub const SUB_PLANNER: Self = Self(1 << 6);
+    pub const SUB_REVIEWER: Self = Self(1 << 7);
+    pub const SUB_AUDITOR: Self = Self(1 << 8);
+    pub const SUB_WORKER: Self = Self(1 << 9);
+    pub const DESIGN_AUTHOR: Self = Self(1 << 10);
+    pub const DESIGN_READONLY: Self = Self(1 << 11);
+
+    pub const MGR: Self = Self(Self::CEO.0 | Self::EXPLICIT.0);
+    pub const MGR_PATROL: Self = Self(Self::MGR.0 | Self::PATROL.0);
+    pub const ORCH: Self = Self(Self::MGR_PATROL.0 | Self::IMPLICIT.0);
+    pub const EXEC_WRITERS: Self = Self(Self::ORCH.0 | Self::SUB_WORKER.0);
+    pub const EDGE_EXEC: Self =
+        Self(Self::EXPLICIT.0 | Self::PATROL.0 | Self::IMPLICIT.0 | Self::SUB_WORKER.0);
+    pub const CONSOLE_ALL: Self = Self(
+        Self::CEO.0 | Self::EXPLICIT.0 | Self::PATROL.0 | Self::IMPLICIT.0 | Self::MEMORY.0 | Self::AUDITOR.0,
+    );
+    pub const ALL_NON_DESIGN: Self = Self(
+        Self::CONSOLE_ALL.0 | Self::SUB_PLANNER.0 | Self::SUB_REVIEWER.0 | Self::SUB_AUDITOR.0 | Self::SUB_WORKER.0,
+    );
+    pub const DESIGN_BOTH: Self = Self(Self::DESIGN_AUTHOR.0 | Self::DESIGN_READONLY.0);
+    pub const ALL: Self = Self(Self::ALL_NON_DESIGN.0 | Self::DESIGN_BOTH.0);
+
+    pub const fn or(self, other: Self) -> Self { Self(self.0 | other.0) }
+    pub const fn without(self, other: Self) -> Self { Self(self.0 & !other.0) }
+    pub const fn contains(self, bit: Self) -> bool { (self.0 & bit.0) == bit.0 }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpBackend {
+    WorkspaceToolOp,
+    KernelRuntime,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpExecClass {
+    PureReadonly,
+    ReadQuery,
+    Mutating,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnExitMode {
+    Continue,
+    EndTurnAlways,
+    EndTurnWhenSelfTask,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParamType {
+    Str,
+    Int,
+    Num,
+    Bool,
+    StrEnum(&'static [&'static str]),
+    StrArray,
+    IntArray,
+    BoolMap,
+    AnyArray,
+    Obj(&'static [ParamSpec]),
+    ObjArray(&'static [ParamSpec]),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParamSpec {
+    pub name: &'static str,
+    pub ty: ParamType,
+    pub required: bool,
+    pub desc: &'static str,
+}
+
+const fn req(name: &'static str, ty: ParamType, desc: &'static str) -> ParamSpec {
+    ParamSpec { name, ty, required: true, desc }
+}
+const fn opt(name: &'static str, ty: ParamType, desc: &'static str) -> ParamSpec {
+    ParamSpec { name, ty, required: false, desc }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PermissionMeta {
+    pub actor: &'static str,
+    pub guard: &'static str,
+    pub source: &'static str,
+}
+
+const fn perm(actor: &'static str, guard: &'static str, source: &'static str) -> PermissionMeta {
+    PermissionMeta { actor, guard, source }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskCreateSchemaTier {
+    ManagerControlPlane,
+    PatrolLocal,
+    ImplicitOrchestrator,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskCreateVariantRow {
+    pub tier: TaskCreateSchemaTier,
+    pub description: &'static str,
+    pub params: &'static [ParamSpec],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpContractRow {
+    pub name: &'static str,
+    pub backend: OpBackend,
+    pub exec_class: OpExecClass,
+    pub turn_exit: TurnExitMode,
+    pub roles: RoleSurfaceMask,
+    pub permission: PermissionMeta,
+    pub description: &'static str,
+    pub params: &'static [ParamSpec],
+}
+
+const fn row(
+    name: &'static str,
+    backend: OpBackend,
+    exec_class: OpExecClass,
+    turn_exit: TurnExitMode,
+    roles: RoleSurfaceMask,
+    permission: PermissionMeta,
+    description: &'static str,
+    params: &'static [ParamSpec],
+) -> OpContractRow {
+    OpContractRow { name, backend, exec_class, turn_exit, roles, permission, description, params }
+}
+
+const fn ws_ro(name: &'static str, roles: RoleSurfaceMask, p: PermissionMeta, desc: &'static str, params: &'static [ParamSpec]) -> OpContractRow {
+    row(name, OpBackend::WorkspaceToolOp, OpExecClass::PureReadonly, TurnExitMode::Continue, roles, p, desc, params)
+}
+const fn ws_mut(name: &'static str, roles: RoleSurfaceMask, p: PermissionMeta, desc: &'static str, params: &'static [ParamSpec]) -> OpContractRow {
+    row(name, OpBackend::WorkspaceToolOp, OpExecClass::Mutating, TurnExitMode::Continue, roles, p, desc, params)
+}
+const fn kr_ro(name: &'static str, roles: RoleSurfaceMask, p: PermissionMeta, desc: &'static str, params: &'static [ParamSpec]) -> OpContractRow {
+    row(name, OpBackend::KernelRuntime, OpExecClass::ReadQuery, TurnExitMode::Continue, roles, p, desc, params)
+}
+const fn kr_mut(name: &'static str, roles: RoleSurfaceMask, p: PermissionMeta, desc: &'static str, params: &'static [ParamSpec]) -> OpContractRow {
+    row(name, OpBackend::KernelRuntime, OpExecClass::Mutating, TurnExitMode::Continue, roles, p, desc, params)
+}
+const fn kr_exit(name: &'static str, exit: TurnExitMode, roles: RoleSurfaceMask, p: PermissionMeta, desc: &'static str, params: &'static [ParamSpec]) -> OpContractRow {
+    row(name, OpBackend::KernelRuntime, OpExecClass::Mutating, exit, roles, p, desc, params)
+}
+
+use ParamType::{AnyArray, Bool, BoolMap, Int, IntArray, Num, Obj, ObjArray, Str, StrArray, StrEnum};
+use RoleSurfaceMask as R;
+use TurnExitMode::{EndTurnAlways, EndTurnWhenSelfTask};
+
+const SRC: &str = "crates/ha-config/src/op_contract_table.rs:1";
+const PURPOSE_DESC: &str = "Optional concise human-readable purpose for this call";
+const TASK_KINDS: &[&str] = &["simple", "fast", "search", "debug", "dev", "work", "coding"];
+const DELIVERY_MODES: &[&str] = &["parallel", "queue", "steer"];
+const BUG_KINDS: &[&str] = &["bug", "feature"];
+const BUG_SOURCES: &[&str] = &["user", "patrol", "reviewer", "test", "runtime"];
+const PATROL_CHECK_STATE_PARAMS: &[ParamSpec] = &[
+    req("status", StrEnum(&["ok", "degraded", "blocked", "unknown"]), ""),
+    req("stateSummary", Str, ""),
+    opt("lastDelta", Str, ""),
+    opt("nextCheckFocus", Str, ""),
+    opt("updatedAt", Str, ""),
+];
+const PATROL_ACTION_ITEM_PARAMS: &[ParamSpec] = &[
+    req("actionId", Str, ""),
+    req("issueFound", Str, ""),
+    req("remediationPlan", Str, ""),
+    opt("owner", Str, ""),
+    opt("trackingId", Str, ""),
+    req("status", StrEnum(&["open", "in_progress", "blocked", "verified_closed"]), ""),
+    opt("nextCheckItem", Str, ""),
+];
+const PLAN_STEP_PARAMS: &[ParamSpec] = &[
+    opt("id", Str, ""),
+    req("title", Str, ""),
+    req("status", StrEnum(&["pending", "in_progress", "done", "edited", "removed", "failed", "skipped"]), ""),
+];
+const TASK_CREATE_IMPLICIT_PARAMS: &[ParamSpec] = &[
+    req("title", Str, ""),
+    req("directive", Str, ""),
+    opt("taskKind", StrEnum(TASK_KINDS), "Task classification: simple/fast/search (no mandatory bugIds or reviewer receipt), debug/dev/work/coding (requires bugIds at dispatch and independent Reviewer .md report receipt before acceptance)."),
+    opt("deliveryMode", StrEnum(DELIVERY_MODES), "Dispatch mode: parallel (default), queue (serialize behind active/afterTaskId; editable before start), steer (preempt & redirect targetTaskId)."),
+    opt("targetTaskId", Str, ""),
+    opt("afterTaskId", Str, ""),
+    opt("toAgentKey", Str, ""),
+    opt("parentTaskId", Str, ""),
+    opt("subagentRole", StrEnum(&["planner", "reviewer", "worker"]), ""),
+    opt("dependsOn", StrArray, ""),
+    opt("writeScope", StrArray, ""),
+    opt("bugIds", StrArray, "Optional canonical BUG-... / FEAT-... IDs carried by this task."),
+    opt("providerId", Str, "Optional alternative providerId when recovering from a failed subagent provider."),
+];
+
+// @table:config object=TaskCreateSchema module=op_contract_table
+pub const TASK_CREATE_VARIANT_TABLE: &[TaskCreateVariantRow] = &[
+    TaskCreateVariantRow {
+        tier: TaskCreateSchemaTier::ManagerControlPlane,
+        description: "Dispatch an execution task to this project's Implicit Orchestration Agent (<project>:implicit), OR set subagentRole=\"reviewer\" to dispatch an independent read-only Reviewer (<project>:reviewer) to verify a report or proposed adjudication before you decide. Explicit/CEO never spawns planner/worker subagents or DAG waves.",
+        params: &[
+            req("title", Str, ""),
+            req("directive", Str, ""),
+            req("taskKind", StrEnum(TASK_KINDS), "Mandatory classification: simple/fast/search do NOT require bugIds or systematic review; debug/dev/work/coding REQUIRE valid existing bugIds (debug requires BugKind::Bug) and independent Reviewer .md report before acceptance."),
+            opt("subagentRole", StrEnum(&["", "reviewer"]), "Optional: leave empty string \"\" when dispatching execution work to :implicit; set to \"reviewer\" ONLY when dispatching an independent read-only Reviewer to verify facts or audit a proposed adjudication before you decide."),
+            opt("deliveryMode", StrEnum(DELIVERY_MODES), "Dispatch mode: parallel (default, concurrent runtime), queue (wait behind current running task; editable before start with zero interruption), steer (immediately preempt target running task and update plan)."),
+            opt("targetTaskId", Str, "Target running taskId when deliveryMode=\"steer\"."),
+            opt("afterTaskId", Str, "Optional predecessor taskId when deliveryMode=\"queue\"."),
+            opt("ticketId", Str, "Optional existing open Ticket ID to reuse/bind instead of minting a duplicate ticket."),
+            opt("bugIds", StrArray, "Mandatory for debug/dev/work/coding tasks: canonical open BUG-... / FEAT-... IDs (exempt for simple/fast/search)."),
+        ],
+    },
+    TaskCreateVariantRow {
+        tier: TaskCreateSchemaTier::PatrolLocal,
+        description: "Dispatch an execution task to this project's Implicit Orchestration Agent (<project>:implicit). Patrol has NO subagent-spawning capability.",
+        params: &[
+            req("title", Str, ""),
+            req("directive", Str, ""),
+            req("taskKind", StrEnum(TASK_KINDS), ""),
+            opt("deliveryMode", StrEnum(DELIVERY_MODES), "Dispatch mode: parallel (default, concurrent runtime), queue (wait behind current running task; editable before start with zero interruption), steer (immediately preempt target running task and update plan)."),
+            opt("targetTaskId", Str, "Target running taskId when deliveryMode=\"steer\"."),
+            opt("afterTaskId", Str, "Optional predecessor taskId when deliveryMode=\"queue\"."),
+            opt("bugIds", StrArray, "Mandatory for debug/dev/work/coding tasks: canonical open BUG-... / FEAT-... IDs (exempt for simple/fast/search)."),
+        ],
+    },
+    TaskCreateVariantRow {
+        tier: TaskCreateSchemaTier::ImplicitOrchestrator,
+        description: "Create a managed task or parallel subagent (planner/reviewer/worker) with optional dependsOn and disjoint writeScope (no separate git worktree).",
+        params: TASK_CREATE_IMPLICIT_PARAMS,
+    },
+];
+
+// @table:config object=OperationContract module=op_contract_table
+pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
+    // 1. Workspace & Code Intelligence Operators (9)
+    ws_ro("read_file", R::ALL, perm("all_agents", "sandbox_read", SRC),
+        "Read a text file in the workspace (alias: file.read).",
+        &[req("path", Str, ""), opt("purpose", Str, PURPOSE_DESC)]),
+    ws_mut("write_file", R::EXEC_WRITERS.or(R::DESIGN_AUTHOR), perm("exec_agents", "sandbox_write_scope", SRC),
+        "Create or overwrite a file in the workspace (alias: file.write).",
+        &[req("path", Str, ""), req("content", Str, ""), opt("purpose", Str, PURPOSE_DESC)]),
+    ws_mut("edit_file", R::EXEC_WRITERS.or(R::DESIGN_AUTHOR), perm("exec_agents", "sandbox_write_scope", SRC),
+        "Replace an exact substring in a file (alias: file.edit).",
+        &[req("path", Str, ""), req("oldText", Str, ""), req("newText", Str, ""), opt("purpose", Str, PURPOSE_DESC)]),
+    ws_mut("exec_command", R::ALL_NON_DESIGN, perm("all_agents", "sandbox_and_safety_guard", SRC),
+        "Run a shell command in the workspace (alias: shell; default timeout 180000ms / 3m, pass timeoutMs or timeoutSecs if longer is needed). Prefer code.* and read_file for code/text search.",
+        &[req("command", Str, ""), opt("purpose", Str, PURPOSE_DESC), opt("timeoutMs", Int, "Optional timeout override in milliseconds (defaults to 180000ms = 3 minutes; set higher for long builds/tests)."), opt("timeoutSecs", Int, "Optional timeout override in seconds (defaults to 180s = 3 minutes).")]),
+    ws_ro("code.search", R::ALL, perm("all_agents", "readonly_code_intel", SRC),
+        "Fast in-process Rust text & non-code locator (.md, .toml, .json, logs, code).",
+        &[req("query", Str, ""), opt("scope", Str, ""), opt("limit", Num, "")]),
+    ws_ro("code.symbols", R::ALL, perm("all_agents", "readonly_code_intel", SRC),
+        "In-process Rust symbol declarations, imports, and cross-file references (TS/JS, Rust, Python, C++).",
+        &[opt("symbol", Str, ""), opt("scope", Str, ""), opt("language", Str, ""), opt("file", Str, ""), opt("limit", Num, "")]),
+    ws_ro("code.calls", R::ALL, perm("all_agents", "readonly_code_intel", SRC),
+        "In-process Rust call-graph / DAG tracer returning known and unresolved edges.",
+        &[req("entrySymbol", Str, ""), opt("entryFile", Str, ""), opt("direction", Str, ""), opt("maxDepth", Num, ""), opt("scope", Str, "")]),
+    ws_ro("code.value_flow", R::ALL.without(R::MEMORY), perm("all_agents", "readonly_code_intel", SRC),
+        "In-process Rust value-flow tracer (write, mutate, param, return, read).",
+        &[req("anchorSymbol", Str, ""), opt("anchorFile", Str, ""), opt("direction", Str, ""), opt("scope", Str, "")]),
+    ws_ro("code.query", R::ALL, perm("all_agents", "readonly_code_intel", SRC),
+        "1-shot in-process Rust composite locator returning declarations, refs, callers/callees, value-flow, and Markdown/text matches.",
+        &[req("symbol", Str, ""), opt("scope", Str, ""), opt("file", Str, ""), opt("maxDepth", Num, ""), opt("limit", Num, "")]),
+    // 2. Context, Inbox, Checkpoints, Workspace & Policy (13)
+    kr_ro("scope.status", R::ALL_NON_DESIGN.without(R::SUB_AUDITOR), perm("all_agents", "readonly_query", SRC),
+        "One-shot Manager Dashboard: subordinate tasks, concurrency budget (global/project/highConcurrency/availableSlots), and runtime statuses.",
+        &[opt("projectId", Str, "")]),
+    kr_ro("inbox.list", R::ORCH.or(R::MEMORY), perm("all_agents", "readonly_query", SRC),
+        "List all queued/claimed items in your persistent priority task bar (sorted P0 > P1 > P2 > P3; resource & approval categories at top). Inspect all pending items and decide autonomously which to claim.",
+        &[opt("category", StrEnum(&["resource", "approval", "task", "memory", "watchdog"]), ""), opt("includeDone", Bool, "")]),
+    kr_mut("inbox.claim", R::ORCH.or(R::MEMORY), perm("explicit", "inbox_fsm_claim", "crates/ha-operators/src/fsm/inbox_fsm_op.rs:20"),
+        "Claim one or more queued items from your priority task bar to start working on them (either individually or batched together). Unclaimed items remain queued in your task bar.",
+        &[req("ids", StrArray, "One or more inbox item IDs (ibx-...) to claim.")]),
+    kr_mut("inbox.complete", R::ORCH.or(R::MEMORY), perm("explicit", "inbox_fsm_complete", "crates/ha-operators/src/fsm/inbox_fsm_op.rs:20"),
+        "Mark one or more claimed/queued inbox items as done (or dismissed when dismiss=true) after finishing or deciding they are no longer needed.",
+        &[req("ids", StrArray, ""), opt("dismiss", Bool, "")]),
+    kr_ro("board.read", R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
+        "Read tasks and todos for a project.", &[opt("projectId", Str, "")]),
+    kr_ro("session.list", R::MGR_PATROL.or(R::MEMORY).or(R::AUDITOR), perm("all_agents", "readonly_query", SRC),
+        "List live and historical sessions/tasks for a project.", &[opt("projectId", Str, ""), opt("limit", Num, "")]),
+    kr_ro("checkpoint.read", R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
+        "Expand a 100-checkpoint hierarchical index layer or inspect a raw checkpoint.",
+        &[opt("taskId", Str, ""), opt("checkpointId", Str, ""), opt("indexId", Str, "")]),
+    kr_mut("qqbot.send", R::MGR_PATROL, perm("explicit", "configured_channel_only", SRC),
+        "External QQ Bot gateway (External Gate): once loaded, every project's Explicit Agent (<project>:explicit), Patrol Agent (<project>:patrol / global:patrol), and global CEO can directly send text, image (imagePath), or file (filePath) to the paired QQ user.",
+        &[opt("text", Str, "Text message or caption (first line MUST carry sender header: [CEO], [<project>], or [<machine>.<project>])."), opt("imagePath", Str, "Optional local absolute path to an image file to send."), opt("filePath", Str, "Optional local absolute path to a file attachment to send."), opt("fileName", Str, "Optional display filename when sending filePath.")]),
+    kr_mut("workspace.create", R::CEO, perm("ceo", "explicit_project_registration", SRC),
+        "CEO-only built-in tool: create and register a new local (or remote machine) workspace and its initial project + Explicit Agent (<projectId>:explicit). Idempotent when the same cwd is already registered.",
+        &[opt("name", Str, "Optional workspace display name (defaults to directory name)."), req("cwd", Str, "Absolute path of the workspace directory."), opt("projectName", Str, "Optional initial project display name."), opt("createIfMissing", Bool, "Create the local directory if it does not exist yet (default false)."), opt("machineId", Str, "Optional remote ZTerm machine ID."), opt("machineName", Str, "Optional remote machine display name.")]),
+    kr_mut("policy.manage", R::MGR, perm("explicit", "explicit_or_ceo_policy", SRC),
+        "Scope-bound dynamic permission & access policy manager: CEO (global:ceo) can inspect/modify global and any project's policy table and allowed paths; a Project Explicit Agent (<project>:explicit) can inspect/modify ONLY its own project's policy table and allowed paths. DestructiveCapability safety guards can never be bypassed.",
+        &[req("action", StrEnum(&["inspect", "update_policy", "add_allowed_path", "remove_allowed_path"]), "Operation to perform on the runtime permission policy table or project allowed-paths registry."), opt("scope", StrEnum(&["global", "project"]), "Target scope: 'global' (CEO only) or 'project' (CEO for any project, Explicit Agent for own project only)."), opt("projectId", Str, "Target projectId when scope='project' (defaults to caller's own projectId for Explicit Agent)."), opt("path", Str, "Absolute filesystem path for add_allowed_path / remove_allowed_path."), opt("roleSandboxUnrestricted", BoolMap, "Optional map of ConsoleAgentRole (e.g. 'implicit') -> bool overriding workspace sandbox exemption."), opt("roleWriteScopeExtendsSandbox", BoolMap, "Optional map of RoleProfileId (e.g. 'worker') -> bool overriding writeScope sandbox extension."), opt("approvalRouteOverrides", AnyArray, "Optional list of { role, trigger, route, requiresHuman, rationale } approval routing overrides.")]),
+    // 3. Task Lifecycle (6)
+    kr_mut("task.create", R::ORCH, perm("ceo", "explicit_or_ceo_target_only", SRC),
+        "Create a managed task or parallel subagent (planner/reviewer/worker) with optional dependsOn and disjoint writeScope (no separate git worktree).",
+        TASK_CREATE_IMPLICIT_PARAMS),
+    kr_ro("task.inspect", R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
+        "Inspect live status, ownerEpoch, and checkpoints of a task.", &[req("taskId", Str, "")]),
+    kr_exit("task.handoff", EndTurnWhenSelfTask, R::MGR.or(R::IMPLICIT), perm("explicit", "owner_epoch_cas", SRC),
+        "Atomically transfer task ownership to another agent via CAS ownerEpoch. Do NOT use task.handoff to finish a subagent turn — subagents (planner/worker/reviewer) MUST finish via turn.end(outcome, summary).",
+        &[opt("taskId", Str, ""), req("toOwner", Str, ""), req("stage", Str, ""), opt("reason", Str, "")]),
+    kr_exit("task.close", EndTurnWhenSelfTask, R::MGR.or(R::AUDITOR).or(R::DESIGN_BOTH), perm("explicit", "no_live_subtasks", "crates/ha-operators/src/fsm/task_fsm_op.rs:297"),
+        "Close a task with a mandatory final summary (creator/manager/admin only; Explicit/CEO uses task.close when a user-facing task is fully complete with no in-flight children/tickets; subagents MUST NOT self-close and must finish via turn.end). Set preserveTicket=true when closing a verification/adjudication/callback task without mutating the linked business Ticket or Bug.",
+        &[req("taskId", Str, ""), opt("outcome", Str, ""), req("summary", Str, "Mandatory final summary of results and evidence."), opt("preserveTicket", Bool, "When true, closes only this task without resolving/rejecting its linked business Ticket or Bug.")]),
+    kr_mut("task.resume", R::MGR.or(R::IMPLICIT), perm("explicit", "live_or_paused_only", "crates/ha-operators/src/fsm/task_fsm_op.rs:93"),
+        "Resume a stopped, blocked, or interrupted task (optionally supplying updated guidance in directive).",
+        &[req("taskId", Str, ""), opt("directive", Str, "")]),
+    kr_mut("task.update", R::ORCH, perm("explicit", "non_closed_only", "crates/ha-operators/src/fsm/task_fsm_op.rs:413"),
+        "Update a task: if the task is still Queued/Created, edits its directive/title/progressNote in-place with zero interruption; if Running, deliveryMode=\"steer\" (default when directive is given) preempts & steers it immediately, while deliveryMode=\"queue\" queues a follow-up behind it without interrupting.",
+        &[req("taskId", Str, ""), opt("title", Str, ""), opt("progressNote", Str, ""), opt("directive", Str, ""), opt("deliveryMode", StrEnum(&["steer", "queue"]), "When target task is Running and directive is provided: steer (preempt & redirect immediately) or queue (queue follow-up behind current task)."), opt("stage", Str, "")]),
+    // 4. Escalation & Approval (7)
+    kr_mut("user.reply", R::MGR, perm("explicit", "same_channel_reply", SRC),
+        "Immediately post a concise, human-readable reply or progress update to the user in the Explicit/CEO Session chat WITHOUT ending your turn, and optionally update the live one-line focus shown in the UI. Call this FIRST when receiving a user request to acknowledge what you know and what you are about to do, and call it again whenever you dispatch work or receive meaningful downstream progress. Write plain human semantics only — NEVER mention internal ticket IDs (tkt-...), task IDs, or internal tool/dispatch mechanics.",
+        &[req("message", Str, "Concise plain-language message for the user (no ticket IDs, no raw internal tool chatter)."), opt("focus", Str, "Optional short plain-language live status phrase shown in the UI while you work (e.g. '正在核对项目阻塞点', '正在安排后台实施'). No IDs or jargon."), opt("kind", StrEnum(&["ack", "progress", "update"]), "Message kind: ack (immediate acknowledgement before execution), progress (after dispatching or receiving downstream update), update (mid-turn status change).")]),
+    kr_exit("ask.user", EndTurnAlways, R::MGR.or(R::AUDITOR), perm("explicit", "active_ceo_node_only", "crates/ha-operators/src/fsm/turn_tool_policy_op.rs:68"),
+        "Ask the human user for a high-level decision ONLY when you genuinely cannot resolve the issue yourself (Explicit/CEO/Auditor direct user chat only). NEVER include low-level implementation details, file paths, ticket/task IDs, or who-did-what logs; state ONLY plain abstract semantics (what goal we are working on, why we cannot solve it ourselves, why user direction is needed) with 2-4 high-level decision directions as clickable options (a trailing custom-input option is appended automatically).",
+        &[req("question", Str, "Concise abstract-semantics summary for the human user: (1) what business goal we are doing, (2) why we genuinely cannot resolve it ourselves, (3) why user adjudication is needed. No code/ticket/internal operational jargon."), req("options", StrArray, "2-4 high-level decision directions / guidance principles the user can pick (e.g. ['优先保证兼容旧数据再推进', '放弃旧方案直接按新架构重构']). A trailing custom option is appended automatically."), opt("multiSelect", Bool, "Set true when the user may select multiple options together (and optionally add custom text) before submitting.")]),
+    kr_exit("ask.agent", EndTurnAlways, R::ALL_NON_DESIGN.without(R::AUDITOR).without(R::SUB_AUDITOR), perm("implicit", "routes_to_creator_only", SRC),
+        "Ask the upstream agent that issued your ticket/task for approval, clarification, or a decision (Implicit Agent only; the runtime strictly routes ONLY to your ticket/task issuer and relays user choices through the Explicit/CEO agent — never directly to the human user).",
+        &[req("question", Str, "Clear question or approval request for the ticket issuer."), opt("options", StrArray, "Optional 2-4 concrete candidate options for the issuer / user to choose from.")]),
+    kr_exit("permission.request", EndTurnAlways, R::IMPLICIT.or(R::SUB_WORKER), perm("implicit", "routes_to_explicit_or_human", SRC),
+        "Escalate a permission block to the parent layer / initiator / human for approval.", &[req("reason", Str, "")]),
+    kr_mut("approval.approve", R::MGR.or(R::IMPLICIT), perm("explicit", "human_channel_for_human_only", "crates/ha-operators/src/fsm/task_fsm_op.rs:341"),
+        "Approve a blocked or waiting child task if within this agent's authority and resume execution.", &[req("taskId", Str, ""), opt("note", Str, "")]),
+    kr_mut("approval.reject", R::MGR.or(R::IMPLICIT), perm("explicit", "preserves_contract_for_manager", "crates/ha-operators/src/fsm/task_fsm_op.rs:341"),
+        "Explicitly reject a blocked/waiting task approval, marking the task failed and closed.", &[req("taskId", Str, ""), opt("note", Str, "")]),
+    kr_mut("approval.escalate", R::MGR.or(R::IMPLICIT), perm("explicit", "requires_existing_approval", "crates/ha-operators/src/fsm/task_fsm_op.rs:341"),
+        "Escalate a pending approval to the next upper layer (parent/CEO/human) when lacking authority.", &[req("taskId", Str, ""), opt("note", Str, "")]),
+    // 5. Memory Curation (2)
+    kr_mut("memory.commit_default", R::MEMORY, perm("memory", "memory_root_only", SRC),
+        "Commit a non-conflicting factual observation into Layer 1 stream memory.",
+        &[opt("projectId", Str, ""), req("title", Str, ""), req("content", Str, "")]),
+    kr_mut("memory.propose_approval", R::MEMORY, perm("memory", "human_approve_required", "crates/ha-operators/src/fsm/memory_approval_fsm_op.rs:27"),
+        "Propose a curated memory, Ontology conflict resolution, or ERP workflow Skill improvement for user approval (`user_preference`, `global_memory`, `project_memory`, or `erp_skill`). When `scope=\"erp_skill\"`, pass `targetSkill` (e.g. `internal-collaboration-ticket`, `ceo-explicit-routing`, `concurrent-dag-scheduling`, `internal-tools`) — once the user approves, the kernel automatically updates that Skill document and archives the change in `memory/erp-improvements.md`.",
+        &[req("scope", StrEnum(&["user_preference", "global_memory", "project_memory", "erp_skill"]), ""), opt("projectId", Str, ""), opt("targetSkill", Str, "Required when scope=\"erp_skill\": target Skill slug to update on approval (e.g. internal-collaboration-ticket, ceo-explicit-routing, concurrent-dag-scheduling, internal-tools)."), req("title", Str, ""), req("content", Str, ""), opt("conflict", Str, "")]),
+    // 6. Bug & Ticket ERP (9)
+    kr_ro("bug.search", R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
+        "Search the local Bug & Feature ledger (including resolved/closed history by default) BEFORE filing or dispatching coding/debug work: reopen closed matches, reuse active matches, or create a new bug/feature. Pure search tasks do not require a bugId.",
+        &[opt("projectId", Str, ""), opt("query", Str, "Keywords, error text, file path, or bugId to search."), opt("kind", StrEnum(BUG_KINDS), ""), opt("includeClosed", Bool, "Defaults to true so recurring closed bugs can be reopened.")]),
+    kr_mut("bug.create", R::ORCH, perm("explicit", "project_scoped", SRC),
+        "Create a new Bug (defect/patrol/reviewer/test finding) or Feature (new user requirement) in the local ledger without human confirmation, returning a canonical BUG-... or FEAT-... ID to pass via ticket.create(bugIds=[...]).",
+        &[opt("projectId", Str, ""), req("kind", StrEnum(BUG_KINDS), "Use 'bug' for defects/detected issues and 'feature' for new user requirements."), req("title", Str, ""), req("description", Str, ""), req("severity", StrEnum(&["p0", "p1", "p2", "p3"]), "Required priority/severity: p0 (blocker/data loss/security), p1 (major defect/core path broken), p2 (normal issue/feature), p3 (minor/cosmetic)."), opt("source", StrEnum(BUG_SOURCES), ""), opt("tags", StrArray, ""), opt("evidence", StrArray, "")]),
+    kr_mut("bug.reopen", R::ORCH, perm("explicit", "clears_stale_resolution", "crates/ha-operators/src/fsm/bug_fsm_op.rs:28"),
+        "Reopen a previously resolved/closed Bug or Feature when the issue recurs or needs follow-up, incrementing reopenCount and attaching new evidence.",
+        &[req("bugId", Str, ""), req("reason", Str, ""), opt("evidence", Str, ""), opt("source", StrEnum(BUG_SOURCES), "")]),
+    kr_mut("bug.update", R::ORCH, perm("explicit", "no_active_tickets_on_close", "crates/ha-operators/src/fsm/bug_fsm_op.rs:87"),
+        "Update an existing Bug or Feature status (open/in_progress/resolved/closed), append evidence/notes, record resolution, or link a Ticket.",
+        &[req("bugId", Str, ""), opt("status", StrEnum(&["open", "in_progress", "reopened", "resolved", "closed"]), ""), opt("note", Str, ""), opt("evidence", Str, ""), opt("resolution", Str, ""), opt("linkedTicketId", Str, "")]),
+    kr_mut("ticket.create", R::MGR_PATROL, perm("explicit", "active_bug_if_non_simple", SRC),
+        "Create a structured internal ticket on a project. First classify kind: simple/fast/search/discussion do NOT require bugIds; bug/debug/feature/dev/work REQUIRE existing open bugIds matching the Bug/Feature kind (rejected explicitly if missing or mismatched).",
+        &[opt("projectId", Str, ""), req("title", Str, ""), req("kind", StrEnum(&["simple", "fast", "search", "discussion", "bug", "debug", "feature", "dev", "work"]), ""), req("description", Str, ""), opt("bugIds", StrArray, "Required for bug/debug/feature/dev/work tickets: existing open BUG-... / FEAT-... IDs (exempt for simple/fast/search/discussion)."), opt("assigneeAgentKey", Str, "")]),
+    kr_ro("ticket.list", R::CONSOLE_ALL.or(R::SUB_AUDITOR).or(R::SUB_WORKER), perm("all_agents", "readonly_query", SRC),
+        "List existing structured tickets for a project to avoid duplicate filings and inspect active issues/discussions.", &[opt("projectId", Str, "")]),
+    kr_mut("ticket.update", R::ORCH, perm("explicit", "ticket_holder_only", SRC),
+        "Update a ticket's status (triaged/in_progress), linkedTaskId, or note.",
+        &[req("ticketId", Str, ""), opt("status", StrEnum(&["open", "triaged", "in_progress"]), ""), opt("linkedTaskId", Str, ""), opt("note", Str, "")]),
+    kr_mut("ticket.resolve", R::MGR, perm("explicit", "ticket_resolve_guard", "crates/ha-operators/src/fsm/ticket_fsm_op.rs:181"),
+        "Return and resolve a ticket/sub-ticket with a mandatory non-empty summary for the issuer, automatically waking the issuer to continue or present the final report.",
+        &[req("ticketId", Str, ""), req("summary", Str, "Mandatory structured summary returned to the ticket issuer."), opt("resolution", Str, "Alias for summary.")]),
+    kr_mut("ticket.reject", R::MGR, perm("explicit", "active_ticket_only", "crates/ha-operators/src/fsm/ticket_fsm_op.rs:181"),
+        "Return and reject/stop a ticket/sub-ticket with a mandatory non-empty summary/reason for the issuer, automatically waking the issuer.",
+        &[req("ticketId", Str, ""), req("summary", Str, "Mandatory reason/summary returned to the ticket issuer."), opt("reason", Str, "Alias for summary.")]),
+    // 7. Inter-Agent Inbox Messaging (2)
+    kr_mut("comm.send", R::CONSOLE_ALL, perm("all_agents", "explicit_coalesce_only", SRC),
+        "Deliver a structured message to another agent's inbox (cross-project targets MUST be <project>:explicit). Set wake=true to wake the recipient or autoFix=true to create a fix task.",
+        &[req("toAgentKey", Str, ""), opt("subject", Str, ""), req("body", Str, ""), opt("wake", Bool, ""), opt("autoFix", Bool, "")]),
+    kr_ro("comm.inbox", R::CONSOLE_ALL, perm("all_agents", "readonly_query", SRC),
+        "Read unread inbox messages for the current agent and advance the read cursor.", &[opt("includeRead", Bool, "")]),
+    // 8. Patrol, Timers, Plan & Checkpoint Management (14)
+    kr_mut("timer.schedule", R::ORCH, perm("all_agents", "bounded_timer", SRC),
+        "Schedule a built-in one-shot timer to wake this agent/task after delaySecs. MANDATORY for any wait longer than 2 minutes (120s) instead of shell `sleep` (automatically defers if agent is busy).",
+        &[req("delaySecs", Int, "Seconds until timer wakeup (5..86400). Use for any wait > 120s instead of shell sleep."), req("reason", Str, "What anchor/condition to check when woken."), opt("taskId", Str, "Optional taskId to wake when the timer fires.")]),
+    kr_ro("patrol.status", R::MGR_PATROL, perm("explicit", "readonly_query", SRC),
+        "Inspect active patrol subscriptions and run a framework state-anomaly check.", &[]),
+    kr_mut("patrol.subscribe", R::MGR, perm("explicit", "project_scoped", SRC),
+        "Actively subscribe to periodic task-state patrol reports for dispatched tasks (remember to call patrol.unsubscribe when done).",
+        &[opt("intervalSecs", Int, "Check interval in seconds (15..3600, default 120)."), opt("taskIds", StrArray, ""), opt("reason", Str, "Why this patrol subscription is needed.")]),
+    kr_mut("patrol.unsubscribe", R::MGR, perm("explicit", "project_scoped", SRC),
+        "Cancel an active periodic patrol subscription once monitored tasks are closed.", &[req("subscriptionId", Str, "")]),
+    kr_mut("patrol.create", R::MGR, perm("explicit", "project_scoped", SRC),
+        "Create and activate a persistent periodic Patrol Job. Every project can own periodic patrols (not only health checks, primarily for frequent external input polling such as emails, external APIs, webhooks, and recurring checks). Within a project, patrol refers to that project's own patrol (<projectId>:patrol); CEO MUST NEVER hardcode a specific project and should ask the user via ask.user when target project is unspecified (defaulting to CEO's own local global patrol `global` if user does not pick a project). checkPrompt MUST include concrete action items specifying (1) what action to take for each condition encountered and (2) when to call patrol.update / plan.update. Set independentPatrolAgent=true to run on a dedicated parallel <projectId>:patrol runtime.",
+        &[req("title", Str, "Short human-readable patrol job title."), req("description", Str, "Semantic summary confirmed with the user (what is checked, anomaly criteria, expected outcome)."), req("checkPrompt", Str, "Concrete inspection instruction with explicit action items: condition -> action, plus triggers for updating patrol objective, prompt (patrol.update), and task plan (plan.update)."), req("scheduleKind", StrEnum(&["interval", "daily"]), "'interval' for every N minutes/hours, or 'daily' for fixed HH:MM in timezone."), opt("intervalMinutes", Int, "Required when scheduleKind='interval' (1..43200, e.g. 30 for every 30 min, 120 for every 2 hours)."), opt("timeOfDay", Str, "Required when scheduleKind='daily' (24h HH:MM, e.g. '09:00' or '22:30')."), opt("weekdays", IntArray, "Optional ISO weekdays (1=Mon..7=Sun) for daily schedule; empty means every day."), opt("timezone", Str, "IANA timezone (e.g. 'Asia/Shanghai', 'America/Los_Angeles', 'UTC') or fixed offset ('+08:00'). Defaults to 'Asia/Shanghai'."), opt("deliverToAgentKey", Str, "Target agent key to deliver discovered issues to. Defaults to current project's explicit agent ('<projectId>:explicit', or 'global:ceo' for global)."), opt("runnerAgentKey", Str, "Optional patrol executor agent key. Defaults to Explicit Agent; set to '<projectId>:patrol' (or set independentPatrolAgent=true) only when defining a dedicated parallel patrol runtime."), opt("independentPatrolAgent", Bool, "When true, binds runnerAgentKey to '<projectId>:patrol' so the patrol runs in parallel with '<projectId>:explicit'."), opt("projectId", Str, "Optional project ID (defaults to current project)."), opt("enabled", Bool, "Whether the patrol job starts enabled (default true).")]),
+    kr_ro("patrol.list", R::MGR_PATROL, perm("explicit", "readonly_query", SRC),
+        "List configured persistent periodic patrol jobs for the current project (or all projects for CEO).", &[opt("projectId", Str, "")]),
+    kr_mut("patrol.update", R::MGR_PATROL, perm("explicit", "project_scoped", SRC),
+        "Update an existing periodic patrol job's objective (title/description), checkPrompt (action items), schedule/timezone, deliverToAgentKey, runnerAgentKey/independentPatrolAgent, or enabled state.",
+        &[req("jobId", Str, ""), opt("title", Str, ""), opt("description", Str, ""), opt("checkPrompt", Str, ""), opt("scheduleKind", StrEnum(&["interval", "daily"]), ""), opt("intervalMinutes", Int, ""), opt("timeOfDay", Str, ""), opt("weekdays", IntArray, ""), opt("timezone", Str, ""), opt("deliverToAgentKey", Str, ""), opt("runnerAgentKey", Str, ""), opt("independentPatrolAgent", Bool, ""), opt("enabled", Bool, ""), opt("checkState", Obj(PATROL_CHECK_STATE_PARAMS), ""), opt("actionItems", ObjArray(PATROL_ACTION_ITEM_PARAMS), "")]),
+    kr_mut("patrol.silence", R::MGR_PATROL, perm("explicit", "extend_only_min_300s", "crates/ha-operators/src/patrol_pool_op.rs:117"),
+        "Extend the silence/cooldown window for a noisy patrol source or job (minimum 300s, extend-only).",
+        &[opt("sourceId", Str, "Target patrol event sourceId (or pass jobId alias)."), opt("jobId", Str, "Alias for sourceId when silencing a periodic patrol job."), opt("durationSecs", Int, "Silence window in seconds (minimum 300)."), opt("reason", Str, "Why this patrol source is being silenced.")]),
+    kr_mut("patrol.delete", R::MGR, perm("explicit", "project_scoped", SRC),
+        "Delete a persistent periodic patrol job by jobId.", &[req("jobId", Str, "")]),
+    kr_mut("patrol.trigger", R::MGR, perm("explicit", "patrol_fsm_gate", "crates/ha-operators/src/fsm/patrol_fsm_op.rs:31"),
+        "Immediately execute a configured patrol job once on demand.", &[req("jobId", Str, "")]),
+    kr_mut("plan.update", R::ORCH, perm("all_agents", "live_task_only", SRC),
+        "Update the live checklist of sub-steps for the current task (supports pending, in_progress, done, edited, and removed steps; automatically tracks edits and marks dropped steps as removed) and optionally update the live one-line focus phrase.",
+        &[opt("taskId", Str, ""), opt("focus", Str, "Optional short plain-language live status phrase shown in the UI (e.g. '正在跑通 CLI 实测'). No IDs or internal jargon."), req("steps", ObjArray(PLAN_STEP_PARAMS), "")]),
+    kr_ro("checkpoint.search", R::MGR, perm("explicit", "readonly_query", SRC),
+        "Search and sort checkpoints by keyword, date (before / onDate), and time order (asc/desc) to locate records or preview candidates before pruning.",
+        &[opt("keyword", Str, ""), opt("before", Str, "ISO date prefix e.g. 2026-12-02"), opt("onDate", Str, "ISO date prefix e.g. 2026-12-01"), opt("sort", StrEnum(&["desc", "asc"]), "")]),
+    kr_mut("checkpoint.edit", R::MGR, perm("explicit", "active_task_only", SRC),
+        "Edit a checkpoint's title (<=50 chars), summary, or detail.",
+        &[opt("taskId", Str, ""), req("checkpointId", Str, ""), opt("title", Str, ""), opt("summary", Str, ""), opt("detail", Str, "")]),
+    kr_mut("checkpoint.prune", R::MGR, perm("explicit", "active_task_only", SRC),
+        "Remove checkpoints by checkpointIds, keyword, or date (before/onDate). Pass dryRun=true first to preview and confirm with the user before deleting.",
+        &[opt("checkpointIds", StrArray, ""), opt("keyword", Str, ""), opt("before", Str, ""), opt("onDate", Str, ""), opt("dryRun", Bool, "")]),
+    // 9. Edge Capabilities: Web, Remote Cluster, Vault & Browser Bridge (9)
+    kr_ro("web.search", R::EXEC_WRITERS, perm("all_agents", "non_blocking_side_branch", SRC),
+        "Multi-engine web search with OpenMinis intent-based fallback chains (Perplexity, Metaso AI, Google, Bing, Brave, DuckDuckGo, Baidu, Sogou), local ego-browser semantic extraction, automatic remote VPS failover for overseas/blocked sites, and persistent route memory (~/.humanagent/memory/search-routes.json). Set `inspectRoutes=true` to view learned overseas VPS capabilities and site routing memory.",
+        &[opt("query", Str, "Search query text (required unless inspectRoutes=true)"), opt("intent", StrEnum(&["deep", "zh_deep", "web", "privacy", "general"]), "Optional search intent; auto-inferred from query if omitted"), opt("engines", StrArray, "Optional explicit engine priority override (e.g. ['perplexity', 'google', 'bing'])"), opt("device", Str, "Optional explicit remote ZTerm VPS deviceId to route through (e.g. 'hk-vps')"), opt("timeoutMs", Int, "Per-attempt timeout in ms (default 20000, range 5000..60000)"), opt("maxEngines", Int, "Max fallback engines to try (default 3, range 1..5)"), opt("inspectRoutes", Bool, "If true, return persisted site/VPS route memory and online remote nodes without running a search"), opt("cleanup", Bool, "If true, one-click reclaim all tracked ego-browser search TaskSpaces and temporary headless Chrome profile directories"), opt("noBrowser", Bool, "If true, skip browser tiers and use zero-dependency HTTP/HTML fallback directly")]),
+    kr_ro("web.fetch", R::EXEC_WRITERS, perm("all_agents", "non_blocking_side_branch", SRC),
+        "Fetch clean readable Markdown/text from a URL using tiered routing: fast headless readers (defuddle.md -> r.jina.ai) -> local ego-browser -> remote overseas VPS failover via ZTerm, with persistent site/VPS route memory (~/.humanagent/memory/search-routes.json).",
+        &[req("url", Str, "Target webpage URL to fetch"), opt("useBrowser", Bool, "If true, skip HTTP readers and render directly with browser"), opt("device", Str, "Optional explicit remote ZTerm VPS deviceId (e.g. 'hk-vps')"), opt("timeoutMs", Int, "Per-attempt timeout in ms (default 20000, range 5000..60000)")]),
+    kr_ro("remote.machines", R::EXEC_WRITERS, perm("explicit", "readonly_cluster_query", SRC),
+        "Enumerate all connected ZTerm daemon machines and cluster peers with OS/arch, online state, silent-update capability, and whether local vault sudo credentials exist (passwords are never returned).",
+        &[opt("purpose", Str, "")]),
+    kr_mut("remote.exec", R::EDGE_EXEC.or(R::CEO), perm("explicit", "zterm_credential_and_safety", SRC),
+        "Execute a shell command directly on a remote machine via the integrated ZTerm daemon (`zterm exec`). Set `useSudo=true` to automatically inject the machine's stored password from the local security vault (`~/.humanagent/security/machine-vault.json`) without exposing secrets in logs or output.",
+        &[req("device", Str, "Target machine / ZTerm device ID or name (e.g. huawei-opwrt, hk-vps, coder2)"), req("command", Str, "Shell command to execute on the remote machine"), opt("useSudo", Bool, "If true, inject stored sudo password from local machine vault via stdin"), opt("timeoutSec", Int, "Timeout in seconds (default 60, max 300)"), opt("purpose", Str, "Concise human-readable purpose for this remote command")]),
+    kr_mut("node.upgrade", R::MGR, perm("ceo", "cluster_ota_only", SRC),
+        "Trigger remote OTA upgrade on a target cluster node (`nodeId`) or across all silent-capable Linux/OpenWrt nodes (`nodeId=\"all\"`). Linux/OpenWrt upgrade silently with automatic permission reconciliation; macOS/Android require manual OS verification unless explicitly forced.",
+        &[req("nodeId", Str, "Target peer nodeId, or \"all\" for fleet-wide upgrade"), opt("onlySilentPlatforms", Bool, "When nodeId=\"all\", skip macOS/Android manual-verification platforms (default true)"), opt("force", Bool, "Force remote upgrade even if same version (default true)"), opt("downloadUrl", Str, "Optional explicit binary download URL"), opt("version", Str, "Optional target version tag"), opt("restart", Bool, "Restart target daemon with auto-rollback after staging (default true)")]),
+    kr_mut("vault.request_credential", R::MGR, perm("explicit", "explicit_only", SRC),
+        "Pop up the local Password Vault dialog in the UI when a machine login, SSH, or sudo password is missing. Displays machine name, account/username, context reason, and optional screenshot preview so the user can enter and save the password locally for future automatic reuse.",
+        &[req("device", Str, "Target machine deviceId / key"), opt("machineName", Str, "Human-readable machine name"), opt("username", Str, "Account/username requiring a password (e.g. root, ubuntu, admin)"), opt("credentialKind", StrEnum(&["sudo", "ssh", "login"]), "Credential type (default login)"), opt("reason", Str, "Context explaining why login/password is needed"), opt("screenshotPath", Str, "Optional local image path (png/jpg/webp) to display as visual context in the dialog"), opt("screenshotDataUrl", Str, "Optional data:image/... URL to display as visual context")]),
+    kr_ro("browser.nodes", R::EDGE_EXEC.or(R::CEO), perm("explicit", "readonly_query", SRC),
+        "List local and remote ZTerm machines with `browser-bridge` capability, active browser sessions, and bound remote-window targets.",
+        &[opt("purpose", Str, "")]),
+    kr_mut("browser.op", R::EDGE_EXEC.or(R::CEO), perm("explicit", "arbitrator_agent_active", "crates/ha-operators/src/browser_bridge_op.rs:332"),
+        "Execute an atomic browser operation (`open`, `navigate`, `snapshot`, `click`, `fill`, `extract`, `screenshot`, `wait`, `close`, `status`) on the local or a remote machine via `zterm-daemon`. Automatically locks the remote window input gate to `observe_only` during automation.",
+        &[opt("device", Str, "Target machine deviceId (omit or 'local' for local browser)"), req("sessionId", Str, "Stable browser session identifier (e.g. 'search-1')"), req("op", StrEnum(&["open", "navigate", "snapshot", "click", "fill", "extract", "screenshot", "wait", "close", "status"]), ""), opt("url", Str, "URL for open/navigate/wait"), opt("selector", Str, "Target selector or ref for click/fill/wait"), opt("text", Str, "Input text for fill"), opt("script", Str, "Optional JS expression/function for extract"), opt("timeoutMs", Int, "Timeout in ms (default 15000)"), opt("spaceName", Str, "Optional ego-browser TaskSpace name"), opt("cdpPort", Int, "Optional Chrome CDP port fallback (default 9222)")]),
+    kr_mut("browser.takeover", R::MGR, perm("explicit", "arbitrator_human_handoff", "crates/ha-operators/src/browser_bridge_op.rs:332"),
+        "Hand over a local or remote browser session to human control via ZTerm's dedicated takeover page (unlocks the window input gate to `open` and sends `browser.takeover.request.v1`). Set `waitForResume=true` to wait until the human clicks '完成并交还 Agent' and receive the updated URL, title, and page snapshot.",
+        &[opt("device", Str, "Target machine deviceId (omit or 'local' for local browser)"), req("sessionId", Str, "Browser session identifier"), req("reason", Str, "Human-readable reason why takeover is needed (e.g. '请扫码登录' or '需要完成验证码')"), opt("waitForResume", Bool, "If true, wait for human to click release_to_agent and return fresh page state (default true)"), opt("timeoutSec", Int, "Max wait seconds when waitForResume=true (default 300, max 1800)")]),
+    // 10. Reviewer Report & Turn Termination (2)
+    kr_mut("review.write_report", R::SUB_REVIEWER, perm("reviewer", "review_md_contract", SRC),
+        "Independent Reviewer ONLY: writes your standalone Markdown review report to `~/.humanagent/reviews/<ticket-or-task>.md` and returns the verified `reportPath` required by `turn.end`. Inline-only reviews without a standalone `.md` file are rejected.",
+        &[opt("title", Str, "Optional report heading."), req("content", Str, "Mandatory full Markdown review report (verified files, Gate 1 correctness evidence, Gate 2 plan conformance, and itemized defects if rejected).")]),
+    kr_exit("turn.end", EndTurnAlways, R::ALL, perm("all_agents", "bound_ticket_conservation", "crates/ha-operators/src/fsm/task_fsm_op.rs:435"),
+        "Commit a 3-layer checkpoint and finish the current turn with a non-empty summary. Use turn.end for: (1) any subagent (planner/worker/reviewer) returning results to its parent task (Reviewer MUST first write a standalone .md report via review.write_report and pass reportPath + verdict='ok'|'rejected'; runtime mints an unforgeable ReviewReceipt onto both task and Ticket); (2) Implicit returning results to Explicit/CEO (debug/dev/work requires a verified ok ReviewReceipt + standalone .md report first); (3) Explicit/CEO yielding to IDLE while delegated children/tickets are running. For a completed user-facing Explicit/CEO task with no running children, call task.close instead.",
+        &[req("outcome", StrEnum(&["succeeded", "failed", "stopped"]), ""), opt("verdict", StrEnum(&["ok", "rejected"]), "Required for independent Reviewer subagents: explicitly declare 'ok' (approved) or 'rejected' (blocking defects found)."), opt("reportPath", Str, "Required for independent Reviewer subagents: standalone .md report path returned by review.write_report (inline-only review is rejected)."), opt("title", Str, ""), req("summary", Str, "Mandatory non-empty summary returned to the issuer."), opt("detail", Str, ""), opt("purpose", Str, ""), opt("process", Str, ""), opt("result", Str, ""), opt("userSummary", Str, "")]),
+];
+
+pub fn lookup_op_contract(name: &str) -> Option<&'static OpContractRow> {
+    OPERATION_CONTRACT_TABLE.iter().find(|r| r.name == name)
+}
+
+pub fn lookup_task_create_variant(tier: TaskCreateSchemaTier) -> &'static TaskCreateVariantRow {
+    TASK_CREATE_VARIANT_TABLE
+        .iter()
+        .find(|r| r.tier == tier)
+        .expect("TASK_CREATE_VARIANT_TABLE covers all TaskCreateSchemaTier variants")
+}
+
+pub fn should_tool_end_turn(name: &str, target_is_self: bool) -> bool {
+    match lookup_op_contract(name).map(|r| r.turn_exit) {
+        Some(TurnExitMode::EndTurnAlways) => true,
+        Some(TurnExitMode::EndTurnWhenSelfTask) => target_is_self,
+        _ => false,
+    }
+}

@@ -425,6 +425,8 @@ pub async fn get_system_ui_schema() -> Json<Value> {
             "rejected":  { "pending": false, "approved": false, "rejected": true,  "label": "已驳回" },
             "revising":  { "pending": true,  "approved": false, "rejected": false, "label": "修订中" }
         },
+        "operationContractCount": ha_config::OPERATION_CONTRACT_TABLE.len(),
+        "resourceOperations": super::resource_op::export_resource_op_routes_json(),
         "sliceContracts": {
             "tasks":     { "endpoint": "/api/tasks", "defaultStatusGroup": "active", "defaultLimit": 150, "compactSingle": "/api/tasks/{id}?view=compact" },
             "bugs":      { "endpoint": "/api/bugs", "defaultStatusGroup": "all", "defaultLimit": 40 },
@@ -961,38 +963,6 @@ pub async fn post_agent_paths(
     }
 }
 
-pub async fn post_agent_paths_remove(
-    State(st): State<AppState>,
-    AxumPath(key): AxumPath<String>,
-    Json(body): Json<PathBody>,
-) -> Response {
-    match st.runtime.remove_agent_allowed_path(&key, &body.path) {
-        Ok(paths) => Json(json!({ "ok": true, "allowedPaths": paths })).into_response(),
-        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ConcurrencyBody {
-    high_concurrency: Option<bool>,
-    max_concurrency: Option<usize>,
-}
-
-pub async fn set_project_concurrency(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    Json(body): Json<ConcurrencyBody>,
-) -> Json<Value> {
-    let updated = st
-        .runtime
-        .set_project_concurrency(&id, body.high_concurrency, body.max_concurrency);
-    Json(json!({
-        "projectId": id,
-        "concurrency": updated,
-        "globalMaxConcurrency": st.runtime.max_concurrent_tasks(),
-    }))
-}
 
 pub async fn get_safety_guard(State(st): State<AppState>) -> Json<Value> {
     Json(json!({
@@ -1149,36 +1119,6 @@ pub async fn get_pause_state(State(st): State<AppState>) -> Json<Value> {
     }))
 }
 
-#[derive(Deserialize)]
-pub struct PauseToggleBody {
-    paused: bool,
-}
-
-pub async fn post_project_pause(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    Json(body): Json<PauseToggleBody>,
-) -> Json<Value> {
-    let res = if body.paused {
-        st.runtime.pause_project(&id).await
-    } else {
-        st.runtime.resume_project(&id)
-    };
-    Json(res)
-}
-
-pub async fn post_agent_pause(
-    State(st): State<AppState>,
-    AxumPath(key): AxumPath<String>,
-    Json(body): Json<PauseToggleBody>,
-) -> Json<Value> {
-    let res = if body.paused {
-        st.runtime.pause_agent(&key).await
-    } else {
-        st.runtime.resume_agent(&key)
-    };
-    Json(res)
-}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

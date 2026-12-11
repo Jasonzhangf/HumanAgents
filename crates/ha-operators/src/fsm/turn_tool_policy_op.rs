@@ -11,29 +11,10 @@ use crate::tool_ops::core_tool_definitions_for_role;
 use ha_config::{default_allowed_tools, read_only_subagent_tools};
 use ha_types::{ConsoleAgentRole, SubagentRole, ToolCall, ToolDefinition, ToolResult};
 
-pub const DESIGN_AUTHOR_ALLOWED_TOOLS: &[&str] = &[
-    "read_file",
-    "write_file",
-    "edit_file",
-    "code.search",
-    "code.symbols",
-    "code.calls",
-    "code.value_flow",
-    "code.query",
-    "task.close",
-    "turn.end",
-];
-
-pub const DESIGN_READONLY_ALLOWED_TOOLS: &[&str] = &[
-    "read_file",
-    "code.search",
-    "code.symbols",
-    "code.calls",
-    "code.value_flow",
-    "code.query",
-    "task.close",
-    "turn.end",
-];
+pub use ha_config::{
+    TOOLS_DESIGN_AUTHOR as DESIGN_AUTHOR_ALLOWED_TOOLS,
+    TOOLS_DESIGN_READONLY as DESIGN_READONLY_ALLOWED_TOOLS,
+};
 
 const DESIGN_WRITE_TOOLS: &[&str] = &["write_file", "edit_file", "file.write", "file.edit"];
 const AUDITOR_DENIED_TOOLS: &[&str] = &["ask.agent", "ask.user", "permission.request"];

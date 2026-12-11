@@ -186,53 +186,23 @@ pub fn build_router_with_options(
             patch(routes::api::patch_project).delete(routes::api::delete_project),
         )
         .route("/api/projects/{id}/overview", get(routes::api::get_project_overview))
-        .route("/api/projects/{id}/review", post(routes::api::post_project_review))
         .route("/api/system/reconcile-states", post(routes::api::post_system_reconcile_states))
-        .route("/api/projects/{id}/concurrency", post(routes::api::set_project_concurrency))
-        .route("/api/projects/{id}/pause", post(routes::api::post_project_pause))
-        .route("/api/agents/{key}/pause", post(routes::api::post_agent_pause))
         .route("/api/agents/{key}/state", get(routes::api::get_agent_state))
         .route("/api/agents/{key}/debug-context", get(routes::api::get_agent_debug_context))
-        .route("/api/agents/{key}/runtime", post(routes::api::post_agent_runtime))
-        .route("/api/agents/{key}/board", post(routes::api::post_agent_board))
-        .route("/api/agents/{key}/tickets", post(routes::api::post_agent_ticket))
         .route("/api/agents/{key}/comm", post(routes::api::post_agent_comm))
         .route(
             "/api/agents/{key}/paths",
             get(routes::api::get_agent_paths).post(routes::api::post_agent_paths),
         )
-        .route(
-            "/api/agents/{key}/paths/remove",
-            post(routes::api::post_agent_paths_remove),
-        )
-        .route("/api/agents/{key}/session/remove", post(routes::api::post_session_remove))
-        .route("/api/agents/{key}/session/fork", post(routes::api::post_session_fork))
-        .route("/api/agents/{key}/session/rerun", post(routes::api::post_session_rerun))
         .route("/api/op/{resource}/{id}", post(routes::api::post_resource_op))
         .route("/api/memory/pending", get(routes::api::get_memory_pending))
         .route("/api/memory/stored", get(routes::api::get_memory_stored))
-        .route("/api/memory/{id}/revise", post(routes::api::post_memory_revise))
-        .route("/api/memory/{id}/review", post(routes::api::post_memory_review))
         .route("/api/memory/reconcile", get(routes::api::get_memory_reconcile))
         .route("/api/memory/reconcile/run", post(routes::api::post_memory_reconcile_run))
-        .route(
-            "/api/memory/reconcile/{id}/resolve",
-            post(routes::api::post_memory_reconcile_resolve),
-        )
         .route("/api/bugs", get(routes::api::get_bugs).post(routes::api::post_bug))
         .route("/api/designs", get(routes::api::list_designs).post(routes::api::post_design))
-        .route(
-            "/api/designs/{design_id}",
-            get(routes::api::get_design).delete(routes::api::delete_design),
-        )
-        .route(
-            "/api/designs/{design_id}/document",
-            get(routes::api::get_design_document),
-        )
-        .route(
-            "/api/designs/{design_id}/participants",
-            patch(routes::api::patch_design_participants),
-        )
+        .route("/api/designs/{design_id}", get(routes::api::get_design))
+        .route("/api/designs/{design_id}/document", get(routes::api::get_design_document))
         .route("/api/bugs/dispatch", post(routes::api::post_bugs_dispatch))
         .route("/api/bugs/{id}/reopen", post(routes::api::post_bug_reopen))
         .route("/api/bugs/{id}/update", post(routes::api::post_bug_update))
@@ -270,7 +240,6 @@ pub fn build_router_with_options(
         .route("/api/auditor/dispatch", post(routes::api::post_auditor_dispatch))
         .route("/api/tasks/batch-review", post(routes::api::post_batch_review_tasks))
         .route("/api/tasks/{id}/audit", post(routes::api::post_task_audit))
-        .route("/api/tickets/{id}/audit", post(routes::api::post_ticket_audit))
         .route("/api/tasks/{id}/stop", post(routes::api::stop_task))
         .route("/api/runtime/stop-all", post(routes::api::post_runtime_stop_all))
         .route("/api/runtime/resume-all", post(routes::api::post_runtime_resume_all))
@@ -283,7 +252,7 @@ pub fn build_router_with_options(
         .route("/api/web/cleanup", post(routes::api::post_web_cleanup))
         .route("/api/zterm/login", post(routes::api::post_zterm_login))
         .route("/api/patrol-jobs", get(routes::api::get_patrol_jobs).post(routes::api::post_patrol_job))
-        .route("/api/patrol-jobs/{id}", axum::routing::patch(routes::api::patch_patrol_job).delete(routes::api::delete_patrol_job))
+        .route("/api/patrol-jobs/{id}", axum::routing::patch(routes::api::patch_patrol_job))
         .route("/api/patrol-jobs/{id}/trigger", post(routes::api::post_patrol_job_trigger))
         .route("/api/patrol/{project_id}/receive", post(routes::api::post_patrol_project_receive))
         .route("/api/patrol/events", get(routes::api::get_patrol_events).post(routes::api::post_patrol_event))
@@ -304,11 +273,8 @@ pub fn build_router_with_options(
         .route("/api/browser/takeover-intent", post(routes::api::post_browser_takeover_intent))
         .route("/api/tasks/{id}/resume", post(routes::api::resume_task))
         .route("/api/tasks/{id}/reopen", post(routes::api::reopen_task))
-        .route("/api/tasks/{id}/start", post(routes::api::resume_task))
         .route("/api/tasks/{id}/steer", post(routes::api::steer_task))
         .route("/api/tasks/{id}/checkpoints", get(routes::api::get_checkpoints))
-        .route("/api/tasks/{id}/checkpoints/{ckpt_id}/edit", post(routes::api::post_checkpoint_edit))
-        .route("/api/tasks/{id}/checkpoints/{ckpt_id}/remove", post(routes::api::post_checkpoint_remove))
         .route("/api/tasks/{id}/journal", get(routes::api::get_journal))
         .route("/api/tasks/{id}/trace", get(routes::api::get_trace))
         .route("/api/chat", post(routes::api::post_chat))
@@ -320,7 +286,6 @@ pub fn build_router_with_options(
             axum::routing::patch(routes::api::patch_chat_queue_item)
                 .delete(routes::api::delete_chat_queue_item),
         )
-        .route("/api/chat/queue/{id}/steer", post(routes::api::post_chat_queue_steer))
         .route("/api/settings/busy-input-mode", post(routes::api::set_busy_input_mode))
         .route("/", get(routes::ui::serve_index))
         .route("/app.js", get(routes::ui::serve_app_js))

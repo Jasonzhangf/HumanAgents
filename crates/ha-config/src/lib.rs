@@ -2,12 +2,14 @@
 //! Re-exports the loader, schema, skills, and tools modules through the crate root.
 //! Builds on ha-types and local configuration resources, without runtime orchestration.
 mod loader;
+pub mod op_contract_table;
 pub mod prompt_table;
 mod schema;
 mod skills;
 mod tools;
 
 pub use loader::*;
+pub use op_contract_table::*;
 pub use prompt_table::*;
 pub use schema::*;
 pub use skills::*;

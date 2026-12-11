@@ -219,19 +219,6 @@ pub async fn post_bug_reopen(
     )
 }
 
-pub async fn post_project_review(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    body: Option<Json<Value>>,
-) -> Response {
-    let focus = body.as_ref().and_then(|Json(v)| v.get("focus").and_then(|x| x.as_str()));
-    super::json_ok_or_bad_request(
-        st.runtime
-            .create_project_code_review_task(&id, focus)
-            .map(|task| json!({ "ok": true, "task": task })),
-    )
-}
-
 pub async fn post_bug_update(
     State(st): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -282,5 +269,3 @@ pub async fn post_system_reconcile_states(State(st): State<AppState>) -> impl In
     let res = st.runtime.reconcile_global_ticket_and_bug_states();
     (StatusCode::OK, Json(res)).into_response()
 }
-
-
