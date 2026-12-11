@@ -142,7 +142,6 @@ pub const OBJECT_RELATION_TABLE: &[ObjectRelationRule] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CrossObjectExitAction {
-    TaskClosePreserveTicket,
     TurnEndSucceeded,
     BugCloseOrResolve,
     BackendAutoClose,
@@ -156,90 +155,8 @@ pub enum CrossObjectVerdict {
     ReturnToCreator,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PreserveTicketCloseFacts {
-    pub is_self_top_level: bool,
-    pub has_active_ticket: bool,
-    pub has_inflight_delegations: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PreserveTicketRule {
-    pub is_self_top_level: Option<bool>,
-    pub has_active_ticket: Option<bool>,
-    pub has_inflight_delegations: Option<bool>,
-    pub verdict: CrossObjectVerdict,
-    pub error_code: Option<super::error_catalog::AgentErrorCode>,
-    pub reason: &'static str,
-}
-
-/// @table:decisions object=CrossObjectExit module=cross_object_lifecycle
-/// Exhaustive decision table for `task.close(preserveTicket=true)`.
-/// Closes the exact loophole where a top-level Explicit/CEO session self-closed with
-/// `preserveTicket=true` while leaving an open Ticket orphaned with zero active executors.
-pub const PRESERVE_TICKET_CLOSE_TABLE: &[PreserveTicketRule] = &[
-    PreserveTicketRule {
-        is_self_top_level: None,
-        has_active_ticket: Some(false),
-        has_inflight_delegations: None,
-        verdict: CrossObjectVerdict::Deny,
-        error_code: Some(super::error_catalog::AgentErrorCode::PreserveTicketRequiresActiveTicket),
-        reason: "[CrossObjectTable 拒绝] task.close(preserveTicket=true) 要求当前存在未结案的活跃 Ticket；当前没有任何活跃 Ticket 承接，禁止把工作静默关进黑洞。请先通过 ticket.create 建立承接票并派发后续执行，或确认全部交付后去掉 preserveTicket 正式结案。",
-    },
-    PreserveTicketRule {
-        is_self_top_level: Some(true),
-        has_active_ticket: Some(true),
-        has_inflight_delegations: Some(false),
-        verdict: CrossObjectVerdict::Deny,
-        error_code: Some(super::error_catalog::AgentErrorCode::ExecutionAuthorityUnassigned),
-        reason: "[CrossObjectTable 执行权守恒拒绝] 你是顶层持票主会话，名下仍有未结案 Ticket 且当前没有任何在途子任务或接棒执行者，严禁调用 task.close(preserveTicket=true) 空手停机！请直接推进：1) 若缺项目路径权限，先调用 policy.manage(action=\"add_allowed_path\", scope=\"project\", path=\"...\") 放行；2) 调用 task.create(ticketId=\"...\", ...) 派发新执行者（严禁干等已关闭的历史子任务）；3) 仅在真实外部物理阻塞时调用 ask.user 请示用户。",
-    },
-    PreserveTicketRule {
-        is_self_top_level: Some(true),
-        has_active_ticket: Some(true),
-        has_inflight_delegations: Some(true),
-        verdict: CrossObjectVerdict::Deny,
-        error_code: Some(super::error_catalog::AgentErrorCode::ActiveTicketBlocksTurnEnd),
-        reason: "[CrossObjectTable 拒绝] 顶层主会话名下仍有在途委派时，应调用 turn.end(outcome=\"succeeded\") 让出等待回调，不得调用 task.close(preserveTicket=true) 关闭自身主会话（preserveTicket=true 仅用于关闭过程子任务或历史失败尝试以重派新执行者）。",
-    },
-    PreserveTicketRule {
-        is_self_top_level: Some(false),
-        has_active_ticket: Some(true),
-        has_inflight_delegations: None,
-        verdict: CrossObjectVerdict::Allow,
-        error_code: None,
-        reason: "允许关闭子任务或过程尝试并保留业务 Ticket，以便立即重派新执行者",
-    },
-];
-
 fn matches_opt(rule: Option<bool>, actual: bool) -> bool {
     rule.map_or(true, |expected| expected == actual)
-}
-
-/// Evaluates `task.close(preserveTicket=true)` strictly from `PRESERVE_TICKET_CLOSE_TABLE` (Fail-Closed).
-pub fn evaluate_preserve_ticket_close_table(
-    facts: PreserveTicketCloseFacts,
-) -> Result<(), String> {
-    let Some(rule) = PRESERVE_TICKET_CLOSE_TABLE.iter().find(|r| {
-        matches_opt(r.is_self_top_level, facts.is_self_top_level)
-            && matches_opt(r.has_active_ticket, facts.has_active_ticket)
-            && matches_opt(r.has_inflight_delegations, facts.has_inflight_delegations)
-    }) else {
-        return Err(format!(
-            "[CrossObjectTable Fail-Closed] 未覆盖的 preserveTicket 关闭组合：{facts:?}"
-        ));
-    };
-    match rule.verdict {
-        CrossObjectVerdict::Allow => Ok(()),
-        CrossObjectVerdict::Deny | CrossObjectVerdict::ReturnToCreator => {
-            Err(super::error_catalog::format_agent_error(
-                rule.error_code.unwrap_or(
-                    super::error_catalog::AgentErrorCode::PreserveTicketRequiresActiveTicket,
-                ),
-                rule.reason,
-            ))
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1010,19 +927,6 @@ pub fn classify_task_conclusion_chat_source(
 }
 
 pub fn export_cross_object_coupling_table_json() -> Value {
-    let preserve_rows: Vec<Value> = PRESERVE_TICKET_CLOSE_TABLE
-        .iter()
-        .map(|r| {
-            json!({
-                "action": CrossObjectExitAction::TaskClosePreserveTicket,
-                "isSelfTopLevel": r.is_self_top_level,
-                "hasActiveTicket": r.has_active_ticket,
-                "hasInflightDelegations": r.has_inflight_delegations,
-                "verdict": r.verdict,
-                "reason": r.reason,
-            })
-        })
-        .collect();
     let backend_close_rows: Vec<Value> = [
         ConsoleAgentRole::Ceo,
         ConsoleAgentRole::Explicit,
@@ -1077,7 +981,6 @@ pub fn export_cross_object_coupling_table_json() -> Value {
     json!({
         "ok": true,
         "relations": OBJECT_RELATION_TABLE,
-        "preserveTicketCloseRules": preserve_rows,
         "turnEndConservationRules": turn_end_rows,
         "backendAutoCloseRules": backend_close_rows,
         "taskOutcomeNotificationRules": outcome_notify_rows,
@@ -1092,28 +995,6 @@ pub fn export_cross_object_coupling_table_json() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn preserve_ticket_close_table_covers_all_eight_boolean_combinations_fail_closed() {
-        for is_self_top_level in [false, true] {
-            for has_active_ticket in [false, true] {
-                for has_inflight_delegations in [false, true] {
-                    let facts = PreserveTicketCloseFacts {
-                        is_self_top_level,
-                        has_active_ticket,
-                        has_inflight_delegations,
-                    };
-                    let res = evaluate_preserve_ticket_close_table(facts);
-                    let expected_allow = !is_self_top_level && has_active_ticket;
-                    assert_eq!(
-                        res.is_ok(),
-                        expected_allow,
-                        "unexpected verdict for {facts:?}: {res:?}"
-                    );
-                }
-            }
-        }
-    }
 
     #[test]
     fn backend_auto_close_table_routes_auditor_memory_patrol_and_implicit_to_creator() {
@@ -1248,11 +1129,6 @@ mod tests {
 
     #[test]
     fn all_deny_rows_declare_error_code_in_table() {
-        for r in PRESERVE_TICKET_CLOSE_TABLE {
-            if matches!(r.verdict, CrossObjectVerdict::Deny | CrossObjectVerdict::ReturnToCreator) {
-                assert!(r.error_code.is_some(), "PRESERVE_TICKET_CLOSE_TABLE deny row missing error_code");
-            }
-        }
         for r in TURN_END_CONSERVATION_TABLE {
             if matches!(r.verdict, CrossObjectVerdict::Deny | CrossObjectVerdict::ReturnToCreator) {
                 assert!(r.error_code.is_some(), "TURN_END_CONSERVATION_TABLE deny row missing error_code");

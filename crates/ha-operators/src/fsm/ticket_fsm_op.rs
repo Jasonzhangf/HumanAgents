@@ -396,7 +396,7 @@ pub fn evaluate_ticket_transition(
         return Err(super::error_catalog::format_agent_error(
             super::error_catalog::AgentErrorCode::TicketTerminalNoRollback,
             &format!(
-                "[ERP 工单状态机拒绝] Ticket `{}` 已处于终态（{:?}），禁止通过状态更新回退为 {:?}（如需重开请置为 open）。",
+                "[ERP 工单状态机拒绝] Ticket `{}` 已处于终态（{:?}），无需再推进（忽略 {:?}）；若仅补充记录请不要传 status，若确需返工请显式调用 ticket.reopen（或置 status=\"open\"）。",
                 rec.ticket_id, rec.status, target
             ),
         ));

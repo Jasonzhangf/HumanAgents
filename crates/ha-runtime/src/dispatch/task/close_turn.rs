@@ -10,31 +10,6 @@ use std::collections::BTreeMap;
 pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let tid = ctx.args.str_or("taskId", ctx.task_id);
     let outcome = ctx.args.str_or("outcome", "succeeded");
-    let preserve_ticket = ctx.args.bool_or("preserveTicket", false);
-    if preserve_ticket {
-        let target_snap = ctx.rt.get_task(tid).map(|t| t.snapshot);
-        let target_proj = target_snap.as_ref().and_then(|s| s.project_id.as_deref());
-        let bound_tid = target_snap.as_ref().and_then(|s| s.ticket_id.as_deref());
-        let has_active_ticket = ctx.rt.list_structured_tickets(target_proj).iter().any(|t| {
-            matches!(
-                t.status,
-                ha_types::TicketStatus::Open
-                    | ha_types::TicketStatus::Triaged
-                    | ha_types::TicketStatus::InProgress
-            ) && bound_tid.map(|b| b == t.ticket_id).unwrap_or(true)
-        });
-        let is_self_top_level = tid == ctx.task_id
-            && target_snap
-                .as_ref()
-                .is_some_and(|s| s.parent_task_id.is_none() && s.subagent_role.is_none());
-        ha_operators::fsm::evaluate_preserve_ticket_close_table(
-            ha_operators::fsm::PreserveTicketCloseFacts {
-                is_self_top_level,
-                has_active_ticket,
-                has_inflight_delegations: ctx.rt.has_inflight_delegations(tid),
-            },
-        )?;
-    }
     let raw_summary = ctx.args.trimmed("summary").ok_or_else(|| {
         ha_operators::fsm::format_agent_error(
             ha_operators::fsm::AgentErrorCode::MissingRequiredSummary,
@@ -65,10 +40,8 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 ),
             ));
         }
-        if !preserve_ticket {
-            if let Some(rec) = ctx.rt.check_review_receipt_gate(tid)? {
-                verified_review_receipt_id = Some(rec.receipt_id);
-            }
+        if let Some(rec) = ctx.rt.check_review_receipt_gate(tid)? {
+            verified_review_receipt_id = Some(rec.receipt_id);
         }
     }
     ctx.rt.record_dispatch_event(
@@ -118,15 +91,6 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     match task_close_op(&ctx.rt.store, tid, ctx.holder, close_roles, outcome, Some(raw_summary)) {
         Ok(s) => {
             ctx.rt.apply_closed_task(tid, s.clone(), tid != ctx.task_id);
-            if !preserve_ticket && s.subagent_role.is_none() {
-                if let Some(ref bound_tkt) = s.ticket_id {
-                    let is_rej =
-                        ha_operators::status_projection_op::is_rejected_outcome(outcome);
-                    let _ = ctx
-                        .rt
-                        .resolve_or_reject_ticket(bound_tkt, ctx.holder, is_rej, raw_summary);
-                }
-            }
             ctx.rt.cascade_close_reviewed_children(tid, outcome);
             let _ = ctx.rt.activate_memory_agent_for_closed_task(&s, outcome);
             ctx.rt.broadcast_update(

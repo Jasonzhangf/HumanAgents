@@ -500,12 +500,6 @@ async fn blackbox_http_task_and_bug_fsm_tables_enforce_legal_illegal_and_unknown
         .unwrap();
     assert_eq!(coup_body["ok"], true);
     assert_eq!(coup_body["relations"].as_array().map(|a| a.len()), Some(3));
-    assert_eq!(
-        coup_body["preserveTicketCloseRules"]
-            .as_array()
-            .map(|a| a.len()),
-        Some(4)
-    );
     assert!(coup_body["mermaid"]
         .as_str()
         .is_some_and(|m| m.contains("flowchart TD") && m.contains("Board")));
