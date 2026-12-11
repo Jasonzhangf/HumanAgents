@@ -94,11 +94,14 @@ pub fn validate_bug_close_no_active_tickets(
     is_obsolete: bool,
 ) -> Result<(), String> {
     if target.is_closed_like() && !is_obsolete && !active_ticket_ids.is_empty() {
-        return Err(format!(
-            "[ERP Bug 状态机拒绝] Bug/Feature `{}` 下仍有 {} 张未结案活跃 Ticket（{}），请先完成并结案所有活跃 Ticket 后再关闭 Bug/Feature。",
-            rec.bug_id,
-            active_ticket_ids.len(),
-            active_ticket_ids.join(", ")
+        return Err(super::error_catalog::format_agent_error(
+            super::error_catalog::AgentErrorCode::ActiveTicketBlocksTurnEnd,
+            &format!(
+                "[ERP Bug 状态机拒绝] Bug/Feature `{}` 下仍有 {} 张未结案活跃 Ticket（{}），请先调用 ticket.resolve / ticket.reject 结案所有活跃 Ticket 后再关闭 Bug/Feature。",
+                rec.bug_id,
+                active_ticket_ids.len(),
+                active_ticket_ids.join(", ")
+            ),
         ));
     }
     Ok(())
@@ -127,22 +130,57 @@ pub fn reconcile_projected_bug_status(
         .unwrap_or(status)
 }
 
-/// Pure state-transition evaluator for `BugStatus` edges.
+/// Pure state-transition evaluator for `BugStatus` edges, driven strictly by
+/// `BUG_TRANSITIONS` + `BUG_ORPHAN_RECONCILE_TABLE` (single source of truth).
 pub fn evaluate_bug_transition(
     rec: &BugRecord,
     target: BugStatus,
     from_zombie_ticket_reject: bool,
 ) -> Result<BugTransitionPlan, String> {
     if from_zombie_ticket_reject && rec.status.is_closed_like() {
-        return Err(format!(
-            "[ERP Bug 状态机拒绝] Bug `{}` 已处于 {:?}，禁止由驳回历史工单回退状态。",
-            rec.bug_id, rec.status
+        return Err(super::error_catalog::format_agent_error(
+            super::error_catalog::AgentErrorCode::TaskTerminalMutationForbidden,
+            &format!(
+                "[ERP Bug 状态机拒绝] Bug `{}` 已处于 {:?}，禁止由驳回历史工单回退状态（如需重开请显式调用 bug.reopen）。",
+                rec.bug_id, rec.status
+            ),
         ));
     }
-    let clear_resolution = matches!(target, BugStatus::Open | BugStatus::Reopened);
-    let increment_reopen_count = rec.status.is_closed_like() && target == BugStatus::Reopened;
+    if rec.status == target {
+        return Ok(BugTransitionPlan {
+            next_status: target,
+            clear_resolution: false,
+            increment_reopen_count: false,
+        });
+    }
+    let effective_target = if !from_zombie_ticket_reject
+        && rec.status.is_closed_like()
+        && target == BugStatus::Open
+    {
+        BugStatus::Reopened
+    } else {
+        target
+    };
+    let allowed_by_transitions = BUG_TRANSITIONS
+        .iter()
+        .any(|r| r.from == rec.status && r.to == effective_target);
+    let allowed_by_reconcile = BUG_ORPHAN_RECONCILE_TABLE
+        .iter()
+        .any(|(from, _, to)| *from == rec.status && *to == effective_target);
+    if !allowed_by_transitions && !allowed_by_reconcile {
+        return Err(super::error_catalog::format_agent_error(
+            super::error_catalog::AgentErrorCode::InvalidInput,
+            &format!(
+                "[ERP Bug 状态机拒绝] Bug `{}` 不允许非法状态转移：{:?} -> {:?}（已关闭/未知状态请使用 bug.reopen 或置 status=\"reopened\" / \"closed\"）。",
+                rec.bug_id, rec.status, effective_target
+            ),
+        ));
+    }
+    let clear_resolution = matches!(effective_target, BugStatus::Open | BugStatus::Reopened);
+    let increment_reopen_count =
+        rec.status.is_closed_like() && effective_target == BugStatus::Reopened;
     Ok(BugTransitionPlan {
-        next_status: target,
+        next_status: effective_target,
         clear_resolution,
         increment_reopen_count,
     })

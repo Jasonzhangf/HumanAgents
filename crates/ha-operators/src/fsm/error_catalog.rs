@@ -74,7 +74,7 @@ pub const AGENT_ERROR_CATALOG: &[AgentErrorSpec] = &[
         category: AgentErrorCategory::WriteScope,
         title: "租约写域一致性拒绝",
         why: "当前任务的执行 holder 角色在 ROLE_SCOPE_AND_TOOL_TABLE 中不具备持有 writeScope 写域租约的权限",
-        next_step: "将带 writeScope 的任务派发给 Implicit / Worker / Planner / DesignAuthor，不可由只读或显式管理角色直接持有写域租约",
+        next_step: "仅将非空 writeScope 派发给具备写域权限的 Worker / Implicit / Patrol / DesignAuthor；只读角色（Planner / Reviewer / Auditor）与显式管理角色（Explicit / CEO）请保持 writeScope 为空",
     },
     AgentErrorSpec {
         code: AgentErrorCode::SandboxBulkDeleteDenied,
@@ -98,7 +98,7 @@ pub const AGENT_ERROR_CATALOG: &[AgentErrorSpec] = &[
         category: AgentErrorCategory::Permission,
         title: "无权关闭该任务",
         why: "子任务或外部派发任务仅允许发起方（creator/Explicit/CEO）验收关闭，执行方（Implicit/Worker）无权自闭",
-        next_step: "执行完成后调用 task.handoff(outcome=...) 交回发起方验收；不要重复调用 task.close",
+        next_step: "执行完成后调用 turn.end(outcome=\"succeeded\"|\"failed\", summary=\"...\") 交回发起方验收，或调用 task.handoff(toOwner=..., stage=..., reason=...) 移交责任人；不要重复调用 task.close",
     },
     AgentErrorSpec {
         code: AgentErrorCode::CrossProjectAccessDenied,
@@ -113,8 +113,8 @@ pub const AGENT_ERROR_CATALOG: &[AgentErrorSpec] = &[
         code_str: "HA-ERR-GATE-002",
         category: AgentErrorCategory::CouplingGate,
         title: "三层类别耦合拒绝（轻量子票不可承载工程任务）",
-        why: "Debug/Dev/Work 工程类任务禁止挂在轻量 Ticket（kind=subticket/simple）下绕过 Bug 建档与独立审查",
-        next_step: "先调用 bug.create 建档，再调用 ticket.create(kind=\"bug\"|\"feature\"|\"coding\", bugIds=[...]) 建立工程类 Ticket 后派发",
+        why: "Debug/Dev/Work 工程类任务禁止在无有效 Bug/Feature 锚点下挂在轻量 Ticket（kind=subticket/simple/fast/task）或空票上绕过建档与独立审查",
+        next_step: "显式 Agent / CEO 请先调用 bug.create 建档，再调用 ticket.create(kind=\"bug\"|\"debug\"|\"feature\"|\"dev\"|\"work\", bugIds=[...]) 建立工程类 Ticket（或在 task.create 中直接传入有效开放 bugIds）；隐式 Agent 请绑定活跃工程票或调用 ask.agent / turn.end(outcome=\"failed\", summary=\"...\") 退回显式 Agent 补建工程 Ticket",
     },
     AgentErrorSpec {
         code: AgentErrorCode::BugTicketConservationBlocksTurnEnd,
@@ -146,15 +146,15 @@ pub const AGENT_ERROR_CATALOG: &[AgentErrorSpec] = &[
         category: AgentErrorCategory::CouplingGate,
         title: "ERP 验收门禁拒绝（缺失独立 Review 回执）",
         why: "工程类交付任务缺少独立只读 Reviewer 的 ReviewReceipt(verdict=\"ok\") 与独立 .md 审查报告路径",
-        next_step: "先派发独立只读 Reviewer（task.create(subagentRole=\"reviewer\", ...)）完成审查并提交回执后再验收关闭",
+        next_step: "正常交付请先派发独立只读 Reviewer（task.create(subagentRole=\"reviewer\", ...)）调用 review.write_report + turn.end(verdict=\"ok\", reportPath=\"...\") 生成回执；若已达 2 轮审查打回熔断或无法收敛，请调用 ask.agent 或 turn.end(outcome=\"failed\", summary=\"...\") / ticket.reject 交回上一级裁决",
     },
     AgentErrorSpec {
         code: AgentErrorCode::TicketTerminalNoRollback,
         code_str: "HA-ERR-GATE-007",
         category: AgentErrorCategory::CouplingGate,
-        title: "ERP 工单状态机拒绝（终态不可回退）",
-        why: "Ticket 已处于终态（Resolved / Rejected），禁止直接更新回 InProgress",
-        next_step: "如需重开请显式置为 open，或新建后续 Ticket 承接",
+        title: "ERP 工单状态机拒绝（终态不可直接回退为执行态）",
+        why: "Ticket 已处于终态（Resolved / Rejected），禁止直接更新回 InProgress / Triaged",
+        next_step: "若仅补充记录请调用 ticket.update(ticketId=..., note=\"...\") 且不要传 status；如需重开返工请调用 ticket.update(ticketId=..., status=\"open\", note=\"...\") 先重开为 open，或调用 ticket.create 新建后续 Ticket 承接",
     },
     AgentErrorSpec {
         code: AgentErrorCode::LiveChildrenBlockClose,
@@ -170,7 +170,7 @@ pub const AGENT_ERROR_CATALOG: &[AgentErrorSpec] = &[
         category: AgentErrorCategory::FsmGuard,
         title: "终态/已归档任务不可直接改写阶段",
         why: "任务已关闭或进入终态，直接修改 stage/status 无法恢复执行租约",
-        next_step: "使用 task.resume 重开入口或新建任务承接后续工作",
+        next_step: "使用 task.resume 重开入口或调用 task.create 新建任务承接后续工作",
     },
     AgentErrorSpec {
         code: AgentErrorCode::MissingRequiredSummary,
@@ -202,7 +202,7 @@ pub const AGENT_ERROR_CATALOG: &[AgentErrorSpec] = &[
         category: AgentErrorCategory::CouplingGate,
         title: "执行或外部调用失败",
         why: "持久化写入、状态迁移或远端节点代理调用返回失败",
-        next_step: "查看报错详情，检查状态机前提条件或目标节点在线状态后再决定重试或上报",
+        next_step: "查看报错详情，检查状态机前提条件或目标节点在线状态后再决定重试或调用 ask.agent 上报",
     },
 ];
 
@@ -246,5 +246,36 @@ mod tests {
         let msg = format_agent_error(AgentErrorCode::RoleToolNotAllowed, "edit_file");
         assert!(msg.contains("HA-ERR-PERM-001"));
         assert!(msg.contains("允许的下一步"));
+    }
+
+    #[test]
+    fn error_catalog_next_steps_only_reference_real_contract_tools() {
+        let valid_tools: HashSet<&str> = ha_config::OPERATION_CONTRACT_TABLE
+            .iter()
+            .map(|r| r.name)
+            .collect();
+        for spec in AGENT_ERROR_CATALOG {
+            for raw_tok in spec
+                .next_step
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+            {
+                let tok = raw_tok.trim_matches('.');
+                if let Some((lhs, rhs)) = tok.split_once('.') {
+                    if !lhs.is_empty()
+                        && !rhs.is_empty()
+                        && !rhs.contains('.')
+                        && lhs.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+                        && rhs.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+                    {
+                        assert!(
+                            valid_tools.contains(tok),
+                            "AGENT_ERROR_CATALOG[{}] next_step references phantom tool `{tok}` not in OPERATION_CONTRACT_TABLE: {}",
+                            spec.code_str,
+                            spec.next_step
+                        );
+                    }
+                }
+            }
+        }
     }
 }

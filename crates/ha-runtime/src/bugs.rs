@@ -165,7 +165,10 @@ impl KernelRuntime {
         let title_trimmed = title.trim();
         let desc_trimmed = description.trim();
         if title_trimmed.is_empty() {
-            return Err(KernelError::Invalid("title is required for bug.create".into()));
+            return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::InvalidInput,
+                "title is required for bug.create（请提供非空标题）",
+            )));
         }
         let pid = project_id
             .map(str::trim)
@@ -173,8 +176,9 @@ impl KernelRuntime {
             .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID)
             .to_string();
         if !ha_types::is_global_project(&pid) && !self.project_exists(&pid) {
-            return Err(KernelError::Invalid(format!(
-                "目标项目不存在：{pid}，无法创建 Bug/Feature"
+            return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::ResourceNotFound,
+                &format!("目标项目不存在：{pid}，无法创建 Bug/Feature"),
             )));
         }
         let alloc_lock = self.bugs_journal_path().with_extension("alloc.lock");
@@ -185,9 +189,12 @@ impl KernelRuntime {
                 .into_iter()
                 .find(|b| b.title.trim().to_lowercase() == norm_title)
             {
-                return Err(KernelError::Invalid(format!(
-                    "防重复建单：项目「{pid}」已存在相同标题的活跃记录（{}：「{}」）。请使用 bug.update 补充证据并复用该 ID。",
-                    dup.bug_id, dup.title
+                return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
+                    ha_operators::fsm::AgentErrorCode::InvalidInput,
+                    &format!(
+                        "防重复建单：项目「{pid}」已存在相同标题的活跃记录（{}：「{}」）。请使用 bug.update 补充证据并复用该 ID。",
+                        dup.bug_id, dup.title
+                    ),
                 )));
             }
             let bug_id = self.next_bug_id(&pid, &kind);
@@ -273,7 +280,10 @@ impl KernelRuntime {
         updated_by: &str,
     ) -> Result<BugRecord, KernelError> {
         let Some(existing) = self.get_bug(bug_id) else {
-            return Err(KernelError::Invalid(format!("bug not found: {bug_id}")));
+            return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::ResourceNotFound,
+                &format!("bug not found: {bug_id}"),
+            )));
         };
         if !ha_operators::fsm::is_bug_op_enabled(existing.status, ha_operators::fsm::BugOp::Reopen) {
             return self.update_bug(&existing.bug_id, None, Some(reason), evidence, None, None, updated_by);
@@ -297,7 +307,10 @@ impl KernelRuntime {
         updated_by: &str,
     ) -> Result<BugRecord, KernelError> {
         let Some(existing) = self.get_bug(bug_id) else {
-            return Err(KernelError::Invalid(format!("bug not found: {bug_id}")));
+            return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::ResourceNotFound,
+                &format!("bug not found: {bug_id}"),
+            )));
         };
         if let Some(ref st) = status {
             ha_operators::fsm::evaluate_bug_transition(&existing, st.clone(), false)
@@ -1087,14 +1100,49 @@ impl KernelRuntime {
         note: Option<&str>,
     ) -> Result<crate::ProjectedTask, KernelError> {
         let Some(audit_task) = self.get_task(audit_task_id) else {
-            return Err(KernelError::Invalid(format!("未找到审计任务 {audit_task_id}")));
+            return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::ResourceNotFound,
+                &format!("未找到审计任务 {audit_task_id}"),
+            )));
         };
         let snap = &audit_task.snapshot;
         let project_id = snap.project_id.clone();
+        let proj_str = project_id.as_deref().unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
         let owner_agent_key = ha_types::agent_key_for_project(
-            project_id.as_deref().unwrap_or(DEFAULT_GLOBAL_PROJECT_ID),
+            proj_str,
             ha_types::ConsoleAgentRole::Explicit,
         );
+        let linked_bugs = self.resolve_bug_ids_for_task(audit_task_id);
+        for bid in &linked_bugs {
+            if let Some(b) = self.get_bug(bid) {
+                if b.status.is_closed_like() {
+                    let _ = self.reopen_bug(
+                        &b.bug_id,
+                        &format!("深度审计任务 {audit_task_id} 打回整改"),
+                        None,
+                        Some("auditor"),
+                        "user",
+                    );
+                }
+            }
+        }
+        let active_ticket_id = snap
+            .ticket_id
+            .as_deref()
+            .and_then(|tid| self.get_structured_ticket(tid))
+            .filter(|t| !t.status.is_terminal())
+            .map(|t| t.ticket_id)
+            .or_else(|| {
+                linked_bugs
+                    .iter()
+                    .find_map(|bid| self.find_active_ticket_for_bug(proj_str, bid))
+                    .map(|t| t.ticket_id)
+            });
+        let bug_anchor_line = if linked_bugs.is_empty() {
+            "（原任务未挂接 Bug/Feature，整改派发给隐式 Agent 前请先调用 bug.search / bug.create 建立有效单号并传入 bugIds）".to_string()
+        } else {
+            format!("关联单号（已确保处于活跃态，可直接作为 bugIds 派发）：{}", linked_bugs.join(", "))
+        };
         let audit_report = snap
             .checkpoint
             .as_ref()
@@ -1111,26 +1159,29 @@ impl KernelRuntime {
         let rework_title = format!("[审计打回整改] {clean_title}");
         let directive = format!(
             "用户已审阅独立深度审计报告（审计任务 `{audit_id}`），决定将任务打回项目负责人继续整改。\n\n\
-## 原审计任务标题\n{orig_title}\n\n\
+## 原审计任务标题\n{orig_title}\n- {bug_anchor_line}\n\n\
 ## 独立深度审计结论与意见\n{report}{user_note}\n\n\
 ## 整改要求\n\
 1. 作为项目负责人，请立即逐条核查上述审计发现；\n\
-2. 派发具体修复任务给隐式编排与 worker，在独占 worktree 中完成根因修复与真实入口验证；\n\
+2. 携带有效 `bugIds` 调用 `task.create(taskKind=\"debug\"|\"dev\", bugIds=[...])` 派发具体修复任务给隐式编排与 worker，在独占 worktree 中完成根因修复与真实入口验证；\n\
 3. 通过独立复核并按项目标准流程完成 commit / push 后，再回报用户并关闭本整改任务。",
             audit_id = snap.task_id,
             orig_title = snap.title,
+            bug_anchor_line = bug_anchor_line,
             report = audit_report.chars().take(4000).collect::<String>(),
             user_note = user_note,
         );
+        // Do NOT stamp unlinked `TaskKind::Coding` onto the shared Explicit control-plane session,
+        // which previously poisoned child dispatches with `TicketBindingSource::None -> HA-ERR-GATE-002`.
         self.create_task(
             ha_operators::task_ops::TaskCreateInput {
                 title: rework_title,
                 directive,
                 project_id,
+                ticket_id: active_ticket_id,
                 agent_key: Some(owner_agent_key),
                 workspace_cwd: snap.workspace_cwd.clone(),
                 creator_id: Some("user".to_string()),
-                task_kind: Some(ha_types::TaskKind::Coding),
                 ..Default::default()
             },
             true,

@@ -491,6 +491,11 @@ impl KernelRuntime {
                 }
             }
         }
+        let rejected_rounds = task
+            .review_receipts
+            .iter()
+            .filter(|r| r.verdict != "ok")
+            .count();
         let verify_receipt = |rec: &ha_types::ReviewReceipt| -> Result<ha_types::ReviewReceipt, String> {
             if rec.verdict != "ok" {
                 let report_hint = rec
@@ -498,6 +503,19 @@ impl KernelRuntime {
                     .as_deref()
                     .map(|p| format!("（独立审查报告：`{p}`）"))
                     .unwrap_or_default();
+                if rejected_rounds >= ha_types::MAX_REVIEW_REJECT_ROUNDS {
+                    return Err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
+                        &format!(
+                            "[ERP 验收门禁拒绝] 当前阶段：审查已累计打回 {rejected_rounds} 轮（已达 {} 轮熔断上限，禁止继续重派 Reviewer / Worker）。最新独立 Review（{} / {}）结论为 `{}`{}，未通过审查严禁标记为已解决。\n可选下一步：\n1. 调用 `turn.end(outcome=\"failed\", summary=\"...\")` 或 `ask.agent(question=\"...\")` 将核心分歧与最小可行方案交回显式 Agent / CEO 裁决；\n2. 若确认工单作废或无法继续，调用 `ticket.reject(reason=\"...\")` 退回派发者。\n（详见内置 Skill `internal-collaboration-ticket`）",
+                            ha_types::MAX_REVIEW_REJECT_ROUNDS,
+                            rec.receipt_id,
+                            rec.review_ticket_id.as_deref().unwrap_or(&rec.reviewer_task_id),
+                            rec.verdict,
+                            report_hint
+                        ),
+                    ));
+                }
                 return Err(ha_operators::fsm::format_agent_error(
                     ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
                     &format!(
@@ -2245,6 +2263,412 @@ mod contract_gate_tests {
             lease_entry.data.get("holder").and_then(|v| v.as_str()),
             Some(implicit_key.as_str()),
             "activeLease.holder MUST be implicit, never explicit"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn sese_gates_prevent_empty_target_perm007_readonly_perm003_multibug_gate002_and_2round_review_deadlock() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-sese-dispatch-gates-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let proj_dir = dir.join("ws-sese");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace("SeseWS", &proj_dir.display().to_string());
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+        let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
+
+        // Create Explicit Main Session that happens to hold a lightweight `fast` ticket first
+        let fast_tkt = rt
+            .create_structured_ticket(
+                &proj_id,
+                "fast",
+                "前置轻量咨询单",
+                "轻量问答",
+                Some(&explicit_key),
+                "user",
+                None,
+            )
+            .unwrap();
+        let exp_task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "显式主会话".into(),
+                    directive: "分诊与派发".into(),
+                    project_id: Some(proj_id.clone()),
+                    ticket_id: Some(fast_tkt.ticket_id.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    creator_id: Some("user".into()),
+                    workspace_cwd: Some(proj_dir.display().to_string()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+
+        // Trap 3 regression: Explicit dispatches an engineering task with 2 validated open bugs
+        // and NO pre-existing engineering ticket (even while Explicit carries an unrelated `fast` ticketId).
+        let b1 = rt
+            .create_bug(
+                Some(&proj_id),
+                BugKind::Bug,
+                "空串 toAgentKey 误判跨项目",
+                "复现 1",
+                Some("P1"),
+                None,
+                vec![],
+                vec![],
+                &explicit_key,
+            )
+            .unwrap();
+        let b2 = rt
+            .create_bug(
+                Some(&proj_id),
+                BugKind::Bug,
+                "二审熔断与 turn.end 死锁",
+                "复现 2",
+                Some("P1"),
+                None,
+                vec![],
+                vec![],
+                &explicit_key,
+            )
+            .unwrap();
+
+        let eng_dispatch = rt
+            .handle_kernel_tool(
+                &exp_task.snapshot.task_id,
+                &exp_task.snapshot,
+                &explicit_key,
+                &ToolCall {
+                    call_id: "sese-mint-eng".into(),
+                    name: "task.create".into(),
+                    arguments: mk_args(json!({
+                        "title": "修复派发与熔断死锁",
+                        "directive": "完成两项缺陷根因修复",
+                        "taskKind": "debug",
+                        "bugIds": [b1.bug_id, b2.bug_id],
+                        "toAgentKey": "",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            eng_dispatch.ok,
+            "engineering task.create with validated open bugIds and empty toAgentKey must mint engineering ticket without HA-ERR-GATE-002 or HA-ERR-PERM-007: {}",
+            eng_dispatch.output
+        );
+        let eng_val: Value = serde_json::from_str(&eng_dispatch.output).unwrap();
+        let imp_tid = eng_val["snapshot"]["taskId"]
+            .as_str()
+            .or_else(|| eng_val["taskId"].as_str())
+            .unwrap()
+            .to_string();
+        let imp_snap = rt.get_task(&imp_tid).unwrap().snapshot;
+        assert_eq!(imp_snap.agent_key.as_deref(), Some(implicit_key.as_str()));
+        let minted_tkt_id = imp_snap.ticket_id.clone().expect("must bind minted engineering ticket");
+        let minted_tkt = rt.get_structured_ticket(&minted_tkt_id).unwrap();
+        assert!(
+            ha_operators::fsm::ticket_kind_requires_review(&minted_tkt.kind),
+            "minted ticket kind `{}` must be an engineering kind requiring review",
+            minted_tkt.kind
+        );
+
+        // Trap 1 & Trap 5 regression: Implicit spawns `Planner` with `toAgentKey: ""` and `.ha-scratch/...` writeScope,
+        // and spawns `Worker` with `toAgentKey: "   "` — neither hits HA-ERR-PERM-007 or HA-ERR-PERM-003!
+        let planner_res = rt
+            .handle_kernel_tool(
+                &imp_tid,
+                &imp_snap,
+                &implicit_key,
+                &ToolCall {
+                    call_id: "sese-planner-empty-target".into(),
+                    name: "task.create".into(),
+                    arguments: mk_args(json!({
+                        "title": "只读调查规划",
+                        "directive": "输出最小改动计划",
+                        "subagentRole": "planner",
+                        "toAgentKey": "",
+                        "writeScope": [".ha-scratch/plan-demo.md"],
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            planner_res.ok,
+            "Planner with empty toAgentKey and scratch writeScope must succeed cleanly: {}",
+            planner_res.output
+        );
+        let planner_val: Value = serde_json::from_str(&planner_res.output).unwrap();
+        assert_eq!(planner_val["writeScopeStrippedForReadonlyRole"], json!(true));
+        let planner_tid = planner_val["snapshot"]["taskId"]
+            .as_str()
+            .or_else(|| planner_val["taskId"].as_str())
+            .unwrap()
+            .to_string();
+        assert!(rt.get_task(&planner_tid).unwrap().snapshot.write_scope.is_empty());
+        let _ = rt.close_task_by_actor(&planner_tid, &implicit_key, Some("规划完成"));
+
+        let worker_res = rt
+            .handle_kernel_tool(
+                &imp_tid,
+                &imp_snap,
+                &implicit_key,
+                &ToolCall {
+                    call_id: "sese-worker-whitespace-target".into(),
+                    name: "task.create".into(),
+                    arguments: mk_args(json!({
+                        "title": "执行代码修改",
+                        "directive": "实施修复",
+                        "subagentRole": "worker",
+                        "toAgentKey": "   ",
+                        "writeScope": ["src/lib.rs"],
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            worker_res.ok,
+            "Worker with whitespace toAgentKey must normalize to caller project without HA-ERR-PERM-007: {}",
+            worker_res.output
+        );
+        let worker_val: Value = serde_json::from_str(&worker_res.output).unwrap();
+        let worker_tid = worker_val["snapshot"]["taskId"]
+            .as_str()
+            .or_else(|| worker_val["taskId"].as_str())
+            .unwrap()
+            .to_string();
+        let _ = rt.close_task_by_actor(&worker_tid, &implicit_key, Some("修改完成"));
+
+        // Trap 2 regression: 2 rounds of Reviewer `verdict="rejected"` -> breaker trips ->
+        // `ticket.resolve` stays blocked (with 2-round breaker guidance), AND `turn.end(outcome="succeeded")`
+        // cleanly escalates as `failed` back to Explicit instead of deadlocking on HA-ERR-GATE-006!
+        for round in 1..=2 {
+            let cur_imp_snap = rt.get_task(&imp_tid).unwrap().snapshot;
+            let rev_create = rt
+                .handle_kernel_tool(
+                    &imp_tid,
+                    &cur_imp_snap,
+                    &implicit_key,
+                    &ToolCall {
+                        call_id: format!("sese-rev-{round}"),
+                        name: "task.create".into(),
+                        arguments: mk_args(json!({
+                            "title": format!("独立审查第 {round} 轮"),
+                            "directive": "核验交付",
+                            "subagentRole": "reviewer",
+                            "toAgentKey": "",
+                        })),
+                    },
+                    &[],
+                )
+                .await
+                .unwrap();
+            assert!(rev_create.ok, "round {round} reviewer create failed: {}", rev_create.output);
+            let rev_val: Value = serde_json::from_str(&rev_create.output).unwrap();
+            let rev_tid = rev_val["snapshot"]["taskId"]
+                .as_str()
+                .or_else(|| rev_val["taskId"].as_str())
+                .unwrap()
+                .to_string();
+            let rev_snap = rt.get_task(&rev_tid).unwrap().snapshot;
+            let md_res = rt
+                .handle_kernel_tool(
+                    &rev_tid,
+                    &rev_snap,
+                    &implicit_key,
+                    &ToolCall {
+                        call_id: format!("sese-rev-md-{round}"),
+                        name: "review.write_report".into(),
+                        arguments: mk_args(json!({
+                            "title": format!("第 {round} 轮打回报告"),
+                            "content": format!("# 第 {round} 轮独立审查\n\n- Gate 1 未收敛：核心架构边界仍存在分歧（第 {round} 轮）。\n- 结论：rejected\n"),
+                        })),
+                    },
+                    &[],
+                )
+                .await
+                .unwrap();
+            assert!(md_res.ok);
+            let rp = serde_json::from_str::<Value>(&md_res.output).unwrap()["reportPath"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let end_res = rt
+                .handle_kernel_tool(
+                    &rev_tid,
+                    &rev_snap,
+                    &implicit_key,
+                    &ToolCall {
+                        call_id: format!("sese-rev-end-{round}"),
+                        name: "turn.end".into(),
+                        arguments: mk_args(json!({
+                            "outcome": "succeeded",
+                            "verdict": "rejected",
+                            "reportPath": rp,
+                            "summary": format!("第 {round} 轮独立审查打回"),
+                        })),
+                    },
+                    &[],
+                )
+                .await
+                .unwrap();
+            assert!(end_res.ok);
+        }
+
+        let imp_after_2_rejs = rt.get_task(&imp_tid).unwrap().snapshot;
+        // Spawning a 3rd Reviewer is blocked by the 2-round breaker
+        let rev3_blocked = rt
+            .handle_kernel_tool(
+                &imp_tid,
+                &imp_after_2_rejs,
+                &implicit_key,
+                &ToolCall {
+                    call_id: "sese-rev-3-blocked".into(),
+                    name: "task.create".into(),
+                    arguments: mk_args(json!({
+                        "title": "企图第 3 轮审查",
+                        "directive": "继续原地自旋",
+                        "subagentRole": "reviewer",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!rev3_blocked.ok && rev3_blocked.output.contains("熔断"));
+
+        // `ticket.resolve` MUST still be blocked (unapproved code cannot mark Ticket Resolved),
+        // and its error message must cite the 2-round breaker rather than asking for a 3rd Reviewer.
+        let resolve_blocked = rt
+            .handle_kernel_tool(
+                &imp_tid,
+                &imp_after_2_rejs,
+                &implicit_key,
+                &ToolCall {
+                    call_id: "sese-resolve-blocked".into(),
+                    name: "ticket.resolve".into(),
+                    arguments: mk_args(json!({
+                        "ticketId": minted_tkt_id,
+                        "resolution": "试图绕过两轮打回强行结案",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            !resolve_blocked.ok && resolve_blocked.output.contains("熔断上限"),
+            "ticket.resolve after 2 rejected reviews must fail with 2-round breaker guidance: {}",
+            resolve_blocked.output
+        );
+
+        // `turn.end(outcome="succeeded", ...)` MUST NOT deadlock on HA-ERR-GATE-006:
+        // it escalates cleanly as `failed` back to Explicit, rejects the Ticket, and keeps Bugs open!
+        let turn_end_escalated = rt
+            .handle_kernel_tool(
+                &imp_tid,
+                &imp_after_2_rejs,
+                &implicit_key,
+                &ToolCall {
+                    call_id: "sese-turn-end-escalate".into(),
+                    name: "turn.end".into(),
+                    arguments: mk_args(json!({
+                        "outcome": "succeeded",
+                        "summary": "两轮审查对边界范围存在分歧，整理最小方案交显式 Agent 裁决",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            turn_end_escalated.ok,
+            "turn.end after 2-round review breaker must escalate cleanly instead of deadlocking: {}",
+            turn_end_escalated.output
+        );
+        let end_val: Value = serde_json::from_str(&turn_end_escalated.output).unwrap();
+        assert_eq!(end_val["outcome"], json!("failed"));
+        assert_eq!(end_val["reviewCircuitBreakerEscalated"], json!(true));
+        let tkt_after_escalate = rt.get_structured_ticket(&minted_tkt_id).unwrap();
+        assert_eq!(
+            tkt_after_escalate.status,
+            ha_types::TicketStatus::Rejected,
+            "unapproved engineering ticket must never be marked Resolved on breaker escalation"
+        );
+        assert!(
+            !rt.get_bug(&b1.bug_id).unwrap().status.is_closed_like(),
+            "linked Bug must remain open/unclosed for Explicit arbitration"
+        );
+
+        // Trap 4 regression: terminal Ticket `ticket.update(status="in_progress")` fails with real tool guidance
+        // (zero nonexistent `ticket.reopen`), while `ticket.update(status="open")` reopens cleanly via TICKET_TRANSITIONS!
+        let bad_revert = rt
+            .handle_kernel_tool(
+                &exp_task.snapshot.task_id,
+                &exp_task.snapshot,
+                &explicit_key,
+                &ToolCall {
+                    call_id: "sese-tkt-bad-revert".into(),
+                    name: "ticket.update".into(),
+                    arguments: mk_args(json!({
+                        "ticketId": minted_tkt_id,
+                        "status": "in_progress",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            !bad_revert.ok
+                && bad_revert.output.contains("HA-ERR-GATE-007")
+                && !bad_revert.output.contains("ticket.reopen"),
+            "terminal -> in_progress rejection must carry HA-ERR-GATE-007 without nonexistent ticket.reopen: {}",
+            bad_revert.output
+        );
+        let reopen_ok = rt
+            .handle_kernel_tool(
+                &exp_task.snapshot.task_id,
+                &exp_task.snapshot,
+                &explicit_key,
+                &ToolCall {
+                    call_id: "sese-tkt-reopen-open".into(),
+                    name: "ticket.update".into(),
+                    arguments: mk_args(json!({
+                        "ticketId": minted_tkt_id,
+                        "status": "open",
+                        "note": "显式裁决后重开返工",
+                    })),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            reopen_ok.ok,
+            "ticket.update(status=\"open\") on terminal ticket must succeed via TICKET_TRANSITIONS: {}",
+            reopen_ok.output
+        );
+        assert_eq!(
+            rt.get_structured_ticket(&minted_tkt_id).unwrap().status,
+            ha_types::TicketStatus::Open
         );
 
         let _ = std::fs::remove_dir_all(&dir);

@@ -177,6 +177,61 @@ impl KernelRuntime {
         linked_task_id: Option<&str>,
         bug_ids: &[String],
     ) -> Result<TicketRecord, KernelError> {
+        self.mint_dispatch_ticket_with_kind_and_bugs(
+            project_id,
+            parent_ticket_id,
+            None,
+            title,
+            description,
+            from_agent_key,
+            from_task_id,
+            assignee_agent_key,
+            linked_task_id,
+            bug_ids,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn mint_engineering_ticket_with_bugs(
+        &self,
+        project_id: &str,
+        engineering_kind: &str,
+        title: &str,
+        description: &str,
+        from_agent_key: &str,
+        from_task_id: Option<&str>,
+        assignee_agent_key: &str,
+        linked_task_id: Option<&str>,
+        bug_ids: &[String],
+    ) -> Result<TicketRecord, KernelError> {
+        self.mint_dispatch_ticket_with_kind_and_bugs(
+            project_id,
+            None,
+            Some(engineering_kind),
+            title,
+            description,
+            from_agent_key,
+            from_task_id,
+            assignee_agent_key,
+            linked_task_id,
+            bug_ids,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mint_dispatch_ticket_with_kind_and_bugs(
+        &self,
+        project_id: &str,
+        parent_ticket_id: Option<&str>,
+        explicit_kind: Option<&str>,
+        title: &str,
+        description: &str,
+        from_agent_key: &str,
+        from_task_id: Option<&str>,
+        assignee_agent_key: &str,
+        linked_task_id: Option<&str>,
+        bug_ids: &[String],
+    ) -> Result<TicketRecord, KernelError> {
         let normalized_bug_ids: Vec<String> = bug_ids
             .iter()
             .map(|s| s.trim().to_string())
@@ -190,15 +245,16 @@ impl KernelRuntime {
             };
             let caller_proj = project_id_from_agent_key(from_agent_key);
             let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            let kind_str = match explicit_kind.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(k) => k.to_string(),
+                None if parent_ticket_id.is_some() => "subticket".into(),
+                None => "task".into(),
+            };
             let rec = TicketRecord {
                 ticket_id: ticket_id.clone(),
                 parent_ticket_id: parent_ticket_id.map(ToString::to_string),
                 project_id: project_id.to_string(),
-                kind: if parent_ticket_id.is_some() {
-                    "subticket".into()
-                } else {
-                    "task".into()
-                },
+                kind: kind_str,
                 title: title.to_string(),
                 description: description.to_string(),
                 status: TicketStatus::InProgress,
@@ -487,8 +543,11 @@ impl KernelRuntime {
             .collect();
         for bid in &normalized_bug_ids {
             if self.get_bug(bid).is_none() {
-                return Err(KernelError::Invalid(format!(
-                    "未知的 Bug/Feature ID：{bid}。请先调用 bug.search 核查或 bug.create 建单后再传入 bugIds。"
+                return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
+                    ha_operators::fsm::AgentErrorCode::ResourceNotFound,
+                    &format!(
+                        "未知的 Bug/Feature ID：{bid}。请先调用 bug.search 核查或 bug.create 建单后再传入 bugIds。"
+                    ),
                 )));
             }
         }
@@ -497,22 +556,15 @@ impl KernelRuntime {
             .and_then(|tid| self.get_task(tid))
             .and_then(|t| t.snapshot.ticket_id);
         if !self.project_exists(target_proj) {
-            return Err(KernelError::Invalid(format!(
-                "目标项目不存在：{target_proj}，无法创建 Ticket"
+            return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::ResourceNotFound,
+                &format!("目标项目不存在：{target_proj}，无法创建 Ticket"),
             )));
         }
         let caller_proj = project_id_from_agent_key(from_agent_key);
         let is_cross_project = !target_proj.is_empty() && target_proj != caller_proj;
-        let derived_task_kind = match kind.trim().to_ascii_lowercase().as_str() {
-            "bug" | "debug" => Some(ha_types::TaskKind::Debug),
-            "feature" | "dev" | "coding" => Some(ha_types::TaskKind::Coding),
-            "work" => Some(ha_types::TaskKind::Work),
-            "simple" => Some(ha_types::TaskKind::Simple),
-            "fast" | "small" | "minor" => Some(ha_types::TaskKind::Fast),
-            "discussion" | "search" => Some(ha_types::TaskKind::Search),
-            "task" => Some(ha_types::TaskKind::Coding),
-            _ => None,
-        };
+        let derived_task_kind =
+            ha_operators::fsm::lookup_ticket_kind_spec(kind).map(|s| s.default_task_kind);
         // Single-Active-Ticket-Per-Bug Guard: if a single-bug ticket is requested and an unclosed
         // persistent Ticket (`Open` | `Triaged` | `InProgress`) ALREADY exists for that exact bug
         // in `target_proj`, REUSE that persistent Ticket instead of minting a duplicate or failing!
@@ -592,9 +644,12 @@ impl KernelRuntime {
                 .into_iter()
                 .find(|t| !t.status.is_terminal() && t.title.trim().to_lowercase() == norm_tkt_title)
             {
-                return Err(KernelError::Invalid(format!(
-                    "防重复派发拦截：项目「{target_proj}」已存在相同标题的在途 Ticket（{}：「{}」）。一个任务严禁派发两次，请复用并推进现有 Ticket。",
-                    existing.ticket_id, existing.title
+                return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
+                    ha_operators::fsm::AgentErrorCode::InvalidInput,
+                    &format!(
+                        "防重复派发拦截：项目「{target_proj}」已存在相同标题的在途 Ticket（{}：「{}」）。一个任务严禁派发两次，请复用并推进现有 Ticket。",
+                        existing.ticket_id, existing.title
+                    ),
                 )));
             }
         }
@@ -621,8 +676,11 @@ impl KernelRuntime {
                 .external_inbound_allowed
         {
             let explicit_key = default_explicit_agent_for_project(target_proj);
-            return Err(KernelError::Invalid(format!(
-                "跨项目封装红线：跨项目 Ticket 只能挂单到目标项目的显式 Agent（{explicit_key}），禁止直接指派给对方隐式 Agent（{assignee}）。"
+            return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::CrossProjectAccessDenied,
+                &format!(
+                    "跨项目封装红线：跨项目 Ticket 只能挂单到目标项目的显式 Agent（{explicit_key}），禁止直接指派给对方隐式 Agent（{assignee}）。"
+                ),
             )));
         }
 
@@ -804,7 +862,12 @@ impl KernelRuntime {
             .list_structured_tickets(None)
             .into_iter()
             .find(|t| t.ticket_id == ticket_id)
-            .ok_or_else(|| KernelError::Invalid(format!("unknown ticket: {ticket_id}")))?;
+            .ok_or_else(|| {
+                KernelError::Invalid(ha_operators::fsm::format_agent_error(
+                    ha_operators::fsm::AgentErrorCode::ResourceNotFound,
+                    &format!("unknown ticket: {ticket_id}"),
+                ))
+            })?;
         if let Some(st) = status {
             let has_valid_ok_review = if st == TicketStatus::Resolved {
                 existing
@@ -961,15 +1024,21 @@ impl KernelRuntime {
     ) -> Result<TicketRecord, KernelError> {
         let trimmed_res = resolution.trim();
         if trimmed_res.is_empty() {
-            return Err(KernelError::Invalid(
-                "交还 Ticket 必须携带非空 summary / resolution 字段，严禁空摘要结案。".to_string(),
-            ));
+            return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::MissingRequiredSummary,
+                "交还 Ticket 必须携带非空 summary / resolution 字段，严禁空摘要结案。",
+            )));
         }
         let existing = self
             .list_structured_tickets(None)
             .into_iter()
             .find(|t| t.ticket_id == ticket_id)
-            .ok_or_else(|| KernelError::Invalid(format!("unknown ticket: {ticket_id}")))?;
+            .ok_or_else(|| {
+                KernelError::Invalid(ha_operators::fsm::format_agent_error(
+                    ha_operators::fsm::AgentErrorCode::ResourceNotFound,
+                    &format!("unknown ticket: {ticket_id}"),
+                ))
+            })?;
         if !rejected {
             let all_tasks = self.list_tasks(None);
             let linked_tid_ref = existing.linked_task_id.as_deref();

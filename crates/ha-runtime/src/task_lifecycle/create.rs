@@ -223,36 +223,30 @@ impl KernelRuntime {
         auto_dispatch: bool,
         trust: CreateTrustLevel,
     ) -> Result<ProjectedTask, KernelError> {
-        struct CreateDagErr(KernelError);
-        impl From<String> for CreateDagErr {
-            fn from(s: String) -> Self {
-                Self(KernelError::Invalid(s))
-            }
-        }
-        impl From<KernelError> for CreateDagErr {
-            fn from(e: KernelError) -> Self {
-                Self(e)
-            }
-        }
         struct CreateDagCtx {
             input: Option<TaskCreateInput>,
             created_tid: Option<String>,
             result: Option<ProjectedTask>,
+            rejection: Option<KernelError>,
         }
         let mut ctx = CreateDagCtx {
             input: Some(input),
             created_tid: None,
             result: None,
+            rejection: None,
         };
         ha_operators::fsm::execute_dag_sync(
             &ha_operators::fsm::TASK_CREATE_DISPATCH_DAG,
             &mut ctx,
-            |node, ctx| -> Result<Option<ha_operators::fsm::TaskCreateBranch>, CreateDagErr> {
+            |node, ctx| -> Result<Option<ha_operators::fsm::TaskCreateBranch>, String> {
                 match node {
                     ha_operators::fsm::TaskCreateNode::ValidateInboundTrust => {
                         if trust == CreateTrustLevel::External {
                             if let Some(ref inp) = ctx.input {
-                                assert_external_target_allowed(inp)?;
+                                if let Err(err) = assert_external_target_allowed(inp) {
+                                    ctx.rejection = Some(err);
+                                    return Ok(Some(ha_operators::fsm::TaskCreateBranch::Rejected));
+                                }
                             }
                         }
                         Ok(Some(ha_operators::fsm::TaskCreateBranch::Next))
@@ -275,18 +269,28 @@ impl KernelRuntime {
                                 .find(|t| t.ticket_id == *bound_tid)
                             {
                                 if inp.task_kind.is_none() {
-                                    inp.task_kind = Some(
-                                        ha_operators::fsm::default_task_kind_for_ticket(&tkt.kind)
-                                            .map_err(KernelError::Invalid)?,
-                                    );
+                                    match ha_operators::fsm::default_task_kind_for_ticket(&tkt.kind)
+                                    {
+                                        Ok(tk) => inp.task_kind = Some(tk),
+                                        Err(msg) => {
+                                            ctx.rejection = Some(KernelError::Invalid(msg));
+                                            return Ok(Some(
+                                                ha_operators::fsm::TaskCreateBranch::Rejected,
+                                            ));
+                                        }
+                                    }
                                 }
-                                ha_operators::fsm::validate_task_ticket_kind_coupling(
-                                    effective_category,
-                                    inp.task_kind,
-                                    Some(&tkt.kind),
-                                    !tkt.bug_ids.is_empty(),
-                                )
-                                .map_err(KernelError::Invalid)?;
+                                if let Err(msg) =
+                                    ha_operators::fsm::validate_task_ticket_kind_coupling(
+                                        effective_category,
+                                        inp.task_kind,
+                                        Some(&tkt.kind),
+                                        !tkt.bug_ids.is_empty(),
+                                    )
+                                {
+                                    ctx.rejection = Some(KernelError::Invalid(msg));
+                                    return Ok(Some(ha_operators::fsm::TaskCreateBranch::Rejected));
+                                }
                             }
                         }
                         if !inp.write_scope.is_empty() {
@@ -302,15 +306,18 @@ impl KernelRuntime {
                                         .filter(|s| !s.is_empty() && *s != "user")
                                 })
                                 .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
-                            let is_design = effective_category == ha_types::TaskCategory::DesignMember
-                                || eff_holder.starts_with("design:");
-                            ha_operators::fsm::validate_lease_write_authority(
+                            let is_design =
+                                effective_category == ha_types::TaskCategory::DesignMember
+                                    || eff_holder.starts_with("design:");
+                            if let Err(msg) = ha_operators::fsm::validate_lease_write_authority(
                                 eff_holder,
                                 inp.subagent_role,
                                 is_design,
                                 &inp.write_scope,
-                            )
-                            .map_err(KernelError::Invalid)?;
+                            ) {
+                                ctx.rejection = Some(KernelError::Invalid(msg));
+                                return Ok(Some(ha_operators::fsm::TaskCreateBranch::Rejected));
+                            }
                         }
                         Ok(Some(ha_operators::fsm::TaskCreateBranch::Next))
                     }
@@ -354,8 +361,6 @@ impl KernelRuntime {
                                     let is_for_target = |t: &&TaskSnapshot| {
                                         !t.archived
                                             && t.agent_key.as_deref() == Some(target_key)
-                                            // Strict project boundary: NEVER hijack another project's
-                                            // task even if agent_key drifted during a handoff.
                                             && target_proj
                                                 .map(|p| t.project_id.as_deref() == Some(p))
                                                 .unwrap_or(true)
@@ -365,8 +370,6 @@ impl KernelRuntime {
                                         .filter(|t| {
                                             is_for_target(t)
                                                 && t.stage != Some(TaskStage::Closed)
-                                                // Never clobber a Waiting/Blocked human-ask session
-                                                // with unrelated background callbacks.
                                                 && matches!(
                                                     t.status,
                                                     TaskStatus::Created
@@ -400,7 +403,10 @@ impl KernelRuntime {
                                     existing_main
                                 {
                                     let is_human_create = inp.creator_id.as_deref() == Some("user")
-                                        && inp.task_category.unwrap_or(ha_types::TaskCategory::Standard).is_standard();
+                                        && inp
+                                            .task_category
+                                            .unwrap_or(ha_types::TaskCategory::Standard)
+                                            .is_standard();
                                     let reuse_src = if is_human_create {
                                         "chat_reuse"
                                     } else if inp.ticket_id.is_some() {
@@ -408,7 +414,7 @@ impl KernelRuntime {
                                     } else {
                                         "comm_send"
                                     };
-                                    let reused = self.reuse_or_reopen_session(
+                                    match self.reuse_or_reopen_session(
                                         &existing_tid,
                                         existing_status,
                                         existing_closed,
@@ -418,14 +424,26 @@ impl KernelRuntime {
                                         &inp.images,
                                         "复用唯一显式主 Session",
                                         reuse_src,
-                                    )?;
-                                    ctx.result = Some(reused);
-                                    return Ok(Some(
-                                        ha_operators::fsm::TaskCreateBranch::ReuseExisting,
-                                    ));
+                                    ) {
+                                        Ok(reused) => {
+                                            ctx.result = Some(reused);
+                                            return Ok(Some(
+                                                ha_operators::fsm::TaskCreateBranch::ReuseExisting,
+                                            ));
+                                        }
+                                        Err(err) => {
+                                            ctx.rejection = Some(err);
+                                            return Ok(Some(
+                                                ha_operators::fsm::TaskCreateBranch::Rejected,
+                                            ));
+                                        }
+                                    }
                                 }
-                            } else if target_policy.profile == ha_operators::fsm::RoleProfileId::Implicit {
-                                let today_prefix = chrono::Utc::now().format("%Y-%m-%d").to_string();
+                            } else if target_policy.profile
+                                == ha_operators::fsm::RoleProfileId::Implicit
+                            {
+                                let today_prefix =
+                                    chrono::Utc::now().format("%Y-%m-%d").to_string();
                                 let norm_title = inp.title.trim().to_lowercase();
                                 let target_proj = inp.project_id.as_deref().or_else(|| {
                                     let p = ha_types::project_id_from_agent_key(target_key);
@@ -495,7 +513,7 @@ impl KernelRuntime {
                                     } else {
                                         "comm_send"
                                     };
-                                    let reused = self.reuse_or_reopen_session(
+                                    match self.reuse_or_reopen_session(
                                         &existing_tid,
                                         existing_status,
                                         existing_closed,
@@ -505,11 +523,20 @@ impl KernelRuntime {
                                         &inp.images,
                                         "复用/唤醒隐式 Session",
                                         reuse_src,
-                                    )?;
-                                    ctx.result = Some(reused);
-                                    return Ok(Some(
-                                        ha_operators::fsm::TaskCreateBranch::ReuseExisting,
-                                    ));
+                                    ) {
+                                        Ok(reused) => {
+                                            ctx.result = Some(reused);
+                                            return Ok(Some(
+                                                ha_operators::fsm::TaskCreateBranch::ReuseExisting,
+                                            ));
+                                        }
+                                        Err(err) => {
+                                            ctx.rejection = Some(err);
+                                            return Ok(Some(
+                                                ha_operators::fsm::TaskCreateBranch::Rejected,
+                                            ));
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -520,12 +547,21 @@ impl KernelRuntime {
                         {
                             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
                             if !inp.depends_on.is_empty() {
-                                ha_operators::dag_sched_op::validate_dag_dependencies(
-                                    None,
-                                    &inp.depends_on,
-                                    &st.tasks,
-                                )
-                                .map_err(KernelError::Invalid)?;
+                                if let Err(msg) =
+                                    ha_operators::dag_sched_op::validate_dag_dependencies(
+                                        None,
+                                        &inp.depends_on,
+                                        &st.tasks,
+                                    )
+                                {
+                                    ctx.rejection = Some(KernelError::Invalid(
+                                        ha_operators::fsm::format_agent_error(
+                                            ha_operators::fsm::AgentErrorCode::InvalidInput,
+                                            &msg,
+                                        ),
+                                    ));
+                                    return Ok(Some(ha_operators::fsm::TaskCreateBranch::Rejected));
+                                }
                             }
                             if let Some(ref pid) = inp.parent_task_id {
                                 let mut depth = 1usize;
@@ -546,10 +582,17 @@ impl KernelRuntime {
                                         break;
                                     }
                                 }
-                                if depth > 5 {
-                                    return Err(CreateDagErr(KernelError::Invalid(format!(
-                                        "任务派生深度超限（depth={depth} > 5），拒绝递归派发以防死循环"
-                                    ))));
+                                if depth > ha_operators::fsm::MAX_TASK_DERIVATION_DEPTH {
+                                    ctx.rejection = Some(KernelError::Invalid(
+                                        ha_operators::fsm::format_agent_error(
+                                            ha_operators::fsm::AgentErrorCode::InvalidInput,
+                                            &format!(
+                                                "任务派生深度超限（depth={depth} > {}），拒绝递归派发以防死循环",
+                                                ha_operators::fsm::MAX_TASK_DERIVATION_DEPTH
+                                            ),
+                                        ),
+                                    ));
+                                    return Ok(Some(ha_operators::fsm::TaskCreateBranch::Rejected));
                                 }
                                 let active_child_count = st
                                     .tasks
@@ -561,10 +604,19 @@ impl KernelRuntime {
                                             && !t.status.is_terminal()
                                     })
                                     .count();
-                                if active_child_count >= 32 {
-                                    return Err(CreateDagErr(KernelError::Invalid(format!(
-                                        "父任务 {pid} 活跃子任务数已达上限（32），请先收口已有波次后再派发"
-                                    ))));
+                                if active_child_count
+                                    >= ha_operators::fsm::MAX_ACTIVE_CHILDREN_PER_TASK
+                                {
+                                    ctx.rejection = Some(KernelError::Invalid(
+                                        ha_operators::fsm::format_agent_error(
+                                            ha_operators::fsm::AgentErrorCode::LiveChildrenBlockClose,
+                                            &format!(
+                                                "父任务 {pid} 活跃子任务数已达上限（{}），请先收口已有波次后再派发",
+                                                ha_operators::fsm::MAX_ACTIVE_CHILDREN_PER_TASK
+                                            ),
+                                        ),
+                                    ));
+                                    return Ok(Some(ha_operators::fsm::TaskCreateBranch::Rejected));
                                 }
                             }
                         }
@@ -602,16 +654,31 @@ impl KernelRuntime {
                                         || parent.stage == Some(ha_types::TaskStage::Closed)
                                         || parent.status.is_terminal()
                                     {
-                                        return Err(CreateDagErr(KernelError::Invalid(format!(
-                                            "父任务 {pid} 已终态/关闭（status={:?}），拒绝派生新子任务",
-                                            parent.status
-                                        ))));
+                                        ctx.rejection = Some(KernelError::Invalid(
+                                            ha_operators::fsm::format_agent_error(
+                                                ha_operators::fsm::AgentErrorCode::TaskTerminalMutationForbidden,
+                                                &format!(
+                                                    "父任务 {pid} 已终态/关闭（status={:?}），拒绝派生新子任务",
+                                                    parent.status
+                                                ),
+                                            ),
+                                        ));
+                                        return Ok(Some(
+                                            ha_operators::fsm::TaskCreateBranch::Rejected,
+                                        ));
                                     }
                                 }
                             }
-                            let snap = task_create_op(&self.store, inp)?;
-                            st.tasks.insert(snap.task_id.clone(), snap.clone());
-                            snap
+                            match task_create_op(&self.store, inp) {
+                                Ok(snap) => {
+                                    st.tasks.insert(snap.task_id.clone(), snap.clone());
+                                    snap
+                                }
+                                Err(err) => {
+                                    ctx.rejection = Some(err);
+                                    return Ok(Some(ha_operators::fsm::TaskCreateBranch::Rejected));
+                                }
+                            }
                         };
                         let tid = snap.task_id.clone();
                         if let Some(target_key) = snap.agent_key.as_deref() {
@@ -629,7 +696,13 @@ impl KernelRuntime {
                                     .map(ha_types::display_name_for_agent_key)
                                     .unwrap_or_else(|| "上游调用方".to_string());
                                 let incoming = format!("[来自 {caller_label}] {}", snap.directive);
-                                self.append_chat("user", &incoming, Some(target_key), Some(&tid), &[]);
+                                self.append_chat(
+                                    "user",
+                                    &incoming,
+                                    Some(target_key),
+                                    Some(&tid),
+                                    &[],
+                                );
                             }
                         }
                         ctx.created_tid = Some(tid);
@@ -639,7 +712,10 @@ impl KernelRuntime {
                         let tid = ctx.created_tid.as_deref().expect("created_tid present");
                         self.broadcast_update("task.created", json!({ "taskId": tid }));
                         if auto_dispatch {
-                            self.enqueue(tid)?;
+                            if let Err(err) = self.enqueue(tid) {
+                                ctx.rejection = Some(err);
+                                return Ok(Some(ha_operators::fsm::TaskCreateBranch::Rejected));
+                            }
                         }
                         ctx.result = self.get_task(tid);
                         Ok(Some(ha_operators::fsm::TaskCreateBranch::Next))
@@ -648,10 +724,14 @@ impl KernelRuntime {
                 }
             },
         )
-        .map_err(|e| e.0)?;
+        .map_err(KernelError::Invalid)?;
 
-        ctx.result
-            .ok_or_else(|| KernelError::Invalid("TASK_CREATE_DISPATCH_DAG completed without result".into()))
+        if let Some(err) = ctx.rejection {
+            return Err(err);
+        }
+        ctx.result.ok_or_else(|| {
+            KernelError::Invalid("TASK_CREATE_DISPATCH_DAG completed without result".into())
+        })
     }
 }
 

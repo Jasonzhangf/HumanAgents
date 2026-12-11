@@ -8,8 +8,8 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    let tid = ctx.args.str_or("taskId", ctx.task_id);
-    let outcome = ctx.args.str_or("outcome", "succeeded");
+    let tid = ctx.args.trimmed_or("taskId", ctx.task_id);
+    let outcome = ctx.args.trimmed_or("outcome", "succeeded");
     let raw_summary = ctx.args.trimmed("summary").ok_or_else(|| {
         ha_operators::fsm::format_agent_error(
             ha_operators::fsm::AgentErrorCode::MissingRequiredSummary,
@@ -158,10 +158,10 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
 
 pub(super) fn op_review_write_report(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     if ctx.snap.subagent_role != Some(ha_types::SubagentRole::Reviewer) {
-        return Err(
-            "权限契约拒绝：仅独立 Reviewer 子任务可调用 review.write_report 写入独立 .md 审查报告，执行方严禁伪造审查报告。"
-                .to_string(),
-        );
+        return Err(ha_operators::fsm::format_agent_error(
+            ha_operators::fsm::AgentErrorCode::RoleToolNotAllowed,
+            "权限契约拒绝：仅独立 Reviewer 子任务可调用 review.write_report 写入独立 .md 审查报告，执行方严禁伪造审查报告。",
+        ));
     }
     let content = ctx.args.trimmed_or("content", "");
     if content.len() < ha_operators::review_op::MIN_REVIEW_REPORT_BYTES {
@@ -232,7 +232,7 @@ pub(super) fn op_review_write_report(ctx: &KernelToolCtx<'_>) -> Result<String, 
 }
 
 pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    let outcome = ctx.args.str_or("outcome", "succeeded").to_string();
+    let mut outcome = ctx.args.trimmed_or("outcome", "succeeded").to_string();
     let explicit_verdict = ctx.args.trimmed("verdict").map(str::to_ascii_lowercase);
     let raw_report_path = ctx
         .args
@@ -252,10 +252,10 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             Some("ok" | "pass" | "passed" | "approved" | "approve" | "rejected" | "reject" | "failed" | "fail")
         );
         if !has_explicit_verdict {
-            return Err(
-                "独立 Review 契约拒绝：Reviewer 调用 turn.end 必须显式传入 verdict=\"ok\" 或 verdict=\"rejected\"。"
-                    .to_string(),
-            );
+            return Err(ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::InvalidInput,
+                "独立 Review 契约拒绝：Reviewer 调用 turn.end 必须显式传入 verdict=\"ok\" 或 verdict=\"rejected\"。",
+            ));
         }
         let rp = ctx
             .rt
@@ -265,9 +265,12 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             .rev()
             .find(|e| e.kind == "review.report_written")
             .and_then(|e| e.data.get("reportPath").and_then(Value::as_str).map(String::from))
-            .ok_or(
-                "独立 Review 契约拒绝：严禁内联文本或引用无关文档代替审查报告！请先调用 review.write_report(content=\"...\") 生成独立 .md 审查报告文件，再在 turn.end 中传入 reportPath。",
-            )?;
+            .ok_or_else(|| {
+                ha_operators::fsm::format_agent_error(
+                    ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
+                    "独立 Review 契约拒绝：严禁内联文本或引用无关文档代替审查报告！请先调用 review.write_report(content=\"...\") 生成独立 .md 审查报告文件，再在 turn.end 中传入 reportPath。",
+                )
+            })?;
         if let Some(ref passed) = raw_report_path {
             if passed.trim() != rp.trim() {
                 return Err(ha_operators::fsm::format_agent_error(
@@ -278,15 +281,27 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 ));
             }
         }
-        verified_review_report_path = Some(ha_operators::review_op::validate_review_report_file(&rp)?);
+        verified_review_report_path = Some(
+            ha_operators::review_op::validate_review_report_file(&rp).map_err(|e| {
+                ha_operators::fsm::format_agent_error(
+                    ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
+                    &e,
+                )
+            })?,
+        );
     }
-    let summary = ctx
+    let mut summary = ctx
         .args
         .trimmed("summary")
-        .ok_or("交还 Ticket/任务时必须携带非空 summary 字段（包含目标、结果与证据），严禁空摘要交回。")?
+        .ok_or_else(|| {
+            ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::MissingRequiredSummary,
+                "交还 Ticket/任务时必须携带非空 summary 字段（包含目标、结果与证据），严禁空摘要交回。",
+            )
+        })?
         .to_string();
-    let user_summary = ctx.args.str("userSummary").unwrap_or(&summary).to_string();
-    let ckpt_title = ctx.args.str("title").or(Some(summary.as_str()));
+    let mut user_summary = ctx.args.trimmed("userSummary").unwrap_or(&summary).to_string();
+    let ckpt_title = ctx.args.trimmed("title").or(Some(summary.as_str()));
     if let (Some(pid), Some(auto_name)) = (
         ctx.snap.project_id.as_deref(),
         ha_operators::intake_op::derive_auto_project_name(ckpt_title, None, &ctx.snap.title),
@@ -300,12 +315,42 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         ctx.snap.subagent_role,
         is_design_agent,
     );
+    let mut review_breaker_escalated = false;
     if !should_rollback
         && outcome == "succeeded"
         && holder_turn_policy.requires_review_receipt_on_turn_end
         && !ctx.rt.has_inflight_delegations(ctx.task_id)
     {
-        ctx.rt.check_review_receipt_gate(ctx.task_id)?;
+        let rejected_rounds = ctx
+            .snap
+            .review_receipts
+            .iter()
+            .filter(|r| r.verdict != "ok")
+            .count();
+        let latest_not_ok = ctx
+            .snap
+            .review_receipts
+            .last()
+            .is_some_and(|r| r.verdict != "ok");
+        if rejected_rounds >= ha_types::MAX_REVIEW_REJECT_ROUNDS
+            && latest_not_ok
+            && ctx.rt.task_requires_plan_and_review(ctx.task_id)
+        {
+            // Break Catch-22 deadlock: once the 2-round review rejection breaker has tripped,
+            // task.create(worker/planner/reviewer) is forbidden, so turn.end MUST cleanly
+            // escalate back to Explicit/CEO as `failed` (never falsely resolving the Ticket).
+            review_breaker_escalated = true;
+            outcome = "failed".to_string();
+            let tag = format!("[审查满 {rejected_rounds} 轮熔断上交裁决] ");
+            if !summary.contains("熔断") {
+                summary = format!("{tag}{summary}");
+            }
+            if !user_summary.contains("熔断") {
+                user_summary = format!("{tag}{user_summary}");
+            }
+        } else {
+            ctx.rt.check_review_receipt_gate(ctx.task_id)?;
+        }
     }
 
     let is_memory_background = ctx.snap.dispatch_purpose.as_ref().is_some_and(|dp| {
@@ -507,6 +552,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     ok_json(json!({
         "committed": true,
         "outcome": outcome,
+        "reviewCircuitBreakerEscalated": review_breaker_escalated,
         "standbyWaitingChildren": standby_waiting_children,
         "returnedToCreator": returned_to,
     }))

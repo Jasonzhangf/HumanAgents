@@ -20,6 +20,7 @@ pub enum TicketOp {
     DispatchTask,
     Resolve,
     Reject,
+    Reopen,
     Audit,
 }
 
@@ -28,6 +29,156 @@ pub struct TicketKindPolicy {
     pub require_bug_ids: bool,
     pub expected_bug_kind: Option<BugKind>,
     pub requires_review: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TicketKindSpecRow {
+    pub kind: &'static str,
+    pub allow_explicit_create: bool,
+    pub require_bug_ids: bool,
+    pub expected_bug_kind: Option<BugKind>,
+    pub requires_review: bool,
+    pub default_task_kind: TaskKind,
+}
+
+/// @table:decisions object=TicketKindSpec module=ticket-lifecycle
+/// Single source of truth for EVERY Ticket `kind` (eliminating 4 parallel `match` tables across
+/// `ticket_kind_requires_review`, `default_task_kind_for_ticket`, `classify_ticket_dispatch_kind`,
+/// and `create_structured_ticket_with_wakeup_opt`).
+pub const TICKET_KIND_SPEC_TABLE: &[TicketKindSpecRow] = &[
+    TicketKindSpecRow {
+        kind: "simple",
+        allow_explicit_create: true,
+        require_bug_ids: false,
+        expected_bug_kind: None,
+        requires_review: false,
+        default_task_kind: TaskKind::Simple,
+    },
+    TicketKindSpecRow {
+        kind: "discussion",
+        allow_explicit_create: true,
+        require_bug_ids: false,
+        expected_bug_kind: None,
+        requires_review: false,
+        default_task_kind: TaskKind::Simple,
+    },
+    TicketKindSpecRow {
+        kind: "fast",
+        allow_explicit_create: true,
+        require_bug_ids: false,
+        expected_bug_kind: None,
+        requires_review: false,
+        default_task_kind: TaskKind::Fast,
+    },
+    TicketKindSpecRow {
+        kind: "small",
+        allow_explicit_create: false,
+        require_bug_ids: false,
+        expected_bug_kind: None,
+        requires_review: false,
+        default_task_kind: TaskKind::Fast,
+    },
+    TicketKindSpecRow {
+        kind: "minor",
+        allow_explicit_create: false,
+        require_bug_ids: false,
+        expected_bug_kind: None,
+        requires_review: false,
+        default_task_kind: TaskKind::Fast,
+    },
+    TicketKindSpecRow {
+        kind: "task",
+        allow_explicit_create: false,
+        require_bug_ids: false,
+        expected_bug_kind: None,
+        requires_review: false,
+        default_task_kind: TaskKind::Fast,
+    },
+    TicketKindSpecRow {
+        kind: "search",
+        allow_explicit_create: true,
+        require_bug_ids: false,
+        expected_bug_kind: None,
+        requires_review: false,
+        default_task_kind: TaskKind::Search,
+    },
+    TicketKindSpecRow {
+        kind: "review",
+        allow_explicit_create: false,
+        require_bug_ids: false,
+        expected_bug_kind: None,
+        requires_review: false,
+        default_task_kind: TaskKind::Search,
+    },
+    TicketKindSpecRow {
+        kind: "subticket",
+        allow_explicit_create: false,
+        require_bug_ids: false,
+        expected_bug_kind: None,
+        requires_review: false,
+        default_task_kind: TaskKind::Search,
+    },
+    TicketKindSpecRow {
+        kind: "audit",
+        allow_explicit_create: false,
+        require_bug_ids: false,
+        expected_bug_kind: None,
+        requires_review: false,
+        default_task_kind: TaskKind::Search,
+    },
+    TicketKindSpecRow {
+        kind: "bug",
+        allow_explicit_create: true,
+        require_bug_ids: true,
+        expected_bug_kind: Some(BugKind::Bug),
+        requires_review: true,
+        default_task_kind: TaskKind::Debug,
+    },
+    TicketKindSpecRow {
+        kind: "debug",
+        allow_explicit_create: true,
+        require_bug_ids: true,
+        expected_bug_kind: Some(BugKind::Bug),
+        requires_review: true,
+        default_task_kind: TaskKind::Debug,
+    },
+    TicketKindSpecRow {
+        kind: "feature",
+        allow_explicit_create: true,
+        require_bug_ids: true,
+        expected_bug_kind: Some(BugKind::Feature),
+        requires_review: true,
+        default_task_kind: TaskKind::Coding,
+    },
+    TicketKindSpecRow {
+        kind: "dev",
+        allow_explicit_create: true,
+        require_bug_ids: true,
+        expected_bug_kind: None,
+        requires_review: true,
+        default_task_kind: TaskKind::Coding,
+    },
+    TicketKindSpecRow {
+        kind: "coding",
+        allow_explicit_create: true,
+        require_bug_ids: true,
+        expected_bug_kind: None,
+        requires_review: true,
+        default_task_kind: TaskKind::Coding,
+    },
+    TicketKindSpecRow {
+        kind: "work",
+        allow_explicit_create: true,
+        require_bug_ids: true,
+        expected_bug_kind: None,
+        requires_review: true,
+        default_task_kind: TaskKind::Coding,
+    },
+];
+
+pub fn lookup_ticket_kind_spec(raw_kind: &str) -> Option<&'static TicketKindSpecRow> {
+    let norm = raw_kind.trim().to_ascii_lowercase();
+    TICKET_KIND_SPEC_TABLE.iter().find(|r| r.kind == norm)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -46,23 +197,33 @@ impl TicketProjection {
 }
 
 pub fn ticket_kind_requires_review(raw_kind: &str) -> bool {
-    matches!(
-        raw_kind.trim().to_ascii_lowercase().as_str(),
-        "bug" | "debug" | "feature" | "dev" | "coding" | "work"
-    )
+    lookup_ticket_kind_spec(raw_kind).is_some_and(|r| r.requires_review)
 }
 
-/// Maps a Ticket `kind` string to its canonical `TaskKind` (Fail-Closed on unknown kinds).
+/// Maps a Ticket `kind` string to its canonical `TaskKind` via `TICKET_KIND_SPEC_TABLE` (Fail-Closed on unknown kinds).
 pub fn default_task_kind_for_ticket(raw_ticket_kind: &str) -> Result<TaskKind, String> {
-    match raw_ticket_kind.trim().to_ascii_lowercase().as_str() {
-        "simple" | "discussion" => Ok(TaskKind::Simple),
-        "fast" | "small" | "minor" | "task" => Ok(TaskKind::Fast),
-        "search" | "review" | "subticket" | "audit" => Ok(TaskKind::Search),
-        "bug" | "debug" => Ok(TaskKind::Debug),
-        "feature" | "dev" | "coding" | "work" => Ok(TaskKind::Coding),
-        other => Err(format!(
-            "[TicketFSM 拒绝] 未知工单类型 `{other}`，无法推导任务类型（禁止静默兜底为 Fast）。"
-        )),
+    lookup_ticket_kind_spec(raw_ticket_kind)
+        .map(|r| r.default_task_kind)
+        .ok_or_else(|| {
+            super::error_catalog::format_agent_error(
+                super::error_catalog::AgentErrorCode::InvalidInput,
+                &format!(
+                    "[TicketFSM 拒绝] 未知工单类型 `{raw_ticket_kind}`，无法推导任务类型（合法值：simple / fast / search / discussion / bug / debug / feature / dev / work）。"
+                ),
+            )
+        })
+}
+
+/// Pure table-driven derivation of canonical engineering Ticket `kind` when `task.create`
+/// mints a bug-anchored engineering Ticket (`TicketBindingAction::MintEngineeringTicket`).
+pub fn resolve_engineering_ticket_kind_for_dispatch(
+    task_kind: Option<TaskKind>,
+    primary_bug_kind: Option<BugKind>,
+) -> &'static str {
+    match (task_kind, primary_bug_kind) {
+        (Some(TaskKind::Debug), _) | (_, Some(BugKind::Bug)) => "bug",
+        (_, Some(BugKind::Feature)) => "feature",
+        _ => "dev",
     }
 }
 
@@ -83,6 +244,7 @@ pub enum TicketBindingSource {
     BugActiveLightweight,
     ParentEngineering,
     ParentLightweight,
+    ValidatedOpenBugsNoActiveTicket,
     None,
 }
 
@@ -90,6 +252,7 @@ pub enum TicketBindingSource {
 #[serde(rename_all = "snake_case")]
 pub enum TicketBindingAction {
     BindExisting,
+    MintEngineeringTicket,
     MintSubticket,
     MintRootTicket,
     RejectFailClosed,
@@ -136,6 +299,11 @@ pub const TICKET_BINDING_POLICY_TABLE: &[TicketBindingDecisionRow] = &[
     },
     TicketBindingDecisionRow {
         engineering_task: true,
+        source: TicketBindingSource::ValidatedOpenBugsNoActiveTicket,
+        action: TicketBindingAction::MintEngineeringTicket,
+    },
+    TicketBindingDecisionRow {
+        engineering_task: true,
         source: TicketBindingSource::None,
         action: TicketBindingAction::RejectFailClosed,
     },
@@ -171,6 +339,11 @@ pub const TICKET_BINDING_POLICY_TABLE: &[TicketBindingDecisionRow] = &[
     },
     TicketBindingDecisionRow {
         engineering_task: false,
+        source: TicketBindingSource::ValidatedOpenBugsNoActiveTicket,
+        action: TicketBindingAction::MintRootTicket,
+    },
+    TicketBindingDecisionRow {
+        engineering_task: false,
         source: TicketBindingSource::None,
         action: TicketBindingAction::MintRootTicket,
     },
@@ -179,7 +352,8 @@ pub const TICKET_BINDING_POLICY_TABLE: &[TicketBindingDecisionRow] = &[
 /// Single-source table-driven decision for binding or minting a Ticket during `task.create`.
 /// Guarantees engineering tasks (`Debug` / `Coding` / `Work`) NEVER mint or attach to a
 /// `kind="subticket"` / `kind="task"` lightweight ticket: they either bind directly to an
-/// existing active engineering ticket (`BindExisting`) or fail closed BEFORE any IO.
+/// existing active engineering ticket (`BindExisting`), mint a bug-anchored engineering root
+/// ticket (`MintEngineeringTicket` when open `bugIds` are validated), or fail closed BEFORE any IO.
 pub fn resolve_ticket_binding_policy(
     task_category: TaskCategory,
     task_kind: Option<TaskKind>,
@@ -207,7 +381,7 @@ pub fn ticket_binding_reject_reason(
     super::error_catalog::format_agent_error(
         super::error_catalog::AgentErrorCode::SubticketRequiresEngineeringTicket,
         &format!(
-            "[三层类别耦合拒绝] {tk_label} 工程类任务禁止挂在轻量 Ticket（kind=`{tkt_label}`）或自动铸造 subticket 绕过 Bug 建档与独立审查。请先通过 bug.create + ticket.create(kind=\"bug\"|\"feature\"|\"coding\", bugIds=[...]) 建立工程类 Ticket。"
+            "[三层类别耦合拒绝] {tk_label} 工程类任务禁止挂在轻量 Ticket（kind=`{tkt_label}`）或无 Bug 锚点自动铸造 subticket 绕过建档与独立审查。"
         ),
     )
 }
@@ -234,7 +408,7 @@ pub fn validate_task_ticket_kind_coupling(
                 return Err(super::error_catalog::format_agent_error(
                     super::error_catalog::AgentErrorCode::SubticketRequiresEngineeringTicket,
                     &format!(
-                        "[三层类别耦合拒绝] {:?} 工程类任务禁止挂在轻量 Ticket（kind=`{tkt_kind}`）下绕过 Bug 建档与独立审查。请先通过 bug.create + ticket.create(kind=\"bug\"|\"feature\"|\"coding\", bugIds=[...]) 建立工程类 Ticket。",
+                        "[三层类别耦合拒绝] {:?} 工程类任务禁止挂在轻量 Ticket（kind=`{tkt_kind}`）下绕过 Bug 建档与独立审查。",
                         tk
                     ),
                 ));
@@ -261,49 +435,42 @@ pub fn evaluate_ticket_resolve_guard(
 ) -> Result<TicketStatus, String> {
     let next = evaluate_ticket_transition(rec, TicketStatus::Resolved, ctx.has_valid_ok_review)?;
     if ctx.is_last_active_ticket_for_tasks && ctx.has_unclosed_live_tasks {
-        return Err(format!(
-            "[ERP 工单状态机拒绝] Ticket `{}` 是当前在途任务的最后一张活跃票，仍有未收口的执行任务。你必须先完成或关闭在途任务，或者先通过 ticket.create 开出下一张承接票，再关闭当前 Ticket。",
-            rec.ticket_id
+        return Err(super::error_catalog::format_agent_error(
+            super::error_catalog::AgentErrorCode::ActiveTicketBlocksTurnEnd,
+            &format!(
+                "[ERP 工单状态机拒绝] Ticket `{}` 是当前在途任务的最后一张活跃票，仍有未收口的执行任务。请先完成/关闭在途子任务或调用 ticket.create 开出下一张承接票后再结案。",
+                rec.ticket_id
+            ),
         ));
     }
     Ok(next)
 }
 
-/// Pure ERP dispatch classification policy for `ticket.create`.
+/// Pure ERP dispatch classification policy for `ticket.create`, driven strictly by `TICKET_KIND_SPEC_TABLE`.
 /// Rejects omitted kind and legacy ambiguous `kind="task"`.
 pub fn classify_ticket_dispatch_kind(raw_kind: &str) -> Result<TicketKindPolicy, String> {
     let norm = raw_kind.trim().to_ascii_lowercase();
     if norm.is_empty() {
-        return Err(
-            "派发契约拒绝：ticket.create 必须显式填写 kind 分类（简单/快速/只读用 simple / fast / search / discussion；需挂单的开发或修复用 bug / debug / feature / dev / work）。".to_string(),
-        );
+        return Err(super::error_catalog::format_agent_error(
+            super::error_catalog::AgentErrorCode::InvalidInput,
+            "派发契约拒绝：ticket.create 必须显式填写 kind 分类（简单/快速/只读用 simple / fast / search / discussion；需挂单的开发或修复用 bug / debug / feature / dev / work）。",
+        ));
     }
-    match norm.as_str() {
-        "simple" | "fast" | "search" | "discussion" => Ok(TicketKindPolicy {
-            require_bug_ids: false,
-            expected_bug_kind: None,
-            requires_review: false,
+    match lookup_ticket_kind_spec(&norm) {
+        Some(spec) if spec.allow_explicit_create => Ok(TicketKindPolicy {
+            require_bug_ids: spec.require_bug_ids,
+            expected_bug_kind: spec.expected_bug_kind.clone(),
+            requires_review: spec.requires_review,
         }),
-        "bug" | "debug" => Ok(TicketKindPolicy {
-            require_bug_ids: true,
-            expected_bug_kind: Some(BugKind::Bug),
-            requires_review: true,
-        }),
-        "feature" => Ok(TicketKindPolicy {
-            require_bug_ids: true,
-            expected_bug_kind: Some(BugKind::Feature),
-            requires_review: true,
-        }),
-        "dev" | "coding" | "work" => Ok(TicketKindPolicy {
-            require_bug_ids: true,
-            expected_bug_kind: None,
-            requires_review: true,
-        }),
-        "task" => Err(
-            "派发契约拒绝：禁止使用模糊类型 kind=\"task\" 绕过单号校验。请先分类：简单问题填 simple / fast / search / discussion（可不挂单）；开发/修复/工程任务填 bug / debug / feature / dev / work 并附 bugIds=[...]。".to_string(),
-        ),
-        other => Err(format!(
-            "派发契约拒绝：未知 Ticket 类型 `{other}`。合法值：simple / fast / search / discussion（免挂单），或 bug / debug / feature / dev / work（必须挂 bugIds）。"
+        Some(_) if norm == "task" => Err(super::error_catalog::format_agent_error(
+            super::error_catalog::AgentErrorCode::InvalidInput,
+            "派发契约拒绝：禁止使用模糊类型 kind=\"task\" 绕过单号校验。简单问题请填 simple / fast / search / discussion（免挂单）；开发/修复/工程任务请填 bug / debug / feature / dev / work 并附 bugIds=[...]。",
+        )),
+        _ => Err(super::error_catalog::format_agent_error(
+            super::error_catalog::AgentErrorCode::InvalidInput,
+            &format!(
+                "派发契约拒绝：未知或内部保留 Ticket 类型 `{norm}`。合法值：simple / fast / search / discussion（免挂单），或 bug / debug / feature / dev / work（必须挂 bugIds）。"
+            ),
         )),
     }
 }
@@ -318,11 +485,13 @@ pub(crate) const ALL_TICKET_OPS: &[TicketOp] = &[
     TicketOp::DispatchTask,
     TicketOp::Resolve,
     TicketOp::Reject,
+    TicketOp::Reopen,
     TicketOp::Audit,
 ];
 
 pub(crate) const TICKET_TRANSITIONS: &[TransitionRule<TicketStatus, TicketOp>] = &[
     TransitionRule::new(TicketStatus::Open, TicketOp::Triage, TicketStatus::Triaged),
+    TransitionRule::new(TicketStatus::InProgress, TicketOp::Triage, TicketStatus::Triaged),
     TransitionRule::new(TicketStatus::Open, TicketOp::StartProgress, TicketStatus::InProgress),
     TransitionRule::new(TicketStatus::Triaged, TicketOp::StartProgress, TicketStatus::InProgress),
     TransitionRule::new(TicketStatus::Open, TicketOp::DispatchTask, TicketStatus::InProgress),
@@ -334,6 +503,10 @@ pub(crate) const TICKET_TRANSITIONS: &[TransitionRule<TicketStatus, TicketOp>] =
     TransitionRule::new(TicketStatus::Open, TicketOp::Reject, TicketStatus::Rejected),
     TransitionRule::new(TicketStatus::Triaged, TicketOp::Reject, TicketStatus::Rejected),
     TransitionRule::new(TicketStatus::InProgress, TicketOp::Reject, TicketStatus::Rejected),
+    TransitionRule::new(TicketStatus::Triaged, TicketOp::Reopen, TicketStatus::Open),
+    TransitionRule::new(TicketStatus::InProgress, TicketOp::Reopen, TicketStatus::Open),
+    TransitionRule::new(TicketStatus::Resolved, TicketOp::Reopen, TicketStatus::Open),
+    TransitionRule::new(TicketStatus::Rejected, TicketOp::Reopen, TicketStatus::Open),
     TransitionRule::new(TicketStatus::Open, TicketOp::Audit, TicketStatus::Open),
     TransitionRule::new(TicketStatus::Triaged, TicketOp::Audit, TicketStatus::Triaged),
     TransitionRule::new(TicketStatus::InProgress, TicketOp::Audit, TicketStatus::InProgress),
@@ -345,10 +518,11 @@ pub(crate) const TICKET_TRANSITIONS: &[TransitionRule<TicketStatus, TicketOp>] =
 
 fn ticket_deny_reason(_status: TicketStatus, op: TicketOp) -> &'static str {
     match op {
-        TicketOp::Triage => "仅待处理（open）工单可执行分诊",
+        TicketOp::Triage => "仅活跃（open / in_progress）工单可执行分诊",
         TicketOp::StartProgress => "仅 open/triaged 工单可进入执行中",
-        TicketOp::DispatchTask => "已结案工单不可再派发执行任务",
+        TicketOp::DispatchTask => "已结案工单须先重开为 open 后才可派发执行任务",
         TicketOp::Resolve | TicketOp::Reject => "工单已结案",
+        TicketOp::Reopen => "工单已处于 open 状态或未知状态不可重开",
         TicketOp::Audit => "未知状态工单仅允许驳回清理",
     }
 }
@@ -380,7 +554,8 @@ pub fn enabled_ticket_operations(
         .collect()
 }
 
-/// Pure state-transition validator for `TicketStatus` edges (`ticket.update` / `resolve` / `reject`).
+/// Pure state-transition validator for `TicketStatus` edges (`ticket.update` / `resolve` / `reject`),
+/// driven directly by `TICKET_TRANSITIONS` (single source of truth with `enabled_ticket_operations`).
 pub fn evaluate_ticket_transition(
     rec: &TicketRecord,
     target: TicketStatus,
@@ -389,41 +564,40 @@ pub fn evaluate_ticket_transition(
     if rec.status == target {
         return Ok(target);
     }
-    if is_ticket_terminal(rec.status) {
-        if target == TicketStatus::Open {
-            return Ok(TicketStatus::Open);
+    let allowed_by_table = TICKET_TRANSITIONS
+        .iter()
+        .any(|r| r.from == rec.status && r.to == target);
+    if !allowed_by_table {
+        if is_ticket_terminal(rec.status) {
+            return Err(super::error_catalog::format_agent_error(
+                super::error_catalog::AgentErrorCode::TicketTerminalNoRollback,
+                &format!(
+                    "[ERP 工单状态机拒绝] Ticket `{}` 已处于终态（{:?}），不可直接置为 {:?}；若仅补充备注请调用 ticket.update 且不传 status，若需重开返工请传 status=\"open\"。",
+                    rec.ticket_id, rec.status, target
+                ),
+            ));
         }
         return Err(super::error_catalog::format_agent_error(
-            super::error_catalog::AgentErrorCode::TicketTerminalNoRollback,
+            super::error_catalog::AgentErrorCode::InvalidInput,
             &format!(
-                "[ERP 工单状态机拒绝] Ticket `{}` 已处于终态（{:?}），无需再推进（忽略 {:?}）；若仅补充记录请不要传 status，若确需返工请显式调用 ticket.reopen（或置 status=\"open\"）。",
+                "[ERP 工单状态机拒绝] Ticket `{}` 不允许非法状态转移：{:?} -> {:?}。",
                 rec.ticket_id, rec.status, target
             ),
         ));
     }
-    match (rec.status, target) {
-        (TicketStatus::Open, TicketStatus::Triaged | TicketStatus::InProgress | TicketStatus::Rejected)
-        | (TicketStatus::Triaged, TicketStatus::Open | TicketStatus::InProgress | TicketStatus::Rejected)
-        | (TicketStatus::InProgress, TicketStatus::Open | TicketStatus::Triaged | TicketStatus::Rejected)
-        | (TicketStatus::Unknown, TicketStatus::Rejected) => Ok(target),
-        (TicketStatus::Open | TicketStatus::Triaged | TicketStatus::InProgress, TicketStatus::Resolved) => {
-            if ticket_kind_requires_review(&rec.kind) && !has_valid_ok_review {
-                Err(super::error_catalog::format_agent_error(
-                    super::error_catalog::AgentErrorCode::ErpReviewReceiptMissing,
-                    &format!(
-                        "[ERP 工单状态机拒绝] Ticket `{}`（类型 `{}`）进入 Resolved 前必须具备独立 Reviewer 签发的有效 .md ReviewReceipt（verdict=\"ok\"）。",
-                        rec.ticket_id, rec.kind
-                    ),
-                ))
-            } else {
-                Ok(TicketStatus::Resolved)
-            }
-        }
-        (from, to) => Err(format!(
-            "[ERP 工单状态机拒绝] Ticket `{}` 不允许非法状态转移：{:?} -> {:?}。",
-            rec.ticket_id, from, to
-        )),
+    if target == TicketStatus::Resolved
+        && ticket_kind_requires_review(&rec.kind)
+        && !has_valid_ok_review
+    {
+        return Err(super::error_catalog::format_agent_error(
+            super::error_catalog::AgentErrorCode::ErpReviewReceiptMissing,
+            &format!(
+                "[ERP 工单状态机拒绝] Ticket `{}`（类型 `{}`）进入 Resolved 前必须具备独立 Reviewer 签发的有效 .md ReviewReceipt（verdict=\"ok\"）。",
+                rec.ticket_id, rec.kind
+            ),
+        ));
     }
+    Ok(target)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -972,12 +1146,13 @@ mod tests {
             TicketBindingSource::BugActiveLightweight,
             TicketBindingSource::ParentEngineering,
             TicketBindingSource::ParentLightweight,
+            TicketBindingSource::ValidatedOpenBugsNoActiveTicket,
             TicketBindingSource::None,
         ];
         assert_eq!(TICKET_BINDING_POLICY_TABLE.len(), 2 * all_sources.len());
 
-        // Engineering tasks MUST bind existing engineering tickets directly (never mint subticket)
-        // and MUST fail-closed on lightweight or missing tickets.
+        // Engineering tasks MUST bind existing engineering tickets directly (never mint subticket),
+        // mint an engineering ticket ONLY when open bugIds are validated, and fail-closed on lightweight/missing tickets.
         for tk in [TaskKind::Debug, TaskKind::Coding, TaskKind::Work] {
             assert_eq!(
                 resolve_ticket_binding_policy(
@@ -1002,6 +1177,14 @@ mod tests {
                     TicketBindingSource::ParentEngineering
                 ),
                 TicketBindingAction::BindExisting
+            );
+            assert_eq!(
+                resolve_ticket_binding_policy(
+                    TaskCategory::Standard,
+                    Some(tk),
+                    TicketBindingSource::ValidatedOpenBugsNoActiveTicket
+                ),
+                TicketBindingAction::MintEngineeringTicket
             );
             for bad_src in [
                 TicketBindingSource::ExplicitLightweight,

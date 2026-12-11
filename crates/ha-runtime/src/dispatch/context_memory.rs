@@ -233,131 +233,201 @@ pub(super) fn op_checkpoint_read(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
 
 pub(super) fn op_workspace_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
-        if !ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, None, false)
-            .can_manage_global_workspace
-        {
-            return Err(ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::RoleToolNotAllowed,
-                &format!(
-                    "角色边界拒绝：仅本地 CEO（{}）有权调用 workspace.create 创建工作区。",
-                    ha_types::DEFAULT_CEO_AGENT_KEY
-                ),
-            ));
+        struct WsCreateDagCtx<'a> {
+            raw_cwd: &'a str,
+            name: &'a str,
+            project_name: Option<&'a str>,
+            create_if_missing: bool,
+            machine_id: Option<String>,
+            machine_name: Option<String>,
+            already_exists: bool,
+            workspace: Option<crate::WorkspaceNode>,
+            rejection: Option<String>,
         }
-        let raw_cwd = ctx.args.alias_trimmed(&["cwd", "rootPath"]).ok_or_else(|| {
-            ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::InvalidInput,
-                "workspace.create 必须提供非空 cwd 目录路径。",
-            )
-        })?;
-        let name = ctx.args.trimmed_or("name", "");
-        let project_name = ctx.args.trimmed("projectName");
-        let create_if_missing = ctx.args.bool_or("createIfMissing", false);
-        let machine_id = ctx
-            .args
-            .trimmed("machineId")
-            .filter(|s| *s != "local")
-            .map(String::from);
-        let machine_name = ctx.args.trimmed("machineName").map(String::from);
+        let mut wctx = WsCreateDagCtx {
+            raw_cwd: "",
+            name: ctx.args.trimmed_or("name", ""),
+            project_name: ctx.args.trimmed("projectName"),
+            create_if_missing: ctx.args.bool_or("createIfMissing", false),
+            machine_id: ctx
+                .args
+                .trimmed("machineId")
+                .filter(|s| *s != "local")
+                .map(String::from),
+            machine_name: ctx.args.trimmed("machineName").map(String::from),
+            already_exists: false,
+            workspace: None,
+            rejection: None,
+        };
 
-        if machine_id.is_none() {
-            if ctx.rt.is_inside_runtime_data_root(raw_cwd) {
-                return Err(ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::SandboxPathOutsideWorkspace,
-                    &format!(
-                        "拒绝注册：路径「{raw_cwd}」位于 HumanAgent 内部运行态目录（{}）下，严禁将 task-notes/memory/tasks 等内部存储目录注册为用户工作区或项目。请直接读写文件，不要调用 workspace.create。",
-                        ctx.rt.config.data_root.display()
-                    ),
-                ));
-            }
-            let path = std::path::Path::new(raw_cwd);
-            if !path.exists() {
-                if create_if_missing {
-                    std::fs::create_dir_all(path).map_err(|e| {
-                        ha_operators::fsm::format_agent_error(
-                            ha_operators::fsm::AgentErrorCode::OperationFailed,
-                            &format!("创建本地目录失败（{raw_cwd}）：{e}"),
-                        )
-                    })?;
-                } else {
-                    return Err(ha_operators::fsm::format_agent_error(
-                        ha_operators::fsm::AgentErrorCode::ResourceNotFound,
-                        &format!("本地目录不存在：{raw_cwd}（如需自动建目录，请传 createIfMissing=true）"),
-                    ));
+        ha_operators::fsm::execute_dag_sync(
+            &ha_operators::fsm::WORKSPACE_CREATE_DAG,
+            &mut wctx,
+            |node, wctx| -> Result<Option<ha_operators::fsm::WorkspaceCreateBranch>, String> {
+                match node {
+                    ha_operators::fsm::WorkspaceCreateNode::AuthorizeWorkspaceRole => {
+                        if !ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, None, false)
+                            .can_manage_global_workspace
+                        {
+                            wctx.rejection = Some(ha_operators::fsm::format_agent_error(
+                                ha_operators::fsm::AgentErrorCode::RoleToolNotAllowed,
+                                &format!(
+                                    "角色边界拒绝：仅本地 CEO（{}）有权调用 workspace.create 创建工作区。",
+                                    ha_types::DEFAULT_CEO_AGENT_KEY
+                                ),
+                            ));
+                            return Ok(Some(
+                                ha_operators::fsm::WorkspaceCreateBranch::Rejected,
+                            ));
+                        }
+                        Ok(Some(ha_operators::fsm::WorkspaceCreateBranch::Next))
+                    }
+                    ha_operators::fsm::WorkspaceCreateNode::ValidateWorkspacePath => {
+                        let Some(raw_cwd) = ctx.args.alias_trimmed(&["cwd", "rootPath"]) else {
+                            wctx.rejection = Some(ha_operators::fsm::format_agent_error(
+                                ha_operators::fsm::AgentErrorCode::InvalidInput,
+                                "workspace.create 必须提供非空 cwd 目录路径。",
+                            ));
+                            return Ok(Some(
+                                ha_operators::fsm::WorkspaceCreateBranch::Rejected,
+                            ));
+                        };
+                        wctx.raw_cwd = raw_cwd;
+                        if wctx.machine_id.is_none() {
+                            if ctx.rt.is_inside_runtime_data_root(raw_cwd) {
+                                wctx.rejection = Some(ha_operators::fsm::format_agent_error(
+                                    ha_operators::fsm::AgentErrorCode::SandboxPathOutsideWorkspace,
+                                    &format!(
+                                        "拒绝注册：路径「{raw_cwd}」位于 HumanAgent 内部运行态目录（{}）下，严禁将 task-notes/memory/tasks 等内部存储目录注册为用户工作区或项目。请直接读写文件，不要调用 workspace.create。",
+                                        ctx.rt.config.data_root.display()
+                                    ),
+                                ));
+                                return Ok(Some(
+                                    ha_operators::fsm::WorkspaceCreateBranch::Rejected,
+                                ));
+                            }
+                            let path = std::path::Path::new(raw_cwd);
+                            if !path.exists() {
+                                if wctx.create_if_missing {
+                                    if let Err(e) = std::fs::create_dir_all(path) {
+                                        wctx.rejection = Some(ha_operators::fsm::format_agent_error(
+                                            ha_operators::fsm::AgentErrorCode::OperationFailed,
+                                            &format!("创建本地目录失败（{raw_cwd}）：{e}"),
+                                        ));
+                                        return Ok(Some(
+                                            ha_operators::fsm::WorkspaceCreateBranch::Rejected,
+                                        ));
+                                    }
+                                } else {
+                                    wctx.rejection = Some(ha_operators::fsm::format_agent_error(
+                                        ha_operators::fsm::AgentErrorCode::ResourceNotFound,
+                                        &format!(
+                                            "本地目录不存在：{raw_cwd}（如需自动建目录，请传 createIfMissing=true）"
+                                        ),
+                                    ));
+                                    return Ok(Some(
+                                        ha_operators::fsm::WorkspaceCreateBranch::Rejected,
+                                    ));
+                                }
+                            } else if !path.is_dir() {
+                                wctx.rejection = Some(ha_operators::fsm::format_agent_error(
+                                    ha_operators::fsm::AgentErrorCode::InvalidInput,
+                                    &format!("指定路径不是目录：{raw_cwd}"),
+                                ));
+                                return Ok(Some(
+                                    ha_operators::fsm::WorkspaceCreateBranch::Rejected,
+                                ));
+                            }
+                        }
+                        Ok(Some(ha_operators::fsm::WorkspaceCreateBranch::Next))
+                    }
+                    ha_operators::fsm::WorkspaceCreateNode::DedupeOrRegisterWorkspace => {
+                        let existing = ctx
+                            .rt
+                            .read_state()
+                            .workspaces
+                            .workspaces
+                            .iter()
+                            .find(|w| {
+                                w.cwd.trim() == wctx.raw_cwd && w.machine_id == wctx.machine_id
+                            })
+                            .cloned();
+                        if let Some(ws) = existing {
+                            wctx.already_exists = true;
+                            wctx.workspace = Some(ws);
+                            return Ok(Some(
+                                ha_operators::fsm::WorkspaceCreateBranch::ReusedExisting,
+                            ));
+                        }
+                        let mut ws = ctx.rt.create_workspace_with_machine(
+                            wctx.name,
+                            wctx.raw_cwd,
+                            wctx.machine_id.clone(),
+                            wctx.machine_name.clone(),
+                        );
+                        if let (Some(pname), Some(first_proj)) =
+                            (wctx.project_name, ws.projects.first())
+                        {
+                            if let Ok(updated_proj) =
+                                ctx.rt.update_project(&first_proj.id, Some(pname), None)
+                            {
+                                if let Some(p0) = ws.projects.first_mut() {
+                                    *p0 = updated_proj;
+                                }
+                            }
+                        }
+                        let proj_id = ws.projects.first().map(|p| p.id.clone());
+                        let explicit_key = proj_id.as_deref().map(|pid| {
+                            ha_types::agent_key_for_project(
+                                pid,
+                                ha_types::ConsoleAgentRole::Explicit,
+                            )
+                        });
+                        ctx.rt.broadcast_update(
+                            "workspaces.updated",
+                            json!({ "workspaceId": ws.id, "machineId": ws.machine_id }),
+                        );
+                        ctx.rt.record_dispatch_event(
+                            ctx.task_id,
+                            None,
+                            None,
+                            ctx.holder,
+                            explicit_key.as_deref(),
+                            None,
+                            None,
+                            "workspace.create",
+                            "created",
+                            None,
+                            Some(&format!("{} ({})", ws.name, ws.cwd)),
+                        );
+                        wctx.already_exists = false;
+                        wctx.workspace = Some(ws);
+                        Ok(Some(ha_operators::fsm::WorkspaceCreateBranch::CreatedNew))
+                    }
+                    ha_operators::fsm::WorkspaceCreateNode::FinalizeWorkspaceCreate => Ok(None),
                 }
-            } else if !path.is_dir() {
-                return Err(ha_operators::fsm::format_agent_error(
-                    ha_operators::fsm::AgentErrorCode::InvalidInput,
-                    &format!("指定路径不是目录：{raw_cwd}"),
-                ));
-            }
-        }
+            },
+        )?;
 
-        let existing = ctx
-            .rt
-            .read_state()
-            .workspaces
-            .workspaces
-            .iter()
-            .find(|w| w.cwd.trim() == raw_cwd && w.machine_id == machine_id)
-            .cloned();
-        if let Some(ws) = existing {
-            let remote_sync = match ws.machine_id.as_deref() {
-                Some(rid) => Some(ctx.rt.sync_workspace_to_remote_node(rid, &ws, create_if_missing).await),
-                None => None,
-            };
-            let proj_id = ws.projects.first().map(|p| p.id.clone());
-            let explicit_key = proj_id
-                .as_deref()
-                .map(|pid| ha_types::agent_key_for_project(pid, ha_types::ConsoleAgentRole::Explicit));
-            return ok_json(json!({
-                "ok": true,
-                "alreadyExists": true,
-                "workspace": ws,
-                "projectId": proj_id,
-                "explicitAgentKey": explicit_key,
-                "remoteSync": remote_sync,
-            }));
+        if let Some(err) = wctx.rejection {
+            return Err(err);
         }
-
-        let mut ws = ctx
-            .rt
-            .create_workspace_with_machine(name, raw_cwd, machine_id.clone(), machine_name);
-        if let (Some(pname), Some(first_proj)) = (project_name, ws.projects.first()) {
-            if let Ok(updated_proj) = ctx.rt.update_project(&first_proj.id, Some(pname), None) {
-                if let Some(p0) = ws.projects.first_mut() {
-                    *p0 = updated_proj;
-                }
-            }
-        }
-        let remote_sync = match machine_id.as_deref() {
-            Some(rid) => Some(ctx.rt.sync_workspace_to_remote_node(rid, &ws, create_if_missing).await),
+        let ws = wctx.workspace.expect("workspace present on non-rejected exit");
+        let remote_sync = match ws.machine_id.as_deref() {
+            Some(rid) => Some(
+                ctx.rt
+                    .sync_workspace_to_remote_node(rid, &ws, wctx.create_if_missing)
+                    .await,
+            ),
             None => None,
         };
         let proj_id = ws.projects.first().map(|p| p.id.clone());
         let explicit_key = proj_id
             .as_deref()
             .map(|pid| ha_types::agent_key_for_project(pid, ha_types::ConsoleAgentRole::Explicit));
-        ctx.rt.broadcast_update(
-            "workspaces.updated",
-            json!({ "workspaceId": ws.id, "machineId": ws.machine_id }),
-        );
-        ctx.rt.record_dispatch_event(
-            ctx.task_id,
-            None,
-            None,
-            ctx.holder,
-            explicit_key.as_deref(),
-            None,
-            None,
-            "workspace.create",
-            "created",
-            None,
-            Some(&format!("{} ({})", ws.name, ws.cwd)),
-        );
         ok_json(json!({
             "ok": true,
-            "alreadyExists": false,
+            "alreadyExists": wctx.already_exists,
             "workspace": ws,
             "projectId": proj_id,
             "explicitAgentKey": explicit_key,

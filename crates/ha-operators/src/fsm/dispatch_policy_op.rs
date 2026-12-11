@@ -84,11 +84,19 @@ pub fn resolve_gate_tier_task_kind(raw_gate_tier: Option<&str>) -> Option<TaskKi
         .map(|r| r.task_kind)
 }
 
+/// Single-source maximum task derivation depth (`parent -> child` hops) across both
+/// agent tool preflight (`op_task_create`) and kernel persistence (`TASK_CREATE_DISPATCH_DAG`).
+pub const MAX_TASK_DERIVATION_DEPTH: usize = 5;
+
+/// Single-source maximum concurrent active child tasks allowed under one parent task.
+pub const MAX_ACTIVE_CHILDREN_PER_TASK: usize = 32;
+
 #[derive(Debug, Clone, Copy)]
 pub struct SubagentRoleDispatchRow {
     pub role: SubagentRole,
     pub default_task_kind: Option<TaskKind>,
     pub provider_role_key: &'static str,
+    pub allows_write_scope: bool,
 }
 
 // @table:decisions module=task_dispatch
@@ -97,21 +105,25 @@ pub const SUBAGENT_ROLE_DISPATCH_TABLE: &[SubagentRoleDispatchRow] = &[
         role: SubagentRole::Reviewer,
         default_task_kind: Some(TaskKind::Search),
         provider_role_key: "task_review",
+        allows_write_scope: false,
     },
     SubagentRoleDispatchRow {
         role: SubagentRole::Planner,
         default_task_kind: Some(TaskKind::Search),
         provider_role_key: "planner",
+        allows_write_scope: false,
     },
     SubagentRoleDispatchRow {
         role: SubagentRole::Auditor,
         default_task_kind: Some(TaskKind::Search),
         provider_role_key: "auditor",
+        allows_write_scope: false,
     },
     SubagentRoleDispatchRow {
         role: SubagentRole::Worker,
         default_task_kind: None,
         provider_role_key: "worker",
+        allows_write_scope: true,
     },
 ];
 

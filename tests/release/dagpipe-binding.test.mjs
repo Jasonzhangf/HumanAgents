@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url';
 
 const binderScript = fileURLToPath(new URL('../../scripts/dagpipe-bind-graphs.mjs', import.meta.url));
 const owner = {
-  ownerPath: 'crates/ha-runtime/src/turn_loop.rs',
-  ownerRel: 'crates/ha-runtime/src/turn_loop.rs',
+  ownerPath: 'crates/ha-runtime/src/turn_loop/mod.rs',
+  ownerRel: 'crates/ha-runtime/src/turn_loop/mod.rs',
 };
 
 function graph({ nodes, edges }) {

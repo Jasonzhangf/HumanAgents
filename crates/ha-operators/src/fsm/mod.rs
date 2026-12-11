@@ -86,7 +86,8 @@ pub use dispatch_policy_op::{
     lookup_task_kind_dispatch, resolve_gate_tier_task_kind, DispatchPurposePolicyRow,
     DispatchResponseRow, GateTierAliasRow, SubagentRoleDispatchRow, TaskKindDispatchRow,
     DISPATCH_PURPOSE_POLICY_TABLE, DISPATCH_RESPONSE_TABLE, GATE_TIER_ALIAS_TABLE,
-    SUBAGENT_ROLE_DISPATCH_TABLE, TASK_KIND_DISPATCH_TABLE,
+    MAX_ACTIVE_CHILDREN_PER_TASK, MAX_TASK_DERIVATION_DEPTH, SUBAGENT_ROLE_DISPATCH_TABLE,
+    TASK_KIND_DISPATCH_TABLE,
 };
 pub use edge_state_fsm_op::{
     enabled_browser_arbitrator_ops, enabled_gateway_lifecycle_ops, enabled_patrol_event_ops,
@@ -173,10 +174,14 @@ pub use runtime_policy_dag::{
     resolve_effective_role_sandbox_unrestricted_for_project,
     resolve_effective_write_scope_extends_sandbox,
     resolve_effective_write_scope_extends_sandbox_for_project, validate_project_policy_override,
-    validate_runtime_policy_override, ApprovalRouteOverrideRule, PolicyMutationScope,
+    validate_runtime_policy_override, AgentTaskDispatchBranch, AgentTaskDispatchNode,
+    ApprovalRouteOverrideRule, BugLifecycleBranch, BugLifecycleNode, PolicyMutationScope,
     ProjectPolicyOverride, RuntimePolicyTableOverride, TaskCreateBranch, TaskCreateNode,
-    TaskWakeupBranch, TaskWakeupNode, ToolExecGateBranch, ToolExecGateNode,
-    TASK_CREATE_DISPATCH_DAG, TASK_WAKEUP_DAG, TOOL_EXEC_GATE_DAG,
+    TaskMutateBranch, TaskMutateNode, TaskWakeupBranch, TaskWakeupNode, TicketLifecycleBranch,
+    TicketLifecycleNode, ToolExecGateBranch, ToolExecGateNode, WorkspaceCreateBranch,
+    WorkspaceCreateNode, AGENT_TASK_DISPATCH_DAG, BUG_LIFECYCLE_DAG, TASK_CREATE_DISPATCH_DAG,
+    TASK_MUTATE_DAG, TASK_WAKEUP_DAG, TICKET_LIFECYCLE_DAG, TOOL_EXEC_GATE_DAG,
+    WORKSPACE_CREATE_DAG,
 };
 pub use table_engine::{
     table_enabled_operations, table_evaluate_transition, table_is_op_enabled,
@@ -191,13 +196,14 @@ pub use task_fsm_op::{
 pub use ticket_fsm_op::{
     apply_ticket_journal_entry, classify_ticket_dispatch_kind, default_task_kind_for_ticket,
     enabled_ticket_operations, evaluate_ticket_reconcile, evaluate_ticket_resolve_guard,
-    evaluate_ticket_transition, fold_ticket_journal, is_ticket_terminal,
-    resolve_ticket_binding_policy, should_upgrade_ticket_kind_on_reuse,
-    ticket_binding_reject_reason, ticket_kind_requires_review, validate_task_ticket_kind_coupling,
-    TicketBindingAction, TicketBindingDecisionRow, TicketBindingSource, TicketJournalFoldOutcome,
-    TicketKindPolicy, TicketLinkedTaskFact, TicketOp, TicketProjection, TicketReconcileAction,
-    TicketReconcileFacts, TicketReconcileRule, TicketResolveGuardContext,
-    TICKET_BINDING_POLICY_TABLE, TICKET_RECONCILE_TABLE,
+    evaluate_ticket_transition, fold_ticket_journal, is_ticket_terminal, lookup_ticket_kind_spec,
+    resolve_engineering_ticket_kind_for_dispatch, resolve_ticket_binding_policy,
+    should_upgrade_ticket_kind_on_reuse, ticket_binding_reject_reason, ticket_kind_requires_review,
+    validate_task_ticket_kind_coupling, TicketBindingAction, TicketBindingDecisionRow,
+    TicketBindingSource, TicketJournalFoldOutcome, TicketKindPolicy, TicketKindSpecRow,
+    TicketLinkedTaskFact, TicketOp, TicketProjection, TicketReconcileAction, TicketReconcileFacts,
+    TicketReconcileRule, TicketResolveGuardContext, TICKET_BINDING_POLICY_TABLE,
+    TICKET_KIND_SPEC_TABLE, TICKET_RECONCILE_TABLE,
 };
 pub use ticket_holder_watchdog_op::{
     classify_ticket_holder_watchdog_state, enabled_ticket_holder_watchdog_ops,
