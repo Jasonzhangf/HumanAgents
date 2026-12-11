@@ -16,9 +16,21 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             "没有 summary 不可以停止/关闭任务：调用 task.close 必须提供非空 summary（说明目标、过程与结果），以写入最终 checkpoint 并推进显式会话总结。",
         )
     })?;
-    let target_snap_owned = (tid != ctx.task_id)
-        .then(|| ctx.rt.get_task(tid).map(|t| t.snapshot))
-        .flatten();
+    let target_snap_owned = if tid != ctx.task_id {
+        Some(
+            ctx.rt
+                .get_task(tid)
+                .ok_or_else(|| {
+                    ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::ResourceNotFound,
+                        &format!("unknown task: {tid}"),
+                    )
+                })?
+                .snapshot,
+        )
+    } else {
+        None
+    };
     let target_snap = target_snap_owned.as_ref().unwrap_or(ctx.snap);
     let is_self_shared_main_session =
         tid == ctx.task_id && crate::KernelRuntime::is_shared_main_session_task(target_snap);

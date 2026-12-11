@@ -128,11 +128,17 @@ pub(super) fn op_task_inspect(ctx: &KernelToolCtx<'_>) -> Result<String, String>
 
 pub(super) fn op_task_handoff(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let tid = ctx.args.str_or("taskId", ctx.task_id);
+    let existing = ctx.rt.get_task(tid).ok_or_else(|| {
+        ha_operators::fsm::format_agent_error(
+            ha_operators::fsm::AgentErrorCode::ResourceNotFound,
+            &format!("unknown task: {tid}"),
+        )
+    })?;
     let to = ctx.args.str_or("toOwner", DEFAULT_CEO_AGENT_KEY);
     let stage: TaskStage = ctx.args.parse("stage").unwrap_or(TaskStage::ReadyForReview);
     let reason = ctx.args.str("reason");
     let manager_advisory = ctx.rt.detect_unproductive_handoff_advisory(tid, ctx.holder, to);
-    let epoch = ctx.rt.get_task(tid).map(|t| t.snapshot.owner_epoch).unwrap_or(1);
+    let epoch = existing.snapshot.owner_epoch;
     let s = task_handoff_op(&ctx.rt.store, tid, ctx.holder, to, epoch, stage, reason, None)
         .map_err(|e| e.to_string())?;
     ctx.rt.cache_task_snapshot(tid, s.clone());
@@ -370,6 +376,12 @@ pub(super) fn op_task_update(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 
 pub(super) fn op_plan_update(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let target_tid = ctx.args.str_or("taskId", ctx.task_id);
+    if ctx.rt.get_task(target_tid).is_none() {
+        return Err(ha_operators::fsm::format_agent_error(
+            ha_operators::fsm::AgentErrorCode::ResourceNotFound,
+            &format!("unknown task: {target_tid}"),
+        ));
+    }
     let parsed: Vec<ha_types::PlanStep> = ctx
         .args
         .raw("steps")
@@ -578,6 +590,53 @@ mod tests {
         assert!(res.ok, "{}", res.output);
         assert!(res.output.contains("\"resumed\":true"));
         assert_eq!(journal_kind_count(&rt, "tool-live-queued", "task.resumed"), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn task_mutate_ops_reject_unknown_task_without_creating_phantom_journal() {
+        let (rt, dir) = isolated_runtime();
+        let caller = install_task(&rt, "caller-task", TaskStatus::Running, Some(TaskStage::Executing));
+        let missing_id = "task-nonexistent-9edc1a2";
+
+        let call = |name: &str, arguments: BTreeMap<String, Value>| ToolCall {
+            call_id: format!("c-{name}"),
+            name: name.into(),
+            arguments,
+        };
+
+        let mut upd_args = BTreeMap::new();
+        upd_args.insert("taskId".into(), Value::String(missing_id.into()));
+        upd_args.insert("progressNote".into(), Value::String("phantom note".into()));
+        let upd_res = rt
+            .handle_kernel_tool(&caller.task_id, &caller, "proj-1:explicit", &call("task.update", upd_args), &[])
+            .await
+            .unwrap();
+        assert!(!upd_res.ok, "task.update on unknown task must fail");
+
+        let mut plan_args = BTreeMap::new();
+        plan_args.insert("taskId".into(), Value::String(missing_id.into()));
+        plan_args.insert("focus".into(), Value::String("phantom focus".into()));
+        plan_args.insert("steps".into(), json!([{ "id": "s1", "title": "step 1", "status": "pending" }]));
+        let plan_res = rt
+            .handle_kernel_tool(&caller.task_id, &caller, "proj-1:explicit", &call("plan.update", plan_args), &[])
+            .await
+            .unwrap();
+        assert!(!plan_res.ok, "plan.update on unknown task must fail");
+
+        let mut handoff_args = BTreeMap::new();
+        handoff_args.insert("taskId".into(), Value::String(missing_id.into()));
+        handoff_args.insert("toOwner".into(), Value::String("proj-1:explicit".into()));
+        let handoff_res = rt
+            .handle_kernel_tool(&caller.task_id, &caller, "proj-1:implicit", &call("task.handoff", handoff_args), &[])
+            .await
+            .unwrap();
+        assert!(!handoff_res.ok, "task.handoff on unknown task must fail");
+
+        assert!(
+            !rt.store.journal_path(missing_id).exists(),
+            "missing task journal must NEVER be created by task.update / plan.update / task.handoff"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

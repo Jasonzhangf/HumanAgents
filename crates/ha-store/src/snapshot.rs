@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 struct TaskSnapshotAcc {
     has_any: bool,
+    has_created: bool,
     last_patrol_wakeup: Option<String>,
     last_review_wakeup: Option<String>,
     participant_map: BTreeMap<String, TaskParticipant>,
@@ -18,6 +19,7 @@ impl TaskSnapshotAcc {
     fn new(task_id: &str) -> Self {
         Self {
             has_any: false,
+            has_created: false,
             last_patrol_wakeup: None,
             last_review_wakeup: None,
             participant_map: BTreeMap::new(),
@@ -98,7 +100,7 @@ impl TaskSnapshotAcc {
     }
 
     fn into_output(mut self) -> Option<(TaskSnapshot, Option<String>, Option<String>)> {
-        if !self.has_any {
+        if !self.has_any || !self.has_created {
             return None;
         }
         self.snap.participants = self.participant_map.into_values().collect();
@@ -141,6 +143,7 @@ fn reduce_review_wakeup(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
 }
 
 fn reduce_created(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
+    acc.has_created = true;
     let d = &entry.data;
     let s = &mut acc.snap;
     if let Some(v) = str_field(d, "title") { s.title = v; }
@@ -827,6 +830,21 @@ mod reducer_tests {
         assert!(patrol_sig.is_none());
         assert_eq!(review_sig.as_deref(), Some("sig-rev-1"));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn journal_without_task_created_never_synthesizes_phantom_snapshot() {
+        let dir = std::env::temp_dir().join(format!("ha-store-phantom-{}", Uuid::new_v4().simple()));
+        let store = JsonlStore::new(&dir);
+        let phantom_tid = "task-phantom";
+        let mut upd = BTreeMap::new();
+        upd.insert("progressNote".into(), Value::String("orphan update".into()));
+        store.append(&store.journal_path(phantom_tid), "task.updated", upd).unwrap();
+        assert!(
+            store.rebuild_task_snapshot(phantom_tid).is_none(),
+            "journal missing task.created must never rebuild into a phantom Created task"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -284,7 +284,7 @@ function renderCacheAnomalyPanel(anomalies, cardStyle) {
               </div>
               ${Array.isArray(a.attributions) && a.attributions.length > 0 ? `
                 <div style="margin-top:4px;padding:6px 8px;border-radius:6px;background:rgba(30,41,59,0.55);border:1px solid rgba(148,163,184,0.18);display:flex;flex-direction:column;gap:4px;">
-                  <div class="muted" style="font-size:10.5px;font-weight:600;color:#cbd5e1;">自动归因（按未命中 Token 占比）</div>
+                  <div class="muted" style="font-size:10.5px;font-weight:600;color:#cbd5e1;">自动归因（按低命中调用绝对未命中 Token 占比，口径区别于上方相对基线增量）</div>
                   ${a.attributions.map((attr) => `
                     <div style="font-size:11px;color:#e2e8f0;line-height:1.4;display:flex;flex-direction:column;gap:1px;">
                       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">

@@ -882,14 +882,31 @@ pub fn attribute_cache_drop_causes(records: &[&UsageLedgerRecord]) -> Vec<CacheD
     for (task_key, mut seq) in by_task {
         seq.sort_by_key(|r| r.ts_ms);
         let is_real_task = !task_key.starts_with("__unscoped_");
+        let mut had_high_hit_recently = false;
 
         for i in 0..seq.len() {
             let cur = seq[i];
             let uncached = cur.input_tokens.saturating_sub(cur.cached_input_tokens);
+            let cur_rate = hit_rate_pct(cur);
+            if i > 0 {
+                let prev = seq[i - 1];
+                let dt_ms = cur.ts_ms.saturating_sub(prev.ts_ms);
+                let is_compaction = prev.input_tokens >= 20_000
+                    && cur.input_tokens.saturating_mul(100) < prev.input_tokens.saturating_mul(70);
+                if cur.provider_id != prev.provider_id
+                    || cur.model != prev.model
+                    || is_compaction
+                    || dt_ms >= 300_000
+                {
+                    had_high_hit_recently = false;
+                }
+            }
+            if cur_rate >= 55.0 {
+                had_high_hit_recently = true;
+            }
             if uncached < 2_000 {
                 continue;
             }
-            let cur_rate = hit_rate_pct(cur);
             if cur_rate >= 80.0 {
                 continue;
             }
@@ -910,16 +927,20 @@ pub fn attribute_cache_drop_causes(records: &[&UsageLedgerRecord]) -> Vec<CacheD
                     "context_compaction"
                 } else if dt_ms >= 300_000 && prev_rate >= 55.0 && cur_rate + 25.0 <= prev_rate {
                     "idle_ttl_expiry"
-                } else if cur.input_tokens >= prev.input_tokens
+                } else if (cur.input_tokens >= prev.input_tokens
                     && prev_rate >= 55.0
                     && cur_rate + 35.0 <= prev_rate
                     && (next_rate.map(|nr| nr >= 55.0).unwrap_or(false)
-                        || (dt_ms <= 120_000 && cur_rate <= 15.0 && prev_rate >= 70.0))
+                        || (dt_ms <= 120_000 && cur_rate <= 15.0 && prev_rate >= 70.0)))
+                    || (had_high_hit_recently
+                        && dt_ms < 300_000
+                        && cur.input_tokens >= prev.input_tokens
+                        && cur.cached_input_tokens == 0
+                        && prev_rate <= 15.0)
                 {
                     "upstream_route_bounce"
                 } else if cur.input_tokens > prev.input_tokens
                     && cur.cached_input_tokens > 0
-                    && cur_rate < 55.0
                     && cur.cached_input_tokens.abs_diff(prev.cached_input_tokens) <= 256
                 {
                     "prefix_floor_stuck"
@@ -949,8 +970,8 @@ pub fn attribute_cache_drop_causes(records: &[&UsageLedgerRecord]) -> Vec<CacheD
                 "同任务递增调用短时间内命中率骤降后立刻反弹，请求被打到不同上游账号/节点或分片未命中",
             ),
             "prefix_floor_stuck" => (
-                "固定前缀卡死（历史未命中）",
-                "输入持续增长但命中 Token 停留在固定系统前缀上限，常见于并发缓存键碰撞、上游截断或前缀插值变动",
+                "固定前缀 / 断点冻结未命中",
+                "输入持续增长但命中 Token 精确停留在同一数值不随新轮次前进，常见于上游固定缓存断点未滚动或前缀变动",
             ),
             "provider_switch" => (
                 "同任务 Provider / 模型切换",
@@ -1684,14 +1705,18 @@ mod tests {
         };
         let t0 = 1_796_700_000_000i64;
         let recs = vec![
-            // Task A: upstream route bounce (96% -> 0% -> 95% within 15s)
+            // Task A: upstream route bounce with consecutive cold-node zero-cache calls (96% -> 0% -> 0% -> 0% -> 95%)
             mk(t0, "task-bounce", "rcc-responses", "deepseek-v4.1-flash", 140_000, 134_000),
             mk(t0 + 14_000, "task-bounce", "rcc-responses", "deepseek-v4.1-flash", 145_000, 0),
-            mk(t0 + 28_000, "task-bounce", "rcc-responses", "deepseek-v4.1-flash", 150_000, 143_000),
-            // Task B: fixed system prefix floor stuck at 12032 while input grows
+            mk(t0 + 28_000, "task-bounce", "rcc-responses", "deepseek-v4.1-flash", 148_000, 0),
+            mk(t0 + 42_000, "task-bounce", "rcc-responses", "deepseek-v4.1-flash", 150_000, 0),
+            mk(t0 + 56_000, "task-bounce", "rcc-responses", "deepseek-v4.1-flash", 152_000, 144_400),
+            // Task B: fixed system prefix floor stuck at 12032 while input grows + 55%..80% frozen band
             mk(t0, "task-floor", "rcc-responses", "deepseek-v4.1-flash", 40_000, 12_032),
             mk(t0 + 10_000, "task-floor", "rcc-responses", "deepseek-v4.1-flash", 60_000, 12_032),
             mk(t0 + 20_000, "task-floor", "rcc-responses", "deepseek-v4.1-flash", 85_000, 12_032),
+            mk(t0, "task-floor-mid", "rcc-responses", "deepseek-v4.1-flash", 100_000, 60_020),
+            mk(t0 + 10_000, "task-floor-mid", "rcc-responses", "deepseek-v4.1-flash", 102_500, 60_020),
             // Task C: provider switch mid-task
             mk(t0, "task-switch", "codex-oauth", "gpt-6.2-sol", 50_000, 45_000),
             mk(t0 + 15_000, "task-switch", "rcc-responses", "deepseek-v4.1-flash", 55_000, 0),
@@ -1702,13 +1727,23 @@ mod tests {
         let refs: Vec<&UsageLedgerRecord> = recs.iter().collect();
         let attrs = attribute_cache_drop_causes(&refs);
         assert!(!attrs.is_empty());
-        assert!(
-            attrs.iter().any(|a| a.code == "upstream_route_bounce" && a.sample_task_ids.contains(&"task-bounce".to_string())),
-            "expected upstream_route_bounce attribution, got: {attrs:?}"
+        let bounce = attrs
+            .iter()
+            .find(|a| a.code == "upstream_route_bounce")
+            .expect("expected upstream_route_bounce attribution");
+        assert!(bounce.sample_task_ids.contains(&"task-bounce".to_string()));
+        assert_eq!(
+            bounce.occurrences, 3,
+            "consecutive zero-cache calls within bounce streak must all count as upstream_route_bounce, got: {bounce:?}"
         );
+        let floor = attrs
+            .iter()
+            .find(|a| a.code == "prefix_floor_stuck")
+            .expect("expected prefix_floor_stuck attribution");
+        assert!(floor.sample_task_ids.contains(&"task-floor".to_string()));
         assert!(
-            attrs.iter().any(|a| a.code == "prefix_floor_stuck" && a.sample_task_ids.contains(&"task-floor".to_string())),
-            "expected prefix_floor_stuck attribution, got: {attrs:?}"
+            floor.sample_task_ids.contains(&"task-floor-mid".to_string()),
+            "55%-80% frozen cache band must classify under prefix_floor_stuck, got: {floor:?}"
         );
     }
 

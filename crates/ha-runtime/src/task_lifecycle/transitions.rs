@@ -58,7 +58,7 @@ impl KernelRuntime {
     /// journal, and broadcasts a lightweight `task.updated` delta so the UI reflects it immediately.
     pub(crate) fn set_task_live_focus(&self, task_id: &str, focus: &str) {
         let trimmed = focus.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || !self.read_state().tasks.contains_key(task_id) {
             return;
         }
         let clipped: String = trimmed.chars().take(120).collect();
@@ -897,6 +897,9 @@ impl KernelRuntime {
         task_id: &str,
         update: BTreeMap<String, Value>,
     ) -> Result<(), KernelError> {
+        if !self.read_state().tasks.contains_key(task_id) {
+            return Err(KernelError::UnknownTask(task_id.to_string()));
+        }
         self.store
             .append(&self.store.journal_path(task_id), "task.updated", update)?;
         self.commit_task_state_and_broadcast(

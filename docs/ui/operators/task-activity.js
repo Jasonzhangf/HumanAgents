@@ -6,6 +6,7 @@
 import { resolveProjectAgentKey } from '../state/store.js';
 import { esc, formatOwnerLabel } from './task-tree.js';
 import {
+  isTaskQueued,
   isTaskTerminal,
   resolveBoardLane,
 } from './op-table.js';
