@@ -36,6 +36,9 @@ pub enum AgentErrorCode {
     LiveChildrenBlockClose,
     TaskTerminalMutationForbidden,
     MissingRequiredSummary,
+    InvalidInput,
+    ResourceNotFound,
+    OperationFailed,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -185,6 +188,30 @@ pub const AGENT_ERROR_CATALOG: &[AgentErrorSpec] = &[
         title: "缺少必填 summary 参数",
         why: "调用 task.close 必须提供非空 summary（说明目标、过程与结果），以写入最终 checkpoint",
         next_step: "补充非空 summary 后重新调用 task.close",
+    },
+    AgentErrorSpec {
+        code: AgentErrorCode::InvalidInput,
+        code_str: "HA-ERR-INPUT-002",
+        category: AgentErrorCategory::InputValidation,
+        title: "工具入参校验失败",
+        why: "缺少必填字段、字段格式非法或当前状态下不允许该参数值",
+        next_step: "核对工具参数说明与报错详情，修正参数后重试",
+    },
+    AgentErrorSpec {
+        code: AgentErrorCode::ResourceNotFound,
+        code_str: "HA-ERR-INPUT-003",
+        category: AgentErrorCategory::InputValidation,
+        title: "目标对象不存在",
+        why: "指定的 taskId / ticketId / bugId / projectId / machine 在当前真源中不存在",
+        next_step: "先通过 scope.status、task.inspect、ticket.list 或 bug.search 核实有效 ID 后重试",
+    },
+    AgentErrorSpec {
+        code: AgentErrorCode::OperationFailed,
+        code_str: "HA-ERR-EXEC-001",
+        category: AgentErrorCategory::CouplingGate,
+        title: "执行或外部调用失败",
+        why: "持久化写入、状态迁移或远端节点代理调用返回失败",
+        next_step: "查看报错详情，检查状态机前提条件或目标节点在线状态后再决定重试或上报",
     },
 ];
 

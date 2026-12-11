@@ -35,7 +35,10 @@ impl KernelRuntime {
                 let file_name = call.arguments.get("fileName").and_then(|v| v.as_str());
                 match self.qqbot_send(text, image_path, file_path, file_name).await {
                     Ok(v) => Some(ok(v.to_string())),
-                    Err(e) => Some(err(format!("qqbot.send 失败：{e}"))),
+                    Err(e) => Some(err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::OperationFailed,
+                        &format!("qqbot.send 失败：{e}"),
+                    ))),
                 }
             }
             "permission.request" => {
@@ -203,8 +206,9 @@ impl KernelRuntime {
                     auto_fix,
                 );
                 if is_cross_proj && !self.project_exists(target_proj_str) {
-                    return Some(err(format!(
-                        "目标项目不存在：{target_proj_str}，拒绝发送跨项目消息"
+                    return Some(err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::ResourceNotFound,
+                        &format!("目标项目不存在：{target_proj_str}，拒绝发送跨项目消息"),
                     )));
                 }
                 if route_rule.disposition
@@ -414,7 +418,10 @@ impl KernelRuntime {
                     .unwrap_or("")
                     .trim();
                 if message.is_empty() {
-                    return Some(err("user.reply 的 message 不能为空。".to_string()));
+                    return Some(err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::InvalidInput,
+                        "user.reply 的 message 不能为空。",
+                    )));
                 }
                 let kind = call
                     .arguments

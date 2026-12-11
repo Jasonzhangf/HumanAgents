@@ -149,7 +149,10 @@ impl KernelRuntime {
                         }
                         Some(ok(out.to_string()))
                     }
-                    None => Some(err(format!("unknown task: {tid}"))),
+                    None => Some(err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::ResourceNotFound,
+                        &format!("unknown task: {tid}"),
+                    ))),
                 }
             }
             "task.handoff" => {
@@ -220,7 +223,10 @@ impl KernelRuntime {
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
                 let Some(existing) = self.get_task(tid) else {
-                    return Some(err(format!("unknown task: {tid}")));
+                    return Some(err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::ResourceNotFound,
+                        &format!("unknown task: {tid}"),
+                    )));
                 };
                 let previous_status = existing.snapshot.status;
                 // `BUG-0025` second bypass closure: the tool path must go through the single
@@ -260,7 +266,10 @@ impl KernelRuntime {
                         serde_json::Value::String("executing".into()),
                     );
                     if let Err(e) = self.persist_task_update(tid, upd) {
-                        return Some(err(format!("task.resume 更新指令失败：{e}")));
+                        return Some(err(ha_operators::fsm::format_agent_error(
+                            ha_operators::fsm::AgentErrorCode::OperationFailed,
+                            &format!("task.resume 更新指令失败：{e}"),
+                        )));
                     }
                 }
                 Some(ok(json!({ "resumed": true, "taskId": tid, "previousStatus": previous_status }).to_string()))
@@ -272,7 +281,10 @@ impl KernelRuntime {
                     .and_then(|v| v.as_str())
                     .unwrap_or(task_id);
                 let Some(existing_task) = self.get_task(tid) else {
-                    return Some(err(format!("unknown task: {tid}")));
+                    return Some(err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::ResourceNotFound,
+                        &format!("unknown task: {tid}"),
+                    )));
                 };
                 let new_directive_raw = call
                     .arguments

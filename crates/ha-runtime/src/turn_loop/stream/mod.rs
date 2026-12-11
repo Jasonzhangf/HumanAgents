@@ -137,8 +137,12 @@ impl KernelRuntime {
             }
         }
 
-        let is_ceo_emergency_pool =
-            ha_types::ConsoleAgentRole::from_agent_key(&holder) == ha_types::ConsoleAgentRole::Ceo;
+        let is_ceo_emergency_pool = ha_operators::fsm::lookup_role_policy_for_key(
+            &holder,
+            snap.subagent_role,
+            snap.is_design_member(),
+        )
+        .can_manage_global_workspace;
         let is_design_pinned_model = snap.is_design_member();
         let mut used_failover = false;
         let mut tried_providers: std::collections::HashSet<String> =

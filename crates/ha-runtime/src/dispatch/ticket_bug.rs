@@ -257,8 +257,9 @@ impl KernelRuntime {
                             "nextActionHint": "跨机器 Ticket 已派发，目标节点完成回传后框架会自动唤醒你。如当前无其他立即可处理事项，建议调用 turn.end(outcome=\"succeeded\", summary=\"...\") 进入 IDLE 状态以随时承接新项目，无需原地轮询等待。",
                         })
                         .to_string())),
-                        Err(e) => Some(err(format!(
-                            "跨机器 Ticket 投递到 {remote_dev_id} 失败：{e}"
+                        Err(e) => Some(err(ha_operators::fsm::format_agent_error(
+                            ha_operators::fsm::AgentErrorCode::OperationFailed,
+                            &format!("跨机器 Ticket 投递到 {remote_dev_id} 失败：{e}"),
                         ))),
                     };
                 }
@@ -516,23 +517,32 @@ impl KernelRuntime {
                                 if kind_requires_review {
                                     if let Some(latest) = tkt.review_receipts.last() {
                                         if latest.verdict != "ok" {
-                                            return Some(err(format!(
-                                                "验收门禁拒绝：Ticket `{}` 最新独立 Review（{}）结论为 `{}`，尚未通过审查。",
-                                                tkt.ticket_id, latest.receipt_id, latest.verdict
+                                            return Some(err(ha_operators::fsm::format_agent_error(
+                                                ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
+                                                &format!(
+                                                    "验收门禁拒绝：Ticket `{}` 最新独立 Review（{}）结论为 `{}`，尚未通过审查。",
+                                                    tkt.ticket_id, latest.receipt_id, latest.verdict
+                                                ),
                                             )));
                                         }
                                         let Some(rp) = latest.report_path.as_deref() else {
-                                            return Some(err(format!(
-                                                "验收门禁拒绝：Ticket `{}` 的审查回执 `{}` 缺少独立 .md 报告路径。",
-                                                tkt.ticket_id, latest.receipt_id
+                                            return Some(err(ha_operators::fsm::format_agent_error(
+                                                ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
+                                                &format!(
+                                                    "验收门禁拒绝：Ticket `{}` 的审查回执 `{}` 缺少独立 .md 报告路径。",
+                                                    tkt.ticket_id, latest.receipt_id
+                                                ),
                                             )));
                                         };
                                         if let Err(e) =
                                             ha_operators::review_op::validate_review_report_file(rp)
                                         {
-                                            return Some(err(format!(
-                                                "验收门禁拒绝（Ticket `{}` 审查回执 `{}`）：{e}",
-                                                tkt.ticket_id, latest.receipt_id
+                                            return Some(err(ha_operators::fsm::format_agent_error(
+                                                ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
+                                                &format!(
+                                                    "验收门禁拒绝（Ticket `{}` 审查回执 `{}`）：{e}",
+                                                    tkt.ticket_id, latest.receipt_id
+                                                ),
                                             )));
                                         }
                                         ticket_review_receipt_id = Some(latest.receipt_id.clone());

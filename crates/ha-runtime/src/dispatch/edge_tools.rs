@@ -85,12 +85,20 @@ impl KernelRuntime {
                     .map(str::trim)
                     .unwrap_or("");
                 if session_id.is_empty() {
-                    return Some(err("browser.op requires non-empty `sessionId`".into()));
+                    return Some(err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::InvalidInput,
+                        "browser.op requires non-empty `sessionId`",
+                    )));
                 }
                 let op_val = call.arguments.get("op").cloned().unwrap_or(serde_json::Value::Null);
                 let op: ha_operators::browser_bridge_op::BrowserOpKind = match serde_json::from_value(op_val) {
                     Ok(o) => o,
-                    Err(e) => return Some(err(format!("invalid browser.op `op`: {e}"))),
+                    Err(e) => {
+                        return Some(err(ha_operators::fsm::format_agent_error(
+                            ha_operators::fsm::AgentErrorCode::InvalidInput,
+                            &format!("invalid browser.op `op`: {e}"),
+                        )))
+                    }
                 };
                 let non_empty_str = |key: &str| -> Option<String> {
                     call.arguments
@@ -167,7 +175,10 @@ impl KernelRuntime {
                     .map(str::trim)
                     .unwrap_or("需要人工接管操作");
                 if session_id.is_empty() {
-                    return Some(err("browser.takeover requires non-empty `sessionId`".into()));
+                    return Some(err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::InvalidInput,
+                        "browser.takeover requires non-empty `sessionId`",
+                    )));
                 }
                 let wait_for_resume = call
                     .arguments
@@ -234,10 +245,16 @@ impl KernelRuntime {
                     .map(str::trim)
                     .unwrap_or("");
                 if device.is_empty() || raw_cmd.is_empty() {
-                    return Some(err("remote.exec requires non-empty `device` and `command`".into()));
+                    return Some(err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::InvalidInput,
+                        "remote.exec requires non-empty `device` and `command`",
+                    )));
                 }
                 if let Some(reason) = ha_operators::tool_ops::detect_dangerous_shell_command(raw_cmd) {
-                    return Some(err(format!("turbo safety guard blocked remote command: {reason}")));
+                    return Some(err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::SandboxBulkDeleteDenied,
+                        &format!("turbo safety guard blocked remote command: {reason}"),
+                    )));
                 }
                 let use_sudo = call
                     .arguments
@@ -280,8 +297,11 @@ impl KernelRuntime {
                                 "screenshotDataUrl": screenshot_url,
                             }),
                         );
-                        return Some(err(format!(
-                            "no sudo password found in local machine vault for `{device}`; UI password vault dialog has been triggered for user input"
+                        return Some(err(ha_operators::fsm::format_agent_error(
+                            ha_operators::fsm::AgentErrorCode::OperationFailed,
+                            &format!(
+                                "no sudo password found in local machine vault for `{device}`; UI password vault dialog has been triggered for user input"
+                            ),
                         )));
                     }
                 } else {
@@ -324,9 +344,13 @@ impl KernelRuntime {
                             Some(err(payload.to_string()))
                         }
                     }
-                    Ok(Err(e)) => Some(err(format!("failed to invoke zterm exec on `{device}`: {e}"))),
-                    Err(_) => Some(err(format!(
-                        "remote.exec on `{device}` timed out after {timeout_sec}s"
+                    Ok(Err(e)) => Some(err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::OperationFailed,
+                        &format!("failed to invoke zterm exec on `{device}`: {e}"),
+                    ))),
+                    Err(_) => Some(err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::OperationFailed,
+                        &format!("remote.exec on `{device}` timed out after {timeout_sec}s"),
                     ))),
                 }
             }
@@ -339,7 +363,10 @@ impl KernelRuntime {
                     .map(str::trim)
                     .unwrap_or("");
                 if node_id.is_empty() {
-                    return Some(err("node.upgrade requires `nodeId` (target nodeId or \"all\")".into()));
+                    return Some(err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::InvalidInput,
+                        "node.upgrade requires `nodeId` (target nodeId or \"all\")",
+                    )));
                 }
                 let force = call.arguments.get("force").and_then(|v| v.as_bool()).unwrap_or(true);
                 let restart = call.arguments.get("restart").and_then(|v| v.as_bool()).unwrap_or(true);
@@ -391,7 +418,10 @@ impl KernelRuntime {
                             Some(err(text))
                         }
                     }
-                    Err(e) => Some(err(format!("node.upgrade request failed: {e}"))),
+                    Err(e) => Some(err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::OperationFailed,
+                        &format!("node.upgrade request failed: {e}"),
+                    ))),
                 }
             }
             "vault.request_credential" => {
@@ -415,7 +445,10 @@ impl KernelRuntime {
                     .map(str::trim)
                     .unwrap_or("");
                 if device.is_empty() {
-                    return Some(err("vault.request_credential requires non-empty `device`".into()));
+                    return Some(err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::InvalidInput,
+                        "vault.request_credential requires non-empty `device`",
+                    )));
                 }
                 let machine_name = call
                     .arguments

@@ -256,10 +256,13 @@ impl KernelRuntime {
             .as_deref()
             .or(snap.agent_key.as_deref())
             .unwrap_or("");
-        let role = ConsoleAgentRole::from_agent_key(owner);
-        matches!(role, ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo)
+        ha_operators::fsm::lookup_role_policy_for_key(
+            owner,
+            snap.subagent_role,
+            snap.is_design_member(),
+        )
+        .is_control_plane_slot
             && snap.parent_task_id.is_none()
-            && snap.subagent_role.is_none()
     }
 
     /// Single-entry invariant: a task can be bound as `Ticket.linked_task_id` ONLY when it is a
@@ -533,12 +536,15 @@ impl KernelRuntime {
                 )));
             }
         }
-        let default_target = if !is_cross_project
-            && matches!(
+        let caller_dispatch = ha_operators::fsm::lookup_task_dispatch_policy(
+            ha_operators::fsm::resolve_role_profile_id(
                 ConsoleAgentRole::from_agent_key(from_agent_key),
-                ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo | ConsoleAgentRole::Patrol
-            )
-        {
+                None,
+                false,
+                false,
+            ),
+        );
+        let default_target = if !is_cross_project && caller_dispatch.strips_subagent_fields_on_local {
             ha_types::default_implicit_agent_for_project(target_proj)
         } else {
             default_explicit_agent_for_project(target_proj)
@@ -549,7 +555,8 @@ impl KernelRuntime {
             .map(ToString::to_string)
             .unwrap_or(default_target);
         if is_cross_project
-            && ConsoleAgentRole::from_agent_key(&assignee) == ConsoleAgentRole::Implicit
+            && !ha_operators::fsm::lookup_role_policy_for_key(&assignee, None, false)
+                .external_inbound_allowed
         {
             let explicit_key = default_explicit_agent_for_project(target_proj);
             return Err(KernelError::Invalid(format!(
@@ -558,13 +565,12 @@ impl KernelRuntime {
         }
 
         // Prevent cross-project meta-task recursion from nesting inside an active business ticket tree.
-        let effective_parent_ticket = if is_cross_project
-            && ConsoleAgentRole::from_agent_key(from_agent_key) != ConsoleAgentRole::Ceo
-        {
-            None
-        } else {
-            inherited_parent_ticket
-        };
+        let effective_parent_ticket =
+            if is_cross_project && !caller_dispatch.can_forward_cross_project_parent_ticket {
+                None
+            } else {
+                inherited_parent_ticket
+            };
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let ticket_id = match effective_parent_ticket.as_deref() {
             Some(pt) if !pt.trim().is_empty() => self.next_sub_ticket_id(pt),
@@ -650,10 +656,9 @@ impl KernelRuntime {
                     ),
                 )
             };
-            let exec_is_explicit = matches!(
-                ConsoleAgentRole::from_agent_key(&exec_owner),
-                ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
-            );
+            let exec_is_explicit =
+                ha_operators::fsm::lookup_role_policy_for_key(&exec_owner, None, false)
+                    .is_control_plane_slot;
             if !(suppress_explicit_wakeup && exec_is_explicit) {
                 if let Ok(exec_task) = self.create_task(
                     TaskCreateInput {
@@ -1221,24 +1226,14 @@ impl KernelRuntime {
     /// 4. `InProgress` Bug with no live work -> Resolved (if resolution or resolved linked tickets) else Open/Reopened.
     /// 5. `Open` Bug with non-empty resolution, no live work, and all linked tickets terminal (with >=1 Resolved) -> Resolved.
     pub fn reconcile_global_ticket_and_bug_states(self: &Arc<Self>) -> Value {
-        use ha_types::{BugStatus, ConsoleAgentRole, TaskStatus};
+        use ha_types::{BugStatus, TaskStatus};
         let all_tasks = self.list_tasks(None);
         // Track `(status, bound_ticket_id, is_shared_main_session)` per task so we NEVER auto-close
         // or auto-reject tickets when a shared Explicit/CEO conversational Main Session ends a turn.
         let task_meta_by_id: HashMap<String, (TaskStatus, Option<String>, bool)> = all_tasks
             .iter()
             .map(|t| {
-                let owner = t
-                    .snapshot
-                    .current_owner
-                    .as_deref()
-                    .or(t.snapshot.agent_key.as_deref())
-                    .unwrap_or("");
-                let role = ConsoleAgentRole::from_agent_key(owner);
-                let is_shared_main_session =
-                    matches!(role, ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo)
-                        && t.snapshot.parent_task_id.is_none()
-                        && t.snapshot.subagent_role.is_none();
+                let is_shared_main_session = Self::is_shared_main_session_task(&t.snapshot);
                 (
                     t.snapshot.task_id.clone(),
                     (

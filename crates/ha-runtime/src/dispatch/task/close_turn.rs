@@ -222,9 +222,12 @@ impl KernelRuntime {
                     .map(str::trim)
                     .unwrap_or("");
                 if content.len() < ha_operators::review_op::MIN_REVIEW_REPORT_BYTES {
-                    return Some(err(format!(
-                        "review.write_report 拒绝空/过短内容：审查报告必须至少 {} 字节，包含核查文件、Gate 1 正确性实测证据、Gate 2 计划一致性核对及结论。",
-                        ha_operators::review_op::MIN_REVIEW_REPORT_BYTES
+                    return Some(err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::InvalidInput,
+                        &format!(
+                            "review.write_report 拒绝空/过短内容：审查报告必须至少 {} 字节，包含核查文件、Gate 1 正确性实测证据、Gate 2 计划一致性核对及结论。",
+                            ha_operators::review_op::MIN_REVIEW_REPORT_BYTES
+                        ),
                     )));
                 }
                 let report_title = call
@@ -236,7 +239,10 @@ impl KernelRuntime {
                     .unwrap_or(snap.title.as_str());
                 let reviews_dir = self.config.data_root.join("reviews");
                 if let Err(e) = std::fs::create_dir_all(&reviews_dir) {
-                    return Some(err(format!("创建审查报告目录失败：{e}")));
+                    return Some(err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::OperationFailed,
+                        &format!("创建审查报告目录失败：{e}"),
+                    )));
                 }
                 let slug_src = snap
                     .ticket_id
@@ -269,7 +275,10 @@ impl KernelRuntime {
                     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
                 );
                 if let Err(e) = std::fs::write(&report_path, &full_md) {
-                    return Some(err(format!("写入独立审查报告失败：{e}")));
+                    return Some(err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::OperationFailed,
+                        &format!("写入独立审查报告失败：{e}"),
+                    )));
                 }
                 let abs_path = report_path.display().to_string();
                 let mut ev_data = std::collections::BTreeMap::new();
@@ -352,8 +361,11 @@ impl KernelRuntime {
                     };
                     if let Some(ref passed) = raw_report_path {
                         if passed.trim() != rp.trim() {
-                            return Some(err(format!(
-                                "独立 Review 契约拒绝：turn.end 传入的 reportPath（`{passed}`）与 review.write_report 实际生成的独立报告路径（`{rp}`）不一致。"
+                            return Some(err(ha_operators::fsm::format_agent_error(
+                                ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
+                                &format!(
+                                    "独立 Review 契约拒绝：turn.end 传入的 reportPath（`{passed}`）与 review.write_report 实际生成的独立报告路径（`{rp}`）不一致。"
+                                ),
                             )));
                         }
                     }
@@ -563,7 +575,10 @@ impl KernelRuntime {
                         "checkpoint.rollback",
                         rb,
                     ) {
-                        return Some(err(format!("checkpoint.rollback 落盘失败：{e}")));
+                        return Some(err(ha_operators::fsm::format_agent_error(
+                            ha_operators::fsm::AgentErrorCode::OperationFailed,
+                            &format!("checkpoint.rollback 落盘失败：{e}"),
+                        )));
                     }
                 } else {
                     if let Err(e) = commit_checkpoint(
@@ -597,7 +612,10 @@ impl KernelRuntime {
                             recovery_state: None,
                         },
                     ) {
-                        return Some(err(format!("checkpoint 落盘失败：{e}")));
+                        return Some(err(ha_operators::fsm::format_agent_error(
+                            ha_operators::fsm::AgentErrorCode::OperationFailed,
+                            &format!("checkpoint 落盘失败：{e}"),
+                        )));
                     }
                     let _ = self.store.ensure_hierarchical_checkpoint_index(
                         task_id,

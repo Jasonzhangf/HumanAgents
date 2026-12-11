@@ -111,13 +111,17 @@ impl KernelRuntime {
                     "global" => ha_operators::fsm::PolicyMutationScope::Global,
                     "project" => {
                         let Some(pid) = target_pid else {
-                            return Some(err("policy.manage(scope=project) 必须指定有效的 projectId".to_string()));
+                            return Some(err(ha_operators::fsm::format_agent_error(
+                                ha_operators::fsm::AgentErrorCode::InvalidInput,
+                                "policy.manage(scope=project) 必须指定有效的 projectId",
+                            )));
                         };
                         ha_operators::fsm::PolicyMutationScope::Project(pid)
                     }
                     other => {
-                        return Some(err(format!(
-                            "policy.manage: 未知 scope `{other}`（仅支持 global / project）"
+                        return Some(err(ha_operators::fsm::format_agent_error(
+                            ha_operators::fsm::AgentErrorCode::InvalidInput,
+                            &format!("policy.manage: 未知 scope `{other}`（仅支持 global / project）"),
                         )));
                     }
                 };
@@ -404,7 +408,10 @@ impl KernelRuntime {
                     .unwrap_or("")
                     .trim();
                 if raw_cwd.is_empty() {
-                    return Some(err("workspace.create 必须提供非空 cwd 目录路径。".to_string()));
+                    return Some(err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::InvalidInput,
+                        "workspace.create 必须提供非空 cwd 目录路径。",
+                    )));
                 }
                 let name = call
                     .arguments
@@ -440,26 +447,36 @@ impl KernelRuntime {
 
                 if machine_id.is_none() {
                     if self.is_inside_runtime_data_root(raw_cwd) {
-                        return Some(err(format!(
-                            "拒绝注册：路径「{raw_cwd}」位于 HumanAgent 内部运行态目录（{}）下，严禁将 task-notes/memory/tasks 等内部存储目录注册为用户工作区或项目。请直接读写文件，不要调用 workspace.create。",
-                            self.config.data_root.display()
+                        return Some(err(ha_operators::fsm::format_agent_error(
+                            ha_operators::fsm::AgentErrorCode::SandboxPathOutsideWorkspace,
+                            &format!(
+                                "拒绝注册：路径「{raw_cwd}」位于 HumanAgent 内部运行态目录（{}）下，严禁将 task-notes/memory/tasks 等内部存储目录注册为用户工作区或项目。请直接读写文件，不要调用 workspace.create。",
+                                self.config.data_root.display()
+                            ),
                         )));
                     }
                     let path = std::path::Path::new(raw_cwd);
                     if !path.exists() {
                         if create_if_missing {
                             if let Err(e) = std::fs::create_dir_all(path) {
-                                return Some(err(format!(
-                                    "创建本地目录失败（{raw_cwd}）：{e}"
+                                return Some(err(ha_operators::fsm::format_agent_error(
+                                    ha_operators::fsm::AgentErrorCode::OperationFailed,
+                                    &format!("创建本地目录失败（{raw_cwd}）：{e}"),
                                 )));
                             }
                         } else {
-                            return Some(err(format!(
-                                "本地目录不存在：{raw_cwd}（如需自动建目录，请传 createIfMissing=true）"
+                            return Some(err(ha_operators::fsm::format_agent_error(
+                                ha_operators::fsm::AgentErrorCode::ResourceNotFound,
+                                &format!(
+                                    "本地目录不存在：{raw_cwd}（如需自动建目录，请传 createIfMissing=true）"
+                                ),
                             )));
                         }
                     } else if !path.is_dir() {
-                        return Some(err(format!("指定路径不是目录：{raw_cwd}")));
+                        return Some(err(ha_operators::fsm::format_agent_error(
+                            ha_operators::fsm::AgentErrorCode::InvalidInput,
+                            &format!("指定路径不是目录：{raw_cwd}"),
+                        )));
                     }
                 }
 

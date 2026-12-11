@@ -65,8 +65,11 @@ impl KernelRuntime {
                 let is_cross_project = !target_pid_str.is_empty() && target_pid_str != caller_proj;
                 if is_cross_project {
                     if !self.project_exists(target_pid_str) {
-                        return Some(err(format!(
-                            "目标项目不存在：{target_pid_str}，拒绝跨项目派发（请先通过 scope.status 核对已注册项目）"
+                        return Some(err(ha_operators::fsm::format_agent_error(
+                            ha_operators::fsm::AgentErrorCode::ResourceNotFound,
+                            &format!(
+                                "目标项目不存在：{target_pid_str}，拒绝跨项目派发（请先通过 scope.status 核对已注册项目）"
+                            ),
                         )));
                     }
                     if !raw_target_policy.external_inbound_allowed {
@@ -243,9 +246,12 @@ impl KernelRuntime {
                         .filter(|r| r.verdict == "rejected")
                         .count();
                     if rejected_rounds >= ha_types::MAX_REVIEW_REJECT_ROUNDS {
-                        return Some(err(format!(
-                            "审查打回次数熔断（已达 {} 轮上限）：禁止继续自动重规划或重写自旋。请立即停止并按分级上行链交由上一级处理（Implicit 满 2 轮 -> Explicit -> CEO；CEO 满 2 轮仍不行 -> 交人类裁决 ask.user），严禁把旁支问题塞进主线反复重跑全流程。",
-                            ha_types::MAX_REVIEW_REJECT_ROUNDS
+                        return Some(err(ha_operators::fsm::format_agent_error(
+                            ha_operators::fsm::AgentErrorCode::OperationFailed,
+                            &format!(
+                                "审查打回次数熔断（已达 {} 轮上限）：禁止继续自动重规划或重写自旋。请立即停止并按分级上行链交由上一级处理（Implicit 满 2 轮 -> Explicit -> CEO；CEO 满 2 轮仍不行 -> 交人类裁决 ask.user），严禁把旁支问题塞进主线反复重跑全流程。",
+                                ha_types::MAX_REVIEW_REJECT_ROUNDS
+                            ),
                         )));
                     }
                 }
@@ -321,8 +327,11 @@ impl KernelRuntime {
                         ));
                     }
                     if rejected_count >= 2 {
-                        return Some(err(format!(
-                            "审查 2 轮熔断：当前任务已累计打回 {rejected_count} 轮（上限 2 轮），严禁继续原地重派 Reviewer。请立刻整理核心分歧与最小可行方案交回上一级（显式 Agent / CEO）裁决。"
+                        return Some(err(ha_operators::fsm::format_agent_error(
+                            ha_operators::fsm::AgentErrorCode::OperationFailed,
+                            &format!(
+                                "审查 2 轮熔断：当前任务已累计打回 {rejected_count} 轮（上限 2 轮），严禁继续原地重派 Reviewer。请立刻整理核心分歧与最小可行方案交回上一级（显式 Agent / CEO）裁决。"
+                            ),
                         )));
                     }
                 }
