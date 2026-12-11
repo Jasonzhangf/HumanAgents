@@ -774,7 +774,7 @@ export async function openPanel(kind, taskId, els) {
         <button type="button" class="dash-seg-btn${ticketStatusFilter === 'failed' ? ' is-active' : ''}" data-ticket-status-filter="failed">失败/受阻 (${failedTicketCnt})</button>
       </span>
     </div>`;
-    const kindOptionsHtml = TICKET_KIND_FORM_META.map((row) => (
+    const kindOptionsHtml = Object.values(TICKET_KIND_FORM_META).map((row) => (
       `<option value="${esc(row.kind)}">${esc(row.label)}</option>`
     )).join('');
     const nextTicketsHtml = [

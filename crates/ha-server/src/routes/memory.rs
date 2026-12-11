@@ -173,14 +173,25 @@ pub async fn post_task_approval(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<ApprovalDecisionBody>,
 ) -> Response {
+    let actor_str = body
+        .actor
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("human");
+    let channel = if actor_str.eq_ignore_ascii_case("human") {
+        ApprovalChannel::Human
+    } else {
+        ApprovalChannel::Agent
+    };
     match st
         .runtime
         .resolve_task_approval_decision(
             &id,
             &body.decision,
-            body.actor.as_deref().unwrap_or("human"),
+            actor_str,
             body.note.as_deref(),
-            ApprovalChannel::Human,
+            channel,
         )
         .await
     {

@@ -164,7 +164,7 @@ assert.equal(resolveAutoDispatchPhaseMeta('unknown_phase'), AUTO_DISPATCH_PHASE_
 assert.equal(resolveTicketKindFormMeta('simple').requireBugIds, false);
 assert.equal(resolveTicketKindFormMeta('bug').requireBugIds, true);
 assert.equal(resolveTicketKindFormMeta('feature').requireBugIds, true);
-assert.ok(TICKET_KIND_FORM_META.length >= 6);
+assert.ok(Object.keys(TICKET_KIND_FORM_META).length >= 6);
 
 console.log(
   `PASS: UI op-table blackbox matrix (${OP_MATRIX.length} op rows, ${RENDER_MATRIX.length} render rows, ${KNOWN_TASK_STATUSES.length} known + ${UNKNOWN_STATUS_MATRIX.length} unknown status rows, board+form tables verified)`

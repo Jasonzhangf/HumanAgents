@@ -410,11 +410,11 @@ async fn blackbox_turn_fsm_unauthorized_tool_blocked_and_paired_cleanly() {
     ));
 
     let (mock_url, captured, mock_handle) = spawn_mock_llm(vec![
-        // CEO role forbids `write_file`: single-owner `turn_tool_policy_op` must block it before disk IO
+        // CEO role forbids `memory.propose_approval`: single-owner `turn_tool_policy_op` must block it before IO
         resp_tool_call(
             "call_bad_write",
-            "write_file",
-            json!({ "path": forbidden_file.display().to_string(), "content": "HACKED" }),
+            "memory.propose_approval",
+            json!({ "scope": "global_memory", "title": "unauthorized", "content": "HACKED" }),
         ),
         resp_tool_call(
             "call_close_after_deny",
@@ -451,14 +451,14 @@ async fn blackbox_turn_fsm_unauthorized_tool_blocked_and_paired_cleanly() {
 
     let reqs = captured.lock().unwrap().clone();
     assert_eq!(reqs.len(), 2);
-    // Verify `write_file` was NOT advertised in CEO tool schemas AND the denied call was paired cleanly
+    // Verify `memory.propose_approval` was NOT advertised in CEO tool schemas AND the denied call was paired cleanly
     let advertised_names: Vec<&str> = reqs[0]["tools"]
         .as_array()
         .unwrap()
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert!(!advertised_names.contains(&"write_file"));
+    assert!(!advertised_names.contains(&"memory.propose_approval"));
     let in1 = reqs[1]["input"].as_array().unwrap();
     assert!(
         in1.iter().any(|item| {

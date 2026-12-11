@@ -873,16 +873,19 @@ export function resolveAutoDispatchPhaseMeta(phase) {
 }
 
 // @table:ui object=TicketForm kind=ticket_kind_form_meta module=ui
-export const TICKET_KIND_FORM_META = Object.freeze([
-  Object.freeze({ kind: 'simple',     label: '简单任务（免挂单）',       requireBugIds: false }),
-  Object.freeze({ kind: 'fast',       label: '快速执行（免挂单）',       requireBugIds: false }),
-  Object.freeze({ kind: 'search',     label: '只读调研（免挂单）',       requireBugIds: false }),
-  Object.freeze({ kind: 'discussion', label: '方案讨论（免挂单）',       requireBugIds: false }),
-  Object.freeze({ kind: 'bug',        label: 'Bug 修复（必挂 Bug 单号）', requireBugIds: true }),
-  Object.freeze({ kind: 'feature',    label: '功能需求（必挂 Feat 单号）', requireBugIds: true }),
-]);
+export const TICKET_KIND_FORM_META = Object.freeze({
+  simple:     Object.freeze({ kind: 'simple',     label: '简单任务（免挂单）',       requireBugIds: false }),
+  fast:       Object.freeze({ kind: 'fast',       label: '快速执行（免挂单）',       requireBugIds: false }),
+  search:     Object.freeze({ kind: 'search',     label: '只读调研（免挂单）',       requireBugIds: false }),
+  discussion: Object.freeze({ kind: 'discussion', label: '方案讨论（免挂单）',       requireBugIds: false }),
+  bug:        Object.freeze({ kind: 'bug',        label: 'Bug 修复（必挂 Bug 单号）', requireBugIds: true }),
+  feature:    Object.freeze({ kind: 'feature',    label: '功能需求（必挂 Feat 单号）', requireBugIds: true }),
+});
 
 export function resolveTicketKindFormMeta(kind) {
   const norm = String(kind || 'simple').trim().toLowerCase();
-  return TICKET_KIND_FORM_META.find((r) => r.kind === norm) || TICKET_KIND_FORM_META[0];
+  if (Object.prototype.hasOwnProperty.call(TICKET_KIND_FORM_META, norm)) {
+    return TICKET_KIND_FORM_META[norm];
+  }
+  return TICKET_KIND_FORM_META.simple;
 }
