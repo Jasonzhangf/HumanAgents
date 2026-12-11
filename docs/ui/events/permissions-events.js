@@ -1,22 +1,59 @@
 /**
  * Events layer: sole owner of permission, approval, and inbox control delegation.
- * Exports registerPermissionsEvents for the top-level DOM event registrar.
+ * Driven by declarative selector -> action phase tables (`INBOX_ACTION_TABLE`, `SAFETY_ACTION_TABLE`, `APPROVAL_ACTION_TABLE`).
  */
 
 import { apiClient } from '../api/client.js';
-import { state } from '../state/store.js';
-const openSettingsModal = async (...args) => (await import('../components/settings-modal.js')).openSettingsModal(...args);
-const renderApprovalInboxView = async (...args) => (await import('../views/approval-inbox.js')).renderApprovalInboxView(...args);
+import { state, resolveProjectAgentKey } from '../state/store.js';
+import { buildPhaseDispatcher, withBusyButton } from '../operators/dom-action-table.js';
 import { runUiEffect } from '../operators/ui-effect-table.js';
 
+const openSettingsModal = async (...args) => (await import('../components/settings-modal.js')).openSettingsModal(...args);
+const renderApprovalInboxView = async (...args) => (await import('../views/approval-inbox.js')).renderApprovalInboxView(...args);
+
+const IS_CUSTOM_OPT_RE = /其他|自定义|other/i;
+
+function resolveChosenOptionNote(chosenOpt, customNote) {
+  if (IS_CUSTOM_OPT_RE.test(chosenOpt) && customNote) return customNote;
+  if (chosenOpt && customNote) return `${chosenOpt}\n补充说明：${customNote}`;
+  return chosenOpt || customNote || undefined;
+}
+
+function ensureInboxDrafts() {
+  if (!state.inboxDrafts) state.inboxDrafts = new Map();
+  return state.inboxDrafts;
+}
 
 export function registerPermissionsEvents(ctx) {
   const { els, refreshAll, renderView, renderSidebar, closePanel } = ctx;
   const { sidebarEl, projectOverviewEl } = els;
 
+  const refreshInboxIfVisible = async () => {
+    if (state.viewMode === 'approval-inbox') {
+      await renderApprovalInboxView(projectOverviewEl, true);
+    }
+  };
 
-  async function inbox(e, next) {
-    if (e.target.closest('[data-open-approval-inbox]')) {
+  async function submitInboxItems(btn, pendingLabel, items, cleanupIds = []) {
+    await withBusyButton(btn, pendingLabel, async () => {
+      try {
+        const res = await apiClient.resolveApprovalInbox(items, 'human');
+        if (res && res.ok === false) {
+          const firstErr = (res.results || []).find((r) => !r.ok)?.error || '审批提交失败';
+          window.alert(`审批提交失败：${firstErr}`);
+        } else {
+          for (const tid of cleanupIds) state.inboxDrafts?.delete(tid);
+        }
+        await refreshAll();
+        await refreshInboxIfVisible();
+      } catch (err) {
+        window.alert(`审批提交失败：${err?.message || err}`);
+      }
+    }, { restore: true });
+  }
+
+  const INBOX_ACTION_TABLE = [
+    ['[data-open-approval-inbox]', () => {
       state.viewMode = 'approval-inbox';
       state.selectedTaskId = null;
       sidebarEl.classList.remove('open');
@@ -24,413 +61,208 @@ export function registerPermissionsEvents(ctx) {
       closePanel();
       renderSidebar();
       renderView();
-      return;
-    }
-    const inboxCatBtn = e.target.closest('[data-inbox-cat]');
-    if (inboxCatBtn) {
-      const cat = inboxCatBtn.getAttribute('data-inbox-cat') || 'all';
-      state.inboxCategoryFilter = cat;
-      if (state.viewMode === 'approval-inbox') {
-        void renderApprovalInboxView(projectOverviewEl, true);
-      }
-      return;
-    }
-    const inboxAuditBtn = e.target.closest('button[data-inbox-audit-task]');
-    if (inboxAuditBtn) {
-      const tid = inboxAuditBtn.getAttribute('data-inbox-audit-task');
-      if (tid) {
-        inboxAuditBtn.disabled = true;
-        inboxAuditBtn.textContent = '独立审计中...';
+    }],
+    ['[data-inbox-cat]', (btn) => {
+      state.inboxCategoryFilter = btn.getAttribute('data-inbox-cat') || 'all';
+      void refreshInboxIfVisible();
+    }],
+    ['button[data-inbox-audit-task]', async (btn) => {
+      const tid = btn.getAttribute('data-inbox-audit-task');
+      if (!tid) return;
+      await withBusyButton(btn, '独立审计中...', async () => {
         try {
           await runUiEffect('approval.audit', { taskId: tid }, ctx);
         } catch (err) {
           window.alert(`发起独立审计失败：${err?.message || err}`);
         }
-        if (state.viewMode === 'approval-inbox') {
-          await renderApprovalInboxView(projectOverviewEl, true);
-        }
-      }
-      return;
-    }
-    const inboxApplyAuditBtn = e.target.closest('button[data-inbox-apply-audit]');
-    if (inboxApplyAuditBtn) {
-      const tid = inboxApplyAuditBtn.getAttribute('data-inbox-apply-audit');
-      const rawEnc = inboxApplyAuditBtn.getAttribute('data-audit-advice') || '';
-      if (tid && rawEnc) {
-        let adviceText = '';
-        try { adviceText = decodeURIComponent(rawEnc); } catch { adviceText = rawEnc; }
-        const formattedAdvice = `[独立审计建议] ${adviceText}`.replace(/\s+/g, ' ').trim();
-        const inboxCard = projectOverviewEl.querySelector(`[data-inbox-item-task="${CSS.escape(tid)}"]`);
-        if (inboxCard && state.viewMode === 'approval-inbox') {
-          if (!state.inboxDrafts) state.inboxDrafts = new Map();
-          const prev = state.inboxDrafts.get(tid) || { decision: 'approve', selectedOption: '', note: '' };
-          let otherOpt = prev.selectedOption || '';
-          const optBtns = Array.from(inboxCard.querySelectorAll('[data-inbox-item-opt]'));
-          const foundOther = optBtns.find((b) => /其他|自定义|other/i.test(b.getAttribute('data-inbox-item-opt') || ''));
-          if (foundOther) {
-            otherOpt = foundOther.getAttribute('data-inbox-item-opt') || otherOpt;
-          }
-          state.inboxDrafts.set(tid, {
-            ...prev,
-            decision: 'approve',
-            selectedOption: otherOpt,
-            note: formattedAdvice,
-          });
-          await renderApprovalInboxView(projectOverviewEl, true);
-          const noteEl = projectOverviewEl.querySelector(`input[data-inbox-item-note="${CSS.escape(tid)}"]`);
-          if (noteEl) {
-            noteEl.focus();
-          }
-        } else {
-          // Board / Session card: fill the card's waiting-form or approval-note-input and highlight "其他"
-          const hostCard = inboxApplyAuditBtn.closest(`[data-approval-task="${CSS.escape(tid)}"]`) || document;
-          const customOptBtn = hostCard.querySelector(`button[data-ask-task="${CSS.escape(tid)}"][data-ask-custom="true"]`);
-          if (customOptBtn) {
-            hostCard.querySelectorAll(`button[data-ask-task="${CSS.escape(tid)}"]`).forEach((b) => b.classList.remove('is-selected'));
-            customOptBtn.classList.add('is-selected');
-          }
-          const inputEl = hostCard.querySelector(`form[data-waiting-task="${CSS.escape(tid)}"] textarea, form[data-waiting-task="${CSS.escape(tid)}"] input[type="text"]`)
-            || hostCard.querySelector('.approval-note-input');
-          if (state.waitingDrafts) state.waitingDrafts.set(tid, formattedAdvice);
-          if (inputEl) {
-            inputEl.value = formattedAdvice;
-            inputEl.focus();
-          }
-        }
-      }
-      return;
-    }
-    const inboxQuickBtn = e.target.closest('[data-inbox-quick-action]');
-    if (inboxQuickBtn) {
-      const action = inboxQuickBtn.getAttribute('data-inbox-quick-action');
-      const tid = inboxQuickBtn.getAttribute('data-task-id');
-      if (tid && action) {
-        const noteEl = projectOverviewEl.querySelector(`input[data-inbox-item-note="${CSS.escape(tid)}"]`);
-        const customNote = noteEl ? noteEl.value.trim() : '';
-        const draft = state.inboxDrafts?.get(tid) || { decision: 'approve', selectedOption: '', note: '' };
-        let decision = action === 'reject' ? 'reject' : 'approve';
-        let finalNote = customNote || undefined;
-        if (action === 'approve-option') {
-          const chosenOpt = (draft.selectedOption || '').trim();
-          if (!chosenOpt && !customNote) {
-            window.alert('请先在上方选择一个方案，或在输入框填写自定义说明后再提交。');
-            return;
-          }
-          if (/其他|自定义|other/i.test(chosenOpt) && !customNote) {
-            window.alert(`已选择「${chosenOpt}」，请先在下方输入框填写具体说明。`);
-            if (noteEl) noteEl.focus();
-            return;
-          }
-          finalNote = (/其他|自定义|other/i.test(chosenOpt) && customNote)
-            ? customNote
-            : (chosenOpt && customNote ? `${chosenOpt}\n补充说明：${customNote}` : (chosenOpt || customNote));
-        }
-        const origText = inboxQuickBtn.textContent;
-        inboxQuickBtn.disabled = true;
-        inboxQuickBtn.textContent = decision === 'reject' ? '拒绝中...' : '传导生效中...';
-        try {
-          if (action === 'approve-remember') {
-            const grantPath = inboxQuickBtn.getAttribute('data-grant-path') || '';
-            const grantProj = inboxQuickBtn.getAttribute('data-grant-project') || '';
-            if (grantPath && grantProj) {
-              await apiClient.addProjectAllowedPath(grantProj, grantPath).catch(() => {});
-            }
-          }
-          const res = await apiClient.resolveApprovalInbox([{ taskId: tid, decision, note: finalNote }], 'human');
-          if (res && res.ok === false) {
-            const firstErr = (res.results || []).find((r) => !r.ok)?.error || '审批提交失败';
-            window.alert(`审批提交失败：${firstErr}`);
-          } else {
-            state.inboxDrafts?.delete(tid);
-          }
-          await refreshAll();
-          if (state.viewMode === 'approval-inbox') {
-            await renderApprovalInboxView(projectOverviewEl, true);
-          }
-        } catch (err) {
-          window.alert(`审批提交失败：${err?.message || err}`);
-        } finally {
-          if (document.body.contains(inboxQuickBtn)) {
-            inboxQuickBtn.disabled = false;
-            inboxQuickBtn.textContent = origText;
-          }
-        }
-      }
-      return;
-    }
-    const inboxSelectBtn = e.target.closest('[data-inbox-select-ticket]');
-    if (inboxSelectBtn) {
-      state.selectedInboxTicketKey = inboxSelectBtn.getAttribute('data-inbox-select-ticket');
-      void renderApprovalInboxView(projectOverviewEl, true);
-      return;
-    }
-    const inboxMarkAllBtn = e.target.closest('[data-inbox-mark-all]');
-    if (inboxMarkAllBtn) {
-      const dec = inboxMarkAllBtn.getAttribute('data-inbox-mark-all');
-      const tkKey = inboxMarkAllBtn.getAttribute('data-ticket-key');
-      const tk = (state.lastApprovalInboxData?.tickets || []).find((t) => t.ticketKey === tkKey);
-      if (tk && dec) {
-        if (!state.inboxDrafts) state.inboxDrafts = new Map();
-        for (const item of (tk.items || [])) {
-          const cur = state.inboxDrafts.get(item.taskId) || { decision: 'approve', note: '' };
-          cur.decision = dec;
-          state.inboxDrafts.set(item.taskId, cur);
-        }
-        void renderApprovalInboxView(projectOverviewEl, true);
-      }
-      return;
-    }
-    const inboxDecBtn = e.target.closest('[data-inbox-item-decision]');
-    if (inboxDecBtn) {
-      const dec = inboxDecBtn.getAttribute('data-inbox-item-decision');
-      const tid = inboxDecBtn.getAttribute('data-task-id');
-      if (tid && dec) {
-        if (!state.inboxDrafts) state.inboxDrafts = new Map();
-        const cur = state.inboxDrafts.get(tid) || { decision: 'approve', note: '' };
-        cur.decision = dec;
-        state.inboxDrafts.set(tid, cur);
-        void renderApprovalInboxView(projectOverviewEl, true);
-      }
-      return;
-    }
-    const inboxOptBtn = e.target.closest('[data-inbox-item-opt]');
-    if (inboxOptBtn) {
-      const opt = inboxOptBtn.getAttribute('data-inbox-item-opt');
-      const tid = inboxOptBtn.getAttribute('data-task-id');
-      if (tid && opt) {
-        if (!state.inboxDrafts) state.inboxDrafts = new Map();
-        const noteEl = projectOverviewEl.querySelector(`input[data-inbox-item-note="${CSS.escape(tid)}"]`);
-        const cur = state.inboxDrafts.get(tid) || { decision: 'option', selectedOption: '', note: '' };
-        cur.decision = 'approve';
-        cur.selectedOption = opt;
-        if (noteEl) cur.note = noteEl.value;
-        state.inboxDrafts.set(tid, cur);
-        void renderApprovalInboxView(projectOverviewEl, true).then(() => {
-          if (/其他|自定义|other/i.test(opt)) {
-            const nextInput = projectOverviewEl.querySelector(`input[data-inbox-item-note="${CSS.escape(tid)}"]`);
-            if (nextInput) nextInput.focus();
-          }
+        await refreshInboxIfVisible();
+      });
+    }],
+    ['button[data-inbox-apply-audit]', async (btn) => {
+      const tid = btn.getAttribute('data-inbox-apply-audit');
+      const rawEnc = btn.getAttribute('data-audit-advice') || '';
+      if (!tid || !rawEnc) return;
+      let adviceText = rawEnc;
+      try { adviceText = decodeURIComponent(rawEnc); } catch {}
+      const formattedAdvice = `[独立审计建议] ${adviceText}`.replace(/\s+/g, ' ').trim();
+      const inboxCard = projectOverviewEl.querySelector(`[data-inbox-item-task="${CSS.escape(tid)}"]`);
+      if (inboxCard && state.viewMode === 'approval-inbox') {
+        const drafts = ensureInboxDrafts();
+        const prev = drafts.get(tid) || { decision: 'approve', selectedOption: '', note: '' };
+        const foundOther = Array.from(inboxCard.querySelectorAll('[data-inbox-item-opt]'))
+          .find((b) => IS_CUSTOM_OPT_RE.test(b.getAttribute('data-inbox-item-opt') || ''));
+        drafts.set(tid, {
+          ...prev,
+          decision: 'approve',
+          selectedOption: foundOther?.getAttribute('data-inbox-item-opt') || prev.selectedOption || '',
+          note: formattedAdvice,
         });
+        await renderApprovalInboxView(projectOverviewEl, true);
+        projectOverviewEl.querySelector(`input[data-inbox-item-note="${CSS.escape(tid)}"]`)?.focus();
+        return;
       }
-      return;
-    }
-    const inboxSubmitBtn = e.target.closest('[data-inbox-submit-ticket]');
-    if (inboxSubmitBtn) {
-      const tkKey = inboxSubmitBtn.getAttribute('data-inbox-submit-ticket');
-      const tk = (state.lastApprovalInboxData?.tickets || []).find((t) => t.ticketKey === tkKey);
-      if (tk) {
-        const payload = [];
-        for (let i = 0; i < (tk.items || []).length; i += 1) {
-          const item = tk.items[i];
-          const opts = Array.isArray(item.options) ? item.options.filter((o) => String(o || '').trim()) : [];
-          const hasOptions = opts.length > 0;
-          const draft = state.inboxDrafts?.get(item.taskId) || { decision: hasOptions ? 'option' : 'approve', selectedOption: '', note: '' };
-          const noteEl = projectOverviewEl.querySelector(`input[data-inbox-item-note="${CSS.escape(item.taskId)}"]`);
-          const customNote = noteEl ? noteEl.value.trim() : (draft.note || '').trim();
-          const chosenOpt = (draft.selectedOption || '').trim();
-          if (hasOptions) {
-            if (!chosenOpt && !customNote) {
-              window.alert(`第 ${i + 1} 项「${item.title || item.taskId}」包含多个决策选项，请先选择一个方案或填写自定义说明后再提交。`);
-              return;
-            }
-            if (/其他|自定义|other/i.test(chosenOpt) && !customNote) {
-              window.alert(`第 ${i + 1} 项选择了「${chosenOpt}」，请在下方输入框填写具体说明后再提交。`);
-              if (noteEl) noteEl.focus();
-              return;
-            }
-            const finalNote = (/其他|自定义|other/i.test(chosenOpt) && customNote)
-              ? customNote
-              : (chosenOpt && customNote ? `${chosenOpt}\n补充说明：${customNote}` : (chosenOpt || customNote));
-            payload.push({
-              taskId: item.taskId,
-              decision: 'approve',
-              note: finalNote,
-            });
-          } else {
-            payload.push({
-              taskId: item.taskId,
-              decision: draft.decision === 'reject' ? 'reject' : 'approve',
-              note: customNote || undefined,
-            });
-          }
+      const hostCard = btn.closest(`[data-approval-task="${CSS.escape(tid)}"]`) || document;
+      const customOptBtn = hostCard.querySelector(`button[data-ask-task="${CSS.escape(tid)}"][data-ask-custom="true"]`);
+      if (customOptBtn) {
+        hostCard.querySelectorAll(`button[data-ask-task="${CSS.escape(tid)}"]`).forEach((b) => b.classList.remove('is-selected'));
+        customOptBtn.classList.add('is-selected');
+      }
+      const inputEl = hostCard.querySelector(`form[data-waiting-task="${CSS.escape(tid)}"] textarea, form[data-waiting-task="${CSS.escape(tid)}"] input[type="text"]`)
+        || hostCard.querySelector('.approval-note-input');
+      state.waitingDrafts?.set(tid, formattedAdvice);
+      if (inputEl) {
+        inputEl.value = formattedAdvice;
+        inputEl.focus();
+      }
+    }],
+    ['[data-inbox-quick-action]', async (btn) => {
+      const action = btn.getAttribute('data-inbox-quick-action');
+      const tid = btn.getAttribute('data-task-id');
+      if (!tid || !action) return;
+      const noteEl = projectOverviewEl.querySelector(`input[data-inbox-item-note="${CSS.escape(tid)}"]`);
+      const customNote = noteEl ? noteEl.value.trim() : '';
+      const draft = state.inboxDrafts?.get(tid) || { decision: 'approve', selectedOption: '', note: '' };
+      const decision = action === 'reject' ? 'reject' : 'approve';
+      let finalNote = customNote || undefined;
+      if (action === 'approve-option') {
+        const chosenOpt = (draft.selectedOption || '').trim();
+        if (!chosenOpt && !customNote) {
+          window.alert('请先在上方选择一个方案，或在输入框填写自定义说明后再提交。');
+          return;
         }
-        const origLabel = inboxSubmitBtn.textContent;
-        inboxSubmitBtn.disabled = true;
-        inboxSubmitBtn.textContent = '提交中...';
-        try {
-          const res = await apiClient.resolveApprovalInbox(payload, 'human');
-          if (res && res.ok === false) {
-            const firstErr = (res.results || []).find((r) => !r.ok)?.error || '部分审批项提交失败';
-            window.alert(`提交审批失败：${firstErr}`);
-          } else {
-            for (const item of (tk.items || [])) {
-              state.inboxDrafts?.delete(item.taskId);
-            }
-          }
-          await refreshAll();
-          if (state.viewMode === 'approval-inbox') {
-            await renderApprovalInboxView(projectOverviewEl, true);
-          }
-        } catch (err) {
-          window.alert(`提交审批失败：${err?.message || err}`);
-        } finally {
-          if (document.body.contains(inboxSubmitBtn)) {
-            inboxSubmitBtn.disabled = false;
-            inboxSubmitBtn.textContent = origLabel;
-          }
+        if (IS_CUSTOM_OPT_RE.test(chosenOpt) && !customNote) {
+          window.alert(`已选择「${chosenOpt}」，请先在下方输入框填写具体说明。`);
+          noteEl?.focus();
+          return;
+        }
+        finalNote = resolveChosenOptionNote(chosenOpt, customNote);
+      }
+      if (action === 'approve-remember') {
+        const grantPath = btn.getAttribute('data-grant-path') || '';
+        const grantProj = btn.getAttribute('data-grant-project') || '';
+        const agentKey = grantProj ? resolveProjectAgentKey(grantProj, 'explicit') : '';
+        if (grantPath && agentKey) {
+          await apiClient.addAgentPath(agentKey, grantPath).catch(() => {});
         }
       }
-      return;
-    }
-    return next?.(e);
-  }
+      await submitInboxItems(btn, decision === 'reject' ? '拒绝中...' : '传导生效中...', [{ taskId: tid, decision, note: finalNote }], [tid]);
+    }],
+    ['[data-inbox-select-ticket]', (btn) => {
+      state.selectedInboxTicketKey = btn.getAttribute('data-inbox-select-ticket');
+      void renderApprovalInboxView(projectOverviewEl, true);
+    }],
+    ['[data-inbox-mark-all]', (btn) => {
+      const dec = btn.getAttribute('data-inbox-mark-all');
+      const tk = (state.lastApprovalInboxData?.tickets || []).find((t) => t.ticketKey === btn.getAttribute('data-ticket-key'));
+      if (!tk || !dec) return;
+      const drafts = ensureInboxDrafts();
+      for (const item of (tk.items || [])) {
+        drafts.set(item.taskId, { ...(drafts.get(item.taskId) || { note: '' }), decision: dec });
+      }
+      void renderApprovalInboxView(projectOverviewEl, true);
+    }],
+    ['[data-inbox-item-decision]', (btn) => {
+      const dec = btn.getAttribute('data-inbox-item-decision');
+      const tid = btn.getAttribute('data-task-id');
+      if (!tid || !dec) return;
+      const drafts = ensureInboxDrafts();
+      drafts.set(tid, { ...(drafts.get(tid) || { note: '' }), decision: dec });
+      void renderApprovalInboxView(projectOverviewEl, true);
+    }],
+    ['[data-inbox-item-opt]', (btn) => {
+      const opt = btn.getAttribute('data-inbox-item-opt');
+      const tid = btn.getAttribute('data-task-id');
+      if (!tid || !opt) return;
+      const drafts = ensureInboxDrafts();
+      const noteEl = projectOverviewEl.querySelector(`input[data-inbox-item-note="${CSS.escape(tid)}"]`);
+      const cur = drafts.get(tid) || { decision: 'option', selectedOption: '', note: '' };
+      drafts.set(tid, { ...cur, decision: 'approve', selectedOption: opt, ...(noteEl ? { note: noteEl.value } : {}) });
+      void renderApprovalInboxView(projectOverviewEl, true).then(() => {
+        if (IS_CUSTOM_OPT_RE.test(opt)) {
+          projectOverviewEl.querySelector(`input[data-inbox-item-note="${CSS.escape(tid)}"]`)?.focus();
+        }
+      });
+    }],
+    ['[data-inbox-submit-ticket]', async (btn) => {
+      const tk = (state.lastApprovalInboxData?.tickets || []).find((t) => t.ticketKey === btn.getAttribute('data-inbox-submit-ticket'));
+      if (!tk) return;
+      const payload = [];
+      const items = tk.items || [];
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        const hasOptions = Array.isArray(item.options) && item.options.some((o) => String(o || '').trim());
+        const draft = state.inboxDrafts?.get(item.taskId) || { decision: hasOptions ? 'option' : 'approve', selectedOption: '', note: '' };
+        const noteEl = projectOverviewEl.querySelector(`input[data-inbox-item-note="${CSS.escape(item.taskId)}"]`);
+        const customNote = noteEl ? noteEl.value.trim() : (draft.note || '').trim();
+        const chosenOpt = (draft.selectedOption || '').trim();
+        if (hasOptions) {
+          if (!chosenOpt && !customNote) {
+            window.alert(`第 ${i + 1} 项「${item.title || item.taskId}」包含多个决策选项，请先选择一个方案或填写自定义说明后再提交。`);
+            return;
+          }
+          if (IS_CUSTOM_OPT_RE.test(chosenOpt) && !customNote) {
+            window.alert(`第 ${i + 1} 项选择了「${chosenOpt}」，请在下方输入框填写具体说明后再提交。`);
+            noteEl?.focus();
+            return;
+          }
+          payload.push({ taskId: item.taskId, decision: 'approve', note: resolveChosenOptionNote(chosenOpt, customNote) });
+        } else {
+          payload.push({ taskId: item.taskId, decision: draft.decision === 'reject' ? 'reject' : 'approve', note: customNote || undefined });
+        }
+      }
+      await submitInboxItems(btn, '提交中...', payload, items.map((it) => it.taskId));
+    }],
+  ];
 
-  async function permissions(e, next) {
-    if (e.target.closest('button[data-open-permissions-modal]')) {
+  // Declarative safety control specification table:
+  // [attrName, resolvePendingLabel, invokeApiFn]
+  const SAFETY_BUTTON_SPECS = [
+    ['data-emergency-stop-all', () => '正在急停…', () => apiClient.stopAllReasoning('global-emergency-brake')],
+    ['data-resume-all', () => '正在恢复…', () => apiClient.resumeAllReasoning()],
+    ['data-toggle-agent-live', (b) => (b.getAttribute('data-target-live') === '1' ? '上线中…' : '停止中…'), (b, v) => apiClient.setAgentRuntime(v, b.getAttribute('data-target-live') === '1')],
+    ['data-toggle-project-pause', () => '…', (b, v) => apiClient.setProjectPaused(v, b.getAttribute('data-next-paused') === '1')],
+    ['data-toggle-agent-pause', () => '…', (b, v) => apiClient.setAgentPaused(v, b.getAttribute('data-next-paused') === '1')],
+    ['data-stop-agent', () => '…', (_b, v) => apiClient.stopAgent(v, 'agent-cascade-stop')],
+    ['data-stop-runtime-task', () => '…', (_b, v) => apiClient.stopTask(v)],
+  ];
+
+  const SAFETY_ACTION_TABLE = SAFETY_BUTTON_SPECS.map(([attr, getLabel, runApi]) => [
+    `button[${attr}]`,
+    async (btn, e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const val = btn.getAttribute(attr);
+      if (attr !== 'data-emergency-stop-all' && attr !== 'data-resume-all' && !val) return;
+      await withBusyButton(btn, getLabel(btn), () => runApi(btn, val), { finallyFn: refreshAll });
+    },
+  ]);
+
+  const APPROVAL_ACTION_TABLE = [
+    ['data-approve-task', 'approve', '[data-approval-task]'],
+    ['data-reject-task', 'reject', '[data-approval-task], .task-card'],
+  ].map(([attr, decision, cardSel]) => [
+    `button[${attr}]`,
+    async (btn) => {
+      const tid = btn.getAttribute(attr);
+      const note = btn.closest(cardSel)?.querySelector('.approval-note-input')?.value?.trim() || '';
+      btn.disabled = true;
+      await apiClient.approveTask(tid, decision, note);
+      await refreshAll();
+    },
+  ]);
+
+  const PERMISSIONS_ACTION_TABLE = [
+    ['button[data-open-permissions-modal]', (_btn, e) => {
       e.preventDefault();
       e.stopPropagation();
       void openSettingsModal({ tab: 'permissions', onChanged: refreshAll });
-      return;
-    }
-    return next?.(e);
-  }
+    }],
+  ];
 
-  async function safety(e, next) {
-    const brakeAllBtn = e.target.closest('button[data-emergency-stop-all]');
-    if (brakeAllBtn) {
-      e.preventDefault();
-      e.stopPropagation();
-      brakeAllBtn.disabled = true;
-      brakeAllBtn.textContent = '正在急停…';
-      try {
-        await apiClient.stopAllReasoning('global-emergency-brake');
-      } finally {
-        await refreshAll();
-      }
-      return;
-    }
-    const resumeAllBtn = e.target.closest('button[data-resume-all]');
-    if (resumeAllBtn) {
-      e.preventDefault();
-      e.stopPropagation();
-      resumeAllBtn.disabled = true;
-      resumeAllBtn.textContent = '正在恢复…';
-      try {
-        await apiClient.resumeAllReasoning();
-      } finally {
-        await refreshAll();
-      }
-      return;
-    }
-    const toggleAgentLiveBtn = e.target.closest('button[data-toggle-agent-live]');
-    if (toggleAgentLiveBtn) {
-      e.preventDefault();
-      e.stopPropagation();
-      const targetAgentKey = toggleAgentLiveBtn.getAttribute('data-toggle-agent-live');
-      const targetLive = toggleAgentLiveBtn.getAttribute('data-target-live') === '1';
-      if (targetAgentKey) {
-        toggleAgentLiveBtn.disabled = true;
-        toggleAgentLiveBtn.textContent = targetLive ? '上线中…' : '停止中…';
-        try {
-          await apiClient.setAgentRuntime(targetAgentKey, targetLive);
-        } finally {
-          await refreshAll();
-        }
-      }
-      return;
-    }
-    const toggleProjPauseBtn = e.target.closest('button[data-toggle-project-pause]');
-    if (toggleProjPauseBtn) {
-      e.preventDefault();
-      e.stopPropagation();
-      const pid = toggleProjPauseBtn.getAttribute('data-toggle-project-pause');
-      const nextPaused = toggleProjPauseBtn.getAttribute('data-next-paused') === '1';
-      if (pid) {
-        toggleProjPauseBtn.disabled = true;
-        toggleProjPauseBtn.textContent = '…';
-        try {
-          await apiClient.setProjectPaused(pid, nextPaused);
-        } finally {
-          await refreshAll();
-        }
-      }
-      return;
-    }
-    const toggleAgentPauseBtn = e.target.closest('button[data-toggle-agent-pause]');
-    if (toggleAgentPauseBtn) {
-      e.preventDefault();
-      e.stopPropagation();
-      const akey = toggleAgentPauseBtn.getAttribute('data-toggle-agent-pause');
-      const nextPaused = toggleAgentPauseBtn.getAttribute('data-next-paused') === '1';
-      if (akey) {
-        toggleAgentPauseBtn.disabled = true;
-        toggleAgentPauseBtn.textContent = '…';
-        try {
-          await apiClient.setAgentPaused(akey, nextPaused);
-        } finally {
-          await refreshAll();
-        }
-      }
-      return;
-    }
-    const stopAgentBtn = e.target.closest('button[data-stop-agent]');
-    if (stopAgentBtn) {
-      e.preventDefault();
-      e.stopPropagation();
-      const targetAgentKey = stopAgentBtn.getAttribute('data-stop-agent');
-      if (targetAgentKey) {
-        stopAgentBtn.disabled = true;
-        stopAgentBtn.textContent = '…';
-        try {
-          await apiClient.stopAgent(targetAgentKey, 'agent-cascade-stop');
-        } finally {
-          await refreshAll();
-        }
-      }
-      return;
-    }
-    const stopRtBtn = e.target.closest('button[data-stop-runtime-task]');
-    if (stopRtBtn) {
-      e.preventDefault();
-      e.stopPropagation();
-      const tid = stopRtBtn.getAttribute('data-stop-runtime-task');
-      if (tid) {
-        stopRtBtn.disabled = true;
-        stopRtBtn.textContent = '…';
-        try {
-          await apiClient.stopTask(tid);
-        } finally {
-          await refreshAll();
-        }
-      }
-      return;
-    }
-    return next?.(e);
-  }
-
-  async function approval(e, next) {
-    const approveTaskBtn = e.target.closest('button[data-approve-task]');
-    if (approveTaskBtn) {
-      const tid = approveTaskBtn.getAttribute('data-approve-task');
-      const card = approveTaskBtn.closest('[data-approval-task]');
-      const note = card?.querySelector('.approval-note-input')?.value?.trim() || '';
-      approveTaskBtn.disabled = true;
-      await apiClient.approveTask(tid, 'approve', note);
-      await refreshAll();
-      return;
-    }
-    const rejectTaskBtn = e.target.closest('button[data-reject-task]');
-    if (rejectTaskBtn) {
-      const tid = rejectTaskBtn.getAttribute('data-reject-task');
-      const card = rejectTaskBtn.closest('[data-approval-task], .task-card');
-      const note = card?.querySelector('.approval-note-input')?.value?.trim() || '';
-      rejectTaskBtn.disabled = true;
-      await apiClient.approveTask(tid, 'reject', note);
-      await refreshAll();
-      return;
-    }
-    return next?.(e);
-  }
-
-  return { inbox, permissions, safety, approval };
+  return {
+    inbox: buildPhaseDispatcher(INBOX_ACTION_TABLE),
+    permissions: buildPhaseDispatcher(PERMISSIONS_ACTION_TABLE),
+    safety: buildPhaseDispatcher(SAFETY_ACTION_TABLE),
+    approval: buildPhaseDispatcher(APPROVAL_ACTION_TABLE),
+  };
 }

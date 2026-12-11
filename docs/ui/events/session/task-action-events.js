@@ -14,6 +14,7 @@ import { renderStepItem } from '../../components/task-card.js';
 import { renderDebugPane } from '../../views/debug-pane.js';
 import { pushNavSnapshot } from '../../views/session-view.js';
 import { runUiEffect } from '../../operators/ui-effect-table.js';
+import { buildPhaseDispatcher, copyTextWithFallback } from '../../operators/dom-action-table.js';
 
 function parseEditedCardFiles(card) {
   if (!card) return [];
@@ -283,34 +284,7 @@ export function registerRuntimeControls({ els: { toggleRuntimeBtn }, refreshAll,
   }
 }
 
-async function copyTextWithFallback(text) {
-  if (navigator.clipboard?.writeText) {
-    try { await navigator.clipboard.writeText(text); return true; } catch {}
-  }
-  const ta = document.createElement('textarea');
-  ta.value = text;
-  ta.style.cssText = 'position:fixed;opacity:0';
-  document.body.appendChild(ta);
-  ta.select();
-  let ok = false;
-  try { ok = document.execCommand('copy'); } catch {}
-  ta.remove();
-  return ok;
-}
 
-function buildPhaseDispatcher(table, onUnmatched = null) {
-  return async function dispatchPhase(e, next) {
-    for (const [selector, handler] of table) {
-      const hit = e.target.closest(selector);
-      if (hit) {
-        const res = await handler(hit, e);
-        if (res !== false) return;
-      }
-    }
-    if (onUnmatched && (await onUnmatched(e)) === true) return;
-    return next?.(e);
-  };
-}
 
 export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
   const { els, refreshAll, renderChat, renderTaskPills, openPanel, closePanel } = ctx;

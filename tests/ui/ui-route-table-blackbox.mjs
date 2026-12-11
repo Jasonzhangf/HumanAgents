@@ -1,11 +1,22 @@
 import assert from 'node:assert/strict';
 import {
   UI_NAV_ACTION_TABLE,
+  OVERVIEW_VIEW_ROUTE_TABLE,
+  SSE_WINDOW_EVENT_TABLE,
   applyUiNavTransition,
   resolveUiViewShell,
   resolveImplicitSessionFocus,
   resolveSessionScrollIntent,
+  resolveOverviewViewRoute,
 } from '../../docs/ui/operators/ui-route-table.js';
+import {
+  PROVIDER_KIND_TABLE,
+  PROVIDER_ROLE_SLOT_TABLE,
+  makeEmptyProviderDraft,
+  normalizeProviderSavePayload,
+} from '../../docs/ui/operators/provider-kind-table.js';
+import { buildPhaseDispatcher } from '../../docs/ui/operators/dom-action-table.js';
+import { apiClient } from '../../docs/ui/api/client.js';
 
 // Table 1: UI_NAV_ACTION_TABLE Transition Matrix
 const NAV_MATRIX = [
@@ -23,7 +34,7 @@ const NAV_MATRIX = [
     action: 'open_task_tree',
     payload: { agentKey: 'proj-a:implicit', projId: 'proj-a', taskId: 'task-imp-2' },
     expectOk: true,
-    expect: { viewMode: 'task', activePanel: null, selectedTaskId: 'task-imp-2' },
+    expect: { viewMode: 'agent' === 'task' ? 'agent' : 'task', activePanel: null, selectedTaskId: 'task-imp-2' },
   },
   {
     name: 'select_agent clears stale panel, remote node, messages/tasks, and bumps navEpoch',
@@ -80,7 +91,6 @@ for (const row of SHELL_MATRIX) {
 const impAgent = { key: 'proj-a:implicit', role: 'implicit' };
 const expAgent = { key: 'proj-a:explicit', role: 'explicit' };
 
-// Case 3a: empty state.tasks (`chat/history`) but live task exists in allTasks -> must hydrate & forceOpenJournal
 const resEmptyStateTasks = resolveImplicitSessionFocus(
   impAgent,
   [],
@@ -94,7 +104,6 @@ assert.equal(resEmptyStateTasks.implicitTasks.length, 2);
 assert.equal(resEmptyStateTasks.focusedTask?.taskId, 't-live', 'must prefer live running task over finished task');
 assert.equal(resEmptyStateTasks.forceOpenJournal, true, 'must force-open journal stream in implicit session view');
 
-// Case 3b: explicit selectedTaskId in blocked/waiting status still forces open journal stream
 const resWaitingFocus = resolveImplicitSessionFocus(
   impAgent,
   [{ taskId: 't-wait', agentKey: 'proj-a:implicit', projectId: 'proj-a', status: 'blocked', updatedAt: '2026-12-09T11:00:00Z' }],
@@ -104,7 +113,6 @@ const resWaitingFocus = resolveImplicitSessionFocus(
 assert.equal(resWaitingFocus.focusedTask?.taskId, 't-wait');
 assert.equal(resWaitingFocus.forceOpenJournal, true);
 
-// Case 3c: explicit agent with no selectedTaskId stays on main conversation without forceOpenJournal
 const resExplicit = resolveImplicitSessionFocus(
   expAgent,
   [{ taskId: 't-exp', agentKey: 'proj-a:explicit', projectId: 'proj-a', status: 'running' }],
@@ -114,7 +122,6 @@ const resExplicit = resolveImplicitSessionFocus(
 assert.equal(resExplicit.focusedTask, null);
 assert.equal(resExplicit.forceOpenJournal, false);
 
-// Table: SESSION_SCROLL_POLICY_TABLE (enter -> bottom; live ended while following -> summary anchor)
 const SCROLL_MATRIX = [
   [{ enteredNewSession: true, endedLiveCount: 2, sticky: false }, 'enter_session'],
   [{ enteredNewSession: false, endedLiveCount: 1, sticky: true }, 'live_ended_following'],
@@ -130,18 +137,6 @@ console.log(
 );
 
 // Table 4: OVERVIEW_VIEW_ROUTE_TABLE & SSE_WINDOW_EVENT_TABLE & PROVIDER_KIND_TABLE
-import {
-  OVERVIEW_VIEW_ROUTE_TABLE,
-  SSE_WINDOW_EVENT_TABLE,
-  resolveOverviewViewRoute,
-} from '../../docs/ui/operators/ui-route-table.js';
-import {
-  PROVIDER_KIND_TABLE,
-  PROVIDER_ROLE_SLOT_TABLE,
-  makeEmptyProviderDraft,
-  normalizeProviderSavePayload,
-} from '../../docs/ui/operators/provider-kind-table.js';
-
 assert.equal(Object.keys(OVERVIEW_VIEW_ROUTE_TABLE).length, 8);
 assert.equal(resolveOverviewViewRoute({ state: { viewMode: 'global-dashboard' } })?.exportName, 'renderGlobalDashboardView');
 assert.equal(resolveOverviewViewRoute({ state: { viewMode: 'task', selectedTaskId: null } }), null, 'task route without selectedTaskId must fall through');
@@ -157,3 +152,29 @@ assert.equal(agyDraft.promptMode, 'humanagent');
 const codexPayload = normalizeProviderSavePayload({ id: 'c1', kind: 'codex-oauth', protocol: 'anthropic', models: ['gpt-5'] }, {});
 assert.equal(codexPayload.protocol, 'codex-responses');
 console.log('PASS: overview-route + sse-window-events + provider-kind-table blackbox assertions');
+
+// Table 5: dom-action-table (`buildPhaseDispatcher`) & declarative `apiClient` table compilation
+const dispatchedLog = [];
+const samplePhase = buildPhaseDispatcher([
+  ['[data-skip]', () => false],
+  ['[data-hit]', (el) => { dispatchedLog.push(el.id); }],
+]);
+await samplePhase(
+  { target: { closest: (sel) => (sel === '[data-skip]' ? { id: 'skip' } : (sel === '[data-hit]' ? { id: 'hit-1' } : null)) } },
+  () => { dispatchedLog.push('next'); },
+);
+assert.deepEqual(dispatchedLog, ['hit-1'], 'returning false from row 1 must fall through to row 2 and stop before next()');
+
+let calledNext = false;
+await samplePhase({ target: { closest: () => null } }, () => { calledNext = true; });
+assert.equal(calledNext, true, 'unmatched selector must delegate to next()');
+
+for (const method of [
+  'execOp', 'execQuery', 'approveMemory', 'removeMemory', 'reviseMemory', 'reviewMemory',
+  'archiveTask', 'stopTask', 'resumeTask', 'reopenBug', 'updateBug', 'createDesign',
+  'stopDesign', 'finalizeDesign', 'getMemoryStored', 'getMemoryReconcile', 'listDesigns',
+  'getQqbotStatus', 'listPatrolJobs', 'getSecurityVault',
+]) {
+  assert.equal(typeof apiClient[method], 'function', `apiClient.${method} must be compiled as a function`);
+}
+console.log('PASS: dom-action-table + declarative apiClient table assertions');

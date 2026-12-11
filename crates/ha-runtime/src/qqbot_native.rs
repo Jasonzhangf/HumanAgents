@@ -456,20 +456,17 @@ pub(crate) async fn resolve_bot_profile(
     cached
 }
 
+fn qq_scope_endpoint(scope: &str, target_id: &str, resource: &str) -> String {
+    let bucket = if scope == "group" { "groups" } else { "users" };
+    format!("/v2/{bucket}/{target_id}/{resource}")
+}
+
 fn message_path(scope: &str, target_id: &str) -> String {
-    if scope == "group" {
-        format!("/v2/groups/{target_id}/messages")
-    } else {
-        format!("/v2/users/{target_id}/messages")
-    }
+    qq_scope_endpoint(scope, target_id, "messages")
 }
 
 fn media_upload_path(scope: &str, target_id: &str) -> String {
-    if scope == "group" {
-        format!("/v2/groups/{target_id}/files")
-    } else {
-        format!("/v2/users/{target_id}/files")
-    }
+    qq_scope_endpoint(scope, target_id, "files")
 }
 
 fn next_msg_seq() -> u64 {
@@ -1030,6 +1027,32 @@ fn sanitize_seg(v: &str, fallback: &str) -> String {
     }
 }
 
+const QQ_ATTACHMENT_MIME_EXT_TABLE: &[(&str, &str)] = &[
+    ("image/png", ".png"),
+    ("image/jpeg", ".jpg"),
+    ("image/gif", ".gif"),
+    ("image/webp", ".webp"),
+    ("image/bmp", ".bmp"),
+    ("application/pdf", ".pdf"),
+    ("text/plain", ".txt"),
+];
+
+fn resolve_attachment_ext<'a>(content_type: &str, filename: &'a str) -> &'static str {
+    let ct = content_type.to_ascii_lowercase();
+    let base_ct = ct.split(';').next().unwrap_or("").trim();
+    if let Some((_, ext)) = QQ_ATTACHMENT_MIME_EXT_TABLE.iter().find(|(m, _)| *m == base_ct) {
+        return ext;
+    }
+    if base_ct.starts_with("image/") {
+        return ".jpg";
+    }
+    if Path::new(filename).extension().and_then(|e| e.to_str()).is_some_and(|e| !e.is_empty() && e.len() <= 16) {
+        ""
+    } else {
+        ".bin"
+    }
+}
+
 async fn download_inbound_attachment(
     client: &reqwest::Client,
     att: &Value,
@@ -1038,41 +1061,15 @@ async fn download_inbound_attachment(
     msg_id: &str,
     index: usize,
 ) -> Result<QqbotInboundAttachment, Value> {
-    let filename = att
-        .get("filename")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("attachment");
-    let content_type = att
-        .get("content_type")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let Some(url) = att.get("url").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
-        return Err(json!({ "ok": false, "filename": filename, "contentType": content_type, "error": "ATTACHMENT_URL_MISSING" }));
+    let filename = att.get("filename").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or("attachment");
+    let content_type = att.get("content_type").and_then(Value::as_str).unwrap_or("").to_string();
+    let fail = |err: String| json!({ "ok": false, "filename": filename, "contentType": content_type, "error": err });
+    let Some(url) = att.get("url").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+        return Err(fail("ATTACHMENT_URL_MISSING".into()));
     };
-    let dir = state_dir
-        .join("attachments")
-        .join(sanitize_seg(conv_id, "conv"))
-        .join(sanitize_seg(msg_id, "msg"));
+    let dir = state_dir.join("attachments").join(sanitize_seg(conv_id, "conv")).join(sanitize_seg(msg_id, "msg"));
     let _ = std::fs::create_dir_all(&dir);
-    let ext = match content_type.to_ascii_lowercase().split(';').next().unwrap_or("").trim() {
-        "image/png" => ".png",
-        "image/jpeg" => ".jpg",
-        "image/gif" => ".gif",
-        "image/webp" => ".webp",
-        "image/bmp" => ".bmp",
-        "application/pdf" => ".pdf",
-        "text/plain" => ".txt",
-        ct if ct.starts_with("image/") => ".jpg",
-        _ => Path::new(filename)
-            .extension()
-            .and_then(|e| e.to_str())
-            .filter(|e| !e.is_empty() && e.len() <= 16)
-            .map(|_| "")
-            .unwrap_or(".bin"),
-    };
+    let ext = resolve_attachment_ext(&content_type, filename);
     let safe_name = sanitize_seg(filename, &format!("att-{index}"));
     let final_name = if ext.is_empty() || safe_name.ends_with(ext) {
         format!("{index:02}-{safe_name}")
@@ -1080,24 +1077,15 @@ async fn download_inbound_attachment(
         format!("{index:02}-{safe_name}{ext}")
     };
     let dest = dir.join(&final_name);
-    let resp = client
-        .get(url)
-        .timeout(Duration::from_secs(30))
-        .send()
-        .await
-        .map_err(|e| json!({ "ok": false, "filename": filename, "contentType": content_type, "error": e.to_string() }))?;
+    let resp = client.get(url).timeout(Duration::from_secs(30)).send().await.map_err(|e| fail(e.to_string()))?;
     if !resp.status().is_success() {
-        return Err(json!({ "ok": false, "filename": filename, "contentType": content_type, "error": format!("HTTP_{}", resp.status()) }));
+        return Err(fail(format!("HTTP_{}", resp.status())));
     }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| json!({ "ok": false, "filename": filename, "contentType": content_type, "error": e.to_string() }))?;
+    let bytes = resp.bytes().await.map_err(|e| fail(e.to_string()))?;
     if bytes.len() > MAX_INBOUND_ATTACHMENT_BYTES {
-        return Err(json!({ "ok": false, "filename": filename, "contentType": content_type, "error": "ATTACHMENT_TOO_LARGE" }));
+        return Err(fail("ATTACHMENT_TOO_LARGE".into()));
     }
-    std::fs::write(&dest, &bytes)
-        .map_err(|e| json!({ "ok": false, "filename": filename, "contentType": content_type, "error": e.to_string() }))?;
+    std::fs::write(&dest, &bytes).map_err(|e| fail(e.to_string()))?;
     Ok(QqbotInboundAttachment {
         path: dest.display().to_string(),
         filename: final_name,
@@ -1107,52 +1095,65 @@ async fn download_inbound_attachment(
 }
 
 fn extract_quote_info(state_dir: &Path, msg: &Value) -> (bool, Option<String>, String) {
-    let mut ref_idx = msg
-        .get("ref_msg_idx")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .unwrap_or("")
-        .to_string();
+    let mut ref_idx = msg.get("ref_msg_idx").and_then(Value::as_str).map(str::trim).unwrap_or("").to_string();
     if ref_idx.is_empty() {
-        if let Some(ext) = msg
-            .get("message_scene")
-            .and_then(|s| s.get("ext"))
-            .and_then(|v| v.as_array())
-        {
-            for kv in ext.iter().filter_map(|v| v.as_str()) {
-                if let Some(rest) = kv.strip_prefix("ref_msg_idx=") {
-                    ref_idx = rest.trim().to_string();
-                    break;
-                }
+        if let Some(ext) = msg.get("message_scene").and_then(|s| s.get("ext")).and_then(Value::as_array) {
+            if let Some(rest) = ext.iter().filter_map(Value::as_str).find_map(|kv| kv.strip_prefix("ref_msg_idx=")) {
+                ref_idx = rest.trim().to_string();
             }
         }
     }
-    let ref_id = msg
-        .get("message_reference")
-        .and_then(|r| r.get("message_id"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .unwrap_or("")
-        .to_string();
-    let is_quote = !ref_idx.is_empty() || !ref_id.is_empty();
-    if !is_quote {
+    let ref_id = msg.get("message_reference").and_then(|r| r.get("message_id")).and_then(Value::as_str).map(str::trim).unwrap_or("").to_string();
+    if ref_idx.is_empty() && ref_id.is_empty() {
         return (false, None, String::new());
     }
-    let map = read_json_safe(&state_dir.join("ref-index.json"))
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
+    let map = read_json_safe(&state_dir.join("ref-index.json")).and_then(|v| v.as_object().cloned()).unwrap_or_default();
     let hit = (!ref_idx.is_empty()).then(|| map.get(&ref_idx)).flatten()
         .or_else(|| (!ref_id.is_empty()).then(|| map.get(&ref_id)).flatten());
-    let addr = hit
-        .and_then(|h| h.get("address"))
-        .and_then(|v| v.as_str())
-        .map(ToString::to_string);
-    let preview = hit
-        .and_then(|h| h.get("preview"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+    let addr = hit.and_then(|h| h.get("address")).and_then(Value::as_str).map(ToString::to_string);
+    let preview = hit.and_then(|h| h.get("preview")).and_then(Value::as_str).unwrap_or("").to_string();
     (true, addr, preview)
+}
+
+#[derive(Clone, Copy)]
+enum QqSlashCommand {
+    ListTargets,
+    Status,
+    Help,
+}
+
+const QQ_SLASH_COMMAND_TABLE: &[(&[&str], QqSlashCommand)] = &[
+    (&["/list", "/ls", "/targets"], QqSlashCommand::ListTargets),
+    (&["/status"], QqSlashCommand::Status),
+    (&["/help"], QqSlashCommand::Help),
+];
+
+const QQ_HELP_TEXT: &str = "[CEO] QQ Bot 使用说明（哪里入哪里出）\n\
+- 直接发消息：默认发给全局 CEO\n\
+- [project] 内容：发给本机对应项目显式 Agent\n\
+- [machine.project] 内容：发给指定机器的项目显式 Agent\n\
+- 引用回复：自动解析被引用消息首行 [xxx] 发回对应 Agent\n\
+- 30 秒合并：上一条发出后 30 秒内的连续文字/图片自动合并投递\n\
+- /list：列出所有可投递对象\n\
+- /status：查看节点与网关状态";
+
+fn format_qq_targets_reply(data: &Value) -> String {
+    let mut lines = vec!["[CEO] 可用投递目标列表：".to_string()];
+    for t in data.get("targets").and_then(Value::as_array).into_iter().flatten() {
+        let busy = t.get("busy").and_then(Value::as_bool).unwrap_or(false);
+        let live = t.get("liveCount").and_then(Value::as_u64).unwrap_or(1);
+        let online = t.get("online").and_then(Value::as_bool).unwrap_or(true);
+        let badge = if busy { format!("忙碌({live})") } else if !online { "离线".into() } else { "空闲".into() };
+        let remote = t.get("remote").and_then(Value::as_bool).unwrap_or(false);
+        let mid = t.get("machineId").and_then(Value::as_str).unwrap_or("local");
+        let scope = if remote { format!("远端 {mid}") } else { "本机".into() };
+        let addr = t.get("address").and_then(Value::as_str).unwrap_or("ceo");
+        let label = t.get("label").and_then(Value::as_str).unwrap_or(addr);
+        lines.push(format!("- [{addr}] {label} ({scope} · {badge})"));
+    }
+    lines.push(String::new());
+    lines.push("用法：直接发消息默认给 CEO；加前缀 [project] 或 [machine.project] 指定项目；引用机器人消息回复自动路由给原发件方。".into());
+    lines.join("\n")
 }
 
 async fn handle_slash_command(
@@ -1168,62 +1169,25 @@ async fn handle_slash_command(
         return false;
     }
     let cmd = trimmed.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
-    match cmd.as_str() {
-        "/list" | "/ls" | "/targets" => {
-            let data = rt.qqbot_list_targets();
-            let mut lines = vec!["[CEO] 可用投递目标列表：".to_string()];
-            if let Some(arr) = data.get("targets").and_then(|v| v.as_array()) {
-                for t in arr {
-                    let busy = t.get("busy").and_then(|v| v.as_bool()).unwrap_or(false);
-                    let live = t.get("liveCount").and_then(|v| v.as_u64()).unwrap_or(1);
-                    let online = t.get("online").and_then(|v| v.as_bool()).unwrap_or(true);
-                    let badge = if busy {
-                        format!("忙碌({live})")
-                    } else if !online {
-                        "离线".to_string()
-                    } else {
-                        "空闲".to_string()
-                    };
-                    let remote = t.get("remote").and_then(|v| v.as_bool()).unwrap_or(false);
-                    let mid = t.get("machineId").and_then(|v| v.as_str()).unwrap_or("local");
-                    let scope = if remote { format!("远端 {mid}") } else { "本机".to_string() };
-                    let addr = t.get("address").and_then(|v| v.as_str()).unwrap_or("ceo");
-                    let label = t.get("label").and_then(|v| v.as_str()).unwrap_or(addr);
-                    lines.push(format!("- [{addr}] {label} ({scope} · {badge})"));
-                }
-            }
-            lines.push(String::new());
-            lines.push("用法：直接发消息默认给 CEO；加前缀 [project] 或 [machine.project] 指定项目；引用机器人消息回复自动路由给原发件方。".to_string());
-            let _ = native_send_text(&rt.client, creds, state_dir, "c2c", sender_id, &lines.join("\n"), Some(msg_id)).await;
-            true
-        }
-        "/status" => {
+    let Some((_, kind)) = QQ_SLASH_COMMAND_TABLE.iter().find(|(aliases, _)| aliases.contains(&cmd.as_str())) else {
+        return false;
+    };
+    let reply = match kind {
+        QqSlashCommand::ListTargets => format_qq_targets_reply(&rt.qqbot_list_targets()),
+        QqSlashCommand::Status => {
             let q = native_qqbot_status(&rt.client, state_dir).await;
-            let active_cnt = rt.read_state().active.len();
-            let msg = format!(
+            format!(
                 "[CEO] HumanAgent 状态\n- 节点：{} (rust-native)\n- 当前机器人：{}\n- 网关状态：在线 (PID {})\n- 活跃任务数：{}",
                 rt.local_node_id(),
-                q.get("botName").and_then(|v| v.as_str()).unwrap_or("已绑定"),
+                q.get("botName").and_then(Value::as_str).unwrap_or("已绑定"),
                 std::process::id(),
-                active_cnt
-            );
-            let _ = native_send_text(&rt.client, creds, state_dir, "c2c", sender_id, &msg, Some(msg_id)).await;
-            true
+                rt.read_state().active.len()
+            )
         }
-        "/help" => {
-            let help = "[CEO] QQ Bot 使用说明（哪里入哪里出）\n\
-                - 直接发消息：默认发给全局 CEO\n\
-                - [project] 内容：发给本机对应项目显式 Agent\n\
-                - [machine.project] 内容：发给指定机器的项目显式 Agent\n\
-                - 引用回复：自动解析被引用消息首行 [xxx] 发回对应 Agent\n\
-                - 30 秒合并：上一条发出后 30 秒内的连续文字/图片自动合并投递\n\
-                - /list：列出所有可投递对象\n\
-                - /status：查看节点与网关状态";
-            let _ = native_send_text(&rt.client, creds, state_dir, "c2c", sender_id, help, Some(msg_id)).await;
-            true
-        }
-        _ => false,
-    }
+        QqSlashCommand::Help => QQ_HELP_TEXT.to_string(),
+    };
+    let _ = native_send_text(&rt.client, creds, state_dir, "c2c", sender_id, &reply, Some(msg_id)).await;
+    true
 }
 
 pub(crate) async fn native_start_gateway(
