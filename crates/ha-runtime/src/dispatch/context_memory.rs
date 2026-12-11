@@ -412,5 +412,5 @@ pub(super) fn op_memory_propose_approval(ctx: &KernelToolCtx<'_>) -> Result<Stri
         &full_content,
         target_skill.as_deref(),
     );
-    ok_json(entry)
+    ok_json(json!({ "proposed": true, "entry": entry }))
 }
