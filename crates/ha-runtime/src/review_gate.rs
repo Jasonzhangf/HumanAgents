@@ -490,22 +490,35 @@ impl KernelRuntime {
                     .as_deref()
                     .map(|p| format!("（独立审查报告：`{p}`）"))
                     .unwrap_or_default();
-                return Err(format!(
-                    "[ERP 验收门禁拒绝] 当前阶段：审查打回待返工。最新独立 Review（{} / {}）结论为 `{}`{}，尚未通过。\n可选下一步：\n1. 按审查报告逐项修复问题并验证后，重新派发 `task.create(subagentRole=\"reviewer\")` 生成新的独立 `.md` 报告并取得 `verdict=\"ok\"`；\n2. 若连续 2 轮未收敛或确认无法继续，使用 `ticket.reject(reason=\"...\")` 或 `turn.end(outcome=\"failed\", ...)` 退回派发者。\n（详见内置 Skill `internal-collaboration-ticket`）",
-                    rec.receipt_id,
-                    rec.review_ticket_id.as_deref().unwrap_or(&rec.reviewer_task_id),
-                    rec.verdict,
-                    report_hint
+                return Err(ha_operators::fsm::format_agent_error(
+                    ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
+                    &format!(
+                        "[ERP 验收门禁拒绝] 当前阶段：审查打回待返工。最新独立 Review（{} / {}）结论为 `{}`{}，尚未通过。\n可选下一步：\n1. 按审查报告逐项修复问题并验证后，重新派发 `task.create(subagentRole=\"reviewer\")` 生成新的独立 `.md` 报告并取得 `verdict=\"ok\"`；\n2. 若连续 2 轮未收敛或确认无法继续，使用 `ticket.reject(reason=\"...\")` 或 `turn.end(outcome=\"failed\", ...)` 退回派发者。\n（详见内置 Skill `internal-collaboration-ticket`）",
+                        rec.receipt_id,
+                        rec.review_ticket_id.as_deref().unwrap_or(&rec.reviewer_task_id),
+                        rec.verdict,
+                        report_hint
+                    ),
                 ));
             }
             let Some(rp) = rec.report_path.as_deref() else {
-                return Err(format!(
-                    "[ERP 验收门禁拒绝] 审查回执 `{}` 缺少独立 `.md` 报告路径 `reportPath`（严禁内联文本代替报告）。\n可选下一步：\n1. 派发独立只读 Reviewer `task.create(subagentRole=\"reviewer\")`，由 Reviewer 调用 `review.write_report` 生成独立 `.md` 报告并 `turn.end(outcome=\"succeeded\", verdict=\"ok\", reportPath=\"...\")` 后重新交付；\n2. 若本单已过时/重复，改用 `ticket.reject(reason=\"...\")`。\n（详见内置 Skill `internal-collaboration-ticket`）",
-                    rec.receipt_id
+                return Err(ha_operators::fsm::format_agent_error(
+                    ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
+                    &format!(
+                        "[ERP 验收门禁拒绝] 审查回执 `{}` 缺少独立 `.md` 报告路径 `reportPath`（严禁内联文本代替报告）。\n可选下一步：\n1. 派发独立只读 Reviewer `task.create(subagentRole=\"reviewer\")`，由 Reviewer 调用 `review.write_report` 生成独立 `.md` 报告并 `turn.end(outcome=\"succeeded\", verdict=\"ok\", reportPath=\"...\")` 后重新交付；\n2. 若本单已过时/重复，改用 `ticket.reject(reason=\"...\")`。\n（详见内置 Skill `internal-collaboration-ticket`）",
+                        rec.receipt_id
+                    ),
                 ));
             };
-            ha_operators::review_op::validate_review_report_file(rp)
-                .map_err(|e| format!("[ERP 验收门禁拒绝] 审查回执 `{}` 的独立 `.md` 报告校验失败：{e}\n请重新派发独立 Reviewer 调用 `review.write_report` 生成有效 `.md` 报告并签发回执。", rec.receipt_id))?;
+            ha_operators::review_op::validate_review_report_file(rp).map_err(|e| {
+                ha_operators::fsm::format_agent_error(
+                    ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
+                    &format!(
+                        "[ERP 验收门禁拒绝] 审查回执 `{}` 的独立 `.md` 报告校验失败：{e}\n请重新派发独立 Reviewer 调用 `review.write_report` 生成有效 `.md` 报告并签发回执。",
+                        rec.receipt_id
+                    ),
+                )
+            })?;
             Ok(rec.clone())
         };
         // 1) Check LATEST ReviewReceipt on the task itself (a newer `"rejected"` invalidates stale `"ok"`).
@@ -528,9 +541,12 @@ impl KernelRuntime {
             let mut last_verified: Option<ha_types::ReviewReceipt> = None;
             for child in &coding_children {
                 let Some(latest_child_rev) = child.review_receipts.last() else {
-                    return Err(format!(
-                        "[ERP 验收门禁拒绝] 当前阶段：等待交付验收。子任务 `{}`（{}）缺失必填验收字段：`ReviewReceipt(verdict=\"ok\")` 与独立 `.md` 审查报告。\n可选下一步：\n1. 通知隐式 Agent 或直接派发独立只读 Reviewer `task.create(subagentRole=\"reviewer\")`，完成 `review.write_report` + `turn.end(verdict=\"ok\", reportPath=\"...\")` 后再验收；\n2. 若该工单作废/重复，使用 `ticket.reject(reason=\"...\")`；\n3. 若仅关闭过程子任务并保留业务 Ticket，调用 `task.close(..., preserveTicket=true)`。\n（详见内置 Skill `internal-collaboration-ticket`）",
-                        child.task_id, child.title
+                    return Err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
+                        &format!(
+                            "[ERP 验收门禁拒绝] 当前阶段：等待交付验收。子任务 `{}`（{}）缺失必填验收字段：`ReviewReceipt(verdict=\"ok\")` 与独立 `.md` 审查报告。\n可选下一步：\n1. 通知隐式 Agent 或直接派发独立只读 Reviewer `task.create(subagentRole=\"reviewer\")`，完成 `review.write_report` + `turn.end(verdict=\"ok\", reportPath=\"...\")` 后再验收；\n2. 若该工单作废/重复，使用 `ticket.reject(reason=\"...\")`；\n3. 若仅关闭过程子任务并保留业务 Ticket，调用 `task.close(..., preserveTicket=true)`。\n（详见内置 Skill `internal-collaboration-ticket`）",
+                            child.task_id, child.title
+                        ),
                     ));
                 };
                 last_verified = Some(verify_receipt(latest_child_rev)?);
@@ -540,8 +556,11 @@ impl KernelRuntime {
             }
         }
         // 3) Hard Acceptance Gate: no valid ReviewReceipt + standalone `.md` report -> REFUSE acceptance!
-        Err(format!(
-            "[ERP 验收门禁拒绝] 当前阶段：执行完成 -> 待验收交付。任务 `{tid}` 属于需要系统性 Review 的工程任务（debug / dev / work），当前缺失必填验收字段：`ReviewReceipt(verdict=\"ok\")` 与独立 `.md` 审查报告路径。\n可选下一步：\n1. 正常交付：先派发独立只读 Reviewer `task.create(subagentRole=\"reviewer\", title=\"...\", directive=\"...\")`，由 Reviewer 调用 `review.write_report` 写入独立 `.md` 报告后调用 `turn.end(outcome=\"succeeded\", verdict=\"ok\", reportPath=\"...\", summary=\"...\")`；内核自动将回执写入本任务与 Ticket，随后即可重新 `turn.end` / `ticket.resolve`；\n2. 退回/作废：若发现重复、过时或无法交付，改用 `ticket.reject(reason=\"...\")` 或 `turn.end(outcome=\"failed\", summary=\"...\")`；\n3. 仅关闭过程任务（保留业务 Ticket）：调用 `task.close(..., preserveTicket=true)`。\n（详见内置 Skill `internal-collaboration-ticket`）"
+        Err(ha_operators::fsm::format_agent_error(
+            ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
+            &format!(
+                "[ERP 验收门禁拒绝] 当前阶段：执行完成 -> 待验收交付。任务 `{tid}` 属于需要系统性 Review 的工程任务（debug / dev / work），当前缺失必填验收字段：`ReviewReceipt(verdict=\"ok\")` 与独立 `.md` 审查报告路径。\n可选下一步：\n1. 正常交付：先派发独立只读 Reviewer `task.create(subagentRole=\"reviewer\", title=\"...\", directive=\"...\")`，由 Reviewer 调用 `review.write_report` 写入独立 `.md` 报告后调用 `turn.end(outcome=\"succeeded\", verdict=\"ok\", reportPath=\"...\", summary=\"...\")`；内核自动将回执写入本任务与 Ticket，随后即可重新 `turn.end` / `ticket.resolve`；\n2. 退回/作废：若发现重复、过时或无法交付，改用 `ticket.reject(reason=\"...\")` 或 `turn.end(outcome=\"failed\", summary=\"...\")`；\n3. 仅关闭过程任务（保留业务 Ticket）：调用 `task.close(..., preserveTicket=true)`。\n（详见内置 Skill `internal-collaboration-ticket`）"
+            ),
         ))
     }
 

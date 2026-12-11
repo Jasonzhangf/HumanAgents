@@ -113,8 +113,11 @@ impl KernelRuntime {
                     {
                         let explicit_key =
                             ha_types::default_explicit_agent_for_project(target_proj_early);
-                        return Some(err(format!(
-                            "跨项目封装红线：跨项目 Ticket 只能挂单到目标项目的显式 Agent（{explicit_key}），禁止直接指派给对方隐式 Agent（{req_assignee}）。"
+                        return Some(err(ha_operators::fsm::format_agent_error(
+                            ha_operators::fsm::AgentErrorCode::CrossProjectAccessDenied,
+                            &format!(
+                                "跨项目封装红线：跨项目 Ticket 只能挂单到目标项目的显式 Agent（{explicit_key}），禁止直接指派给对方隐式 Agent（{req_assignee}）。"
+                            ),
                         )));
                     }
                 }
@@ -523,9 +526,12 @@ impl KernelRuntime {
                                         }
                                         ticket_review_receipt_id = Some(latest.receipt_id.clone());
                                     } else {
-                                        return Some(err(format!(
-                                            "[ERP 验收门禁拒绝] 当前阶段：Ticket `{}`（类型 `{}`）待验收结案，缺失必填验收字段：`ReviewReceipt(verdict=\"ok\")` 与独立 `.md` 审查报告。\n可选下一步：\n1. 正常交付：先派发独立只读 Reviewer `task.create(subagentRole=\"reviewer\")` 生成独立 `.md` 报告（`review.write_report`）并取得 `verdict=\"ok\"` 回执后再 `ticket.resolve`；\n2. 重复/过时/放弃：直接调用 `ticket.reject(ticketId=\"{}\", reason=\"...\")` 关闭工单。\n（详见内置 Skill `internal-collaboration-ticket`）",
-                                            tkt.ticket_id, tkt.kind, tkt.ticket_id
+                                        return Some(err(ha_operators::fsm::format_agent_error(
+                                            ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
+                                            &format!(
+                                                "[ERP 验收门禁拒绝] 当前阶段：Ticket `{}`（类型 `{}`）待验收结案，缺失必填验收字段：`ReviewReceipt(verdict=\"ok\")` 与独立 `.md` 审查报告。\n可选下一步：\n1. 正常交付：先派发独立只读 Reviewer `task.create(subagentRole=\"reviewer\")` 生成独立 `.md` 报告（`review.write_report`）并取得 `verdict=\"ok\"` 回执后再 `ticket.resolve`；\n2. 重复/过时/放弃：直接调用 `ticket.reject(ticketId=\"{}\", reason=\"...\")` 关闭工单。\n（详见内置 Skill `internal-collaboration-ticket`）",
+                                                tkt.ticket_id, tkt.kind, tkt.ticket_id
+                                            ),
                                         )));
                                     }
                                 }

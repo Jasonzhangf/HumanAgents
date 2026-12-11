@@ -385,9 +385,12 @@ pub fn evaluate_ticket_transition(
         if target == TicketStatus::Open {
             return Ok(TicketStatus::Open);
         }
-        return Err(format!(
-            "[ERP 工单状态机拒绝] Ticket `{}` 已处于终态（{:?}），禁止通过状态更新回退为 {:?}（如需重开请置为 open）。",
-            rec.ticket_id, rec.status, target
+        return Err(super::error_catalog::format_agent_error(
+            super::error_catalog::AgentErrorCode::TicketTerminalNoRollback,
+            &format!(
+                "[ERP 工单状态机拒绝] Ticket `{}` 已处于终态（{:?}），禁止通过状态更新回退为 {:?}（如需重开请置为 open）。",
+                rec.ticket_id, rec.status, target
+            ),
         ));
     }
     match (rec.status, target) {
@@ -397,9 +400,12 @@ pub fn evaluate_ticket_transition(
         | (TicketStatus::Unknown, TicketStatus::Rejected) => Ok(target),
         (TicketStatus::Open | TicketStatus::Triaged | TicketStatus::InProgress, TicketStatus::Resolved) => {
             if ticket_kind_requires_review(&rec.kind) && !has_valid_ok_review {
-                Err(format!(
-                    "[ERP 工单状态机拒绝] Ticket `{}`（类型 `{}`）进入 Resolved 前必须具备独立 Reviewer 签发的有效 .md ReviewReceipt（verdict=\"ok\"）。",
-                    rec.ticket_id, rec.kind
+                Err(super::error_catalog::format_agent_error(
+                    super::error_catalog::AgentErrorCode::ErpReviewReceiptMissing,
+                    &format!(
+                        "[ERP 工单状态机拒绝] Ticket `{}`（类型 `{}`）进入 Resolved 前必须具备独立 Reviewer 签发的有效 .md ReviewReceipt（verdict=\"ok\"）。",
+                        rec.ticket_id, rec.kind
+                    ),
                 ))
             } else {
                 Ok(TicketStatus::Resolved)

@@ -59,8 +59,11 @@ impl KernelRuntime {
                             target_pid_str,
                             ha_types::ConsoleAgentRole::Explicit,
                         );
-                        return Some(err(format!(
-                            "跨项目封装红线：外部禁止直接访问或派发其他项目的隐式 Agent（{raw_target}）。请挂单到目标项目的显式 Agent（{explicit_key}）或使用 ticket.create，由对方显式 Agent 自行内部派发。"
+                        return Some(err(ha_operators::fsm::format_agent_error(
+                            ha_operators::fsm::AgentErrorCode::CrossProjectAccessDenied,
+                            &format!(
+                                "跨项目封装红线：外部禁止直接访问或派发其他项目的隐式 Agent（{raw_target}）。请挂单到目标项目的显式 Agent（{explicit_key}）或使用 ticket.create，由对方显式 Agent 自行内部派发。"
+                            ),
                         )));
                     }
                 }
@@ -110,9 +113,10 @@ impl KernelRuntime {
                     && caller_role == ha_types::ConsoleAgentRole::Implicit
                     && !ha_types::is_global_project(caller_proj)
                 {
-                    return Some(err(
-                        "跨项目元任务递归拦截：禁止在业务执行线（implicit / subagent）内跨项目递归派发子任务。如遇其他项目或框架问题，请先用 bug.create 记录（非 P0/P1 不阻断主线）；确属 P0/P1 阻断时请直接上报 Explicit / CEO 裁决，严禁把旁支问题挂入当前业务任务树。".to_string(),
-                    ));
+                    return Some(err(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::CrossProjectAccessDenied,
+                        "跨项目元任务递归拦截：禁止在业务执行线（implicit / subagent）内跨项目递归派发子任务。如遇其他项目或框架问题，请先用 bug.create 记录（非 P0/P1 不阻断主线）；确属 P0/P1 阻断时请直接上报 Explicit / CEO 裁决，严禁把旁支问题挂入当前业务任务树。",
+                    )));
                 }
                 // Minimal-necessity cycle guard only (depth >= 8 prevents runaway recursion
                 // without ever blocking normal 3-5 layer CEO -> Explicit -> Implicit -> Subagent trees).

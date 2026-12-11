@@ -103,9 +103,12 @@ impl KernelRuntime {
                                 live_tickets.join(", ")
                             ));
                         }
-                        return Some(err(format!(
-                            "拒绝过早关闭任务 {tid}：仍有 {} 尚未完成或收口。严禁在子任务（含独立 review）或跨项目 Ticket 尚在途时将父任务标为 succeeded 关闭；请等待所有回执返回后再验收关闭，或先显式停止/退回不再需要的在途项。",
-                            parts.join("、")
+                        return Some(err(ha_operators::fsm::format_agent_error(
+                            ha_operators::fsm::AgentErrorCode::LiveChildrenBlockClose,
+                            &format!(
+                                "拒绝过早关闭任务 {tid}：仍有 {} 尚未完成或收口。严禁在子任务（含独立 review）或跨项目 Ticket 尚在途时将父任务标为 succeeded 关闭；请等待所有回执返回后再验收关闭，或先显式停止/退回不再需要的在途项。",
+                                parts.join("、")
+                            ),
                         )));
                     }
                     if !preserve_ticket {
@@ -200,6 +203,12 @@ impl KernelRuntime {
                         let _ = self.inspect_task_anomalies();
                         self.drain_queue();
                         Some(ok(json!(s).to_string()))
+                    }
+                    Err(e @ ha_types::KernelError::TaskCloseForbidden { .. }) => {
+                        Some(err(ha_operators::fsm::format_agent_error(
+                            ha_operators::fsm::AgentErrorCode::TaskCloseForbidden,
+                            &e.to_string(),
+                        )))
                     }
                     Err(e) => Some(err(e.to_string())),
                 }

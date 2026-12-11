@@ -83,6 +83,7 @@ pub struct PreserveTicketRule {
     pub has_active_ticket: Option<bool>,
     pub has_inflight_delegations: Option<bool>,
     pub verdict: CrossObjectVerdict,
+    pub error_code: Option<super::error_catalog::AgentErrorCode>,
     pub reason: &'static str,
 }
 
@@ -96,6 +97,7 @@ pub const PRESERVE_TICKET_CLOSE_TABLE: &[PreserveTicketRule] = &[
         has_active_ticket: Some(false),
         has_inflight_delegations: None,
         verdict: CrossObjectVerdict::Deny,
+        error_code: Some(super::error_catalog::AgentErrorCode::PreserveTicketRequiresActiveTicket),
         reason: "[CrossObjectTable 拒绝] task.close(preserveTicket=true) 要求当前存在未结案的活跃 Ticket；当前没有任何活跃 Ticket 承接，禁止把工作静默关进黑洞。请先通过 ticket.create 建立承接票并派发后续执行，或确认全部交付后去掉 preserveTicket 正式结案。",
     },
     PreserveTicketRule {
@@ -103,6 +105,7 @@ pub const PRESERVE_TICKET_CLOSE_TABLE: &[PreserveTicketRule] = &[
         has_active_ticket: Some(true),
         has_inflight_delegations: Some(false),
         verdict: CrossObjectVerdict::Deny,
+        error_code: Some(super::error_catalog::AgentErrorCode::ExecutionAuthorityUnassigned),
         reason: "[CrossObjectTable 执行权守恒拒绝] 你是顶层持票主会话，名下仍有未结案 Ticket 且当前没有任何在途子任务或接棒执行者，严禁调用 task.close(preserveTicket=true) 空手停机！请直接推进：1) 若缺项目路径权限，先调用 policy.manage(action=\"add_allowed_path\", scope=\"project\", path=\"...\") 放行；2) 调用 task.create(ticketId=\"...\", ...) 派发新执行者（严禁干等已关闭的历史子任务）；3) 仅在真实外部物理阻塞时调用 ask.user 请示用户。",
     },
     PreserveTicketRule {
@@ -110,6 +113,7 @@ pub const PRESERVE_TICKET_CLOSE_TABLE: &[PreserveTicketRule] = &[
         has_active_ticket: Some(true),
         has_inflight_delegations: Some(true),
         verdict: CrossObjectVerdict::Deny,
+        error_code: Some(super::error_catalog::AgentErrorCode::ActiveTicketBlocksTurnEnd),
         reason: "[CrossObjectTable 拒绝] 顶层主会话名下仍有在途委派时，应调用 turn.end(outcome=\"succeeded\") 让出等待回调，不得调用 task.close(preserveTicket=true) 关闭自身主会话（preserveTicket=true 仅用于关闭过程子任务或历史失败尝试以重派新执行者）。",
     },
     PreserveTicketRule {
@@ -117,6 +121,7 @@ pub const PRESERVE_TICKET_CLOSE_TABLE: &[PreserveTicketRule] = &[
         has_active_ticket: Some(true),
         has_inflight_delegations: None,
         verdict: CrossObjectVerdict::Allow,
+        error_code: None,
         reason: "允许关闭子任务或过程尝试并保留业务 Ticket，以便立即重派新执行者",
     },
 ];
@@ -142,7 +147,9 @@ pub fn evaluate_preserve_ticket_close_table(
         CrossObjectVerdict::Allow => Ok(()),
         CrossObjectVerdict::Deny | CrossObjectVerdict::ReturnToCreator => {
             Err(super::error_catalog::format_agent_error(
-                super::error_catalog::AgentErrorCode::PreserveTicketRequiresActiveTicket,
+                rule.error_code.unwrap_or(
+                    super::error_catalog::AgentErrorCode::PreserveTicketRequiresActiveTicket,
+                ),
                 rule.reason,
             ))
         }
@@ -177,6 +184,7 @@ pub struct TurnEndConservationRule {
     pub has_inflight_delegations: Option<bool>,
     pub has_unresolved_bug_without_implicit_driver: Option<bool>,
     pub verdict: CrossObjectVerdict,
+    pub error_code: Option<super::error_catalog::AgentErrorCode>,
     pub reason: &'static str,
 }
 
@@ -197,6 +205,7 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
         has_inflight_delegations: None,
         has_unresolved_bug_without_implicit_driver: None,
         verdict: CrossObjectVerdict::Allow,
+        error_code: None,
         reason: "回滚分支允许退出本轮",
     },
     TurnEndConservationRule {
@@ -210,6 +219,7 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
         has_inflight_delegations: None,
         has_unresolved_bug_without_implicit_driver: None,
         verdict: CrossObjectVerdict::Allow,
+        error_code: None,
         reason: "Design 会审成员通过 turn.end 交回会审编排器",
     },
     TurnEndConservationRule {
@@ -223,6 +233,7 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
         has_inflight_delegations: None,
         has_unresolved_bug_without_implicit_driver: None,
         verdict: CrossObjectVerdict::Allow,
+        error_code: None,
         reason: "子任务或 subagent 合法通过 turn.end 将执行权交回父任务",
     },
     TurnEndConservationRule {
@@ -236,6 +247,7 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
         has_inflight_delegations: Some(false),
         has_unresolved_bug_without_implicit_driver: Some(true),
         verdict: CrossObjectVerdict::Deny,
+        error_code: Some(super::error_catalog::AgentErrorCode::BugTicketConservationBlocksTurnEnd),
         reason: "[CrossObjectTable Bug-Ticket 守恒拒绝停机] 当前显式 Agent 名下仍挂有未解决的 Bug，且没有任何隐式 Agent 或下游活跃 Ticket 在运行。严禁仅汇报进度就结案停机；必须先拆解并派发下一步 Ticket 给隐式 Agent，或显式调用 ask.user 请人类拍板。",
     },
     TurnEndConservationRule {
@@ -249,6 +261,7 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
         has_inflight_delegations: None,
         has_unresolved_bug_without_implicit_driver: None,
         verdict: CrossObjectVerdict::Allow,
+        error_code: None,
         reason: "受托 Agent 任务合法通过 turn.end 将执行权交回发起 Agent",
     },
     TurnEndConservationRule {
@@ -262,6 +275,7 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
         has_inflight_delegations: Some(true),
         has_unresolved_bug_without_implicit_driver: None,
         verdict: CrossObjectVerdict::Allow,
+        error_code: None,
         reason: "顶层任务存在在途子任务或跨项目 Ticket，合法让出等待回调",
     },
     TurnEndConservationRule {
@@ -275,6 +289,7 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
         has_inflight_delegations: Some(false),
         has_unresolved_bug_without_implicit_driver: None,
         verdict: CrossObjectVerdict::Deny,
+        error_code: Some(super::error_catalog::AgentErrorCode::ActiveTicketBlocksTurnEnd),
         reason: "[CrossObjectTable 守恒拒绝停机] 当前任务或主会话名下仍有未结案的活跃 Ticket，且无任何在途委派。严禁以 succeeded 静默结束本轮；请先调用 ticket.resolve / ticket.reject 结案，或调用 task.create 继续派发执行。",
     },
     TurnEndConservationRule {
@@ -288,6 +303,7 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
         has_inflight_delegations: Some(false),
         has_unresolved_bug_without_implicit_driver: None,
         verdict: CrossObjectVerdict::Deny,
+        error_code: Some(super::error_catalog::AgentErrorCode::ExecutionAuthorityUnassigned),
         reason: "[CrossObjectTable 执行权守恒拒绝停机] 当前任务尚未关闭（stage != closed），且没有任何在途子任务、跨项目 Ticket 或其他 Agent 接收方（执行权仍在你手中）。必须选择合法出口：1) task.create / task.handoff / ticket.create 移交执行权；2) ask.user 移交人类；3) task.close 正式关闭任务。",
     },
     TurnEndConservationRule {
@@ -301,6 +317,7 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
         has_inflight_delegations: Some(false),
         has_unresolved_bug_without_implicit_driver: None,
         verdict: CrossObjectVerdict::Allow,
+        error_code: None,
         reason: "已关闭顶层任务允许结束本轮",
     },
 ];
@@ -330,13 +347,9 @@ pub fn evaluate_turn_end_conservation_table(
     match rule.verdict {
         CrossObjectVerdict::Allow => Ok(()),
         CrossObjectVerdict::Deny | CrossObjectVerdict::ReturnToCreator => {
-            let code = if facts.has_unresolved_bug_without_implicit_driver {
-                super::error_catalog::AgentErrorCode::BugTicketConservationBlocksTurnEnd
-            } else if facts.has_active_ticket {
-                super::error_catalog::AgentErrorCode::ActiveTicketBlocksTurnEnd
-            } else {
-                super::error_catalog::AgentErrorCode::ExecutionAuthorityUnassigned
-            };
+            let code = rule.error_code.unwrap_or(
+                super::error_catalog::AgentErrorCode::ExecutionAuthorityUnassigned,
+            );
             let detail = if let Some(tid) = facts.active_ticket_id {
                 format!("{} (ticketId={tid})", rule.reason)
             } else {
@@ -765,6 +778,7 @@ pub struct BugTicketConservationRule {
     pub resolves_bug_with_delivery: bool,
     pub has_other_active_ticket_for_bug: bool,
     pub verdict: CrossObjectVerdict,
+    pub error_code: Option<super::error_catalog::AgentErrorCode>,
     pub reason: &'static str,
 }
 
@@ -778,6 +792,7 @@ pub const BUG_TICKET_CONSERVATION_TABLE: &[BugTicketConservationRule] = &[
         resolves_bug_with_delivery: false,
         has_other_active_ticket_for_bug: false,
         verdict: CrossObjectVerdict::Allow,
+        error_code: None,
         reason: "无未解决关联 Bug，允许关闭 Ticket",
     },
     BugTicketConservationRule {
@@ -785,6 +800,7 @@ pub const BUG_TICKET_CONSERVATION_TABLE: &[BugTicketConservationRule] = &[
         resolves_bug_with_delivery: true,
         has_other_active_ticket_for_bug: false,
         verdict: CrossObjectVerdict::Allow,
+        error_code: None,
         reason: "本次关闭已完成真实交付并同步解决关联 Bug，允许关闭 Ticket",
     },
     BugTicketConservationRule {
@@ -792,6 +808,7 @@ pub const BUG_TICKET_CONSERVATION_TABLE: &[BugTicketConservationRule] = &[
         resolves_bug_with_delivery: false,
         has_other_active_ticket_for_bug: true,
         verdict: CrossObjectVerdict::Allow,
+        error_code: None,
         reason: "关联 Bug 下已存在其他未关闭的后续活跃 Ticket 承接下一步拆解，允许关闭当前阶段 Ticket",
     },
     BugTicketConservationRule {
@@ -799,6 +816,7 @@ pub const BUG_TICKET_CONSERVATION_TABLE: &[BugTicketConservationRule] = &[
         resolves_bug_with_delivery: false,
         has_other_active_ticket_for_bug: false,
         verdict: CrossObjectVerdict::Deny,
+        error_code: Some(super::error_catalog::AgentErrorCode::BugTicketConservationBlocksTurnEnd),
         reason: "Bug-Ticket 守恒违约：关联 Bug 尚未解决，且该 Bug 下没有其他进行中的后续 Ticket。严禁仅汇报进度就关闭最后一个 Ticket；请先新开下一步拆解 Ticket 并派给隐式 Agent，或完成真实修复验收后再关闭。",
     },
 ];
@@ -812,12 +830,16 @@ pub fn evaluate_bug_ticket_conservation(
     {
         return Ok(());
     }
-    let msg = BUG_TICKET_CONSERVATION_TABLE
+    let rule = BUG_TICKET_CONSERVATION_TABLE
         .iter()
         .find(|r| r.verdict == CrossObjectVerdict::Deny)
-        .map(|r| r.reason)
-        .unwrap_or("Bug-Ticket 守恒违约：关联 Bug 未解决且无后续活跃 Ticket");
-    Err(msg.to_string())
+        .expect("BUG_TICKET_CONSERVATION_TABLE must declare a Deny row");
+    Err(super::error_catalog::format_agent_error(
+        rule.error_code.unwrap_or(
+            super::error_catalog::AgentErrorCode::BugTicketConservationBlocksTurnEnd,
+        ),
+        rule.reason,
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1134,6 +1156,25 @@ mod tests {
                         assert_eq!(action, expected, "mismatch for {facts:?}");
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn all_deny_rows_declare_error_code_in_table() {
+        for r in PRESERVE_TICKET_CLOSE_TABLE {
+            if matches!(r.verdict, CrossObjectVerdict::Deny | CrossObjectVerdict::ReturnToCreator) {
+                assert!(r.error_code.is_some(), "PRESERVE_TICKET_CLOSE_TABLE deny row missing error_code");
+            }
+        }
+        for r in TURN_END_CONSERVATION_TABLE {
+            if matches!(r.verdict, CrossObjectVerdict::Deny | CrossObjectVerdict::ReturnToCreator) {
+                assert!(r.error_code.is_some(), "TURN_END_CONSERVATION_TABLE deny row missing error_code");
+            }
+        }
+        for r in BUG_TICKET_CONSERVATION_TABLE {
+            if matches!(r.verdict, CrossObjectVerdict::Deny | CrossObjectVerdict::ReturnToCreator) {
+                assert!(r.error_code.is_some(), "BUG_TICKET_CONSERVATION_TABLE deny row missing error_code");
             }
         }
     }

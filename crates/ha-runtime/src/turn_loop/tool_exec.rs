@@ -502,13 +502,23 @@ impl KernelRuntime {
                         {
                             state.turn_file_changes.push(fc);
                         }
-                        let is_outside_workspace =
-                            !res.ok && res.output.contains("sandbox: path outside workspace");
-                        if is_outside_workspace {
-                            res.output.push_str(&format!(
-                                "\n（提示：当前任务只能访问本项目工作区 `{}` 下的内容，请直接列出或操作本项目目录，不要访问父目录或工作区外的路径，无需等待人工审批）",
-                                ws_root.display()
-                            ));
+                        if !res.ok {
+                            if res.output.contains("sandbox: bulk delete") {
+                                res.output = ha_operators::fsm::format_agent_error(
+                                    ha_operators::fsm::AgentErrorCode::SandboxBulkDeleteDenied,
+                                    &res.output,
+                                );
+                            } else if res.output.contains("sandbox: path outside workspace") {
+                                let detail = format!(
+                                    "{}（工作区根目录：`{}`）",
+                                    res.output,
+                                    ws_root.display()
+                                );
+                                res.output = ha_operators::fsm::format_agent_error(
+                                    ha_operators::fsm::AgentErrorCode::SandboxPathOutsideWorkspace,
+                                    &detail,
+                                );
+                            }
                         }
                         res
                     };
