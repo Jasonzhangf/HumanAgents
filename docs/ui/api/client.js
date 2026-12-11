@@ -368,6 +368,67 @@ const API_QUERY_METHOD_TABLE = [
   ['listDesigns', 'design', 'list', (projectId = '') => (projectId ? { projectId } : {}), NO_FALLBACK],
 ];
 
+// Declarative stateless REST endpoint table:
+// [methodName, verb, pathOrBuilder, payloadOrQueryMapper?, fallbackValue?, options?]
+const API_REST_METHOD_TABLE = [
+  ['getHealth', 'GET', '/api/health', null, null, { fetchOpts: { cache: 'no-store' } }],
+  ['getDaemonMeta', 'GET', '/api/meta', null, null],
+  ['getAnchorWorkspaces', 'GET', '/api/workspaces', null, NO_FALLBACK, { anchor: true }],
+  ['getDaemonUpdateStatus', 'GET', '/api/daemon/update/status', null, null],
+  ['applyDaemonUpdateAndRestart', 'POST', '/api/daemon/update/apply-restart'],
+  ['getUiSchema', 'GET', '/api/system/ui-schema', null, null],
+  ['getRuntimeStatus', 'GET', '/api/runtime/status?includeTasks=false'],
+  ['getProviders', 'GET', '/api/providers', null, () => ({ pool: [], subagentDefaults: {} })],
+  ['upsertProvider', 'POST', '/api/providers', (entry) => entry],
+  ['updateProviderDefaults', 'POST', '/api/providers/defaults', (payload) => payload],
+  ['getUsageStats', 'GET', '/api/stats/usage', (params = {}) => params],
+  ['getWorkspaces', 'GET', '/api/workspaces'],
+  ['createWorkspace', 'POST', '/api/workspaces', (name, cwd, machineId = null, machineName = null) => ({
+    name,
+    cwd,
+    ...(machineId && machineId !== 'local' ? { machineId, machineName: machineName || machineId } : {}),
+  })],
+  ['updateWorkspace', 'PATCH', (wsId) => `/api/workspaces/${encodeURIComponent(wsId)}`, (_wsId, payload) => payload],
+  ['deleteWorkspace', 'DELETE', (wsId) => `/api/workspaces/${encodeURIComponent(wsId)}`],
+  ['createProject', 'POST', (wsId) => `/api/workspaces/${encodeURIComponent(wsId)}/projects`, (_wsId, name) => ({ name })],
+  ['updateProject', 'PATCH', (projId) => `/api/projects/${encodeURIComponent(projId)}`, (_projId, payload) => payload],
+  ['deleteProject', 'DELETE', (projId) => `/api/projects/${encodeURIComponent(projId)}`],
+  ['getLiveness', 'GET', '/api/liveness'],
+  ['getStateSnapshot', 'GET', '/api/state/snapshot', ({ sinceVersion = null, activeLimit = 150 } = {}) => ({
+    ...(Number(sinceVersion) > 0 ? { sinceVersion: Number(sinceVersion) } : {}),
+    ...(Number(activeLimit) > 0 ? { activeLimit: Number(activeLimit) } : {}),
+  }), null],
+  ['getTaskCompact', 'GET', (taskId) => `/api/tasks/${encodeURIComponent(taskId)}?view=compact`],
+  ['getApprovalInbox', 'GET', '/api/approvals/inbox', null, () => ({ totalTickets: 0, totalItems: 0, projects: [], tickets: [] })],
+  ['getAgentState', 'GET', (agentKey) => `/api/agents/${encodeURIComponent(agentKey)}/state`, (_k, opts = {}) => (
+    Number.isFinite(Number(opts.completedLimit)) ? { completedLimit: Number(opts.completedLimit) } : {}
+  )],
+  ['getAgentDebugContext', 'GET', (agentKey) => `/api/agents/${encodeURIComponent(agentKey)}/debug-context`, (_k, taskId, reqIndex = null) => ({
+    ...(taskId ? { taskId } : {}),
+    ...(reqIndex !== null && reqIndex !== undefined && Number.isInteger(Number(reqIndex)) ? { reqIndex: Number(reqIndex) } : {}),
+  })],
+  ['getTask', 'GET', (taskId) => `/api/tasks/${encodeURIComponent(taskId)}`],
+  ['getTaskJournal', 'GET', (taskId) => `/api/tasks/${encodeURIComponent(taskId)}/journal`],
+  ['getAgentPaths', 'GET', (agentKey) => `/api/agents/${encodeURIComponent(agentKey)}/paths`, null, () => ({ ok: false, primaryPath: null, allowedPaths: [] })],
+  ['getMemoryPending', 'GET', '/api/memory/pending', (projectId) => (projectId ? { projectId } : {}), () => ({ items: [], grouped: [] })],
+  ['listBugs', 'GET', '/api/bugs', ({ projectId = '', q = '', kind = '', includeClosed = true, statusGroup = '', limit = 40, offset = 0 } = {}) => ({
+    ...(projectId ? { projectId } : {}),
+    ...(q ? { q } : {}),
+    ...(kind ? { kind } : {}),
+    includeClosed: includeClosed ? 'true' : 'false',
+    ...(statusGroup ? { statusGroup } : {}),
+    ...(Number(limit) > 0 ? { limit: Number(limit) } : {}),
+    ...(Number(offset) > 0 ? { offset: Number(offset) } : {}),
+  }), (err) => ({ ok: false, error: err?.message || 'failed', count: 0, total: 0, hasMore: false, bugs: [] })],
+  ['createBug', 'POST', '/api/bugs', (payload) => payload || {}],
+  ['flushMemoryRejectionReflection', 'POST', '/api/memory/rejection-reflection/flush', null, null],
+  ['sendChat', 'POST', '/api/chat', (payload) => payload],
+  ['sendQqbotMessage', 'POST', '/api/qqbot/send', (payload) => payload || {}],
+  ['getSystemMetrics', 'GET', '/api/system/metrics'],
+  ['getNodesMetrics', 'GET', '/api/nodes/metrics', null, NO_FALLBACK, { anchor: true }],
+  ['getProvidersHealth', 'GET', '/api/providers/health'],
+];
+
 function compileDeclarativeApiMethods() {
   const out = {};
   for (const [name, resource, idSpec, op, mapBody = null, isAnchor = false] of API_OP_METHOD_TABLE) {
@@ -384,7 +445,30 @@ function compileDeclarativeApiMethods() {
       const p = runner(resource, view, mapQuery ? mapQuery(...args) : {});
       return fallback === NO_FALLBACK
         ? p
-        : p.catch(() => (typeof fallback === 'function' ? fallback() : fallback));
+        : p.catch((err) => (typeof fallback === 'function' ? fallback(err) : fallback));
+    };
+  }
+  for (const [name, verb, pathSpec, mapper = null, fallback = NO_FALLBACK, opts = {}] of API_REST_METHOD_TABLE) {
+    const reqRunner = opts.anchor ? anchorRequestJson : requestJson;
+    out[name] = (...args) => {
+      let url = typeof pathSpec === 'function' ? pathSpec(...args) : pathSpec;
+      let p;
+      if (verb === 'GET') {
+        const q = mapper ? encodeQueryString(mapper(...args)) : '';
+        if (q) url += (url.includes('?') ? '&' : '?') + q;
+        p = reqRunner(url, opts.fetchOpts || {});
+      } else if (verb === 'POST') {
+        p = mapper ? post(url, mapper(...args)) : post(url);
+      } else if (verb === 'PATCH') {
+        p = patch(url, mapper ? mapper(...args) : {});
+      } else if (verb === 'DELETE') {
+        p = mapper ? del(url, mapper(...args)) : del(url);
+      } else {
+        p = reqRunner(url, { method: verb, ...(opts.fetchOpts || {}) });
+      }
+      return fallback === NO_FALLBACK
+        ? p
+        : p.catch((err) => (typeof fallback === 'function' ? fallback(err) : fallback));
     };
   }
   return out;
@@ -394,14 +478,7 @@ export const apiClient = {
   execOp,
   execQuery,
   ...compileDeclarativeApiMethods(),
-  getHealth: () => requestJson('/api/health', { cache: 'no-store' }).catch(() => null),
-  getDaemonMeta: () => requestJson('/api/meta').catch(() => null),
-  getAnchorWorkspaces: () => anchorRequestJson('/api/workspaces'),
-  getDaemonUpdateStatus: () => requestJson('/api/daemon/update/status').catch(() => null),
-  applyDaemonUpdateAndRestart: () => post('/api/daemon/update/apply-restart'),
   acpCall: (method, params = {}) => defaultNode.acpCall(method, params),
-  getUiSchema: () => requestJson('/api/system/ui-schema').catch(() => null),
-  getRuntimeStatus: () => requestJson('/api/runtime/status?includeTasks=false'),
   resolveStartupGate: (allowInference) => {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
@@ -415,24 +492,6 @@ export const apiClient = {
       if (timer) clearTimeout(timer);
     });
   },
-  getProviders: () => requestJson('/api/providers').catch(() => ({ pool: [], subagentDefaults: {} })),
-  upsertProvider: (entry) => post('/api/providers', entry),
-  updateProviderDefaults: (payload) => post('/api/providers/defaults', payload),
-  getUsageStats: (params = {}) => {
-    const q = encodeQueryString(params);
-    return requestJson(q ? `/api/stats/usage?${q}` : '/api/stats/usage');
-  },
-  getWorkspaces: () => requestJson('/api/workspaces'),
-  createWorkspace: (name, cwd, machineId = null, machineName = null) => post('/api/workspaces', {
-    name,
-    cwd,
-    ...(machineId && machineId !== 'local' ? { machineId, machineName: machineName || machineId } : {}),
-  }),
-  updateWorkspace: (wsId, payload) => patch(`/api/workspaces/${encodeURIComponent(wsId)}`, payload),
-  deleteWorkspace: (wsId) => del(`/api/workspaces/${encodeURIComponent(wsId)}`),
-  createProject: (wsId, name) => post(`/api/workspaces/${encodeURIComponent(wsId)}/projects`, { name }),
-  updateProject: (projId, payload) => patch(`/api/projects/${encodeURIComponent(projId)}`, payload),
-  deleteProject: (projId) => del(`/api/projects/${encodeURIComponent(projId)}`),
   getChatHistory: async (agentKey, opts = {}) => {
     const activeTasksOnly = opts.activeTasksOnly !== false;
     const taskLimit = Number.isFinite(Number(opts.taskLimit)) ? Number(opts.taskLimit) : 60;
@@ -463,14 +522,6 @@ export const apiClient = {
     const nextTasks = Array.isArray(data?.tasks) ? data.tasks : [];
     savePersistedChatCache(cacheKey, { etag, latestSeq, msgMap: trimmedMap, tasks: nextTasks });
     return { messages: ordered, tasks: nextTasks, incremental: Boolean(data?.incremental) };
-  },
-  getLiveness: () => requestJson('/api/liveness'),
-  getStateSnapshot: ({ sinceVersion = null, activeLimit = 150 } = {}) => {
-    const q = encodeQueryString({
-      ...(Number(sinceVersion) > 0 ? { sinceVersion: Number(sinceVersion) } : {}),
-      ...(Number(activeLimit) > 0 ? { activeLimit: Number(activeLimit) } : {}),
-    });
-    return requestJson(q ? `/api/state/snapshot?${q}` : '/api/state/snapshot').catch(() => null);
   },
   getTasks: async (opts = {}) => {
     const statusGroup = opts.statusGroup || 'active';
@@ -515,21 +566,6 @@ export const apiClient = {
         : { tasks: [], total: 0, hasMore: false, tasksVersion: 0 };
     }
   },
-  getTaskCompact: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}?view=compact`),
-  getApprovalInbox: () => requestJson('/api/approvals/inbox').catch(() => ({ totalTickets: 0, totalItems: 0, projects: [], tickets: [] })),
-  getAgentState: (agentKey, opts = {}) => {
-    const q = encodeQueryString(Number.isFinite(Number(opts.completedLimit)) ? { completedLimit: Number(opts.completedLimit) } : {});
-    return requestJson(`/api/agents/${encodeURIComponent(agentKey)}/state${q ? `?${q}` : ''}`);
-  },
-  getAgentDebugContext: (agentKey, taskId, reqIndex = null) => {
-    const q = encodeQueryString({
-      ...(taskId ? { taskId } : {}),
-      ...(reqIndex !== null && reqIndex !== undefined && Number.isInteger(Number(reqIndex)) ? { reqIndex: Number(reqIndex) } : {}),
-    });
-    return requestJson(`/api/agents/${encodeURIComponent(agentKey)}/debug-context${q ? `?${q}` : ''}`);
-  },
-  getTask: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}`),
-  getTaskJournal: (taskId) => requestJson(`/api/tasks/${encodeURIComponent(taskId)}/journal`),
   requestRawJson: async (url, opts) => {
     const resolved = /^https?:\/\//i.test(String(url || '')) ? url : buildDaemonUrl(url);
     const res = await fetch(resolved, opts);
@@ -537,27 +573,6 @@ export const apiClient = {
     return { status: res.status, data };
   },
   openEventStream: (path = '/api/events') => new EventSource(buildDaemonUrl(path)),
-  getAgentPaths: (agentKey) => requestJson(`/api/agents/${encodeURIComponent(agentKey)}/paths`).catch(() => ({ ok: false, primaryPath: null, allowedPaths: [] })),
-  getMemoryPending: (projectId) => requestJson(
-    projectId ? `/api/memory/pending?projectId=${encodeURIComponent(projectId)}` : '/api/memory/pending',
-  ).catch(() => ({ items: [], grouped: [] })),
-  listBugs: ({ projectId = '', q = '', kind = '', includeClosed = true, statusGroup = '', limit = 40, offset = 0 } = {}) => {
-    const qs = encodeQueryString({
-      ...(projectId ? { projectId } : {}),
-      ...(q ? { q } : {}),
-      ...(kind ? { kind } : {}),
-      includeClosed: includeClosed ? 'true' : 'false',
-      ...(statusGroup ? { statusGroup } : {}),
-      ...(Number(limit) > 0 ? { limit: Number(limit) } : {}),
-      ...(Number(offset) > 0 ? { offset: Number(offset) } : {}),
-    });
-    return requestJson(`/api/bugs?${qs}`).catch((err) => ({ ok: false, error: err?.message || 'failed', count: 0, total: 0, hasMore: false, bugs: [] }));
-  },
-  createBug: (payload) => post('/api/bugs', payload || {}),
-  flushMemoryRejectionReflection: () => post('/api/memory/rejection-reflection/flush').catch(() => null),
-  sendChat: (payload) => post('/api/chat', payload),
-  sendQqbotMessage: (payload) => post('/api/qqbot/send', payload || {}),
-  getSystemMetrics: () => requestJson('/api/system/metrics'),
   updateSystemPowerMode: (cfg, nodeId = null, isSelf = true) => {
     const opts = { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(cfg) };
     if (nodeId && !isSelf) {
@@ -566,8 +581,6 @@ export const apiClient = {
     }
     return requestJson('/api/system/power-mode', opts);
   },
-  getNodesMetrics: () => anchorRequestJson('/api/nodes/metrics'),
-  getProvidersHealth: () => requestJson('/api/providers/health'),
   getDesignDocumentUrl: (designId, download = false) => buildDaemonUrl(
     `/api/designs/${encodeURIComponent(designId)}/document${download ? '?download=1' : ''}`,
   ),

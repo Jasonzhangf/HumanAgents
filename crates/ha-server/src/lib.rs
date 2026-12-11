@@ -32,6 +32,105 @@ pub fn build_headless_router(runtime: Arc<KernelRuntime>) -> Router {
     build_router_with_options(runtime, None, Arc::new(auth::AllowAllPolicy))
 }
 
+pub struct HttpRouteRow {
+    pub path: &'static str,
+    pub router: fn() -> axum::routing::MethodRouter<AppState>,
+}
+
+const fn http_route(
+    path: &'static str,
+    router: fn() -> axum::routing::MethodRouter<AppState>,
+) -> HttpRouteRow {
+    HttpRouteRow { path, router }
+}
+
+// @table:routes protocol=http_gateway module=ha_server
+pub static HTTP_PROTOCOL_ROUTE_TABLE: &[HttpRouteRow] = &[
+    // Unified declarative Command & Query tables
+    http_route("/api/op/{resource}/{id}", || post(routes::api::post_resource_op)),
+    http_route("/api/query/{resource}/{view}", || get(routes::api::get_resource_query)),
+    // ACP, Node Proxy & OTA protocol endpoints
+    http_route("/acp", || post(acp::post_acp_rpc)),
+    http_route("/acp/events", || get(acp::get_acp_events)),
+    http_route("/api/meta", || get(acp::get_meta)),
+    http_route("/api/nodes", || get(node_proxy::get_nodes)),
+    http_route("/api/nodes/metrics", || get(node_proxy::get_nodes_metrics)),
+    http_route("/api/nodes/{node_id}/proxy/{*rest}", || any(node_proxy::proxy_to_node)),
+    http_route("/api/nodes/{node_id}/upgrade", || post(node_proxy::post_node_upgrade)),
+    http_route("/api/nodes/upgrade-all", || post(node_proxy::post_nodes_upgrade_all)),
+    http_route("/api/daemon/releases/artifacts", || get(node_proxy::list_release_artifacts)),
+    http_route("/api/daemon/releases/artifacts/{os}/{arch}", || put(node_proxy::put_release_artifact)),
+    http_route("/api/daemon/releases/download/{os}/{arch}", || get(node_proxy::download_release_artifact)),
+    http_route("/api/daemon/releases/ui-bundle", || get(node_proxy::get_ui_bundle)),
+    http_route("/api/daemon/update/status", || get(node_proxy::get_daemon_update_status)),
+    http_route("/api/daemon/update/stage", || post(node_proxy::post_daemon_update_stage)),
+    http_route("/api/daemon/update/notify", || post(node_proxy::post_daemon_update_notify)),
+    http_route("/api/daemon/update/apply-restart", || post(node_proxy::post_daemon_update_apply_restart)),
+    http_route("/api/daemon/update/pull", || post(node_proxy::post_daemon_update_pull)),
+    http_route("/api/daemon/upgrade", || post(node_proxy::post_daemon_upgrade)),
+    // Cluster, QQBot, Patrol & Browser external/canvas endpoints
+    http_route("/api/cluster/envelope", || post(routes::api::post_cluster_envelope)),
+    http_route("/api/cluster/provider-error", || post(routes::api::post_cluster_provider_error)),
+    http_route("/api/qqbot/send", || post(routes::api::post_qqbot_send)),
+    http_route("/api/qqbot/inbound", || post(routes::api::post_qqbot_inbound)),
+    http_route("/api/patrol/{project_id}/receive", || post(routes::api::post_patrol_project_receive)),
+    http_route("/api/patrol/events", || get(routes::api::get_patrol_events).post(routes::api::post_patrol_event)),
+    http_route("/api/browser/nodes", || get(routes::api::get_browser_nodes)),
+    http_route("/api/browser/op", || post(routes::api::post_browser_op)),
+    http_route("/api/browser/frame", || get(routes::api::get_browser_frame)),
+    http_route("/api/browser/input", || post(routes::api::post_browser_input)),
+    http_route("/api/browser/takeover-intent", || post(routes::api::post_browser_takeover_intent)),
+    // System, Governance, Providers & Workspaces external/blackbox endpoints
+    http_route("/api/health", || get(routes::api::health)),
+    http_route("/api/liveness", || get(routes::api::liveness)),
+    http_route("/api/state/snapshot", || get(routes::api::get_state_snapshot)),
+    http_route("/api/runtime/status", || get(routes::api::runtime_status)),
+    http_route("/api/dashboard", || get(routes::api::runtime_status)),
+    http_route("/api/events", || get(routes::api::sse_events)),
+    http_route("/api/providers", || get(routes::api::get_providers).post(routes::api::post_provider)),
+    http_route("/api/providers/defaults", || post(routes::api::post_provider_defaults)),
+    http_route("/api/providers/health", || get(routes::api::get_providers_health)),
+    http_route("/api/stats/usage", || get(routes::api::get_usage_stats)),
+    http_route("/api/system/metrics", || get(routes::api::get_system_metrics)),
+    http_route("/api/system/approval-matrix", || get(routes::api::get_system_approval_matrix)),
+    http_route("/api/system/dag-tables", || get(routes::api::get_system_dag_tables)),
+    http_route("/api/system/coupling-table", || get(routes::api::get_system_coupling_table)),
+    http_route("/api/system/ui-schema", || get(routes::api::get_system_ui_schema)),
+    http_route("/api/system/policy-table", || {
+        get(routes::api::get_system_policy_table)
+            .put(routes::api::put_system_policy_table)
+            .delete(routes::api::delete_system_policy_table)
+    }),
+    http_route("/api/system/policy-audit", || get(routes::api::get_system_policy_audit)),
+    http_route("/api/projects/{project_id}/policy-table", || put(routes::api::put_project_policy_table)),
+    http_route("/api/system/power-mode", || put(routes::api::put_system_power_mode)),
+    http_route("/api/safety-guard", || get(routes::api::get_safety_guard).put(routes::api::put_safety_guard)),
+    http_route("/api/workspaces", || get(routes::api::get_workspaces).post(routes::api::post_workspace)),
+    http_route("/api/workspaces/{id}", || patch(routes::api::patch_workspace).delete(routes::api::delete_workspace)),
+    http_route("/api/workspaces/{id}/projects", || post(routes::api::post_workspace_project)),
+    http_route("/api/projects/{id}", || patch(routes::api::patch_project).delete(routes::api::delete_project)),
+    // Agents, Memory, Bugs, Designs & Tasks core contract endpoints
+    http_route("/api/agents/{key}/state", || get(routes::api::get_agent_state)),
+    http_route("/api/agents/{key}/debug-context", || get(routes::api::get_agent_debug_context)),
+    http_route("/api/agents/{key}/paths", || get(routes::api::get_agent_paths)),
+    http_route("/api/memory/pending", || get(routes::api::get_memory_pending)),
+    http_route("/api/memory/rejection-reflection/flush", || post(routes::api::post_memory_rejection_reflection_flush)),
+    http_route("/api/bugs", || get(routes::api::get_bugs).post(routes::api::post_bug)),
+    http_route("/api/designs/{design_id}/document", || get(routes::api::get_design_document)),
+    http_route("/api/tasks", || get(routes::api::list_tasks).post(routes::api::create_task)),
+    http_route("/api/tasks/{id}", || get(routes::api::get_task)),
+    http_route("/api/tasks/{id}/kernel-tool", || post(routes::api::post_task_kernel_tool)),
+    http_route("/api/tasks/{id}/steer", || post(routes::api::steer_task)),
+    http_route("/api/tasks/{id}/journal", || get(routes::api::get_journal)),
+    http_route("/api/chat", || post(routes::api::post_chat)),
+    http_route("/api/chat/history", || get(routes::api::get_chat_history)),
+    // Static UI bundle
+    http_route("/", || get(routes::ui::serve_index)),
+    http_route("/app.js", || get(routes::ui::serve_app_js)),
+    http_route("/styles.css", || get(routes::ui::serve_styles_css)),
+    http_route("/updates/{file}", || get(routes::ui::serve_update_artifact)),
+];
+
 pub fn build_router_with_options(
     runtime: Arc<KernelRuntime>,
     ui_root: Option<PathBuf>,
@@ -46,100 +145,9 @@ pub fn build_router_with_options(
     let approval_inbox_router = Router::new()
         .route("/api/approvals/inbox", get(routes::api::get_approvals_inbox))
         .with_state(approval_inbox_query);
-    let main_router = Router::new()
-        // Unified declarative Command & Query tables
-        .route("/api/op/{resource}/{id}", post(routes::api::post_resource_op))
-        .route("/api/query/{resource}/{view}", get(routes::api::get_resource_query))
-        // ACP, Node Proxy & OTA protocol endpoints
-        .route("/acp", post(acp::post_acp_rpc))
-        .route("/acp/events", get(acp::get_acp_events))
-        .route("/api/meta", get(acp::get_meta))
-        .route("/api/nodes", get(node_proxy::get_nodes))
-        .route("/api/nodes/metrics", get(node_proxy::get_nodes_metrics))
-        .route("/api/nodes/{node_id}/proxy/{*rest}", any(node_proxy::proxy_to_node))
-        .route("/api/nodes/{node_id}/upgrade", post(node_proxy::post_node_upgrade))
-        .route("/api/nodes/upgrade-all", post(node_proxy::post_nodes_upgrade_all))
-        .route("/api/daemon/releases/artifacts", get(node_proxy::list_release_artifacts))
-        .route("/api/daemon/releases/artifacts/{os}/{arch}", put(node_proxy::put_release_artifact))
-        .route("/api/daemon/releases/download/{os}/{arch}", get(node_proxy::download_release_artifact))
-        .route("/api/daemon/releases/ui-bundle", get(node_proxy::get_ui_bundle))
-        .route("/api/daemon/update/status", get(node_proxy::get_daemon_update_status))
-        .route("/api/daemon/update/stage", post(node_proxy::post_daemon_update_stage))
-        .route("/api/daemon/update/notify", post(node_proxy::post_daemon_update_notify))
-        .route("/api/daemon/update/apply-restart", post(node_proxy::post_daemon_update_apply_restart))
-        .route("/api/daemon/update/pull", post(node_proxy::post_daemon_update_pull))
-        .route("/api/daemon/upgrade", post(node_proxy::post_daemon_upgrade))
-        // Cluster, QQBot, Patrol & Browser external/canvas endpoints
-        .route("/api/cluster/envelope", post(routes::api::post_cluster_envelope))
-        .route("/api/cluster/provider-error", post(routes::api::post_cluster_provider_error))
-        .route("/api/qqbot/send", post(routes::api::post_qqbot_send))
-        .route("/api/qqbot/inbound", post(routes::api::post_qqbot_inbound))
-        .route("/api/patrol/{project_id}/receive", post(routes::api::post_patrol_project_receive))
-        .route("/api/patrol/events", get(routes::api::get_patrol_events).post(routes::api::post_patrol_event))
-        .route("/api/browser/nodes", get(routes::api::get_browser_nodes))
-        .route("/api/browser/op", post(routes::api::post_browser_op))
-        .route("/api/browser/frame", get(routes::api::get_browser_frame))
-        .route("/api/browser/input", post(routes::api::post_browser_input))
-        .route("/api/browser/takeover-intent", post(routes::api::post_browser_takeover_intent))
-        // System, Governance, Providers & Workspaces external/blackbox endpoints
-        .route("/api/health", get(routes::api::health))
-        .route("/api/liveness", get(routes::api::liveness))
-        .route("/api/state/snapshot", get(routes::api::get_state_snapshot))
-        .route("/api/runtime/status", get(routes::api::runtime_status))
-        .route("/api/dashboard", get(routes::api::runtime_status))
-        .route("/api/events", get(routes::api::sse_events))
-        .route("/api/providers", get(routes::api::get_providers).post(routes::api::post_provider))
-        .route("/api/providers/defaults", post(routes::api::post_provider_defaults))
-        .route("/api/providers/health", get(routes::api::get_providers_health))
-        .route("/api/stats/usage", get(routes::api::get_usage_stats))
-        .route("/api/system/metrics", get(routes::api::get_system_metrics))
-        .route("/api/system/approval-matrix", get(routes::api::get_system_approval_matrix))
-        .route("/api/system/dag-tables", get(routes::api::get_system_dag_tables))
-        .route("/api/system/coupling-table", get(routes::api::get_system_coupling_table))
-        .route("/api/system/ui-schema", get(routes::api::get_system_ui_schema))
-        .route(
-            "/api/system/policy-table",
-            get(routes::api::get_system_policy_table)
-                .put(routes::api::put_system_policy_table)
-                .delete(routes::api::delete_system_policy_table),
-        )
-        .route("/api/system/policy-audit", get(routes::api::get_system_policy_audit))
-        .route("/api/projects/{project_id}/policy-table", put(routes::api::put_project_policy_table))
-        .route("/api/system/power-mode", put(routes::api::put_system_power_mode))
-        .route("/api/safety-guard", get(routes::api::get_safety_guard).put(routes::api::put_safety_guard))
-        .route("/api/workspaces", get(routes::api::get_workspaces).post(routes::api::post_workspace))
-        .route("/api/workspaces/{id}", patch(routes::api::patch_workspace).delete(routes::api::delete_workspace))
-        .route("/api/workspaces/{id}/projects", post(routes::api::post_workspace_project))
-        .route("/api/projects/{id}", patch(routes::api::patch_project).delete(routes::api::delete_project))
-        // Agents, Memory, Bugs, Designs & Tasks core contract endpoints
-        .route("/api/agents/{key}/state", get(routes::api::get_agent_state))
-        .route("/api/agents/{key}/debug-context", get(routes::api::get_agent_debug_context))
-        .route("/api/agents/{key}/paths", get(routes::api::get_agent_paths))
-        .route("/api/memory/pending", get(routes::api::get_memory_pending))
-        .route("/api/memory/rejection-reflection/flush", post(routes::api::post_memory_rejection_reflection_flush))
-        .route("/api/bugs", get(routes::api::get_bugs).post(routes::api::post_bug))
-        .route("/api/bugs/{id}/reopen", post(routes::api::post_bug_reopen))
-        .route("/api/bugs/{id}/update", post(routes::api::post_bug_update))
-        .route("/api/designs/{design_id}/document", get(routes::api::get_design_document))
-        .route("/api/tasks", get(routes::api::list_tasks).post(routes::api::create_task))
-        .route("/api/tasks/{id}", get(routes::api::get_task))
-        .route("/api/tasks/{id}/close", post(routes::api::post_task_close))
-        .route("/api/tasks/{id}/kernel-tool", post(routes::api::post_task_kernel_tool))
-        .route("/api/tasks/{id}/approval", post(routes::api::post_task_approval))
-        .route("/api/tasks/{id}/approval/audit", post(routes::api::post_approval_audit))
-        .route("/api/tasks/{id}/audit", post(routes::api::post_task_audit))
-        .route("/api/tasks/{id}/stop", post(routes::api::stop_task))
-        .route("/api/tasks/{id}/resume", post(routes::api::resume_task))
-        .route("/api/tasks/{id}/reopen", post(routes::api::reopen_task))
-        .route("/api/tasks/{id}/steer", post(routes::api::steer_task))
-        .route("/api/tasks/{id}/journal", get(routes::api::get_journal))
-        .route("/api/chat", post(routes::api::post_chat))
-        .route("/api/chat/history", get(routes::api::get_chat_history))
-        // Static UI bundle
-        .route("/", get(routes::ui::serve_index))
-        .route("/app.js", get(routes::ui::serve_app_js))
-        .route("/styles.css", get(routes::ui::serve_styles_css))
-        .route("/updates/{file}", get(routes::ui::serve_update_artifact))
+    let main_router = HTTP_PROTOCOL_ROUTE_TABLE
+        .iter()
+        .fold(Router::new(), |router, row| router.route(row.path, (row.router)()))
         .fallback(routes::ui::serve_ui_fallback)
         .with_state(state.clone())
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024));
@@ -170,7 +178,36 @@ mod tests {
     use super::*;
     use ha_config::{resolve_kernel_config, ConfigOverrides};
     use serde_json::{json, Value};
+    use std::collections::BTreeSet;
     use std::fs;
+
+    #[test]
+    fn http_protocol_route_table_paths_are_unique_and_ablate_legacy_duplicates() {
+        let mut seen = BTreeSet::new();
+        for row in HTTP_PROTOCOL_ROUTE_TABLE {
+            assert!(
+                seen.insert(row.path),
+                "duplicate route path `{}` in HTTP_PROTOCOL_ROUTE_TABLE",
+                row.path
+            );
+        }
+        for ablated in [
+            "/api/bugs/{id}/reopen",
+            "/api/bugs/{id}/update",
+            "/api/tasks/{id}/close",
+            "/api/tasks/{id}/approval",
+            "/api/tasks/{id}/approval/audit",
+            "/api/tasks/{id}/audit",
+            "/api/tasks/{id}/stop",
+            "/api/tasks/{id}/resume",
+            "/api/tasks/{id}/reopen",
+        ] {
+            assert!(
+                !seen.contains(ablated),
+                "legacy duplicate endpoint `{ablated}` must remain ablated in favor of /api/op/{{resource}}/{{id}}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn serves_http_api_and_static_ui_end_to_end() {

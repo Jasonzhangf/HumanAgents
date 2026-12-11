@@ -59,33 +59,106 @@ test('gate_no_hardcoded_identities: crates/ business code, prompts, and UI have 
   assert.deepEqual(violations, [], `Found raw identity/role suffix or legacy prototype literals:\n${violations.join('\n')}`);
 });
 
-test('gate_ui_server_route_parity: every /api/ endpoint in docs/ui/api/client.js is registered in ha-server', () => {
+test('gate_ui_server_route_parity: every /api/ endpoint in docs/ui/api/client.js and crates/ production HTTP callers is registered in ha-server', () => {
   const clientSrc = fs.readFileSync(path.join(ROOT, 'docs/ui/api/client.js'), 'utf8');
-  const serverSrc = fs.readFileSync(path.join(ROOT, 'crates/ha-server/src/lib.rs'), 'utf8');
+  const serverSrc = stripRustTests(fs.readFileSync(path.join(ROOT, 'crates/ha-server/src/lib.rs'), 'utf8'));
+  const resourceOpSrc = stripRustTests(fs.readFileSync(path.join(ROOT, 'crates/ha-server/src/routes/resource_op.rs'), 'utf8'));
+  const queryTableSrc = stripRustTests(fs.readFileSync(path.join(ROOT, 'crates/ha-server/src/routes/query_table.rs'), 'utf8'));
+
+  const validOpResources = new Set(
+    [...resourceOpSrc.matchAll(/op_row\(\s*"([^."]+)\.[^"]+"/g)].map((m) => m[1]),
+  );
+  const validQueryResources = new Set(
+    [...queryTableSrc.matchAll(/q_row\(\s*"([^."]+)\.[^"]+"/g)].map((m) => m[1]),
+  );
+
   const normalize = (p) => p
     .replace(/\$\{[^}]*\?[^}]*\}?$/g, '')
     .split('?')[0]
     .replace(/\$\{qs\}$/, '')
     .replace(/\$\{[^}]+\}/g, '{}')
-    .replace(/\{[^}]+\}/g, '{}')
+    .replace(/\{[^}*]+\}/g, '{}')
+    .replace(/\{\*[^}]+\}/g, '{*}')
     .replace(/\/+$/, '');
 
-  const serverRoutes = new Set(
-    [...serverSrc.matchAll(/"(\/api\/[^"]+)"/g)].map((m) => normalize(m[1])),
-  );
-  const clientMatches = [...clientSrc.matchAll(/['"`](\/api\/[^'"`]+)['"`]/g)].map((m) => m[1]);
+  const rawServerPatterns = [...serverSrc.matchAll(/"(\/api\/[^"]+)"/g)].map((m) => normalize(m[1]));
+  const splitSegs = (p) => p.split('/').filter(Boolean);
+  const parsedServerRoutes = rawServerPatterns.map(splitSegs);
+
+  const matchesServerRoute = (normPath) => {
+    const proxyMatch = normPath.match(/^(\/api\/nodes\/[^/]+\/proxy)(\/api\/.+)$/);
+    if (proxyMatch) {
+      return matchesServerRoute(`${proxyMatch[1]}/probe`) && matchesServerRoute(proxyMatch[2]);
+    }
+    const segs = splitSegs(normPath);
+    if (segs[0] === 'api' && segs[1] === 'op' && segs.length === 4 && segs[2] !== '{}') {
+      if (!validOpResources.has(segs[2])) return false;
+    }
+    if (segs[0] === 'api' && segs[1] === 'query' && segs.length === 4 && segs[2] !== '{}') {
+      if (!validQueryResources.has(segs[2])) return false;
+    }
+    return parsedServerRoutes.some((pat) => {
+      for (let i = 0; i < pat.length; i += 1) {
+        if (pat[i] === '{*}') return segs.length >= pat.length;
+        if (i >= segs.length) return false;
+        if (pat[i] === '{}') continue;
+        if (pat[i] !== segs[i]) return false;
+      }
+      return segs.length === pat.length;
+    });
+  };
+
+  // Negative self-proofs: drifted routes, ablated legacy duplicates, and unregistered op resources must fail closed
+  for (const forbiddenRoute of [
+    '/api/agents/comm',
+    '/api/agents/global%3Aceo/comm',
+    '/api/op/nonexistent_resource/123',
+    '/api/bugs/{}/reopen',
+    '/api/bugs/{}/update',
+    '/api/tasks/{}/close',
+    '/api/tasks/{}/stop',
+    '/api/tasks/{}/resume',
+    '/api/tasks/{}/reopen',
+    '/api/tasks/{}/audit',
+    '/api/tasks/{}/approval',
+    '/api/tasks/{}/approval/audit',
+  ]) {
+    assert.equal(matchesServerRoute(forbiddenRoute), false, `route ${forbiddenRoute} must not be registered`);
+  }
+
   const missing = [];
+  const clientMatches = [...clientSrc.matchAll(/['"`](\/api\/[^'"`]+)['"`]/g)].map((m) => m[1]);
   for (const raw of clientMatches) {
     const norm = normalize(raw);
-    const proxyMatch = norm.match(/^(\/api\/nodes\/\{\}\/proxy)(\/api\/.+)$/);
-    const coveredByProxy = Boolean(
-      proxyMatch
-      && serverRoutes.has(`${proxyMatch[1]}/{}`)
-      && serverRoutes.has(proxyMatch[2]),
-    );
-    if (!serverRoutes.has(norm) && !coveredByProxy) missing.push(`${raw} (normalized: ${norm})`);
+    if (!matchesServerRoute(norm)) missing.push(`docs/ui/api/client.js: ${raw} (normalized: ${norm})`);
   }
-  assert.deepEqual(missing, [], `UI api/client.js calls routes missing from ha-server:\n${missing.join('\n')}`);
+
+  // Scan all Rust production HTTP callers in ha-runtime and ha-server
+  const rustProdFiles = [
+    ...walkFiles(path.join(ROOT, 'crates/ha-runtime/src'), ['.rs']),
+    ...walkFiles(path.join(ROOT, 'crates/ha-server/src'), ['.rs']),
+  ];
+  for (const file of rustProdFiles) {
+    const rel = path.relative(ROOT, file).replace(/\\/g, '/');
+    if (rel === 'crates/ha-server/src/lib.rs' || rel.endsWith('_tests.rs')) continue;
+    const prod = stripRustTests(fs.readFileSync(file, 'utf8'));
+    const lines = prod.split('\n');
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      const trimmed = line.trimStart();
+      if (trimmed.startsWith('//') || trimmed.includes(':3333/api/')) continue;
+      for (const m of line.matchAll(/"(?:https?:\/\/[^"/]+|\{[^}]+\})?(\/api\/[^"\s`]+)"/g)) {
+        const raw = m[1];
+        if (raw === '/api/' || raw.endsWith('/proxy')) continue;
+        const norm = normalize(raw);
+        if (!matchesServerRoute(norm)) {
+          missing.push(`${rel}:${i + 1}: ${raw} (normalized: ${norm})`);
+        }
+      }
+    }
+  }
+
+  assert.deepEqual(missing, [], `Found /api/ callers missing from ha-server route table:\n${missing.join('\n')}`);
 });
 
 test('gate_ui_architecture_and_semantics: UI is layered into api/state/operators/components/views without fetch outside api/client.js, suffix hardcoding, or decorative blue', async () => {

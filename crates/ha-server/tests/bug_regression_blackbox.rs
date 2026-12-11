@@ -155,7 +155,8 @@ async fn blackbox_bug_0025_explicit_only_inbound_and_guarded_resume_and_metering
         "fixture must be terminal before the resume attempt"
     );
     let resume_resp = client
-        .post(format!("{base}/api/tasks/{task_id}/resume"))
+        .post(format!("{base}/api/op/task/{task_id}"))
+        .json(&json!({ "op": "resume" }))
         .send()
         .await
         .unwrap();
@@ -220,8 +221,9 @@ async fn blackbox_bug_0005_manager_approval_reject_preserves_task_contract() {
 
     // Manager (`p2:explicit`) rejects ONLY the permission request via HTTP API
     let resp = client
-        .post(format!("{base}/api/tasks/{tid}/approval"))
+        .post(format!("{base}/api/op/task/{tid}"))
         .json(&json!({
+            "op": "approve",
             "decision": "reject",
             "actor": "p2:explicit",
             "note": "只在本项目内查询，不要访问外部路径"
@@ -232,9 +234,9 @@ async fn blackbox_bug_0005_manager_approval_reject_preserves_task_contract() {
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
     let body: Value = resp.json().await.unwrap();
     // Task MUST NOT be closed as failed; contract stays alive and pendingApproval is cleared
-    assert_ne!(body["snapshot"]["stage"].as_str(), Some("closed"));
-    assert_ne!(body["snapshot"]["status"].as_str(), Some("failed"));
-    assert!(body["snapshot"]["pendingApproval"].is_null());
+    assert_ne!(body["task"]["snapshot"]["stage"].as_str(), Some("closed"));
+    assert_ne!(body["task"]["snapshot"]["status"].as_str(), Some("failed"));
+    assert!(body["task"]["snapshot"]["pendingApproval"].is_null());
 
     handle.abort();
     let _ = fs::remove_dir_all(&dir);
@@ -278,10 +280,10 @@ async fn blackbox_bug_cli_http_lifecycle_create_list_close_reopen() {
         .iter()
         .any(|b| b["bugId"] == bug_id));
 
-    // 3. Close bug via POST /api/bugs/{id}/update
+    // 3. Close bug via POST /api/op/bug/{id}
     let closed: Value = client
-        .post(format!("{base}/api/bugs/{bug_id}/update"))
-        .json(&json!({ "status": "closed", "note": "fixed and verified" }))
+        .post(format!("{base}/api/op/bug/{bug_id}"))
+        .json(&json!({ "op": "update", "status": "closed", "note": "fixed and verified" }))
         .send()
         .await
         .unwrap()
@@ -291,10 +293,10 @@ async fn blackbox_bug_cli_http_lifecycle_create_list_close_reopen() {
     assert_eq!(closed["ok"], true);
     assert_eq!(closed["bug"]["status"], "closed");
 
-    // 4. Reopen bug via POST /api/bugs/{id}/reopen
+    // 4. Reopen bug via POST /api/op/bug/{id}
     let reopened: Value = client
-        .post(format!("{base}/api/bugs/{bug_id}/reopen"))
-        .json(&json!({ "reason": "regression check" }))
+        .post(format!("{base}/api/op/bug/{bug_id}"))
+        .json(&json!({ "op": "reopen", "reason": "regression check" }))
         .send()
         .await
         .unwrap()
@@ -704,8 +706,8 @@ async fn blackbox_bug_0025_all_inbound_routes_share_one_role_gate() {
     let seed_id = seeded.snapshot.task_id.clone();
 
     let audit_resp = client
-        .post(format!("{base}/api/tasks/{seed_id}/audit"))
-        .json(&json!({ "focus": "check" }))
+        .post(format!("{base}/api/op/task/{seed_id}"))
+        .json(&json!({ "op": "audit", "focus": "check" }))
         .send()
         .await
         .unwrap();
@@ -761,8 +763,8 @@ async fn blackbox_bug_0025_resume_refuses_closed_task_without_journal_or_requeue
     // Drive the task to its real terminal state through the HTTP close entry, so the journal, the
     // cached snapshot and the `TaskStage::Closed` marker all come from the production funnel.
     let close_resp = client
-        .post(format!("{base}/api/tasks/{tid}/close"))
-        .json(&json!({ "actor": "p1:explicit", "note": "fixture close" }))
+        .post(format!("{base}/api/op/task/{tid}"))
+        .json(&json!({ "op": "close", "actor": "p1:explicit", "note": "fixture close" }))
         .send()
         .await
         .unwrap();
@@ -799,7 +801,8 @@ async fn blackbox_bug_0025_resume_refuses_closed_task_without_journal_or_requeue
     );
 
     let resume_resp = client
-        .post(format!("{base}/api/tasks/{tid}/resume"))
+        .post(format!("{base}/api/op/task/{tid}"))
+        .json(&json!({ "op": "resume" }))
         .send()
         .await
         .unwrap();
@@ -894,7 +897,8 @@ async fn blackbox_bug_0025_resume_accepts_non_terminal_task_and_journals_it() {
     );
 
     let resp = client
-        .post(format!("{base}/api/tasks/{tid}/resume"))
+        .post(format!("{base}/api/op/task/{tid}"))
+        .json(&json!({ "op": "resume" }))
         .send()
         .await
         .unwrap();
@@ -953,8 +957,8 @@ async fn blackbox_bug_0025_resume_refuses_terminal_task_without_side_effects() {
     // Drive the task to a terminal status through the real HTTP close entry so the journal and
     // the runtime cache stay consistent (the resume gate reads the cache).
     let close_resp = client
-        .post(format!("{base}/api/tasks/{tid}/close"))
-        .json(&json!({ "actor": "proj-resume:explicit", "note": "fixture close" }))
+        .post(format!("{base}/api/op/task/{tid}"))
+        .json(&json!({ "op": "close", "actor": "proj-resume:explicit", "note": "fixture close" }))
         .send()
         .await
         .unwrap();
@@ -997,7 +1001,8 @@ async fn blackbox_bug_0025_resume_refuses_terminal_task_without_side_effects() {
         .unwrap_or(0);
 
     let resp = client
-        .post(format!("{base}/api/tasks/{tid}/resume"))
+        .post(format!("{base}/api/op/task/{tid}"))
+        .json(&json!({ "op": "resume" }))
         .send()
         .await
         .unwrap();
@@ -1120,9 +1125,10 @@ async fn blackbox_approval_independent_audit_dispatches_reviewer_and_exposes_adv
         )
         .unwrap();
 
-    // 1. Trigger independent audit via POST /api/tasks/{id}/approval/audit
+    // 1. Trigger independent audit via POST /api/op/task/{id}
     let audit_resp = client
-        .post(format!("{base}/api/tasks/{tid}/approval/audit"))
+        .post(format!("{base}/api/op/task/{tid}"))
+        .json(&json!({ "op": "approval_audit" }))
         .send()
         .await
         .unwrap();

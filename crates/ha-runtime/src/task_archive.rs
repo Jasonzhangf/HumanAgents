@@ -632,13 +632,13 @@ impl KernelRuntime {
         {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 let client = self.client.clone();
-                let url = format!("{ceo_url}/api/agents/comm");
-                let payload = json!({
-                    "from": "system:storage-retention",
-                    "to": ha_types::DEFAULT_CEO_AGENT_KEY,
-                    "subject": subject,
-                    "body": body,
-                });
+                let (url, payload) = Self::build_remote_agent_comm_op_request(
+                    ceo_url,
+                    "system:storage-retention",
+                    ha_types::DEFAULT_CEO_AGENT_KEY,
+                    subject,
+                    body,
+                );
                 handle.spawn(async move {
                     let _ = client
                         .post(&url)

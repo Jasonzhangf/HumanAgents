@@ -338,279 +338,29 @@ impl KernelRuntime {
         });
     }
 
+    pub(crate) fn dispatch_zterm_topic_message(
+        self: &Arc<Self>,
+        topic: &str,
+        sender_dev: &str,
+        body: &Value,
+    ) -> bool {
+        let Some(row) = ZTERM_TOPIC_ROUTE_TABLE.iter().find(|r| r.topic == topic) else {
+            return false;
+        };
+        (row.handler)(self, sender_dev, body);
+        true
+    }
+
     async fn handle_zterm_inbound_record(
         self: &Arc<Self>,
         zt: &ha_operators::zterm_bridge_op::ZTermDaemonRuntime,
         rec: ZTermInboundRecord,
     ) {
-        let sender_dev = rec.sender_device_id.clone();
-        let body = &rec.envelope.body;
-        match rec.envelope.topic.as_str() {
-            ha_operators::cluster_op::CLUSTER_PROTOCOL_VERSION => {
-                if let Ok(env) =
-                    serde_json::from_value::<ha_operators::cluster_op::ClusterEnvelope>(body.clone())
-                {
-                    let _ = self.receive_cluster_envelope(env);
-                }
-            }
-            ha_operators::cluster_op::CLUSTER_TICKET_DISPATCH_PROTOCOL => {
-                if let Ok(dispatch) = serde_json::from_value::<
-                    ha_operators::cluster_op::ClusterTicketDispatch,
-                >(body.clone())
-                {
-                    let _ = self.receive_cross_machine_ticket_dispatch(dispatch);
-                }
-            }
-            ha_operators::cluster_op::CLUSTER_TICKET_REPORT_PROTOCOL => {
-                if let Ok(report) = serde_json::from_value::<
-                    ha_operators::cluster_op::ClusterTicketReport,
-                >(body.clone())
-                {
-                    let _ = self.receive_cross_machine_ticket_report(report);
-                }
-            }
-            "qqbot.send" => {
-                let text = body.get("text").and_then(|v| v.as_str()).map(ToString::to_string);
-                let image_path = body.get("imagePath").and_then(|v| v.as_str()).map(ToString::to_string);
-                let file_path = body.get("filePath").and_then(|v| v.as_str()).map(ToString::to_string);
-                let file_name = body.get("fileName").and_then(|v| v.as_str()).map(ToString::to_string);
-                let rt = Arc::clone(self);
-                tokio::spawn(async move {
-                    let _ = rt
-                        .qqbot_send(
-                            text.as_deref(),
-                            image_path.as_deref(),
-                            file_path.as_deref(),
-                            file_name.as_deref(),
-                        )
-                        .await;
-                });
-            }
-            "qqbot.inbound" => {
-                if let Ok(payload) = serde_json::from_value::<crate::qqbot::QqbotInboundPayload>(body.clone()) {
-                    let rt = Arc::clone(self);
-                    tokio::spawn(async move {
-                        let _ = rt.qqbot_receive_inbound(payload).await;
-                    });
-                }
-            }
-            "provider.error" => {
-                if let Ok(mut report) = serde_json::from_value::<
-                    crate::cluster::ProviderErrorReport,
-                >(body.clone())
-                {
-                    if report.source_node_id.trim().is_empty() {
-                        report.source_node_id = sender_dev.to_string();
-                    }
-                    let _ = self.receive_provider_error_report(report);
-                }
-            }
-            "workspace.sync" => {
-                let ws_id = body.get("workspaceId").and_then(|v| v.as_str());
-                let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let cwd = body.get("cwd").and_then(|v| v.as_str()).unwrap_or("");
-                let proj_id = body.get("projectId").and_then(|v| v.as_str());
-                let proj_name = body.get("projectName").and_then(|v| v.as_str());
-                let create_if_missing = body
-                    .get("createIfMissing")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(true);
-                if !cwd.trim().is_empty() {
-                    let _ = self.upsert_synced_workspace(
-                        ws_id,
-                        name,
-                        cwd,
-                        proj_id,
-                        proj_name,
-                        create_if_missing,
-                    );
-                }
-            }
-            "ticket.create" => {
-                let project_id = body
-                    .get("projectId")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let title = body
-                    .get("title")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("跨机器 Ticket");
-                let kind = body
-                    .get("kind")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("task");
-                let desc = body
-                    .get("description")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let bug_ctx = body
-                    .get("bugContext")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let full_desc = if bug_ctx.trim().is_empty() {
-                    desc.to_string()
-                } else {
-                    format!("{desc}{bug_ctx}")
-                };
-                let from_agent = body
-                    .get("fromAgentKey")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("remote");
-                let origin_ticket_id = body
-                    .get("originTicketId")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let remote_origin = ha_types::RemoteTicketOrigin {
-                    node_id: sender_dev.to_string(),
-                    from_agent_key: from_agent.to_string(),
-                    origin_ticket_id: origin_ticket_id.to_string(),
-                };
-                let remote_from = format!("remote:{sender_dev}:{from_agent}");
-                if !project_id.is_empty() && !self.project_exists(project_id) {
-                    if let Some(ws_cwd) = body
-                        .get("workspaceCwd")
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.trim().is_empty())
-                    {
-                        let ws_id = body.get("workspaceId").and_then(|v| v.as_str());
-                        let ws_name = body.get("workspaceName").and_then(|v| v.as_str()).unwrap_or("");
-                        let proj_name = body.get("projectName").and_then(|v| v.as_str());
-                        let _ = self.upsert_synced_workspace(
-                            ws_id,
-                            ws_name,
-                            ws_cwd,
-                            Some(project_id),
-                            proj_name,
-                            true,
-                        );
-                    }
-                }
-                if !project_id.is_empty() && self.project_exists(project_id) {
-                    let _ = self.create_structured_ticket_with_wakeup_opt(
-                        project_id,
-                        kind,
-                        title,
-                        &full_desc,
-                        None,
-                        &remote_from,
-                        None,
-                        &[],
-                        Some(remote_origin),
-                        false,
-                    );
-                }
-            }
-            kind_arm @ ("ticket.resolved" | "ticket.rejected") => {
-                let rejected = kind_arm == "ticket.rejected";
-                let origin_tkt = body
-                    .get("originTicketId")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let summary = body
-                    .get("summary")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("远端节点已结案");
-                let actor = format!("remote:{sender_dev}");
-                if !origin_tkt.is_empty() {
-                    let _ = self.resolve_or_reject_ticket(origin_tkt, &actor, rejected, summary);
-                }
-            }
-            "comm.send" => {
-                let to_agent_raw = body
-                    .get("toAgentKey")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
-                let to_agent_resolved = if let Some(ws_name) = to_agent_raw.strip_prefix("workspace:") {
-                    let q = ws_name.trim();
-                    let reg = self.gateway_workspaces();
-                    let found_pid = reg.workspaces.iter().find_map(|w| {
-                        if w.name.eq_ignore_ascii_case(q) {
-                            w.projects.first().map(|p| p.id.clone())
-                        } else {
-                            w.projects
-                                .iter()
-                                .find(|p| p.name.eq_ignore_ascii_case(q) || p.id.eq_ignore_ascii_case(q))
-                                .map(|p| p.id.clone())
-                        }
-                    });
-                    match found_pid {
-                        Some(pid) => ha_types::agent_key_for_project(&pid, ConsoleAgentRole::Explicit),
-                        None => ha_types::DEFAULT_CEO_AGENT_KEY.to_string(),
-                    }
-                } else {
-                    to_agent_raw.to_string()
-                };
-                // Enforce cross-machine encapsulation: never allow direct remote comm to `:implicit`
-                let safe_target = if ConsoleAgentRole::from_agent_key(&to_agent_resolved) == ConsoleAgentRole::Implicit {
-                    let pid = ha_types::project_id_from_agent_key(&to_agent_resolved);
-                    ha_types::agent_key_for_project(pid, ConsoleAgentRole::Explicit)
-                } else {
-                    to_agent_resolved
-                };
-                let from_agent = body
-                    .get("fromAgentKey")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("remote");
-                let subject = body
-                    .get("subject")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("跨机器消息");
-                let text = body
-                    .get("body")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let remote_from = format!("remote:{sender_dev}:{from_agent}");
-                let _ = self.send_agent_comm(&remote_from, &safe_target, subject, text);
-                self.gateway_append_chat(
-                    "user",
-                    &format!("[来自机器 {sender_dev} · {from_agent} · {subject}]\n{text}"),
-                    Some(&safe_target),
-                    None,
-                    &[],
-                );
-            }
-            ZTERM_HTTP_REQ_TOPIC => {
-                if let Ok(req) = serde_json::from_value::<ZTermHttpTunnelRequest>(body.clone()) {
-                    let rt_clone = Arc::clone(self);
-                    let reply_dev = sender_dev.clone();
-                    tokio::spawn(async move {
-                        let resp = rt_clone.execute_local_http_tunnel_request(&req).await;
-                        let payload = serde_json::to_value(&resp).unwrap_or_else(|_| json!({}));
-                        let _ = rt_clone
-                            .send_remote_envelope(
-                                &reply_dev,
-                                ZTERM_HTTP_RESP_TOPIC,
-                                payload,
-                                "best_effort",
-                            )
-                            .await;
-                    });
-                }
-            }
-            ZTERM_HTTP_RESP_TOPIC => {
-                if let Ok(resp) = serde_json::from_value::<ZTermHttpTunnelResponse>(body.clone()) {
-                    let tx = self
-                        .pending_http_tunnels
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&resp.request_id);
-                    if let Some(tx) = tx {
-                        let _ = tx.send(resp);
-                    }
-                }
-            }
-            ZTERM_SSE_SUB_TOPIC => {
-                if let Ok(sub) = serde_json::from_value::<ZTermSseTunnelSubscribe>(body.clone()) {
-                    self.handle_zterm_sse_subscribe(&sender_dev, sub);
-                }
-            }
-            ZTERM_SSE_EVENT_TOPIC => {
-                if let Ok(ev) = serde_json::from_value::<ZTermSseTunnelEvent>(body.clone()) {
-                    let _ = self.sse_tunnel_tx.send(ev);
-                }
-            }
-            _ => {}
-        }
+        self.dispatch_zterm_topic_message(
+            rec.envelope.topic.as_str(),
+            &rec.sender_device_id,
+            &rec.envelope.body,
+        );
         let _ = zterm_consume_message(&self.client, zt, &rec.message_id).await;
     }
 
@@ -821,5 +571,306 @@ impl KernelRuntime {
             .await
             .map(|_| ())
             .map_err(|e| e.to_string())
+    }
+}
+
+pub struct ZTermTopicRouteRow {
+    pub topic: &'static str,
+    pub handler: fn(&Arc<KernelRuntime>, &str, &Value),
+}
+
+const fn zterm_topic(
+    topic: &'static str,
+    handler: fn(&Arc<KernelRuntime>, &str, &Value),
+) -> ZTermTopicRouteRow {
+    ZTermTopicRouteRow { topic, handler }
+}
+
+fn zterm_str<'a>(body: &'a Value, key: &str) -> Option<&'a str> {
+    body.get(key).and_then(Value::as_str)
+}
+
+fn zterm_on_cluster_envelope(rt: &Arc<KernelRuntime>, _: &str, body: &Value) {
+    if let Ok(env) = serde_json::from_value::<ha_operators::cluster_op::ClusterEnvelope>(body.clone()) {
+        let _ = rt.receive_cluster_envelope(env);
+    }
+}
+
+fn zterm_on_ticket_dispatch(rt: &Arc<KernelRuntime>, _: &str, body: &Value) {
+    if let Ok(dispatch) = serde_json::from_value::<ha_operators::cluster_op::ClusterTicketDispatch>(body.clone()) {
+        let _ = rt.receive_cross_machine_ticket_dispatch(dispatch);
+    }
+}
+
+fn zterm_on_ticket_report(rt: &Arc<KernelRuntime>, _: &str, body: &Value) {
+    if let Ok(report) = serde_json::from_value::<ha_operators::cluster_op::ClusterTicketReport>(body.clone()) {
+        let _ = rt.receive_cross_machine_ticket_report(report);
+    }
+}
+
+fn zterm_on_qqbot_send(rt: &Arc<KernelRuntime>, _: &str, body: &Value) {
+    let text = zterm_str(body, "text").map(ToString::to_string);
+    let image_path = zterm_str(body, "imagePath").map(ToString::to_string);
+    let file_path = zterm_str(body, "filePath").map(ToString::to_string);
+    let file_name = zterm_str(body, "fileName").map(ToString::to_string);
+    let rt_clone = Arc::clone(rt);
+    tokio::spawn(async move {
+        let _ = rt_clone
+            .qqbot_send(text.as_deref(), image_path.as_deref(), file_path.as_deref(), file_name.as_deref())
+            .await;
+    });
+}
+
+fn zterm_on_qqbot_inbound(rt: &Arc<KernelRuntime>, _: &str, body: &Value) {
+    if let Ok(payload) = serde_json::from_value::<crate::qqbot::QqbotInboundPayload>(body.clone()) {
+        let rt_clone = Arc::clone(rt);
+        tokio::spawn(async move {
+            let _ = rt_clone.qqbot_receive_inbound(payload).await;
+        });
+    }
+}
+
+fn zterm_on_provider_error(rt: &Arc<KernelRuntime>, sender_dev: &str, body: &Value) {
+    if let Ok(mut report) = serde_json::from_value::<crate::cluster::ProviderErrorReport>(body.clone()) {
+        if report.source_node_id.trim().is_empty() {
+            report.source_node_id = sender_dev.to_string();
+        }
+        let _ = rt.receive_provider_error_report(report);
+    }
+}
+
+fn zterm_on_workspace_sync(rt: &Arc<KernelRuntime>, _: &str, body: &Value) {
+    let cwd = zterm_str(body, "cwd").unwrap_or("");
+    if !cwd.trim().is_empty() {
+        let _ = rt.upsert_synced_workspace(
+            zterm_str(body, "workspaceId"),
+            zterm_str(body, "name").unwrap_or(""),
+            cwd,
+            zterm_str(body, "projectId"),
+            zterm_str(body, "projectName"),
+            body.get("createIfMissing").and_then(Value::as_bool).unwrap_or(true),
+        );
+    }
+}
+
+fn zterm_on_ticket_create(rt: &Arc<KernelRuntime>, sender_dev: &str, body: &Value) {
+    let project_id = zterm_str(body, "projectId").unwrap_or("");
+    if project_id.is_empty() {
+        return;
+    }
+    if !rt.project_exists(project_id) {
+        if let Some(ws_cwd) = zterm_str(body, "workspaceCwd").filter(|s| !s.trim().is_empty()) {
+            let _ = rt.upsert_synced_workspace(
+                zterm_str(body, "workspaceId"),
+                zterm_str(body, "workspaceName").unwrap_or(""),
+                ws_cwd,
+                Some(project_id),
+                zterm_str(body, "projectName"),
+                true,
+            );
+        }
+    }
+    if !rt.project_exists(project_id) {
+        return;
+    }
+    let desc = zterm_str(body, "description").unwrap_or("");
+    let bug_ctx = zterm_str(body, "bugContext").unwrap_or("");
+    let full_desc = if bug_ctx.trim().is_empty() { desc.to_string() } else { format!("{desc}{bug_ctx}") };
+    let from_agent = zterm_str(body, "fromAgentKey").unwrap_or("remote");
+    let remote_origin = ha_types::RemoteTicketOrigin {
+        node_id: sender_dev.to_string(),
+        from_agent_key: from_agent.to_string(),
+        origin_ticket_id: zterm_str(body, "originTicketId").unwrap_or("").to_string(),
+    };
+    let _ = rt.create_structured_ticket_with_wakeup_opt(
+        project_id,
+        zterm_str(body, "kind").unwrap_or("task"),
+        zterm_str(body, "title").unwrap_or("跨机器 Ticket"),
+        &full_desc,
+        None,
+        &format!("remote:{sender_dev}:{from_agent}"),
+        None,
+        &[],
+        Some(remote_origin),
+        false,
+    );
+}
+
+fn finish_remote_ticket(rt: &Arc<KernelRuntime>, sender_dev: &str, body: &Value, rejected: bool) {
+    let origin_tkt = zterm_str(body, "originTicketId").unwrap_or("");
+    if !origin_tkt.is_empty() {
+        let summary = zterm_str(body, "summary").unwrap_or("远端节点已结案");
+        let _ = rt.resolve_or_reject_ticket(origin_tkt, &format!("remote:{sender_dev}"), rejected, summary);
+    }
+}
+
+fn zterm_on_ticket_resolved(rt: &Arc<KernelRuntime>, sender_dev: &str, body: &Value) {
+    finish_remote_ticket(rt, sender_dev, body, false);
+}
+
+fn zterm_on_ticket_rejected(rt: &Arc<KernelRuntime>, sender_dev: &str, body: &Value) {
+    finish_remote_ticket(rt, sender_dev, body, true);
+}
+
+fn zterm_on_comm_send(rt: &Arc<KernelRuntime>, sender_dev: &str, body: &Value) {
+    let to_agent_raw = zterm_str(body, "toAgentKey").unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
+    let to_agent_resolved = if let Some(ws_name) = to_agent_raw.strip_prefix("workspace:") {
+        let q = ws_name.trim();
+        let reg = rt.gateway_workspaces();
+        let found_pid = reg.workspaces.iter().find_map(|w| {
+            if w.name.eq_ignore_ascii_case(q) {
+                w.projects.first().map(|p| p.id.clone())
+            } else {
+                w.projects
+                    .iter()
+                    .find(|p| p.name.eq_ignore_ascii_case(q) || p.id.eq_ignore_ascii_case(q))
+                    .map(|p| p.id.clone())
+            }
+        });
+        match found_pid {
+            Some(pid) => ha_types::agent_key_for_project(&pid, ConsoleAgentRole::Explicit),
+            None => ha_types::DEFAULT_CEO_AGENT_KEY.to_string(),
+        }
+    } else {
+        to_agent_raw.to_string()
+    };
+    // Enforce cross-machine encapsulation: never allow direct remote comm to `:implicit`
+    let safe_target = if ConsoleAgentRole::from_agent_key(&to_agent_resolved) == ConsoleAgentRole::Implicit {
+        let pid = ha_types::project_id_from_agent_key(&to_agent_resolved);
+        ha_types::agent_key_for_project(pid, ConsoleAgentRole::Explicit)
+    } else {
+        to_agent_resolved
+    };
+    let from_agent = zterm_str(body, "fromAgentKey")
+        .or_else(|| zterm_str(body, "agentKey"))
+        .unwrap_or("remote");
+    let subject = zterm_str(body, "subject")
+        .or_else(|| zterm_str(body, "taskTitle"))
+        .unwrap_or("跨机器消息");
+    let text = zterm_str(body, "body")
+        .or_else(|| zterm_str(body, "question"))
+        .unwrap_or("");
+    let remote_from = format!("remote:{sender_dev}:{from_agent}");
+    let _ = rt.send_agent_comm(&remote_from, &safe_target, subject, text);
+    rt.gateway_append_chat(
+        "user",
+        &format!("[来自机器 {sender_dev} · {from_agent} · {subject}]\n{text}"),
+        Some(&safe_target),
+        None,
+        &[],
+    );
+}
+
+fn zterm_on_http_tunnel_req(rt: &Arc<KernelRuntime>, sender_dev: &str, body: &Value) {
+    if let Ok(req) = serde_json::from_value::<ZTermHttpTunnelRequest>(body.clone()) {
+        let rt_clone = Arc::clone(rt);
+        let reply_dev = sender_dev.to_string();
+        tokio::spawn(async move {
+            let resp = rt_clone.execute_local_http_tunnel_request(&req).await;
+            let payload = serde_json::to_value(&resp).unwrap_or_else(|_| json!({}));
+            let _ = rt_clone
+                .send_remote_envelope(&reply_dev, ZTERM_HTTP_RESP_TOPIC, payload, "best_effort")
+                .await;
+        });
+    }
+}
+
+fn zterm_on_http_tunnel_resp(rt: &Arc<KernelRuntime>, _: &str, body: &Value) {
+    if let Ok(resp) = serde_json::from_value::<ZTermHttpTunnelResponse>(body.clone()) {
+        let tx = rt
+            .pending_http_tunnels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&resp.request_id);
+        if let Some(tx) = tx {
+            let _ = tx.send(resp);
+        }
+    }
+}
+
+fn zterm_on_sse_subscribe(rt: &Arc<KernelRuntime>, sender_dev: &str, body: &Value) {
+    if let Ok(sub) = serde_json::from_value::<ZTermSseTunnelSubscribe>(body.clone()) {
+        rt.handle_zterm_sse_subscribe(sender_dev, sub);
+    }
+}
+
+fn zterm_on_sse_event(rt: &Arc<KernelRuntime>, _: &str, body: &Value) {
+    if let Ok(ev) = serde_json::from_value::<ZTermSseTunnelEvent>(body.clone()) {
+        let _ = rt.sse_tunnel_tx.send(ev);
+    }
+}
+
+// @table:routes protocol=zterm_envelope module=zterm_bridge
+pub static ZTERM_TOPIC_ROUTE_TABLE: &[ZTermTopicRouteRow] = &[
+    zterm_topic(ha_operators::cluster_op::CLUSTER_PROTOCOL_VERSION, zterm_on_cluster_envelope),
+    zterm_topic(ha_operators::cluster_op::CLUSTER_TICKET_DISPATCH_PROTOCOL, zterm_on_ticket_dispatch),
+    zterm_topic(ha_operators::cluster_op::CLUSTER_TICKET_REPORT_PROTOCOL, zterm_on_ticket_report),
+    zterm_topic("qqbot.send", zterm_on_qqbot_send),
+    zterm_topic("qqbot.inbound", zterm_on_qqbot_inbound),
+    zterm_topic("provider.error", zterm_on_provider_error),
+    zterm_topic("workspace.sync", zterm_on_workspace_sync),
+    zterm_topic("ticket.create", zterm_on_ticket_create),
+    zterm_topic("ticket.resolved", zterm_on_ticket_resolved),
+    zterm_topic("ticket.rejected", zterm_on_ticket_rejected),
+    zterm_topic("comm.send", zterm_on_comm_send),
+    zterm_topic("remote.ask_ceo", zterm_on_comm_send),
+    zterm_topic(ZTERM_HTTP_REQ_TOPIC, zterm_on_http_tunnel_req),
+    zterm_topic(ZTERM_HTTP_RESP_TOPIC, zterm_on_http_tunnel_resp),
+    zterm_topic(ZTERM_SSE_SUB_TOPIC, zterm_on_sse_subscribe),
+    zterm_topic(ZTERM_SSE_EVENT_TOPIC, zterm_on_sse_event),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn zterm_topic_route_table_is_unique_and_coerces_implicit_comm_target_to_explicit() {
+        let mut seen = BTreeSet::new();
+        for row in ZTERM_TOPIC_ROUTE_TABLE {
+            assert!(
+                seen.insert(row.topic),
+                "duplicate topic `{}` in ZTERM_TOPIC_ROUTE_TABLE",
+                row.topic
+            );
+        }
+        assert_eq!(ZTERM_TOPIC_ROUTE_TABLE.len(), 16);
+
+        let dir = std::env::temp_dir().join(format!("ha-zterm-tbl-{}", Uuid::new_v4().simple()));
+        let ws_dir = dir.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        assert!(rt.dispatch_zterm_topic_message(
+            "workspace.sync",
+            "dev-remote",
+            &json!({ "name": "synced-ws", "cwd": ws_dir.display().to_string(), "projectId": "proj-z", "projectName": "ProjZ" })
+        ));
+        assert!(rt.project_exists("proj-z"));
+
+        let implicit_target = ha_types::agent_key_for_project("proj-z", ConsoleAgentRole::Implicit);
+        let explicit_target = ha_types::agent_key_for_project("proj-z", ConsoleAgentRole::Explicit);
+        assert!(rt.dispatch_zterm_topic_message(
+            "comm.send",
+            "dev-remote",
+            &json!({
+                "toAgentKey": implicit_target,
+                "fromAgentKey": "worker",
+                "subject": "跨机同步",
+                "body": "测试封装边界"
+            })
+        ));
+        let explicit_inbox = rt.list_agent_inbox(&explicit_target);
+        assert!(!explicit_inbox.is_empty(), "remote comm to :implicit must coerce to :explicit");
+        assert!(!rt.dispatch_zterm_topic_message("unknown.topic", "dev-remote", &json!({})));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,5 +1,5 @@
 use crate::AppState;
-use axum::extract::{Path as AxumPath, Query, State};
+use axum::extract::{Query, State};
 use axum::response::Response;
 use axum::Json;
 use serde::Deserialize;
@@ -110,36 +110,3 @@ pub async fn post_bug(
             .map(|bug| json!({ "ok": true, "bug": enrich_bug_json(&bug) })),
     )
 }
-
-pub async fn post_bug_reopen(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    Json(body): Json<Value>,
-) -> Response {
-    let reason = body.get("reason").and_then(|v| v.as_str()).unwrap_or("问题复现，重新打开");
-    let evidence = body.get("evidence").and_then(|v| v.as_str());
-    let source = body.get("source").and_then(|v| v.as_str()).or(Some("user"));
-    super::json_ok_or_bad_request(
-        st.runtime
-            .reopen_bug(&id, reason, evidence, source, "user")
-            .map(|bug| json!({ "ok": true, "bug": enrich_bug_json(&bug) })),
-    )
-}
-
-pub async fn post_bug_update(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    Json(body): Json<Value>,
-) -> Response {
-    let status = body.get("status").and_then(|v| v.as_str()).and_then(ha_types::BugStatus::parse_loose);
-    let note = body.get("note").and_then(|v| v.as_str());
-    let evidence = body.get("evidence").and_then(|v| v.as_str());
-    let resolution = body.get("resolution").and_then(|v| v.as_str());
-    let linked = body.get("linkedTicketId").and_then(|v| v.as_str());
-    super::json_ok_or_bad_request(
-        st.runtime
-            .update_bug(&id, status, note, evidence, resolution, linked, "user")
-            .map(|bug| json!({ "ok": true, "bug": enrich_bug_json(&bug) })),
-    )
-}
-

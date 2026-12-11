@@ -14,6 +14,8 @@ use ha_runtime::{KernelRuntime, OrchestrationGateway};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::convert::Infallible;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio_stream::wrappers::BroadcastStream;
@@ -35,6 +37,36 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     "stats.usage",
 ];
 
+type AcpResult = Result<Value, (i64, String)>;
+type AcpFuture = Pin<Box<dyn Future<Output = AcpResult> + Send>>;
+
+#[derive(Clone, Copy)]
+pub enum AcpExec {
+    Sync(fn(&KernelRuntime, &dyn AuthPolicy, bool, &Value) -> AcpResult),
+    Async(fn(Arc<KernelRuntime>, Value) -> AcpFuture),
+}
+
+pub struct AcpMethodRow {
+    pub method: &'static str,
+    pub read_only: bool,
+    pub exec: AcpExec,
+}
+
+const fn acp_row(method: &'static str, read_only: bool, exec: AcpExec) -> AcpMethodRow {
+    AcpMethodRow { method, read_only, exec }
+}
+
+fn cluster_role_label(role: ClusterNodeRole) -> &'static str {
+    match role {
+        ClusterNodeRole::ActiveCeo => "active_ceo",
+        ClusterNodeRole::LocalPresident => "local_president",
+    }
+}
+
+fn daemon_mode_label(headless: bool) -> &'static str {
+    if headless { "headless" } else { "embedded-ui" }
+}
+
 fn detect_host_candidate_endpoints(advertise_url: Option<&str>, port: u16) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut push_unique = |url: String| {
@@ -46,8 +78,6 @@ fn detect_host_candidate_endpoints(advertise_url: Option<&str>, port: u16) -> Ve
     if let Some(adv) = advertise_url {
         push_unique(adv.to_string());
     }
-    // Collect Tailscale (100.64.0.0/10) and LAN (RFC1918) IPv4 addresses so mobile/remote clients
-    // can automatically fail over between LAN and Tailscale when switching Wi-Fi / 5G networks.
     let mut ts_ips: Vec<String> = Vec::new();
     let mut lan_ips: Vec<String> = Vec::new();
     #[cfg(unix)]
@@ -59,57 +89,49 @@ fn detect_host_candidate_endpoints(advertise_url: Option<&str>, port: u16) -> Ve
             let text = String::from_utf8_lossy(&o.stdout);
             for line in text.lines() {
                 let trimmed = line.trim();
-                let ip_candidate = if let Some(rest) = trimmed.strip_prefix("inet ") {
-                    rest.split_whitespace().next().map(|s| s.split('/').next().unwrap_or(s))
-                } else {
-                    None
-                };
-                if let Some(ip_str) = ip_candidate {
-                    if let Ok(ip) = ip_str.parse::<std::net::Ipv4Addr>() {
-                        if ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() {
-                            continue;
-                        }
-                        let oct = ip.octets();
-                        if oct[0] == 100 && (64..=127).contains(&oct[1]) {
-                            ts_ips.push(ip.to_string());
-                        } else if oct[0] == 192 && oct[1] == 168
-                            || oct[0] == 10
-                            || (oct[0] == 172 && (16..=31).contains(&oct[1]))
-                        {
-                            lan_ips.push(ip.to_string());
-                        }
+                let ip_candidate = trimmed
+                    .strip_prefix("inet ")
+                    .and_then(|rest| rest.split_whitespace().next())
+                    .map(|s| s.split('/').next().unwrap_or(s));
+                if let Some(Ok(ip)) = ip_candidate.map(str::parse::<std::net::Ipv4Addr>) {
+                    if ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() {
+                        continue;
+                    }
+                    let oct = ip.octets();
+                    if oct[0] == 100 && (64..=127).contains(&oct[1]) {
+                        ts_ips.push(ip.to_string());
+                    } else if (oct[0] == 192 && oct[1] == 168)
+                        || oct[0] == 10
+                        || (oct[0] == 172 && (16..=31).contains(&oct[1]))
+                    {
+                        lan_ips.push(ip.to_string());
                     }
                 }
             }
         }
     }
-    for ip in ts_ips {
-        push_unique(format!("http://{ip}:{port}"));
-    }
-    for ip in lan_ips {
+    for ip in ts_ips.into_iter().chain(lan_ips) {
         push_unique(format!("http://{ip}:{port}"));
     }
     out
 }
 
-pub fn build_daemon_meta(
-    runtime: &KernelRuntime,
-    auth: &dyn AuthPolicy,
-    headless: bool,
-) -> Value {
+pub fn acp_supported_methods() -> Vec<&'static str> {
+    ACP_METHOD_TABLE.iter().map(|r| r.method).collect()
+}
+
+pub fn acp_readonly_methods() -> Vec<&'static str> {
+    ACP_METHOD_TABLE.iter().filter(|r| r.read_only).map(|r| r.method).collect()
+}
+
+pub fn build_daemon_meta(runtime: &KernelRuntime, auth: &dyn AuthPolicy, headless: bool) -> Value {
     let cluster = runtime.cluster_status();
-    let role = match cluster.role {
-        ClusterNodeRole::ActiveCeo => "active_ceo",
-        ClusterNodeRole::LocalPresident => "local_president",
-    };
-    let mode = if headless { "headless" } else { "embedded-ui" };
     let adv = runtime.advertised_endpoint();
     let port = adv
         .as_deref()
         .and_then(|u| u.rsplit(':').next())
         .and_then(|p| p.trim_end_matches('/').parse::<u16>().ok())
         .unwrap_or(10086);
-    let candidate_endpoints = detect_host_candidate_endpoints(adv.as_deref(), port);
     json!({
         "ok": true,
         "service": "humanagent-daemon",
@@ -117,18 +139,20 @@ pub fn build_daemon_meta(
         "apiSemver": crate::routes::ui::BACKEND_API_SEMVER,
         "compatibleUiApiRange": crate::routes::ui::BACKEND_COMPATIBLE_UI_API_RANGE,
         "daemonVersion": env!("CARGO_PKG_VERSION"),
-        "mode": mode,
+        "mode": daemon_mode_label(headless),
         "nodeId": cluster.local_node_id,
-        "role": role,
+        "role": cluster_role_label(cluster.role),
         "activeCeoNodeId": cluster.active_ceo_node_id,
         "ceoUrl": runtime.configured_ceo_url(),
         "advertiseUrl": adv,
-        "candidateEndpoints": candidate_endpoints,
+        "candidateEndpoints": detect_host_candidate_endpoints(adv.as_deref(), port),
         "acp": {
             "protocolVersion": ACP_PROTOCOL_VERSION,
             "httpEndpoint": "/acp",
             "eventsEndpoint": "/acp/events",
             "stdioCommand": "humanagent-rs acp",
+            "methods": acp_supported_methods(),
+            "readOnlyMethods": acp_readonly_methods(),
         },
         "authMethods": auth.auth_methods(),
         "capabilities": DAEMON_CAPABILITIES,
@@ -136,8 +160,7 @@ pub fn build_daemon_meta(
 }
 
 pub async fn get_meta(State(st): State<AppState>) -> Json<Value> {
-    let headless = st.ui_root.is_none();
-    let mut meta = build_daemon_meta(&st.runtime, st.auth.as_ref(), headless);
+    let mut meta = build_daemon_meta(&st.runtime, st.auth.as_ref(), st.ui_root.is_none());
     if let Some(ref ui_root) = st.ui_root {
         meta["uiBundle"] = serde_json::to_value(crate::routes::ui::verify_ui_bundle(ui_root))
             .unwrap_or(Value::Null);
@@ -150,12 +173,135 @@ fn resolve_session_agent_key(params: &Value) -> String {
         .get("sessionId")
         .or_else(|| params.get("agentKey"))
         .or_else(|| params.get("_meta").and_then(|m| m.get("agentKey")))
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY)
         .to_string()
 }
+
+fn acp_initialize(
+    runtime: &KernelRuntime,
+    auth: &dyn AuthPolicy,
+    headless: bool,
+    _params: &Value,
+) -> AcpResult {
+    let cluster = runtime.cluster_status();
+    let ceo_url = runtime.configured_ceo_url();
+    let advertise_url = runtime.advertised_endpoint();
+    Ok(build_acp_initialize_result(
+        env!("CARGO_PKG_VERSION"),
+        daemon_mode_label(headless),
+        &cluster.local_node_id,
+        cluster_role_label(cluster.role),
+        ceo_url.as_deref(),
+        advertise_url.as_deref(),
+        auth.auth_methods(),
+        DAEMON_CAPABILITIES,
+    ))
+}
+
+fn acp_session_new(runtime: &KernelRuntime, _: &dyn AuthPolicy, _: bool, params: &Value) -> AcpResult {
+    let agent_key = resolve_session_agent_key(params);
+    let cluster = runtime.cluster_status();
+    Ok(json!({
+        "sessionId": agent_key,
+        "_meta": { "humanagent": { "nodeId": cluster.local_node_id, "agentKey": agent_key } }
+    }))
+}
+
+fn acp_session_load(runtime: &KernelRuntime, _: &dyn AuthPolicy, _: bool, params: &Value) -> AcpResult {
+    let agent_key = resolve_session_agent_key(params);
+    let proj_id = ha_types::project_id_from_agent_key(&agent_key);
+    let pid_opt = (!proj_id.is_empty()).then_some(proj_id);
+    let snapshot = runtime.unified_state_snapshot(&agent_key, pid_opt);
+    Ok(json!({ "sessionId": agent_key, "_meta": { "humanagent": snapshot } }))
+}
+
+fn acp_ha_meta(runtime: &KernelRuntime, auth: &dyn AuthPolicy, headless: bool, _: &Value) -> AcpResult {
+    Ok(build_daemon_meta(runtime, auth, headless))
+}
+
+fn acp_cluster_status(runtime: &KernelRuntime, _: &dyn AuthPolicy, _: bool, _: &Value) -> AcpResult {
+    Ok(serde_json::to_value(runtime.cluster_status()).unwrap_or_else(|_| json!({})))
+}
+
+fn acp_tasks_list(runtime: &KernelRuntime, _: &dyn AuthPolicy, _: bool, params: &Value) -> AcpResult {
+    let proj_id = params.get("projectId").and_then(Value::as_str);
+    Ok(json!({ "tasks": runtime.list_tasks(proj_id) }))
+}
+
+fn acp_session_prompt(runtime: Arc<KernelRuntime>, params: Value) -> AcpFuture {
+    Box::pin(async move {
+        let agent_key = resolve_session_agent_key(&params);
+        let Some(text) = parse_acp_prompt_text(&params) else {
+            return Err((-32602, "params.prompt text is required".into()));
+        };
+        let task_id = params
+            .get("taskId")
+            .or_else(|| params.get("_meta").and_then(|m| m.get("taskId")))
+            .and_then(Value::as_str);
+        let provider_id = params
+            .get("providerId")
+            .or_else(|| params.get("_meta").and_then(|m| m.get("providerId")))
+            .and_then(Value::as_str);
+        runtime
+            .receive_chat_with_provider(&text, Some(&agent_key), task_id, Vec::new(), provider_id, None)
+            .await
+            .map(|val| json!({ "stopReason": "end_turn", "_meta": { "humanagent": val } }))
+            .map_err(|err| (-32000, err.to_string()))
+    })
+}
+
+fn acp_session_cancel(runtime: Arc<KernelRuntime>, params: Value) -> AcpFuture {
+    Box::pin(async move {
+        let agent_key = resolve_session_agent_key(&params);
+        let reason = params.get("reason").and_then(Value::as_str).unwrap_or("acp-session-cancel");
+        let val = runtime.stop_agent_cascade(&agent_key, reason).await;
+        Ok(json!({ "cancelled": true, "sessionId": agent_key, "_meta": { "humanagent": val } }))
+    })
+}
+
+fn acp_resolve_permission(runtime: Arc<KernelRuntime>, params: Value) -> AcpFuture {
+    Box::pin(async move {
+        let Some(task_id) = params.get("taskId").and_then(Value::as_str) else {
+            return Err((-32602, "params.taskId is required".into()));
+        };
+        let decision = params
+            .get("decision")
+            .or_else(|| params.get("optionId"))
+            .and_then(Value::as_str)
+            .unwrap_or("approve");
+        let actor = params.get("actor").and_then(Value::as_str).unwrap_or("acp-client");
+        let note = params.get("note").and_then(Value::as_str);
+        let resolution = runtime
+            .resolve_task_approval_decision(task_id, decision, actor, note, ha_types::ApprovalChannel::External)
+            .await
+            .map_err(|err| (-32000, err.to_string()))?;
+        let mut val = serde_json::to_value(&resolution.task).unwrap_or_else(|_| json!({}));
+        val["decision"] = json!(resolution.outcome.decision_label());
+        if let Some(cap) = resolution.outcome.refused_capability() {
+            val["refused"] = json!(true);
+            val["capability"] = json!(cap);
+            val["reason"] = json!(cap.agent_approval_limitation());
+        }
+        Ok(val)
+    })
+}
+
+// @table:routes protocol=acp_jsonrpc module=acp
+pub static ACP_METHOD_TABLE: &[AcpMethodRow] = &[
+    acp_row("initialize", true, AcpExec::Sync(acp_initialize)),
+    acp_row("session/new", true, AcpExec::Sync(acp_session_new)),
+    acp_row("session/load", true, AcpExec::Sync(acp_session_load)),
+    acp_row("session/prompt", false, AcpExec::Async(acp_session_prompt)),
+    acp_row("session/cancel", false, AcpExec::Async(acp_session_cancel)),
+    acp_row("session/permission_response", false, AcpExec::Async(acp_resolve_permission)),
+    acp_row("ha/approval.resolve", false, AcpExec::Async(acp_resolve_permission)),
+    acp_row("ha/meta", true, AcpExec::Sync(acp_ha_meta)),
+    acp_row("ha/cluster.status", true, AcpExec::Sync(acp_cluster_status)),
+    acp_row("ha/tasks.list", true, AcpExec::Sync(acp_tasks_list)),
+];
 
 /// Single-owner ACP JSON-RPC 2.0 dispatcher shared by HTTP `POST /acp` and local stdio `humanagent-rs acp`.
 pub async fn dispatch_acp_request(
@@ -165,161 +311,16 @@ pub async fn dispatch_acp_request(
     req: JsonRpcRequest,
 ) -> JsonRpcResponse {
     let id = req.id.clone();
-    match req.method.as_str() {
-        "initialize" => {
-            let cluster = runtime.cluster_status();
-            let role = match cluster.role {
-                ClusterNodeRole::ActiveCeo => "active_ceo",
-                ClusterNodeRole::LocalPresident => "local_president",
-            };
-            let mode = if headless { "headless" } else { "embedded-ui" };
-            let ceo_url = runtime.configured_ceo_url();
-            let advertise_url = runtime.advertised_endpoint();
-            let result = build_acp_initialize_result(
-                env!("CARGO_PKG_VERSION"),
-                mode,
-                &cluster.local_node_id,
-                role,
-                ceo_url.as_deref(),
-                advertise_url.as_deref(),
-                auth.auth_methods(),
-                DAEMON_CAPABILITIES,
-            );
-            jsonrpc_ok(id, result)
-        }
-        "session/new" => {
-            let agent_key = resolve_session_agent_key(&req.params);
-            let cluster = runtime.cluster_status();
-            jsonrpc_ok(
-                id,
-                json!({
-                    "sessionId": agent_key,
-                    "_meta": {
-                        "humanagent": {
-                            "nodeId": cluster.local_node_id,
-                            "agentKey": agent_key,
-                        }
-                    }
-                }),
-            )
-        }
-        "session/load" => {
-            let agent_key = resolve_session_agent_key(&req.params);
-            let proj_id = ha_types::project_id_from_agent_key(&agent_key);
-            let pid_opt = if proj_id.is_empty() { None } else { Some(proj_id) };
-            let snapshot = runtime.unified_state_snapshot(&agent_key, pid_opt);
-            jsonrpc_ok(
-                id,
-                json!({
-                    "sessionId": agent_key,
-                    "_meta": {
-                        "humanagent": snapshot,
-                    }
-                }),
-            )
-        }
-        "session/prompt" => {
-            let agent_key = resolve_session_agent_key(&req.params);
-            let Some(text) = parse_acp_prompt_text(&req.params) else {
-                return jsonrpc_err(id, -32602, "params.prompt text is required", None);
-            };
-            let task_id = req
-                .params
-                .get("taskId")
-                .or_else(|| req.params.get("_meta").and_then(|m| m.get("taskId")))
-                .and_then(|v| v.as_str());
-            let provider_id = req
-                .params
-                .get("providerId")
-                .or_else(|| req.params.get("_meta").and_then(|m| m.get("providerId")))
-                .and_then(|v| v.as_str());
-            match runtime
-                .receive_chat_with_provider(&text, Some(&agent_key), task_id, Vec::new(), provider_id, None)
-                .await
-            {
-                Ok(val) => jsonrpc_ok(
-                    id,
-                    json!({
-                        "stopReason": "end_turn",
-                        "_meta": { "humanagent": val },
-                    }),
-                ),
-                Err(err) => jsonrpc_err(id, -32000, err.to_string(), None),
-            }
-        }
-        "session/cancel" => {
-            let agent_key = resolve_session_agent_key(&req.params);
-            let reason = req
-                .params
-                .get("reason")
-                .and_then(|v| v.as_str())
-                .unwrap_or("acp-session-cancel");
-            let val = runtime.stop_agent_cascade(&agent_key, reason).await;
-            jsonrpc_ok(
-                id,
-                json!({
-                    "cancelled": true,
-                    "sessionId": agent_key,
-                    "_meta": { "humanagent": val },
-                }),
-            )
-        }
-        "session/permission_response" | "ha/approval.resolve" => {
-            let Some(task_id) = req.params.get("taskId").and_then(|v| v.as_str()) else {
-                return jsonrpc_err(id, -32602, "params.taskId is required", None);
-            };
-            let decision = req
-                .params
-                .get("decision")
-                .or_else(|| req.params.get("optionId"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("approve");
-            let actor = req
-                .params
-                .get("actor")
-                .and_then(|v| v.as_str())
-                .unwrap_or("acp-client");
-            let note = req.params.get("note").and_then(|v| v.as_str());
-            // ACP is an external protocol: `actor` here is caller-supplied text, so it can never
-            // confer human capability authority (only `channel` does). The reject semantics are
-            // resolved from the actor's canonical role in the runtime's single gate: a Manager
-            // (`:explicit` / `:ceo`) actor may deny one permission and keep the contract alive, any
-            // other actor still terminates the task. On this channel a human-only capability request is
-            // answered with the true reason plus the only real path out (`approval.escalate`).
-            match runtime
-                .resolve_task_approval_decision(
-                    task_id,
-                    decision,
-                    actor,
-                    note,
-                    ha_types::ApprovalChannel::External,
-                )
-                .await
-            {
-                Ok(resolution) => {
-                    let mut val = serde_json::to_value(&resolution.task).unwrap_or_else(|_| json!({}));
-                    val["decision"] = json!(resolution.outcome.decision_label());
-                    if let Some(cap) = resolution.outcome.refused_capability() {
-                        val["refused"] = json!(true);
-                        val["capability"] = json!(cap);
-                        val["reason"] = json!(cap.agent_approval_limitation());
-                    }
-                    jsonrpc_ok(id, val)
-                }
-                Err(err) => jsonrpc_err(id, -32000, err.to_string(), None),
-            }
-        }
-        "ha/meta" => jsonrpc_ok(id, build_daemon_meta(runtime, auth, headless)),
-        "ha/cluster.status" => {
-            let status = runtime.cluster_status();
-            jsonrpc_ok(id, serde_json::to_value(status).unwrap_or_else(|_| json!({})))
-        }
-        "ha/tasks.list" => {
-            let proj_id = req.params.get("projectId").and_then(|v| v.as_str());
-            let tasks = runtime.list_tasks(proj_id);
-            jsonrpc_ok(id, json!({ "tasks": tasks }))
-        }
-        other => jsonrpc_err(id, -32601, format!("Method not found: {other}"), None),
+    let Some(row) = ACP_METHOD_TABLE.iter().find(|r| r.method == req.method.as_str()) else {
+        return jsonrpc_err(id, -32601, format!("Method not found: {}", req.method), None);
+    };
+    let outcome = match row.exec {
+        AcpExec::Sync(f) => f(runtime, auth, headless, &req.params),
+        AcpExec::Async(f) => f(Arc::clone(runtime), req.params).await,
+    };
+    match outcome {
+        Ok(val) => jsonrpc_ok(id, val),
+        Err((code, msg)) => jsonrpc_err(id, code, msg, None),
     }
 }
 
@@ -327,8 +328,7 @@ pub async fn post_acp_rpc(
     State(st): State<AppState>,
     Json(req): Json<JsonRpcRequest>,
 ) -> Json<JsonRpcResponse> {
-    let headless = st.ui_root.is_none();
-    Json(dispatch_acp_request(&st.runtime, st.auth.as_ref(), headless, req).await)
+    Json(dispatch_acp_request(&st.runtime, st.auth.as_ref(), st.ui_root.is_none(), req).await)
 }
 
 #[derive(Deserialize)]
@@ -373,5 +373,98 @@ pub async fn run_acp_stdio(runtime: Arc<KernelRuntime>, auth: Arc<dyn AuthPolicy
             }
             let _ = stdout.flush().await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::AllowAllPolicy;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use std::collections::BTreeSet;
+
+    #[tokio::test]
+    async fn acp_method_table_is_unique_and_dispatches_sync_async_and_errors() {
+        let mut seen = BTreeSet::new();
+        for row in ACP_METHOD_TABLE {
+            assert!(
+                seen.insert(row.method),
+                "duplicate ACP method `{}` in ACP_METHOD_TABLE",
+                row.method
+            );
+        }
+        assert_eq!(ACP_METHOD_TABLE.len(), 10);
+
+        let dir = std::env::temp_dir().join(format!("ha-acp-tbl-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            headless: Some(true),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let auth = AllowAllPolicy;
+
+        let init_resp = dispatch_acp_request(
+            &rt,
+            &auth,
+            true,
+            JsonRpcRequest {
+                jsonrpc: "2.0".into(),
+                id: Some(json!(1)),
+                method: "initialize".into(),
+                params: json!({}),
+            },
+        )
+        .await;
+        assert!(init_resp.error.is_none());
+        assert_eq!(init_resp.result.as_ref().unwrap()["protocolVersion"], 1);
+
+        let meta_resp = dispatch_acp_request(
+            &rt,
+            &auth,
+            true,
+            JsonRpcRequest {
+                jsonrpc: "2.0".into(),
+                id: Some(json!(2)),
+                method: "ha/meta".into(),
+                params: json!({}),
+            },
+        )
+        .await;
+        let acp_block = &meta_resp.result.as_ref().unwrap()["acp"];
+        assert_eq!(acp_block["methods"].as_array().unwrap().len(), 10);
+        assert!(acp_block["readOnlyMethods"].as_array().unwrap().contains(&json!("ha/tasks.list")));
+
+        let bad_perm = dispatch_acp_request(
+            &rt,
+            &auth,
+            true,
+            JsonRpcRequest {
+                jsonrpc: "2.0".into(),
+                id: Some(json!(3)),
+                method: "session/permission_response".into(),
+                params: json!({}),
+            },
+        )
+        .await;
+        assert_eq!(bad_perm.error.as_ref().unwrap().code, -32602);
+
+        let missing = dispatch_acp_request(
+            &rt,
+            &auth,
+            true,
+            JsonRpcRequest {
+                jsonrpc: "2.0".into(),
+                id: Some(json!(4)),
+                method: "nonexistent/method".into(),
+                params: json!({}),
+            },
+        )
+        .await;
+        assert_eq!(missing.error.as_ref().unwrap().code, -32601);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

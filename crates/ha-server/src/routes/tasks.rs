@@ -261,19 +261,6 @@ pub async fn get_task(
     }
 }
 
-pub async fn resume_task(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
-    match st.runtime.resume_task_by_actor(&id, "user") {
-        Ok(t) => Json(json!(t)).into_response(),
-        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
-    }
-}
-
-pub async fn reopen_task(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
-    match st.runtime.reopen_task_by_actor(&id, "user") {
-        Ok(t) => Json(json!(t)).into_response(),
-        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err.to_string() }))).into_response(),
-    }
-}
 
 #[derive(Deserialize, Default)]
 pub struct AgentStateQuery {
@@ -528,28 +515,6 @@ pub async fn post_task_kernel_tool(
     )
 }
 
-#[derive(Deserialize, Default)]
-pub struct CloseTaskBody {
-    actor: Option<String>,
-    note: Option<String>,
-}
-
-pub async fn post_task_close(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    body: Option<Json<CloseTaskBody>>,
-) -> Response {
-    let b = body.map(|j| j.0).unwrap_or_default();
-    let actor = b
-        .actor
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
-    super::json_ok_or_bad_request(
-        st.runtime
-            .close_task_by_actor(&id, &actor, b.note.as_deref())
-            .map(|t| json!({ "ok": true, "task": compact_projected_task(t) })),
-    )
-}
 
 #[derive(Deserialize)]
 pub struct ChatHistoryQuery {
@@ -634,51 +599,6 @@ pub async fn get_chat_history(
     )
 }
 
-#[derive(Deserialize, Default)]
-pub struct AuditTaskBody {
-    #[serde(rename = "focus")]
-    focus: Option<String>,
-}
-
-pub async fn post_task_audit(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    body: Option<Json<AuditTaskBody>>,
-) -> Response {
-    let focus = body.and_then(|b| b.0.focus);
-    let anchored_bug_ids = st.runtime.resolve_bug_ids_for_task(&id);
-    super::json_created_or_bad_request(
-        st.runtime
-            .create_task_audit(&id, focus.as_deref())
-            .map(|task| json!({ "ok": true, "task": task, "anchoredBugIds": anchored_bug_ids })),
-    )
-}
-
-#[derive(Deserialize, Default)]
-pub struct StopBody {
-    reason: Option<String>,
-}
-
-pub async fn stop_task(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    body: Option<Json<StopBody>>,
-) -> Response {
-    let reason = body.and_then(|b| b.0.reason).unwrap_or_else(|| "operator-stop".into());
-    match st.runtime.stop_task(&id, &reason).await {
-        Ok(t) => Json(json!(t)).into_response(),
-        Err(ha_types::KernelError::UnknownTask(tid)) => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": format!("unknown task: {tid}") })),
-        )
-            .into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": err.to_string() })),
-        )
-            .into_response(),
-    }
-}
 
 #[derive(Deserialize)]
 pub struct SteerBody {

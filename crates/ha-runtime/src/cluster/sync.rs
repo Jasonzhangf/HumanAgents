@@ -655,24 +655,23 @@ impl KernelRuntime {
         let body = format!(
             "来源节点：{source_node_id}\n来源 Agent：{agent_key}\n远端任务：{task_id}\n\n请示内容：\n{question}{opts_block}\n\n请全局 CEO 按紧急程度自主裁决并回复/处置；做出决策后向用户简短汇报，仅在确实紧急或无法自决时再通知询问用户。"
         );
-        let task_id_owned = task_id.to_string();
-        let task_title_owned = task_title.to_string();
+        let remote_sender = format!("remote:{source_node_id}:{agent_key}");
         let agent_key_owned = agent_key.to_string();
-        let question_owned = question.to_string();
-        let options_owned = options.to_vec();
         let rt = Arc::clone(self);
         tokio::spawn(async move {
             if let Some(base_url) = ceo_http_url {
-                let url = format!("{base_url}/api/agents/global%3Aceo/comm");
+                let (url, payload) = Self::build_remote_agent_comm_op_request(
+                    &base_url,
+                    &remote_sender,
+                    ha_types::DEFAULT_CEO_AGENT_KEY,
+                    &subject,
+                    &body,
+                );
                 if let Ok(resp) = rt
                     .client
                     .post(&url)
                     .timeout(std::time::Duration::from_secs(8))
-                    .json(&json!({
-                        "toAgentKey": ha_types::DEFAULT_CEO_AGENT_KEY,
-                        "subject": subject,
-                        "body": body,
-                    }))
+                    .json(&payload)
                     .send()
                     .await
                 {
@@ -685,20 +684,82 @@ impl KernelRuntime {
                 let _ = rt
                     .send_remote_envelope(
                         &ceo_id,
-                        "remote.ask_ceo",
+                        "comm.send",
                         json!({
-                            "sourceNodeId": source_node_id,
-                            "taskId": task_id_owned,
-                            "taskTitle": task_title_owned,
-                            "agentKey": agent_key_owned,
-                            "question": question_owned,
-                            "options": options_owned,
+                            "toAgentKey": ha_types::DEFAULT_CEO_AGENT_KEY,
+                            "fromAgentKey": agent_key_owned,
+                            "subject": subject,
+                            "body": body,
                         }),
                         "durable_queue",
                     )
                     .await;
             }
         });
+    }
+
+    pub(crate) fn build_remote_agent_comm_op_request(
+        base_url: &str,
+        from_agent_key: &str,
+        to_agent_key: &str,
+        subject: &str,
+        body: &str,
+    ) -> (String, Value) {
+        let mut encoded_from = String::with_capacity(from_agent_key.len() + 8);
+        for b in from_agent_key.bytes() {
+            match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    encoded_from.push(b as char);
+                }
+                _ => encoded_from.push_str(&format!("%{b:02X}")),
+            }
+        }
+        let base = base_url.trim().trim_end_matches('/');
+        let url = format!("{base}/api/op/agent/{encoded_from}");
+        let payload = json!({
+            "op": "comm",
+            "toAgentKey": to_agent_key,
+            "subject": subject,
+            "body": body,
+        });
+        (url, payload)
+    }
+}
+
+#[cfg(test)]
+mod sync_route_tests {
+    use super::*;
+
+    #[test]
+    fn remote_agent_comm_op_request_targets_unified_resource_op_route() {
+        let (url, payload) = KernelRuntime::build_remote_agent_comm_op_request(
+            "https://ceo.humanagent.internal/",
+            "remote:node-a:proj-1:implicit",
+            ha_types::DEFAULT_CEO_AGENT_KEY,
+            "请示",
+            "需要裁决",
+        );
+        assert_eq!(
+            url,
+            "https://ceo.humanagent.internal/api/op/agent/remote%3Anode-a%3Aproj-1%3Aimplicit"
+        );
+        assert_eq!(payload["op"], "comm");
+        assert_eq!(payload["toAgentKey"], ha_types::DEFAULT_CEO_AGENT_KEY);
+        assert_eq!(payload["subject"], "请示");
+        assert_eq!(payload["body"], "需要裁决");
+
+        let (storage_url, storage_payload) = KernelRuntime::build_remote_agent_comm_op_request(
+            "https://ceo.humanagent.internal",
+            "system:storage-retention",
+            ha_types::DEFAULT_CEO_AGENT_KEY,
+            "存储告警",
+            "超过阈值",
+        );
+        assert_eq!(
+            storage_url,
+            "https://ceo.humanagent.internal/api/op/agent/system%3Astorage-retention"
+        );
+        assert_eq!(storage_payload["op"], "comm");
     }
 }
 

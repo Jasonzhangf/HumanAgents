@@ -5,8 +5,8 @@
 //!    every raw JSON request (`tools`, `input`, `model`) and returns scripted Responses payloads.
 //! 2. A real `ha-server` HTTP router (`build_router`) configured with `provider_mode = "responses"`,
 //!    exercising the FULL live inference pipeline strictly through public HTTP endpoints:
-//!    `POST /api/providers`, `POST /api/tasks`, `GET /api/tasks/{id}`, `POST /api/tasks/{id}/stop`,
-//!    `POST /api/tasks/{id}/resume`, `POST /api/tasks/{id}/reopen`.
+//!    `POST /api/providers`, `POST /api/tasks`, `GET /api/tasks/{id}`, and `POST /api/op/task/{id}`
+//!    (`stop`, `resume`, `reopen`, `archive`, `unarchive`).
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -520,13 +520,14 @@ async fn blackbox_turn_fsm_stop_releases_active_and_reopen_completes_cleanly() {
         .await
         .expect("task must reach mock LLM");
 
-    // Stop the task via public HTTP API
+    // Stop the task via unified public HTTP op API
     let stop_resp = client
-        .post(format!("{base}/api/tasks/{tid}/stop"))
+        .post(format!("{base}/api/op/task/{tid}"))
+        .json(&json!({ "op": "stop" }))
         .send()
         .await
         .unwrap();
-    assert!(stop_resp.status().is_success(), "POST /stop must succeed");
+    assert!(stop_resp.status().is_success(), "POST /api/op/task stop must succeed");
 
     let stopped_body = await_task_status(&client, &base, &tid, &["stopped"], Duration::from_secs(5)).await;
     assert_eq!(stopped_body["task"]["boardLane"], "completed");
@@ -541,17 +542,19 @@ async fn blackbox_turn_fsm_stop_releases_active_and_reopen_completes_cleanly() {
     assert!(!is_enabled("resume"), "stopped task must advertise resume=false");
     assert!(is_enabled("reopen"), "stopped task must advertise reopen=true");
 
-    // BUG-0025: /resume MUST return 400 on stopped task
+    // BUG-0025: resume MUST return 400 on stopped task
     let resume_resp = client
-        .post(format!("{base}/api/tasks/{tid}/resume"))
+        .post(format!("{base}/api/op/task/{tid}"))
+        .json(&json!({ "op": "resume" }))
         .send()
         .await
         .unwrap();
     assert_eq!(resume_resp.status(), StatusCode::BAD_REQUEST);
 
-    // Explicit /reopen MUST succeed, re-enter the turn loop cleanly (active was released!), and finish Succeeded
+    // Explicit reopen MUST succeed, re-enter the turn loop cleanly (active was released!), and finish Succeeded
     let reopen_resp = client
-        .post(format!("{base}/api/tasks/{tid}/reopen"))
+        .post(format!("{base}/api/op/task/{tid}"))
+        .json(&json!({ "op": "reopen" }))
         .send()
         .await
         .unwrap();
@@ -729,7 +732,8 @@ async fn blackbox_table_engine_gates_archive_stop_and_steer_across_live_and_term
 
     // 2) Stopping the live task succeeds (200) -> transitions to Stopped
     let stop1 = client
-        .post(format!("{base}/api/tasks/{tid}/stop"))
+        .post(format!("{base}/api/op/task/{tid}"))
+        .json(&json!({ "op": "stop" }))
         .send()
         .await
         .unwrap();
@@ -738,7 +742,8 @@ async fn blackbox_table_engine_gates_archive_stop_and_steer_across_live_and_term
 
     // 3) Stopping an ALREADY Stopped task MUST be rejected (400) by table_engine
     let stop2 = client
-        .post(format!("{base}/api/tasks/{tid}/stop"))
+        .post(format!("{base}/api/op/task/{tid}"))
+        .json(&json!({ "op": "stop" }))
         .send()
         .await
         .unwrap();

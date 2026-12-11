@@ -109,7 +109,15 @@ fn not_found_or_ok(res: Result<Option<Value>, impl std::fmt::Display>, not_found
 fn op_task_stop(st: AppState, id: String, body: Value) -> RouteFuture {
     Box::pin(async move {
         let reason = opt_str(&body, "reason").unwrap_or("operator-stop").to_string();
-        super::json_ok_or_bad_request(st.runtime.stop_task(&id, &reason).await.map(|t| json!(t)))
+        match st.runtime.stop_task(&id, &reason).await {
+            Ok(t) => Json(json!(t)).into_response(),
+            Err(ha_types::KernelError::UnknownTask(tid)) => (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "error": format!("unknown task: {tid}") })),
+            )
+                .into_response(),
+            Err(err) => super::json_ok_or_bad_request::<String>(Err(err.to_string())),
+        }
     })
 }
 
@@ -167,11 +175,16 @@ fn op_task_audit_rework(st: &AppState, id: &str, body: &Value) -> Result<Value, 
 fn op_task_approve(st: AppState, id: String, body: Value) -> RouteFuture {
     Box::pin(async move {
         let decision = opt_str(&body, "decision").unwrap_or("").to_string();
-        let actor = opt_str(&body, "actor").unwrap_or("human").to_string();
+        let actor = opt_trimmed(&body, "actor").unwrap_or("human").to_string();
+        let channel = if actor.eq_ignore_ascii_case("human") {
+            ApprovalChannel::Human
+        } else {
+            ApprovalChannel::Agent
+        };
         let note = opt_str(&body, "note").map(String::from);
         match st
             .runtime
-            .resolve_task_approval_decision(&id, &decision, &actor, note.as_deref(), ApprovalChannel::Human)
+            .resolve_task_approval_decision(&id, &decision, &actor, note.as_deref(), channel)
             .await
         {
             Ok(res) => Json(json!({
