@@ -338,8 +338,9 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 && t.linked_task_id.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true)))
     });
     let effective_tid = bound_tid.or_else(|| active_holder_ticket.map(|t| t.ticket_id.as_str()));
-    let linked_ticket_for_bug = active_holder_ticket
-        .or_else(|| bound_tid.and_then(|btid| all_proj_tickets.iter().find(|t| t.ticket_id == btid)));
+    // Strictly require an ACTIVE (non-terminal) holder ticket; NEVER resurrect an already-closed
+    // historical ticket (`Resolved` / `Rejected`) to trap `turn.end` in `HA-ERR-GATE-003`.
+    let linked_ticket_for_bug = active_holder_ticket;
     let has_unresolved_bug_without_implicit_driver = if holder_turn_policy.blocks_unresolved_bug_on_turn_end
         && !has_inflight
     {

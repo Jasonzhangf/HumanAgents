@@ -195,8 +195,9 @@ pub struct TurnEndConservationRule {
 /// @table:decisions object=CrossObjectExit module=cross_object_lifecycle
 /// Single exhaustive decision table for `turn.end` execution-authority conservation.
 /// Enforces BOTH task-ticket conservation AND Bug-Ticket-Implicit driver conservation:
-/// an Explicit Agent carrying an unresolved Bug CANNOT stop (`turn.end`) while no Implicit
-/// Agent / downstream Ticket is running, even when `has_agent_creator == true` or `is_closed == true`.
+/// an Explicit Agent carrying an ACTIVE non-terminal Ticket (`has_active_ticket == true`)
+/// tied to an unresolved Bug CANNOT stop (`turn.end`) while no Implicit Agent / downstream
+/// Ticket is running; already-terminal historical tickets NEVER trigger `HA-ERR-GATE-003`.
 pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
     TurnEndConservationRule {
         should_rollback: Some(true),
@@ -247,12 +248,12 @@ pub const TURN_END_CONSERVATION_TABLE: &[TurnEndConservationRule] = &[
         is_closed: None,
         has_parent_or_subagent: Some(false),
         has_agent_creator: None,
-        has_active_ticket: None,
+        has_active_ticket: Some(true),
         has_inflight_delegations: Some(false),
         has_unresolved_bug_without_implicit_driver: Some(true),
         verdict: CrossObjectVerdict::Deny,
         error_code: Some(super::error_catalog::AgentErrorCode::BugTicketConservationBlocksTurnEnd),
-        reason: "[CrossObjectTable Bug-Ticket 守恒拒绝停机] 当前显式 Agent 名下仍挂有未解决的 Bug，且没有任何隐式 Agent 或下游活跃 Ticket 在运行。严禁仅汇报进度就结案停机；必须先拆解并派发下一步 Ticket 给隐式 Agent，或显式调用 ask.user 请人类拍板。",
+        reason: "[CrossObjectTable Bug-Ticket 守恒拒绝停机] 当前显式 Agent 名下仍有未结案的活跃 Ticket 关联未解决的 Bug，且没有任何隐式 Agent 或下游活跃 Ticket 在运行。严禁仅发 user.reply 宣称等待裁决、严禁伪造空转待命 Ticket 绕过门禁；必须拆解并派发真实下一步 Ticket 给隐式 Agent，或若确需人类拍板必须显式调用 ask.user（填满 6 项审批要素与可执行选项）移交人类审批。",
     },
     TurnEndConservationRule {
         should_rollback: Some(false),
@@ -1171,6 +1172,7 @@ mod tests {
                                         let bug_driver_deny = !should_rollback
                                             && !is_design_agent
                                             && !has_parent_or_subagent
+                                            && has_active_ticket
                                             && !has_inflight_delegations
                                             && has_unresolved_bug_without_implicit_driver;
                                         let top_level_no_deleg = !should_rollback
@@ -1196,6 +1198,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn closed_historical_ticket_never_triggers_bug_conservation_deadlock() {
+        let closed_ticket_res = evaluate_turn_end_conservation_table(TurnEndConservationFacts {
+            should_rollback: false,
+            is_design_agent: false,
+            outcome_is_succeeded: true,
+            is_closed: true,
+            has_parent_or_subagent: false,
+            has_agent_creator: false,
+            has_active_ticket: false,
+            active_ticket_id: None,
+            has_inflight_delegations: false,
+            has_unresolved_bug_without_implicit_driver: true,
+        });
+        assert!(
+            closed_ticket_res.is_ok(),
+            "terminal historical ticket must NEVER trigger HA-ERR-GATE-003 deadlock: {closed_ticket_res:?}"
+        );
+
+        let active_ticket_err = evaluate_turn_end_conservation_table(TurnEndConservationFacts {
+            should_rollback: false,
+            is_design_agent: false,
+            outcome_is_succeeded: true,
+            is_closed: true,
+            has_parent_or_subagent: false,
+            has_agent_creator: false,
+            has_active_ticket: true,
+            active_ticket_id: Some("tkt-active-1"),
+            has_inflight_delegations: false,
+            has_unresolved_bug_without_implicit_driver: true,
+        })
+        .unwrap_err();
+        assert!(active_ticket_err.contains("HA-ERR-GATE-003"));
     }
 
     #[test]

@@ -422,9 +422,8 @@ pub(super) fn op_ask_user(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             ..Default::default()
         },
     )?;
-    let q = ctx.args.trimmed("question").ok_or(
-        "ask.user 缺少必填参数 question：所有人类审批/提问内容必须由显式 Agent 明确填写，框架不做自动补全。",
-    )?;
+    let formatted_q =
+        ha_operators::escalation_op::validate_and_format_human_approval_brief(ctx.args.0)?;
     let multi_select = ctx
         .args
         .alias_bool_or(&["multiSelect", "isMultiSelect", "multi_select"], false);
@@ -432,7 +431,7 @@ pub(super) fn op_ask_user(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         .escalate_task_blocked_with_options_ex(
             ctx.task_id,
             ha_types::ApprovalKind::Feedback,
-            q,
+            &formatted_q,
             &options,
             ctx.holder,
             multi_select,
@@ -441,7 +440,7 @@ pub(super) fn op_ask_user(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         .map_err(|e| e.to_string())?;
     ok_json(json!({
         "waiting": true,
-        "question": q,
+        "question": formatted_q,
         "options": options,
         "multiSelect": multi_select,
     }))

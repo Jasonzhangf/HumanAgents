@@ -829,9 +829,33 @@ async fn gate_ready_for_review_wakes_creator_and_ask_user_options() {
     let report2 = rt.inspect_task_anomalies();
     assert!(report2["wokenReviewers"].as_array().unwrap().is_empty(), "review wakeup must be idempotent");
 
-    // 2. ask.user with structured options populates pendingAsk.options for clickable UI chips
+    // 2. ask.user with structured 6-field brief + options populates pendingAsk.options; vague calls without 6 fields fail closed
+    let mut vague_args = std::collections::BTreeMap::new();
+    vague_args.insert("question".into(), serde_json::Value::String("请确认？".into()));
+    let vague_res = rt
+        .handle_kernel_tool(
+            &top.snapshot.task_id,
+            &rt.get_task(&top.snapshot.task_id).unwrap().snapshot,
+            "gp-mvp:ceo",
+            &ha_types::ToolCall {
+                call_id: "c-ask-vague".into(),
+                name: "ask.user".into(),
+                arguments: vague_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!vague_res.ok, "vague ask.user without 6 structured fields must be rejected");
+
     let mut ask_args = std::collections::BTreeMap::new();
     ask_args.insert("question".into(), serde_json::Value::String("请确认是否验收通过？".into()));
+    ask_args.insert("approvalItem".into(), serde_json::Value::String("验收并关闭交付任务".into()));
+    ask_args.insert("background".into(), serde_json::Value::String("已完成需求开发与独立审查".into()));
+    ask_args.insert("doneSoFar".into(), serde_json::Value::String("全部单测与回归均已通过".into()));
+    ask_args.insert("blocker".into(), serde_json::Value::String("等待最终产品验收拍板".into()));
+    ask_args.insert("whyHumanRequired".into(), serde_json::Value::String("需由需求发起人最终确认验收".into()));
+    ask_args.insert("whyAgentCannotDo".into(), serde_json::Value::String("业务验收标准超出 Agent 自决范围".into()));
     ask_args.insert(
         "options".into(),
         serde_json::json!(["确认验收并关闭", "需要补充修改"]),
@@ -1302,6 +1326,12 @@ async fn gate_ontology_anti_pingpong_circuit_breaker_and_ask_custom_option() {
         .unwrap();
     let mut ask_empty = std::collections::BTreeMap::new();
     ask_empty.insert("question".into(), serde_json::Value::String("请选择下一步".into()));
+    ask_empty.insert("approvalItem".into(), serde_json::Value::String("选择后续执行策略".into()));
+    ask_empty.insert("background".into(), serde_json::Value::String("当前分支存在多种可行方案".into()));
+    ask_empty.insert("doneSoFar".into(), serde_json::Value::String("已完成代码影响面盘点".into()));
+    ask_empty.insert("blocker".into(), serde_json::Value::String("需确定目标方案方向".into()));
+    ask_empty.insert("whyHumanRequired".into(), serde_json::Value::String("属于产品方向选择".into()));
+    ask_empty.insert("whyAgentCannotDo".into(), serde_json::Value::String("未经用户确认不得擅自决定产品方向".into()));
     let _ = rt
         .handle_kernel_tool(&t2.snapshot.task_id, &t2.snapshot, "gp-mvp:ceo", &ha_types::ToolCall { call_id: "a1".into(), name: "ask.user".into(), arguments: ask_empty }, &[])
         .await

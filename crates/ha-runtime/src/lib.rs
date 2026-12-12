@@ -4454,6 +4454,12 @@ mod tests {
                     name: "ask.user".into(),
                     arguments: serde_json::from_value(serde_json::json!({
                         "question": "未检测到手机 USB 连接，请插上数据线并允许 USB 调试后继续。",
+                        "approvalItem": "连接真机并开启 USB 调试权限",
+                        "background": "Android 端需要真机 ADB 连接执行现场验证",
+                        "doneSoFar": "已检查本机 adb devices 列表并确认当前无在线设备",
+                        "blocker": "物理 USB 数据线未接入或未授权 USB 调试弹窗",
+                        "whyHumanRequired": "需要人为插入物理手机并点击屏幕授权弹窗",
+                        "whyAgentCannotDo": "Agent 无法执行物理插拔数据线及手机锁屏授权操作",
                         "options": ["已插上手机并允许 USB 调试，请继续"]
                     }))
                     .unwrap(),

@@ -2,6 +2,87 @@ use ha_types::{
     default_explicit_agent_for_project, is_global_project, sibling_agent_key, ApprovalKind,
     ConsoleAgentRole, DEFAULT_CEO_AGENT_KEY,
 };
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HumanApprovalFieldSpec {
+    pub arg_key: &'static str,
+    pub aliases: &'static [&'static str],
+    pub label_zh: &'static str,
+}
+
+// @table:protocols object=HumanApprovalBrief module=escalation
+pub const HUMAN_APPROVAL_BRIEF_FIELDS_TABLE: &[HumanApprovalFieldSpec] = &[
+    HumanApprovalFieldSpec {
+        arg_key: "approvalItem",
+        aliases: &["approval_item", "target", "goal"],
+        label_zh: "1. 审批项目",
+    },
+    HumanApprovalFieldSpec {
+        arg_key: "background",
+        aliases: &["context"],
+        label_zh: "2. 背景",
+    },
+    HumanApprovalFieldSpec {
+        arg_key: "doneSoFar",
+        aliases: &["done_so_far", "completed", "tried"],
+        label_zh: "3. 已做工作",
+    },
+    HumanApprovalFieldSpec {
+        arg_key: "blocker",
+        aliases: &["blockedBy", "blocked_by", "difficulty"],
+        label_zh: "4. 当前阻塞",
+    },
+    HumanApprovalFieldSpec {
+        arg_key: "whyHumanRequired",
+        aliases: &["why_human_required", "whyHuman", "why_human"],
+        label_zh: "5. 为何必须人类审批",
+    },
+    HumanApprovalFieldSpec {
+        arg_key: "whyAgentCannotDo",
+        aliases: &["why_agent_cannot_do", "whyCannotSelfResolve", "why_agent_cannot"],
+        label_zh: "6. 为何 Agent 做不了",
+    },
+];
+
+/// Validate and format the mandatory 6-field human approval brief for `ask.user` (fail-closed).
+pub fn validate_and_format_human_approval_brief(
+    args: &BTreeMap<String, Value>,
+) -> Result<String, String> {
+    let mut sections: Vec<String> = Vec::with_capacity(HUMAN_APPROVAL_BRIEF_FIELDS_TABLE.len());
+    let mut missing: Vec<String> = Vec::new();
+    for spec in HUMAN_APPROVAL_BRIEF_FIELDS_TABLE {
+        let val = std::iter::once(spec.arg_key)
+            .chain(spec.aliases.iter().copied())
+            .find_map(|k| {
+                args.get(k)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
+        match val {
+            Some(v) => sections.push(format!("{}：{v}", spec.label_zh)),
+            None => missing.push(format!("{} ({})", spec.label_zh, spec.arg_key)),
+        }
+    }
+    if !missing.is_empty() {
+        return Err(format!(
+            "ask.user 缺少必填的结构化审批要素（共 6 项，禁止提交笼统模糊的审批请求）：{}。请明确填写审批项目、背景、已做工作、当前阻塞、为何必须人类审批、为何 Agent 做不了，以及具体可执行的 options。",
+            missing.join("、")
+        ));
+    }
+    let headline = args
+        .get("question")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let body = sections.join("\n");
+    Ok(match headline {
+        Some(q) => format!("{q}\n\n{body}"),
+        None => body,
+    })
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalNoticeTemplateRow {
@@ -239,5 +320,25 @@ mod tests {
             ],
         );
         assert_eq!(opts, vec!["方案 A".to_string(), "方案 B".to_string()]);
+    }
+
+    #[test]
+    fn human_approval_brief_table_rejects_vague_calls_and_formats_six_fields() {
+        let mut partial = BTreeMap::new();
+        partial.insert("question".into(), Value::String("请裁决".into()));
+        let err = validate_and_format_human_approval_brief(&partial).unwrap_err();
+        assert!(err.contains("approvalItem") && err.contains("whyAgentCannotDo"));
+
+        let mut full = BTreeMap::new();
+        full.insert("question".into(), Value::String("是否允许清理旧 Worktree？".into()));
+        full.insert("approvalItem".into(), Value::String("授权清理 3 个已合入的历史 Worktree".into()));
+        full.insert("background".into(), Value::String("磁盘空间接近上限，主干已合入相关提交".into()));
+        full.insert("doneSoFar".into(), Value::String("已逐一核对 git merge-base 均已在 origin/main 祖先链上".into()));
+        full.insert("blocker".into(), Value::String("删除工作树属于跨任务工作区变更，按规则需人类确认".into()));
+        full.insert("whyHumanRequired".into(), Value::String("涉及永久移除本地工作目录，需由用户拍板".into()));
+        full.insert("whyAgentCannotDo".into(), Value::String("按安全规则 Agent 无权擅自删除流程外工作区目录".into()));
+        let formatted = validate_and_format_human_approval_brief(&full).unwrap();
+        assert!(formatted.contains("1. 审批项目：授权清理 3 个已合入的历史 Worktree"));
+        assert!(formatted.contains("6. 为何 Agent 做不了：按安全规则 Agent 无权擅自删除流程外工作区目录"));
     }
 }
