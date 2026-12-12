@@ -658,11 +658,15 @@ pub(crate) fn load_queued_prompts(data_root: &std::path::Path) -> Vec<ha_types::
         .unwrap_or_default()
 }
 
-pub(crate) fn save_queued_prompts(
+pub(crate) fn try_save_queued_prompts(
     data_root: &std::path::Path,
     items: &[ha_types::QueuedPromptItem],
-) {
-    if let Err(e) = ha_store::write_json_document(&data_root.join("queued-prompts.json"), items) {
-        eprintln!("[ha-runtime] save_queued_prompts failed: {e}");
-    }
+) -> Result<(), ha_types::KernelError> {
+    let path = data_root.join("queued-prompts.json");
+    ha_store::write_json_document(&path, items).map_err(|err| {
+        ha_types::KernelError::Io(std::io::Error::other(format!(
+            "failed to persist queued prompts {}: {err}",
+            path.display()
+        )))
+    })
 }

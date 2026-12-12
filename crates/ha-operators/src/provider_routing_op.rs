@@ -8,7 +8,7 @@ pub struct DispatchPurposeRouteRow {
     pub role_routing_key: Option<&'static str>,
 }
 
-// @table:decisions module=provider_routing
+// @table:decisions object=ProviderRouting module=provider_routing
 pub const DISPATCH_PURPOSE_ROUTING_TABLE: &[DispatchPurposeRouteRow] = &[
     DispatchPurposeRouteRow {
         purpose_kind: DispatchPurposeKind::ApprovalReview,

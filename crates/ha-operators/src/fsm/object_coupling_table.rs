@@ -103,6 +103,7 @@ pub fn evaluate_comm_send_route(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObjectRelationRule {
+    pub id: &'static str,
     pub from_object: &'static str,
     pub relation: &'static str,
     pub to_object: &'static str,
@@ -111,31 +112,52 @@ pub struct ObjectRelationRule {
     pub invariant: &'static str,
 }
 
-/// @table:relations module=cross_object_lifecycle
+/// @table:relations object=ObjectRelation module=cross_object_lifecycle
 pub const OBJECT_RELATION_TABLE: &[ObjectRelationRule] = &[
     ObjectRelationRule {
+        id: "bug_spawns_ticket",
         from_object: "Bug",
         relation: "spawns",
         to_object: "Ticket",
-        cardinality: "1 -> 0..N",
+        cardinality: "0..* -> 0..*",
         cascade_direction: "Ticket -> Bug (reconcile)",
-        invariant: "复杂工程任务（debug/dev/work/coding）以 Bug/Feature 为审计起点；存在活跃 Ticket 时禁止直接关闭 Bug",
+        invariant: "Bug/Feature 仅负责业务档案（允许仅登记无 Ticket，或同项目免 Ticket 直接由 Task 承接）；存在活跃 Ticket 时禁止直接关闭 Bug",
     },
     ObjectRelationRule {
+        id: "task_tracks_bug",
+        from_object: "Task",
+        relation: "tracks_archive",
+        to_object: "Bug",
+        cardinality: "0..* -> 0..*",
+        cascade_direction: "Task -> Bug (verified delivery evidence)",
+        invariant: "无票工程任务直接通过 task.created 持久化 bugIds 关联业务档案，不依赖合成 Ticket 或最近 N 条日志扫描",
+    },
+    ObjectRelationRule {
+        id: "ticket_carried_by_task",
         from_object: "Ticket",
         relation: "carried_by",
         to_object: "Task",
-        cardinality: "1 -> 0..N",
+        cardinality: "0..1 active / 0..* history",
         cascade_direction: "Task -> Ticket (reconcile) & Ticket -> Task (exit conservation)",
-        invariant: "在办 Ticket 必须始终有明确执行权承接方；主会话持未结案无主入站票时严禁静默 turn.end 或 task.close(succeeded) 丢单",
+        invariant: "Ticket 仅表达独立协作承诺（允许尚未分配执行 Task 0..*，最多 0..1 当前活跃专职执行 Task）；无主入站票严禁静默丢单",
     },
     ObjectRelationRule {
+        id: "task_mints_review_receipt",
+        from_object: "Task",
+        relation: "mints_evidence",
+        to_object: "ReviewReceipt",
+        cardinality: "1 -> 0..*",
+        cascade_direction: "Reviewer Task -> Parent Task / Ticket (immutable evidence)",
+        invariant: "同项目独立审查直接使用独立 Reviewer Task + 不可变 ReviewReceipt + .md 报告，不创建内部 Review Ticket",
+    },
+    ObjectRelationRule {
+        id: "task_projects_to_board_lane",
         from_object: "Task",
         relation: "projects_to",
         to_object: "BoardLane",
         cardinality: "N -> 1",
         cascade_direction: "Task -> Board (read-only)",
-        invariant: "Board 仅消费 TaskFSM 纯查表投影，永不直接写状态",
+        invariant: "Board 仅做派生投影，永不直接写状态",
     },
 ];
 
@@ -494,7 +516,7 @@ pub struct CommSendParentPolicy {
     pub creator_mode: CommSendCreatorMode,
 }
 
-/// @table:comm_send_parent_policy
+/// @table:decisions object=CommSendParentPolicy module=cross_object_lifecycle
 /// Exhaustive role policy governing whether `comm.send(autoFix/wake)` attaches the sender as
 /// `parent_task_id` or detaches and assigns `creator_id` to the target project's Explicit agent
 /// (ephemeral background roles close on `turn.end` and must never orphan execution children).
@@ -532,7 +554,7 @@ pub struct ReviewWakeupRouteRule {
     pub action: ReviewWakeupRouteAction,
 }
 
-/// @table:review_wakeup_routing
+/// @table:decisions object=ReviewWakeupRouting module=cross_object_lifecycle
 /// Prevents waking an `:implicit` child task with an `:explicit` acceptance prompt when
 /// `effective_execution_holder(task) != target_owner` (which would re-enter `:implicit` and
 /// loop on `TASK_CLOSE_FORBIDDEN`).
@@ -770,7 +792,7 @@ pub struct MemoryCurationTriggerRule {
     pub rationale: &'static str,
 }
 
-/// @table:memory_curation_trigger
+/// @table:decisions object=MemoryCurationTrigger module=cross_object_lifecycle
 /// Single-source gate: Memory Agent ONLY scans in the background AFTER a top-level task
 /// genuinely completes (`succeeded` + `closed`) with substantive delivery, and NEVER appears
 /// inside the Explicit Agent's user-facing session.
@@ -818,7 +840,7 @@ pub struct ExplicitPriorityRule {
     pub rationale: &'static str,
 }
 
-/// @table:explicit_priority
+/// @table:decisions object=ExplicitPriority module=cross_object_lifecycle
 /// User input to Explicit/CEO ALWAYS holds P0 priority above all background callbacks/patrols.
 pub const EXPLICIT_PRIORITY_TABLE: &[ExplicitPriorityRule] = &[
     ExplicitPriorityRule {
@@ -880,7 +902,7 @@ pub struct BugTicketConservationRule {
     pub reason: &'static str,
 }
 
-/// @table:bug_ticket_conservation
+/// @table:decisions object=BugTicketConservation module=cross_object_lifecycle
 /// Hard conservation law: while a Bug remains unresolved, at least one active Ticket must remain
 /// open (assigned to Implicit / downstream execution). Closing the LAST open Ticket of an
 /// unresolved Bug without genuinely resolving the Bug is Fail-Closed rejected.
@@ -962,7 +984,7 @@ pub struct SessionChatVisibilityRule {
     pub reason: &'static str,
 }
 
-/// @table:session_chat_visibility
+/// @table:decisions object=SessionChatVisibility module=cross_object_lifecycle
 /// Single authoritative table governing what is allowed to enter the human-facing Explicit/CEO
 /// Session chat. Internal Ticket mechanics, Memory Agent background audits, and sub-agent
 /// lifecycles NEVER pollute the user's Session conversation.

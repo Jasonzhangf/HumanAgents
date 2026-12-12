@@ -128,20 +128,67 @@ pub struct ZTermInboundRecord {
     pub received_at: String,
 }
 
-pub fn default_zterm_runtime_path() -> Option<PathBuf> {
-    if let Ok(custom) = std::env::var("ZTERM_DAEMON_RUNTIME_FILE") {
-        let trimmed = custom.trim();
-        if !trimmed.is_empty() {
-            return Some(PathBuf::from(trimmed));
+fn canonicalize_or_lexical(path: &std::path::Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
         }
     }
-    std::env::var("HOME")
-        .ok()
-        .map(|h| PathBuf::from(h).join(".zterm").join("daemon-runtime.json"))
+    out
 }
 
-pub fn load_zterm_daemon_runtime() -> Option<ZTermDaemonRuntime> {
-    let path = default_zterm_runtime_path()?;
+pub fn resolve_zterm_runtime_path_with_env(
+    data_root: Option<&std::path::Path>,
+    explicit_env_file: Option<&str>,
+    home_dir: Option<&std::path::Path>,
+) -> Option<PathBuf> {
+    if let Some(custom) = explicit_env_file.map(str::trim).filter(|s| !s.is_empty()) {
+        if matches!(
+            custom.to_ascii_lowercase().as_str(),
+            "none" | "off" | "false" | "disabled" | "0"
+        ) {
+            return None;
+        }
+        return Some(PathBuf::from(custom));
+    }
+    if let Some(root) = data_root {
+        let scoped = root.join("zterm-daemon-runtime.json");
+        if scoped.is_file() {
+            return Some(scoped);
+        }
+        let home = home_dir?;
+        let primary_ha_root = home.join(".humanagent");
+        if canonicalize_or_lexical(root) != canonicalize_or_lexical(&primary_ha_root) {
+            // Isolated `--data-root` instances must never attach to or consume cross-machine
+            // messages from the host user's live `~/.humanagent` ZTerm registration.
+            return None;
+        }
+        return Some(home.join(".zterm").join("daemon-runtime.json"));
+    }
+    home_dir.map(|h| h.join(".zterm").join("daemon-runtime.json"))
+}
+
+pub fn default_zterm_runtime_path() -> Option<PathBuf> {
+    let env_file = std::env::var("ZTERM_DAEMON_RUNTIME_FILE").ok();
+    let home = std::env::var("HOME").ok().map(PathBuf::from);
+    resolve_zterm_runtime_path_with_env(None, env_file.as_deref(), home.as_deref())
+}
+
+pub fn zterm_runtime_path_for_data_root(data_root: &std::path::Path) -> Option<PathBuf> {
+    let env_file = std::env::var("ZTERM_DAEMON_RUNTIME_FILE").ok();
+    let home = std::env::var("HOME").ok().map(PathBuf::from);
+    resolve_zterm_runtime_path_with_env(Some(data_root), env_file.as_deref(), home.as_deref())
+}
+
+fn parse_zterm_daemon_runtime_file(path: &std::path::Path) -> Option<ZTermDaemonRuntime> {
     let raw = std::fs::read_to_string(path).ok()?;
     let mut rt: ZTermDaemonRuntime = serde_json::from_str(&raw).ok()?;
     rt.base_url = rt.base_url.trim_end_matches('/').to_string();
@@ -149,6 +196,18 @@ pub fn load_zterm_daemon_runtime() -> Option<ZTermDaemonRuntime> {
         return None;
     }
     Some(rt)
+}
+
+pub fn load_zterm_daemon_runtime() -> Option<ZTermDaemonRuntime> {
+    let path = default_zterm_runtime_path()?;
+    parse_zterm_daemon_runtime_file(&path)
+}
+
+pub fn load_zterm_daemon_runtime_for_data_root(
+    data_root: &std::path::Path,
+) -> Option<ZTermDaemonRuntime> {
+    let path = zterm_runtime_path_for_data_root(data_root)?;
+    parse_zterm_daemon_runtime_file(&path)
 }
 
 pub async fn zterm_health(client: &Client, rt: &ZTermDaemonRuntime) -> Result<Value, String> {
@@ -424,5 +483,48 @@ mod tests {
         assert_eq!(inbound.message_id, "msg-lite-1");
         assert_eq!(inbound.sender_device_id, "mac-studio");
         assert_eq!(inbound.envelope.topic, "browser.op.req.v1");
+    }
+
+    #[test]
+    fn zterm_runtime_path_isolates_custom_data_root_from_host_home_daemon() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-zterm-scope-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let fake_home = dir.join("host-home");
+        let host_ha_root = fake_home.join(".humanagent");
+        let host_zterm_dir = fake_home.join(".zterm");
+        let isolated_e2e_root = dir.join("isolated-e2e-data");
+        std::fs::create_dir_all(&host_ha_root).unwrap();
+        std::fs::create_dir_all(&host_zterm_dir).unwrap();
+        std::fs::create_dir_all(&isolated_e2e_root).unwrap();
+        let host_daemon_file = host_zterm_dir.join("daemon-runtime.json");
+        std::fs::write(&host_daemon_file, "{}").unwrap();
+
+        assert_eq!(
+            resolve_zterm_runtime_path_with_env(Some(&host_ha_root), None, Some(&fake_home)),
+            Some(host_daemon_file)
+        );
+        assert_eq!(
+            resolve_zterm_runtime_path_with_env(Some(&isolated_e2e_root), None, Some(&fake_home)),
+            None
+        );
+        assert_eq!(
+            resolve_zterm_runtime_path_with_env(
+                Some(&host_ha_root),
+                Some("disabled"),
+                Some(&fake_home),
+            ),
+            None
+        );
+
+        let scoped_file = isolated_e2e_root.join("zterm-daemon-runtime.json");
+        std::fs::write(&scoped_file, "{}").unwrap();
+        assert_eq!(
+            resolve_zterm_runtime_path_with_env(Some(&isolated_e2e_root), None, Some(&fake_home)),
+            Some(scoped_file)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

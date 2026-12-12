@@ -19,13 +19,14 @@ pub enum BoardLane {
 // @table:decisions object=BoardLane module=board_fsm_op
 pub const BOARD_LANE_TABLE: &[(TaskLifecycleState, BoardLane)] = &[
     (TaskLifecycleState::Archived, BoardLane::Archived),
+    (TaskLifecycleState::IdleYielded, BoardLane::Completed),
     (TaskLifecycleState::ClosedSucceeded, BoardLane::Completed),
     (TaskLifecycleState::ClosedStopped, BoardLane::Completed),
     (TaskLifecycleState::ClosedOther, BoardLane::Completed),
     (TaskLifecycleState::Failed, BoardLane::Completed),
     (TaskLifecycleState::Stopped, BoardLane::Completed),
-    (TaskLifecycleState::Created, BoardLane::Running),
-    (TaskLifecycleState::Queued, BoardLane::Running),
+    (TaskLifecycleState::Created, BoardLane::Waiting),
+    (TaskLifecycleState::Queued, BoardLane::Waiting),
     (TaskLifecycleState::Running, BoardLane::Running),
     (TaskLifecycleState::Waiting, BoardLane::Waiting),
     (TaskLifecycleState::Blocked, BoardLane::Waiting),
@@ -55,6 +56,7 @@ mod tests {
     fn board_lane_maps_every_task_status_and_closed_stage_deterministically() {
         let all_lifecycle_states = [
             TaskLifecycleState::Archived,
+            TaskLifecycleState::IdleYielded,
             TaskLifecycleState::ClosedSucceeded,
             TaskLifecycleState::ClosedStopped,
             TaskLifecycleState::ClosedOther,
@@ -85,11 +87,22 @@ mod tests {
         .unwrap();
         assert_eq!(classify_board_lane(&s), BoardLane::Running);
 
+        s.status = TaskStatus::Created;
+        assert_eq!(classify_board_lane(&s), BoardLane::Waiting);
+
+        s.status = TaskStatus::Queued;
+        assert_eq!(classify_board_lane(&s), BoardLane::Waiting);
+
         s.status = TaskStatus::Waiting;
         assert_eq!(classify_board_lane(&s), BoardLane::Waiting);
 
         s.status = TaskStatus::ReadyForReview;
         assert_eq!(classify_board_lane(&s), BoardLane::ReadyForReview);
+
+        s.status = TaskStatus::Succeeded;
+        s.stage = Some(TaskStage::Executing);
+        assert_eq!(classify_task_lifecycle_state(&s), TaskLifecycleState::IdleYielded);
+        assert_eq!(classify_board_lane(&s), BoardLane::Completed);
 
         // Even if status were non-terminal, Closed stage always lands in Completed
         s.status = TaskStatus::Running;

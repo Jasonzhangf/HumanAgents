@@ -40,25 +40,30 @@ pub enum HttpRouteMount {
 
 pub struct HttpRouteRow {
     pub path: &'static str,
+    pub guard: &'static str,
     pub mount: HttpRouteMount,
 }
 
 const fn http_route(
     path: &'static str,
+    guard: &'static str,
     router: fn() -> axum::routing::MethodRouter<AppState>,
 ) -> HttpRouteRow {
     HttpRouteRow {
         path,
+        guard,
         mount: HttpRouteMount::App(router),
     }
 }
 
 const fn http_narrow_route(
     path: &'static str,
+    guard: &'static str,
     mount: fn(&'static str, &AppState) -> Router,
 ) -> HttpRouteRow {
     HttpRouteRow {
         path,
+        guard,
         mount: HttpRouteMount::Narrow(mount),
     }
 }
@@ -66,93 +71,93 @@ const fn http_narrow_route(
 // @table:routes protocol=http_gateway module=ha_server
 pub static HTTP_PROTOCOL_ROUTE_TABLE: &[HttpRouteRow] = &[
     // Unified declarative Command & Query tables
-    http_route("/api/op/{resource}/{id}", || post(routes::api::post_resource_op)),
-    http_route("/api/query/{resource}/{view}", || get(routes::api::get_resource_query)),
+    http_route("/api/op/{resource}/{id}", "http_op_contract_gate", || post(routes::api::post_resource_op)),
+    http_route("/api/query/{resource}/{view}", "http_query_readonly_gate", || get(routes::api::get_resource_query)),
     // ACP, Node Proxy & OTA protocol endpoints
-    http_route("/acp", || post(acp::post_acp_rpc)),
-    http_route("/acp/events", || get(acp::get_acp_events)),
-    http_route("/api/meta", || get(acp::get_meta)),
-    http_route("/api/nodes", || get(node_proxy::get_nodes)),
-    http_route("/api/nodes/metrics", || get(node_proxy::get_nodes_metrics)),
-    http_route("/api/nodes/{node_id}/proxy/{*rest}", || any(node_proxy::proxy_to_node)),
-    http_route("/api/nodes/{node_id}/upgrade", || post(node_proxy::post_node_upgrade)),
-    http_route("/api/nodes/upgrade-all", || post(node_proxy::post_nodes_upgrade_all)),
-    http_route("/api/daemon/releases/artifacts", || get(node_proxy::list_release_artifacts)),
-    http_route("/api/daemon/releases/artifacts/{os}/{arch}", || put(node_proxy::put_release_artifact)),
-    http_route("/api/daemon/releases/download/{os}/{arch}", || get(node_proxy::download_release_artifact)),
-    http_route("/api/daemon/releases/ui-bundle", || get(node_proxy::get_ui_bundle)),
-    http_route("/api/daemon/update/status", || get(node_proxy::get_daemon_update_status)),
-    http_route("/api/daemon/update/stage", || post(node_proxy::post_daemon_update_stage)),
-    http_route("/api/daemon/update/notify", || post(node_proxy::post_daemon_update_notify)),
-    http_route("/api/daemon/update/apply-restart", || post(node_proxy::post_daemon_update_apply_restart)),
-    http_route("/api/daemon/update/pull", || post(node_proxy::post_daemon_update_pull)),
-    http_route("/api/daemon/upgrade", || post(node_proxy::post_daemon_upgrade)),
+    http_route("/acp", "acp_jsonrpc_contract_gate", || post(acp::post_acp_rpc)),
+    http_route("/acp/events", "auth_middleware_readonly", || get(acp::get_acp_events)),
+    http_route("/api/meta", "auth_middleware_readonly", || get(acp::get_meta)),
+    http_route("/api/nodes", "auth_middleware_readonly", || get(node_proxy::get_nodes)),
+    http_route("/api/nodes/metrics", "auth_middleware_readonly", || get(node_proxy::get_nodes_metrics)),
+    http_route("/api/nodes/{node_id}/proxy/{*rest}", "cluster_node_proxy_gate", || any(node_proxy::proxy_to_node)),
+    http_route("/api/nodes/{node_id}/upgrade", "cluster_ota_only", || post(node_proxy::post_node_upgrade)),
+    http_route("/api/nodes/upgrade-all", "cluster_ota_only", || post(node_proxy::post_nodes_upgrade_all)),
+    http_route("/api/daemon/releases/artifacts", "auth_middleware_readonly", || get(node_proxy::list_release_artifacts)),
+    http_route("/api/daemon/releases/artifacts/{os}/{arch}", "daemon_ota_stage_gate", || put(node_proxy::put_release_artifact)),
+    http_route("/api/daemon/releases/download/{os}/{arch}", "auth_middleware_readonly", || get(node_proxy::download_release_artifact)),
+    http_route("/api/daemon/releases/ui-bundle", "auth_middleware_readonly", || get(node_proxy::get_ui_bundle)),
+    http_route("/api/daemon/update/status", "auth_middleware_readonly", || get(node_proxy::get_daemon_update_status)),
+    http_route("/api/daemon/update/stage", "daemon_ota_stage_gate", || post(node_proxy::post_daemon_update_stage)),
+    http_route("/api/daemon/update/notify", "daemon_ota_stage_gate", || post(node_proxy::post_daemon_update_notify)),
+    http_route("/api/daemon/update/apply-restart", "human_ui_only", || post(node_proxy::post_daemon_update_apply_restart)),
+    http_route("/api/daemon/update/pull", "daemon_ota_stage_gate", || post(node_proxy::post_daemon_update_pull)),
+    http_route("/api/daemon/upgrade", "daemon_ota_stage_gate", || post(node_proxy::post_daemon_upgrade)),
     // Cluster, QQBot, Patrol & Browser external/canvas endpoints
-    http_route("/api/cluster/envelope", || post(routes::api::post_cluster_envelope)),
-    http_route("/api/cluster/provider-error", || post(routes::api::post_cluster_provider_error)),
-    http_route("/api/qqbot/send", || post(routes::api::post_qqbot_send)),
-    http_route("/api/qqbot/inbound", || post(routes::api::post_qqbot_inbound)),
-    http_route("/api/patrol/{project_id}/receive", || post(routes::api::post_patrol_project_receive)),
-    http_route("/api/patrol/events", || get(routes::api::get_patrol_events).post(routes::api::post_patrol_event)),
-    http_route("/api/browser/nodes", || get(routes::api::get_browser_nodes)),
-    http_route("/api/browser/op", || post(routes::api::post_browser_op)),
-    http_route("/api/browser/frame", || get(routes::api::get_browser_frame)),
-    http_route("/api/browser/input", || post(routes::api::post_browser_input)),
-    http_route("/api/browser/takeover-intent", || post(routes::api::post_browser_takeover_intent)),
+    http_route("/api/cluster/envelope", "cluster_lease_fence", || post(routes::api::post_cluster_envelope)),
+    http_route("/api/cluster/provider-error", "cluster_peer_gate", || post(routes::api::post_cluster_provider_error)),
+    http_route("/api/qqbot/send", "configured_channel_only", || post(routes::api::post_qqbot_send)),
+    http_route("/api/qqbot/inbound", "qqbot_pairing_gate", || post(routes::api::post_qqbot_inbound)),
+    http_route("/api/patrol/{project_id}/receive", "project_scoped", || post(routes::api::post_patrol_project_receive)),
+    http_route("/api/patrol/events", "patrol_pool_gate", || get(routes::api::get_patrol_events).post(routes::api::post_patrol_event)),
+    http_route("/api/browser/nodes", "auth_middleware_readonly", || get(routes::api::get_browser_nodes)),
+    http_route("/api/browser/op", "browser_arbitrator_gate", || post(routes::api::post_browser_op)),
+    http_route("/api/browser/frame", "auth_middleware_readonly", || get(routes::api::get_browser_frame)),
+    http_route("/api/browser/input", "browser_human_takeover_gate", || post(routes::api::post_browser_input)),
+    http_route("/api/browser/takeover-intent", "browser_human_takeover_gate", || post(routes::api::post_browser_takeover_intent)),
     // System, Governance, Providers & Workspaces external/blackbox endpoints
-    http_route("/api/health", || get(routes::api::health)),
-    http_route("/api/liveness", || get(routes::api::liveness)),
-    http_route("/api/state/snapshot", || get(routes::api::get_state_snapshot)),
-    http_route("/api/runtime/status", || get(routes::api::runtime_status)),
-    http_route("/api/dashboard", || get(routes::api::runtime_status)),
-    http_route("/api/events", || get(routes::api::sse_events)),
-    http_route("/api/providers", || get(routes::api::get_providers).post(routes::api::post_provider)),
-    http_route("/api/providers/defaults", || post(routes::api::post_provider_defaults)),
-    http_route("/api/providers/health", || get(routes::api::get_providers_health)),
-    http_route("/api/stats/usage", || get(routes::api::get_usage_stats)),
-    http_route("/api/system/metrics", || get(routes::api::get_system_metrics)),
-    http_route("/api/system/approval-matrix", || get(routes::api::get_system_approval_matrix)),
-    http_route("/api/system/dag-tables", || get(routes::api::get_system_dag_tables)),
-    http_route("/api/system/coupling-table", || get(routes::api::get_system_coupling_table)),
-    http_route("/api/system/ui-schema", || get(routes::api::get_system_ui_schema)),
-    http_route("/api/system/policy-table", || {
+    http_route("/api/health", "public_health_probe", || get(routes::api::health)),
+    http_route("/api/liveness", "public_health_probe", || get(routes::api::liveness)),
+    http_route("/api/state/snapshot", "auth_middleware_readonly", || get(routes::api::get_state_snapshot)),
+    http_route("/api/runtime/status", "auth_middleware_readonly", || get(routes::api::runtime_status)),
+    http_route("/api/dashboard", "auth_middleware_readonly", || get(routes::api::runtime_status)),
+    http_route("/api/events", "auth_middleware_readonly", || get(routes::api::sse_events)),
+    http_route("/api/providers", "human_ui_or_readonly_gate", || get(routes::api::get_providers).post(routes::api::post_provider)),
+    http_route("/api/providers/defaults", "human_ui_only", || post(routes::api::post_provider_defaults)),
+    http_route("/api/providers/health", "auth_middleware_readonly", || get(routes::api::get_providers_health)),
+    http_route("/api/stats/usage", "auth_middleware_readonly", || get(routes::api::get_usage_stats)),
+    http_route("/api/system/metrics", "auth_middleware_readonly", || get(routes::api::get_system_metrics)),
+    http_route("/api/system/approval-matrix", "auth_middleware_readonly", || get(routes::api::get_system_approval_matrix)),
+    http_route("/api/system/dag-tables", "auth_middleware_readonly", || get(routes::api::get_system_dag_tables)),
+    http_route("/api/system/coupling-table", "auth_middleware_readonly", || get(routes::api::get_system_coupling_table)),
+    http_route("/api/system/ui-schema", "auth_middleware_readonly", || get(routes::api::get_system_ui_schema)),
+    http_route("/api/system/policy-table", "explicit_or_ceo_policy", || {
         get(routes::api::get_system_policy_table)
             .put(routes::api::put_system_policy_table)
             .delete(routes::api::delete_system_policy_table)
     }),
-    http_route("/api/system/policy-audit", || get(routes::api::get_system_policy_audit)),
-    http_route("/api/projects/{project_id}/policy-table", || put(routes::api::put_project_policy_table)),
-    http_route("/api/system/power-mode", || put(routes::api::put_system_power_mode)),
-    http_route("/api/safety-guard", || get(routes::api::get_safety_guard).put(routes::api::put_safety_guard)),
-    http_route("/api/workspaces", || get(routes::api::get_workspaces).post(routes::api::post_workspace)),
-    http_route("/api/workspaces/{id}", || patch(routes::api::patch_workspace).delete(routes::api::delete_workspace)),
-    http_route("/api/workspaces/{id}/projects", || post(routes::api::post_workspace_project)),
-    http_route("/api/projects/{id}", || patch(routes::api::patch_project).delete(routes::api::delete_project)),
+    http_route("/api/system/policy-audit", "auth_middleware_readonly", || get(routes::api::get_system_policy_audit)),
+    http_route("/api/projects/{project_id}/policy-table", "explicit_or_ceo_policy", || put(routes::api::put_project_policy_table)),
+    http_route("/api/system/power-mode", "human_ui_only", || put(routes::api::put_system_power_mode)),
+    http_route("/api/safety-guard", "human_only_law", || get(routes::api::get_safety_guard).put(routes::api::put_safety_guard)),
+    http_route("/api/workspaces", "workspace_registry_gate", || get(routes::api::get_workspaces).post(routes::api::post_workspace)),
+    http_route("/api/workspaces/{id}", "human_ui_only", || patch(routes::api::patch_workspace).delete(routes::api::delete_workspace)),
+    http_route("/api/workspaces/{id}/projects", "human_ui_only", || post(routes::api::post_workspace_project)),
+    http_route("/api/projects/{id}", "human_ui_only", || patch(routes::api::patch_project).delete(routes::api::delete_project)),
     // Agents, Memory, Bugs, Designs & Tasks core contract endpoints
-    http_route("/api/agents/{key}/state", || get(routes::api::get_agent_state)),
-    http_route("/api/agents/{key}/debug-context", || get(routes::api::get_agent_debug_context)),
-    http_route("/api/agents/{key}/paths", || get(routes::api::get_agent_paths)),
-    http_narrow_route("/api/approvals/inbox", |path, st| {
+    http_route("/api/agents/{key}/state", "auth_middleware_readonly", || get(routes::api::get_agent_state)),
+    http_route("/api/agents/{key}/debug-context", "auth_middleware_readonly", || get(routes::api::get_agent_debug_context)),
+    http_route("/api/agents/{key}/paths", "auth_middleware_readonly", || get(routes::api::get_agent_paths)),
+    http_narrow_route("/api/approvals/inbox", "auth_middleware_readonly", |path, st| {
         Router::new()
             .route(path, get(routes::api::get_approvals_inbox))
             .with_state(st.runtime.approval_inbox_query_handle())
     }),
-    http_route("/api/memory/pending", || get(routes::api::get_memory_pending)),
-    http_route("/api/memory/rejection-reflection/flush", || post(routes::api::post_memory_rejection_reflection_flush)),
-    http_route("/api/bugs", || get(routes::api::get_bugs).post(routes::api::post_bug)),
-    http_route("/api/designs/{design_id}/document", || get(routes::api::get_design_document)),
-    http_route("/api/tasks", || get(routes::api::list_tasks).post(routes::api::create_task)),
-    http_route("/api/tasks/{id}", || get(routes::api::get_task)),
-    http_route("/api/tasks/{id}/kernel-tool", || post(routes::api::post_task_kernel_tool)),
-    http_route("/api/tasks/{id}/steer", || post(routes::api::steer_task)),
-    http_route("/api/tasks/{id}/journal", || get(routes::api::get_journal)),
-    http_route("/api/chat", || post(routes::api::post_chat)),
-    http_route("/api/chat/history", || get(routes::api::get_chat_history)),
+    http_route("/api/memory/pending", "auth_middleware_readonly", || get(routes::api::get_memory_pending)),
+    http_route("/api/memory/rejection-reflection/flush", "human_only_law", || post(routes::api::post_memory_rejection_reflection_flush)),
+    http_route("/api/bugs", "project_scoped", || get(routes::api::get_bugs).post(routes::api::post_bug)),
+    http_route("/api/designs/{design_id}/document", "auth_middleware_readonly", || get(routes::api::get_design_document)),
+    http_route("/api/tasks", "external_explicit_target_gate", || get(routes::api::list_tasks).post(routes::api::create_task)),
+    http_route("/api/tasks/{id}", "auth_middleware_readonly", || get(routes::api::get_task)),
+    http_route("/api/tasks/{id}/kernel-tool", "kernel_tool_contract_gate", || post(routes::api::post_task_kernel_tool)),
+    http_route("/api/tasks/{id}/steer", "explicit_or_ceo_target_only", || post(routes::api::steer_task)),
+    http_route("/api/tasks/{id}/journal", "auth_middleware_readonly", || get(routes::api::get_journal)),
+    http_route("/api/chat", "explicit_or_ceo_intake_gate", || post(routes::api::post_chat)),
+    http_route("/api/chat/history", "auth_middleware_readonly", || get(routes::api::get_chat_history)),
     // Static UI bundle
-    http_route("/", || get(routes::ui::serve_index)),
-    http_route("/app.js", || get(routes::ui::serve_app_js)),
-    http_route("/styles.css", || get(routes::ui::serve_styles_css)),
-    http_route("/updates/{file}", || get(routes::ui::serve_update_artifact)),
+    http_route("/", "static_ui_public", || get(routes::ui::serve_index)),
+    http_route("/app.js", "static_ui_public", || get(routes::ui::serve_app_js)),
+    http_route("/styles.css", "static_ui_public", || get(routes::ui::serve_styles_css)),
+    http_route("/updates/{file}", "static_ui_public", || get(routes::ui::serve_update_artifact)),
 ];
 
 pub fn build_router_with_options(
@@ -215,6 +220,11 @@ mod tests {
             assert!(
                 seen.insert(row.path),
                 "duplicate route path `{}` in HTTP_PROTOCOL_ROUTE_TABLE",
+                row.path
+            );
+            assert!(
+                !row.guard.is_empty(),
+                "empty guard on HTTP route `{}` in HTTP_PROTOCOL_ROUTE_TABLE",
                 row.path
             );
         }
@@ -868,6 +878,296 @@ mod tests {
             .any(|a| a["os"] == "macos" && a["arch"] == "aarch64" && a["version"] == "0.1.51"));
 
         handle.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn mia_mvp_5_gates_http_in_memory_and_host_isolation_end_to_end() {
+        use axum::body::to_bytes;
+        use axum::extract::{Path as AxumPath, Query, State};
+        use axum::http::{HeaderMap, StatusCode};
+        use axum::Json;
+
+        async fn resp_json(resp: axum::response::Response) -> (StatusCode, Value) {
+            let status = resp.status();
+            let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let val: Value = serde_json::from_slice(&bytes).unwrap();
+            (status, val)
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "ha-mia-5gates-inmem-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let data_root = dir.join("data");
+        let ws1_dir = dir.join("ws-alpha");
+        let ws2_dir = dir.join("ws-beta");
+        fs::create_dir_all(&data_root).unwrap();
+        fs::create_dir_all(&ws1_dir).unwrap();
+        fs::create_dir_all(&ws2_dir).unwrap();
+        fs::write(ws1_dir.join("README.md"), "# Mia Gate 2 Workspace
+").unwrap();
+
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("workspace root")
+            .to_path_buf();
+        let ui_root = repo_root.join("docs/ui");
+
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(data_root.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let st = AppState {
+            runtime: Arc::clone(&rt),
+            ui_root: Some(ui_root),
+            auth: Arc::new(auth::AllowAllPolicy),
+        };
+
+        // Host Mia Isolation: custom data_root must never inherit host ~/.zterm or host workspaces
+        assert!(
+            ha_operators::zterm_bridge_op::load_zterm_daemon_runtime_for_data_root(&data_root).is_none(),
+            "isolated data_root must not bind to host ~/.zterm/daemon-runtime.json"
+        );
+        let Json(nodes_body) = node_proxy::get_nodes(State(st.clone())).await;
+        assert_eq!(nodes_body["nodes"].as_array().unwrap().len(), 1);
+        assert_eq!(nodes_body["nodes"][0]["isSelf"], true);
+        let Json(ws_initial) = routes::api::get_workspaces(State(st.clone())).await;
+        assert_eq!(ws_initial["workspaces"].as_array().unwrap().len(), 0);
+
+        // Static UI Bundle & Default Board Shell verification (`GET /`)
+        let index_resp = routes::ui::serve_index(State(st.clone()), HeaderMap::new()).await;
+        assert_eq!(index_resp.status(), StatusCode::OK);
+        let index_html = String::from_utf8(
+            to_bytes(index_resp.into_body(), usize::MAX).await.unwrap().to_vec(),
+        )
+        .unwrap();
+        assert!(index_html.contains(r#"data-panel="board""#));
+        assert!(index_html.contains(r#"data-panel="session""#));
+        assert!(index_html.contains(r#"id="agent-tab-panel""#));
+        assert!(index_html.contains(r#"id="agent-session""#));
+
+        // Gate 1: Chat intake -> [ask] -> Waiting -> Human reply via task.approve -> Succeeded + Single Main Session reuse
+        let ceo_key = ha_types::DEFAULT_CEO_AGENT_KEY.to_string();
+        let (st_c1, c1) = resp_json(
+            routes::api::post_chat(
+                State(st.clone()),
+                Json(serde_json::from_value(json!({
+                    "agentKey": ceo_key,
+                    "input": "请创建执行任务：校验配置表结构完整性"
+                })).unwrap()),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_c1, StatusCode::OK, "{c1}");
+        let main_tid = c1["task"]["snapshot"]["taskId"]
+            .as_str()
+            .or_else(|| c1["task"]["taskId"].as_str())
+            .expect("main taskId")
+            .to_string();
+
+        for _ in 0..40 {
+            if rt.get_task(&main_tid).unwrap().snapshot.status == ha_types::TaskStatus::Succeeded {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+        assert_eq!(rt.get_task(&main_tid).unwrap().snapshot.turn_count, 1);
+
+        // Second message triggers [ask] while reusing the Single Main Session (`main_tid`)
+        let (st_c2, c2) = resp_json(
+            routes::api::post_chat(
+                State(st.clone()),
+                Json(serde_json::from_value(json!({
+                    "agentKey": ceo_key,
+                    "input": "[ask] 请向我确认输出格式"
+                })).unwrap()),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_c2, StatusCode::OK, "{c2}");
+        for _ in 0..40 {
+            if rt.get_task(&main_tid).unwrap().snapshot.status == ha_types::TaskStatus::Waiting {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+        let waiting_snap = rt.get_task(&main_tid).unwrap().snapshot;
+        assert_eq!(waiting_snap.status, ha_types::TaskStatus::Waiting);
+        assert_eq!(waiting_snap.turn_count, 2);
+
+        // User submits custom answer ("JSON 格式") via unified `/api/op/task/{id}` `approve`
+        let (st_ap, ap_body) = resp_json(
+            routes::api::post_resource_op(
+                State(st.clone()),
+                AxumPath(("task".into(), main_tid.clone())),
+                Json(json!({
+                    "op": "approve",
+                    "decision": "approve",
+                    "actor": "human",
+                    "note": "JSON 格式"
+                })),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_ap, StatusCode::OK, "{ap_body}");
+        assert_eq!(ap_body["task"]["status"], "succeeded", "{ap_body}");
+        assert_eq!(ap_body["task"]["taskId"], main_tid);
+
+        let (_, hist_after_ap) = resp_json(
+            routes::api::get_chat_history(
+                State(st.clone()),
+                HeaderMap::new(),
+                Query(serde_json::from_value(json!({ "agentKey": ceo_key })).unwrap()),
+            )
+            .await,
+        )
+        .await;
+        let msgs = hist_after_ap["messages"].as_array().unwrap();
+        assert!(
+            msgs.iter().any(|m| {
+                m["data"]["content"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("审批通过后已完成任务：JSON 格式")
+            }),
+            "Gate 1: approving [ask] must emit assistant completion conclusion to chat history: {msgs:?}"
+        );
+
+        // Follow-up message continues reusing Single Main Session (`turn_count` -> 3)
+        let (st_c3, _) = resp_json(
+            routes::api::post_chat(
+                State(st.clone()),
+                Json(serde_json::from_value(json!({
+                    "agentKey": ceo_key,
+                    "input": "请继续总结当前状态并落盘收口"
+                })).unwrap()),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_c3, StatusCode::OK);
+        for _ in 0..40 {
+            let snap = rt.get_task(&main_tid).unwrap().snapshot;
+            if snap.status == ha_types::TaskStatus::Succeeded && snap.turn_count >= 3 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+        assert_eq!(rt.get_task(&main_tid).unwrap().snapshot.turn_count, 3);
+
+        // Gate 2 & Gate 4: Register two isolated workspaces/projects and verify cwd + scope isolation
+        let (_, ws1_res) = resp_json(
+            routes::api::post_resource_op(
+                State(st.clone()),
+                AxumPath(("workspace".into(), "new".into())),
+                Json(json!({
+                    "op": "create",
+                    "name": "AlphaWS",
+                    "cwd": ws1_dir.to_string_lossy()
+                })),
+            )
+            .await,
+        )
+        .await;
+        let proj1_id = ws1_res["workspace"]["projects"][0]["id"].as_str().unwrap().to_string();
+        let proj1_exp = ha_types::default_explicit_agent_for_project(&proj1_id);
+
+        let (_, ws2_res) = resp_json(
+            routes::api::post_resource_op(
+                State(st.clone()),
+                AxumPath(("workspace".into(), "new".into())),
+                Json(json!({
+                    "op": "create",
+                    "name": "BetaWS",
+                    "cwd": ws2_dir.to_string_lossy()
+                })),
+            )
+            .await,
+        )
+        .await;
+        let proj2_id = ws2_res["workspace"]["projects"][0]["id"].as_str().unwrap().to_string();
+        let proj2_exp = ha_types::default_explicit_agent_for_project(&proj2_id);
+
+        let (_, p1_chat) = resp_json(
+            routes::api::post_chat(
+                State(st.clone()),
+                Json(serde_json::from_value(json!({
+                    "agentKey": proj1_exp,
+                    "input": "请执行项目 Alpha 工作目录检查任务"
+                })).unwrap()),
+            )
+            .await,
+        )
+        .await;
+        let p1_tid = p1_chat["task"]["snapshot"]["taskId"]
+            .as_str()
+            .or_else(|| p1_chat["task"]["taskId"].as_str())
+            .unwrap()
+            .to_string();
+        for _ in 0..40 {
+            if rt.get_task(&p1_tid).unwrap().snapshot.status == ha_types::TaskStatus::Succeeded {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+        let Json(p1_paths) = routes::api::get_agent_paths(
+            State(st.clone()),
+            AxumPath(proj1_exp.clone()),
+        )
+        .await;
+        assert_eq!(
+            p1_paths["primaryPath"].as_str(),
+            Some(ws1_dir.to_string_lossy().as_ref())
+        );
+
+        let Json(p2_state) = routes::api::get_agent_state(
+            State(st.clone()),
+            AxumPath(proj2_exp),
+            Query(Default::default()),
+        )
+        .await;
+        assert!(
+            p2_state["tasks"].as_array().unwrap().is_empty(),
+            "Gate 4: BetaWS project must stay strictly isolated from AlphaWS tasks"
+        );
+
+        // Gate 3: 5-layer Context Inspection & Committed Checkpoints
+        let Json(dbg_ctx) = routes::api::get_agent_debug_context(
+            State(st.clone()),
+            AxumPath(ceo_key),
+            Query(Default::default()),
+        )
+        .await;
+        assert_eq!(dbg_ctx["taskLayers"].as_array().unwrap().len(), 5);
+        assert_eq!(dbg_ctx["view"]["contextBudget"]["windowTokens"], 262_144);
+        assert!(!dbg_ctx["view"]["checkpoints"].as_array().unwrap().is_empty());
+
+        // Gate 4 Dashboard & Gate 5 Read-only Trace Journal
+        let Json(rt_status) = routes::api::runtime_status(
+            State(st.clone()),
+            Query(Default::default()),
+        )
+        .await;
+        assert_eq!(rt_status["engine"], "rust");
+        assert!(rt_status["tasksTotal"].as_u64().unwrap() >= 2);
+
+        let Json(j_body) = routes::api::get_journal(
+            State(st.clone()),
+            AxumPath(main_tid),
+        )
+        .await;
+        let j_entries = j_body["entries"].as_array().unwrap();
+        assert!(j_entries.iter().any(|e| e["kind"] == "task.created"));
+        assert!(j_entries.iter().any(|e| e["kind"] == "task.waiting"));
+        assert!(j_entries.iter().any(|e| e["kind"] == "task.approval_resolved"));
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

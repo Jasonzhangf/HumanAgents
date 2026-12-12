@@ -1,12 +1,11 @@
 use crate::{KernelRuntime, OrchestrationGateway};
 use ha_operators::acp_op::project_runtime_event_to_acp_notification;
 use ha_operators::zterm_bridge_op::{
-    load_zterm_daemon_runtime, zterm_auth_login, zterm_auth_logout, zterm_auth_status,
-    zterm_consume_message, zterm_directory, zterm_health, zterm_heartbeat_app, zterm_register_app,
-    zterm_send_message, ZTermEnvelope, ZTermHttpTunnelRequest, ZTermHttpTunnelResponse,
-    ZTermInboundRecord, ZTermSendResult, ZTermSseTunnelEvent, ZTermSseTunnelSubscribe,
-    HUMANAGENT_APP_ID, ZTERM_HTTP_REQ_TOPIC, ZTERM_HTTP_RESP_TOPIC, ZTERM_SSE_EVENT_TOPIC,
-    ZTERM_SSE_SUB_TOPIC,
+    zterm_auth_login, zterm_auth_logout, zterm_auth_status, zterm_consume_message, zterm_directory,
+    zterm_health, zterm_heartbeat_app, zterm_register_app, zterm_send_message, ZTermEnvelope,
+    ZTermHttpTunnelRequest, ZTermHttpTunnelResponse, ZTermInboundRecord, ZTermSendResult,
+    ZTermSseTunnelEvent, ZTermSseTunnelSubscribe, HUMANAGENT_APP_ID, ZTERM_HTTP_REQ_TOPIC,
+    ZTERM_HTTP_RESP_TOPIC, ZTERM_SSE_EVENT_TOPIC, ZTERM_SSE_SUB_TOPIC,
 };
 use ha_types::{ConsoleAgentRole, KernelError};
 use serde_json::{json, Value};
@@ -50,8 +49,14 @@ impl KernelRuntime {
         None
     }
 
+    fn load_scoped_zterm_runtime(&self) -> Option<ha_operators::zterm_bridge_op::ZTermDaemonRuntime> {
+        ha_operators::zterm_bridge_op::load_zterm_daemon_runtime_for_data_root(
+            &self.config.data_root,
+        )
+    }
+
     pub async fn zterm_status(&self) -> Value {
-        let Some(rt) = load_zterm_daemon_runtime() else {
+        let Some(rt) = self.load_scoped_zterm_runtime() else {
             return json!({
                 "ok": true,
                 "daemonAvailable": false,
@@ -87,7 +92,7 @@ impl KernelRuntime {
     }
 
     pub async fn zterm_list_machines(&self) -> Value {
-        let Some(rt) = load_zterm_daemon_runtime() else {
+        let Some(rt) = self.load_scoped_zterm_runtime() else {
             return json!({
                 "ok": true,
                 "daemonAvailable": false,
@@ -204,7 +209,8 @@ impl KernelRuntime {
         username: &str,
         password: &str,
     ) -> Result<Value, KernelError> {
-        let rt = load_zterm_daemon_runtime()
+        let rt = self
+            .load_scoped_zterm_runtime()
             .ok_or_else(|| KernelError::Invalid("本机未检测到运行中的 zterm-daemon（~/.zterm/daemon-runtime.json 缺失）".into()))?;
         let res = zterm_auth_login(&self.client, &rt, relay_base_url, username, password)
             .await
@@ -214,7 +220,8 @@ impl KernelRuntime {
     }
 
     pub async fn zterm_logout(&self) -> Result<Value, KernelError> {
-        let rt = load_zterm_daemon_runtime()
+        let rt = self
+            .load_scoped_zterm_runtime()
             .ok_or_else(|| KernelError::Invalid("本机未检测到运行中的 zterm-daemon".into()))?;
         let res = zterm_auth_logout(&self.client, &rt)
             .await
@@ -230,7 +237,8 @@ impl KernelRuntime {
         body: Value,
         delivery_mode: &str,
     ) -> Result<ZTermSendResult, KernelError> {
-        let rt = load_zterm_daemon_runtime()
+        let rt = self
+            .load_scoped_zterm_runtime()
             .ok_or_else(|| KernelError::Invalid("本机未检测到运行中的 zterm-daemon，无法发送跨机器消息".into()))?;
         let env = ZTermEnvelope {
             message_id: format!("ha-msg-{}", Uuid::new_v4().simple()),
@@ -260,7 +268,7 @@ impl KernelRuntime {
         tokio::spawn(async move {
             let mut registered = false;
             loop {
-                if let Some(zt) = load_zterm_daemon_runtime() {
+                if let Some(zt) = hb_rt.load_scoped_zterm_runtime() {
                     let busy = hb_rt.has_active_tasks();
                     let status = if busy { "busy" } else { "online" };
                     let meta = hb_rt.build_zterm_app_metadata();
@@ -288,7 +296,7 @@ impl KernelRuntime {
         tokio::spawn(async move {
             let mut backoff_secs = 2u64;
             loop {
-                let Some(zt) = load_zterm_daemon_runtime() else {
+                let Some(zt) = rt_arc.load_scoped_zterm_runtime() else {
                     tokio::time::sleep(std::time::Duration::from_secs(10)).await;
                     continue;
                 };
@@ -576,14 +584,16 @@ impl KernelRuntime {
 
 pub struct ZTermTopicRouteRow {
     pub topic: &'static str,
+    pub guard: &'static str,
     pub handler: fn(&Arc<KernelRuntime>, &str, &Value),
 }
 
 const fn zterm_topic(
     topic: &'static str,
+    guard: &'static str,
     handler: fn(&Arc<KernelRuntime>, &str, &Value),
 ) -> ZTermTopicRouteRow {
-    ZTermTopicRouteRow { topic, handler }
+    ZTermTopicRouteRow { topic, guard, handler }
 }
 
 fn zterm_str<'a>(body: &'a Value, key: &str) -> Option<&'a str> {
@@ -802,22 +812,22 @@ fn zterm_on_sse_event(rt: &Arc<KernelRuntime>, _: &str, body: &Value) {
 
 // @table:routes protocol=zterm_envelope module=zterm_bridge
 pub static ZTERM_TOPIC_ROUTE_TABLE: &[ZTermTopicRouteRow] = &[
-    zterm_topic(ha_operators::cluster_op::CLUSTER_PROTOCOL_VERSION, zterm_on_cluster_envelope),
-    zterm_topic(ha_operators::cluster_op::CLUSTER_TICKET_DISPATCH_PROTOCOL, zterm_on_ticket_dispatch),
-    zterm_topic(ha_operators::cluster_op::CLUSTER_TICKET_REPORT_PROTOCOL, zterm_on_ticket_report),
-    zterm_topic("qqbot.send", zterm_on_qqbot_send),
-    zterm_topic("qqbot.inbound", zterm_on_qqbot_inbound),
-    zterm_topic("provider.error", zterm_on_provider_error),
-    zterm_topic("workspace.sync", zterm_on_workspace_sync),
-    zterm_topic("ticket.create", zterm_on_ticket_create),
-    zterm_topic("ticket.resolved", zterm_on_ticket_resolved),
-    zterm_topic("ticket.rejected", zterm_on_ticket_rejected),
-    zterm_topic("comm.send", zterm_on_comm_send),
-    zterm_topic("remote.ask_ceo", zterm_on_comm_send),
-    zterm_topic(ZTERM_HTTP_REQ_TOPIC, zterm_on_http_tunnel_req),
-    zterm_topic(ZTERM_HTTP_RESP_TOPIC, zterm_on_http_tunnel_resp),
-    zterm_topic(ZTERM_SSE_SUB_TOPIC, zterm_on_sse_subscribe),
-    zterm_topic(ZTERM_SSE_EVENT_TOPIC, zterm_on_sse_event),
+    zterm_topic(ha_operators::cluster_op::CLUSTER_PROTOCOL_VERSION, "zterm_cluster_lease_fence", zterm_on_cluster_envelope),
+    zterm_topic(ha_operators::cluster_op::CLUSTER_TICKET_DISPATCH_PROTOCOL, "zterm_cluster_lease_fence", zterm_on_ticket_dispatch),
+    zterm_topic(ha_operators::cluster_op::CLUSTER_TICKET_REPORT_PROTOCOL, "zterm_cluster_lease_fence", zterm_on_ticket_report),
+    zterm_topic("qqbot.send", "zterm_authenticated_peer", zterm_on_qqbot_send),
+    zterm_topic("qqbot.inbound", "zterm_authenticated_peer", zterm_on_qqbot_inbound),
+    zterm_topic("provider.error", "zterm_authenticated_peer", zterm_on_provider_error),
+    zterm_topic("workspace.sync", "zterm_authenticated_peer", zterm_on_workspace_sync),
+    zterm_topic("ticket.create", "zterm_project_scope_gate", zterm_on_ticket_create),
+    zterm_topic("ticket.resolved", "zterm_origin_ticket_gate", zterm_on_ticket_resolved),
+    zterm_topic("ticket.rejected", "zterm_origin_ticket_gate", zterm_on_ticket_rejected),
+    zterm_topic("comm.send", "zterm_explicit_target_coercion", zterm_on_comm_send),
+    zterm_topic("remote.ask_ceo", "zterm_explicit_target_coercion", zterm_on_comm_send),
+    zterm_topic(ZTERM_HTTP_REQ_TOPIC, "zterm_local_bearer_tunnel", zterm_on_http_tunnel_req),
+    zterm_topic(ZTERM_HTTP_RESP_TOPIC, "zterm_local_bearer_tunnel", zterm_on_http_tunnel_resp),
+    zterm_topic(ZTERM_SSE_SUB_TOPIC, "zterm_local_bearer_tunnel", zterm_on_sse_subscribe),
+    zterm_topic(ZTERM_SSE_EVENT_TOPIC, "zterm_local_bearer_tunnel", zterm_on_sse_event),
 ];
 
 #[cfg(test)]
@@ -833,6 +843,11 @@ mod tests {
             assert!(
                 seen.insert(row.topic),
                 "duplicate topic `{}` in ZTERM_TOPIC_ROUTE_TABLE",
+                row.topic
+            );
+            assert!(
+                !row.guard.is_empty(),
+                "empty guard on topic `{}` in ZTERM_TOPIC_ROUTE_TABLE",
                 row.topic
             );
         }

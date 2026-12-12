@@ -28,7 +28,6 @@ const fn bflag(flag: &'static str, apply: fn(&mut ConfigOverrides, Option<&str>)
     CliConfigFlagSpec { flag, takes_value: false, apply }
 }
 
-// @table:server object=CliConfigFlag module=main
 const CLI_CONFIG_FLAG_TABLE: &[CliConfigFlagSpec] = &[
     vflag("--data-root", |ov, v| ov.data_root = v.map(PathBuf::from)),
     vflag("--rcc-url", |ov, v| ov.rcc_base_url = v.map(ToString::to_string)),
@@ -75,7 +74,6 @@ enum ServerCliAction {
     Serve,
 }
 
-// @table:server object=ServerCliCommand module=main
 const SERVER_CLI_COMMAND_TABLE: &[(&[&str], ServerCliAction)] = &[
     (&["--help", "-h", "help"], ServerCliAction::Help),
     (
@@ -107,7 +105,7 @@ enum DaemonCliAction {
     ServiceLifecycle,
 }
 
-// @table:server object=DaemonCliSubcommand module=main
+// @table:protocols object=DaemonCliSubcommand module=main
 const DAEMON_CLI_SUBCOMMAND_TABLE: &[(&str, DaemonCliAction)] = &[
     ("enable-ui", DaemonCliAction::SetHeadless(false)),
     ("disable-ui", DaemonCliAction::SetHeadless(true)),

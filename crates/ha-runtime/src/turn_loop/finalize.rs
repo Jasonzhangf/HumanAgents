@@ -5,36 +5,51 @@ impl KernelRuntime {
         self: &Arc<Self>,
         task_id: &str,
         snap: &TaskSnapshot,
-        holder: &String,
-    ) {
-        if snap.directive.contains("[block]") {
-            let _ = self.escalate_task_blocked(
+        holder: &str,
+    ) -> Result<(), ha_types::KernelError> {
+        let path = self.store.journal_path(task_id);
+        let input = self.store.replay_fold(&path, None, |latest, entry| {
+            if entry.kind == "task.input" {
+                *latest = entry.data.get("rawUserText").or_else(|| entry.data.get("text"))
+                    .or_else(|| entry.data.get("directive")).and_then(Value::as_str).map(str::to_owned);
+            }
+        });
+        let directive = input.as_deref().unwrap_or(&snap.directive);
+        let record_response = |text: &str| {
+            self.store.append(&path, "model.text", BTreeMap::from([("text".into(), json!(text))]))
+        };
+        if directive.contains("[block]") {
+            let reason = "需要权限审批：执行受限操作需上级或发起人批准";
+            record_response(reason)?;
+            self.escalate_task_blocked(
                 task_id,
                 ha_types::ApprovalKind::Permission,
-                "需要权限审批：执行受限操作需上级或发起人批准",
-                &holder,
-            );
-        } else if snap.directive.contains("[ask]") {
-            let _ = self.escalate_task_blocked(
+                reason,
+                holder,
+            )?;
+        } else if directive.contains("[ask]") {
+            let reason = "请确认输出格式";
+            record_response(reason)?;
+            self.escalate_task_blocked(
                 task_id,
                 ha_types::ApprovalKind::Feedback,
-                "请确认输出格式",
-                &holder,
-            );
+                reason,
+                holder,
+            )?;
         } else {
-            if snap.directive.contains("[retry]") {
+            let retry = directive.contains("[retry]");
+            if retry {
                 for attempt in 1..=2u64 {
                     let mut rm = BTreeMap::new();
                     rm.insert("attempt".into(), Value::from(attempt));
                     rm.insert("delayMs".into(), Value::from(10u64));
                     rm.insert("error".into(), Value::String("transient 429".into()));
-                    let _ = self
-                        .store
-                        .append(&self.store.journal_path(task_id), "task.retry", rm);
+                    self.store.append(&path, "task.retry", rm)?;
                 }
             }
-            let summary = format!("已完成指令：{}", snap.directive);
-            let _ = commit_checkpoint(
+            let summary = format!("已完成指令：{directive}");
+            record_response(&summary)?;
+            commit_checkpoint(
                 &self.store,
                 task_id,
                 CommitCheckpointInput {
@@ -44,7 +59,7 @@ impl KernelRuntime {
                     compressed: Some(CompressedCheckpoint {
                         summary: summary.clone(),
                         purpose: Some(snap.title.clone()),
-                        process: Some(if snap.directive.contains("[retry]") {
+                        process: Some(if retry {
                             "已自动退避重试 2 次并完成".into()
                         } else {
                             "rust-fake-provider".into()
@@ -56,20 +71,20 @@ impl KernelRuntime {
                     }),
                     recovery_state: None,
                 },
-            );
+            )?;
             if self.live_child_ids(task_id).is_empty() {
-                if let Err(err) = task_close_op(
+                let closed = task_close_op(
                     &self.store,
                     task_id,
                     "admin",
                     &[],
                     "succeeded",
                     Some(&summary),
-                ) {
-                    eprintln!("[finalize] task_close_op failed for {task_id}: {err}");
-                }
+                )?;
+                self.write_state().tasks.insert(task_id.into(), closed);
             }
         }
+        Ok(())
     }
 
     pub(crate) fn finalize_turn(
@@ -318,6 +333,10 @@ impl KernelRuntime {
                     }
                     ha_operators::fsm::TaskOutcomeStatusBucket::Live => return,
                 };
+                if bucket == ha_operators::fsm::TaskOutcomeStatusBucket::SucceededOrClosed {
+                    self.append_task_conclusion_chat(&report, holder, &snap.task_id);
+                    return;
+                }
                 let history = self.read_chat_history(Some(holder));
                 let already_posted = history.iter().rev().take(8).any(|e| {
                     e.data.get("role").and_then(|v| v.as_str()) == Some("assistant")
@@ -328,11 +347,7 @@ impl KernelRuntime {
                             .unwrap_or(false)
                 });
                 if !already_posted {
-                    if bucket == ha_operators::fsm::TaskOutcomeStatusBucket::SucceededOrClosed {
-                        self.append_task_conclusion_chat(&report, holder, &snap.task_id);
-                    } else {
-                        self.append_chat("assistant", &report, Some(holder), Some(&snap.task_id), &[]);
-                    }
+                    self.append_chat("assistant", &report, Some(holder), Some(&snap.task_id), &[]);
                 }
             }
         }

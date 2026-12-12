@@ -65,7 +65,10 @@ impl KernelRuntime {
             // so Sidebar, Bug List, Reconcile, and Auto-Dispatch never disagree.
             let all_tickets = self.list_structured_tickets(None);
             let active_ticket_ids = self.compute_in_flight_ticket_ids(&all_tickets);
-            let live_task_texts: Vec<String> = {
+            let (live_task_bug_ids, live_task_texts): (
+                std::collections::HashSet<String>,
+                Vec<String>,
+            ) = {
                 let st = self.read_state();
                 let mut gate_pending: std::collections::HashSet<String> =
                     Self::collect_paused_task_ids_in_state(&st);
@@ -74,24 +77,28 @@ impl KernelRuntime {
                         st.startup_inference_gate.pending_task_ids.iter().cloned(),
                     );
                 }
-                st.tasks
-                    .values()
-                    .filter(|t| {
-                        !t.archived
-                            && t.stage != Some(ha_types::TaskStage::Closed)
-                            && !Self::is_shared_main_session_task(t)
-                            && (gate_pending.contains(&t.task_id)
-                                || matches!(
-                                    Self::effective_task_status_in_state(&st, t),
-                                    ha_types::TaskStatus::Running
-                                        | ha_types::TaskStatus::Queued
-                                        | ha_types::TaskStatus::Waiting
-                                        | ha_types::TaskStatus::Blocked
-                                        | ha_types::TaskStatus::ReadyForReview
-                                ))
-                    })
-                    .map(|t| format!("{} {}", t.title, t.directive).to_lowercase())
-                    .collect()
+                let mut bug_set = std::collections::HashSet::new();
+                let mut texts = Vec::new();
+                for t in st.tasks.values().filter(|t| {
+                    !t.archived
+                        && t.stage != Some(ha_types::TaskStage::Closed)
+                        && !Self::is_shared_main_session_task(t)
+                        && (gate_pending.contains(&t.task_id)
+                            || matches!(
+                                Self::effective_task_status_in_state(&st, t),
+                                ha_types::TaskStatus::Running
+                                    | ha_types::TaskStatus::Queued
+                                    | ha_types::TaskStatus::Waiting
+                                    | ha_types::TaskStatus::Blocked
+                                    | ha_types::TaskStatus::ReadyForReview
+                            ))
+                }) {
+                    for bid in &t.bug_ids {
+                        bug_set.insert(bid.to_ascii_lowercase());
+                    }
+                    texts.push(format!("{} {}", t.title, t.directive).to_lowercase());
+                }
+                (bug_set, texts)
             };
             for b in &mut bugs {
                 if b.status == BugStatus::InProgress {
@@ -100,7 +107,8 @@ impl KernelRuntime {
                         .iter()
                         .any(|tid| active_ticket_ids.contains(tid));
                     let needle = b.bug_id.to_lowercase();
-                    let has_live_task = live_task_texts.iter().any(|txt| txt.contains(&needle));
+                    let has_live_task = live_task_bug_ids.contains(&needle)
+                        || live_task_texts.iter().any(|txt| txt.contains(&needle));
                     b.status = ha_operators::fsm::reconcile_projected_bug_status(
                         b.status,
                         b.reopen_count,
@@ -325,6 +333,15 @@ impl KernelRuntime {
                     })
                     .map(|t| t.ticket_id)
                     .collect();
+                if *st == BugStatus::Resolved && is_obsolete {
+                    return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
+                        ha_operators::fsm::AgentErrorCode::InvalidInput,
+                        &format!(
+                            "拒绝将过时/不存在的业务档案 `{}` 虚报为已解决（status=\"resolved\"）：请使用 status=\"closed\" 并填写 resolution=\"obsolete: ...\"。",
+                            existing.bug_id
+                        ),
+                    )));
+                }
                 ha_operators::fsm::validate_bug_close_no_active_tickets(
                     &existing,
                     st.clone(),
@@ -332,6 +349,65 @@ impl KernelRuntime {
                     is_obsolete,
                 )
                 .map_err(KernelError::Invalid)?;
+                let human_explicit_discard_close = updated_by == "user" && *st == BugStatus::Closed;
+                if !is_obsolete && !human_explicit_discard_close {
+                    let proj_tasks = self.list_tasks(Some(&existing.project_id));
+                    let live_ticketless: Vec<String> = proj_tasks
+                        .iter()
+                        .filter(|t| {
+                            !t.snapshot.archived
+                                && t.snapshot.stage != Some(ha_types::TaskStage::Closed)
+                                && !Self::is_shared_main_session_task(&t.snapshot)
+                                && t.snapshot.status.is_in_flight()
+                                && t.snapshot.status != ha_types::TaskStatus::ReadyForReview
+                                && t.snapshot
+                                    .bug_ids
+                                    .iter()
+                                    .any(|b| b.eq_ignore_ascii_case(&existing.bug_id))
+                        })
+                        .map(|t| t.snapshot.task_id.clone())
+                        .collect();
+                    if !live_ticketless.is_empty() {
+                        return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
+                            ha_operators::fsm::AgentErrorCode::LiveChildrenBlockClose,
+                            &format!(
+                                "拒绝过早关闭业务档案 `{}`：仍有在途工程任务（{}）正在处理该档案。",
+                                existing.bug_id,
+                                live_ticketless.join(", ")
+                            ),
+                        )));
+                    }
+                    let linked_tasks: Vec<&ha_types::TaskSnapshot> = proj_tasks
+                        .iter()
+                        .map(|t| &t.snapshot)
+                        .filter(|s| {
+                            !s.archived
+                                && s.subagent_role.is_none()
+                                && s.bug_ids
+                                    .iter()
+                                    .any(|b| b.eq_ignore_ascii_case(&existing.bug_id))
+                        })
+                        .collect();
+                    let verified = linked_tasks.iter().any(|s| {
+                        s.delivery_outcome.is_some_and(|outcome| {
+                            outcome.resolves_business_archive()
+                                && self.evaluate_task_delivery_acceptance(
+                                    &s.task_id,
+                                    ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded,
+                                    outcome,
+                                ).is_allowed()
+                        })
+                    });
+                    if !verified {
+                        return Err(KernelError::Invalid(ha_operators::fsm::format_agent_error(
+                            ha_operators::fsm::AgentErrorCode::ErpReviewReceiptMissing,
+                            &format!(
+                                "拒绝将业务档案 `{}` 标为已解决/关闭：关联工程任务的结构化结果仅为非交付态（investigated_only / plan_proposed / executed_pending_review / rejected / handed_off），尚未取得 verified_delivered 验收交付。若该档案作废请使用 resolution=\"obsolete: ...\"。",
+                                existing.bug_id
+                            ),
+                        )));
+                    }
+                }
             }
         }
         let mut data = BTreeMap::new();
@@ -760,6 +836,8 @@ impl KernelRuntime {
         let mut collected_tasks: Vec<String> = Vec::new();
         let mut collected_tickets: std::collections::HashSet<String> =
             std::collections::HashSet::new();
+        let mut bug_ids: Vec<String> = Vec::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         {
             let st = self.read_state();
             let mut cur_id = Some(task_id.trim().to_string());
@@ -771,7 +849,18 @@ impl KernelRuntime {
                     break;
                 }
                 collected_tasks.push(tid.clone());
-                if let Some(snap) = st.tasks.get(&tid) {
+                let snap_opt = st
+                    .tasks
+                    .get(&tid)
+                    .cloned()
+                    .or_else(|| self.store.rebuild_task_snapshot(&tid));
+                if let Some(snap) = snap_opt {
+                    for bid in &snap.bug_ids {
+                        let clean = bid.trim();
+                        if !clean.is_empty() && seen.insert(clean.to_ascii_lowercase()) {
+                            bug_ids.push(clean.to_string());
+                        }
+                    }
                     if let Some(ref tkid) = snap.ticket_id {
                         let clean = tkid.trim();
                         if !clean.is_empty() {
@@ -784,8 +873,6 @@ impl KernelRuntime {
                 }
             }
         }
-        let mut bug_ids: Vec<String> = Vec::new();
-        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         let tickets = self.list_structured_tickets(None);
         for tk in &tickets {
             let task_matched = tk
@@ -1641,19 +1728,29 @@ mod tests {
         assert!(feat.bug_id.starts_with("FEAT-"));
         assert_eq!(feat.kind, BugKind::Feature);
 
-        // 2) Resolve, then search with include_closed=true and reopen
-        let resolved = rt
+        // Resolution requires accepted delivery. An explicit discard can still be reopened.
+        let denied = rt.update_bug(
+            &bug.bug_id,
+            Some(BugStatus::Resolved),
+            None,
+            None,
+            Some("已加指数退避重连"),
+            None,
+            "explicit",
+        );
+        assert!(denied.is_err());
+        let discarded = rt
             .update_bug(
                 &bug.bug_id,
-                Some(BugStatus::Resolved),
+                Some(BugStatus::Closed),
                 None,
                 None,
-                Some("已加指数退避重连"),
+                Some("obsolete: duplicate"),
                 None,
-                "explicit",
+                "user",
             )
             .unwrap();
-        assert_eq!(resolved.status, BugStatus::Resolved);
+        assert_eq!(discarded.status, BugStatus::Closed);
 
         let hits = rt.search_bugs(Some(&proj_id), "SSE 重连", Some(BugKind::Bug), true);
         assert_eq!(hits.len(), 1);

@@ -1,4 +1,4 @@
-//! Single-source table-driven Agent interception & permission error catalog (`@table:error_codes`).
+//! Single-source table-driven Agent interception & permission error catalog (declarative error catalog).
 //! Every permission denial, write-scope rejection, FSM guard, and cross-object gate formats its
 //! message through `format_agent_error` so the Agent always receives an exact error code, root
 //! cause, and actionable next step instead of guessing.

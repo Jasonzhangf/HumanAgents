@@ -546,7 +546,6 @@ fn bug_reopen_handler<'a>(ctx: CliExecCtx<'a>, _: Option<&'static str>) -> CliFu
     })
 }
 
-// @table:routes protocol=cli_bug_op module=cli_client
 pub static CLI_BUG_OP_ROUTE_TABLE: &[CliBugOpRouteRow] = &[
     CliBugOpRouteRow {
         subcommand: "list",
@@ -776,7 +775,6 @@ fn cli_bug_dispatch_handler(ctx: CliExecCtx<'_>) -> CliFuture<'_> {
     })
 }
 
-// @table:routes protocol=cli_client module=cli_client
 pub static CLI_CLIENT_COMMAND_TABLE: &[CliCommandRouteRow] = &[
     CliCommandRouteRow {
         command: "projects",

@@ -871,13 +871,9 @@ mod sese_sched_recovery_ticket_regression_tests {
         assert!(!failed_res.ok);
 
         let sub_tkt_id = format!("{}.1", root_tkt.ticket_id);
-        let sub_tkt = rt
-            .get_structured_ticket(&sub_tkt_id)
-            .expect("minted sub-ticket must be recorded then rolled back");
-        assert_eq!(
-            sub_tkt.status,
-            ha_types::TicketStatus::Rejected,
-            "newly minted ticket must automatically roll back to Rejected when create_task fails"
+        assert!(
+            rt.get_structured_ticket(&sub_tkt_id).is_none(),
+            "Contract 1 & 2: internal subagent dispatch must NEVER mint a sub-ticket (<root>.1), even when create_task fails"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

@@ -561,10 +561,13 @@ pub fn apply_ticket_report(
         });
     let next_status =
         crate::fsm::evaluate_cross_machine_ticket_transition(rec.status, ticket_op)?;
-    rec.status = next_status;
-    rec.summary = Some(report.summary.clone());
-    rec.block_reason = report.block_reason.clone();
-    rec.updated_at_ms = now_ms;
+    *rec = CrossMachineTicketRecord {
+        status: next_status,
+        summary: Some(report.summary.clone()),
+        block_reason: report.block_reason.clone(),
+        updated_at_ms: now_ms,
+        ..rec.clone()
+    };
     Ok(next_status)
 }
 

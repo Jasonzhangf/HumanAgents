@@ -116,7 +116,6 @@ pub fn resolve_memory_target_file_path(
 // 2. Meta-Reflection Detection Table (`META_REFLECTION_TITLE_PREFIX_TABLE`)
 // ---------------------------------------------------------------------------
 
-// @table:decisions object=MetaReflectionTitlePrefix module=memory_lifecycle_op
 pub const META_REFLECTION_TITLE_PREFIX_TABLE: &[&str] =
     &["用户对记忆 Agent", "用户记忆筛选偏好"];
 
@@ -386,8 +385,11 @@ impl PendingMemoryLedgerProjection {
                         MemoryApprovalOp::HumanApprove,
                         true,
                     ) {
-                        m.approved = true;
-                        m.status = next_status;
+                        m = MemoryEntry {
+                            approved: true,
+                            status: next_status,
+                            ..m
+                        };
                     }
                 }
                 if let Some(advice) = review_by_id.get(&m.id) {
@@ -507,7 +509,7 @@ pub enum ErpFrictionExtractorKind {
     RejectedReviewReceipt,
 }
 
-// @table:operators object=ErpFrictionJournalRule module=memory_lifecycle_op
+// @table:protocols object=ErpFrictionJournalRule module=memory_lifecycle_op
 pub const ERP_FRICTION_JOURNAL_RULE_TABLE: &[(&str, ErpFrictionExtractorKind)] = &[
     ("tool.result", ErpFrictionExtractorKind::FailedToolResult),
     (
@@ -770,7 +772,10 @@ pub fn fold_reconcile_journal(
                     .to_string();
                 if let Some(run) = runs.get_mut(&run_id) {
                     if let Some(s) = e.data.get("status").and_then(|v| v.as_str()) {
-                        run.status = s.to_string();
+                        *run = MemoryReconcileRun {
+                            status: s.to_string(),
+                            ..run.clone()
+                        };
                     }
                     if let Some(s) = e.data.get("summary").and_then(|v| v.as_str()) {
                         run.summary = s.to_string();
@@ -802,7 +807,10 @@ pub fn fold_reconcile_journal(
                 if let Some(cid) = e.data.get("id").and_then(|v| v.as_str()) {
                     if let Some(c) = conflicts.get_mut(cid) {
                         if let Some(s) = e.data.get("status").and_then(|v| v.as_str()) {
-                            c.status = s.to_string();
+                            *c = MemoryReconcileConflict {
+                                status: s.to_string(),
+                                ..c.clone()
+                            };
                         }
                         if let Some(note) = e.data.get("resolutionNote").and_then(|v| v.as_str()) {
                             c.resolution_note = Some(note.to_string());
@@ -835,26 +843,26 @@ pub fn fold_reconcile_journal(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReconcileSeveritySpecRow {
-    pub aliases: &'static [&'static str],
     pub canonical_severity: &'static str,
+    pub aliases: &'static [&'static str],
     pub bug_priority_code: &'static str,
 }
 
 // @table:decisions object=ReconcileSeverityMap module=memory_lifecycle_op
 pub const RECONCILE_SEVERITY_MAP_TABLE: &[ReconcileSeveritySpecRow] = &[
     ReconcileSeveritySpecRow {
-        aliases: &["high", "p0", "p1"],
         canonical_severity: "high",
+        aliases: &["high", "p0", "p1"],
         bug_priority_code: "P1",
     },
     ReconcileSeveritySpecRow {
-        aliases: &["low", "p3"],
         canonical_severity: "low",
+        aliases: &["low", "p3"],
         bug_priority_code: "P3",
     },
     ReconcileSeveritySpecRow {
-        aliases: &["medium", "p2"],
         canonical_severity: "medium",
+        aliases: &["medium", "p2"],
         bug_priority_code: "P2",
     },
 ];
@@ -869,19 +877,19 @@ pub fn normalize_reconcile_severity(raw: &str) -> &'static ReconcileSeveritySpec
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReconcileSuggestionAliasRow {
-    pub aliases: &'static [&'static str],
     pub canonical_suggestion: &'static str,
+    pub aliases: &'static [&'static str],
 }
 
 // @table:protocols object=ReconcileSuggestionAlias module=memory_lifecycle_op
 pub const RECONCILE_SUGGESTION_ALIAS_TABLE: &[ReconcileSuggestionAliasRow] = &[
     ReconcileSuggestionAliasRow {
-        aliases: &["fix_code", "bug", "code"],
         canonical_suggestion: "fix_code",
+        aliases: &["fix_code", "bug", "code"],
     },
     ReconcileSuggestionAliasRow {
-        aliases: &["update_memory", "memory", "rule"],
         canonical_suggestion: "update_memory",
+        aliases: &["update_memory", "memory", "rule"],
     },
 ];
 
@@ -894,7 +902,6 @@ pub fn normalize_reconcile_suggestion(raw: &str) -> &'static str {
         .unwrap_or("uncertain")
 }
 
-// @table:operators object=OntologyRuleFileExt module=memory_lifecycle_op
 pub const ONTOLOGY_RULE_FILE_EXT_TABLE: &[&str] = &["md", "json", "yaml", "yml"];
 
 pub fn is_supported_ontology_rule_ext(ext: &str) -> bool {

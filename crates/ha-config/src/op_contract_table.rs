@@ -217,15 +217,21 @@ const PLAN_STEP_PARAMS: &[ParamSpec] = &[
     req("title", Str, ""),
     req("status", StrEnum(&["pending", "in_progress", "done", "edited", "removed", "failed", "skipped"]), ""),
 ];
+const DELIVERY_OUTCOMES: &[&str] = &[
+    "investigated_only",
+    "plan_proposed",
+    "executed_pending_review",
+    "verified_delivered",
+    "rejected",
+    "handed_off",
+];
 const SWARM_ROLES: &[&str] = &[
     "",
     "lead",
-    "leader",
     "worker",
     "planner",
     "reviewer",
     "auditor",
-    "implementer",
 ];
 const SWARM_SPAWN_PARAMS: &[ParamSpec] = &[
     req("title", Str, "Short human-readable task or subagent title."),
@@ -283,7 +289,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         SWARM_SPAWN_PARAMS),
     kr_mut_alias("swarm.send", &["comm.send"], R::CONSOLE_ALL, perm("all_agents", "explicit_coalesce_only", SRC),
         "Steer or message a running/paused subagent task (`taskId`, `deliveryMode`: 'steer'|'queue') OR deliver a message to another agent (`toAgentKey`, coalescing into single Explicit/CEO runtime when `wake=true`). Alias: comm.send.",
-        &[opt("taskId", Str, "Target taskId to steer or send follow-up instructions."), opt("toAgentKey", Str, "Target agent key (cross-project targets MUST be <project>:explicit)."), opt("subject", Str, ""), opt("message", Str, "Message or steering directive text."), opt("body", Str, "Alias for message."), opt("directive", Str, "Alias for message when steering a taskId."), opt("deliveryMode", StrEnum(&["steer", "queue"]), "When taskId is given: steer (preempt immediately) or queue (append behind active turn)."), opt("wake", Bool, "Wake recipient agent if idle (default true when taskId/wake specified)."), opt("autoFix", Bool, "")]),
+        &[opt("taskId", Str, "Target taskId to steer or send follow-up instructions."), opt("toAgentKey", Str, "Target agent key (cross-project targets MUST be <project>:explicit)."), opt("subject", Str, ""), opt("message", Str, "Message or steering directive text."), opt("body", Str, "Alias for message."), opt("directive", Str, "Alias for message when steering a taskId."), opt("deliveryMode", StrEnum(&["steer", "queue"]), "When taskId is given: steer (preempt immediately) or queue (append behind active turn)."), opt("deliveryEventId", Str, "Optional stable delivery event identity for idempotent message delivery across retries and restarts."), opt("wake", Bool, "Wake recipient agent if idle (default true when taskId/wake specified)."), opt("autoFix", Bool, "")]),
     kr_ro_alias("swarm.list", &["scope.status", "board.read"], R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
         "Unified Swarm overview: subordinate/child tasks, concurrency slots, board lanes, open tickets/bugs, and pending approvals in one call (aliases: scope.status, board.read).",
         &[opt("projectId", Str, ""), opt("onlySubagents", Bool, "If true, list only direct child subagents of the current task."), opt("includeTickets", Bool, "Include open/recent project tickets and bugs (default true)."), opt("includeHistory", Bool, "Include recent terminal sessions/tasks (default false)."), opt("limit", Num, "")]),
@@ -332,7 +338,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[req("action", StrEnum(&["inspect", "update_policy", "add_allowed_path", "remove_allowed_path"]), "Operation to perform on the runtime permission policy table or project allowed-paths registry."), opt("scope", StrEnum(&["global", "project"]), "Target scope: 'global' (CEO only) or 'project' (CEO for any project, Explicit Agent for own project only)."), opt("projectId", Str, "Target projectId when scope='project' (defaults to caller's own projectId for Explicit Agent)."), opt("path", Str, "Absolute filesystem path for add_allowed_path / remove_allowed_path."), opt("roleSandboxUnrestricted", BoolMap, "Optional map of ConsoleAgentRole (e.g. 'implicit') -> bool overriding workspace sandbox exemption."), opt("roleWriteScopeExtendsSandbox", BoolMap, "Optional map of RoleProfileId (e.g. 'worker') -> bool overriding writeScope sandbox extension."), opt("approvalRouteOverrides", AnyArray, "Optional list of { role, trigger, route, requiresHuman, rationale } approval routing overrides.")]),
     kr_exit("task.close", EndTurnWhenSelfTask, R::MGR.or(R::AUDITOR).or(R::DESIGN_BOTH), perm("explicit", "no_live_subtasks", "crates/ha-operators/src/fsm/task_fsm_op.rs:297"),
         "Formally close a completed task with a mandatory final summary (creator/manager/admin only; enforces independent ReviewReceipt gate on coding/debug deliverables when closing as succeeded).",
-        &[req("taskId", Str, ""), opt("outcome", Str, ""), req("summary", Str, "Mandatory final summary of results and evidence.")]),
+        &[req("taskId", Str, ""), opt("outcome", Str, ""), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), "Structured delivery outcome (investigated_only | plan_proposed | executed_pending_review | verified_delivered | rejected | handed_off)."), req("summary", Str, "Mandatory final summary of results and evidence.")]),
 
     // 5. Escalation & Single-Hop Approval (7)
     kr_mut("user.reply", R::MGR, perm("explicit", "same_channel_reply", SRC),
@@ -382,7 +388,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[req("ticketId", Str, ""), opt("status", StrEnum(&["open", "in_progress"]), ""), opt("linkedTaskId", Str, ""), opt("note", Str, "")]),
     kr_mut("ticket.resolve", R::MGR, perm("explicit", "ticket_resolve_guard", "crates/ha-operators/src/fsm/ticket_fsm_op.rs:181"),
         "Formal acceptance exit gate: resolve a ticket/sub-ticket with a mandatory summary (enforces verified independent Reviewer .md ReviewReceipt for coding/debug tickets) and wake the issuer.",
-        &[req("ticketId", Str, ""), req("summary", Str, "Mandatory structured summary returned to the ticket issuer."), opt("resolution", Str, "Alias for summary.")]),
+        &[req("ticketId", Str, ""), req("summary", Str, "Mandatory structured summary returned to the ticket issuer."), opt("resolution", Str, "Alias for summary."), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), "Structured delivery outcome; engineering tickets require verified_delivered + valid ReviewReceipt.")]),
     kr_mut("ticket.reject", R::MGR, perm("explicit", "active_ticket_only", "crates/ha-operators/src/fsm/ticket_fsm_op.rs:181"),
         "Return and reject/stop a ticket/sub-ticket with a mandatory non-empty summary/reason for the issuer, automatically waking the issuer.",
         &[req("ticketId", Str, ""), req("summary", Str, "Mandatory reason/summary returned to the ticket issuer."), opt("reason", Str, "Alias for summary.")]),
@@ -461,11 +467,12 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[opt("title", Str, "Optional report heading."), req("content", Str, "Mandatory full Markdown review report (verified files, Gate 1 correctness evidence, Gate 2 plan conformance, and itemized defects if rejected).")]),
     kr_exit("turn.end", EndTurnAlways, R::ALL, perm("all_agents", "turn_end_authority_conservation", "crates/ha-operators/src/fsm/object_coupling_table.rs:1"),
         "Commit a 3-layer checkpoint and end the current reasoning turn once execution responsibility has a valid destination (closed, handed off, returned to creator, or in a recoverable wait). Reviewer subagents pass `reportPath` + `verdict='ok'|'rejected'` to mint a ReviewReceipt; full deliverable Review is checked at task.close(succeeded) / ticket.resolve rather than general turn.end.",
-        &[req("outcome", StrEnum(&["succeeded", "failed", "stopped"]), ""), opt("verdict", StrEnum(&["ok", "rejected"]), "Required for independent Reviewer subagents: explicitly declare 'ok' (approved) or 'rejected' (blocking defects found)."), opt("reportPath", Str, "Required for independent Reviewer subagents: standalone .md report path returned by review.write_report."), opt("title", Str, ""), req("summary", Str, "Mandatory non-empty summary committed to checkpoint / returned to issuer."), opt("detail", Str, ""), opt("purpose", Str, ""), opt("process", Str, ""), opt("result", Str, ""), opt("userSummary", Str, "")]),
+        &[req("outcome", StrEnum(&["succeeded", "failed", "stopped"]), ""), opt("verdict", StrEnum(&["ok", "rejected"]), "Required for independent Reviewer subagents: explicitly declare 'ok' (approved) or 'rejected' (blocking defects found)."), opt("reportPath", Str, "Required for independent Reviewer subagents: standalone .md report path returned by review.write_report."), opt("title", Str, ""), req("summary", Str, "Mandatory non-empty summary committed to checkpoint / returned to issuer."), opt("detail", Str, ""), opt("purpose", Str, ""), opt("process", Str, ""), opt("result", Str, ""), opt("userSummary", Str, ""), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), "Optional structured delivery state recorded on this turn checkpoint.")]),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PermissionLawRow {
+    pub id: &'static str,
     pub actor: &'static str,
     pub channel: &'static str,
     pub target: &'static str,
@@ -475,6 +482,7 @@ pub struct PermissionLawRow {
 }
 
 const fn law(
+    id: &'static str,
     actor: &'static str,
     channel: &'static str,
     target: &'static str,
@@ -482,7 +490,7 @@ const fn law(
     guard: &'static str,
     source: &'static str,
 ) -> PermissionLawRow {
-    PermissionLawRow { actor, channel, target, effect, guard, source }
+    PermissionLawRow { id, actor, channel, target, effect, guard, source }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -526,13 +534,13 @@ const fn acp_op(
     }
 }
 
-// @table:config object=PermissionLaw module=op_contract_table
+// @table:permissions object=PermissionLaw module=op_contract_table
 pub const ARCHITECTURAL_PERMISSION_LAW_TABLE: &[PermissionLawRow] = &[
-    law("implicit", "agent", "task.close", "deny", "subagent_cannot_self_close", SRC),
-    law("implicit", "agent", "ask.user", "deny", "implicit_must_use_ask_agent", "crates/ha-operators/src/fsm/task_fsm_op.rs:341"),
-    law("auditor", "agent", "ask.agent", "deny", "readonly_auditor_isolation", "crates/ha-operators/src/fsm/turn_tool_policy_op.rs:1"),
-    law("memory", "agent", "filesystem.write", "deny", "memory_root_only", SRC),
-    law("external_acp", "acp", "task.create", "allow", "explicit_only_target_gate", "crates/ha-runtime/src/task_lifecycle/create.rs:1"),
+    law("law_implicit_no_self_close", "implicit", "agent", "task.close", "deny", "subagent_cannot_self_close", SRC),
+    law("law_implicit_no_ask_user", "implicit", "agent", "ask.user", "deny", "implicit_must_use_ask_agent", "crates/ha-operators/src/fsm/task_fsm_op.rs:341"),
+    law("law_auditor_no_ask_agent", "auditor", "agent", "ask.agent", "deny", "readonly_auditor_isolation", "crates/ha-operators/src/fsm/turn_tool_policy_op.rs:1"),
+    law("law_memory_no_fs_write", "memory", "agent", "filesystem.write", "deny", "memory_root_only", SRC),
+    law("law_acp_explicit_target_only", "external_acp", "acp", "task.create", "allow", "explicit_only_target_gate", "crates/ha-runtime/src/task_lifecycle/create.rs:1"),
 ];
 
 // @table:config object=AcpOpContract module=op_contract_table
@@ -549,12 +557,12 @@ pub const ACP_OP_CONTRACT_TABLE: &[AcpOpContractRow] = &[
     acp_op("ha/tasks.list", true, "acp_readonly_query", &[opt("projectId", Str, "")]),
 ];
 
-// @table:config object=HttpUiOpContract module=op_contract_table
+// @table:protocols object=HttpUiOpContract module=op_contract_table protocol=http_ui dir=route
 pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
     http_op("task.stop", "live_task_only", &[opt("reason", Str, "")]),
     http_op("task.resume", "paused_or_resumable_only", &[]),
     http_op("task.reopen", "terminal_task_only", &[]),
-    http_op("task.close", "actor_required", &[opt("actor", Str, ""), opt("note", Str, "")]),
+    http_op("task.close", "actor_required", &[opt("actor", Str, ""), opt("note", Str, ""), opt("deliveryOutcome", Str, "")]),
     http_op("task.archive", "closed_or_terminal_only", &[]),
     http_op("task.unarchive", "archived_task_only", &[]),
     http_op("task.remove", "human_ui_only", &[]),
@@ -569,7 +577,7 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
     http_op("ticket.triage", "ticket_fsm_gate", &[opt("note", Str, "")]),
     http_op("ticket.start_progress", "ticket_fsm_gate", &[opt("linkedTaskId", Str, ""), opt("note", Str, "")]),
     http_op("ticket.update", "ticket_fsm_gate", &[opt("status", Str, ""), opt("linkedTaskId", Str, ""), opt("note", Str, "")]),
-    http_op("ticket.resolve", "ticket_fsm_gate", &[opt("resolution", Str, ""), opt("summary", Str, "")]),
+    http_op("ticket.resolve", "ticket_fsm_gate", &[opt("resolution", Str, ""), opt("summary", Str, ""), opt("deliveryOutcome", Str, "")]),
     http_op("ticket.reject", "ticket_fsm_gate", &[opt("reason", Str, ""), opt("resolution", Str, ""), opt("summary", Str, "")]),
     http_op("ticket.audit", "human_ui_only", &[opt("focus", Str, "")]),
     http_op("bug.reopen", "reason_required", &[opt("reason", Str, ""), opt("evidence", Str, ""), opt("source", Str, "")]),

@@ -1,7 +1,8 @@
 use crate::JsonlStore;
 use ha_types::{
-    CheckpointData, ImageAttachment, JournalEntry, SubagentRole, TaskAuthorityRole,
-    TaskErrorInfo, TaskLease, TaskParticipant, TaskSnapshot, TaskStage, TaskStatus,
+    CheckpointData, DeliveryOutcome, ImageAttachment, JournalEntry, SubagentRole,
+    TaskAuthorityRole, TaskErrorInfo, TaskLease, TaskParticipant, TaskSnapshot, TaskStage,
+    TaskStatus,
 };
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -30,6 +31,12 @@ impl TaskSnapshotAcc {
                 project_id: None,
                 parent_task_id: None,
                 ticket_id: None,
+                bug_ids: Vec::new(),
+                canonical_dispatch_kind: None,
+                delivery_outcome: None,
+                delivery_version: 0,
+                accounted_delivery_sources: Vec::new(),
+                consumed_delivery_ids: Vec::new(),
                 creator_id: None,
                 manager_id: None,
                 current_owner: None,
@@ -121,6 +128,32 @@ fn str_vec_field(d: &BTreeMap<String, Value>, k: &str) -> Option<Vec<String>> {
     })
 }
 
+fn merge_unique_bug_ids(dst: &mut Vec<String>, incoming: Vec<String>) {
+    for bid in incoming {
+        let trimmed = bid.trim();
+        if !trimmed.is_empty() && !dst.iter().any(|x| x.eq_ignore_ascii_case(trimmed)) {
+            dst.push(trimmed.to_string());
+        }
+    }
+}
+
+fn record_consumed_delivery_id(list: &mut Vec<String>, raw_id: &str) {
+    let clean = raw_id.trim();
+    if !clean.is_empty() && !list.iter().any(|x| x == clean) {
+        list.push(clean.to_string());
+    }
+}
+
+fn record_accounted_delivery_source(snap: &mut TaskSnapshot, raw_token: &str) -> bool {
+    let clean = raw_token.trim();
+    if clean.is_empty() || snap.accounted_delivery_sources.iter().any(|x| x == clean) {
+        return false;
+    }
+    snap.accounted_delivery_sources.push(clean.to_string());
+    snap.delivery_version = snap.delivery_version.saturating_add(1);
+    true
+}
+
 fn parse_stage(s: &str) -> Option<TaskStage> {
     serde_json::from_value(Value::String(s.to_string())).ok()
 }
@@ -154,6 +187,15 @@ fn reduce_created(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     if let Some(v) = str_field(d, "projectId") { s.project_id = Some(v); }
     if let Some(v) = str_field(d, "parentTaskId") { s.parent_task_id = Some(v); }
     if let Some(v) = str_field(d, "ticketId") { s.ticket_id = Some(v); }
+    if let Some(arr) = str_vec_field(d, "bugIds") {
+        merge_unique_bug_ids(&mut s.bug_ids, arr);
+    }
+    if let Some(ck) = str_field(d, "canonicalDispatchKind").filter(|x| !x.trim().is_empty()) {
+        s.canonical_dispatch_kind = Some(ck);
+    }
+    if let Some(eid) = str_field(d, "deliveryEventId") {
+        record_consumed_delivery_id(&mut s.consumed_delivery_ids, &eid);
+    }
     if let Some(v) = str_field(d, "creatorId") { s.creator_id = Some(v); }
     if let Some(v) = str_field(d, "managerId") { s.manager_id = Some(v); }
     if let Some(v) = str_field(d, "currentOwner") {
@@ -235,6 +277,9 @@ fn reduce_resumed(acc: &mut TaskSnapshotAcc) {
 fn reduce_updated(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let d = &entry.data;
     let s = &mut acc.snap;
+    if let Some(v) = str_field(d, "title").filter(|x| !x.trim().is_empty()) {
+        s.title = v;
+    }
     if let Some(v) = str_field(d, "progressNote") { s.progress_note = Some(v); }
     if let Some(st) = str_field(d, "stage").and_then(|x| parse_stage(&x)).filter(|x| *x != TaskStage::Closed) {
         s.stage = Some(st);
@@ -244,6 +289,29 @@ fn reduce_updated(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     }
     if let Some(v) = str_field(d, "ticketId").filter(|x| !x.trim().is_empty()) {
         s.ticket_id = Some(v);
+    }
+    if let Some(arr) = str_vec_field(d, "bugIds") {
+        merge_unique_bug_ids(&mut s.bug_ids, arr);
+    }
+    if let Some(ck) = str_field(d, "canonicalDispatchKind").filter(|x| !x.trim().is_empty()) {
+        s.canonical_dispatch_kind = Some(ck);
+    }
+    if let Some(do_str) = str_field(d, "deliveryOutcome") {
+        if let Some(parsed) = DeliveryOutcome::parse_loose(&do_str) {
+            s.delivery_outcome = Some(parsed);
+        }
+    }
+    if let Some(sources) = str_vec_field(d, "accountedDeliverySources") {
+        for tok in sources {
+            record_accounted_delivery_source(s, &tok);
+        }
+    } else if d.get("bumpDeliveryVersion").and_then(Value::as_bool) == Some(true) {
+        record_accounted_delivery_source(s, &format!("legacy-upd-seq:{}", entry.seq));
+    }
+    if let Some(ver) = d.get("deliveryVersion").and_then(Value::as_u64) {
+        if ver > s.delivery_version {
+            s.delivery_version = ver;
+        }
     }
     if let Some(arr) = str_vec_field(d, "dependsOn") {
         s.depends_on = arr;
@@ -358,8 +426,6 @@ fn reduce_blocked(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let s = &mut acc.snap;
     s.status = TaskStatus::Blocked;
     s.stage = Some(TaskStage::BlockedEscalated);
-    // BUG-0033: project `executorDirective` into `waiting_question` and `executor_notice`
-    // without touching the original `directive`.
     match str_field(d, "executorDirective").filter(|x| !x.trim().is_empty()) {
         Some(executor_directive) => {
             s.waiting_question = Some(executor_directive.clone());
@@ -450,6 +516,9 @@ fn reduce_approval_resolved(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let s = &mut acc.snap;
     s.executor_notice = None;
     clear_wait_and_approval(s);
+    if let Some(eid) = str_field(d, "deliveryEventId") {
+        record_consumed_delivery_id(&mut s.consumed_delivery_ids, &eid);
+    }
     match str_field(d, "decision").unwrap_or_default().as_str() {
         "rejected" | "reject" => {
             s.status = TaskStatus::Failed;
@@ -505,6 +574,11 @@ fn reduce_input(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let s = &mut acc.snap;
     s.executor_notice = None;
     clear_wait_and_approval(s);
+    if let Some(ev_id) = str_field(&entry.data, "deliveryEventId")
+        .or_else(|| str_field(&entry.data, "correlationKey"))
+    {
+        record_consumed_delivery_id(&mut s.consumed_delivery_ids, &ev_id);
+    }
     let is_human = entry
         .data
         .get("isHumanOrigin")
@@ -553,6 +627,11 @@ fn reduce_checkpoint(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let d = &entry.data;
     let s = &mut acc.snap;
     s.active_lease = None;
+    if let Some(do_str) = str_field(d, "deliveryOutcome") {
+        if let Some(parsed) = DeliveryOutcome::parse_loose(&do_str) {
+            s.delivery_outcome = Some(parsed);
+        }
+    }
     let obj = Value::Object(d.iter().map(|(k, v)| (k.clone(), v.clone())).collect::<Map<_, _>>());
     let Ok(mut ckpt) = serde_json::from_value::<CheckpointData>(obj) else {
         return;
@@ -589,6 +668,13 @@ fn reduce_checkpoint(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     if ckpt.outcome == "rollback" {
         s.checkpoint = s.checkpoints.last().cloned();
     } else {
+        if ckpt
+            .compressed
+            .as_ref()
+            .is_some_and(|c| !c.file_changes.is_empty())
+        {
+            record_accounted_delivery_source(s, &format!("self:{}", ckpt.checkpoint_id));
+        }
         s.resume_checkpoint_id = Some(ckpt.checkpoint_id.clone());
         s.checkpoints.push(ckpt.clone());
         s.checkpoint = Some(ckpt.clone());
@@ -665,6 +751,11 @@ fn reduce_checkpoint_removed(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
 fn reduce_closed(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let d = &entry.data;
     let s = &mut acc.snap;
+    if let Some(do_str) = str_field(d, "deliveryOutcome") {
+        if let Some(parsed) = DeliveryOutcome::parse_loose(&do_str) {
+            s.delivery_outcome = Some(parsed);
+        }
+    }
     s.status = match str_field(d, "outcome").as_deref() {
         Some("failed") => TaskStatus::Failed,
         Some("stopped") => TaskStatus::Stopped,
@@ -707,7 +798,7 @@ const fn reducer_row(
     TaskJournalReducerRow { kind, apply }
 }
 
-// @table:fsm object=TaskJournal module=ha_store
+// @table:protocols object=TaskJournal module=ha_store protocol=task_journal dir=fold
 pub static TASK_JOURNAL_REDUCER_TABLE: &[TaskJournalReducerRow] = &[
     reducer_row("task.patrol_wakeup", reduce_patrol_wakeup),
     reducer_row("task.review_wakeup", reduce_review_wakeup),
@@ -742,14 +833,11 @@ pub static TASK_JOURNAL_REDUCER_TABLE: &[TaskJournalReducerRow] = &[
 ];
 
 impl JsonlStore {
-    /// Rebuilds authoritative TaskSnapshot from append-only journal.jsonl (100% compatible with TS kernel format).
     pub fn rebuild_task_snapshot(&self, task_id: &str) -> Option<TaskSnapshot> {
         self.rebuild_task_snapshot_with_wakeups(task_id)
             .map(|(snap, _, _)| snap)
     }
 
-    /// Single-pass streaming rebuild of `TaskSnapshot` plus the latest `patrol_wakeup` and
-    /// `review_wakeup` signatures via declarative `TASK_JOURNAL_REDUCER_TABLE`.
     pub fn rebuild_task_snapshot_with_wakeups(
         &self,
         task_id: &str,
@@ -824,8 +912,10 @@ mod reducer_tests {
         let rec_val = serde_json::json!({
             "receiptId": "rcpt-1",
             "reviewerTaskId": "task-auditor-1",
+            "reviewedTaskId": tid,
+            "reviewedDeliveryVersion": 1,
             "reviewerAgentKey": "proj-1:auditor",
-            "verdict": "approved",
+            "verdict": "ok",
             "summary": "LGTM",
             "issuedAt": "2026-12-11T00:00:00Z"
         });
@@ -844,8 +934,60 @@ mod reducer_tests {
         let (snap_after, patrol_sig, review_sig) = store.rebuild_task_snapshot_with_wakeups(tid).unwrap();
         assert_eq!(snap_after.review_receipts.len(), 1);
         assert_eq!(snap_after.review_receipts[0].receipt_id, "rcpt-1");
+        assert!(snap_after.review_receipts[0].review_ticket_id.is_none());
+        assert_eq!(snap_after.review_receipts[0].reviewed_task_id.as_deref(), Some(tid));
+        assert_eq!(snap_after.review_receipts[0].reviewed_delivery_version, Some(1));
         assert!(patrol_sig.is_none());
         assert_eq!(review_sig.as_deref(), Some("sig-rev-1"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ticketless_archive_lineage_delivery_version_and_consumed_delivery_ids_rebuild_deterministically() {
+        let dir = std::env::temp_dir().join(format!("ha-reducer-lineage-{}", Uuid::new_v4().simple()));
+        let store = JsonlStore::new(&dir);
+        let tid = "task-ticketless-1";
+        let mut created = BTreeMap::new();
+        created.insert("title".into(), Value::String("ticketless fix".into()));
+        created.insert("directive".into(), Value::String("fix BUG-0001".into()));
+        created.insert("bugIds".into(), serde_json::json!(["BUG-0001"]));
+        created.insert("canonicalDispatchKind".into(), Value::String("debug".into()));
+        store.append(&store.journal_path(tid), "task.created", created).unwrap();
+
+        let mut ckpt_with_edit = BTreeMap::new();
+        ckpt_with_edit.insert("checkpointId".into(), Value::String("ckpt-edit-1".into()));
+        ckpt_with_edit.insert("outcome".into(), Value::String("succeeded".into()));
+        ckpt_with_edit.insert("summary".into(), Value::String("patched file".into()));
+        ckpt_with_edit.insert("deliveryOutcome".into(), Value::String("executed_pending_review".into()));
+        ckpt_with_edit.insert(
+            "compressed".into(),
+            serde_json::json!({
+                "summary": "patched file",
+                "fileChanges": [{ "path": "src/lib.rs", "added": 5, "removed": 2 }]
+            }),
+        );
+        store.append(&store.journal_path(tid), "checkpoint", ckpt_with_edit).unwrap();
+
+        let mut inp = BTreeMap::new();
+        inp.insert("text".into(), Value::String("callback payload".into()));
+        inp.insert("source".into(), Value::String("comm_send".into()));
+        inp.insert("deliveryEventId".into(), Value::String("ev:child-1:epoch-2".into()));
+        store.append(&store.journal_path(tid), "task.input", inp.clone()).unwrap();
+        store.append(&store.journal_path(tid), "task.input", inp).unwrap();
+
+        let mut child_upd = BTreeMap::new();
+        child_upd.insert("accountedDeliverySources".into(), serde_json::json!(["child:task-w1:ckpt:ckpt-c1"]));
+        store.append(&store.journal_path(tid), "task.updated", child_upd.clone()).unwrap();
+        store.append(&store.journal_path(tid), "task.updated", child_upd).unwrap();
+
+        let snap = store.rebuild_task_snapshot(tid).unwrap();
+        assert_eq!(snap.bug_ids, vec!["BUG-0001".to_string()]);
+        assert_eq!(snap.canonical_dispatch_kind.as_deref(), Some("debug"));
+        assert_eq!(snap.delivery_version, 2, "duplicate child delivery source must NOT advance delivery_version twice");
+        assert_eq!(snap.accounted_delivery_sources, vec!["self:ckpt-edit-1".to_string(), "child:task-w1:ckpt:ckpt-c1".to_string()]);
+        assert_eq!(snap.delivery_outcome, Some(DeliveryOutcome::ExecutedPendingReview));
+        assert_eq!(snap.consumed_delivery_ids, vec!["ev:child-1:epoch-2".to_string()]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

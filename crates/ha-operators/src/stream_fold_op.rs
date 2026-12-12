@@ -337,7 +337,7 @@ pub enum ResponsesSseEventKind {
     ResponseFailed,
 }
 
-// @table:protocols object=ResponsesSseEvent module=stream_fold_op
+// @table:protocols object=ResponsesSseEvent module=stream_fold_op protocol=responses_sse dir=in
 pub const RESPONSES_SSE_EVENT_TABLE: &[(&str, ResponsesSseEventKind)] = &[
     ("response.output_text.delta", ResponsesSseEventKind::OutputTextDelta),
     (
@@ -769,7 +769,6 @@ impl ResponsesStreamAccumulator {
 // 3. AGY CLI Subprocess Policy, CLI Args, Prompt, Tool Step & Quota Tables
 // ---------------------------------------------------------------------------
 
-// @table:operators object=AgyEmbeddedEffortSuffix module=stream_fold_op
 pub const AGY_EMBEDDED_EFFORT_SUFFIX_TABLE: &[&str] =
     &["-minimal", "-low", "-medium", "-high", "-max"];
 
@@ -1084,14 +1083,13 @@ pub struct AgyToolStepEvent {
     pub file_change_path: Option<String>,
 }
 
-// @table:protocols object=AgyToolStepStateMap module=stream_fold_op
+// @table:protocols object=AgyToolStepStateMap module=stream_fold_op protocol=agy_tool_step dir=in
 pub const AGY_TOOL_STEP_STATE_TABLE: &[(&str, AgyToolStepState)] = &[
     ("ACTIVE", AgyToolStepState::Active),
     ("DONE", AgyToolStepState::Done),
     ("ERROR", AgyToolStepState::Error),
 ];
 
-// @table:operators object=AgyWriteToolName module=stream_fold_op
 pub const AGY_WRITE_TOOL_NAME_TABLE: &[&str] = &[
     "write_file",
     "write_to_file",
@@ -1102,7 +1100,6 @@ pub const AGY_WRITE_TOOL_NAME_TABLE: &[&str] = &[
     "notebook_edit",
 ];
 
-// @table:operators object=AgyFilePathParamKey module=stream_fold_op
 pub const AGY_FILE_PATH_PARAM_KEY_TABLE: &[&str] =
     &["Path", "path", "TargetFile", "target_file", "file_path"];
 

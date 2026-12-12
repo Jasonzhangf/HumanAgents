@@ -4,7 +4,6 @@ use super::safety_guard::strip_heredoc_bodies;
 use ha_types::{ParsedShellTool, ToolCall, ToolResult, ToolSemantic};
 use serde_json::{json, Value};
 
-// @table:operators object=ShellWrapperTools module=shell_semantic
 pub const SHELL_WRAPPER_TOOLS: &[&str] = &[
     "exec_command",
     "shell",
@@ -15,7 +14,6 @@ pub const SHELL_WRAPPER_TOOLS: &[&str] = &[
     "exec",
 ];
 
-// @table:operators object=ShellSetupBuiltins module=shell_semantic
 pub const SHELL_SETUP_BUILTINS: &[&str] = &[
     "cd", "pushd", "popd", "export", "unset", "set", "source", ".", "true", ":", "umask",
 ];
@@ -42,7 +40,6 @@ const fn unwrap_rule(tools: &'static [&'static str], mode: ShellUnwrapMode) -> S
     ShellUnwrapRule { tools, mode }
 }
 
-// @table:operators object=ShellUnwrapRule module=shell_semantic
 pub const SHELL_UNWRAP_RULE_TABLE: &[ShellUnwrapRule] = &[
     unwrap_rule(&["env"], ShellUnwrapMode::FlagPrefix { value_flags: &["-u", "-C", "-S"], allow_env_assign: true, extra_positional: 0 }),
     unwrap_rule(&["sudo"], ShellUnwrapMode::FlagPrefix { value_flags: &["-u", "-g", "-p", "-C"], allow_env_assign: true, extra_positional: 0 }),
@@ -74,7 +71,6 @@ const fn cli_spec(
 const NPM_FAMILY_FLAGS: &[&str] = &["--dir", "-C", "--prefix", "--filter", "-F"];
 const KUBE_DOCKER_FLAGS: &[&str] = &["-H", "--context", "-n", "--namespace", "-f", "--kubeconfig"];
 
-// @table:operators object=ShellSubcommandCli module=shell_semantic
 pub const SHELL_SUBCOMMAND_CLI_TABLE: &[ShellSubcommandCliSpec] = &[
     cli_spec("git", &["-C", "-c", "--git-dir", "--work-tree", "--namespace"], false),
     cli_spec("cargo", &["--manifest-path", "-C", "--config", "-Z"], true),
@@ -101,7 +97,6 @@ pub const SHELL_SUBCOMMAND_CLI_TABLE: &[ShellSubcommandCliSpec] = &[
     cli_spec("launchctl", &[], false),
 ];
 
-// @table:operators object=ShellToolCategory module=shell_semantic
 pub const SHELL_TOOL_CATEGORY_TABLE: &[(&str, &[&str])] = &[
     (
         "search",
@@ -120,7 +115,6 @@ pub const SHELL_TOOL_CATEGORY_TABLE: &[(&str, &[&str])] = &[
     ),
 ];
 
-// @table:operators object=GitSubcommandCategory module=shell_semantic
 pub const GIT_SUBCOMMAND_CATEGORY_TABLE: &[(&str, &[&str])] = &[
     (
         "read",
@@ -138,7 +132,6 @@ pub const GIT_SUBCOMMAND_CATEGORY_TABLE: &[(&str, &[&str])] = &[
     ),
 ];
 
-// @table:operators object=NativeToolCategory module=shell_semantic
 pub const NATIVE_TOOL_CATEGORY_TABLE: &[(&str, &[&str])] = &[
     ("read", &["read_file", "file.read"]),
     ("write", &["write_file", "edit_file", "file.write", "file.edit"]),

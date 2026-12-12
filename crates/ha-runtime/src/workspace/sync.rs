@@ -1,6 +1,6 @@
 use super::*;
 use registry::{
-    make_project, save_queued_prompts, save_runtime_settings, save_workspaces,
+    make_project, save_runtime_settings, save_workspaces, try_save_queued_prompts,
 };
 impl KernelRuntime {
     pub fn create_project(&self, ws_id: &str, name: &str) -> Result<ProjectNode, KernelError> {
@@ -661,7 +661,7 @@ impl KernelRuntime {
         images: Vec<ha_types::ImageAttachment>,
         provider_id: Option<&str>,
         task_id: Option<&str>,
-    ) -> ha_types::QueuedPromptItem {
+    ) -> Result<ha_types::QueuedPromptItem, KernelError> {
         let now = chrono::Utc::now().to_rfc3339();
         let item = ha_types::QueuedPromptItem {
             id: format!("q-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
@@ -673,14 +673,15 @@ impl KernelRuntime {
             created_at: now.clone(),
             updated_at: now,
         };
-        let snapshot = {
+        {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            st.queued_prompts.push(item.clone());
-            st.queued_prompts.clone()
-        };
-        save_queued_prompts(&self.config.data_root, &snapshot);
+            let mut next_prompts = st.queued_prompts.clone();
+            next_prompts.push(item.clone());
+            try_save_queued_prompts(&self.config.data_root, &next_prompts)?;
+            st.queued_prompts = next_prompts;
+        }
         self.broadcast_update("chat.queue.updated", serde_json::json!({ "agentKey": agent_key }));
-        item
+        Ok(item)
     }
 
     pub fn edit_queued_prompt(
@@ -692,32 +693,36 @@ impl KernelRuntime {
         if trimmed.is_empty() {
             return Err(KernelError::Invalid("queued prompt text cannot be empty".into()));
         }
-        let (updated, snapshot, agent_key) = {
+        let (updated, agent_key) = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            let Some(it) = st.queued_prompts.iter_mut().find(|q| q.id == id) else {
+            let mut next_prompts = st.queued_prompts.clone();
+            let Some(it) = next_prompts.iter_mut().find(|q| q.id == id) else {
                 return Err(KernelError::Invalid(format!("queued prompt not found: {id}")));
             };
             it.text = trimmed.to_string();
             it.updated_at = chrono::Utc::now().to_rfc3339();
             let u = it.clone();
             let ak = u.agent_key.clone();
-            (u, st.queued_prompts.clone(), ak)
+            try_save_queued_prompts(&self.config.data_root, &next_prompts)?;
+            st.queued_prompts = next_prompts;
+            (u, ak)
         };
-        save_queued_prompts(&self.config.data_root, &snapshot);
         self.broadcast_update("chat.queue.updated", serde_json::json!({ "agentKey": agent_key }));
         Ok(updated)
     }
 
     pub fn delete_queued_prompt(&self, id: &str) -> Result<bool, KernelError> {
-        let (removed_agent, snapshot) = {
+        let removed_agent = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             let Some(pos) = st.queued_prompts.iter().position(|q| q.id == id) else {
                 return Ok(false);
             };
-            let ak = st.queued_prompts.remove(pos).agent_key;
-            (ak, st.queued_prompts.clone())
+            let mut next_prompts = st.queued_prompts.clone();
+            let ak = next_prompts.remove(pos).agent_key;
+            try_save_queued_prompts(&self.config.data_root, &next_prompts)?;
+            st.queued_prompts = next_prompts;
+            ak
         };
-        save_queued_prompts(&self.config.data_root, &snapshot);
         self.broadcast_update("chat.queue.updated", serde_json::json!({ "agentKey": removed_agent }));
         Ok(true)
     }
@@ -728,7 +733,7 @@ impl KernelRuntime {
         ids: &[String],
         custom_text: Option<&str>,
     ) -> Result<ha_types::QueuedPromptItem, KernelError> {
-        let (merged_item, snapshot) = {
+        let merged_item = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             let targets: Vec<ha_types::QueuedPromptItem> = st
                 .queued_prompts
@@ -784,49 +789,53 @@ impl KernelRuntime {
                 created_at: targets[0].created_at.clone(),
                 updated_at: now,
             };
-            st.queued_prompts.retain(|q| !target_ids.contains(q.id.as_str()));
-            let insert_at = first_pos.min(st.queued_prompts.len());
-            st.queued_prompts.insert(insert_at, item.clone());
-            (item, st.queued_prompts.clone())
+            let mut next_prompts = st.queued_prompts.clone();
+            next_prompts.retain(|q| !target_ids.contains(q.id.as_str()));
+            let insert_at = first_pos.min(next_prompts.len());
+            next_prompts.insert(insert_at, item.clone());
+            try_save_queued_prompts(&self.config.data_root, &next_prompts)?;
+            st.queued_prompts = next_prompts;
+            item
         };
-        save_queued_prompts(&self.config.data_root, &snapshot);
         self.broadcast_update("chat.queue.updated", serde_json::json!({ "agentKey": agent_key }));
         Ok(merged_item)
     }
 
-    pub(crate) fn take_queued_prompt_by_id(&self, id: &str) -> Option<ha_types::QueuedPromptItem> {
-        let (taken, snapshot) = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            let pos = st.queued_prompts.iter().position(|q| q.id == id)?;
-            let item = st.queued_prompts.remove(pos);
-            (item, st.queued_prompts.clone())
-        };
-        save_queued_prompts(&self.config.data_root, &snapshot);
-        self.broadcast_update("chat.queue.updated", serde_json::json!({ "agentKey": taken.agent_key }));
-        Some(taken)
+    pub(crate) fn peek_next_queued_prompt_for_agent(
+        &self,
+        agent_key: &str,
+    ) -> Option<ha_types::QueuedPromptItem> {
+        let st = self.read_state();
+        st.queued_prompts
+            .iter()
+            .find(|item| item.agent_key == agent_key)
+            .cloned()
     }
 
-    pub(crate) fn drain_queued_prompts_for_agent(&self, agent_key: &str) -> Vec<ha_types::QueuedPromptItem> {
-        let (drained, snapshot) = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            let mut out = Vec::new();
-            let mut keep = Vec::with_capacity(st.queued_prompts.len());
-            for item in st.queued_prompts.drain(..) {
-                if item.agent_key == agent_key {
-                    out.push(item);
-                } else {
-                    keep.push(item);
-                }
-            }
-            st.queued_prompts = keep;
-            (out, st.queued_prompts.clone())
-        };
-        if !drained.is_empty() {
-            save_queued_prompts(&self.config.data_root, &snapshot);
-            self.broadcast_update("chat.queue.updated", serde_json::json!({ "agentKey": agent_key }));
-        }
-        drained
+    pub(crate) fn peek_queued_prompt_by_id(&self, id: &str) -> Option<ha_types::QueuedPromptItem> {
+        let st = self.read_state();
+        st.queued_prompts.iter().find(|q| q.id == id).cloned()
     }
+
+    /// Authoritative user FIFO write-off: persists removal to `queued-prompts.json` BEFORE
+    /// mutating in-memory `st.queued_prompts`, propagating disk failures to callers.
+    pub fn try_ack_queued_prompt_by_id(&self, id: &str) -> Result<bool, KernelError> {
+        let removed_agent = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let Some(pos) = st.queued_prompts.iter().position(|q| q.id == id) else {
+                return Ok(false);
+            };
+            let mut next_prompts = st.queued_prompts.clone();
+            let ak = next_prompts.remove(pos).agent_key;
+            try_save_queued_prompts(&self.config.data_root, &next_prompts)?;
+            st.queued_prompts = next_prompts;
+            ak
+        };
+        self.broadcast_update("chat.queue.updated", serde_json::json!({ "agentKey": removed_agent }));
+        Ok(true)
+    }
+
+
 
     pub fn find_project_cwd(&self, project_id: &str) -> Option<String> {
         let st = self.read_state();

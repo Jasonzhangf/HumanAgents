@@ -216,6 +216,7 @@ pub struct ScopeVisibilityRule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SwarmRolePolicyRow {
+    pub id: &'static str,
     pub profile: RoleProfileId,
     pub scope: RoleScopeAndToolRule,
     pub dispatch: TaskDispatchPolicyRule,
@@ -321,6 +322,7 @@ const fn leaf_no_dispatch(profile: RoleProfileId, blocks_cross_project: bool) ->
 /// dispatch, cross-project visibility, and single-hop approval routing across all 12 role profiles.
 pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
     SwarmRolePolicyRow {
+        id: "ceo",
         profile: RoleProfileId::Ceo,
         scope: RoleScopeAndToolRule {
             profile: RoleProfileId::Ceo,
@@ -361,6 +363,7 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
         approval_routes: ROUTES_CEO,
     },
     SwarmRolePolicyRow {
+        id: "explicit",
         profile: RoleProfileId::Explicit,
         scope: RoleScopeAndToolRule {
             profile: RoleProfileId::Explicit,
@@ -379,7 +382,7 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
             can_manage_global_workspace: false,
             self_closes_on_turn_end: false,
             requires_review_receipt_on_turn_end: false,
-            blocks_unresolved_bug_on_turn_end: true,
+            blocks_unresolved_bug_on_turn_end: false,
             is_control_plane_slot: true,
             allows_concurrent_runtime: false,
             close_authority_scope: TaskCloseAuthorityScope::ProjectAdmin,
@@ -401,6 +404,7 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
         approval_routes: ROUTES_EXPLICIT,
     },
     SwarmRolePolicyRow {
+        id: "implicit",
         profile: RoleProfileId::Implicit,
         scope: RoleScopeAndToolRule {
             profile: RoleProfileId::Implicit,
@@ -441,6 +445,7 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
         approval_routes: ROUTES_IMPLICIT,
     },
     SwarmRolePolicyRow {
+        id: "worker",
         profile: RoleProfileId::Worker,
         scope: RoleScopeAndToolRule {
             profile: RoleProfileId::Worker,
@@ -471,6 +476,7 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
         approval_routes: ROUTES_IMPLICIT,
     },
     SwarmRolePolicyRow {
+        id: "planner",
         profile: RoleProfileId::Planner,
         scope: RoleScopeAndToolRule {
             profile: RoleProfileId::Planner,
@@ -501,6 +507,7 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
         approval_routes: ROUTES_IMPLICIT,
     },
     SwarmRolePolicyRow {
+        id: "reviewer",
         profile: RoleProfileId::Reviewer,
         scope: RoleScopeAndToolRule {
             profile: RoleProfileId::Reviewer,
@@ -531,6 +538,7 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
         approval_routes: ROUTES_IMPLICIT,
     },
     SwarmRolePolicyRow {
+        id: "auditor_role",
         profile: RoleProfileId::AuditorRole,
         scope: RoleScopeAndToolRule {
             profile: RoleProfileId::AuditorRole,
@@ -561,6 +569,7 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
         approval_routes: ROUTES_AUDITOR,
     },
     SwarmRolePolicyRow {
+        id: "auditor_subagent",
         profile: RoleProfileId::AuditorSubagent,
         scope: RoleScopeAndToolRule {
             profile: RoleProfileId::AuditorSubagent,
@@ -591,6 +600,7 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
         approval_routes: ROUTES_AUDITOR,
     },
     SwarmRolePolicyRow {
+        id: "memory",
         profile: RoleProfileId::Memory,
         scope: RoleScopeAndToolRule {
             profile: RoleProfileId::Memory,
@@ -621,6 +631,7 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
         approval_routes: ROUTES_MEMORY,
     },
     SwarmRolePolicyRow {
+        id: "patrol",
         profile: RoleProfileId::Patrol,
         scope: RoleScopeAndToolRule {
             profile: RoleProfileId::Patrol,
@@ -661,6 +672,7 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
         approval_routes: ROUTES_PATROL,
     },
     SwarmRolePolicyRow {
+        id: "design_author",
         profile: RoleProfileId::DesignAuthor,
         scope: RoleScopeAndToolRule {
             profile: RoleProfileId::DesignAuthor,
@@ -691,6 +703,7 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
         approval_routes: ROUTES_IMPLICIT,
     },
     SwarmRolePolicyRow {
+        id: "design_readonly",
         profile: RoleProfileId::DesignReadOnly,
         scope: RoleScopeAndToolRule {
             profile: RoleProfileId::DesignReadOnly,
@@ -859,6 +872,7 @@ pub fn resolve_escalation_route(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalResolutionRule {
+    pub id: &'static str,
     pub channel: &'static str,
     pub approval_scope: &'static str,
     pub decision: &'static str,
@@ -866,11 +880,12 @@ pub struct ApprovalResolutionRule {
     pub rationale: &'static str,
 }
 
-/// @table:approval_resolution
+/// @table:decisions object=ApprovalResolution module=approval_policy
 /// Single-hop resolution authority matrix: Human channel has universal direct authority across
 /// all scopes (never blocked by internal agent relays); Agent channel cannot grant destructive capabilities.
 pub const APPROVAL_RESOLUTION_TABLE: &[ApprovalResolutionRule] = &[
     ApprovalResolutionRule {
+        id: "human_universal",
         channel: "human",
         approval_scope: "any",
         decision: "approve|reject",
@@ -878,6 +893,7 @@ pub const APPROVAL_RESOLUTION_TABLE: &[ApprovalResolutionRule] = &[
         rationale: "人类通道拥有全局单跳直接裁决权（可一键批准或拒绝任何人类级与内部挂起审批，零多跳等待）",
     },
     ApprovalResolutionRule {
+        id: "agent_internal",
         channel: "agent",
         approval_scope: "internal_agent_only",
         decision: "approve|reject|escalate",
@@ -885,6 +901,7 @@ pub const APPROVAL_RESOLUTION_TABLE: &[ApprovalResolutionRule] = &[
         rationale: "显式 Agent / CEO 可通过 Agent 通道自主批准、拒绝或单跳升级至人类",
     },
     ApprovalResolutionRule {
+        id: "agent_deny_human_capability",
         channel: "agent",
         approval_scope: "human_only_capability",
         decision: "approve",
@@ -892,6 +909,7 @@ pub const APPROVAL_RESOLUTION_TABLE: &[ApprovalResolutionRule] = &[
         rationale: "人类专属破坏性能力（如 BulkDelete）严禁任何 Agent 通道代批，自动单跳升级至人类通道",
     },
     ApprovalResolutionRule {
+        id: "external_reject_only",
         channel: "external",
         approval_scope: "any",
         decision: "reject",
@@ -1008,7 +1026,7 @@ pub struct SandboxModePolicyRule {
     pub description: &'static str,
 }
 
-/// @table:permissions module=sandbox_mode
+/// @table:permissions object=SandboxModePolicy module=sandbox_mode
 /// Single authoritative table governing Turbo, Re-Auto, WorkspaceWrite, ReadOnly, and Unrestricted sandbox modes.
 pub const SANDBOX_MODE_POLICY_TABLE: &[SandboxModePolicyRule] = &[
     SandboxModePolicyRule {
@@ -1088,7 +1106,7 @@ pub struct ApprovalKindEventRow {
     pub event_kind_on_agent: &'static str,
 }
 
-// @table:decisions module=approval_policy
+// @table:decisions object=ApprovalKindEvent module=approval_policy
 pub const APPROVAL_KIND_EVENT_TABLE: &[ApprovalKindEventRow] = &[
     ApprovalKindEventRow {
         kind: ha_types::ApprovalKind::Permission,
@@ -1204,10 +1222,7 @@ mod tests {
             // Contract 4: turn.end is decoupled from full delivery Review across all roles;
             // Explicit retains active-ticket driver conservation on turn.end.
             assert!(!row.scope.requires_review_receipt_on_turn_end);
-            assert_eq!(
-                row.scope.blocks_unresolved_bug_on_turn_end,
-                row.profile == RoleProfileId::Explicit
-            );
+            assert!(!row.scope.blocks_unresolved_bug_on_turn_end);
             seen.push(row.profile);
         }
         assert_eq!(SWARM_ROLE_POLICY_TABLE.len(), 12);

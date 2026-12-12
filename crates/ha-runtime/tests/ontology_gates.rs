@@ -710,7 +710,8 @@ async fn gate_cross_project_explicit_encapsulation_and_ticket_lifecycle() {
     assert!(ticket.linked_task_id.is_none());
     assert_eq!(ticket.status, ha_types::TicketStatus::Open);
 
-    // 2. Update & resolve ticket delivers callback to originator inbox (unread cursor advances)
+    // 2. Engineering ticket (`kind="bug"`) MUST NOT resolve without a valid ReviewReceipt;
+    //    after attaching a verified independent Reviewer `.md` receipt, resolution delivers callback to originator!
     let updated = rt
         .update_structured_ticket(
             &ticket.ticket_id,
@@ -722,8 +723,137 @@ async fn gate_cross_project_explicit_encapsulation_and_ticket_lifecycle() {
         .unwrap();
     assert_eq!(updated.status, ha_types::TicketStatus::InProgress);
 
+    let premature = rt.resolve_or_reject_ticket(
+        &ticket.ticket_id,
+        &proj_b_explicit,
+        false,
+        "Attempted premature resolve without review",
+    );
+    assert!(
+        premature.is_err(),
+        "engineering ticket without ReviewReceipt MUST NOT resolve"
+    );
+
+    let proj_b_implicit = ha_types::default_implicit_agent_for_project(&proj_b);
+    let exec_b = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Fix cross-project bug".into(),
+                directive: "Implement fix".into(),
+                project_id: Some(proj_b.clone()),
+                ticket_id: Some(ticket.ticket_id.clone()),
+                creator_id: Some(proj_b_explicit.clone()),
+                initial_owner: Some(proj_b_implicit.clone()),
+                agent_key: Some(proj_b_implicit.clone()),
+                task_kind: Some(ha_types::TaskKind::Debug),
+                write_scope: vec!["src/lib.rs".into()],
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    rt.update_structured_ticket(
+        &ticket.ticket_id,
+        &proj_b_explicit,
+        Some(ha_types::TicketStatus::InProgress),
+        Some(&exec_b.task_id),
+        Some("bound implicit"),
+    )
+    .unwrap();
+    let rev_b = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Independent review for cross-project bug".into(),
+                directive: "Audit fix".into(),
+                project_id: Some(proj_b.clone()),
+                parent_task_id: Some(exec_b.task_id.clone()),
+                creator_id: Some(proj_b_implicit.clone()),
+                initial_owner: Some(proj_b_implicit.clone()),
+                agent_key: Some(proj_b_implicit.clone()),
+                subagent_role: Some(ha_types::SubagentRole::Reviewer),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let rw_b = rt
+        .handle_kernel_tool(
+            &rev_b.task_id,
+            &rev_b,
+            &proj_b_implicit,
+            &ha_types::ToolCall {
+                call_id: "xp-rw".into(),
+                name: "review.write_report".into(),
+                arguments: [
+                    ("title".into(), serde_json::json!("XP Bug Review")),
+                    ("content".into(), serde_json::json!("# XP Bug Review\n\n- Gate 1 & Gate 2 verified.\n- Verdict: ok\n")),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(rw_b.ok, "{}", rw_b.output);
+    let rp_b = serde_json::from_str::<serde_json::Value>(&rw_b.output).unwrap()["reportPath"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let re_b = rt
+        .handle_kernel_tool(
+            &rev_b.task_id,
+            &rt.get_task(&rev_b.task_id).unwrap().snapshot,
+            &proj_b_implicit,
+            &ha_types::ToolCall {
+                call_id: "xp-re".into(),
+                name: "turn.end".into(),
+                arguments: [
+                    ("outcome".into(), serde_json::json!("succeeded")),
+                    ("verdict".into(), serde_json::json!("ok")),
+                    ("reportPath".into(), serde_json::json!(rp_b)),
+                    ("summary".into(), serde_json::json!("XP review ok")),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(re_b.ok, "{}", re_b.output);
+    let _ = rt.stop_task(&rev_b.task_id, "settle reviewer").await;
+    let _ = rt.stop_task(&exec_b.task_id, "settle executor").await;
+
+    assert!(rt
+        .resolve_or_reject_ticket(
+            &ticket.ticket_id,
+            &proj_b_explicit,
+            false,
+            "Missing structured outcome"
+        )
+        .is_err());
+    assert!(rt
+        .update_structured_ticket(
+            &ticket.ticket_id,
+            &proj_b_explicit,
+            Some(ha_types::TicketStatus::Resolved),
+            None,
+            Some("skip acceptance")
+        )
+        .is_err());
     let resolved = rt
-        .resolve_or_reject_ticket(&ticket.ticket_id, &proj_b_explicit, false, "Fixed in commit abc")
+        .resolve_or_reject_ticket_with_outcome(
+            &ticket.ticket_id,
+            &proj_b_explicit,
+            false,
+            "Fixed in commit abc",
+            Some(ha_types::DeliveryOutcome::VerifiedDelivered),
+        )
         .unwrap();
     assert_eq!(resolved.status, ha_types::TicketStatus::Resolved);
     let unread = rt.read_agent_inbox_unread("gp-mvp:implicit", false);
@@ -1505,11 +1635,31 @@ async fn gate_explicit_forbids_write_tools_and_subagent_spawn() {
         )
         .unwrap();
 
-    let mut sub_args = std::collections::BTreeMap::new();
-    sub_args.insert("title".into(), serde_json::Value::String("Sub worker".into()));
-    sub_args.insert("directive".into(), serde_json::Value::String("Edit files".into()));
-    sub_args.insert("subagentRole".into(), serde_json::Value::String("implementer".into()));
-    sub_args.insert("taskKind".into(), serde_json::Value::String("fast".into()));
+    let mut bad_synonym_args = std::collections::BTreeMap::new();
+    bad_synonym_args.insert("title".into(), serde_json::Value::String("Abolished synonym".into()));
+    bad_synonym_args.insert("directive".into(), serde_json::Value::String("Edit files".into()));
+    bad_synonym_args.insert("subagentRole".into(), serde_json::Value::String("implementer".into()));
+    bad_synonym_args.insert("taskKind".into(), serde_json::Value::String("fast".into()));
+    let bad_syn = rt
+        .handle_kernel_tool(
+            &parent.snapshot.task_id,
+            &parent.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-exp-bad-syn".into(),
+                name: "task.create".into(),
+                arguments: bad_synonym_args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!bad_syn.ok, "abolished role synonym `implementer` must fail closed");
+
+    let mut exp_lead_args = std::collections::BTreeMap::new();
+    exp_lead_args.insert("title".into(), serde_json::Value::String("Delegate to Implicit Lead".into()));
+    exp_lead_args.insert("directive".into(), serde_json::Value::String("Coordinate work".into()));
+    exp_lead_args.insert("taskKind".into(), serde_json::Value::String("fast".into()));
     let exp_res = rt
         .handle_kernel_tool(
             &parent.snapshot.task_id,
@@ -1518,22 +1668,28 @@ async fn gate_explicit_forbids_write_tools_and_subagent_spawn() {
             &ha_types::ToolCall {
                 call_id: "c-exp-sub".into(),
                 name: "task.create".into(),
-                arguments: sub_args.clone(),
+                arguments: exp_lead_args,
             },
             &[],
         )
         .await
         .unwrap();
-    assert!(
-        exp_res.ok,
-        "Explicit agent with full tools is guided by prompt rather than hard tool-ban: {}",
-        exp_res.output
-    );
+    assert!(exp_res.ok, "Explicit delegating fast task to Implicit Leader must succeed: {}", exp_res.output);
+    let imp_tid = serde_json::from_str::<serde_json::Value>(&exp_res.output).unwrap()["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let imp_snap = rt.get_task(&imp_tid).unwrap().snapshot;
 
+    let mut sub_args = std::collections::BTreeMap::new();
+    sub_args.insert("title".into(), serde_json::Value::String("Sub worker".into()));
+    sub_args.insert("directive".into(), serde_json::Value::String("Run fast leaf check".into()));
+    sub_args.insert("subagentRole".into(), serde_json::Value::String("worker".into()));
+    sub_args.insert("taskKind".into(), serde_json::Value::String("fast".into()));
     let imp_res = rt
         .handle_kernel_tool(
-            &parent.snapshot.task_id,
-            &parent.snapshot,
+            &imp_tid,
+            &imp_snap,
             &implicit_key,
             &ha_types::ToolCall {
                 call_id: "c-imp-sub".into(),
@@ -2600,9 +2756,11 @@ async fn gate_hierarchical_ticket_chain_mandatory_summary_and_issuer_only_displa
     assert!(imp_res.ok, "Explicit task.create must succeed: {}", imp_res.output);
     let imp_proj: serde_json::Value = serde_json::from_str(&imp_res.output).unwrap();
     let imp_tid = imp_proj["taskId"].as_str().unwrap().to_string();
-    let root_tkt_id = imp_proj["ticketId"].as_str().unwrap().to_string();
+    assert!(
+        imp_proj["ticketId"].is_null(),
+        "Contract 1: same-project internal Task MUST NOT auto-create a Ticket"
+    );
     let expected_root_tkt = format!("tkt-{proj_id}-0001");
-    assert_eq!(root_tkt_id, expected_root_tkt, "first root dispatch ticket must include project origin");
 
     // 2) Implicit dispatches 2 sub-agents -> auto-mints hierarchical `tkt-0001.1` and `tkt-0001.2`
     let imp_snap = rt.get_task(&imp_tid).unwrap().snapshot;
@@ -2626,10 +2784,9 @@ async fn gate_hierarchical_ticket_chain_mandatory_summary_and_issuer_only_displa
         .unwrap();
     assert!(sub1_res.ok);
     let sub1_v: serde_json::Value = serde_json::from_str(&sub1_res.output).unwrap();
-    assert_eq!(
-        sub1_v["ticketId"].as_str(),
-        Some(format!("{expected_root_tkt}.1").as_str()),
-        "first subagent dispatch must mint <root>.1"
+    assert!(
+        sub1_v["ticketId"].is_null(),
+        "Contract 1 & 2: internal worker subagent dispatch must NOT mint <root>.1 sub-ticket"
     );
 
     let mut sub2_args = std::collections::BTreeMap::new();
@@ -2652,16 +2809,14 @@ async fn gate_hierarchical_ticket_chain_mandatory_summary_and_issuer_only_displa
         .unwrap();
     assert!(sub2_res.ok);
     let sub2_v: serde_json::Value = serde_json::from_str(&sub2_res.output).unwrap();
-    assert_eq!(
-        sub2_v["ticketId"].as_str(),
-        Some(format!("{expected_root_tkt}.2").as_str()),
-        "second subagent dispatch must mint <root>.2"
+    assert!(
+        sub2_v["ticketId"].is_null(),
+        "Contract 2: internal reviewer subagent dispatch must NOT mint Review Ticket <root>.2"
     );
 
     // 3) Hierarchical monotonic request IDs on immutable bottom-layer ledger
-    let sub1_tkt = format!("{expected_root_tkt}.1");
-    let req1 = rt.next_hierarchical_request_id(&implicit_key, Some(&sub1_tkt));
-    assert_eq!(req1, format!("{proj_id}.implicit.{sub1_tkt}.req-0001"));
+    let req1 = rt.next_hierarchical_request_id(&implicit_key, Some(&expected_root_tkt));
+    assert_eq!(req1, format!("{proj_id}.implicit.{expected_root_tkt}.req-0001"));
 
     // 4) Empty summary on turn.end MUST be rejected
     let mut empty_end = std::collections::BTreeMap::new();
@@ -2686,14 +2841,11 @@ async fn gate_hierarchical_ticket_chain_mandatory_summary_and_issuer_only_displa
         "turn.end with empty summary must be rejected"
     );
 
-    // Settle both subagent children and resolve their sub-tickets so Delegated Standby Law
-    // allows the parent implicit turn.end to resolve the root ticket.
-    for (sub_id, sub_tkt) in [
-        (sub1_v["taskId"].as_str().unwrap(), format!("{expected_root_tkt}.1")),
-        (sub2_v["taskId"].as_str().unwrap(), format!("{expected_root_tkt}.2")),
+    for sub_id in [
+        sub1_v["taskId"].as_str().unwrap(),
+        sub2_v["taskId"].as_str().unwrap(),
     ] {
         let _ = rt.stop_task(sub_id, "subagent completed").await;
-        let _ = rt.resolve_or_reject_ticket(&sub_tkt, &implicit_key, false, "subagent completed");
     }
 
     // 5) Non-explicit turn.end(summary) records summary on root ticket and NEVER posts "assistant" into Explicit user chat
@@ -2719,16 +2871,26 @@ async fn gate_hierarchical_ticket_chain_mandatory_summary_and_issuer_only_displa
         .await
         .unwrap();
     assert!(good_res.ok, "turn.end with non-empty summary must succeed");
-    let _ = before_exp_chat;
-    let tkt_after = rt
-        .list_structured_tickets(Some(&proj_id))
-        .into_iter()
-        .find(|t| t.ticket_id == expected_root_tkt)
-        .unwrap();
+    let after_exp_chat = rt.read_chat_history(Some(&explicit_key));
+    assert!(
+        !after_exp_chat.iter().skip(before_exp_chat).any(|m| {
+            m.data.get("role").and_then(|v| v.as_str()) == Some("assistant")
+                && m.data
+                    .get("content")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| s.contains("Implicit internal summary for issuer only"))
+        }),
+        "Implicit turn.end summary must NOT leak as assistant reply in Explicit human chat"
+    );
+    let imp_after = rt.get_task(&imp_tid).unwrap().snapshot;
     assert_eq!(
-        tkt_after.summary.as_deref(),
+        imp_after.checkpoint.as_ref().map(|c| c.summary.as_str()),
         Some("Implicit internal summary for issuer only"),
-        "returned summary must be persisted on TicketRecord"
+        "returned summary must be persisted on TaskSnapshot checkpoint"
+    );
+    assert!(
+        rt.list_structured_tickets(Some(&proj_id)).is_empty(),
+        "same-project internal task + subtasks lifecycle must create ZERO tickets"
     );
 
     // 6) CEO-originated cross-project ticket (`tkt-ceo-0001`) routes to proj:explicit without
@@ -3174,14 +3336,32 @@ async fn gate_explicit_delegated_idle_and_implicit_ask_agent_issuer_only() {
     );
     let explicit_chat = rt.read_chat_history(Some(&explicit_key));
     assert!(
-        explicit_chat.iter().any(|m| {
+        !explicit_chat.iter().any(|m| {
             m.data
                 .get("content")
                 .and_then(|v| v.as_str())
                 .map(|s| s.contains("是否允许清理旧分支并继续？"))
                 .unwrap_or(false)
         }),
-        "ask.agent must relay notification to the explicit issuer chat"
+        "Contract 4: ask.agent internal request MUST NOT leak into human chat"
+    );
+    let explicit_inbox = rt.list_inbox_items(Some(&explicit_key), None, false);
+    assert!(
+        explicit_inbox.iter().any(|it| {
+            it.category == ha_types::InboxCategory::Approval
+                && it.ref_task_id.as_deref() == Some(child.snapshot.task_id.as_str())
+                && it.summary.contains("是否允许清理旧分支并继续？")
+        }),
+        "ask.agent must genuinely deliver pending approval item to target Explicit Agent inbox: {explicit_inbox:?}"
+    );
+    assert_eq!(
+        updated_child
+            .snapshot
+            .pending_approval
+            .as_ref()
+            .map(|a| (a.current_approver.as_str(), a.requires_human)),
+        Some((explicit_key.as_str(), false)),
+        "pending_approval must genuinely target Explicit Agent without fabricating human approval"
     );
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -4182,64 +4362,530 @@ async fn gate_acp_external_manager_reject_keeps_contract() {
 /// - `bugs_journal_path` may only be referenced inside `crates/ha-runtime/src/bugs.rs`.
 /// - `tickets_journal_path` (production) may only be referenced inside `crates/ha-runtime/src/tickets.rs`
 ///   (test-only helper `tickets_journal_path_for_test` is allowed strictly inside `#[cfg(test)]`).
-#[test]
-fn gate_bug_ticket_single_entry_exit_no_direct_journal_bypass() {
-    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let crates_root = manifest_dir
-        .parent()
-        .expect("crates/ directory")
-        .to_path_buf();
+#[tokio::test]
+async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isolation() {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-gate-dir-b-conv-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let ws_dir = dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace("ConvWS", ws_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+    let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
 
-    fn walk_rs(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
-        for entry in rd.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                if path.file_name().and_then(|s| s.to_str()) == Some("target") {
-                    continue;
-                }
-                walk_rs(&path, out);
-            } else if path.extension().and_then(|s| s.to_str()) == Some("rs") {
-                out.push(path);
-            }
-        }
-    }
+    let bug = rt
+        .create_bug(
+            Some(&proj_id),
+            ha_types::BugKind::Bug,
+            "Ticketless review & stale delivery_version regression",
+            "Verify ticketless review receipt and version invalidation",
+            Some("p1"),
+            Some("test"),
+            Vec::new(),
+            Vec::new(),
+            &explicit_key,
+        )
+        .unwrap();
 
-    let mut files = Vec::new();
-    walk_rs(&crates_root, &mut files);
-    assert!(!files.is_empty(), "must scan Rust sources under crates/");
-
-    let mut violations = Vec::new();
-    for path in files {
-        let rel = path
-            .strip_prefix(&crates_root)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .replace('\\', "/");
-        if rel.contains("/tests/") {
-            continue;
-        }
-        let Ok(content) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        for (idx, line) in content.lines().enumerate() {
-            let trimmed = line.trim();
-            if trimmed.starts_with("//") {
-                continue;
-            }
-            if trimmed.contains("bugs_journal_path(") && rel != "ha-runtime/src/bugs.rs" {
-                violations.push(format!("{rel}:{} bypasses bugs.rs single entry: {trimmed}", idx + 1));
-            }
-            if trimmed.contains("tickets_journal_path(") && rel != "ha-runtime/src/tickets.rs" {
-                violations.push(format!("{rel}:{} bypasses tickets.rs single entry: {trimmed}", idx + 1));
-            }
-        }
-    }
+    let eng_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Fix ticketless bug".into(),
+                directive: "Patch module and run independent review".into(),
+                project_id: Some(proj_id.clone()),
+                bug_ids: vec![bug.bug_id.clone()],
+                canonical_dispatch_kind: Some("debug".into()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                task_kind: Some(ha_types::TaskKind::Debug),
+                write_scope: vec!["src/lib.rs".into()],
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    assert_eq!(eng_task.bug_ids, vec![bug.bug_id.clone()]);
+    assert!(eng_task.ticket_id.is_none());
     assert!(
-        violations.is_empty(),
-        "Bug/Ticket single-entry/single-exit gate violated:\n{}",
-        violations.join("\n")
+        !ha_operators::fsm::is_task_op_enabled(
+            &rt.get_task(&eng_task.task_id).unwrap().available_operations,
+            ha_operators::fsm::TaskOp::Close,
+        ),
+        "availableOperations must disable Close on unreviewed engineering task"
     );
+
+    let fc = vec![ha_types::FileChangeRecord {
+        path: "src/lib.rs".into(),
+        added: 4,
+        removed: 1,
+        diff: None,
+    }];
+    let worker = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Worker round 1".into(),
+                directive: "Edit src/lib.rs".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(eng_task.task_id.clone()),
+                bug_ids: vec![bug.bug_id.clone()],
+                creator_id: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                subagent_role: Some(ha_types::SubagentRole::Worker),
+                write_scope: vec!["src/lib.rs".into()],
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let w1_end = rt
+        .handle_kernel_tool(
+            &worker.task_id,
+            &worker,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-w1".into(),
+                name: "turn.end".into(),
+                arguments: [
+                    ("outcome".into(), serde_json::json!("succeeded")),
+                    ("summary".into(), serde_json::json!("Edited src/lib.rs v1")),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &fc,
+        )
+        .await
+        .unwrap();
+    assert!(w1_end.ok, "worker1 turn.end must return ok: {}", w1_end.output);
+    let rebuilt_after_w1 = rt.store.rebuild_task_snapshot(&eng_task.task_id).unwrap();
+    assert_eq!(rebuilt_after_w1.delivery_version, 1);
+    rt.try_return_ownership_to_creator_with_report(
+        &worker.task_id,
+        &rt.store.rebuild_task_snapshot(&worker.task_id).unwrap(),
+        &implicit_key,
+        "succeeded",
+        None,
+        "duplicate return of same worker1 result",
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        rt.store.rebuild_task_snapshot(&eng_task.task_id).unwrap().delivery_version,
+        1,
+        "returning same child result without new edits must NOT re-increment delivery_version"
+    );
+    let _ = rt.stop_task(&worker.task_id, "settle worker 1").await;
+    assert_eq!(rt.get_task(&eng_task.task_id).unwrap().snapshot.delivery_version, 1);
+
+    let reviewer1 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Reviewer v1".into(),
+                directive: "Audit v1".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(eng_task.task_id.clone()),
+                creator_id: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                subagent_role: Some(ha_types::SubagentRole::Reviewer),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    assert!(reviewer1.ticket_id.is_none());
+    let rw1 = rt
+        .handle_kernel_tool(
+            &reviewer1.task_id,
+            &reviewer1,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-rw1".into(),
+                name: "review.write_report".into(),
+                arguments: [
+                    ("title".into(), serde_json::json!("Review v1")),
+                    (
+                        "content".into(),
+                        serde_json::json!("# Independent Review v1\n\n- Checked `src/lib.rs`\n- Gate 1 Result Correctness: PASS (cargo test ok)\n- Gate 2 Plan Conformance: PASS\n- Verdict: ok\n"),
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    let rp1 = serde_json::from_str::<serde_json::Value>(&rw1.output).unwrap()["reportPath"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let rev1_snap = rt.get_task(&reviewer1.task_id).unwrap().snapshot;
+    let r1_end = rt
+        .handle_kernel_tool(
+            &reviewer1.task_id,
+            &rev1_snap,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-r1".into(),
+                name: "turn.end".into(),
+                arguments: [
+                    ("outcome".into(), serde_json::json!("succeeded")),
+                    ("verdict".into(), serde_json::json!("ok")),
+                    ("reportPath".into(), serde_json::json!(rp1)),
+                    ("summary".into(), serde_json::json!("v1 ok")),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(r1_end.ok, "reviewer1 turn.end must return ok: {}", r1_end.output);
+    let _ = rt.stop_task(&reviewer1.task_id, "settle reviewer 1").await;
+
+    let eng_r1 = rt.store.rebuild_task_snapshot(&eng_task.task_id).unwrap();
+    assert!(eng_r1.review_receipts[0].review_ticket_id.is_none());
+    assert_eq!(eng_r1.review_receipts[0].reviewed_delivery_version, Some(1));
+
+    // Post-review Worker edit bumps `delivery_version` to 2 -> invalidates v1 receipt!
+    let worker2 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Worker round 2".into(),
+                directive: "Edit src/lib.rs v2".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(eng_task.task_id.clone()),
+                creator_id: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                subagent_role: Some(ha_types::SubagentRole::Worker),
+                write_scope: vec!["src/lib.rs".into()],
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let w2_end = rt
+        .handle_kernel_tool(
+            &worker2.task_id,
+            &worker2,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-w2".into(),
+                name: "turn.end".into(),
+                arguments: [
+                    ("outcome".into(), serde_json::json!("succeeded")),
+                    ("summary".into(), serde_json::json!("Edited src/lib.rs v2")),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &fc,
+        )
+        .await
+        .unwrap();
+    assert!(w2_end.ok, "worker2 turn.end must return ok: {}", w2_end.output);
+    assert_eq!(
+        rt.store.rebuild_task_snapshot(&eng_task.task_id).unwrap().delivery_version,
+        2,
+        "post-review file modification must advance rebuilt delivery_version to 2"
+    );
+    let _ = rt.stop_task(&worker2.task_id, "settle worker 2").await;
+
+    let stale_close = rt
+        .handle_kernel_tool(
+            &eng_task.task_id,
+            &rt.get_task(&eng_task.task_id).unwrap().snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-stale".into(),
+                name: "task.close".into(),
+                arguments: [
+                    ("taskId".into(), serde_json::json!(eng_task.task_id)),
+                    ("outcome".into(), serde_json::json!("succeeded")),
+                    ("deliveryOutcome".into(), serde_json::json!("verified_delivered")),
+                    ("summary".into(), serde_json::json!("try close with stale v1")),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!stale_close.ok, "post-review code edit must invalidate v1 receipt");
+
+    // Re-review at v2 unlocks close; `swarm.send` to `ClosedSucceeded` fails pre-write with 0 journal writes!
+    let reviewer2 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Reviewer v2".into(),
+                directive: "Audit v2".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(eng_task.task_id.clone()),
+                creator_id: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                subagent_role: Some(ha_types::SubagentRole::Reviewer),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let rw2 = rt
+        .handle_kernel_tool(
+            &reviewer2.task_id,
+            &reviewer2,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-rw2".into(),
+                name: "review.write_report".into(),
+                arguments: [
+                    ("title".into(), serde_json::json!("Review v2")),
+                    (
+                        "content".into(),
+                        serde_json::json!("# Independent Review v2\n\n- Checked `src/lib.rs` v2\n- Gate 1 & Gate 2: PASS\n- Verdict: ok\n"),
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    let rp2 = serde_json::from_str::<serde_json::Value>(&rw2.output).unwrap()["reportPath"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let rev2_snap = rt.get_task(&reviewer2.task_id).unwrap().snapshot;
+    let r2_end = rt
+        .handle_kernel_tool(
+            &reviewer2.task_id,
+            &rev2_snap,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-r2".into(),
+                name: "turn.end".into(),
+                arguments: [
+                    ("outcome".into(), serde_json::json!("succeeded")),
+                    ("verdict".into(), serde_json::json!("ok")),
+                    ("reportPath".into(), serde_json::json!(rp2)),
+                    ("summary".into(), serde_json::json!("v2 ok")),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(r2_end.ok, "reviewer2 turn.end must return ok: {}", r2_end.output);
+    let eng_r2 = rt.store.rebuild_task_snapshot(&eng_task.task_id).unwrap();
+    assert_eq!(eng_r2.review_receipts.last().and_then(|r| r.reviewed_delivery_version), Some(2));
+    let _ = rt.stop_task(&reviewer2.task_id, "settle reviewer 2").await;
+
+    let close_ok = rt
+        .handle_kernel_tool(
+            &eng_task.task_id,
+            &rt.get_task(&eng_task.task_id).unwrap().snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-close2".into(),
+                name: "task.close".into(),
+                arguments: [
+                    ("taskId".into(), serde_json::json!(eng_task.task_id)),
+                    ("outcome".into(), serde_json::json!("succeeded")),
+                    ("deliveryOutcome".into(), serde_json::json!("verified_delivered")),
+                    ("summary".into(), serde_json::json!("Verified v2 closed")),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(close_ok.ok, "fresh v2 receipt must allow task.close: {}", close_ok.output);
+
+    let jlen_closed = rt
+        .store
+        .count_journal_entries(&rt.store.journal_path(&eng_task.task_id));
+    let send_closed = rt
+        .handle_kernel_tool(
+            &eng_task.task_id,
+            &rt.get_task(&eng_task.task_id).unwrap().snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-send-closed".into(),
+                name: "swarm.send".into(),
+                arguments: [
+                    ("taskId".into(), serde_json::json!(eng_task.task_id)),
+                    ("message".into(), serde_json::json!("illegal post-close write")),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!send_closed.ok);
+    assert_eq!(
+        rt.store.count_journal_entries(&rt.store.journal_path(&eng_task.task_id)),
+        jlen_closed,
+        "rejected swarm.send must produce ZERO journal writes"
+    );
+
+    // Non-delivery `plan_proposed` blocks Bug archive resolution; internal comm.send/ask.agent stay out of chat!
+    let bug_plan = rt
+        .create_bug(
+            Some(&proj_id),
+            ha_types::BugKind::Feature,
+            "Plan only feature",
+            "Must not resolve archive",
+            Some("p2"),
+            Some("test"),
+            Vec::new(),
+            Vec::new(),
+            &explicit_key,
+        )
+        .unwrap();
+    let plan_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Plan feature".into(),
+                directive: "Plan only".into(),
+                project_id: Some(proj_id.clone()),
+                bug_ids: vec![bug_plan.bug_id.clone()],
+                canonical_dispatch_kind: Some("search".into()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                task_kind: Some(ha_types::TaskKind::Search),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let _ = rt
+        .handle_kernel_tool(
+            &plan_task.task_id,
+            &plan_task,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-plan-close".into(),
+                name: "task.close".into(),
+                arguments: [
+                    ("taskId".into(), serde_json::json!(plan_task.task_id)),
+                    ("outcome".into(), serde_json::json!("succeeded")),
+                    ("deliveryOutcome".into(), serde_json::json!("plan_proposed")),
+                    ("summary".into(), serde_json::json!("Only proposed plan")),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(rt
+        .update_bug(
+            &bug_plan.bug_id,
+            Some(ha_types::BugStatus::Resolved),
+            Some("try close"),
+            None,
+            Some("plan done"),
+            None,
+            &explicit_key,
+        )
+        .is_err());
+
+    let chat_before = rt.read_chat_history(Some(&explicit_key)).len();
+    let imp_live = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Internal implicit".into(),
+                directive: "Test chat isolation".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let _ = rt
+        .handle_kernel_tool(
+            &imp_live.task_id,
+            &imp_live,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-comm".into(),
+                name: "comm.send".into(),
+                arguments: [
+                    ("to".into(), serde_json::json!(explicit_key)),
+                    ("subject".into(), serde_json::json!("sync")),
+                    ("body".into(), serde_json::json!("INTERNAL_ONLY")),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    let _ = rt
+        .handle_kernel_tool(
+            &imp_live.task_id,
+            &rt.get_task(&imp_live.task_id).unwrap().snapshot,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-ask-ag".into(),
+                name: "ask.agent".into(),
+                arguments: [("question".into(), serde_json::json!("INTERNAL_ASK"))]
+                    .into_iter()
+                    .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        rt.read_chat_history(Some(&explicit_key)).len(),
+        chat_before,
+        "internal comm.send and ask.agent must NEVER pollute human chat"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Ontology Gate (onto-bug-ticket-task-board-sese-20261207):
@@ -4273,6 +4919,51 @@ fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts_resol
         )
         .expect("create_bug");
 
+    // A historical, reviewed delivery is the prerequisite for testing reopen and
+    // stale sibling rejection. A note alone cannot establish a resolved Bug.
+    let report = dir.join("review.md");
+    std::fs::write(&report, "# Independent review\nVerified the repair.").unwrap();
+    let task = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "reopen regression fix".into(),
+                directive: "fix".into(),
+                project_id: Some(bug.project_id.clone()),
+                task_kind: Some(ha_types::TaskKind::Debug),
+                canonical_dispatch_kind: Some("debug".into()),
+                creator_id: Some("user".into()),
+                agent_key: Some("gp-mvp:implicit".into()),
+                initial_owner: Some("gp-mvp:implicit".into()),
+                bug_ids: vec![bug.bug_id.clone()],
+                ..Default::default()
+            },
+            false,
+            ha_runtime::CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let receipt = serde_json::json!({
+        "receiptId":"receipt-reopen", "reviewerTaskId":"reviewer-reopen",
+        "reviewedTaskId":task.task_id, "reviewedDeliveryVersion":task.delivery_version,
+        "reviewerAgentKey":"gp-mvp:auditor", "verdict":"ok", "reportPath":report,
+        "summary":"Verified repair", "issuedAt":"2026-12-11T00:00:00Z"
+    });
+    rt.store
+        .append(
+            &rt.store.journal_path(&task.task_id),
+            "review.receipt",
+            serde_json::from_value(receipt).unwrap(),
+        )
+        .unwrap();
+    rt.commit_task_state_and_broadcast(&task.task_id, "task.updated", serde_json::json!({}))
+        .unwrap();
+    rt.close_task_by_actor_with_outcome(
+        &task.task_id,
+        "user",
+        Some("accepted"),
+        Some(ha_types::DeliveryOutcome::VerifiedDelivered),
+    )
+    .unwrap();
     // Resolve with closure note
     let resolved = rt
         .update_bug(
@@ -4448,26 +5139,90 @@ fn gate_bug_global_state_reconciler_converges_zombie_tickets_and_orphaned_bugs()
         )
         .expect("mark bug in_progress");
 
-    // Pass 1: must converge zombie ticket -> Rejected and orphaned InProgress bug -> Open
+    // Pass 1 (PurgedOrMissing task on open Bug):
+    // MUST NEVER infer business completion (`Resolved`) or silently drop recovery responsibility!
+    // Resets Ticket to `Open` (unlinked), rolls Bug back to `Open`, delivers 1 recovery triage item
+    // to Explicit Priority Inbox, and spawns ZERO duplicate tasks.
+    let tasks_before_rec = rt.list_tasks(None).len();
     let r1 = rt.reconcile_global_ticket_and_bug_states();
     assert_eq!(r1["ok"], serde_json::json!(true));
     assert!(
         r1["reconciledTickets"].as_u64().unwrap_or(0) >= 1,
-        "zombie ticket must be reconciled: {r1}"
+        "missing-task ticket must be reconciled: {r1}"
     );
     let tkt_after = rt
         .list_structured_tickets(None)
         .into_iter()
         .find(|t| t.ticket_id == tkt.ticket_id)
         .expect("ticket exists");
-    assert_eq!(tkt_after.status, ha_types::TicketStatus::Rejected);
+    assert_eq!(
+        tkt_after.status,
+        ha_types::TicketStatus::Open,
+        "PurgedOrMissing task with open Bug must reset Ticket to Open for Explicit recovery triage"
+    );
+    assert!(
+        tkt_after.linked_task_id.as_deref().unwrap_or("").is_empty(),
+        "dead linked_task_id must be unlinked on recovery reset"
+    );
     let bug_after = rt.get_bug(&bug.bug_id).expect("bug exists");
     assert_eq!(bug_after.status, ha_types::BugStatus::Open);
+    assert_eq!(
+        rt.list_tasks(None).len(),
+        tasks_before_rec,
+        "reconciler must NOT auto-spawn duplicate execution tasks"
+    );
+    let target_exp = ha_types::default_explicit_agent_for_project(&tkt.project_id);
+    let exp_inbox_p1 = rt.list_inbox_items(Some(&target_exp), None, false);
+    let rec_ibx_count = exp_inbox_p1
+        .iter()
+        .filter(|it| it.ref_ticket_id.as_deref() == Some(tkt.ticket_id.as_str()))
+        .count();
+    assert_eq!(
+        rec_ibx_count, 1,
+        "Pass 1 must deliver exactly 1 recovery triage item to Explicit Priority Inbox: {exp_inbox_p1:?}"
+    );
 
-    // Pass 2: strictly idempotent (0 further changes)
+    // Pass 2: strictly idempotent (0 further changes, 0 duplicate inbox items)
     let r2 = rt.reconcile_global_ticket_and_bug_states();
     assert_eq!(r2["reconciledTickets"], serde_json::json!(0));
     assert_eq!(r2["reconciledBugs"], serde_json::json!(0));
+    let exp_inbox_p2 = rt.list_inbox_items(Some(&target_exp), None, false);
+    assert_eq!(
+        exp_inbox_p2
+            .iter()
+            .filter(|it| it.ref_ticket_id.as_deref() == Some(tkt.ticket_id.as_str()))
+            .count(),
+        1,
+        "Pass 2 must remain strictly idempotent on Explicit Priority Inbox"
+    );
+
+    // Distinct attribution check: once linked Bug is explicitly Closed (`obsolete`), an InProgress
+    // ticket with PurgedOrMissing task converges to `Rejected`!
+    rt.update_bug(
+        &bug.bug_id,
+        Some(ha_types::BugStatus::Closed),
+        Some("obsolete: superseded"),
+        None,
+        Some("obsolete: superseded"),
+        None,
+        "user",
+    )
+    .unwrap();
+    rt.update_structured_ticket(
+        &tkt.ticket_id,
+        &target_exp,
+        Some(ha_types::TicketStatus::InProgress),
+        Some("task-purged-dead-0002"),
+        None,
+    )
+    .unwrap();
+    let r3 = rt.reconcile_global_ticket_and_bug_states();
+    assert_eq!(r3["reconciledTickets"], serde_json::json!(1));
+    assert_eq!(
+        rt.list_structured_tickets(None).into_iter().find(|t| t.ticket_id == tkt.ticket_id).unwrap().status,
+        ha_types::TicketStatus::Rejected,
+        "closed-archive orphan ticket with missing task must converge to Rejected"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -4671,5 +5426,572 @@ async fn gate_swarm_leader_worker_multi_swarm_and_unified_tables() {
         "auto-consumed inbox items must immediately leave active queue"
     );
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+
+#[tokio::test]
+async fn p1_deterministic_user_fifo_write_failure_restart_concurrent_flush_and_leaf_ticket_isolation() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::temp_dir().join(format!(
+        "ha-p1-fifo-write-leaf-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let ws_dir = dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let make_cfg = || {
+        ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }))
+    };
+    let rt = ha_runtime::KernelRuntime::new(make_cfg(), true);
+    let ws = rt.create_workspace("FifoWS", ws_dir.to_str().unwrap());
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+    let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
+
+    // -----------------------------------------------------------------------
+    // 1. P1-2: enqueue_user_prompt fails closed without RAM drift on disk error
+    // -----------------------------------------------------------------------
+    let qp_path = dir.join("queued-prompts.json");
+    std::fs::create_dir_all(&qp_path).unwrap(); // directory blocks atomic file write
+    let enq_err = rt.enqueue_user_prompt(&explicit_key, "must not enter RAM", Vec::new(), None, None);
+    assert!(
+        enq_err.is_err(),
+        "enqueue_user_prompt must propagate disk write failure"
+    );
+    assert!(
+        rt.list_queued_prompts(Some(&explicit_key)).is_empty(),
+        "failed enqueue_user_prompt must NOT mutate in-memory queued_prompts"
+    );
+    std::fs::remove_dir_all(&qp_path).unwrap();
+
+    // -----------------------------------------------------------------------
+    // 2. P1-2: Delivery succeeds + queued-prompts.json write-off fails ->
+    //          daemon restart + retry flush produces ZERO duplicate business input!
+    // -----------------------------------------------------------------------
+    // Pre-create chat/ and tasks/ directories and a main session task so journal & chat appends
+    // write inside existing subdirectories while `data_root` (0o555) blocks `queued-prompts.json` rename!
+    std::fs::create_dir_all(dir.join("chat")).unwrap();
+    std::fs::create_dir_all(dir.join("tasks")).unwrap();
+    let main_session = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit Main Session".into(),
+                directive: "Initial session".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                task_kind: Some(ha_types::TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let _ = rt.stop_task(&main_session.task_id, "idle before fifo flush").await;
+    rt.append_chat("user", "seed chat file", Some(&explicit_key), Some(&main_session.task_id), &[]);
+
+    let queued_item = rt
+        .enqueue_user_prompt(&explicit_key, "FIFO unique user command #1", Vec::new(), None, None)
+        .expect("enqueue_user_prompt succeeds when writable");
+    let expected_ev_id = format!("event:user_fifo:{}", queued_item.id);
+
+    // Make `dir` 0o555: `tasks/<tid>/journal.jsonl` and `chat/<agent>.jsonl` stay writable,
+    // while atomic tmp creation for `dir/queued-prompts.json` fails with PermissionDenied!
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    rt.flush_queued_prompts_if_agent_idle(&explicit_key).await;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Delivery succeeded (recorded `event:user_fifo:<id>`), while queue write-off failed (item retained!)
+    assert_eq!(
+        rt.list_queued_prompts(Some(&explicit_key)).len(),
+        1,
+        "failed ack disk write must preserve queued item until write-off succeeds"
+    );
+    let inputs_after_first: usize = rt
+        .list_tasks(Some(&proj_id))
+        .into_iter()
+        .map(|t| {
+            t.snapshot
+                .consumed_delivery_ids
+                .iter()
+                .filter(|id| id.as_str() == expected_ev_id)
+                .count()
+        })
+        .sum();
+    assert_eq!(inputs_after_first, 1, "first flush must record deliveryEventId once");
+    let user_chat_count_before_restart = rt
+        .read_chat_history(Some(&explicit_key))
+        .into_iter()
+        .filter(|e| {
+            e.data.get("content").and_then(|v| v.as_str()) == Some("FIFO unique user command #1")
+        })
+        .count();
+    assert_eq!(user_chat_count_before_restart, 1);
+
+    // Simulate full daemon restart (`skip_recovery = false`) and flush again!
+    let rt2 = ha_runtime::KernelRuntime::new(make_cfg(), false);
+    for t in rt2.list_tasks(Some(&proj_id)) {
+        if !t.snapshot.status.is_terminal() {
+            let _ = rt2.stop_task(&t.snapshot.task_id, "ensure idle for post-restart flush").await;
+        }
+    }
+    rt2.flush_queued_prompts_if_agent_idle(&explicit_key).await;
+
+    assert!(
+        rt2.list_queued_prompts(Some(&explicit_key)).is_empty(),
+        "once disk is writable after restart, already-delivered FIFO item must be cleanly written off"
+    );
+    let inputs_after_restart: usize = rt2
+        .list_tasks(Some(&proj_id))
+        .into_iter()
+        .map(|t| {
+            t.snapshot
+                .consumed_delivery_ids
+                .iter()
+                .filter(|id| id.as_str() == expected_ev_id)
+                .count()
+        })
+        .sum();
+    assert_eq!(
+        inputs_after_restart, 1,
+        "post-restart flush MUST NOT re-deliver an already-consumed user FIFO prompt"
+    );
+    let user_chat_count_after_restart = rt2
+        .read_chat_history(Some(&explicit_key))
+        .into_iter()
+        .filter(|e| {
+            e.data.get("content").and_then(|v| v.as_str()) == Some("FIFO unique user command #1")
+        })
+        .count();
+    assert_eq!(
+        user_chat_count_after_restart, 1,
+        "post-restart flush MUST NOT duplicate user chat message"
+    );
+
+    // Concurrent flush test: two simultaneous flushes consume head item AT MOST ONCE!
+    for t in rt2.list_tasks(Some(&proj_id)) {
+        if !t.snapshot.status.is_terminal() {
+            let _ = rt2.stop_task(&t.snapshot.task_id, "idle before concurrent flush").await;
+        }
+    }
+    let conc_item = rt2
+        .enqueue_user_prompt(&explicit_key, "FIFO concurrent single-consume #2", Vec::new(), None, None)
+        .unwrap();
+    let conc_ev_id = format!("event:user_fifo:{}", conc_item.id);
+    tokio::join!(
+        rt2.flush_queued_prompts_if_agent_idle(&explicit_key),
+        rt2.flush_queued_prompts_if_agent_idle(&explicit_key),
+    );
+    let conc_consumed: usize = rt2
+        .list_tasks(Some(&proj_id))
+        .into_iter()
+        .map(|t| {
+            t.snapshot
+                .consumed_delivery_ids
+                .iter()
+                .filter(|id| id.as_str() == conc_ev_id)
+                .count()
+        })
+        .sum();
+    assert_eq!(conc_consumed, 1, "concurrent flushes must consume head prompt strictly once");
+
+    // -----------------------------------------------------------------------
+    // 3. P1-3: Authoritative deliveryVersion / ReviewReceipt / deliveryOutcome write errors propagate
+    // -----------------------------------------------------------------------
+    let bug = rt2
+        .create_bug(
+            Some(&proj_id),
+            ha_types::BugKind::Bug,
+            "P1-3 write error & Part III leaf isolation bug",
+            "repro",
+            Some("p1"),
+            Some("test"),
+            Vec::new(),
+            Vec::new(),
+            &explicit_key,
+        )
+        .unwrap();
+    let inbound_tkt = rt2
+        .create_structured_ticket_with_bugs(
+            &proj_id,
+            "debug",
+            "Inbound engineering ticket",
+            "fix and verify",
+            Some(&implicit_key),
+            &explicit_key,
+            None,
+            &[bug.bug_id.clone()],
+        )
+        .unwrap();
+    let old_auto_tid = inbound_tkt.linked_task_id.clone().expect("linked implicit task");
+    let _ = rt2.stop_task(&old_auto_tid, "stop auto-dispatched task").await;
+    let imp_snap = rt2
+        .create_task(
+            TaskCreateInput {
+                title: "Paused live Implicit Leader".into(),
+                directive: "orchestrate children".into(),
+                project_id: Some(proj_id.clone()),
+                ticket_id: Some(inbound_tkt.ticket_id.clone()),
+                bug_ids: vec![bug.bug_id.clone()],
+                canonical_dispatch_kind: Some("debug".into()),
+                task_kind: Some(ha_types::TaskKind::Debug),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let imp_tid = imp_snap.task_id.clone();
+    rt2.update_structured_ticket(
+        &inbound_tkt.ticket_id,
+        &explicit_key,
+        Some(ha_types::TicketStatus::InProgress),
+        Some(&imp_tid),
+        None,
+    )
+    .unwrap();
+
+    // Make `imp_tid` journal read-only -> `turn.end(deliveryOutcome=...)` MUST fail (no silent swallowing)!
+    let imp_jpath = rt2.store.journal_path(&imp_tid);
+    std::fs::set_permissions(&imp_jpath, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let do_fail = rt2
+        .handle_kernel_tool(
+            &imp_tid,
+            &imp_snap,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "p1-3-do-fail".into(),
+                name: "turn.end".into(),
+                arguments: [
+                    ("outcome".into(), serde_json::json!("succeeded")),
+                    ("deliveryOutcome".into(), serde_json::json!("plan_proposed")),
+                    ("summary".into(), serde_json::json!("must fail on read-only journal")),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    std::fs::set_permissions(&imp_jpath, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(
+        !do_fail.ok,
+        "deliveryOutcome journal write failure MUST propagate as error, got: {}",
+        do_fail.output
+    );
+
+    // Worker modifying files while parent journal is read-only -> Worker `turn.end` MUST fail!
+    let w_child = rt2
+        .create_task(
+            TaskCreateInput {
+                title: "Leaf Worker".into(),
+                directive: "edit src/lib.rs".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(imp_tid.clone()),
+                bug_ids: vec![bug.bug_id.clone()],
+                creator_id: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                subagent_role: Some(ha_types::SubagentRole::Worker),
+                write_scope: vec!["src/lib.rs".into()],
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let fc = vec![ha_types::FileChangeRecord {
+        path: "src/lib.rs".into(),
+        added: 2,
+        removed: 0,
+        diff: None,
+    }];
+    std::fs::set_permissions(&imp_jpath, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let w_ver_fail = rt2
+        .handle_kernel_tool(
+            &w_child.task_id,
+            &w_child,
+            &implicit_key,
+            &ha_types::ToolCall {
+                call_id: "p1-3-w-ver-fail".into(),
+                name: "turn.end".into(),
+                arguments: [
+                    ("outcome".into(), serde_json::json!("succeeded")),
+                    ("summary".into(), serde_json::json!("worker edit")),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &fc,
+        )
+        .await
+        .unwrap();
+    std::fs::set_permissions(&imp_jpath, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(
+        !w_ver_fail.ok,
+        "parent deliveryVersion write failure MUST propagate as error: {}",
+        w_ver_fail.output
+    );
+
+    // -----------------------------------------------------------------------
+    // 4. Part III.2: Leaf Planner / Worker / Reviewer close or turn.end NEVER settles parent inbound Ticket!
+    // -----------------------------------------------------------------------
+    for role in [
+        ha_types::SubagentRole::Planner,
+        ha_types::SubagentRole::Worker,
+        ha_types::SubagentRole::Reviewer,
+    ] {
+        let leaf = rt2
+            .create_task(
+                TaskCreateInput {
+                    title: format!("Leaf {role:?}"),
+                    directive: "leaf execution".into(),
+                    project_id: Some(proj_id.clone()),
+                    parent_task_id: Some(imp_tid.clone()),
+                    // Even if legacy/manual snapshot carried parent's ticket_id, leaf MUST NEVER settle it!
+                    ticket_id: Some(inbound_tkt.ticket_id.clone()),
+                    bug_ids: vec![bug.bug_id.clone()],
+                    creator_id: Some(implicit_key.clone()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    subagent_role: Some(role),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+
+        // Direct `ticket.resolve` & `ticket.reject` from leaf subagent MUST be rejected!
+        for op_name in ["ticket.resolve", "ticket.reject"] {
+            let attempt = rt2
+                .handle_kernel_tool(
+                    &leaf.task_id,
+                    &leaf,
+                    &implicit_key,
+                    &ha_types::ToolCall {
+                        call_id: format!("leaf-{role:?}-{op_name}"),
+                        name: op_name.into(),
+                        arguments: [
+                            ("ticketId".into(), serde_json::json!(inbound_tkt.ticket_id)),
+                            ("summary".into(), serde_json::json!("leaf trying to close parent ticket")),
+                        ]
+                        .into_iter()
+                        .collect(),
+                    },
+                    &[],
+                )
+                .await
+                .unwrap();
+            assert!(!attempt.ok, "leaf {role:?} calling {op_name} must be rejected");
+        }
+
+        // Ending turn (`failed` or `succeeded`) and closing leaf task MUST leave parent inbound Ticket InProgress!
+        let end_outcome = if role == ha_types::SubagentRole::Reviewer {
+            "failed"
+        } else {
+            "succeeded"
+        };
+        let leaf_end = rt2
+            .handle_kernel_tool(
+                &leaf.task_id,
+                &leaf,
+                &implicit_key,
+                &ha_types::ToolCall {
+                    call_id: format!("leaf-end-{role:?}"),
+                    name: "turn.end".into(),
+                    arguments: [
+                        ("outcome".into(), serde_json::json!(end_outcome)),
+                        ("summary".into(), serde_json::json!("leaf turn finished")),
+                    ]
+                    .into_iter()
+                    .collect(),
+                },
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(leaf_end.ok, "leaf {role:?} turn.end failed: {}", leaf_end.output);
+        let _ = rt2.close_task_by_actor(&leaf.task_id, &implicit_key, Some("leaf closed"));
+
+        let cur_tkt = rt2
+            .list_structured_tickets(Some(&proj_id))
+            .into_iter()
+            .find(|t| t.ticket_id == inbound_tkt.ticket_id)
+            .unwrap();
+        assert_eq!(
+            cur_tkt.status,
+            ha_types::TicketStatus::InProgress,
+            "closing or ending leaf {role:?} MUST NEVER advance parent inbound Ticket to terminal state"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // 5. Part III.1: Deferred task creation failing on inbox persistence durably aborts as (Failed, Closed)
+    // -----------------------------------------------------------------------
+    let exp_host = rt2
+        .create_task(
+            TaskCreateInput {
+                title: "Live Explicit host for deferred dispatch".into(),
+                directive: "dispatch deferred task".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                task_kind: Some(ha_types::TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let ibx_file = dir.join("agent-inbox.json");
+    let _ = std::fs::remove_file(&ibx_file);
+    std::fs::create_dir_all(&ibx_file).unwrap(); // force deferred `enqueue_inbox_item` failure
+    let tasks_before_def: std::collections::HashSet<String> = rt2
+        .list_tasks(Some(&proj_id))
+        .into_iter()
+        .map(|t| t.snapshot.task_id)
+        .collect();
+    let def_fail = rt2
+        .handle_kernel_tool(
+            &exp_host.task_id,
+            &exp_host,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "part3-def-ibx-fail".into(),
+                name: "task.create".into(),
+                arguments: [
+                    ("title".into(), serde_json::json!("Deferred task with inbox failure")),
+                    ("directive".into(), serde_json::json!("must abort durably")),
+                    ("taskKind".into(), serde_json::json!("fast")),
+                    ("deferred".into(), serde_json::json!(true)),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    std::fs::remove_dir_all(&ibx_file).unwrap();
+    assert!(!def_fail.ok, "deferred task.create must return error when inbox persistence fails");
+    let new_aborted: Vec<_> = rt2
+        .list_tasks(Some(&proj_id))
+        .into_iter()
+        .filter(|t| !tasks_before_def.contains(&t.snapshot.task_id))
+        .collect();
+    assert_eq!(new_aborted.len(), 1, "created task must remain durably recorded (not RAM-removed): {}", def_fail.output);
+    let aborted_tid = new_aborted[0].snapshot.task_id.clone();
+    assert_eq!(new_aborted[0].snapshot.status, ha_types::TaskStatus::Failed);
+    assert_eq!(new_aborted[0].snapshot.stage, Some(ha_types::TaskStage::Closed));
+
+    // Verify durable `(Failed, Closed)` survives fresh daemon restart without resurrecting!
+    let rt3 = ha_runtime::KernelRuntime::new(make_cfg(), false);
+    let after_restart = rt3.get_task(&aborted_tid).expect("aborted task persisted across restart");
+    assert_eq!(after_restart.snapshot.status, ha_types::TaskStatus::Failed);
+    assert_eq!(after_restart.snapshot.stage, Some(ha_types::TaskStage::Closed));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn p1_fifo_chat_projection_does_not_ack_unpersisted_approval_reply() {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-p1-fifo-approval-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let cfg = || {
+        ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }))
+    };
+    let rt = ha_runtime::KernelRuntime::new(cfg(), true);
+    let task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "FIFO approval acceptance".into(),
+                directive: "await answer".into(),
+                project_id: Some("fifo-approval".into()),
+                creator_id: Some("fifo-approval:explicit".into()),
+                agent_key: Some("fifo-approval:explicit".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let task_id = task.snapshot.task_id;
+    rt.escalate_task_blocked(
+        &task_id,
+        ha_types::ApprovalKind::Feedback,
+        "请确认继续",
+        "fifo-approval:explicit",
+    )
+    .unwrap();
+    let queued = rt
+        .enqueue_user_prompt(
+            "fifo-approval:explicit",
+            "继续并提供细节",
+            Vec::new(),
+            None,
+            Some(&task_id),
+        )
+        .unwrap();
+    let delivery_id = ha_runtime::KernelRuntime::user_fifo_delivery_event_id(&queued.id);
+
+    // Fail the target task journal after the session projection can be written.
+    let journal = rt.store.journal_path(&task_id);
+    let saved_journal = journal.with_extension("jsonl.saved");
+    std::fs::rename(&journal, &saved_journal).unwrap();
+    std::fs::create_dir(&journal).unwrap();
+    rt.flush_queued_prompts_if_agent_idle("fifo-approval:explicit").await;
+    assert_eq!(rt.list_queued_prompts(Some("fifo-approval:explicit")).len(), 1);
+    assert!(
+        !rt.is_user_fifo_item_already_delivered("fifo-approval:explicit", &queued.id),
+        "chat projection alone must not acknowledge a reply for a still-pending approval"
+    );
+    assert!(rt.get_task(&task_id).unwrap().snapshot.pending_approval.is_some());
+
+    std::fs::remove_dir(&journal).unwrap();
+    std::fs::rename(&saved_journal, &journal).unwrap();
+    let restarted = ha_runtime::KernelRuntime::new(cfg(), false);
+    restarted
+        .flush_queued_prompts_if_agent_idle("fifo-approval:explicit")
+        .await;
+    assert!(restarted.list_queued_prompts(Some("fifo-approval:explicit")).is_empty());
+    assert!(restarted.get_task(&task_id).unwrap().snapshot.pending_approval.is_none());
+    let journal_text = std::fs::read_to_string(&journal).unwrap();
+    assert_eq!(
+        journal_text
+            .matches(&format!("\"deliveryEventId\":\"{delivery_id}\""))
+            .count(),
+        2,
+        "one input and one approval receipt must carry the FIFO ID");
+    let chat_count = restarted
+        .read_chat_history(Some("fifo-approval:explicit"))
+        .into_iter()
+        .filter(|entry| {
+            entry.data.get("content").and_then(|v| v.as_str()) == Some("继续并提供细节")
+        })
+        .count();
+    assert_eq!(chat_count, 1, "retry must not duplicate the chat projection");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -34,7 +34,6 @@ pub enum OtaDecision {
     RequiresManualConsent,
 }
 
-// @table:operators object=OpenwrtOsMarker module=ota_op
 pub const OPENWRT_OS_MARKER_TABLE: &[&str] = &["openwrt", "immortalwrt", "lede"];
 
 /// Pure classifier for OpenWrt environment markers (`/etc/openwrt_release`, `/etc/os-release`, or `procd`).
@@ -55,6 +54,7 @@ pub fn is_openwrt_os_release(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlatformOtaPolicyRow {
+    pub id: &'static str,
     pub os_aliases: &'static [&'static str],
     pub is_openwrt: Option<bool>,
     pub has_systemd: Option<bool>,
@@ -69,6 +69,7 @@ pub struct PlatformOtaPolicyRow {
 // @table:decisions object=PlatformOtaPolicy module=ota_op
 pub const PLATFORM_OTA_POLICY_TABLE: &[PlatformOtaPolicyRow] = &[
     PlatformOtaPolicyRow {
+        id: "macos_launchd",
         os_aliases: &["macos", "darwin"],
         is_openwrt: None,
         has_systemd: None,
@@ -80,6 +81,7 @@ pub const PLATFORM_OTA_POLICY_TABLE: &[PlatformOtaPolicyRow] = &[
         service_manager: "launchd",
     },
     PlatformOtaPolicyRow {
+        id: "android_apk_ota",
         os_aliases: &["android"],
         is_openwrt: None,
         has_systemd: None,
@@ -91,6 +93,7 @@ pub const PLATFORM_OTA_POLICY_TABLE: &[PlatformOtaPolicyRow] = &[
         service_manager: "apk-ota",
     },
     PlatformOtaPolicyRow {
+        id: "openwrt_direct",
         os_aliases: &["openwrt"],
         is_openwrt: None,
         has_systemd: None,
@@ -102,6 +105,7 @@ pub const PLATFORM_OTA_POLICY_TABLE: &[PlatformOtaPolicyRow] = &[
         service_manager: "procd",
     },
     PlatformOtaPolicyRow {
+        id: "linux_openwrt_procd",
         os_aliases: &["linux"],
         is_openwrt: Some(true),
         has_systemd: None,
@@ -113,6 +117,7 @@ pub const PLATFORM_OTA_POLICY_TABLE: &[PlatformOtaPolicyRow] = &[
         service_manager: "procd",
     },
     PlatformOtaPolicyRow {
+        id: "linux_systemd_system",
         os_aliases: &["linux"],
         is_openwrt: Some(false),
         has_systemd: Some(true),
@@ -124,6 +129,7 @@ pub const PLATFORM_OTA_POLICY_TABLE: &[PlatformOtaPolicyRow] = &[
         service_manager: "systemd-system",
     },
     PlatformOtaPolicyRow {
+        id: "linux_systemd_user",
         os_aliases: &["linux"],
         is_openwrt: Some(false),
         has_systemd: Some(true),
@@ -135,6 +141,7 @@ pub const PLATFORM_OTA_POLICY_TABLE: &[PlatformOtaPolicyRow] = &[
         service_manager: "systemd-user",
     },
     PlatformOtaPolicyRow {
+        id: "linux_generic_direct",
         os_aliases: &["linux"],
         is_openwrt: Some(false),
         has_systemd: Some(false),
@@ -146,6 +153,7 @@ pub const PLATFORM_OTA_POLICY_TABLE: &[PlatformOtaPolicyRow] = &[
         service_manager: "direct",
     },
     PlatformOtaPolicyRow {
+        id: "windows_schtasks",
         os_aliases: &["windows"],
         is_openwrt: None,
         has_systemd: None,

@@ -130,7 +130,10 @@ impl KernelRuntime {
                         &step.status,
                         ha_operators::fsm::PlanStepOp::Edit,
                     ) {
-                        step.status = next_st;
+                        step = ha_types::PlanStep {
+                            status: next_st,
+                            ..step
+                        };
                     }
                 } else if step.previous_title.is_none() {
                     step.previous_title = old.previous_title.clone();
@@ -197,7 +200,10 @@ impl KernelRuntime {
                 &step.status,
                 task_succeeded,
             ) {
-                step.status = next_st;
+                *step = ha_types::PlanStep {
+                    status: next_st,
+                    ..step.clone()
+                };
                 changed = true;
             }
         }
@@ -256,6 +262,36 @@ impl KernelRuntime {
         actor: &str,
         note: Option<&str>,
     ) -> Result<ProjectedTask, KernelError> {
+        self.close_task_by_actor_with_outcome(task_id, actor, note, None)
+    }
+
+    pub fn close_task_by_actor_with_outcome(
+        self: &std::sync::Arc<Self>,
+        task_id: &str,
+        actor: &str,
+        note: Option<&str>,
+        outcome: Option<ha_types::DeliveryOutcome>,
+    ) -> Result<ProjectedTask, KernelError> {
+        let snap = self
+            .read_state()
+            .tasks
+            .get(task_id)
+            .cloned()
+            .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
+        if !ha_operators::task_ops::can_actor_close_task(&snap, actor, &[]) {
+            return Err(KernelError::TaskCloseForbidden {
+                task_id: task_id.to_string(),
+                caller_id: actor.to_string(),
+            });
+        }
+        let delivery = outcome.or(snap.delivery_outcome);
+        self.evaluate_task_delivery_acceptance(
+            task_id,
+            ha_operators::review_op::AcceptanceConsumer::TaskCloseSucceeded,
+            delivery.unwrap_or(ha_types::DeliveryOutcome::VerifiedDelivered),
+        )
+        .into_result()
+        .map_err(KernelError::Invalid)?;
         self.reconcile_plan_steps_on_terminal(task_id, "succeeded");
         self.ensure_terminal_checkpoint_and_summary(
             task_id,
@@ -288,13 +324,14 @@ impl KernelRuntime {
                     live_children.join(", ")
                 )));
             }
-            let closed = ha_operators::task_ops::task_close_op(
+            let closed = ha_operators::task_ops::task_close_with_delivery_op(
                 &self.store,
                 task_id,
                 actor,
                 &[],
                 "succeeded",
                 note,
+                delivery,
             )?;
             st.tasks.insert(task_id.to_string(), closed);
             st.queue.retain(|id| id != task_id);
@@ -353,10 +390,24 @@ impl KernelRuntime {
         max_sessions_bytes: u64,
         auto_archive_after_days: u64,
     ) -> Value {
-        let now = chrono::Utc::now();
+        self.run_storage_retention_sweep_at(
+            chrono::Utc::now(),
+            max_sessions_bytes,
+            auto_archive_after_days,
+        )
+    }
+
+    pub fn run_storage_retention_sweep_at(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+        max_sessions_bytes: u64,
+        auto_archive_after_days: u64,
+    ) -> Value {
         let mut archived_count = 0usize;
 
-        // Tier 1: Auto-archive old terminal tasks to release in-memory images & long outputs
+        // Tier 1: Auto-archive old terminal tasks to release in-memory images & long outputs.
+        // Anchor age against the persisted terminal completion timestamp (`closed_at` / checkpoint
+        // `created_at` / `updated_at`) rather than post-completion metadata mutations.
         if auto_archive_after_days > 0 {
             let cutoff = now - chrono::Duration::days(auto_archive_after_days as i64);
             let archive_candidates: Vec<String> = {
@@ -365,7 +416,7 @@ impl KernelRuntime {
                     .values()
                     .filter(|t| !t.archived && t.status.is_terminal())
                     .filter(|t| {
-                        chrono::DateTime::parse_from_rfc3339(&t.updated_at)
+                        chrono::DateTime::parse_from_rfc3339(terminal_activity_timestamp(t))
                             .map(|dt| dt.with_timezone(&chrono::Utc) <= cutoff)
                             .unwrap_or(false)
                     })
@@ -481,14 +532,20 @@ impl KernelRuntime {
                             let Some(cutoff) = protect_recent_cutoff else {
                                 return true;
                             };
-                            chrono::DateTime::parse_from_rfc3339(&t.updated_at)
+                            chrono::DateTime::parse_from_rfc3339(terminal_activity_timestamp(t))
                                 .map(|dt| dt.with_timezone(&chrono::Utc) <= cutoff)
                                 .unwrap_or(true)
                         })
-                        .map(|t| (!t.archived, t.updated_at.clone(), t.task_id.clone()))
+                        .map(|t| {
+                            (
+                                !t.archived,
+                                terminal_activity_timestamp(t).to_string(),
+                                t.task_id.clone(),
+                            )
+                        })
                         .collect()
                 };
-                // Archived tasks first (`false < true`), then oldest `updated_at` first
+                // Archived tasks first (`false < true`), then oldest terminal timestamp first
                 candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
                 for (_, _, tid) in candidates {
@@ -520,8 +577,8 @@ impl KernelRuntime {
 
                     let mut backup_dest_str: Option<String> = None;
                     if let Some(backup_root) = self.config.sessions_backup_dir.as_ref() {
-                        let day_bucket = snap
-                            .updated_at
+                        let term_ts = terminal_activity_timestamp(&snap);
+                        let day_bucket = term_ts
                             .get(..10)
                             .filter(|d| d.len() == 10 && d.as_bytes()[4] == b'-' && d.as_bytes()[7] == b'-')
                             .map(|s| s.to_string())
@@ -673,6 +730,22 @@ impl KernelRuntime {
 /// Returns ONLY heavy execution log / tool-output entries inside a task directory,
 /// ordered by cleanup priority (tool outputs first, then `trace.jsonl`, `live-turn-context.json`, `*.log`).
 /// NEVER returns `journal.jsonl` (which holds user inputs, Checkpoints, changed files, and delivery reports).
+/// Resolves a task's authoritative terminal completion timestamp so post-completion metadata
+/// events (such as Tier-1 `task.archived` bumping `updated_at`) never mask its true completion
+/// age or day bucket (`YYYY-MM-DD`).
+fn terminal_activity_timestamp(snap: &ha_types::TaskSnapshot) -> &str {
+    snap.closed_at
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            snap.checkpoint
+                .as_ref()
+                .map(|c| c.created_at.as_str())
+                .filter(|s| !s.trim().is_empty())
+        })
+        .unwrap_or(snap.updated_at.as_str())
+}
+
 fn collect_heavy_task_blobs(task_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let Ok(entries) = std::fs::read_dir(task_dir) else {
         return Vec::new();
@@ -972,6 +1045,65 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn write_persisted_terminal_task_fixture(
+        rt: &KernelRuntime,
+        tid: &str,
+        created_ts: &str,
+        closed_ts: &str,
+        trace_bytes: &[u8],
+    ) {
+        let tdir = rt.store.task_dir(tid);
+        std::fs::create_dir_all(&tdir).unwrap();
+        let jpath = rt.store.journal_path(tid);
+        let created_entry = ha_types::JournalEntry {
+            seq: 1,
+            ts: created_ts.to_string(),
+            kind: "task.created".into(),
+            data: BTreeMap::from([
+                ("title".into(), Value::String(format!("Backup target {tid}"))),
+                ("directive".into(), Value::String("verify move-by-day backup".into())),
+                ("projectId".into(), Value::String("proj-backup".into())),
+            ]),
+        };
+        let ckpt_entry = ha_types::JournalEntry {
+            seq: 2,
+            ts: closed_ts.to_string(),
+            kind: "checkpoint.committed".into(),
+            data: BTreeMap::from([(
+                "checkpoint".into(),
+                json!({
+                    "checkpointId": format!("ckpt-{tid}"),
+                    "turn": 1,
+                    "title": format!("Completed {tid}"),
+                    "summary": format!("Verified terminal summary for {tid}"),
+                    "outcome": "succeeded",
+                    "createdAt": closed_ts,
+                }),
+            )]),
+        };
+        let closed_entry = ha_types::JournalEntry {
+            seq: 3,
+            ts: closed_ts.to_string(),
+            kind: "task.closed".into(),
+            data: BTreeMap::from([
+                ("outcome".into(), Value::String("succeeded".into())),
+                ("closedBy".into(), Value::String("admin".into())),
+                ("summary".into(), Value::String(format!("Closed {tid}"))),
+            ]),
+        };
+        for entry in [&created_entry, &ckpt_entry, &closed_entry] {
+            ha_types::atomic_fs::append_jsonl_line(&jpath, entry).unwrap();
+        }
+        std::fs::write(tdir.join("trace.log"), trace_bytes).unwrap();
+        let rebuilt = rt
+            .store
+            .rebuild_task_snapshot(tid)
+            .expect("journal must rebuild authentic terminal TaskSnapshot");
+        assert_eq!(rebuilt.status, ha_types::TaskStatus::Succeeded);
+        assert_eq!(rebuilt.closed_at.as_deref(), Some(closed_ts));
+        rt.write_state().tasks.insert(tid.to_string(), rebuilt);
+    }
+
     #[test]
     fn retention_sweep_moves_tasks_by_day_to_backup_dir_without_loss() {
         let dir = std::env::temp_dir().join(format!(
@@ -989,29 +1121,124 @@ mod tests {
         }));
         let rt = KernelRuntime::new(cfg, true);
 
-        let tid = "task-backup-day-1";
-        let tdir = rt.store.task_dir(tid);
-        std::fs::create_dir_all(&tdir).unwrap();
-        let mut cm = BTreeMap::new();
-        cm.insert("title".into(), Value::String("Backup target task".into()));
-        cm.insert("directive".into(), Value::String("verify move-by-day backup".into()));
-        let _ = rt.store.append(&rt.store.journal_path(tid), "task.created", cm);
-        std::fs::write(tdir.join("trace.log"), vec![b'z'; 90_000]).unwrap();
-        let mut snap = rt.store.rebuild_task_snapshot(tid).unwrap();
-        snap.status = ha_types::TaskStatus::Succeeded;
-        snap.updated_at = "2026-12-05T12:00:00Z".to_string();
-        rt.write_state().tasks.insert(tid.to_string(), snap);
+        let parse_utc = |iso: &str| {
+            chrono::DateTime::parse_from_rfc3339(iso)
+                .unwrap()
+                .with_timezone(&chrono::Utc)
+        };
 
-        let res = rt.run_storage_retention_sweep_with_limits(50_000, 7);
+        // 1) Counter-example: RAM-only `Succeeded` WITHOUT persisted terminal journal facts.
+        //    Once the 7-day auto-archive window elapses (`now = 2026-12-13`), Tier 1 appends
+        //    `task.archived` and rebuilds from `journal.jsonl`, exposing that the task only ever
+        //    had `task.created` (`TaskStatus::Created`, non-terminal), so Tier 2 refuses to treat
+        //    unpersisted RAM state as terminal (`backedUpCount == 0`) and preserves local files.
+        let unpersisted_tid = "task-unpersisted-ram-only";
+        let unpersisted_dir = rt.store.task_dir(unpersisted_tid);
+        std::fs::create_dir_all(&unpersisted_dir).unwrap();
+        let _ = rt.store.append(
+            &rt.store.journal_path(unpersisted_tid),
+            "task.created",
+            BTreeMap::from([
+                ("title".into(), Value::String("RAM-only status drift".into())),
+                ("directive".into(), Value::String("counter-example".into())),
+            ]),
+        );
+        std::fs::write(unpersisted_dir.join("trace.log"), vec![b'r'; 90_000]).unwrap();
+        let mut ram_only_snap = rt.store.rebuild_task_snapshot(unpersisted_tid).unwrap();
+        ram_only_snap.status = ha_types::TaskStatus::Succeeded;
+        ram_only_snap.updated_at = "2026-12-05T12:00:00Z".to_string();
+        rt.write_state()
+            .tasks
+            .insert(unpersisted_tid.to_string(), ram_only_snap);
+
+        let counter_res =
+            rt.run_storage_retention_sweep_at(parse_utc("2026-12-13T12:00:00Z"), 50_000, 7);
+        assert_eq!(
+            counter_res["backedUpCount"], 0,
+            "unpersisted RAM-only terminal status must revert to non-terminal on journal rebuild and never fake a terminal backup"
+        );
+        assert_eq!(
+            rt.get_task(unpersisted_tid).unwrap().snapshot.status,
+            ha_types::TaskStatus::Created
+        );
+        assert!(rt.remove_task_entry(unpersisted_tid));
+
+        // 2) Positive Proof A (within 7-day window: completed 2026-12-07, swept 2026-12-08):
+        //    Authentic persisted `task.closed` moves heavy logs losslessly into `2026-12-07/<tid>`,
+        //    and remains unarchived (`< 7d`) even when the subsequent 2026-12-13 sweep runs.
+        let tid_recent = "task-backup-day-within-7d";
+        let payload_recent = vec![b'z'; 90_000];
+        write_persisted_terminal_task_fixture(
+            &rt,
+            tid_recent,
+            "2026-12-07T11:30:00Z",
+            "2026-12-07T12:00:00Z",
+            &payload_recent,
+        );
+        let res_within =
+            rt.run_storage_retention_sweep_at(parse_utc("2026-12-08T12:00:00Z"), 50_000, 7);
+        assert_eq!(res_within["ok"], true);
+        assert_eq!(res_within["archivedCount"], 0);
+        assert_eq!(res_within["backedUpCount"], 1);
+        assert_eq!(res_within["backupRequiredWarning"], false);
+        assert!(
+            rt.get_task(tid_recent).is_some(),
+            "lightweight task record MUST remain available locally after heavy-log backup"
+        );
+        assert!(rt.store.journal_path(tid_recent).exists(), "local journal.jsonl MUST remain intact");
+        assert!(
+            !rt.store.task_dir(tid_recent).join("trace.log").exists(),
+            "local heavy trace.log released after verified backup"
+        );
+        let backup_recent_dir = backup_dir.join("2026-12-07").join(tid_recent);
+        assert_eq!(
+            std::fs::read(backup_recent_dir.join("trace.log")).unwrap(),
+            payload_recent,
+            "heavy logs must be moved byte-for-byte intact into YYYY-MM-DD/<taskId> backup directory"
+        );
+        assert_eq!(
+            std::fs::read_to_string(backup_recent_dir.join("journal.jsonl")).unwrap(),
+            std::fs::read_to_string(rt.store.journal_path(tid_recent)).unwrap(),
+            "backup journal.jsonl snapshot must match local authoritative journal byte-for-byte"
+        );
+
+        // 3) Positive Proof B (past 7-day auto-archive window: completed 2026-12-05, swept 2026-12-13):
+        //    Tier 1 auto-archives (`task.archived` appended at sweep time) AND Tier 2 still buckets
+        //    the lossless backup under its true completion day `2026-12-05/<tid>` (not the archive day)
+        //    while preserving `TaskStatus::Succeeded` across journal rebuild!
+        let tid = "task-backup-day-1";
+        let payload_aged = vec![b'a'; 90_000];
+        write_persisted_terminal_task_fixture(
+            &rt,
+            tid,
+            "2026-12-05T11:00:00Z",
+            "2026-12-05T12:00:00Z",
+            &payload_aged,
+        );
+        let res = rt.run_storage_retention_sweep_at(parse_utc("2026-12-13T12:00:00Z"), 50_000, 7);
         assert_eq!(res["ok"], true);
+        assert_eq!(res["archivedCount"], 1);
         assert_eq!(res["backedUpCount"], 1);
         assert_eq!(res["backupRequiredWarning"], false);
-        assert!(rt.get_task(tid).is_some(), "lightweight task record MUST remain available locally after heavy-log backup");
+        let after_snap = rt.get_task(tid).expect("lightweight task record MUST remain available locally after auto-archive + backup").snapshot;
+        assert!(after_snap.archived, "task older than 7 days must be auto-archived");
+        assert_eq!(
+            after_snap.status,
+            ha_types::TaskStatus::Succeeded,
+            "persisted terminal status MUST survive set_task_archived journal rebuild"
+        );
         assert!(rt.store.journal_path(tid).exists(), "local journal.jsonl MUST remain intact");
         assert!(!rt.store.task_dir(tid).join("trace.log").exists(), "local heavy trace.log released after verified backup");
+        let backup_aged_dir = backup_dir.join("2026-12-05").join(tid);
+        assert_eq!(
+            std::fs::read(backup_aged_dir.join("trace.log")).unwrap(),
+            payload_aged,
+            "auto-archived task must still bucket heavy logs under its true completion date 2026-12-05/<taskId>"
+        );
+        let backed_up_journal = std::fs::read_to_string(backup_aged_dir.join("journal.jsonl")).unwrap();
         assert!(
-            backup_dir.join("2026-12-05").join(tid).join("trace.log").exists(),
-            "heavy logs must be moved intact into YYYY-MM-DD/<taskId> backup directory"
+            backed_up_journal.contains("task.closed") && backed_up_journal.contains("task.archived"),
+            "backed-up journal.jsonl must preserve complete causal chain including task.closed and task.archived"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

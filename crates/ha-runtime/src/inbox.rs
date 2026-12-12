@@ -7,6 +7,7 @@
 use crate::KernelRuntime;
 use ha_types::{AgentInboxItem, InboxCategory, InboxItemStatus, InboxPriority, KernelError};
 use serde_json::json;
+use std::collections::HashSet;
 use std::path::Path;
 
 const AGENT_INBOX_FILE: &str = "agent-inbox.json";
@@ -38,20 +39,105 @@ pub(crate) fn load_agent_inbox(data_root: &Path) -> Vec<AgentInboxItem> {
     }
 }
 
-pub(crate) fn save_agent_inbox(data_root: &Path, items: &[AgentInboxItem]) {
+pub(crate) fn try_save_agent_inbox(data_root: &Path, items: &[AgentInboxItem]) -> Result<(), KernelError> {
     let path = data_root.join(AGENT_INBOX_FILE);
-    if let Err(err) = ha_store::write_json_document(&path, items) {
-        eprintln!("[ha-runtime] failed to persist agent inbox {}: {err}", path.display());
+    ha_store::write_json_document(&path, items).map_err(|err| {
+        KernelError::Io(std::io::Error::other(format!(
+            "failed to persist agent inbox {}: {err}",
+            path.display()
+        )))
+    })
+}
+
+/// Single-owner InboxItem boot rehydration transition helper (`crates/ha-runtime/src/inbox.rs`):
+/// auto-completes items whose referenced task/ticket reached terminal state and releases orphaned
+/// `Claimed` items back to `Queued`.
+pub(crate) fn rehydrate_boot_inbox_items(
+    items: &mut [AgentInboxItem],
+    terminal_task_ids: &HashSet<String>,
+    terminal_ticket_ids: &HashSet<String>,
+    live_or_resuming_task_ids: &HashSet<String>,
+    resuming_task_ids: &HashSet<String>,
+    paused_ids: &HashSet<String>,
+    now: &str,
+) -> (usize, usize, bool) {
+    let mut inbox_auto_completed = 0usize;
+    let mut inbox_requeued_orphan_claims = 0usize;
+    let mut dirty = false;
+    for it in items {
+        if !matches!(it.status, InboxItemStatus::Queued | InboxItemStatus::Claimed) {
+            continue;
+        }
+        let ref_task_terminal = it
+            .ref_task_id
+            .as_deref()
+            .map(|tid| terminal_task_ids.contains(tid))
+            .unwrap_or(false);
+        let ref_ticket_terminal = it
+            .ref_ticket_id
+            .as_deref()
+            .map(|tkt| terminal_ticket_ids.contains(tkt))
+            .unwrap_or(false);
+        if ref_task_terminal || ref_ticket_terminal {
+            if let Ok(next_st) = ha_operators::fsm::evaluate_inbox_transition(
+                it.status,
+                ha_operators::fsm::InboxOp::Complete,
+            ) {
+                it.status = next_st;
+                it.updated_at = now.to_string();
+                inbox_auto_completed += 1;
+                dirty = true;
+            }
+            continue;
+        }
+        if it.status == InboxItemStatus::Claimed {
+            let claimer_alive = it
+                .claimed_by_task_id
+                .as_deref()
+                .map(|cid| {
+                    live_or_resuming_task_ids.contains(cid)
+                        || resuming_task_ids.contains(cid)
+                        || paused_ids.contains(cid)
+                })
+                .unwrap_or(false);
+            let ref_task_alive = it
+                .ref_task_id
+                .as_deref()
+                .map(|tid| {
+                    live_or_resuming_task_ids.contains(tid)
+                        || resuming_task_ids.contains(tid)
+                        || paused_ids.contains(tid)
+                })
+                .unwrap_or(false);
+            if !claimer_alive && !ref_task_alive {
+                if let Ok(next_st) = ha_operators::fsm::evaluate_inbox_transition(
+                    it.status,
+                    ha_operators::fsm::InboxOp::Release,
+                ) {
+                    it.status = next_st;
+                    it.claimed_by_task_id = None;
+                    it.claimed_at = None;
+                    it.updated_at = now.to_string();
+                    inbox_requeued_orphan_claims += 1;
+                    dirty = true;
+                }
+            }
+        }
     }
+    (inbox_auto_completed, inbox_requeued_orphan_claims, dirty)
 }
 
 use ha_operators::inbox_op::sort_inbox_items;
 
 impl KernelRuntime {
-    /// Enqueues a prioritized item into `target_agent_key`'s persistent task bar.
-    /// Deduplicates by `dedupe_key` against any active (`Queued` | `Claimed`) item so repeated
-    /// watchdog/approval/memory signals update in place rather than flooding the inbox.
-    pub fn enqueue_inbox_item(&self, input: InboxEnqueueInput) -> (AgentInboxItem, bool) {
+    /// Single authoritative inbox write entry: persists `agent-inbox.json` BEFORE committing
+    /// in-memory `st.agent_inbox` mutation, deduplicating by `dedupe_key` against active
+    /// (`Queued` | `Claimed`) items and propagating real disk failures (never fabricating
+    /// unpersisted `ibx-err-*` queued items).
+    pub fn enqueue_inbox_item(
+        &self,
+        input: InboxEnqueueInput,
+    ) -> Result<(AgentInboxItem, bool), KernelError> {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let target = input.target_agent_key.trim().to_string();
         let dedupe = input
@@ -61,10 +147,11 @@ impl KernelRuntime {
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
 
-        let (item, created_new, snapshot) = {
+        let (item, created_new) = {
             let mut st = self.write_state();
-            if let Some(existing) = dedupe.as_deref().and_then(|dk| {
-                st.agent_inbox.iter_mut().find(|it| {
+            let mut next_inbox = st.agent_inbox.clone();
+            let (item, created_new) = if let Some(existing) = dedupe.as_deref().and_then(|dk| {
+                next_inbox.iter_mut().find(|it| {
                     it.target_agent_key == target
                         && it.dedupe_key.as_deref() == Some(dk)
                         && ha_operators::fsm::is_inbox_active(it.status)
@@ -76,9 +163,7 @@ impl KernelRuntime {
                     existing.priority = input.priority;
                 }
                 existing.updated_at = now;
-                let cloned = existing.clone();
-                let snap = st.agent_inbox.clone();
-                (cloned, false, snap)
+                (existing.clone(), false)
             } else {
                 let id = format!("ibx-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
                 let item = AgentInboxItem {
@@ -99,14 +184,15 @@ impl KernelRuntime {
                     created_at: now.clone(),
                     updated_at: now,
                 };
-                st.agent_inbox.push(item.clone());
-                Self::trim_terminal_inbox_items(&mut st.agent_inbox);
-                let snap = st.agent_inbox.clone();
-                (item, true, snap)
-            }
+                next_inbox.push(item.clone());
+                Self::trim_terminal_inbox_items(&mut next_inbox);
+                (item, true)
+            };
+            try_save_agent_inbox(&self.config.data_root, &next_inbox)?;
+            st.agent_inbox = next_inbox;
+            (item, created_new)
         };
 
-        save_agent_inbox(&self.config.data_root, &snapshot);
         self.broadcast_update(
             "inbox.updated",
             json!({
@@ -118,7 +204,7 @@ impl KernelRuntime {
                 "created": created_new,
             }),
         );
-        (item, created_new)
+        Ok((item, created_new))
     }
 
     fn trim_terminal_inbox_items(items: &mut Vec<AgentInboxItem>) {
@@ -188,10 +274,11 @@ impl KernelRuntime {
             return Err(KernelError::Invalid("inbox ids must not be empty".into()));
         }
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let (claimed, snapshot) = {
+        let claimed = {
             let mut st = self.write_state();
+            let mut next_inbox = st.agent_inbox.clone();
             let mut claimed = Vec::new();
-            for it in &mut st.agent_inbox {
+            for it in &mut next_inbox {
                 if !wanted.contains(it.id.as_str()) {
                     continue;
                 }
@@ -213,14 +300,15 @@ impl KernelRuntime {
                     claimed.push(it.clone());
                 }
             }
-            (claimed, st.agent_inbox.clone())
+            if claimed.is_empty() {
+                return Err(KernelError::Invalid(
+                    "未找到可认领（queued）的待办项".into(),
+                ));
+            }
+            try_save_agent_inbox(&self.config.data_root, &next_inbox)?;
+            st.agent_inbox = next_inbox;
+            claimed
         };
-        if claimed.is_empty() {
-            return Err(KernelError::Invalid(
-                "未找到可认领（queued）的待办项".into(),
-            ));
-        }
-        save_agent_inbox(&self.config.data_root, &snapshot);
 
         // Bridge 1: Enqueue any referenced `TaskStatus::Created` tasks (batch enqueue then drain once).
         let mut enqueued_any = false;
@@ -234,8 +322,8 @@ impl KernelRuntime {
                             && t.status == ha_types::TaskStatus::Created
                     })
                 };
-                if is_created && self.enqueue_without_drain(tid).unwrap_or(false) {
-                    enqueued_any = true;
+                if is_created {
+                    enqueued_any |= self.enqueue_without_drain(tid)?;
                 }
             }
             // Bridge 2: Mark referenced `Open` Ticket as `Triaged` on claim.
@@ -246,13 +334,13 @@ impl KernelRuntime {
                     .any(|t| t.ticket_id == *tkt_id && t.status == ha_types::TicketStatus::Open);
                 if is_open {
                     let actor = agent_key.unwrap_or(it.target_agent_key.as_str());
-                    let _ = self.update_structured_ticket(
+                    self.update_structured_ticket(
                         tkt_id,
                         actor,
                         Some(ha_types::TicketStatus::Triaged),
                         None,
                         Some("Agent 已从优先级任务栏认领（inbox.claim）"),
-                    );
+                    )?;
                 }
             }
         }
@@ -281,10 +369,11 @@ impl KernelRuntime {
             return 0;
         }
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let (closed_ids, snapshot) = {
+        let closed_ids = {
             let mut st = self.write_state();
+            let mut next_inbox = st.agent_inbox.clone();
             let mut closed_ids = Vec::new();
-            for it in &mut st.agent_inbox {
+            for it in &mut next_inbox {
                 if !ha_operators::fsm::is_inbox_active(it.status) {
                     continue;
                 }
@@ -311,9 +400,13 @@ impl KernelRuntime {
             if closed_ids.is_empty() {
                 return 0;
             }
-            (closed_ids, st.agent_inbox.clone())
+            if let Err(err) = try_save_agent_inbox(&self.config.data_root, &next_inbox) {
+                eprintln!("[ha-runtime] complete_inbox_items_by_ref persist failed: {err}");
+                return 0;
+            }
+            st.agent_inbox = next_inbox;
+            closed_ids
         };
-        save_agent_inbox(&self.config.data_root, &snapshot);
         self.broadcast_update(
             "inbox.updated",
             json!({ "action": "auto_done", "ids": closed_ids }),
@@ -341,10 +434,11 @@ impl KernelRuntime {
         } else {
             ha_operators::fsm::InboxOp::Complete
         };
-        let (updated, snapshot) = {
+        let updated = {
             let mut st = self.write_state();
+            let mut next_inbox = st.agent_inbox.clone();
             let mut updated = Vec::new();
-            for it in &mut st.agent_inbox {
+            for it in &mut next_inbox {
                 if wanted.contains(it.id.as_str()) {
                     if let Ok(next_st) =
                         ha_operators::fsm::evaluate_inbox_transition(it.status, op)
@@ -355,9 +449,10 @@ impl KernelRuntime {
                     }
                 }
             }
-            (updated, st.agent_inbox.clone())
+            try_save_agent_inbox(&self.config.data_root, &next_inbox)?;
+            st.agent_inbox = next_inbox;
+            updated
         };
-        save_agent_inbox(&self.config.data_root, &snapshot);
         self.broadcast_update(
             "inbox.updated",
             json!({
@@ -418,7 +513,9 @@ impl KernelRuntime {
             }
             (reclaimed_ids, st.agent_inbox.clone())
         };
-        save_agent_inbox(&self.config.data_root, &snapshot);
+        if let Err(err) = try_save_agent_inbox(&self.config.data_root, &snapshot) {
+            eprintln!("[ha-runtime] reclaim_stale_claimed_inbox_items persist failed: {err}");
+        }
         self.broadcast_update(
             "inbox.updated",
             json!({ "action": "reclaimed_stale", "ids": reclaimed_ids }),
@@ -435,10 +532,11 @@ impl KernelRuntime {
         consumer_task_id: Option<&str>,
     ) -> Option<String> {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let (mut consumed, snapshot) = {
+        let mut consumed = {
             let mut st = self.write_state();
+            let mut next_inbox = st.agent_inbox.clone();
             let mut consumed = Vec::new();
-            for it in &mut st.agent_inbox {
+            for it in &mut next_inbox {
                 if it.target_agent_key != agent_key || it.status != InboxItemStatus::Queued {
                     continue;
                 }
@@ -460,10 +558,14 @@ impl KernelRuntime {
             if consumed.is_empty() {
                 return None;
             }
-            (consumed, st.agent_inbox.clone())
+            if let Err(err) = try_save_agent_inbox(&self.config.data_root, &next_inbox) {
+                eprintln!("[ha-runtime] drain_and_consume_agent_inbox_for_turn persist failed, keeping items queued: {err}");
+                return None;
+            }
+            st.agent_inbox = next_inbox;
+            consumed
         };
         sort_inbox_items(&mut consumed);
-        save_agent_inbox(&self.config.data_root, &snapshot);
 
         for it in &consumed {
             if let Some(ref tid) = it.ref_task_id {
@@ -598,7 +700,7 @@ mod tests {
             dedupe_key: Some("wd:1".into()),
             ref_task_id: None,
             ref_ticket_id: None,
-        });
+        }).unwrap();
         assert!(new1);
         // Same dedupe_key updates in place without duplicating
         let (w1_dup, new1_dup) = rt.enqueue_inbox_item(InboxEnqueueInput {
@@ -612,7 +714,7 @@ mod tests {
             dedupe_key: Some("wd:1".into()),
             ref_task_id: None,
             ref_ticket_id: None,
-        });
+        }).unwrap();
         assert!(!new1_dup);
         assert_eq!(w1.id, w1_dup.id);
 
@@ -627,7 +729,7 @@ mod tests {
             dedupe_key: None,
             ref_task_id: None,
             ref_ticket_id: None,
-        });
+        }).unwrap();
         let (a1, _) = rt.enqueue_inbox_item(InboxEnqueueInput {
             target_agent_key: "proj-a:explicit".into(),
             project_id: Some("proj-a".into()),
@@ -639,7 +741,7 @@ mod tests {
             dedupe_key: Some("apr:1".into()),
             ref_task_id: None,
             ref_ticket_id: None,
-        });
+        }).unwrap();
         let (r1, _) = rt.enqueue_inbox_item(InboxEnqueueInput {
             target_agent_key: "proj-a:explicit".into(),
             project_id: Some("proj-a".into()),
@@ -651,7 +753,7 @@ mod tests {
             dedupe_key: Some("res:1".into()),
             ref_task_id: None,
             ref_ticket_id: None,
-        });
+        }).unwrap();
 
         let ordered = rt.list_inbox_items(Some("proj-a:explicit"), None, false);
         assert_eq!(ordered.len(), 4);
@@ -807,12 +909,33 @@ mod tests {
             let proj_id = ws.projects[0].id.clone();
             let implicit_key = format!("{proj_id}:implicit");
 
-            // 1) Create persistent Ticket (Open) without auto-running
-            let tkt = rt
+            // 0) Negative gate: an unreviewed engineering `feature` ticket MUST fail closed on resolve!
+            let unreviewed_feat = rt
                 .create_structured_ticket_with_wakeup_opt(
                     &proj_id,
                     "feature",
-                    "Deferred claimable feature",
+                    "Unreviewed feature",
+                    "Must require ReviewReceipt",
+                    Some(&format!("{proj_id}:explicit")),
+                    "user",
+                    None,
+                    &[],
+                    None,
+                    true,
+                )
+                .unwrap();
+            assert!(
+                rt.resolve_or_reject_ticket(&unreviewed_feat.ticket_id, &implicit_key, false, "try bypass")
+                    .is_err(),
+                "unreviewed engineering feature ticket must fail closed on resolve"
+            );
+
+            // 1) Create persistent fast Ticket (Open) without auto-running to test inbox claim -> close bridge
+            let tkt = rt
+                .create_structured_ticket_with_wakeup_opt(
+                    &proj_id,
+                    "fast",
+                    "Deferred claimable fast ticket",
                     "Only runs after agent claims it",
                     Some(&format!("{proj_id}:explicit")),
                     "user",
@@ -854,7 +977,8 @@ mod tests {
                 dedupe_key: Some(format!("task:{}", created.snapshot.task_id)),
                 ref_task_id: Some(created.snapshot.task_id.clone()),
                 ref_ticket_id: Some(tkt.ticket_id.clone()),
-            });
+            })
+            .unwrap();
             (proj_id, tkt.ticket_id, created.snapshot.task_id, ibx.id)
         };
 
@@ -911,6 +1035,128 @@ mod tests {
             "resolving ticket must auto-complete linked inbox items: {active_inbox:?}"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn enqueue_inbox_item_propagates_disk_error_without_fabricating_fake_queued_item() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-inbox-fail-closed-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Force `agent-inbox.json` rename/write to fail deterministically by making it a directory
+        std::fs::create_dir_all(dir.join("agent-inbox.json")).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let err = rt
+            .enqueue_inbox_item(InboxEnqueueInput {
+                target_agent_key: "proj-x:explicit".into(),
+                project_id: Some("proj-x".into()),
+                category: InboxCategory::Task,
+                priority: InboxPriority::P1,
+                title: "Must fail without fake ibx-err".into(),
+                summary: "disk failure test".into(),
+                source: "test".into(),
+                dedupe_key: Some("k1".into()),
+                ref_task_id: None,
+                ref_ticket_id: None,
+            })
+            .expect_err("persistence failure must return Err instead of fake ibx-err-*");
+        assert!(!err.to_string().is_empty());
+        assert!(
+            rt.list_inbox_items(None, None, true).is_empty(),
+            "in-memory agent_inbox must NOT contain any unpersisted or fake ibx-err-* item"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn claim_propagates_task_journal_failure_and_claim_can_be_retried() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-inbox-claim-retry-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let task = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Deferred inbox target".into(),
+                    directive: "enqueue me when claimed".into(),
+                    project_id: Some("proj-claim".into()),
+                    creator_id: Some("proj-claim:explicit".into()),
+                    initial_owner: Some("proj-claim:implicit".into()),
+                    agent_key: Some("proj-claim:implicit".into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let (item, _) = rt
+            .enqueue_inbox_item(InboxEnqueueInput {
+                target_agent_key: "proj-claim:implicit".into(),
+                project_id: Some("proj-claim".into()),
+                category: InboxCategory::Task,
+                priority: InboxPriority::P1,
+                title: "Claim this task".into(),
+                summary: "Dispatch the referenced task".into(),
+                source: "test".into(),
+                dedupe_key: None,
+                ref_task_id: Some(task.task_id.clone()),
+                ref_ticket_id: None,
+            })
+            .unwrap();
+
+        let journal = rt.store.journal_path(&task.task_id);
+        let held_journal = journal.with_extension("jsonl.held");
+        std::fs::rename(&journal, &held_journal).unwrap();
+        std::fs::create_dir_all(&journal).unwrap();
+        let first = rt.claim_inbox_items(
+            Some("proj-claim:implicit"),
+            std::slice::from_ref(&item.id),
+            None,
+        );
+        std::fs::remove_dir(&journal).unwrap();
+        std::fs::rename(&held_journal, &journal).unwrap();
+
+        assert!(
+            first.is_err(),
+            "claim must expose target task journal failure"
+        );
+        assert_eq!(
+            rt.list_inbox_items(Some("proj-claim:implicit"), None, false)[0].status,
+            InboxItemStatus::Claimed,
+            "the durable claim stays visible and is retryable"
+        );
+        assert_eq!(
+            rt.get_task(&task.task_id).unwrap().snapshot.status,
+            ha_types::TaskStatus::Created,
+            "failed dispatch must not report the Created target as queued"
+        );
+
+        let retried = rt
+            .claim_inbox_items(
+                Some("proj-claim:implicit"),
+                std::slice::from_ref(&item.id),
+                None,
+            )
+            .expect("a claimed item retries its authoritative dispatch");
+        assert_eq!(retried.len(), 1);
+        assert_ne!(
+            rt.get_task(&task.task_id).unwrap().snapshot.status,
+            ha_types::TaskStatus::Created
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

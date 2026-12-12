@@ -2,7 +2,7 @@
 //!
 //! Single HTTP query entry point for UI read views (`daemon`, `cluster`, `qqbot`, `provider`,
 //! `runtime`, `fs`, `project`, `memory`, `design`, `checkpoint`, `task`, `zterm`, `chat`,
-//! `patrol`, `vault`), driven by the static `RESOURCE_QUERY_ROUTES` table (`@table:routes`).
+//! `patrol`, `vault`), driven by the static `RESOURCE_QUERY_ROUTES` table (declarative query route table).
 
 use super::api::compact_projected_task;
 use crate::AppState;
@@ -20,17 +20,20 @@ type ResourceQueryHandler = fn(AppState, BTreeMap<String, String>) -> QueryFutur
 
 pub struct ResourceQueryRouteRow {
     pub route: &'static str,
+    pub guard: &'static str,
     pub params: &'static [&'static str],
     pub handler: ResourceQueryHandler,
 }
 
 const fn q_row(
     route: &'static str,
+    guard: &'static str,
     params: &'static [&'static str],
     handler: ResourceQueryHandler,
 ) -> ResourceQueryRouteRow {
     ResourceQueryRouteRow {
         route,
+        guard,
         params,
         handler,
     }
@@ -313,32 +316,32 @@ fn q_vault_list(st: AppState, _q: BTreeMap<String, String>) -> QueryFuture {
 
 // @table:routes protocol=http_resource_query module=http_api
 pub static RESOURCE_QUERY_ROUTES: &[ResourceQueryRouteRow] = &[
-    q_row("daemon.permissions", &[], q_daemon_permissions),
-    q_row("cluster.status", &[], q_cluster_status),
-    q_row("qqbot.status", &[], q_qqbot_status),
-    q_row("provider.quota", &["id", "refresh"], q_provider_quota),
-    q_row("runtime.startup_gate", &[], q_runtime_startup_gate),
-    q_row("fs.dirs", &["path", "includeFiles"], q_fs_dirs),
-    q_row("fs.read", &["path", "cwd"], q_fs_read),
-    q_row("project.overview", &["id"], q_project_overview),
-    q_row("memory.stored", &["projectId"], q_memory_stored),
-    q_row("memory.reconcile", &["projectId"], q_memory_reconcile),
-    q_row("design.list", &["projectId"], q_design_list),
-    q_row("checkpoint.search", &["agentKey", "q", "before", "onDate", "sort"], q_checkpoint_search),
-    q_row("task.archived", &["q", "agentKey"], q_task_archived),
-    q_row("task.detail", &["taskId", "detailId"], q_task_detail),
-    q_row("zterm.status", &[], q_zterm_status),
-    q_row("zterm.machines", &[], q_zterm_machines),
-    q_row("chat.queue", &["agentKey"], q_chat_queue),
-    q_row("patrol.jobs", &["projectId"], q_patrol_jobs),
-    q_row("vault.list", &[], q_vault_list),
+    q_row("daemon.permissions", "readonly_query", &[], q_daemon_permissions),
+    q_row("cluster.status", "readonly_query", &[], q_cluster_status),
+    q_row("qqbot.status", "readonly_query", &[], q_qqbot_status),
+    q_row("provider.quota", "readonly_query", &["id", "refresh"], q_provider_quota),
+    q_row("runtime.startup_gate", "readonly_query", &[], q_runtime_startup_gate),
+    q_row("fs.dirs", "readonly_fs_browse", &["path", "includeFiles"], q_fs_dirs),
+    q_row("fs.read", "workspace_doc_scope", &["path", "cwd"], q_fs_read),
+    q_row("project.overview", "readonly_query", &["id"], q_project_overview),
+    q_row("memory.stored", "readonly_query", &["projectId"], q_memory_stored),
+    q_row("memory.reconcile", "readonly_query", &["projectId"], q_memory_reconcile),
+    q_row("design.list", "readonly_query", &["projectId"], q_design_list),
+    q_row("checkpoint.search", "readonly_query", &["agentKey", "q", "before", "onDate", "sort"], q_checkpoint_search),
+    q_row("task.archived", "readonly_query", &["q", "agentKey"], q_task_archived),
+    q_row("task.detail", "readonly_query", &["taskId", "detailId"], q_task_detail),
+    q_row("zterm.status", "readonly_query", &[], q_zterm_status),
+    q_row("zterm.machines", "readonly_query", &[], q_zterm_machines),
+    q_row("chat.queue", "readonly_query", &["agentKey"], q_chat_queue),
+    q_row("patrol.jobs", "readonly_query", &["projectId"], q_patrol_jobs),
+    q_row("vault.list", "redacted_vault_readonly", &[], q_vault_list),
 ];
 
 pub fn export_resource_query_routes_json() -> Value {
     Value::Array(
         RESOURCE_QUERY_ROUTES
             .iter()
-            .map(|r| json!({ "route": r.route, "params": r.params }))
+            .map(|r| json!({ "route": r.route, "guard": r.guard, "params": r.params }))
             .collect(),
     )
 }
@@ -372,6 +375,11 @@ mod tests {
             assert!(
                 seen.insert(row.route),
                 "duplicate route `{}` in RESOURCE_QUERY_ROUTES",
+                row.route
+            );
+            assert!(
+                !row.guard.is_empty(),
+                "empty guard on query route `{}` in RESOURCE_QUERY_ROUTES",
                 row.route
             );
         }

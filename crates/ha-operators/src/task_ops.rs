@@ -1,6 +1,6 @@
 use ha_types::{
-    is_ceo_agent, ImageAttachment, JournalSink, KernelError, SubagentRole, TaskAuthorityRole,
-    TaskSnapshot, TaskStage,
+    is_ceo_agent, DeliveryOutcome, ImageAttachment, JournalSink, KernelError, SubagentRole,
+    TaskAuthorityRole, TaskSnapshot, TaskStage,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -57,6 +57,9 @@ pub struct TaskCreateInput {
     pub project_id: Option<String>,
     pub parent_task_id: Option<String>,
     pub ticket_id: Option<String>,
+    pub bug_ids: Vec<String>,
+    pub canonical_dispatch_kind: Option<String>,
+    pub delivery_event_id: Option<String>,
     pub creator_id: Option<String>,
     pub manager_id: Option<String>,
     pub initial_owner: Option<String>,
@@ -102,6 +105,39 @@ pub fn task_create_op(store: &dyn JournalSink, input: TaskCreateInput) -> Result
         }
         if let Some(v) = &input.ticket_id {
             m.insert("ticketId".into(), Value::String(v.clone()));
+        }
+        if !input.bug_ids.is_empty() {
+            let mut norm_bugs: Vec<Value> = Vec::new();
+            let mut seen_lower: Vec<String> = Vec::new();
+            for raw in &input.bug_ids {
+                let clean = raw.trim();
+                if !clean.is_empty() {
+                    let lower = clean.to_ascii_lowercase();
+                    if !seen_lower.contains(&lower) {
+                        seen_lower.push(lower);
+                        norm_bugs.push(Value::String(clean.to_string()));
+                    }
+                }
+            }
+            if !norm_bugs.is_empty() {
+                m.insert("bugIds".into(), Value::Array(norm_bugs));
+            }
+        }
+        if let Some(ck) = input
+            .canonical_dispatch_kind
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            m.insert("canonicalDispatchKind".into(), Value::String(ck.to_string()));
+        }
+        if let Some(eid) = input
+            .delivery_event_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            m.insert("deliveryEventId".into(), Value::String(eid.to_string()));
         }
         m.insert("creatorId".into(), Value::String(creator_id.clone()));
         if let Some(v) = &manager_id {
@@ -226,6 +262,18 @@ pub fn task_close_op(
     outcome: &str,
     summary: Option<&str>,
 ) -> Result<TaskSnapshot, KernelError> {
+    task_close_with_delivery_op(store, task_id, caller_id, caller_roles, outcome, summary, None)
+}
+
+pub fn task_close_with_delivery_op(
+    store: &dyn JournalSink,
+    task_id: &str,
+    caller_id: &str,
+    caller_roles: &[TaskAuthorityRole],
+    outcome: &str,
+    summary: Option<&str>,
+    delivery_outcome: Option<DeliveryOutcome>,
+) -> Result<TaskSnapshot, KernelError> {
     let existing = store
         .rebuild_task_snapshot(task_id)
         .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
@@ -238,12 +286,16 @@ pub fn task_close_op(
     let caller_s = caller_id.to_string();
     let outcome_s = outcome.to_string();
     let summary_s = summary.map(ToString::to_string);
+    let delivery_s = delivery_outcome.map(|d| d.as_str().to_string());
     let (_, snap) = store.cas_task_transition_box(task_id, existing.owner_epoch, "task.closed", Box::new(move |_, _| {
         let mut m = BTreeMap::new();
         m.insert("closedBy".into(), Value::String(caller_s));
         m.insert("outcome".into(), Value::String(outcome_s));
         if let Some(s) = summary_s {
             m.insert("summary".into(), Value::String(s));
+        }
+        if let Some(ds) = delivery_s {
+            m.insert("deliveryOutcome".into(), Value::String(ds));
         }
         m
     }))?;
@@ -256,7 +308,7 @@ mod tests {
     use ha_store::JsonlStore;
 
     #[test]
-    fn enforces_three_tier_close_authority_and_cas_handoff() {
+    fn enforces_three_tier_close_authority_cas_handoff_and_durable_archive_lineage() {
         let dir = std::env::temp_dir().join(format!("ha-task-ops-{}", Uuid::new_v4().simple()));
         let store = JsonlStore::new(&dir);
         let created = task_create_op(
@@ -265,6 +317,8 @@ mod tests {
                 title: "Build module".into(),
                 directive: "Implement X".into(),
                 project_id: Some("p1".into()),
+                bug_ids: vec!["BUG-p1-0001".into()],
+                canonical_dispatch_kind: Some("debug".into()),
                 creator_id: Some("p1:explicit".into()),
                 initial_owner: Some("p1:implicit".into()),
                 write_scope: vec!["src/a.rs".into()],
@@ -274,6 +328,8 @@ mod tests {
         .unwrap();
         assert_eq!(created.owner_epoch, 1);
         assert_eq!(created.write_scope, vec!["src/a.rs"]);
+        assert_eq!(created.bug_ids, vec!["BUG-p1-0001"]);
+        assert_eq!(created.canonical_dispatch_kind.as_deref(), Some("debug"));
 
         // Executor cannot self-close (must return structured TASK_CLOSE_FORBIDDEN)
         let err = task_close_op(&store, &created.task_id, "p1:implicit", &[], "succeeded", None);
@@ -298,7 +354,7 @@ mod tests {
         let after_ckpt = store.rebuild_task_snapshot(&created.task_id).unwrap();
         assert_ne!(after_ckpt.stage, Some(TaskStage::Closed));
 
-        // Handoff to creator then creator closes
+        // Handoff to creator then creator closes with structured DeliveryOutcome
         let handed = task_handoff_op(
             &store,
             &created.task_id,
@@ -312,9 +368,19 @@ mod tests {
         .unwrap();
         assert_eq!(handed.owner_epoch, 2);
 
-        let closed = task_close_op(&store, &created.task_id, "p1:explicit", &[], "succeeded", Some("verified")).unwrap();
+        let closed = task_close_with_delivery_op(
+            &store,
+            &created.task_id,
+            "p1:explicit",
+            &[],
+            "succeeded",
+            Some("verified"),
+            Some(DeliveryOutcome::VerifiedDelivered),
+        )
+        .unwrap();
         assert_eq!(closed.stage, Some(TaskStage::Closed));
         assert_eq!(closed.owner_epoch, 3);
+        assert_eq!(closed.delivery_outcome, Some(DeliveryOutcome::VerifiedDelivered));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

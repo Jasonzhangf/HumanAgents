@@ -7,14 +7,12 @@ use std::path::Path;
 use super::parse_toml::{parse_simple_toml, serialize_simple_toml};
 use super::SUBAGENT_ROLE_KEYS;
 
-// @table:config object=ProviderKindCanonical module=persist
 const PROVIDER_KIND_CANONICAL_TABLE: &[(&[&str], &str)] = &[
     (&["codex-oauth", "codex"], "codex-oauth"),
     (&["agy"], "agy"),
     (&["http", "rcc"], "http"),
 ];
 
-// @table:config object=ProviderOptStrField module=persist
 const PROVIDER_OPT_STR_FIELD_TABLE: &[(&str, fn(&ProviderPoolEntry) -> Option<&str>)] = &[
     ("label", |e| e.label.as_deref()),
     ("profile", |e| e.profile.as_deref()),
@@ -23,7 +21,6 @@ const PROVIDER_OPT_STR_FIELD_TABLE: &[(&str, fn(&ProviderPoolEntry) -> Option<&s
     ("promptMode", |e| e.prompt_mode.as_deref()),
 ];
 
-// @table:config object=SubagentOptStrField module=persist
 const SUBAGENT_OPT_STR_FIELD_TABLE: &[(&str, fn(&SubagentDefaultConfig) -> Option<&str>)] = &[
     ("provider", |c| c.provider.as_deref()),
     ("model", |c| c.model.as_deref()),

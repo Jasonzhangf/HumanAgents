@@ -54,6 +54,23 @@ impl KernelRuntime {
         images: Vec<ImageAttachment>,
         channel: ApprovalChannel,
     ) -> Result<ApprovalResolution, KernelError> {
+        self.resolve_task_approval_with_images_and_delivery_id(
+            task_id, decision, actor, note, images, channel, None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn resolve_task_approval_with_images_and_delivery_id(
+        self: &Arc<Self>,
+        task_id: &str,
+        decision: &str,
+        actor: &str,
+        note: Option<&str>,
+        images: Vec<ImageAttachment>,
+        channel: ApprovalChannel,
+        delivery_event_id: Option<&str>,
+    ) -> Result<ApprovalResolution, KernelError> {
         let snap = self
             .read_state()
             .tasks
@@ -155,7 +172,7 @@ impl KernelRuntime {
                     actor_label,
                     &reason,
                     "",
-                );
+                )?;
             }
             self.broadcast_update("task.escalation", json!({ "taskId": task_id }));
             return Ok(ApprovalResolution {
@@ -213,14 +230,20 @@ impl KernelRuntime {
                         if let Err(err) = ha_operators::task_ops::task_handoff_op(
                             &self.store,
                             task_id,
-                            if cur_owner.is_empty() { actor_label } else { cur_owner },
+                            if cur_owner.is_empty() {
+                                actor_label
+                            } else {
+                                cur_owner
+                            },
                             exec_key,
                             cur_epoch,
                             ha_types::TaskStage::Executing,
                             Some("approval_rejected_continue"),
                             Some(&deny_note),
                         ) {
-                            eprintln!("[approval.reject] task_handoff_op failed for {task_id}: {err}");
+                            eprintln!(
+                                "[approval.reject] task_handoff_op failed for {task_id}: {err}"
+                            );
                         }
                     }
                 }
@@ -259,6 +282,9 @@ impl KernelRuntime {
                 serde_json::to_value(channel).unwrap_or_else(|_| Value::String("agent".into())),
             );
             rm.insert("note".into(), Value::String(reject_reason.clone()));
+            if let Some(eid) = delivery_event_id.map(str::trim).filter(|s| !s.is_empty()) {
+                rm.insert("deliveryEventId".into(), Value::String(eid.to_string()));
+            }
             self.store.append(
                 &self.store.journal_path(task_id),
                 "task.approval_resolved",
@@ -429,26 +455,25 @@ impl KernelRuntime {
             // so no reader of this journal entry can mistake "approved" for "deletion was allowed".
             am.insert("grantedDeletion".into(), Value::Bool(false));
             am.insert("note".into(), Value::String(approve_note.clone()));
+            if let Some(eid) = delivery_event_id.map(str::trim).filter(|s| !s.is_empty()) {
+                am.insert("deliveryEventId".into(), Value::String(eid.to_string()));
+            }
             if let Some(reason) = snap.pending_approval.as_ref().map(|p| p.reason.as_str()) {
-                if let Some(granted_path) = ha_operators::tool_ops::extract_outside_workspace_path(reason) {
+                if let Some(granted_path) =
+                    ha_operators::tool_ops::extract_outside_workspace_path(reason)
+                {
                     am.insert("grantedPaths".into(), json!([granted_path]));
                     if let Some(pid) = snap.project_id.as_deref() {
                         let _ = self.register_project_worktree_path(pid, &granted_path);
                     }
                 }
             }
-            self.store.append(
-                &self.store.journal_path(task_id),
-                "task.approval_resolved",
-                am,
-            )?;
-
             let approve_source = if matches!(channel, ApprovalChannel::Human) {
                 "answer"
             } else {
                 "approval_approved"
             };
-            self.record_task_input(
+            let _ = self.record_task_input_with_event_id(
                 task_id,
                 &approve_note,
                 approve_source,
@@ -459,18 +484,27 @@ impl KernelRuntime {
                 },
                 &images,
                 false,
+                delivery_event_id,
+            )?;
+            // Persist the idempotent task input before clearing the pending approval. If the
+            // following approval event fails, replaying the same delivery ID will reuse this
+            // input and still finish the approval lifecycle.
+            self.store.append(
+                &self.store.journal_path(task_id),
+                "task.approval_resolved",
+                am,
             )?;
             let _ = self.waive_failed_depends_on(task_id, &approve_note);
 
             if self.config.provider_mode == "fake" {
                 let summary = format!("审批通过后已完成任务：{approve_note}");
-                let _ = commit_checkpoint(
+                commit_checkpoint(
                     &self.store,
                     task_id,
                     CommitCheckpointInput {
                         outcome: "succeeded".into(),
                         summary: summary.clone(),
-                        turn_count: snap.turn_count + 1,
+                        turn_count: snap.turn_count,
                         compressed: Some(CompressedCheckpoint {
                             summary: summary.clone(),
                             purpose: Some(snap.title.clone()),
@@ -482,22 +516,19 @@ impl KernelRuntime {
                         }),
                         recovery_state: None,
                     },
-                );
-                if let Err(err) = task_close_op(
+                )?;
+                let closed = task_close_op(
                     &self.store,
                     task_id,
                     "admin",
                     &[],
                     "succeeded",
                     Some(&summary),
-                ) {
-                    eprintln!("[approval.approve] task_close_op failed for {task_id}: {err}");
-                }
-                if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                    self.write_state()
-                        .tasks
-                        .insert(task_id.to_string(), rebuilt);
-                }
+                )?;
+                self.write_state()
+                    .tasks
+                    .insert(task_id.to_string(), closed.clone());
+                self.dispatch_table_driven_outcome_notification(&closed);
                 self.broadcast_update(
                     "task.updated",
                     json!({ "taskId": task_id, "decision": "approved" }),

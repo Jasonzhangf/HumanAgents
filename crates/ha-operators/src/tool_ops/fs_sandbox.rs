@@ -13,7 +13,7 @@ struct HomeTokenRule {
     case_insensitive: bool,
 }
 
-// @table:operators object=HomeTokenPrefix module=fs_sandbox
+// @table:protocols object=HomeTokenPrefix module=fs_sandbox
 const HOME_TOKEN_RULE_TABLE: &[HomeTokenRule] = &[
     HomeTokenRule {
         token: "~",
@@ -57,7 +57,6 @@ const HOME_TOKEN_RULE_TABLE: &[HomeTokenRule] = &[
     },
 ];
 
-// @table:permissions object=SensitiveCredentialDir module=fs_sandbox
 const SENSITIVE_CREDENTIAL_DIR_TABLE: &[&str] = &[".ssh", ".aws", ".gnupg"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -234,7 +233,6 @@ const FILESYSTEM_PATH_ZONE_TABLE: &[FilesystemPathZoneRow] = &[
     },
 ];
 
-// @table:operators object=RealTopLevelRootSegment module=fs_sandbox
 const REAL_TOP_LEVEL_ROOT_SEGMENT_TABLE: &[&str] = &[
     "Users",
     "home",
@@ -247,20 +245,21 @@ const REAL_TOP_LEVEL_ROOT_SEGMENT_TABLE: &[&str] = &[
     "root",
 ];
 
-// @table:operators object=ShellCommandWrapper module=fs_sandbox
 const SHELL_COMMAND_WRAPPER_TABLE: &[&str] = &["sudo", "env", "command"];
 
 const DEVNULL_REDIRECT_TOKENS: &[&str] = &["2>/dev/null", ">/dev/null", "2>&1"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ShellWriteBinaryRow {
+    id: &'static str,
     binaries: &'static [&'static str],
     required_flag_substr: Option<&'static str>,
 }
 
-// @table:operators object=ShellWriteBinary module=fs_sandbox
+// @table:decisions object=ShellWriteBinary module=fs_sandbox
 const SHELL_WRITE_BINARY_TABLE: &[ShellWriteBinaryRow] = &[
     ShellWriteBinaryRow {
+        id: "direct_fs_mutators",
         binaries: &[
             "rm", "mv", "cp", "chmod", "chown", "chgrp", "touch", "mkdir", "rmdir", "tee", "dd",
             "truncate", "ln", "install", "unzip", "patch", "uci",
@@ -268,6 +267,7 @@ const SHELL_WRITE_BINARY_TABLE: &[ShellWriteBinaryRow] = &[
         required_flag_substr: None,
     },
     ShellWriteBinaryRow {
+        id: "inplace_stream_editors",
         binaries: &["sed", "perl"],
         required_flag_substr: Some(" -i"),
     },
@@ -304,15 +304,17 @@ enum BulkTargetExtraction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct DestructiveShellSignatureRow {
+    id: &'static str,
     binaries: &'static [&'static str],
     detector: DestructiveDetector,
     allow_preset_target_exemption: bool,
     workspace_target_extraction: BulkTargetExtraction,
 }
 
-// @table:operators object=DestructiveShellSignature module=fs_sandbox
+// @table:permissions object=DestructiveShellSignature module=fs_sandbox
 const DESTRUCTIVE_SHELL_SIGNATURE_TABLE: &[DestructiveShellSignatureRow] = &[
     DestructiveShellSignatureRow {
+        id: "posix_and_pwsh_rm",
         binaries: &["rm", "unlink", "remove-item", "ri"],
         detector: DestructiveDetector::PathDelete {
             short_r_flag: true,
@@ -328,6 +330,7 @@ const DESTRUCTIVE_SHELL_SIGNATURE_TABLE: &[DestructiveShellSignatureRow] = &[
         },
     },
     DestructiveShellSignatureRow {
+        id: "win_del_erase",
         binaries: &["del", "erase"],
         detector: DestructiveDetector::PathDelete {
             short_r_flag: true,
@@ -343,6 +346,7 @@ const DESTRUCTIVE_SHELL_SIGNATURE_TABLE: &[DestructiveShellSignatureRow] = &[
         },
     },
     DestructiveShellSignatureRow {
+        id: "rmdir_recursive",
         binaries: &["rmdir", "rd"],
         detector: DestructiveDetector::PathDelete {
             short_r_flag: false,
@@ -358,18 +362,21 @@ const DESTRUCTIVE_SHELL_SIGNATURE_TABLE: &[DestructiveShellSignatureRow] = &[
         },
     },
     DestructiveShellSignatureRow {
+        id: "find_delete_or_exec_rm",
         binaries: &["find"],
         detector: DestructiveDetector::FindDeleteOrExecRm,
         allow_preset_target_exemption: false,
         workspace_target_extraction: BulkTargetExtraction::LeadingNonFlagArgs,
     },
     DestructiveShellSignatureRow {
+        id: "xargs_exec_rm",
         binaries: &["xargs"],
         detector: DestructiveDetector::XargsExecBin("rm"),
         allow_preset_target_exemption: false,
         workspace_target_extraction: BulkTargetExtraction::StdinRequiresHuman,
     },
     DestructiveShellSignatureRow {
+        id: "git_clean_force",
         binaries: &["git"],
         detector: DestructiveDetector::SubcommandForceFlag {
             subcommand: "clean",

@@ -14,7 +14,7 @@
 import { isTaskTerminal } from './op-table.js';
 
 /**
- * @table:ui_state_delta_dag
+ * @table:dag object=UiStateDeltaDag module=ui_state_dag
  * Declarative SESE DAG table mapping every frontend state-mutation action to:
  *   - which normalized store slices it updates
  *   - which UI regions become dirty and must be repainted by the single exit renderer

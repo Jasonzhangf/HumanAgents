@@ -125,20 +125,14 @@ impl KernelRuntime {
                 let _ = self
                     .store
                     .append(&self.store.journal_path(task_id), "task.failed", fm);
-                let mut st = self.write_state();
                 if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                    st.tasks.insert(task_id.to_string(), rebuilt);
-                } else if let Some(cur) = st.tasks.get_mut(task_id) {
-                    cur.status = ha_types::TaskStatus::Failed;
-                    cur.updated_at = chrono::Utc::now().to_rfc3339();
+                    self.write_state().tasks.insert(task_id.to_string(), rebuilt);
                 }
-                st.active.remove(task_id);
-                st.abort_txs.remove(task_id);
-                drop(st);
                 self.broadcast_update(
                     "task.updated",
                     json!({ "taskId": task_id, "status": "failed", "reason": "runtime.lease_write_authority_denied" }),
                 );
+                self.finalize_turn(task_id, None);
                 return;
             }
         };
@@ -166,9 +160,8 @@ impl KernelRuntime {
                 .append(&self.store.journal_path(task_id), "task.failed", fm);
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
                 self.write_state().tasks.insert(task_id.to_string(), rebuilt);
-            } else if let Some(cur) = self.write_state().tasks.get_mut(task_id) {
-                cur.status = ha_types::TaskStatus::Failed;
-                cur.updated_at = chrono::Utc::now().to_rfc3339();
+            } else {
+                self.mark_task_failed_in_memory_fallback(task_id);
             }
             let _ = self.send_agent_comm(
                 "framework-monitor",
@@ -180,6 +173,7 @@ impl KernelRuntime {
                 "task.updated",
                 json!({ "taskId": task_id, "status": "failed", "reason": "runtime.anti_spin_breaker" }),
             );
+            self.finalize_turn(task_id, None);
             return;
         }
         if let Ok(leased) =
@@ -212,7 +206,12 @@ impl KernelRuntime {
             .unwrap_or_else(|| self.config.agent_cwd.clone());
 
         let live_turn_out = if self.config.provider_mode == "fake" {
-            self.run_fake_turn(task_id, &snap, &holder);
+            if let Err(err) = self.run_fake_turn(task_id, &snap, &holder) {
+                let failure = BTreeMap::from([("message".into(), json!(err.to_string()))]);
+                if let Err(write_err) = self.store.append(&self.store.journal_path(task_id), "task.failed", failure) {
+                    eprintln!("fake turn {task_id} failed: {err}; failure journal: {write_err}");
+                }
+            }
             None
         } else {
             self.run_live_turn(task_id, &snap, &holder, &ws_root, &mut abort_rx)

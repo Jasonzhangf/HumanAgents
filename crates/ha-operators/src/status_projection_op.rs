@@ -952,17 +952,16 @@ pub struct BugUiStatusMetaRow {
     pub key: &'static str,
     pub pending: bool,
     pub closed: bool,
-    pub dispatchable: bool,
     pub label: &'static str,
 }
 
 // @table:ui object=Bug kind=bug_ui_status_meta module=status-projection
 pub const BUG_UI_STATUS_META_TABLE: &[BugUiStatusMetaRow] = &[
-    BugUiStatusMetaRow { key: "open", pending: true, closed: false, dispatchable: true, label: "待处理" },
-    BugUiStatusMetaRow { key: "reopened", pending: true, closed: false, dispatchable: true, label: "已重开" },
-    BugUiStatusMetaRow { key: "in_progress", pending: false, closed: false, dispatchable: false, label: "处理中" },
-    BugUiStatusMetaRow { key: "resolved", pending: false, closed: true, dispatchable: false, label: "已解决" },
-    BugUiStatusMetaRow { key: "closed", pending: false, closed: true, dispatchable: false, label: "已关闭" },
+    BugUiStatusMetaRow { key: "open", pending: true, closed: false, label: "待处理" },
+    BugUiStatusMetaRow { key: "reopened", pending: true, closed: false, label: "已重开" },
+    BugUiStatusMetaRow { key: "in_progress", pending: false, closed: false, label: "处理中" },
+    BugUiStatusMetaRow { key: "resolved", pending: false, closed: true, label: "已解决" },
+    BugUiStatusMetaRow { key: "closed", pending: false, closed: true, label: "已关闭" },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1120,7 +1119,6 @@ pub fn export_ui_status_schema_json() -> serde_json::Value {
             json!({
                 "pending": row.pending,
                 "closed": row.closed,
-                "dispatchable": row.dispatchable,
                 "label": row.label,
             }),
         );
@@ -1335,7 +1333,7 @@ mod tests {
         assert_eq!(schema["taskStatuses"]["queued"]["queued"], true);
         assert_eq!(schema["taskStatuses"]["created"]["queued"], false);
         assert_eq!(schema["taskStatuses"]["running"]["activeRun"], true);
-        assert_eq!(schema["bugStatuses"]["open"]["dispatchable"], true);
+        assert!(schema["bugStatuses"]["open"].get("dispatchable").is_none());
         assert_eq!(schema["ticketStatuses"]["resolved"]["done"], true);
         assert_eq!(schema["designStatuses"]["running"]["running"], true);
         assert_eq!(schema["memoryStatuses"]["pending"]["badgeCls"], "is-waiting");

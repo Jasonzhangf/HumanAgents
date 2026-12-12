@@ -22,7 +22,6 @@ pub use persist::*;
 use parse_toml::expand_home_path;
 use provider_pool::{hydrate_providers, load_provider_sections};
 
-// @table:config object=SubagentRoleKeys module=loader
 pub const SUBAGENT_ROLE_KEYS: &[&str] = &[
     "worker",
     "planner",
@@ -37,7 +36,7 @@ pub const SUBAGENT_ROLE_KEYS: &[&str] = &[
     "patrol",
 ];
 
-// @table:config object=SandboxModeParse module=loader
+// @table:protocols object=SandboxModeParse module=loader protocol=sandbox_mode dir=parse
 const SANDBOX_MODE_TABLE: &[(&str, SandboxMode)] = &[
     ("turbo", SandboxMode::Turbo),
     ("re-auto", SandboxMode::ReAuto),
@@ -146,7 +145,6 @@ const fn cfg_row(
     ScalarConfigSpec { env_keys, toml_sections, toml_keys, apply_val, apply_ov }
 }
 
-// @table:config object=KernelScalarConfig module=loader
 const KERNEL_SCALAR_CONFIG_TABLE: &[ScalarConfigSpec] = &[
     cfg_row(&[], &["serve", "server"], &["port"],
         |s, v, _| if let Some(p) = val_as_u64(v).and_then(|n| u16::try_from(n).ok()) { s.port = p; },

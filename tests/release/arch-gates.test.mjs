@@ -672,13 +672,14 @@ test('gate_ui_status_meta_single_source_parity: status_projection_op.rs *_UI_STA
   };
   const unescapeRustStr = (s) => s.replace(/\\"/g, '"').replace(/\\\\/g, '\\');
 
-  // 1. Bug statuses 1-to-1
+  // 1. Bug statuses 1-to-1 (dispatchable ablated: sole truth is availableOperations)
   const bugMap = {};
   for (const m of extractBlock('BUG_UI_STATUS_META_TABLE').matchAll(
-    /BugUiStatusMetaRow\s*\{\s*key:\s*"([^"]+)",\s*pending:\s*(true|false),\s*closed:\s*(true|false),\s*dispatchable:\s*(true|false),\s*label:\s*"([^"]+)"\s*,?\s*\}/g,
+    /BugUiStatusMetaRow\s*\{\s*key:\s*"([^"]+)",\s*pending:\s*(true|false),\s*closed:\s*(true|false),\s*label:\s*"([^"]+)"\s*,?\s*\}/g,
   )) {
-    bugMap[m[1]] = { pending: m[2] === 'true', closed: m[3] === 'true', dispatchable: m[4] === 'true', label: m[5] };
+    bugMap[m[1]] = { pending: m[2] === 'true', closed: m[3] === 'true', label: m[4] };
   }
+  assert.ok(Object.keys(bugMap).length === 5, 'BUG_UI_STATUS_META_TABLE must cover all 5 BugStatus rows');
   assert.deepEqual(bugMap, { ...opTable.BUG_STATUS_META });
 
   // 2. Ticket statuses 1-to-1

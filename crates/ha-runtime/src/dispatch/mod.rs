@@ -60,80 +60,91 @@ pub(super) enum KernelToolHandler {
 
 use KernelToolHandler::{Async, Sync};
 
+#[derive(Clone, Copy)]
+struct KernelToolRouteRow {
+    pub tool: &'static str,
+    pub guard: &'static str,
+    pub handler: KernelToolHandler,
+}
+
+const fn kt_row(tool: &'static str, guard: &'static str, handler: KernelToolHandler) -> KernelToolRouteRow {
+    KernelToolRouteRow { tool, guard, handler }
+}
+
 // @table:routes protocol=kernel_tool module=dispatch
-const KERNEL_TOOL_DISPATCH_TABLE: &[(&str, KernelToolHandler)] = &[
+const KERNEL_TOOL_DISPATCH_TABLE: &[KernelToolRouteRow] = &[
     // Unified Swarm orchestration primitives (4 canonical + legacy aliases below)
-    ("swarm.spawn", Async(task_create::op_task_create)),
-    ("swarm.send", Async(escalation_comm::op_swarm_send)),
-    ("swarm.list", Sync(context_memory::op_swarm_list)),
-    ("swarm.read", Sync(context_memory::op_swarm_read)),
+    kt_row("swarm.spawn", "explicit_or_ceo_target_only", Async(task_create::op_task_create)),
+    kt_row("swarm.send", "explicit_coalesce_only", Async(escalation_comm::op_swarm_send)),
+    kt_row("swarm.list", "readonly_query", Sync(context_memory::op_swarm_list)),
+    kt_row("swarm.read", "scoped_read", Sync(context_memory::op_swarm_read)),
     // Task lifecycle, planning, review & turn end (9)
-    ("task.create", Async(task_create::op_task_create)),
-    ("task.inspect", Sync(task_mutate::op_task_inspect)),
-    ("task.handoff", Sync(task_mutate::op_task_handoff)),
-    ("task.resume", Sync(task_mutate::op_task_resume)),
-    ("task.update", Async(task_mutate::op_task_update)),
-    ("plan.update", Sync(task_mutate::op_plan_update)),
-    ("task.close", Sync(task_close_turn::op_task_close)),
-    ("review.write_report", Sync(task_close_turn::op_review_write_report)),
-    ("turn.end", Sync(task_close_turn::op_turn_end)),
+    kt_row("task.create", "explicit_or_ceo_target_only", Async(task_create::op_task_create)),
+    kt_row("task.inspect", "scoped_read", Sync(task_mutate::op_task_inspect)),
+    kt_row("task.handoff", "owner_epoch_cas", Sync(task_mutate::op_task_handoff)),
+    kt_row("task.resume", "live_or_paused_only", Sync(task_mutate::op_task_resume)),
+    kt_row("task.update", "non_closed_only", Async(task_mutate::op_task_update)),
+    kt_row("plan.update", "live_task_only", Sync(task_mutate::op_plan_update)),
+    kt_row("task.close", "no_live_subtasks", Sync(task_close_turn::op_task_close)),
+    kt_row("review.write_report", "review_md_contract", Sync(task_close_turn::op_review_write_report)),
+    kt_row("turn.end", "turn_end_authority_conservation", Sync(task_close_turn::op_turn_end)),
     // Ticket & Bug ERP (9)
-    ("ticket.create", Async(ticket_bug::op_ticket_create)),
-    ("ticket.list", Sync(ticket_bug::op_ticket_list)),
-    ("ticket.update", Sync(ticket_bug::op_ticket_update)),
-    ("ticket.resolve", Sync(ticket_bug::op_ticket_resolve)),
-    ("ticket.reject", Sync(ticket_bug::op_ticket_reject)),
-    ("bug.search", Sync(ticket_bug::op_bug_search)),
-    ("bug.create", Sync(ticket_bug::op_bug_create)),
-    ("bug.reopen", Sync(ticket_bug::op_bug_reopen)),
-    ("bug.update", Sync(ticket_bug::op_bug_update)),
+    kt_row("ticket.create", "project_scoped", Async(ticket_bug::op_ticket_create)),
+    kt_row("ticket.list", "readonly_query", Sync(ticket_bug::op_ticket_list)),
+    kt_row("ticket.update", "ticket_holder_only", Sync(ticket_bug::op_ticket_update)),
+    kt_row("ticket.resolve", "ticket_resolve_guard", Sync(ticket_bug::op_ticket_resolve)),
+    kt_row("ticket.reject", "active_ticket_only", Sync(ticket_bug::op_ticket_reject)),
+    kt_row("bug.search", "readonly_query", Sync(ticket_bug::op_bug_search)),
+    kt_row("bug.create", "project_scoped", Sync(ticket_bug::op_bug_create)),
+    kt_row("bug.reopen", "clears_stale_resolution", Sync(ticket_bug::op_bug_reopen)),
+    kt_row("bug.update", "no_active_tickets_on_close", Sync(ticket_bug::op_bug_update)),
     // Patrol & timers (10)
-    ("timer.schedule", Sync(patrol_timer::op_timer_schedule)),
-    ("patrol.status", Sync(patrol_timer::op_patrol_status)),
-    ("patrol.silence", Sync(patrol_timer::op_patrol_silence)),
-    ("patrol.subscribe", Sync(patrol_timer::op_patrol_subscribe)),
-    ("patrol.unsubscribe", Sync(patrol_timer::op_patrol_unsubscribe)),
-    ("patrol.create", Sync(patrol_timer::op_patrol_create)),
-    ("patrol.list", Sync(patrol_timer::op_patrol_list)),
-    ("patrol.update", Sync(patrol_timer::op_patrol_update)),
-    ("patrol.delete", Sync(patrol_timer::op_patrol_delete)),
-    ("patrol.trigger", Sync(patrol_timer::op_patrol_trigger)),
+    kt_row("timer.schedule", "bounded_timer", Sync(patrol_timer::op_timer_schedule)),
+    kt_row("patrol.status", "readonly_query", Sync(patrol_timer::op_patrol_status)),
+    kt_row("patrol.silence", "extend_only_min_300s", Sync(patrol_timer::op_patrol_silence)),
+    kt_row("patrol.subscribe", "project_scoped", Sync(patrol_timer::op_patrol_subscribe)),
+    kt_row("patrol.unsubscribe", "project_scoped", Sync(patrol_timer::op_patrol_unsubscribe)),
+    kt_row("patrol.create", "project_scoped", Sync(patrol_timer::op_patrol_create)),
+    kt_row("patrol.list", "readonly_query", Sync(patrol_timer::op_patrol_list)),
+    kt_row("patrol.update", "project_scoped", Sync(patrol_timer::op_patrol_update)),
+    kt_row("patrol.delete", "project_scoped", Sync(patrol_timer::op_patrol_delete)),
+    kt_row("patrol.trigger", "patrol_fsm_gate", Sync(patrol_timer::op_patrol_trigger)),
     // Escalation, approval & inter-agent comm (10)
-    ("qqbot.send", Async(escalation_comm::op_qqbot_send)),
-    ("permission.request", Sync(escalation_comm::op_permission_request)),
-    ("approval.approve", Async(escalation_comm::op_approval_decision)),
-    ("approval.reject", Async(escalation_comm::op_approval_decision)),
-    ("approval.escalate", Async(escalation_comm::op_approval_decision)),
-    ("comm.inbox", Sync(escalation_comm::op_comm_inbox)),
-    ("comm.send", Async(escalation_comm::op_comm_send)),
-    ("user.reply", Sync(escalation_comm::op_user_reply)),
-    ("ask.user", Sync(escalation_comm::op_ask_user)),
-    ("ask.agent", Sync(escalation_comm::op_ask_agent)),
+    kt_row("qqbot.send", "configured_channel_only", Async(escalation_comm::op_qqbot_send)),
+    kt_row("permission.request", "routes_to_explicit_or_human", Sync(escalation_comm::op_permission_request)),
+    kt_row("approval.approve", "human_channel_for_human_only", Async(escalation_comm::op_approval_decision)),
+    kt_row("approval.reject", "preserves_contract_for_manager", Async(escalation_comm::op_approval_decision)),
+    kt_row("approval.escalate", "requires_existing_approval", Async(escalation_comm::op_approval_decision)),
+    kt_row("comm.inbox", "readonly_query", Sync(escalation_comm::op_comm_inbox)),
+    kt_row("comm.send", "explicit_coalesce_only", Async(escalation_comm::op_comm_send)),
+    kt_row("user.reply", "same_channel_reply", Sync(escalation_comm::op_user_reply)),
+    kt_row("ask.user", "active_ceo_node_only", Sync(escalation_comm::op_ask_user)),
+    kt_row("ask.agent", "routes_to_creator_only", Sync(escalation_comm::op_ask_agent)),
     // Context, checkpoints, inbox, workspace, policy & memory (14)
-    ("scope.status", Sync(context_memory::op_scope_status)),
-    ("policy.manage", Sync(context_memory::op_policy_manage)),
-    ("inbox.list", Sync(context_memory::op_inbox_list)),
-    ("inbox.claim", Sync(context_memory::op_inbox_claim)),
-    ("inbox.complete", Sync(context_memory::op_inbox_complete)),
-    ("board.read", Sync(context_memory::op_board_read)),
-    ("session.list", Sync(context_memory::op_session_list)),
-    ("checkpoint.search", Sync(context_memory::op_checkpoint_search)),
-    ("checkpoint.edit", Sync(context_memory::op_checkpoint_edit)),
-    ("checkpoint.prune", Sync(context_memory::op_checkpoint_prune)),
-    ("checkpoint.read", Sync(context_memory::op_checkpoint_read)),
-    ("workspace.create", Async(context_memory::op_workspace_create)),
-    ("memory.commit_default", Sync(context_memory::op_memory_commit_default)),
-    ("memory.propose_approval", Sync(context_memory::op_memory_propose_approval)),
+    kt_row("scope.status", "readonly_query", Sync(context_memory::op_scope_status)),
+    kt_row("policy.manage", "explicit_or_ceo_policy", Sync(context_memory::op_policy_manage)),
+    kt_row("inbox.list", "readonly_query", Sync(context_memory::op_inbox_list)),
+    kt_row("inbox.claim", "inbox_fsm_claim", Sync(context_memory::op_inbox_claim)),
+    kt_row("inbox.complete", "inbox_fsm_complete", Sync(context_memory::op_inbox_complete)),
+    kt_row("board.read", "readonly_query", Sync(context_memory::op_board_read)),
+    kt_row("session.list", "readonly_query", Sync(context_memory::op_session_list)),
+    kt_row("checkpoint.search", "readonly_query", Sync(context_memory::op_checkpoint_search)),
+    kt_row("checkpoint.edit", "active_task_only", Sync(context_memory::op_checkpoint_edit)),
+    kt_row("checkpoint.prune", "active_task_only", Sync(context_memory::op_checkpoint_prune)),
+    kt_row("checkpoint.read", "scoped_read", Sync(context_memory::op_checkpoint_read)),
+    kt_row("workspace.create", "explicit_project_registration", Async(context_memory::op_workspace_create)),
+    kt_row("memory.commit_default", "memory_root_only", Sync(context_memory::op_memory_commit_default)),
+    kt_row("memory.propose_approval", "human_approve_required", Sync(context_memory::op_memory_propose_approval)),
     // Edge capabilities (9)
-    ("web.search", Async(edge_tools::op_web_search)),
-    ("web.fetch", Async(edge_tools::op_web_fetch)),
-    ("remote.machines", Async(edge_tools::op_remote_machines)),
-    ("remote.exec", Async(edge_tools::op_remote_exec)),
-    ("node.upgrade", Async(edge_tools::op_node_upgrade)),
-    ("browser.nodes", Async(edge_tools::op_browser_nodes)),
-    ("browser.op", Async(edge_tools::op_browser_op)),
-    ("browser.takeover", Async(edge_tools::op_browser_takeover)),
-    ("vault.request_credential", Sync(edge_tools::op_vault_request_credential)),
+    kt_row("web.search", "non_blocking_side_branch", Async(edge_tools::op_web_search)),
+    kt_row("web.fetch", "non_blocking_side_branch", Async(edge_tools::op_web_fetch)),
+    kt_row("remote.machines", "readonly_cluster_query", Async(edge_tools::op_remote_machines)),
+    kt_row("remote.exec", "zterm_credential_and_safety", Async(edge_tools::op_remote_exec)),
+    kt_row("node.upgrade", "cluster_ota_only", Async(edge_tools::op_node_upgrade)),
+    kt_row("browser.nodes", "readonly_query", Async(edge_tools::op_browser_nodes)),
+    kt_row("browser.op", "arbitrator_agent_active", Async(edge_tools::op_browser_op)),
+    kt_row("browser.takeover", "arbitrator_human_handoff", Async(edge_tools::op_browser_takeover)),
+    kt_row("vault.request_credential", "explicit_only", Sync(edge_tools::op_vault_request_credential)),
 ];
 
 impl KernelRuntime {
@@ -145,9 +156,10 @@ impl KernelRuntime {
         call: &ToolCall,
         turn_file_changes: &[FileChangeRecord],
     ) -> Option<ToolResult> {
-        let (_, handler) = KERNEL_TOOL_DISPATCH_TABLE
+        let row = KERNEL_TOOL_DISPATCH_TABLE
             .iter()
-            .find(|(tool, _)| *tool == call.name.as_str())?;
+            .find(|r| r.tool == call.name.as_str())?;
+        let handler = &row.handler;
         if let Err(msg) = ha_config::validate_kernel_tool_args(&call.name, &call.arguments) {
             return Some(ToolResult {
                 call_id: call.call_id.clone(),
@@ -198,10 +210,18 @@ mod tests {
             .flat_map(|r| std::iter::once(r.name).chain(r.aliases.iter().copied()))
             .collect();
         let mut dispatch_set = BTreeSet::new();
-        for (name, _) in KERNEL_TOOL_DISPATCH_TABLE {
+        for row in KERNEL_TOOL_DISPATCH_TABLE {
             assert!(
-                dispatch_set.insert(*name),
-                "duplicate tool `{name}` in KERNEL_TOOL_DISPATCH_TABLE"
+                dispatch_set.insert(row.tool),
+                "duplicate tool `{}` in KERNEL_TOOL_DISPATCH_TABLE",
+                row.tool
+            );
+            let contract = ha_config::lookup_op_contract(row.tool)
+                .unwrap_or_else(|| panic!("missing op contract for `{}`", row.tool));
+            assert_eq!(
+                row.guard, contract.permission.guard,
+                "guard mismatch on kernel tool `{}`",
+                row.tool
             );
         }
         assert_eq!(

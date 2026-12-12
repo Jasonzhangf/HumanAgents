@@ -51,7 +51,6 @@ export function getShellGrammarSnapshot() {
   };
 }
 
-// @table:ui object=ShellUnwrapRule kind=shell_unwrap_rule_table module=ui_shell_tool
 const SHELL_UNWRAP_RULE_TABLE = Object.freeze([
   { tools: new Set(['env']), mode: 'flagPrefix', valueFlags: new Set(['-u', '-C', '-S']), allowEnv: true, extraPos: 0 },
   { tools: new Set(['sudo']), mode: 'flagPrefix', valueFlags: new Set(['-u', '-g', '-p', '-C']), allowEnv: true, extraPos: 0 },
@@ -412,7 +411,6 @@ const GENERIC_SKIP_KEYS = new Set([
   'edits', 'Edits', 'purpose', 'directive', 'summary', 'description',
 ]);
 
-// @table:ui object=NonShellToolDisplay kind=non_shell_display_table module=ui_shell_tool
 const NON_SHELL_TARGET_SUMMARY_TABLE = Object.freeze([
   {
     match: (n) => n.startsWith('code.') || ['grep_search', 'find_by_name', 'search_web', 'list_dir'].includes(n),
@@ -596,12 +594,15 @@ export function renderToolDiffHtml(fileChange, opts = {}) {
   const truncHtml = rawLines.length > maxLines
     ? `<div class="tool-diff-line diff-meta"><span class="tool-diff-ln"></span><span class="tool-diff-code">… 已省略其余 ${rawLines.length - maxLines} 行</span></div>`
     : '';
-  const closeBtnHtml = opts.closable
+  const closeBtnHtml = opts.closable && !opts.readOnly
     ? '<button type="button" class="diff-popover-close" data-close-diff-popover="1" aria-label="关闭">×</button>'
     : '';
+  const diffFileHeadHtml = opts.readOnly
+    ? `<span class="tool-file-label" title="${escHtml(path)}">${escHtml(path || 'diff')}</span>`
+    : `<button type="button" class="tool-file-btn" data-open-doc-path="${escHtml(path)}" title="${escHtml(path)}">${escHtml(path || 'diff')}</button>`;
   return `<div class="tool-diff-box${opts.compact ? ' is-popover' : ''}">
     <div class="tool-diff-head">
-      <button type="button" class="tool-file-btn" data-open-doc-path="${escHtml(path)}" title="${escHtml(path)}">${escHtml(path || 'diff')}</button>
+      ${diffFileHeadHtml}
       <span class="tool-diff-head-right">
         <span class="tool-diff-stats">
           ${added > 0 ? `<span class="diff-stat-add">+${added}</span>` : ''}
@@ -614,7 +615,7 @@ export function renderToolDiffHtml(fileChange, opts = {}) {
   </div>`;
 }
 
-export function renderToolReadPreviewHtml(filePath, content, readInfo = null) {
+export function renderToolReadPreviewHtml(filePath, content, readInfo = null, opts = {}) {
   const path = String(filePath || readInfo?.path || '').trim();
   const text = String(content || '');
   const lines = text ? text.split(/\r?\n/) : [];
@@ -626,9 +627,12 @@ export function renderToolReadPreviewHtml(filePath, content, readInfo = null) {
   const truncHtml = lines.length > previewLines.length
     ? `<div class="tool-diff-line diff-meta">… 已预览前 ${previewLines.length} 行（共 ${totalLines} 行）</div>`
     : '';
+  const readFileHeadHtml = opts.readOnly
+    ? `<span class="tool-file-label" title="${escHtml(path)}">${escHtml(path || 'file')}</span>`
+    : `<button type="button" class="tool-file-btn" data-open-doc-path="${escHtml(path)}" title="${escHtml(path)}">${escHtml(path || 'file')}</button>`;
   return `<div class="tool-diff-box tool-read-box">
     <div class="tool-diff-head">
-      <button type="button" class="tool-file-btn" data-open-doc-path="${escHtml(path)}" title="${escHtml(path)}">${escHtml(path || 'file')}</button>
+      ${readFileHeadHtml}
       <span class="tool-diff-stats"><span class="muted">${totalLines} 行</span></span>
     </div>
     <div class="tool-diff-lines">${bodyHtml}${truncHtml}</div>

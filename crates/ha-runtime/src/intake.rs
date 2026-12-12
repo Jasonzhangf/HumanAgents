@@ -3,8 +3,8 @@ use crate::KernelRuntime;
 use ha_operators::intake_op::ExplicitIntakeDecision;
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
-    ImageAttachment, KernelError, MessageRole, ModelMessage, ModelRequest,
-    TaskStatus, DEFAULT_CEO_AGENT_KEY,
+    ImageAttachment, KernelError, MessageRole, ModelMessage, ModelRequest, TaskStatus,
+    DEFAULT_CEO_AGENT_KEY,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -111,64 +111,175 @@ impl KernelRuntime {
         ) == ha_operators::fsm::ControlPlanePreemptionAction::SerializeWait
     }
 
+    pub fn user_fifo_delivery_event_id(prompt_id: &str) -> String {
+        format!("event:user_fifo:{}", prompt_id.trim())
+    }
+
+    /// True if queued user prompt `prompt_id` was durably accepted by its target journal.
+    /// A chat entry bound to a task with an unresolved approval is only a session projection;
+    /// it cannot acknowledge the FIFO item before the task accepts the answer.
+    pub fn is_user_fifo_item_already_delivered(&self, agent_key: &str, prompt_id: &str) -> bool {
+        let ev_id = Self::user_fifo_delivery_event_id(prompt_id);
+        let state = self.read_state();
+        let task_receipt = state
+            .tasks
+            .values()
+            .find(|t| t.consumed_delivery_ids.iter().any(|x| x == &ev_id));
+        let chat_history = self.store.replay(&self.chat_path(Some(agent_key)));
+        let chat_has_receipt = chat_history
+            .iter()
+            .rev()
+            .find(|e| {
+                e.data.get("deliveryEventId").and_then(|v| v.as_str()) == Some(ev_id.as_str())
+            });
+        if let Some(task) = task_receipt {
+            // `task.input` is written before `task.approval_resolved` so it can be replayed
+            // idempotently after a partial failure. Keep the FIFO item until the approval
+            // lifecycle has actually left its pending state.
+            if task.pending_approval.is_none() {
+                return true;
+            }
+            return false;
+        }
+        if let Some(chat_entry) = chat_has_receipt {
+            let task_id = chat_entry.data.get("taskId").and_then(Value::as_str);
+            if task_id.is_some_and(|id| {
+                state
+                    .tasks
+                    .get(id)
+                    .is_some_and(|task| task.pending_approval.is_some())
+            }) {
+                return false;
+            }
+            return true;
+        }
+        false
+    }
+
     pub async fn promote_queued_prompt_to_steer(
         self: &Arc<Self>,
         id: &str,
     ) -> Result<Value, KernelError> {
-        let Some(item) = self.take_queued_prompt_by_id(id) else {
-            return Err(KernelError::Invalid(format!("queued prompt not found: {id}")));
+        let Some(item) = self.peek_queued_prompt_by_id(id) else {
+            return Err(KernelError::Invalid(format!(
+                "queued prompt not found: {id}"
+            )));
         };
-        self.receive_chat_with_provider(
-            &item.text,
-            Some(&item.agent_key),
-            item.task_id.as_deref(),
-            item.images,
-            item.provider_id.as_deref(),
-            Some("steer"),
-        )
-        .await
+        let ev_id = Self::user_fifo_delivery_event_id(&item.id);
+        let res = if self.is_user_fifo_item_already_delivered(&item.agent_key, &item.id) {
+            json!({
+                "decision": { "kind": "deduplicated", "queuedPromptId": item.id },
+                "deduplicated": true
+            })
+        } else {
+            self.receive_chat_with_provider_and_delivery_id(
+                &item.text,
+                Some(&item.agent_key),
+                item.task_id.as_deref(),
+                item.images,
+                item.provider_id.as_deref(),
+                Some("steer"),
+                Some(&ev_id),
+            )
+            .await?
+        };
+        self.try_ack_queued_prompt_by_id(id)?;
+        Ok(res)
     }
 
-    /// When an Explicit/CEO agent finishes its active turn and has queued user prompts,
-    /// drains them and merges multiple queued prompts into one combined dispatch.
+    /// Single-item FIFO post-ack flush preserving each queued item's `task_id`, guarded by a
+    /// per-agent in-flight lock (`flushing_user_fifo_agents`) and durable `event:user_fifo:<id>`
+    /// consumption tracking so neither concurrent flush calls nor post-delivery ack write failures
+    /// across restarts can ever double-consume a queued user message.
     pub async fn flush_queued_prompts_if_agent_idle(self: &Arc<Self>, agent_key: &str) {
-        if self.is_agent_busy_for_user_input(agent_key) {
+        struct UserFifoFlushGuard<'a> {
+            rt: &'a KernelRuntime,
+            agent_key: String,
+        }
+        impl Drop for UserFifoFlushGuard<'_> {
+            fn drop(&mut self) {
+                self.rt
+                    .write_state()
+                    .flushing_user_fifo_agents
+                    .remove(&self.agent_key);
+            }
+        }
+        let acquired = {
+            let mut st = self.write_state();
+            st.flushing_user_fifo_agents.insert(agent_key.to_string())
+        };
+        if !acquired {
             return;
         }
-        let items = self.drain_queued_prompts_for_agent(agent_key);
-        if items.is_empty() {
-            return;
-        }
-        let (combined_text, combined_images, provider_id, task_id) = if items.len() == 1 {
-            let it = items.into_iter().next().unwrap();
-            (it.text, it.images, it.provider_id, it.task_id)
-        } else {
-            let text = items
-                .iter()
-                .enumerate()
-                .map(|(idx, it)| format!("{}. {}", idx + 1, it.text.trim()))
-                .collect::<Vec<_>>()
-                .join("\n");
-            let mut imgs = Vec::new();
-            let mut pid = None;
-            for it in &items {
-                imgs.extend(it.images.clone());
-                if it.provider_id.is_some() {
-                    pid = it.provider_id.clone();
+        let _guard = UserFifoFlushGuard {
+            rt: self.as_ref(),
+            agent_key: agent_key.to_string(),
+        };
+
+        while !self.is_agent_busy_for_user_input(agent_key) {
+            let Some(front) = self.peek_next_queued_prompt_for_agent(agent_key) else {
+                break;
+            };
+            if self.is_user_fifo_item_already_delivered(agent_key, &front.id) {
+                if let Err(ack_err) = self.try_ack_queued_prompt_by_id(&front.id) {
+                    eprintln!(
+                        "[intake] FIFO queued prompt {} already delivered for {agent_key}, but ack write-off failed: {ack_err}",
+                        front.id
+                    );
+                    self.broadcast_update(
+                        "chat.queue.updated",
+                        json!({
+                            "agentKey": agent_key,
+                            "queuedPromptId": front.id,
+                            "stage": "user_fifo_ack_recovery",
+                            "error": ack_err.to_string(),
+                        }),
+                    );
+                    break;
+                }
+                continue;
+            }
+            let ev_id = Self::user_fifo_delivery_event_id(&front.id);
+            let delivered = self
+                .receive_chat_with_provider_and_delivery_id(
+                    &front.text,
+                    Some(agent_key),
+                    front.task_id.as_deref(),
+                    front.images.clone(),
+                    front.provider_id.as_deref(),
+                    Some("flush"),
+                    Some(&ev_id),
+                )
+                .await;
+            match delivered {
+                Ok(_) => {
+                    if let Err(ack_err) = self.try_ack_queued_prompt_by_id(&front.id) {
+                        eprintln!(
+                            "[intake] FIFO queued prompt {} delivered for {agent_key}, but queue write-off failed (protected against replay by {ev_id}): {ack_err}",
+                            front.id
+                        );
+                        self.broadcast_update(
+                            "chat.queue.updated",
+                            json!({
+                                "agentKey": agent_key,
+                                "queuedPromptId": front.id,
+                                "deliveryEventId": ev_id,
+                                "stage": "user_fifo_ack",
+                                "error": ack_err.to_string(),
+                            }),
+                        );
+                        break;
+                    }
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[intake] FIFO queued prompt {} delivery failed for {agent_key}, keeping item un-acked: {err}",
+                        front.id
+                    );
+                    break;
                 }
             }
-            (text, imgs, pid, None)
-        };
-        let _ = self
-            .receive_chat_with_provider(
-                &combined_text,
-                Some(agent_key),
-                task_id.as_deref(),
-                combined_images,
-                provider_id.as_deref(),
-                Some("flush"),
-            )
-            .await;
+        }
     }
 
     pub async fn receive_chat(
@@ -190,6 +301,29 @@ impl KernelRuntime {
         images: Vec<ImageAttachment>,
         provider_id: Option<&str>,
         mode: Option<&str>,
+    ) -> Result<Value, KernelError> {
+        self.receive_chat_with_provider_and_delivery_id(
+            text,
+            agent_key,
+            task_id,
+            images,
+            provider_id,
+            mode,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn receive_chat_with_provider_and_delivery_id(
+        self: &Arc<Self>,
+        text: &str,
+        agent_key: Option<&str>,
+        task_id: Option<&str>,
+        images: Vec<ImageAttachment>,
+        provider_id: Option<&str>,
+        mode: Option<&str>,
+        delivery_event_id: Option<&str>,
     ) -> Result<Value, KernelError> {
         let chosen_provider = provider_id
             .map(str::trim)
@@ -258,7 +392,28 @@ impl KernelRuntime {
                 .map(|t| is_waiting_on_human(&t.snapshot))
                 .unwrap_or(false)
             {
-                self.append_chat("user", text, Some(eff_agent), Some(&wtid), &images);
+                let already_projected = delivery_event_id
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .is_some_and(|id| {
+                        self.store
+                            .replay(&self.chat_path(Some(eff_agent)))
+                            .iter()
+                            .any(|entry| {
+                                entry.data.get("deliveryEventId").and_then(Value::as_str)
+                                    == Some(id)
+                            })
+                    });
+                if !already_projected {
+                    self.append_chat_with_delivery_id(
+                        "user",
+                        text,
+                        Some(eff_agent),
+                        Some(&wtid),
+                        &images,
+                        delivery_event_id,
+                    )?;
+                }
                 let trimmed = text.trim();
                 let is_close_choice = matches!(
                     trimmed,
@@ -271,26 +426,30 @@ impl KernelRuntime {
                 );
                 if is_close_choice {
                     let t = self
-                        .resolve_task_approval(
+                        .resolve_task_approval_with_images_and_delivery_id(
                             &wtid,
                             "reject",
                             "human",
                             Some(trimmed),
+                            Vec::new(),
                             ha_types::ApprovalChannel::Human,
+                            delivery_event_id,
                         )
-                        .await?;
+                        .await?
+                        .task;
                     return Ok(
                         json!({ "decision": { "kind": "closed", "taskId": wtid }, "task": t }),
                     );
                 }
                 let t = self
-                    .resolve_task_approval_with_images(
+                    .resolve_task_approval_with_images_and_delivery_id(
                         &wtid,
                         "approve",
                         "human",
                         Some(text),
                         images,
                         ha_types::ApprovalChannel::Human,
+                        delivery_event_id,
                     )
                     .await?
                     .task;
@@ -315,15 +474,15 @@ impl KernelRuntime {
         // and agent-to-agent messages (where `mode` is None or "steer") MUST steer directly when
         // the target agent is busy instead of piling up in the human composer queue.
         if !is_flush_mode && !explicit_steer_mode && agent_busy && explicit_queue_mode {
-            let item = self.enqueue_user_prompt(eff_agent, text, images, provider_id, task_id);
+            let item = self.enqueue_user_prompt(eff_agent, text, images, provider_id, task_id)?;
             return Ok(json!({
                 "decision": { "kind": "queued", "queuedItem": item },
                 "queuedItem": item
             }));
         }
 
-        let effective_steer = explicit_steer_mode
-            || (!is_flush_mode && !explicit_queue_mode && agent_busy);
+        let effective_steer =
+            explicit_steer_mode || (!is_flush_mode && !explicit_queue_mode && agent_busy);
         let resolved_steer_tid = if effective_steer {
             task_id.map(ToString::to_string).or_else(|| {
                 self.list_tasks_for_agent(Some(eff_agent))
@@ -332,7 +491,10 @@ impl KernelRuntime {
                         ha_operators::fsm::effective_runtime_slot(&t.snapshot) == eff_agent
                             && matches!(
                                 t.snapshot.status,
-                                TaskStatus::Running | TaskStatus::Waiting | TaskStatus::Queued | TaskStatus::Created
+                                TaskStatus::Running
+                                    | TaskStatus::Waiting
+                                    | TaskStatus::Queued
+                                    | TaskStatus::Created
                             )
                     })
                     .map(|t| t.snapshot.task_id)
@@ -341,11 +503,24 @@ impl KernelRuntime {
             None
         };
         let chat_bind_tid = resolved_steer_tid.as_deref().or(task_id);
-        self.append_chat("user", text, Some(eff_agent), chat_bind_tid, &images);
+        if delivery_event_id.is_some() {
+            self.append_chat_with_delivery_id(
+                "user",
+                text,
+                Some(eff_agent),
+                chat_bind_tid,
+                &images,
+                delivery_event_id,
+            )?;
+        } else {
+            self.append_chat("user", text, Some(eff_agent), chat_bind_tid, &images);
+        }
 
         if let Some(stid) = resolved_steer_tid.as_deref() {
             if self.get_task(stid).is_some() {
-                let t = self.steer_task(stid, text, images).await?;
+                let t = self
+                    .steer_task_with_delivery_id(stid, text, images, delivery_event_id)
+                    .await?;
                 return Ok(json!({ "decision": { "kind": "steered", "taskId": stid }, "task": t }));
             }
         }
@@ -365,13 +540,17 @@ impl KernelRuntime {
             if is_simple_qa {
                 let ans = format!("已直接回答：{text}");
                 self.append_chat("assistant", &ans, Some(eff_agent), None, &[]);
-                return Ok(json!({ "decision": { "kind": "answer", "answer": ans }, "autoProjectName": auto_name }));
+                return Ok(
+                    json!({ "decision": { "kind": "answer", "answer": ans }, "autoProjectName": auto_name }),
+                );
             }
         }
 
         if let Some(tid) = task_id {
             if self.get_task(tid).is_some() {
-                let t = self.steer_task(tid, text, images).await?;
+                let t = self
+                    .steer_task_with_delivery_id(tid, text, images, delivery_event_id)
+                    .await?;
                 return Ok(json!({ "decision": { "kind": "steered", "taskId": tid }, "task": t }));
             }
         }
@@ -393,12 +572,11 @@ impl KernelRuntime {
             match decision {
                 ExplicitIntakeDecision::Answer { answer } => {
                     self.append_chat("assistant", &answer, Some(eff_agent), None, &[]);
-                    return Ok(json!({ "decision": { "kind": "answer", "answer": answer }, "autoProjectName": auto_name }));
+                    return Ok(
+                        json!({ "decision": { "kind": "answer", "answer": answer }, "autoProjectName": auto_name }),
+                    );
                 }
-                ExplicitIntakeDecision::RouteProject {
-                    project_id,
-                    ..
-                } => {
+                ExplicitIntakeDecision::RouteProject { project_id, .. } => {
                     // Project Explicit Isolation: ONLY Global CEO may route cross-project.
                     // A project-local Explicit Agent MUST handle/dispatch user requests strictly
                     // within its own project and NEVER hijack into another project.
@@ -456,35 +634,17 @@ impl KernelRuntime {
                     // input (never rewriting user input and never hijacking an `:implicit` task).
                     let eff_target = eff_agent.to_string();
                     let proj_id = eff_target.split(':').next().map(ToString::to_string);
-                    let proj_cwd = proj_id.as_deref().and_then(|pid| self.find_project_cwd(pid));
+                    let proj_cwd = proj_id
+                        .as_deref()
+                        .and_then(|pid| self.find_project_cwd(pid));
                     let title: String = text.chars().take(60).collect();
-                    // Active-Ticket Conservation Law: every dispatched project task starts with an
-                    // active Ticket (`kind="fast"` by default; Explicit upgrades to Bug/Feature +
-                    // engineering Ticket when complex).
-                    let auto_ticket_id = match (proj_id.as_deref(), proj_cwd.as_ref()) {
-                        (Some(pid), Some(_)) if !ha_types::is_global_project(pid) => self
-                            .create_structured_ticket_with_wakeup_opt(
-                                pid,
-                                "fast",
-                                &title,
-                                text,
-                                Some(&eff_target),
-                                "user",
-                                None,
-                                &[],
-                                None,
-                                false,
-                            )
-                            .ok()
-                            .map(|t| t.ticket_id),
-                        _ => None,
-                    };
+                    // Contract 1: Normal user chat intake NEVER auto-mints a synthetic Ticket.
                     let created = self.create_task(
                         TaskCreateInput {
                             title,
                             directive: text.to_string(),
                             project_id: proj_id,
-                            ticket_id: auto_ticket_id,
+                            ticket_id: None,
                             creator_id: Some("user".to_string()),
                             initial_owner: Some(eff_target.clone()),
                             agent_key: Some(eff_target),
@@ -494,7 +654,7 @@ impl KernelRuntime {
                             ..Default::default()
                         },
                         true,
-            CreateTrustLevel::Internal,
+                        CreateTrustLevel::Internal,
                     )?;
                     return Ok(json!({
                         "decision": { "kind": "dispatch", "referencedTaskId": target_tid },
@@ -543,7 +703,9 @@ impl KernelRuntime {
                     // Preserve user input verbatim without LLM rewriting.
                     let eff_target = eff_agent.to_string();
                     let proj_id = eff_target.split(':').next().map(ToString::to_string);
-                    let proj_cwd = proj_id.as_deref().and_then(|pid| self.find_project_cwd(pid));
+                    let proj_cwd = proj_id
+                        .as_deref()
+                        .and_then(|pid| self.find_project_cwd(pid));
                     let created = self.create_task(
                         TaskCreateInput {
                             title,
@@ -555,10 +717,11 @@ impl KernelRuntime {
                             workspace_cwd: proj_cwd,
                             provider_id: chosen_provider,
                             images,
+                            delivery_event_id: delivery_event_id.map(ToString::to_string),
                             ..Default::default()
                         },
                         true,
-            CreateTrustLevel::Internal,
+                        CreateTrustLevel::Internal,
                     )?;
                     return Ok(json!({ "decision": { "kind": "dispatch" }, "task": created }));
                 }
@@ -567,7 +730,9 @@ impl KernelRuntime {
 
         let fallback_target = eff_agent.to_string();
         let fallback_proj = fallback_target.split(':').next().map(ToString::to_string);
-        let fallback_cwd = fallback_proj.as_deref().and_then(|pid| self.find_project_cwd(pid));
+        let fallback_cwd = fallback_proj
+            .as_deref()
+            .and_then(|pid| self.find_project_cwd(pid));
         let created = self.create_task(
             TaskCreateInput {
                 title: text.chars().take(60).collect(),
@@ -579,6 +744,7 @@ impl KernelRuntime {
                 workspace_cwd: fallback_cwd,
                 provider_id: chosen_provider,
                 images,
+                delivery_event_id: delivery_event_id.map(ToString::to_string),
                 ..Default::default()
             },
             true,
@@ -623,7 +789,11 @@ impl KernelRuntime {
             .into_iter()
             .rev()
             .filter_map(|e| {
-                let role = e.data.get("role").and_then(|v| v.as_str()).unwrap_or("user");
+                let role = e
+                    .data
+                    .get("role")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("user");
                 let text = e
                     .data
                     .get("content")
@@ -767,9 +937,7 @@ impl KernelRuntime {
             )),
             session_id: Some(format!("ha-intake-{agent_key}")),
         };
-        let intake_res = self
-            .invoke_model_single_turn(&req, 3, "intake")
-            .await;
+        let intake_res = self.invoke_model_single_turn(&req, 3, "intake").await;
         let (raw_text, usage) = match intake_res {
             Ok(pair) => pair,
             Err(e) => {
@@ -793,9 +961,13 @@ impl KernelRuntime {
                         model: live_endpoint.model.clone(),
                         task_id: None,
                         agent_key: Some(agent_key.to_string()),
-                        project_id: Some(ha_types::project_id_from_agent_key(agent_key).to_string()),
+                        project_id: Some(
+                            ha_types::project_id_from_agent_key(agent_key).to_string(),
+                        ),
                         tried_providers: vec![live_provider_id.clone()],
-                        request_context: Some(json!({ "inputPreview": text.chars().take(400).collect::<String>() })),
+                        request_context: Some(
+                            json!({ "inputPreview": text.chars().take(400).collect::<String>() }),
+                        ),
                         raw_response_tail: Vec::new(),
                     },
                 );
@@ -824,10 +996,15 @@ impl KernelRuntime {
             dbg.insert("agentKey".into(), Value::String(agent_key.to_string()));
             dbg.insert("phase".into(), Value::String("intake".into()));
             dbg.insert("model".into(), Value::String(live_endpoint.model.clone()));
-            dbg.insert("response".into(), json!({ "text": raw_text, "usage": usage }));
-            let _ = self
-                .store
-                .append(&self.agent_debug_trace_path(agent_key), "debug.exchange", dbg);
+            dbg.insert(
+                "response".into(),
+                json!({ "text": raw_text, "usage": usage }),
+            );
+            let _ = self.store.append(
+                &self.agent_debug_trace_path(agent_key),
+                "debug.exchange",
+                dbg,
+            );
         }
         parsed
     }
@@ -838,7 +1015,10 @@ mod tests {
     use super::*;
     use ha_config::{resolve_kernel_config, ConfigOverrides};
 
-    fn make_waiting_approval(requested_by: &str, origin_initiator: &str) -> ha_types::PendingApproval {
+    fn make_waiting_approval(
+        requested_by: &str,
+        origin_initiator: &str,
+    ) -> ha_types::PendingApproval {
         ha_types::PendingApproval {
             approval_id: format!("apr-{}", uuid::Uuid::new_v4().simple()),
             kind: ha_types::ApprovalKind::Feedback,
@@ -994,7 +1174,10 @@ mod tests {
 
         let ctx_a = rt.build_intake_context_reference(&exp_a);
         assert!(ctx_a.contains(&p_a), "own project must be present");
-        assert!(!ctx_a.contains(&p_b), "foreign project must NOT leak into Explicit intake context");
+        assert!(
+            !ctx_a.contains(&p_b),
+            "foreign project must NOT leak into Explicit intake context"
+        );
         assert!(
             !ctx_a.contains("foreign-mac-wechat-task"),
             "foreign project tasks must NOT leak into Explicit intake context"
@@ -1081,7 +1264,8 @@ mod tests {
             }
             st.active.insert(bg_tid.clone());
             st.abort_txs.insert(bg_tid.clone(), abort_tx);
-            st.done_notifies.insert(bg_tid.clone(), std::sync::Arc::clone(&done_notify));
+            st.done_notifies
+                .insert(bg_tid.clone(), std::sync::Arc::clone(&done_notify));
         }
         assert!(
             !rt.is_agent_busy_for_user_input(&explicit_key),
@@ -1110,7 +1294,9 @@ mod tests {
                 Some("queue"),
             )
             .await
-            .expect("human chat must execute immediately instead of queueing behind background turn");
+            .expect(
+                "human chat must execute immediately instead of queueing behind background turn",
+            );
         assert_ne!(
             chat_res["decision"]["kind"].as_str(),
             Some("queued"),

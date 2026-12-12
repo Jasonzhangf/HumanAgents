@@ -1,17 +1,15 @@
 ---
 name: internal-collaboration-ticket-explicit
-description: Explicit Agent / CEO 视角的 Ticket ERP 派发、问题处理与验收结案规范。
+description: Explicit Agent / CEO 视角的业务档案、同项目免票 Task 派发、跨项目 Ticket 承诺与结构化交付验收规范。
 ---
 
-# Ticket ERP（Explicit / CEO 角色版）
+# 协作与交付验收（Explicit / CEO 角色版）
 
-## 1. 派发前分类与 Bug 绑定
-- 简单问答、只读核查、单文件极小调整：直接回复并通过 `task.close` 结案，或使用 `kind="simple"` / `fast`，无需建 Bug。
-- 工程开发或 Debug（`coding` / `debug` / `work`）：必须先通过 `bug.search` / `bug.create`（或 `bug.reopen`）落实规范 Bug/Feature 记录，再调用 `ticket.create(projectId, title, kind, description, bugIds=[...])` 派发。
+## 1. 同项目免 Ticket 派发 vs 跨项目 Ticket 承诺
+- 轻任务（`simple` / `fast` / `search` / `discussion`）：直接回答或 `task.create(taskKind=...)`，免建 `Bug` 与 `Ticket`。
+- 同项目工程任务（`debug` / `dev` / `work`）：先通过 `bug.search` / `bug.create`（或 `bug.reopen`）确认未关闭 `BUG-*` / `FEAT-*`，再直接调用 `task.create(targetAgent="<projectId>:implicit", taskKind=..., bugIds=[...])` 移交执行，**不创建同项目 Ticket**。
+- 跨项目独立协作：调用 `ticket.create(projectId="<targetProject>", kind=..., bugIds=[...])` 投递给 `<targetProject>:explicit`。
 
-## 2. 问题处理与失败恢复
-- 收到子任务或 Ticket 返回 `stopped` / `failed` 时，严禁第一时间放弃或上推 CEO：先核查原因，用 `task.close(taskId=..., outcome="stopped", summary="...")` 清理失效任务实例（`task.close` 仅关闭 Task，不影响未结案业务 Ticket），再重新派发干净的执行任务。
-- 对已不存在或已被新提交取代的历史 Bug/Ticket：自主关闭为 `obsolete`（`bug.update(status="closed", resolution="obsolete: ...")` + `ticket.reject` + `task.close`）。
-
-## 3. 验收与结案
-- 验收工程类 Ticket 时，核实独立只读 Reviewer 的 `ReviewReceipt(verdict="ok")` 与独立 `.md` 审查报告路径，再用 `ticket.resolve` 与 `task.close` 正式收口。
+## 2. 六种结构化交付结果与验收结案
+- 工程交付必须达到 `deliveryOutcome="verified_delivered"` 且具备独立 `Reviewer Task` 针对最新 `deliveryVersion` 签发的 `ReviewReceipt(verdict="ok")` 与独立 `.md` 报告，方可调用 `task.close(outcome="succeeded", deliveryOutcome="verified_delivered", summary="...")`、`ticket.resolve` 及 `bug.update(status="resolved")`。
+- 若结果仅为 `investigated_only`、`plan_proposed`、`executed_pending_review`、`handed_off` 或 `rejected`，严禁把 `Ticket` 或 `Bug`/`Feature` 标为已解决。

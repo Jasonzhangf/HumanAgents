@@ -451,7 +451,7 @@ impl KernelRuntime {
                 metrics_note,
                 ev.source_id,
             );
-            let (item, _) = self.enqueue_inbox_item(InboxEnqueueInput {
+            let (item, _) = match self.enqueue_inbox_item(InboxEnqueueInput {
                 target_agent_key: source.target_agent_key.clone(),
                 project_id: Some(source.project_id.clone()),
                 category: InboxCategory::Watchdog,
@@ -462,7 +462,16 @@ impl KernelRuntime {
                 dedupe_key: Some(format!("patrol-pool:{}", ev.key)),
                 ref_task_id: None,
                 ref_ticket_id: None,
-            });
+            }) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    eprintln!(
+                        "[patrol-pool] inbox persistence failed for {}, retaining pending_evaluation: {err}",
+                        ev.key
+                    );
+                    continue;
+                }
+            };
 
             woken_sources_this_tick.insert(ev.source_id.clone(), new_silent_until);
             silences.insert(

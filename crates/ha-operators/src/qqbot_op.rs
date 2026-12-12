@@ -158,7 +158,6 @@ pub fn classify_qq_dispatch_event(t: &str) -> Option<QqDispatchEventKind> {
 // 5. Reconnect Backoff Ladder Table (`QQ_RECONNECT_BACKOFF_MS_TABLE`)
 // ---------------------------------------------------------------------------
 
-// @table:operators object=QqReconnectBackoffMs module=qqbot_op
 pub const QQ_RECONNECT_BACKOFF_MS_TABLE: &[u64] = &[1000, 2000, 5000, 10000, 30000, 60000];
 
 pub fn qq_reconnect_delay_ms(attempt: usize) -> u64 {
@@ -288,7 +287,6 @@ pub enum QqSlashCommandKind {
     Help,
 }
 
-// @table:protocols object=QqSlashCommandSpec module=qqbot_op
 pub const QQ_SLASH_COMMAND_SPEC_TABLE: &[(&[&str], QqSlashCommandKind)] = &[
     (&["/list", "/ls", "/targets"], QqSlashCommandKind::ListTargets),
     (&["/status"], QqSlashCommandKind::Status),
@@ -504,7 +502,6 @@ pub fn evaluate_qq_qr_session_status(status: &str) -> Option<(bool, bool)> {
         .map(|r| (r.is_ready_to_return, r.is_ok))
 }
 
-// @table:operators object=QqNodeBinCandidate module=qqbot_op
 pub const QQ_NODE_BIN_CANDIDATE_TABLE: &[&str] = &[
     "/opt/homebrew/bin/node",
     "/usr/local/bin/node",
@@ -631,6 +628,7 @@ pub enum QqTargetFallbackOutcome {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QqTargetFallbackRule {
+    pub id: &'static str,
     pub has_candidate_addr: Option<bool>,
     pub is_ceo_keyword: Option<bool>,
     pub is_explicit_header: Option<bool>,
@@ -640,24 +638,28 @@ pub struct QqTargetFallbackRule {
 // @table:decisions object=QqTargetRouteRule module=qqbot_op
 pub const QQ_TARGET_ROUTE_DECISION_TABLE: &[QqTargetFallbackRule] = &[
     QqTargetFallbackRule {
+        id: "no_candidate_default_ceo",
         has_candidate_addr: Some(false),
         is_ceo_keyword: None,
         is_explicit_header: None,
         outcome: QqTargetFallbackOutcome::DefaultCeo,
     },
     QqTargetFallbackRule {
+        id: "ceo_keyword_default_ceo",
         has_candidate_addr: Some(true),
         is_ceo_keyword: Some(true),
         is_explicit_header: None,
         outcome: QqTargetFallbackOutcome::DefaultCeo,
     },
     QqTargetFallbackRule {
+        id: "explicit_header_not_found",
         has_candidate_addr: Some(true),
         is_ceo_keyword: Some(false),
         is_explicit_header: Some(true),
         outcome: QqTargetFallbackOutcome::ExplicitNotFound,
     },
     QqTargetFallbackRule {
+        id: "quoted_stale_default_ceo",
         has_candidate_addr: Some(true),
         is_ceo_keyword: Some(false),
         is_explicit_header: Some(false),
