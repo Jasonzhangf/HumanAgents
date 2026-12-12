@@ -1,5 +1,7 @@
-use crate::CreateTrustLevel;
 use super::*;
+use crate::CreateTrustLevel;
+use ha_operators::memory_lifecycle_op::fold_pending_memory_journal;
+
 impl KernelRuntime {
     pub fn recent_user_conversation_signals(
         &self,
@@ -32,98 +34,18 @@ impl KernelRuntime {
         msgs
     }
 
-    /// Immediately scan all un-reflected user-rejected memory proposals, mark them reflected
-    /// (idempotent watermark), and dispatch a `[记忆偏好复盘]` task to the Memory Agent to
-    /// abstract the user's rejection/approval features and conversation focus into a
-    /// `user_preference` proposal ("memory about the Memory Agent").
+    /// Immediately scan all un-reflected user-rejected memory proposals via
+    /// `fold_pending_memory_journal`, persist idempotent watermark, and dispatch `[记忆偏好复盘]`.
     pub fn trigger_rejection_habit_reflection(self: &std::sync::Arc<Self>) -> Option<String> {
         use std::sync::atomic::Ordering;
         let path = self.config.data_root.join("memory").join("pending.jsonl");
-        let entries = self.store.replay(&path);
-        let mut by_id: std::collections::HashMap<String, MemoryEntry> =
-            std::collections::HashMap::new();
-        let mut approved_ids: Vec<String> = Vec::new();
-        let mut seen_approved: HashSet<String> = HashSet::new();
-        let mut reflected_ids: HashSet<String> = HashSet::new();
-        let mut unreflected_removed_ids: Vec<String> = Vec::new();
-        let mut seen_removed: HashSet<String> = HashSet::new();
-
-        for e in entries {
-            match e.kind.as_str() {
-                "memory.pending" => {
-                    if let Ok(entry) = serde_json::from_value::<MemoryEntry>(Value::Object(
-                        e.data.into_iter().collect(),
-                    )) {
-                        by_id.insert(entry.id.clone(), entry);
-                    }
-                }
-                "memory.approved" => {
-                    if let Some(id) = e.data.get("id").and_then(|v| v.as_str()) {
-                        if seen_approved.insert(id.to_string()) {
-                            approved_ids.push(id.to_string());
-                        }
-                    }
-                }
-                "memory.rejection_reflected" => {
-                    if let Some(arr) = e.data.get("ids").and_then(|v| v.as_array()) {
-                        for id in arr.iter().filter_map(|v| v.as_str()) {
-                            reflected_ids.insert(id.to_string());
-                        }
-                    }
-                }
-                "memory.removed" => {
-                    let tracked = e
-                        .data
-                        .get("trackReflection")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
-                    if tracked {
-                        if let Some(id) = e.data.get("id").and_then(|v| v.as_str()) {
-                            if seen_removed.insert(id.to_string()) {
-                                unreflected_removed_ids.push(id.to_string());
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        let approved_samples: Vec<String> = approved_ids
-            .into_iter()
-            .rev()
-            .filter_map(|id| by_id.get(&id))
-            .take(8)
-            .enumerate()
-            .map(|(idx, e)| {
-                let snippet: String = e.content.chars().take(180).collect();
-                format!(
-                    "{}. [{} | {:?} | 项目:{}] 标题：{}\n   内容摘要：{}",
-                    idx + 1,
-                    e.id,
-                    e.scope,
-                    e.project_id.as_deref().unwrap_or(DEFAULT_GLOBAL_PROJECT_ID),
-                    e.title,
-                    snippet.replace('\n', " ")
-                )
-            })
-            .collect();
-
-        let batch: Vec<MemoryEntry> = unreflected_removed_ids
-            .into_iter()
-            .filter(|id| !reflected_ids.contains(id))
-            .filter_map(|id| by_id.remove(&id))
-            .filter(|e| {
-                !e.title.starts_with("用户对记忆 Agent")
-                    && !e.title.starts_with("用户记忆筛选偏好")
-            })
-            .collect();
+        let (approved_samples, batch) =
+            fold_pending_memory_journal(self.store.replay(&path)).extract_rejection_reflection_batch(8);
 
         if batch.is_empty() {
             return None;
         }
 
-        // Cancel any pending debounce timer and persist watermark BEFORE dispatching
         self.rejection_reflection_gen.fetch_add(1, Ordering::SeqCst);
         let batch_ids: Vec<String> = batch.iter().map(|e| e.id.clone()).collect();
         let mut wm = BTreeMap::new();
@@ -195,7 +117,6 @@ impl KernelRuntime {
             ref_task_id: None,
             ref_ticket_id: None,
         });
-        // Memory Agent is strictly single-concurrency: if already busy, leave queued in inbox.
         let memory_busy = {
             let st = self.read_state();
             st.tasks.values().any(|t| {
@@ -232,10 +153,9 @@ impl KernelRuntime {
                     ..Default::default()
                 },
                 true,
-            CreateTrustLevel::Internal,
+                CreateTrustLevel::Internal,
             )
             .ok()?;
         Some(created.snapshot.task_id)
     }
-
 }
