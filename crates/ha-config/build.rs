@@ -10,7 +10,10 @@ mod op_contract_table;
 #[path = "src/prompt_table.rs"]
 mod prompt_table;
 
-use op_contract_table::{RoleSurfaceMask, OPERATION_CONTRACT_TABLE};
+use op_contract_table::{
+    RoleSurfaceMask, ACP_OP_CONTRACT_TABLE, ARCHITECTURAL_PERMISSION_LAW_TABLE,
+    HTTP_UI_OP_CONTRACT_TABLE, OPERATION_CONTRACT_TABLE,
+};
 use prompt_table::{
     PromptToolCategory, PROMPT_ITEM_TABLE, PROMPT_ROLE_COMPOSITION_TABLE,
     SKILL_ROLE_VARIANT_TABLE,
@@ -120,6 +123,44 @@ fn compile_and_verify_op_contract_lists(out_dir: &Path) {
         if seen.insert(row.name, row).is_some() {
             panic!("duplicate operation `{}` in OPERATION_CONTRACT_TABLE", row.name);
         }
+    }
+
+    let mut seen_http = BTreeSet::new();
+    for row in HTTP_UI_OP_CONTRACT_TABLE {
+        assert!(
+            !row.route.trim().is_empty() && !row.guard.trim().is_empty(),
+            "HTTP_UI_OP_CONTRACT_TABLE entry `{}` must have non-empty route and guard",
+            row.route
+        );
+        assert!(
+            seen_http.insert(row.route),
+            "duplicate route `{}` in HTTP_UI_OP_CONTRACT_TABLE",
+            row.route
+        );
+    }
+
+    let mut seen_acp = BTreeSet::new();
+    for row in ACP_OP_CONTRACT_TABLE {
+        assert!(
+            !row.method.trim().is_empty() && !row.guard.trim().is_empty(),
+            "ACP_OP_CONTRACT_TABLE entry `{}` must have non-empty method and guard",
+            row.method
+        );
+        assert!(
+            seen_acp.insert(row.method),
+            "duplicate method `{}` in ACP_OP_CONTRACT_TABLE",
+            row.method
+        );
+    }
+
+    for law in ARCHITECTURAL_PERMISSION_LAW_TABLE {
+        assert!(
+            !law.actor.is_empty()
+                && !law.channel.is_empty()
+                && !law.target.is_empty()
+                && !law.guard.is_empty(),
+            "ARCHITECTURAL_PERMISSION_LAW_TABLE row must not contain empty fields"
+        );
     }
 
     let non_human = RoleSurfaceMask(

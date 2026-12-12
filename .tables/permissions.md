@@ -4,6 +4,7 @@ mode: generated
 source_paths:
   - crates/ha-config/src/op_contract_table.rs
   - crates/ha-server/src/routes/resource_op.rs
+  - crates/ha-server/src/acp.rs
   - crates/ha-operators/src/fsm/turn_tool_policy_op.rs
   - crates/ha-operators/src/fsm/task_fsm_op.rs
 ---
@@ -88,6 +89,16 @@ source_paths:
 | auditor | agent | ask.agent | deny | readonly_auditor_isolation | crates/ha-operators/src/fsm/turn_tool_policy_op.rs:68 |
 | memory | agent | filesystem.write | deny | memory_root_only | crates/ha-config/src/op_contract_table.rs:1 |
 | external_acp | acp | task.create | allow | explicit_only_target_gate | crates/ha-runtime/src/task_lifecycle/create.rs:1 |
+| external_acp | acp | initialize | allow | acp_readonly_handshake | crates/ha-server/src/acp.rs:1 |
+| external_acp | acp | session/new | allow | acp_session_scope | crates/ha-server/src/acp.rs:1 |
+| external_acp | acp | session/load | allow | acp_session_scope | crates/ha-server/src/acp.rs:1 |
+| external_acp | acp | session/prompt | allow | explicit_only_target_gate | crates/ha-server/src/acp.rs:1 |
+| external_acp | acp | session/cancel | allow | acp_session_scope | crates/ha-server/src/acp.rs:1 |
+| external_acp | acp | session/permission_response | allow | external_channel_approval_gate | crates/ha-server/src/acp.rs:1 |
+| external_acp | acp | ha/approval.resolve | allow | external_channel_approval_gate | crates/ha-server/src/acp.rs:1 |
+| external_acp | acp | ha/meta | allow | acp_readonly_meta | crates/ha-server/src/acp.rs:1 |
+| external_acp | acp | ha/cluster.status | allow | acp_readonly_cluster | crates/ha-server/src/acp.rs:1 |
+| external_acp | acp | ha/tasks.list | allow | acp_readonly_query | crates/ha-server/src/acp.rs:1 |
 | human | http_ui | task.stop | allow | live_task_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | task.resume | allow | paused_or_resumable_only | crates/ha-server/src/routes/resource_op.rs:1 |
 | human | http_ui | task.reopen | allow | terminal_task_only | crates/ha-server/src/routes/resource_op.rs:1 |

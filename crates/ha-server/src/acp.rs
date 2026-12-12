@@ -48,12 +48,11 @@ pub enum AcpExec {
 
 pub struct AcpMethodRow {
     pub method: &'static str,
-    pub read_only: bool,
     pub exec: AcpExec,
 }
 
-const fn acp_row(method: &'static str, read_only: bool, exec: AcpExec) -> AcpMethodRow {
-    AcpMethodRow { method, read_only, exec }
+const fn acp_row(method: &'static str, exec: AcpExec) -> AcpMethodRow {
+    AcpMethodRow { method, exec }
 }
 
 fn cluster_role_label(role: ClusterNodeRole) -> &'static str {
@@ -117,11 +116,11 @@ fn detect_host_candidate_endpoints(advertise_url: Option<&str>, port: u16) -> Ve
 }
 
 pub fn acp_supported_methods() -> Vec<&'static str> {
-    ACP_METHOD_TABLE.iter().map(|r| r.method).collect()
+    ha_config::ACP_OP_CONTRACT_TABLE.iter().map(|r| r.method).collect()
 }
 
 pub fn acp_readonly_methods() -> Vec<&'static str> {
-    ACP_METHOD_TABLE.iter().filter(|r| r.read_only).map(|r| r.method).collect()
+    ha_config::ACP_OP_CONTRACT_TABLE.iter().filter(|r| r.read_only).map(|r| r.method).collect()
 }
 
 pub fn build_daemon_meta(runtime: &KernelRuntime, auth: &dyn AuthPolicy, headless: bool) -> Value {
@@ -264,16 +263,11 @@ fn acp_session_cancel(runtime: Arc<KernelRuntime>, params: Value) -> AcpFuture {
 
 fn acp_resolve_permission(runtime: Arc<KernelRuntime>, params: Value) -> AcpFuture {
     Box::pin(async move {
-        let Some(task_id) = params.get("taskId").and_then(Value::as_str) else {
-            return Err((-32602, "params.taskId is required".into()));
-        };
-        let decision = params
-            .get("decision")
-            .or_else(|| params.get("optionId"))
-            .and_then(Value::as_str)
-            .unwrap_or("approve");
-        let actor = params.get("actor").and_then(Value::as_str).unwrap_or("acp-client");
-        let note = params.get("note").and_then(Value::as_str);
+        let args = ha_config::JsonOpArgs(&params);
+        let task_id = args.req_str("taskId").map_err(|e| (-32602, e))?;
+        let decision = args.alias_trimmed(&["decision", "optionId"]).unwrap_or("approve");
+        let actor = args.opt_trimmed("actor").unwrap_or("acp-client");
+        let note = args.opt_str("note");
         let resolution = runtime
             .resolve_task_approval_decision(task_id, decision, actor, note, ha_types::ApprovalChannel::External)
             .await
@@ -291,16 +285,16 @@ fn acp_resolve_permission(runtime: Arc<KernelRuntime>, params: Value) -> AcpFutu
 
 // @table:routes protocol=acp_jsonrpc module=acp
 pub static ACP_METHOD_TABLE: &[AcpMethodRow] = &[
-    acp_row("initialize", true, AcpExec::Sync(acp_initialize)),
-    acp_row("session/new", true, AcpExec::Sync(acp_session_new)),
-    acp_row("session/load", true, AcpExec::Sync(acp_session_load)),
-    acp_row("session/prompt", false, AcpExec::Async(acp_session_prompt)),
-    acp_row("session/cancel", false, AcpExec::Async(acp_session_cancel)),
-    acp_row("session/permission_response", false, AcpExec::Async(acp_resolve_permission)),
-    acp_row("ha/approval.resolve", false, AcpExec::Async(acp_resolve_permission)),
-    acp_row("ha/meta", true, AcpExec::Sync(acp_ha_meta)),
-    acp_row("ha/cluster.status", true, AcpExec::Sync(acp_cluster_status)),
-    acp_row("ha/tasks.list", true, AcpExec::Sync(acp_tasks_list)),
+    acp_row("initialize", AcpExec::Sync(acp_initialize)),
+    acp_row("session/new", AcpExec::Sync(acp_session_new)),
+    acp_row("session/load", AcpExec::Sync(acp_session_load)),
+    acp_row("session/prompt", AcpExec::Async(acp_session_prompt)),
+    acp_row("session/cancel", AcpExec::Async(acp_session_cancel)),
+    acp_row("session/permission_response", AcpExec::Async(acp_resolve_permission)),
+    acp_row("ha/approval.resolve", AcpExec::Async(acp_resolve_permission)),
+    acp_row("ha/meta", AcpExec::Sync(acp_ha_meta)),
+    acp_row("ha/cluster.status", AcpExec::Sync(acp_cluster_status)),
+    acp_row("ha/tasks.list", AcpExec::Sync(acp_tasks_list)),
 ];
 
 /// Single-owner ACP JSON-RPC 2.0 dispatcher shared by HTTP `POST /acp` and local stdio `humanagent-rs acp`.
@@ -314,6 +308,9 @@ pub async fn dispatch_acp_request(
     let Some(row) = ACP_METHOD_TABLE.iter().find(|r| r.method == req.method.as_str()) else {
         return jsonrpc_err(id, -32601, format!("Method not found: {}", req.method), None);
     };
+    if let Err(msg) = ha_config::validate_acp_op_args(&req.method, &req.params) {
+        return jsonrpc_err(id, -32602, msg, None);
+    }
     let outcome = match row.exec {
         AcpExec::Sync(f) => f(runtime, auth, headless, &req.params),
         AcpExec::Async(f) => f(Arc::clone(runtime), req.params).await,
@@ -393,7 +390,14 @@ mod tests {
                 row.method
             );
         }
-        assert_eq!(ACP_METHOD_TABLE.len(), 10);
+        let contract_acp: BTreeSet<&str> = ha_config::ACP_OP_CONTRACT_TABLE
+            .iter()
+            .map(|r| r.method)
+            .collect();
+        assert_eq!(
+            seen, contract_acp,
+            "ACP_METHOD_TABLE and ha_config::ACP_OP_CONTRACT_TABLE must stay in 1:1 bijection"
+        );
 
         let dir = std::env::temp_dir().join(format!("ha-acp-tbl-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();

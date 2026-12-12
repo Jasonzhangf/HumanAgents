@@ -455,8 +455,202 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[req("outcome", StrEnum(&["succeeded", "failed", "stopped"]), ""), opt("verdict", StrEnum(&["ok", "rejected"]), "Required for independent Reviewer subagents: explicitly declare 'ok' (approved) or 'rejected' (blocking defects found)."), opt("reportPath", Str, "Required for independent Reviewer subagents: standalone .md report path returned by review.write_report (inline-only review is rejected)."), opt("title", Str, ""), req("summary", Str, "Mandatory non-empty summary returned to the issuer."), opt("detail", Str, ""), opt("purpose", Str, ""), opt("process", Str, ""), opt("result", Str, ""), opt("userSummary", Str, "")]),
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PermissionLawRow {
+    pub actor: &'static str,
+    pub channel: &'static str,
+    pub target: &'static str,
+    pub effect: &'static str,
+    pub guard: &'static str,
+    pub source: &'static str,
+}
+
+const fn law(
+    actor: &'static str,
+    channel: &'static str,
+    target: &'static str,
+    effect: &'static str,
+    guard: &'static str,
+    source: &'static str,
+) -> PermissionLawRow {
+    PermissionLawRow { actor, channel, target, effect, guard, source }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HttpUiOpContractRow {
+    pub route: &'static str,
+    pub guard: &'static str,
+    pub source: &'static str,
+    pub params: &'static [ParamSpec],
+}
+
+const fn http_op(route: &'static str, guard: &'static str, params: &'static [ParamSpec]) -> HttpUiOpContractRow {
+    HttpUiOpContractRow {
+        route,
+        guard,
+        source: "crates/ha-server/src/routes/resource_op.rs:1",
+        params,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AcpOpContractRow {
+    pub method: &'static str,
+    pub read_only: bool,
+    pub guard: &'static str,
+    pub source: &'static str,
+    pub params: &'static [ParamSpec],
+}
+
+const fn acp_op(
+    method: &'static str,
+    read_only: bool,
+    guard: &'static str,
+    params: &'static [ParamSpec],
+) -> AcpOpContractRow {
+    AcpOpContractRow {
+        method,
+        read_only,
+        guard,
+        source: "crates/ha-server/src/acp.rs:1",
+        params,
+    }
+}
+
+// @table:config object=PermissionLaw module=op_contract_table
+pub const ARCHITECTURAL_PERMISSION_LAW_TABLE: &[PermissionLawRow] = &[
+    law("implicit", "agent", "task.close", "deny", "subagent_cannot_self_close", SRC),
+    law("implicit", "agent", "ask.user", "deny", "implicit_must_use_ask_agent", "crates/ha-operators/src/fsm/task_fsm_op.rs:341"),
+    law("auditor", "agent", "ask.agent", "deny", "readonly_auditor_isolation", "crates/ha-operators/src/fsm/turn_tool_policy_op.rs:68"),
+    law("memory", "agent", "filesystem.write", "deny", "memory_root_only", SRC),
+    law("external_acp", "acp", "task.create", "allow", "explicit_only_target_gate", "crates/ha-runtime/src/task_lifecycle/create.rs:1"),
+];
+
+// @table:config object=AcpOpContract module=op_contract_table
+pub const ACP_OP_CONTRACT_TABLE: &[AcpOpContractRow] = &[
+    acp_op("initialize", true, "acp_readonly_handshake", &[]),
+    acp_op("session/new", true, "acp_session_scope", &[opt("sessionId", Str, ""), opt("agentKey", Str, "")]),
+    acp_op("session/load", true, "acp_session_scope", &[opt("sessionId", Str, ""), opt("agentKey", Str, "")]),
+    acp_op("session/prompt", false, "explicit_only_target_gate", &[opt("sessionId", Str, ""), opt("agentKey", Str, ""), opt("taskId", Str, ""), opt("providerId", Str, "")]),
+    acp_op("session/cancel", false, "acp_session_scope", &[opt("sessionId", Str, ""), opt("agentKey", Str, ""), opt("reason", Str, "")]),
+    acp_op("session/permission_response", false, "external_channel_approval_gate", &[req("taskId", Str, ""), opt("decision", Str, ""), opt("optionId", Str, ""), opt("actor", Str, ""), opt("note", Str, "")]),
+    acp_op("ha/approval.resolve", false, "external_channel_approval_gate", &[req("taskId", Str, ""), opt("decision", Str, ""), opt("optionId", Str, ""), opt("actor", Str, ""), opt("note", Str, "")]),
+    acp_op("ha/meta", true, "acp_readonly_meta", &[]),
+    acp_op("ha/cluster.status", true, "acp_readonly_cluster", &[]),
+    acp_op("ha/tasks.list", true, "acp_readonly_query", &[opt("projectId", Str, "")]),
+];
+
+// @table:config object=HttpUiOpContract module=op_contract_table
+pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
+    http_op("task.stop", "live_task_only", &[opt("reason", Str, "")]),
+    http_op("task.resume", "paused_or_resumable_only", &[]),
+    http_op("task.reopen", "terminal_task_only", &[]),
+    http_op("task.close", "actor_required", &[opt("actor", Str, ""), opt("note", Str, "")]),
+    http_op("task.archive", "closed_or_terminal_only", &[]),
+    http_op("task.unarchive", "archived_task_only", &[]),
+    http_op("task.remove", "human_ui_only", &[]),
+    http_op("task.inspect_stall", "target_required", &[opt("target", Str, "")]),
+    http_op("task.audit", "human_ui_only", &[opt("focus", Str, "")]),
+    http_op("task.batch_review", "human_ui_only", &[opt("taskIds", StrArray, ""), opt("focus", Str, "")]),
+    http_op("task.audit_rework", "human_ui_only", &[opt("note", Str, "")]),
+    http_op("task.approve", "human_channel_only", &[opt("decision", Str, ""), opt("actor", Str, ""), opt("note", Str, "")]),
+    http_op("task.approval_audit", "human_ui_only", &[]),
+    http_op("task.checkpoint_edit", "ckpt_id_required", &[req("ckptId", Str, ""), opt("title", Str, ""), opt("summary", Str, ""), opt("detail", Str, "")]),
+    http_op("task.checkpoint_remove", "ckpt_id_required", &[req("ckptId", Str, "")]),
+    http_op("ticket.triage", "ticket_fsm_gate", &[opt("note", Str, "")]),
+    http_op("ticket.start_progress", "ticket_fsm_gate", &[opt("linkedTaskId", Str, ""), opt("note", Str, "")]),
+    http_op("ticket.update", "ticket_fsm_gate", &[opt("status", Str, ""), opt("linkedTaskId", Str, ""), opt("note", Str, "")]),
+    http_op("ticket.resolve", "ticket_fsm_gate", &[opt("resolution", Str, ""), opt("summary", Str, "")]),
+    http_op("ticket.reject", "ticket_fsm_gate", &[opt("reason", Str, ""), opt("resolution", Str, ""), opt("summary", Str, "")]),
+    http_op("ticket.audit", "human_ui_only", &[opt("focus", Str, "")]),
+    http_op("bug.reopen", "reason_required", &[opt("reason", Str, ""), opt("evidence", Str, ""), opt("source", Str, "")]),
+    http_op("bug.review", "human_ui_only", &[opt("focus", Str, "")]),
+    http_op("bug.audit", "human_ui_only", &[opt("focus", Str, "")]),
+    http_op("bug.dispatch_ticket", "human_ui_only", &[opt("actor", Str, "")]),
+    http_op("bug.dispatch_batch", "human_ui_only", &[opt("bugIds", StrArray, ""), opt("bugId", Str, ""), opt("actor", Str, "")]),
+    http_op("bug.update", "status_valid_only", &[opt("status", Str, ""), opt("note", Str, ""), opt("evidence", Str, ""), opt("resolution", Str, ""), opt("linkedTicketId", Str, "")]),
+    http_op("design.create", "human_ui_only", &[]),
+    http_op("design.stop", "design_fsm_gate", &[]),
+    http_op("design.finalize", "design_fsm_gate", &[]),
+    http_op("design.continue", "design_fsm_gate", &[opt("extraRounds", Int, ""), opt("guidance", Str, "")]),
+    http_op("design.interject", "design_fsm_gate", &[opt("content", Str, "")]),
+    http_op("design.delete", "design_fsm_gate", &[]),
+    http_op("design.deliver_ticket", "design_fsm_gate", &[]),
+    http_op("design.deliver_bug", "kind_required", &[opt("kind", Str, ""), opt("severity", Str, "")]),
+    http_op("design.update_participants", "non_running_design_only", &[req("participants", AnyArray, "")]),
+    http_op("memory.approve", "human_only_law", &[]),
+    http_op("memory.remove", "human_only_law", &[]),
+    http_op("memory.revise", "human_only_law", &[opt("comment", Str, "")]),
+    http_op("memory.review", "human_only_law", &[opt("autoReject", Bool, "")]),
+    http_op("memory.reconcile_run", "human_only_law", &[opt("projectId", Str, "")]),
+    http_op("memory_conflict.resolve", "human_only_law", &[opt("action", Str, ""), opt("note", Str, "")]),
+    http_op("approval_inbox.resolve", "human_channel_only", &[opt("actor", Str, ""), opt("items", AnyArray, "")]),
+    http_op("patrol.create", "human_ui_only", &[]),
+    http_op("patrol.update", "human_ui_only", &[]),
+    http_op("patrol.trigger", "patrol_fsm_gate", &[]),
+    http_op("patrol.delete", "human_ui_only", &[]),
+    http_op("project.review", "human_ui_only", &[opt("focus", Str, "")]),
+    http_op("project.pause", "human_ui_only", &[opt("paused", Bool, "")]),
+    http_op("project.concurrency", "human_ui_only", &[opt("highConcurrency", Bool, ""), opt("maxConcurrency", Int, "")]),
+    http_op("agent.pause", "human_ui_only", &[opt("paused", Bool, "")]),
+    http_op("agent.runtime", "human_ui_only", &[opt("live", Bool, ""), opt("action", Str, "")]),
+    http_op("agent.add_path", "path_required", &[req("path", Str, "")]),
+    http_op("agent.remove_path", "path_required", &[req("path", Str, "")]),
+    http_op("agent.session_remove", "human_ui_only", &[opt("seq", Int, "")]),
+    http_op("agent.session_fork", "human_ui_only", &[opt("seq", Int, "")]),
+    http_op("agent.session_rerun", "human_ui_only", &[opt("seq", Int, ""), opt("input", Str, "")]),
+    http_op("agent.add_board", "human_ui_only", &[opt("item", Str, "")]),
+    http_op("agent.add_ticket", "human_ui_only", &[opt("title", Str, ""), opt("ticket", Str, ""), opt("description", Str, ""), opt("kind", Str, ""), opt("bugIds", StrArray, ""), opt("assigneeAgentKey", Str, "")]),
+    http_op("agent.comm", "to_agent_required", &[req("toAgentKey", Str, ""), opt("subject", Str, ""), opt("body", Str, "")]),
+    http_op("chat_queue.steer", "queued_prompt_only", &[]),
+    http_op("chat_queue.edit", "queued_prompt_only", &[opt("text", Str, "")]),
+    http_op("chat_queue.delete", "queued_prompt_only", &[]),
+    http_op("chat_queue.merge", "queued_prompt_only", &[opt("agentKey", Str, ""), opt("ids", StrArray, ""), opt("text", Str, "")]),
+    http_op("node.update_nickname", "human_ui_only", &[opt("nickname", Str, "")]),
+    http_op("vault.save", "human_only_law", &[opt("label", Str, ""), opt("username", Str, ""), opt("sudoPassword", Str, ""), opt("sshPassword", Str, "")]),
+    http_op("vault.delete", "human_only_law", &[]),
+    http_op("daemon.permission_activate", "human_ui_only", &[opt("id", Str, "")]),
+    http_op("daemon.permissions_complete", "human_ui_only", &[]),
+    http_op("daemon.restart", "human_ui_only", &[]),
+    http_op("cluster.promote", "human_ui_only", &[]),
+    http_op("qqbot.qr_start", "human_ui_only", &[]),
+    http_op("qqbot.qr_cancel", "human_ui_only", &[]),
+    http_op("qqbot.pair_code", "human_ui_only", &[]),
+    http_op("qqbot.gateway_start", "human_ui_only", &[]),
+    http_op("qqbot.gateway_stop", "human_ui_only", &[]),
+    http_op("qqbot.select_bot", "human_ui_only", &[opt("appId", Str, "")]),
+    http_op("qqbot.remove_bot", "human_ui_only", &[opt("appId", Str, "")]),
+    http_op("provider.delete", "human_ui_only", &[]),
+    http_op("provider.discover_models", "human_ui_only", &[]),
+    http_op("provider.probe", "human_ui_only", &[]),
+    http_op("provider.health_probe", "human_ui_only", &[opt("providerId", Str, "")]),
+    http_op("provider.oauth_start", "human_ui_only", &[]),
+    http_op("provider.oauth_import_local", "human_ui_only", &[]),
+    http_op("provider.oauth_disconnect", "human_ui_only", &[]),
+    http_op("stats.add_cache_pattern", "human_ui_only", &[opt("scope", Str, ""), opt("targetKey", Str, ""), opt("reason", Str, "")]),
+    http_op("stats.remove_cache_pattern", "human_ui_only", &[]),
+    http_op("runtime.set_mode", "human_ui_only", &[]),
+    http_op("runtime.set_busy_input_mode", "human_ui_only", &[]),
+    http_op("runtime.resolve_startup_gate", "human_ui_only", &[opt("allowInference", Bool, "")]),
+    http_op("runtime.stop_all", "human_ui_only", &[opt("reason", Str, "")]),
+    http_op("runtime.resume_all", "human_ui_only", &[]),
+    http_op("runtime.stop_agent", "human_ui_only", &[opt("agentKey", Str, ""), opt("reason", Str, "")]),
+    http_op("config.set_playground", "human_ui_only", &[opt("playgroundDir", Str, "")]),
+    http_op("fs.open", "human_ui_only", &[opt("path", Str, ""), opt("cwd", Str, "")]),
+    http_op("zterm.login", "human_ui_only", &[opt("relayBaseUrl", Str, ""), opt("username", Str, ""), opt("password", Str, "")]),
+    http_op("zterm.logout", "human_ui_only", &[]),
+];
+
 pub fn lookup_op_contract(name: &str) -> Option<&'static OpContractRow> {
     OPERATION_CONTRACT_TABLE.iter().find(|r| r.name == name)
+}
+
+pub fn lookup_http_ui_op_contract(route: &str) -> Option<&'static HttpUiOpContractRow> {
+    HTTP_UI_OP_CONTRACT_TABLE.iter().find(|r| r.route == route)
+}
+
+pub fn lookup_acp_op_contract(method: &str) -> Option<&'static AcpOpContractRow> {
+    ACP_OP_CONTRACT_TABLE.iter().find(|r| r.method == method)
 }
 
 pub fn lookup_task_create_variant(tier: TaskCreateSchemaTier) -> &'static TaskCreateVariantRow {

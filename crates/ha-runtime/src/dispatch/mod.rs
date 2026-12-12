@@ -227,6 +227,15 @@ impl KernelRuntime {
         let (_, handler) = KERNEL_TOOL_DISPATCH_TABLE
             .iter()
             .find(|(tool, _)| *tool == call.name.as_str())?;
+        if let Err(msg) = ha_config::validate_kernel_tool_args(&call.name, &call.arguments) {
+            return Some(ToolResult {
+                call_id: call.call_id.clone(),
+                name: call.name.clone(),
+                ok: false,
+                output: msg,
+                semantic: None,
+            });
+        }
         let ctx = KernelToolCtx {
             rt: self,
             task_id,
